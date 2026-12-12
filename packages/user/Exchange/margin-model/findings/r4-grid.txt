@@ -1,0 +1,40 @@
+THE PRICE GRID FOR LIMIT ORDERS (rules r4, dated sections). A price has at most k significant bits; k = N within D0 of the slow average, one less per doubling of distance, never under K_MIN. Coarse prices are a subset of fine ones (test an_order_never_falls_off_the_grid). The model's earlier grid was geometric: tick i = 1.01^i, 1% between neighbours everywhere, 70 prices per doubling of price.
+
+1. TICK SIZE at the reference, and what stepping ONE tick ahead of a pooled level gives up, against the taker fee (0.1%) and the narrowest surcharge step (a quarter of a deviation: 0.0625% at the volatility floor).
+  | N | tick near the reference | in taker fees | in surcharge steps |
+  |---|---|---|---|
+  | 9 | 0.195% to 0.391% of the price | 2.0 to 3.9 | 3.1 to 6.2 |
+  | 10 | 0.098% to 0.195% of the price | 1.0 to 2.0 | 1.6 to 3.1 |
+  | 11 | 0.049% to 0.098% of the price | 0.5 to 1.0 | 0.8 to 1.6 |
+  | 12 | 0.024% to 0.049% of the price | 0.2 to 0.5 | 0.4 to 0.8 |
+  Further out the tick doubles with each doubling of distance, so one tick is about the same SHARE OF THE DISTANCE everywhere: D0 / 2^(N-1) of it at the least.
+
+2. PLACEABLE PRICES by distance from the reference (below it; above is the same to rounding). Reference 1.0.
+  | N | D0 | K_MIN | within 1% | 1-2% | 2-5% | 5-10% | 10-25% | 25-50% | 50-90% | all down to -90% | tick at 2% / 10% / 50% away (% of price) |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | 9 | 1% | 4 | 5 | 3 | 4 | 3 | 4 | 4 | 19 | 42 | 0.40 / 3.45 / 11.11 |
+  | 10 | 1% | 4 | 10 | 5 | 6 | 5 | 7 | 5 | 19 | 57 | 0.40 / 1.72 / 11.11 |
+  | 11 | 1% | 4 | 20 | 10 | 12 | 10 | 14 | 10 | 23 | 99 | 0.20 / 0.86 / 5.88 |
+  | 12 | 1% | 4 | 40 | 20 | 25 | 20 | 27 | 20 | 47 | 199 | 0.10 / 0.43 / 3.03 |
+  | 10 | 1% | 2 | 10 | 5 | 6 | 5 | 7 | 5 | 11 | 49 | 0.40 / 1.72 / 11.11 |
+  | 10 | 1% | 6 | 10 | 5 | 6 | 5 | 10 | 16 | 76 | 128 | 0.40 / 1.72 / 3.03 |
+  | 10 | 1% | 8 | 10 | 5 | 7 | 13 | 39 | 64 | 307 | 445 | 0.40 / 0.43 / 0.78 |
+  | 10 | 5% | 4 | 10 | 10 | 31 | 26 | 33 | 26 | 60 | 196 | 0.10 / 0.22 / 3.03 |
+  | 10 | 10% | 4 | 10 | 10 | 31 | 51 | 64 | 51 | 121 | 338 | 0.10 / 0.22 / 1.54 |
+  | 10 | no distance rule | 4 | 10 | 10 | 31 | 51 | 154 | 256 | 1228 | 1740 | 0.10 / 0.11 / 0.19 |
+  | 17 | 1% | 4 | 1310 | 655 | 819 | 655 | 860 | 655 | 1515 | 6469 | 0.00 / 0.01 / 0.10 |
+  'All down to -90%' bounds every walk over price levels on one side: the edge, a cover's fills and the level cap of the book all walk at most that many levels (the model also caps a side at 64 occupied levels).
+
+3. LIVE LEVELS AND THE WALKS in random runs (12 seeds x 3000 actions; orders placed 0.05% to 30% from the price, the same draws for every grid). 'Makers per level': resting orders over occupied levels, the measure of grouping. 'Edge walk': price levels read to find the edge.
+  | N | D0 | K_MIN | occupied levels a side: mean / most | makers per level | posts refused at the 64-level cap | edge walk: mean / most | S1-S4 findings |
+  |---|---|---|---|---|---|---|---|
+  | 9 | 1% | 4 | 3.3 / 28 | 1.22 | 0 | 2.4 / 17 | 0 |
+  | 10 | 1% | 4 | 3.5 / 26 | 1.14 | 0 | 2.5 / 12 | 0 |
+  | 11 | 1% | 4 | 3.8 / 32 | 1.07 | 0 | 2.7 / 13 | 0 |
+  | 12 | 1% | 4 | 4.0 / 35 | 1.04 | 0 | 2.7 / 16 | 0 |
+  | 10 | 1% | 2 | 3.5 / 26 | 1.14 | 0 | 2.5 / 12 | 0 |
+  | 10 | 1% | 6 | 3.7 / 29 | 1.14 | 0 | 2.6 / 12 | 0 |
+  | 10 | 5% | 4 | 4.0 / 33 | 1.04 | 0 | 2.8 / 15 | 0 |
+  | 10 | 10% | 4 | 4.0 / 35 | 1.03 | 0 | 2.8 / 15 | 0 |
+  | 10 | no distance rule | 4 | 4.0 / 32 | 1.03 | 0 | 2.8 / 14 | 0 |
+  | geometric 1.01 (the earlier grid) | - | - | 3.5 / 23 | 1.20 | 0 | 2.5 / 12 | 0 |

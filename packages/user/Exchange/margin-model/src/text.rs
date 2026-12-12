@@ -28,6 +28,8 @@ impl fmt::Display for Action {
             Action::TransferShares { acct, to, shares } => write!(f, "shares {acct} {to} {shares}"),
             Action::ClaimInterest { acct, token } => write!(f, "claim {acct} {}", t(token)),
             Action::ClaimRedeemed { acct } => write!(f, "claimredeemed {acct}"),
+            Action::PostLend { acct, hold, tick, amount } => write!(f, "postlend {acct} {} {tick} {amount}", t(hold)),
+            Action::Move { acct, hold, from, to } => write!(f, "move {acct} {} {from} {to}", t(hold)),
         }
     }
 }
@@ -61,6 +63,8 @@ impl FromStr for Action {
             "shares" => Action::TransferShares { acct: a(1)?, to: a(2)?, shares: n(3)? },
             "claim" => Action::ClaimInterest { acct: a(1)?, token: token(2)? },
             "claimredeemed" => Action::ClaimRedeemed { acct: a(1)? },
+            "postlend" => Action::PostLend { acct: a(1)?, hold: token(2)?, tick: s32(3)?, amount: n(4)? },
+            "move" => Action::Move { acct: a(1)?, hold: token(2)?, from: s32(3)?, to: s32(4)? },
             _ => return Err(bad()),
         })
     }

@@ -1,0 +1,24 @@
+COVERS CAUSED BY THE POOL THINNING UNDER RULES r4 (default). Same scenario as redemption-continuous-covers.txt: relay 100,000,000 / 100,000,000, no orders; alice owes 20,000,000 quote at the lowest level she is admitted at; the LP asks for everything. Rules r3, daily moment: one cover of 20,002,740, 5,026,547 above spot, the first trade after the public moment gained 4,732,465. Rules r3, continuous: the same lump at 35,280 s, the trade behind it gained 5,109,998.
+
+A. r4 default, blocks of 60 s, nobody trading behind.
+  at 68040 s (0.79 days): 10016 quote of debt covered (redemption, 0.05% of the level), 10029 base sold, 13 above the spot before; relay price after 0.9998.
+  at 68700 s (0.80 days): 10011 quote of debt covered (redemption, 0.05% of the level), 10026 base sold, 13 above the spot before; relay price after 0.9996.
+  at 69360 s (0.80 days): 10006 quote of debt covered (redemption, 0.05% of the level), 10023 base sold, 13 above the spot before; relay price after 0.9994.
+  In 3 days, blocks of 60 s: 292 cover(s), 2922725 of debt in all, the largest 10019; first at 68040 s (0.79 days); 3847 above the spot of the block before, paid by alice; she still owes 17144699; her worth -2041671. The first trade after each cover (back to 1.0), summed: 4041263; the best single one 40762.
+
+B. The same with an arbitrageur after every block's first action.
+  at 68040 s (0.79 days): 10016 quote of debt covered (redemption, 0.05% of the level), 10029 base sold, 13 above the spot before; relay price after 0.9998.
+  at 68700 s (0.80 days): 10011 quote of debt covered (redemption, 0.05% of the level), 10026 base sold, 13 above the spot before; relay price after 0.9996.
+  at 69360 s (0.80 days): 10006 quote of debt covered (redemption, 0.05% of the level), 10023 base sold, 13 above the spot before; relay price after 0.9994.
+  In 3 days, blocks of 60 s: 136 cover(s), 1361343 of debt in all, the largest 10019; first at 68040 s (0.79 days); 1783 above the spot of the block before, paid by alice; she still owes 18709830; her worth -990736. An arbitrageur trading back to 1.0 after EVERY block's first action made 127 trades and gained 143; its best single trade gained 4.
+
+C. r4 with whole-level covers (setting r4-whole-level), an arbitrageur after every block.
+  at 68040 s (0.79 days): 20003460 quote of debt covered (redemption), 25284099 base sold, 5280639 above the spot before; relay price after 0.6272.
+  In 3 days, blocks of 60 s: 1 cover(s), 20003460 of debt in all, the largest 20003460; first at 68040 s (0.79 days); 5280639 above the spot of the block before, paid by alice; she still owes 0; her worth -5309384. An arbitrageur trading back to 1.0 after EVERY block's first action made 89 trades and gained 4009055; its best single trade gained 95305.
+
+D. r4 default, a payout every block of 1 s, one day, an arbitrageur after every block.
+  at 68013 s (0.79 days): 10016 quote of debt covered (redemption, 0.05% of the level), 10029 base sold, 13 above the spot before; relay price after 0.9998.
+  at 68680 s (0.79 days): 10011 quote of debt covered (redemption, 0.05% of the level), 10026 base sold, 13 above the spot before; relay price after 0.9996.
+  at 69358 s (0.80 days): 10006 quote of debt covered (redemption, 0.05% of the level), 10023 base sold, 13 above the spot before; relay price after 0.9994.
+  In 1 day, blocks of 1 s: 16 cover(s), 160169 of debt in all, the largest 10019; first at 68013 s (0.79 days); 210 above the spot of the block before, paid by alice; she still owes 19844912; her worth -113557. An arbitrageur trading back to 1.0 after EVERY block's first action made 9 trades and gained 11; its best single trade gained 2.
+  READING: the lump is gone. Each payout thins the relay a little, her line reaches the edge, and the least cover that brings her back inside is made, never less than the least order (10,000). The trade behind each one is small, and no chase lets it fall to the taker only as the reversal side decays; an arbitrageur sitting behind every block gains the figure above.

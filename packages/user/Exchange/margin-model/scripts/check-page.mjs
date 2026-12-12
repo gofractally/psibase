@@ -58,6 +58,30 @@ for (const scheme of ["light", "dark"]) {
             }
             await page.evaluate(k => go(k), at);
         }
+        // Rules r4: the settings line, the edge and the speed limits in every frame, the orders table with the lock.
+        if (id.startsWith("r4-")) {
+            if (!(await page.locator("#switches").textContent()).includes("RULES r4")) fail(`${id}: the settings line does not state rules r4`);
+            const r4 = await page.evaluate(() => ({ every: run.frames.every(f => f.r4 && f.r4.lo < f.r4.avg && f.r4.avg < f.r4.hi), inside: run.frames.every(f => f.price > f.r4.lo * 0.5 && f.price < f.r4.hi * 2), locked: run.frames.findIndex(f => f.r4.orders.some(o => o[5])), lend: run.frames.some(f => f.r4.orders.some(o => o[4])), plain: run.frames.some(f => f.r4.orders.some(o => !o[4])), refused: run.frames.some(f => f.refused && /locked/.test(f.refused)), edge: run.frames.some(f => f.sides.some(s => s.maint != null)), limits: document.querySelectorAll('#main path[stroke-dasharray]').length }));
+            if (!r4.every || !r4.inside) fail(`${id}: the average and the speed limits are missing or not around the price`);
+            if (!r4.edge) fail(`${id}: no edge is drawn`);
+            if (r4.limits < 3) fail(`${id}: the speed limits are not drawn`);
+            if (id !== "r4-jump-revert") {
+                if (!r4.lend || r4.locked < 0) fail(`${id}: no lendable order is ever locked`);
+                await page.evaluate(k => go(k), r4.locked);
+                const t = await page.locator("#orders").textContent();
+                if (!/LOCKED: refused/.test(t) || !/LENDABLE/.test(t) || !/The average the trigger uses/.test(t)) fail(`${id}: the orders panel is incomplete: ${t.slice(0, 160)}`);
+                await page.screenshot({ path: path.join(shots, `${prefix}${id}-locked-${scheme}.png`), fullPage: true });
+                await page.evaluate(k => go(k), at);
+            }
+            if ((id === "r4-locked-maker" || id === "r4-tiny-relay") && !r4.refused) fail(`${id}: no cancel is refused by the lock`);
+            if ((id === "r4-locked-maker" || id === "r4-crash") && !r4.plain) fail(`${id}: no order that does not lend`);
+            if (id !== "r4-locked-maker" && id !== "r4-jump-revert" && !(await page.evaluate(() => run.frames.some(f => f.rq && f.rq.cont)))) { /* the continuous queue is in the two redemption scenarios only */ }
+            if (["r4-tiny-relay", "r4-run-on-pool"].includes(id)) {
+                const i = await page.evaluate(() => { const i = run.frames.findIndex(f => f.rq && f.rq.cont && f.rq.pending > 0); if (i >= 0) go(i); return i; });
+                if (i < 0 || !/Redemption is continuous/.test(await page.locator("#pendnote").textContent()) || !/one payout pays at most/.test(await page.locator("#pending").textContent())) fail(`${id}: the continuous queue panel is missing`);
+                await page.evaluate(k => go(k), at);
+            }
+        }
         const where = await page.locator("#where").textContent();
         await page.screenshot({ path: path.join(shots, `${prefix}${id}-${scheme}.png`), fullPage: true });
         console.log(`${scheme} ${id}: ${frames} steps, shot at ${where}`);

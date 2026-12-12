@@ -1,0 +1,53 @@
+THE LENDER LOCK: HOW LONG, AND WHAT FREES IT (rules r4 default). After every action of random runs, a cancel of every lendable order is tried on a copy. A SPELL is the time one order's cancel stays refused. Times are the generator's (most blocks seconds apart, some hours or days), so the count of actions is given too.
+
+usual mix, 60 seeds x 4000 actions: 1110693 order-states probed, 29751 locked (2.7%); cancels and moves the runs themselves had refused by the lock: 603.
+  3674 spells ended. Length in days: median 0.000, 90th percentile 0.20, 99th 21.3, longest 40.0. In actions of the whole market: median 8, 90th 28, 99th 60, longest 122. Still locked at the end of a run: 16 (longest so far 1.0 days, 33 actions).
+  | what ended the spell | spells | longest (days) |
+  |---|---|---|
+  | other lendable depth arrived | 1740 | 35.0 |
+  | the order was filled (it bought the collateral at its own price) | 817 | 40.0 |
+  | a borrower repaid | 410 | 35.1 |
+  | time alone (the average moved) | 155 | 31.0 |
+  | relay equity was added | 143 | 8.1 |
+  | its maker moved it toward the market | 128 | 15.1 |
+  | another action | 120 | 21.2 |
+  | the level it backed was covered (interest, a price move, thinning or a trade) | 120 | 35.2 |
+  | a borrower added collateral | 41 | 6.0 |
+
+cancel storms, 30 seeds x 4000: 147690 order-states probed, 13517 locked (9.2%); cancels and moves the runs themselves had refused by the lock: 1393.
+  1715 spells ended. Length in days: median 0.000, 90th percentile 0.17, 99th 25.0, longest 44.1. In actions of the whole market: median 8, 90th 27, 99th 61, longest 172. Still locked at the end of a run: 8 (longest so far 0.0 days, 12 actions).
+  | what ended the spell | spells | longest (days) |
+  |---|---|---|
+  | other lendable depth arrived | 748 | 38.1 |
+  | the order was filled (it bought the collateral at its own price) | 464 | 40.0 |
+  | a borrower repaid | 161 | 44.1 |
+  | its maker moved it toward the market | 102 | 1.1 |
+  | relay equity was added | 71 | 10.3 |
+  | time alone (the average moved) | 70 | 1.2 |
+  | the level it backed was covered (interest, a price move, thinning or a trade) | 52 | 38.0 |
+  | another action | 32 | 3.1 |
+  | a borrower added collateral | 15 | 1.1 |
+
+long gaps (days to years between blocks), 30 seeds x 4000: 394356 order-states probed, 18892 locked (4.8%); cancels and moves the runs themselves had refused by the lock: 335.
+  2520 spells ended. Length in days: median 254.074, 90th percentile 4937.08, 99th 10751.6, longest 27298.2. In actions of the whole market: median 9, 90th 27, 99th 56, longest 105. Still locked at the end of a run: 10 (longest so far 8472.0 days, 31 actions).
+  | what ended the spell | spells | longest (days) |
+  |---|---|---|
+  | the order was filled (it bought the collateral at its own price) | 888 | 17500.1 |
+  | other lendable depth arrived | 776 | 16671.1 |
+  | the level it backed was covered (interest, a price move, thinning or a trade) | 407 | 27298.2 |
+  | a borrower repaid | 129 | 11345.0 |
+  | time alone (the average moved) | 111 | 6106.1 |
+  | another action | 90 | 7433.3 |
+  | its maker moved it toward the market | 64 | 12477.8 |
+  | relay equity was added | 35 | 7777.1 |
+  | a borrower added collateral | 20 | 15139.0 |
+
+A QUIET MARKET: alice owes A at the lowest level she is admitted at, bob 0.75 A far above, dave's lendable bid of 2 A rests 2% under the price and alice stands on it. Nobody acts for three years (one block a day). When is dave's cancel first accepted?
+  | A | debt / relay | rate after 30 days | dave free after | what freed him | alice's debt covered by then | dave's bid left |
+  |---|---|---|---|---|---|---|
+  | 1000000 | 1.8% | 0.5% | not in 3 years | nothing | 190019 | 2000000 |
+  | 2000000 | 3.5% | 0.5% | not in 3 years | nothing | 0 | 4000000 |
+  | 5000000 | 8.8% | 0.5% | not in 3 years | nothing | 0 | 10000000 |
+  | 10000000 | 17.5% | 500.0% | 1086 days | interest carried alice to the edge and her covers shrank her | 21170183 | 8640 |
+  | 20000000 | 35.0% | 500.0% | 62 days | his bid was filled by alice's covers | 42106172 | 0 |
+  The lock has NO bound of its own. What frees a lender: the borrowers it backs repaying or adding collateral; their being covered (by a price move, by interest, by the relay thinning); other lendable depth arriving inside their lines; its order being filled; or moving it toward the market until it is filled. Where borrowing is under the rate's target (10.6% of the relay) the rate FALLS to its floor and nothing but the borrower ends the lock; above the target the rate climbs to its ceiling and interest carries the weakest level into the edge within weeks, which fills or frees the lender.

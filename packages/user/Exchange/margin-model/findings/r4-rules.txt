@@ -1,0 +1,42 @@
+STAGE 1. THE LENDER LOCK. Relay 100,000,000 / 100,000,000. Alice owes 20,000,000 quote at the lowest level she is admitted at; dave rests a bid of 30,000,000 quote 5% under the price; bob then borrows 15,000,000 quote far above.
+  Dave's bid NOT lendable: it is counted nowhere. Bob's borrow puts alice past the edge: 8314209 of her debt is covered (41.6% of her level, minimum cover) for 8722578 base, at her own cost; nothing is charged to bob. Dave's cancel: accepted.
+  Dave's bid LENDABLE: nobody is covered. The edge: 30000000 of the debt stands on orders, 5000000 on the relay's curve. Dave's cancel is REFUSED (cancel: locked: without this order the edge would pass a borrower's line); nothing is charged, his wallet and order are as they were.
+  Moving it toward the market (tick -56 to -48): accepted. Moving it 60% under the price (beyond alice's line): REFUSED.
+  One day of interest on 35,000,000 at 5%: dave (inside the edge) is credited 3082; mallory's lendable bid 60% under the price (beyond the edge) 0; relay equity 1712 (its 25% and the relay's own lending).
+  After bob repays, dave's cancel is accepted and returns exactly 30,000,000 quote: nothing charged, nothing filled.
+
+  Own orders: alice's own lendable bid of 30,000,000 above dave's does not back her debt (dave stays locked) and earns nothing on it; she may cancel it.
+
+STAGE 2. LEVEL CAPACITY beside the debt limit. Capacity of a level at ratio m over the relay's price: (m - 1) / (2m) of the relay's reserve of the debt token.
+  | ratio level | m | capacity | creation bound alone admits | debt limit (0.5) |
+  |---|---|---|---|---|
+  | 10 | 1.105 | 2175292 | 2175292 | 50000000 |
+  | 16 | 1.173 | 5051512 | 5051512 | 50000000 |
+  | 26 | 1.295 | 9661925 | 9661925 | 50000000 |
+  | 46 | 1.580 | 18218077 | 18218077 | 50000000 |
+  | 86 | 2.353 | 28750121 | 32973814 | 50000000 |
+  | 126 | 3.503 | 35723144 | 45070860 | 50000000 |
+  Alice fills level 16 with 5056222. Bob's 100,000 at the same level: borrow: below the creation bound. The lowest level that takes it: 18. Nobody is covered for the cap alone.
+
+STAGE 3. THE TRIGGER BY DEPTH, the relay's part at the average.
+  Alice owes 20,000,000 at her lowest level, no orders. Mallory sells 50,000,000 base: 2592689 of it trades, the relay stops at its speed limit (price 0.9512), 47407311 is left unfilled; NOBODY is covered. Under rules r3 this trade stopped at alice's level or made mallory the displacer.
+  She keeps selling to the limit every 300 s for 4 hours: the average follows, and alice is covered by minimum cover as her line is reached: first after 300 s, 27 covers, 20000103 of her 20,000,000 in all; price now 0.2215; she still owes 0.
+
+  MINIMUM COVER, exact ratio. Alice owes 20,000,000 at level 52 (collateral 33553779). Bob borrows 2,000,000 above her. Her level is covered by 8.304%: 1660729 of debt for 1690464 base (penalty 1691 to relay equity). What is left stays at level 52 with its ratio raised from 1.677689 to 1.737344 base per quote, exact (not rounded to the 2% ratio grid): she owes 18339272 on 31861623 of collateral. Under rules r3 the same small action could not be made at all at the edge (the remainder was rounded down to the grid).
+  The fallback (whole level, setting r4-whole-level) covers all 20000000 for 25025000 base on the same action.
+
+  PENALTY, penalty 0.1% (default): alice owes 5,000,000 and has spent the loan. Being covered whole costs her 273691 (slippage, the taker fee, the penalty); buying the quote back herself at the base fee and repaying costs her 268427. (With the speed limit on she cannot buy it back in one order at all: 5% of the pool is past the limit. A cover is exempt.)
+  PENALTY, no penalty: alice owes 5,000,000 and has spent the loan. Being covered whole costs her 268422 (slippage, the taker fee, the penalty); buying the quote back herself at the base fee and repaying costs her 268427. (With the speed limit on she cannot buy it back in one order at all: 5% of the pool is past the limit. A cover is exempt.)
+
+  THE TRIGGER AT THE AVERAGE AS WRITTEN (setting r4-trigger-average): three longs of 10,000,000 on neighbouring levels, no orders, five quiet years, one action a year. As written: 3 covers, 25927921 of debt, and 961913 of collateral SHORT (relay equity's loss): each cover takes quote out of the real relay, the average does not move, and the next level is held against a relay that is no longer there. With a cover carrying the average with it (the model's default): 11 covers, 18491289 of debt, short 0. With the relay valued at the worse of spot and average: 11 covers, short 0.
+
+STAGE 4. THE RELAY'S DISCIPLINE.
+  SPEED LIMIT (5% from the slow average): a purchase with 30,000,000 quote trades 2592689 and leaves 27407311 unfilled; the relay's price stops at 1.0513. Fees 61313, of which surcharge 58728.
+  The same with dave's ask of 5,000,000 base resting 5% above the price: the relay stops at its limit and the order beyond it fills (5000000 base from the book).
+  NO FREE LEG: selling the 2468879 base straight back (toward the average) pays the base fee: 2469 (0.100% of the trade), surcharge 0. The round trip costs mallory 63783.
+  NO CHASE: alice's 20,000,000 is covered whole; the relay's price goes from 1.0000 to 0.6400. A buyer of base right after (the reversal):
+    at once: pays 1.0096 quote per base for 990525 base (the curve alone would give it at about 0.6503); 360000 of the 1000000 paid goes to relay equity above the base fee.
+    after 900 s: pays 0.6486 quote per base for 1541685 base (the curve alone would give it at about 0.6561); 0 of the 1000000 paid goes to relay equity above the base fee.
+    after 1800 s: pays 0.6486 quote per base for 1541685 base (the curve alone would give it at about 0.6561); 0 of the 1000000 paid goes to relay equity above the base fee.
+    after 3600 s (the window): pays 0.6486 quote per base for 1541685 base (the curve alone would give it at about 0.6561); 0 of the 1000000 paid goes to relay equity above the base fee.
+

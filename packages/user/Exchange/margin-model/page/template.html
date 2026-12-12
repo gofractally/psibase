@@ -109,6 +109,7 @@ ul.ev li.hot::marker { color: var(--event); }
         <span><i class="dot" style="background:var(--long)"></i>long ratio level</span>
         <span><i class="dot" style="background:var(--short)"></i>short ratio level</span>
         <span><i class="dot" style="background:var(--event);border-radius:0;transform:rotate(45deg)"></i>liquidation batch, at its one price</span>
+        <span><i class="dash" style="border-color:var(--ink3)"></i>rules r4: the relay's speed limits around the average; the solid long and short lines are then THE EDGE and a dot is a level's LINE</span>
       </div>
       <svg id="main" viewBox="0 0 760 380" role="img" aria-label="Relay price and liquidation lines over the run"></svg>
     </div>
@@ -136,6 +137,7 @@ ul.ev li.hot::marker { color: var(--event); }
       <div class="note" id="pendnote">Shares under notice, when they leave, and where the maintenance lines will then be with today's reserves, band and debt. A long between "now" and "then" is alive today and covered at that hour unless it adds collateral.</div>
       <div id="pending" style="overflow-x:auto"></div>
       <div id="limits" class="note" style="margin-top:6px"></div>
+      <div id="orders" style="overflow-x:auto;margin-top:8px"></div>
       <h2 style="margin-top:10px">What happened at this step</h2>
       <ul class="ev" id="events"></ul>
     </div>
@@ -164,7 +166,7 @@ const M = { l: 52, r: 112, t: 10, b: 30, w: 760, h: 380 };
 function yScale(frames) {
   // A log price axis that holds the relay price and whatever lines and levels are near it.
   let lo = Infinity, hi = 0;
-  for (const f of frames) for (const v of [f.price, f.bid, f.ask, f.slow, f.fast, f.out]) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (const f of frames) for (const v of [f.price, f.bid, f.ask, f.slow, f.fast, f.out, f.r4 && f.r4.lo, f.r4 && f.r4.hi]) if (v != null && v !== false) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   const near = v => v != null && v > lo / 4 && v < hi * 4;
   let a = lo, b = hi;
   for (const f of frames) {
@@ -235,10 +237,13 @@ function drawMain() {
   line(f => f.out, "ink", false, "outside price", 1);
   line(f => f.slow, "ink2", true, "slow average", 1.2);
   line(f => f.fast, "ink3", true, "fast average", 1.2);
+  const r4 = F.some(f => f.r4);
+  line(f => f.r4 ? f.r4.lo : null, "ink3", true, "speed limit", 1);
+  line(f => f.r4 ? f.r4.hi : null, "ink3", true, "speed limit", 1);
   line(f => f.sides[1].creation, "long", true, "longs: creation");
-  line(f => capL(f), "long", false, "longs: maintenance");
+  line(f => capL(f), "long", false, r4 ? "longs: the edge" : "longs: maintenance");
   line(f => f.sides[0].creation, "short", true, "shorts: creation");
-  line(f => capS(f), "short", false, "shorts: maintenance");
+  line(f => capS(f), "short", false, r4 ? "shorts: the edge" : "shorts: maintenance");
   line(f => f.price, "price", false, "relay price", 2);
   // direct labels at the right edge, pushed apart
   labels.sort((a, b) => a.y - b.y);
@@ -398,8 +403,18 @@ function drawStep() {
   drawSmall.place();
   $("events").innerHTML = f.ev.length ? f.ev.map(e => `<li class="${e.k === "batch" || e.k === "loss" ? "hot" : ""}">${esc(e.txt)}</li>`).join("") : `<li class="empty" style="list-style:none;margin-left:-18px">Nothing beyond the action itself.</li>`;
   $("batches").querySelectorAll("tr.jump").forEach(tr => tr.classList.toggle("cur", +tr.dataset.i === cur));
+  // Rules r4: every resting order, whether it lends, whether it is inside the edge, whether its maker could leave now.
+  if (f.r4) {
+    const o = f.r4.orders;
+    $("orders").innerHTML = `<h2>Orders, the edge and the lock (rules r4)</h2><div class="note">The average the trigger uses: ${px(f.r4.avg)}. The relay trades between ${px(f.r4.lo)} and ${px(f.r4.hi)} (its speed limit); a small buy pays ${(f.feeBuy / 1e4).toFixed(2)}%, a small sell ${(f.feeSell / 1e4).toFixed(2)}%.${f.r4.nc[1] != null ? ` After a cover a buyer of base pays as if the price were ${px(f.r4.nc[1])}.` : ""}${f.r4.nc[0] != null ? ` After a cover a seller of base is paid as if the price were ${px(f.r4.nc[0])}.` : ""} Debt standing on orders: longs ${num(f.sides[1].band)}, shorts ${num(f.sides[0].band)}.</div>` +
+      (o.length ? `<table><thead><tr><th>maker</th><th>order</th><th>price</th><th>size</th><th>lends</th><th>inside the edge</th><th>cancel now</th></tr></thead><tbody>` + o.map(r => `<tr><td>${esc(r[0])}</td><td>${r[1] ? "bid" : "ask"}</td><td>${px(r[2])}</td><td>${num(r[3])}</td><td>${r[4] ? "LENDABLE" : "no"}</td><td>${r[4] ? (r[6] ? "yes: paid interest" : "beyond it: unpaid") : "-"}</td><td>${r[5] ? `<b style="color:var(--event)">LOCKED: refused</b>` : "free"}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty">No resting orders at this step.</div>`);
+  } else $("orders").innerHTML = "";
   const q = f.rq;
-  if (q) {
+  if (q && q.cont) {
+    $("pendnote").textContent = "Redemption is continuous: " + pct(q.limitPpm / 1e4) + " of the pool's shares per 24 hours, paid by the first action of each block for the time since the last payout (at most " + dur(q.cap) + "' worth), pro rata over everyone waiting. No moment, no cutoff. A deposit first takes over waiting shares.";
+    const rows = q.queue.map(r => `<tr><td>${esc(r[0])}</td><td>${num(r[1])}</td><td>${q.pending ? pct(r[1] / q.pending * 100) : "-"}</td><td>${num(r[3])} b, ${num(r[4])} q</td></tr>`).join("");
+    $("pending").innerHTML = `<div class="qsum">Waiting: <b>${num(q.pending)}</b> shares of ${num(f.shares)} · the rate: ${num(q.limit)} shares a day · one payout pays at most ${num(q.pays)}</div>` + (q.queue.length ? `<table><thead><tr><th>account</th><th>waiting</th><th>of queue</th><th>paid, not yet taken</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">Nobody is waiting at this step.</div>`) + `<div class="qsum">So far ${num(q.left)} shares have left and ${num(q.netted)} were taken over by deposits.</div>`;
+  } else if (q) {
     $("pendnote").textContent = "Redemption is rate limited: one moment a day, at most " + pct(q.limitPpm / 1e4) + " of the pool's shares leave at it, pro rata over everyone waiting; the rest carries over by itself. A deposit first takes over waiting shares (the reserves do not change). Amounts are at this step's reserves; the moment pays at the reserves it finds, after the covers of its step.";
     const head = `<div class="qsum"><b>Next moment in ${dur(Math.max(0, q.nextAt - f.t))}</b> · waiting: ${num(q.pending)} shares${q.waiting ? ` (+ ${num(q.waiting)} behind the cutoff)` : ""} of ${num(f.shares)} · today's ${pct(q.limitPpm / 1e4)}: ${num(q.limit)} shares · will be paid: <b>${num(q.pays)}</b> shares = ${num(q.paysAmt[0])} b + ${num(q.paysAmt[1])} q · carries over: <b>${num(q.carry)}</b>${q.days ? ` (about ${q.days} more day${q.days === 1 ? "" : "s"} at this pace)` : ""}</div>`;
     const rows = q.queue.map(r => `<tr><td>${esc(r[0])}</td><td>${num(r[1])}</td><td>${q.pending ? pct(r[1] / q.pending * 100) : "-"}</td><td>${num(r[2])}</td><td>${num(r[1] - r[2])}</td><td>${num(r[3])} b, ${num(r[4])} q</td></tr>`).join("");

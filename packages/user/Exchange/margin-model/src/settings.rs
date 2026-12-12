@@ -52,6 +52,24 @@ pub const SETTINGS: [&str; 48] = [
     "default",
 ];
 
+/// Rules revision 4: the default and its switches (searched by tests/r4_solvency.rs).
+pub const R4_SETTINGS: [&str; 14] = [
+    "default",
+    "r4-whole-level",
+    "r4-trigger-average",
+    "r4-trigger-worse-of-spot",
+    "r4-trigger-spot",
+    "r4-no-margin",
+    "r4-no-level-cap",
+    "r4-cap-cumulative",
+    "r4-no-speed-limit",
+    "r4-no-chase",
+    "r4-no-penalty",
+    "r4-grid-other",
+    "r4-fifo",
+    "r4-slow-relay",
+];
+
 pub fn setting(name: &str) -> Option<Params> {
     // Every older setting is a change to the daily-moment default it was recorded under.
     let d = Params::daily();
@@ -59,6 +77,22 @@ pub fn setting(name: &str) -> Option<Params> {
     let old = Params { redeem_rule: RedeemRule::Notice24h, debt_limit_ppm: 0, ..d.clone() };
     Some(match name {
         "default" => Params::default(),
+        // ---- rules revision 4: one switch each ----
+        "r4-whole-level" => Params { min_cover: false, ..Params::r4() },
+        "r4-trigger-average" => Params { trigger_ref: TriggerRef::Average, ..Params::r4() },
+        "r4-trigger-worse-of-spot" => Params { trigger_ref: TriggerRef::WorseOfSpotAndAverage, ..Params::r4() },
+        "r4-trigger-spot" => Params { trigger_ref: TriggerRef::Spot, ..Params::r4() },
+        "r4-no-margin" => Params { maint_margin_ppm: 0, ..Params::r4() },
+        "r4-no-level-cap" => Params { level_cap_ppm: 0, ..Params::r4() },
+        "r4-cap-cumulative" => Params { level_cap_cumulative: true, ..Params::r4() },
+        "r4-no-speed-limit" => Params { speed_ppm: 0, ..Params::r4() },
+        "r4-no-chase" => Params { nochase_window: 0, ..Params::r4() },
+        "r4-no-penalty" => Params { penalty_ppm: 0, ..Params::r4() },
+        // The price grid that is not the default's.
+        "r4-grid-other" => Params { grid: if Params::r4().grid == Grid::SigBits { Grid::Geometric } else { Grid::SigBits }, ..Params::r4() },
+        // The first numbers tried: a relay that keeps within 2% of an hour's average.
+        "r4-slow-relay" => Params { speed_ppm: 20_000, maint_margin_ppm: 22_000, nochase_window: 3_600, dir: DirFee { slow_window: 3_600, ..Params::r4().dir }, ..Params::r4() },
+        "r4-fifo" => Params { redeem_fifo: true, ..Params::r4() },
         // Rules revision 3 with continuous redemption: the default of stage 0.
         "r3-default" => Params::r3(),
         "redeem-fifo" => Params { redeem_fifo: true, ..Params::r3() },

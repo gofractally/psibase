@@ -1,0 +1,104 @@
+THE COST OF THE WALKS: price levels read and written per action, and the aligned pages of 8 and 16 levels they fall in (rules r4 default; the price grid of stage 5: N = 10 bits, D0 = 1%, K_MIN = 4). A page = the levels with the same exponent and the same mantissa once its low 3 (or 4) bits are dropped, per side of the book. WRITTEN: a level whose record changed. READ: the written levels, the best level a trade or cover stopped at, and the levels the edge walk reads for the lock and the trigger (none for a placement). Counters only; the model's behaviour is untouched.
+
+1. RANDOM STREAMS (40 seeds x 3000 draws; a thin book: 3 to 4 occupied levels a side on average).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 5462 | 4 / 7 / 10 / 25 / 39 / 15 / 0.2 | 97 / 3 / 0 / 0 / 0 / 0 / 0.0 | 5 / 14 / 20; 4 / 12 / 16; 4 / 10 / 15 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 16 / 140 |
+  | cancel | 5278 | 0 / 5 / 8 / 23 / 44 / 20 / 0.4 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 6 / 15 / 20; 5 / 13 / 18; 5 / 11 / 16 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 4507 / 771 |
+  | collateral | 2349 | 4 / 7 / 10 / 25 / 38 / 15 / 0.2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 5 / 14 / 19; 4 / 12 / 16; 4 / 10 / 14 | 0 / 0 / 1; 0 / 0 / 1; 0 / 0 / 1 | 0 / 0 / 1 |
+  | move | 1357 | 0 / 0 / 5 / 20 / 51 / 25 / 0.2 | 0 / 0 / 100 / 0 / 0 / 0 / 0.0 | 6 / 14 / 20; 6 / 12 / 16; 5 / 11 / 13 | 2 / 2 / 2; 2 / 2 / 2; 2 / 2 / 2 | 1197 / 1189 / 328 |
+  | other | 16597 | 8 / 8 / 11 / 24 / 36 / 13 / 0.2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 4 / 14 / 21; 4 / 12 / 16; 4 / 10 / 14 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | place | 19911 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 17488 / 0 / 2423 |
+  | repay | 2220 | 5 / 8 / 10 / 24 / 39 / 14 / 0.3 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 5 / 14 / 20; 4 / 12 / 18; 4 / 10 / 16 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | taker trade | 22515 | 4 / 7 / 10 / 24 / 39 / 16 / 0.3 | 25 / 56 / 11 / 6 / 3 / 0 / 0.0 | 5 / 14 / 21; 4 / 12 / 18; 4 / 11 / 16 | 1 / 6 / 13; 1 / 5 / 12; 1 / 5 / 12 | 0 / 11852 / 13783 |
+  | the block's first action (time step, covers, redemption slice) | 14694 | 3 / 7 / 9 / 23 / 41 / 17 / 0.2 | 38 / 53 / 7 / 1 / 1 / 0 / 0.0 | 5 / 15 / 25; 5 / 12 / 22; 4 / 11 / 16 | 1 / 3 / 17; 1 / 3 / 15; 1 / 3 / 12 | 3553 / 4227 / 3271 |
+
+2. RANDOM STREAMS WITH A MAKER'S LADDER (20 seeds x 3000 draws; one account keeps 14 lendable levels a side from 0.2% to 15% of the price, each 1% of the relay, replaced every 150 draws).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2728 | 3 / 5 / 7 / 17 / 29 / 32 / 8.7 | 98 / 2 / 0 / 0 / 0 / 0 / 0.0 | 7 / 24 / 35; 6 / 20 / 29; 5 / 15 / 20 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 9 / 59 |
+  | cancel | 4113 | 0 / 2 / 3 / 12 / 28 / 42 / 13.2 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 9 / 25 / 34; 7 / 21 / 29; 6 / 16 / 20 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 3034 / 1079 |
+  | collateral | 1207 | 3 / 5 / 6 / 16 / 31 / 30 / 8.8 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 7 / 23 / 35; 6 / 19 / 29; 5 / 15 / 21 | 0 / 0 / 1; 0 / 0 / 1; 0 / 0 / 1 | 0 / 0 / 1 |
+  | move | 710 | 0 / 0 / 3 / 10 / 34 / 39 / 13.9 | 0 / 0 / 100 / 0 / 0 / 0 / 0.0 | 9 / 24 / 31; 7 / 20 / 26; 6 / 16 / 19 | 2 / 2 / 2; 2 / 2 / 2; 2 / 2 / 2 | 486 / 540 / 394 |
+  | other | 8138 | 5 / 5 / 7 / 17 / 29 / 29 / 7.3 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 6 / 23 / 35; 5 / 18 / 27; 5 / 14 / 21 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | place | 21087 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 16211 / 0 / 4876 |
+  | repay | 1093 | 3 / 5 / 6 / 17 / 30 / 32 / 7.9 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 7 / 24 / 28; 6 / 18 / 24; 5 / 14 / 18 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | taker trade | 11505 | 2 / 4 / 6 / 16 / 29 / 32 / 10.8 | 21 / 52 / 12 / 7 / 4 / 3 / 0.1 | 7 / 26 / 38; 6 / 21 / 30; 5 / 16 / 23 | 1 / 13 / 20; 1 / 10 / 15; 1 / 8 / 14 | 0 / 11596 / 7641 |
+  | the block's first action (time step, covers, redemption slice) | 7339 | 2 / 4 / 6 / 15 / 31 / 33 / 9.5 | 35 / 54 / 8 / 2 / 1 / 1 / 0.0 | 7 / 25 / 35; 6 / 20 / 28; 5 / 15 / 20 | 1 / 6 / 17; 1 / 5 / 13; 1 / 4 / 11 | 1572 / 2738 / 2095 |
+
+3. PRICE PATH, oscillate +-3% (pool 10^9, 3600 one-second blocks; an arbitrageur each block it gains, a taker of 0.01% to 0.1% of the pool in half the blocks; a maker's ladder of 14 lendable levels a side, 1% of the pool each, replaced every 300 blocks; two longs of 3% of the pool).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 218 | 0 / 5 / 5 / 26 / 64 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 5 / 7 / 7; 4 / 5 / 5; 3 / 5 / 5 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 218 / 0 |
+  | place | 336 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 311 / 0 / 25 |
+  | taker trade | 772 | 0 / 0 / 0 / 11 / 89 / 0 / 0.0 | 94 / 6 / 0 / 0 / 0 / 0 / 0.0 | 6 / 7 / 8; 4 / 5 / 6; 3 / 5 / 5 | 0 / 1 / 1; 0 / 1 / 1; 0 / 1 / 1 | 0 / 4 / 45 |
+  | the block's first action (time step, covers, redemption slice) | 2602 | 0 / 0 / 0 / 10 / 90 / 0 / 0.0 | 93 / 7 / 0 / 0 / 0 / 0 / 0.0 | 6 / 8 / 12; 4 / 6 / 7; 3 / 5 / 5 | 0 / 1 / 5; 0 / 1 / 3; 0 / 1 / 2 | 0 / 68 / 131 |
+
+3. PRICE PATH, trend +30% (pool 10^9, 3600 one-second blocks; an arbitrageur each block it gains, a taker of 0.01% to 0.1% of the pool in half the blocks; a maker's ladder of 14 lendable levels a side, 1% of the pool each, replaced every 300 blocks; two longs of 3% of the pool).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 174 | 0 / 6 / 6 / 59 / 28 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 4 / 6 / 6; 3 / 4 / 4; 2 / 3 / 3 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 174 / 0 |
+  | place | 336 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 217 / 0 / 119 |
+  | taker trade | 1035 | 0 / 0 / 0 / 77 / 23 / 0 / 0.0 | 52 / 48 / 0 / 0 / 0 / 0 / 0.0 | 4 / 7 / 8; 3 / 4 / 5; 2 / 3 / 4 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 7 / 493 |
+  | the block's first action (time step, covers, redemption slice) | 2870 | 0 / 0 / 0 / 70 / 30 / 0 / 0.0 | 89 / 11 / 0 / 0 / 0 / 0 / 0.0 | 4 / 7 / 12; 3 / 4 / 7; 3 / 3 / 5 | 0 / 1 / 5; 0 / 1 / 3; 0 / 1 / 2 | 0 / 20 / 308 |
+
+3. PRICE PATH, jump +10% and hold (pool 10^9, 3600 one-second blocks; an arbitrageur each block it gains, a taker of 0.01% to 0.1% of the pool in half the blocks; a maker's ladder of 14 lendable levels a side, 1% of the pool each, replaced every 300 blocks; two longs of 3% of the pool).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 228 | 0 / 5 / 5 / 14 / 76 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 6 / 7 / 7; 3 / 4 / 4; 3 / 3 / 3 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 228 / 0 |
+  | place | 336 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 277 / 0 / 59 |
+  | taker trade | 633 | 0 / 0 / 0 / 23 / 77 / 0 / 0.0 | 73 / 27 / 1 / 0 / 0 / 0 / 0.0 | 6 / 7 / 8; 4 / 4 / 5; 3 / 3 / 4 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 6 / 172 |
+  | the block's first action (time step, covers, redemption slice) | 2440 | 0 / 0 / 0 / 12 / 88 / 0 / 0.0 | 96 / 4 / 0 / 0 / 0 / 0 / 0.0 | 7 / 7 / 16; 3 / 4 / 9; 3 / 3 / 6 | 0 / 1 / 10; 0 / 1 / 6; 0 / 1 / 4 | 0 / 17 / 101 |
+
+3. PRICE PATH, jump +10% and revert (pool 10^9, 3600 one-second blocks; an arbitrageur each block it gains, a taker of 0.01% to 0.1% of the pool in half the blocks; a maker's ladder of 14 lendable levels a side, 1% of the pool each, replaced every 300 blocks; two longs of 3% of the pool).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 226 | 0 / 5 / 5 / 16 / 74 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 6 / 7 / 7; 4 / 4 / 4; 3 / 4 / 4 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 226 / 0 |
+  | place | 336 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 284 / 0 / 52 |
+  | taker trade | 627 | 0 / 0 / 0 / 31 / 69 / 0 / 0.0 | 70 / 29 / 1 / 0 / 0 / 0 / 0.0 | 6 / 7 / 8; 4 / 4 / 5; 3 / 4 / 4 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 6 / 183 |
+  | the block's first action (time step, covers, redemption slice) | 2428 | 0 / 0 / 0 / 23 / 77 / 0 / 0.0 | 94 / 6 / 0 / 0 / 0 / 0 / 0.0 | 6 / 7 / 16; 4 / 4 / 10; 3 / 4 / 7 | 0 / 1 / 10; 0 / 1 / 6; 0 / 1 / 4 | 0 / 26 / 146 |
+
+3. PRICE PATH, crash: jump -30% and hold (pool 10^9, 3600 one-second blocks; an arbitrageur each block it gains, a taker of 0.01% to 0.1% of the pool in half the blocks; a maker's ladder of 14 lendable levels a side, 1% of the pool each, replaced every 300 blocks; two longs of 3% of the pool).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 2 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 167 | 0 / 35 / 16 / 5 / 44 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 2 / 7 / 7; 2 / 4 / 4; 2 / 3 / 3 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 167 / 0 |
+  | place | 336 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 270 / 0 / 66 |
+  | taker trade | 1244 | 0 / 38 / 48 / 1 / 12 / 0 / 0.0 | 39 / 59 / 2 / 0 / 0 / 0 / 0.0 | 2 / 7 / 8; 2 / 4 / 4; 2 / 3 / 3 | 1 / 2 / 2; 1 / 2 / 2; 1 / 2 / 2 | 0 / 27 / 751 |
+  | the block's first action (time step, covers, redemption slice) | 3141 | 0 / 35 / 41 / 0 / 24 / 0 / 0.0 | 98 / 2 / 0 / 0 / 0 / 0 / 0.0 | 2 / 7 / 15; 2 / 4 / 12; 2 / 3 / 10 | 0 / 1 / 14; 0 / 1 / 11; 0 / 1 / 9 | 0 / 62 / 54 |
+
+4. ATTACK STREAMS (the walked-down push and trade back against a ladder; a borrow above the weakest, the sale into the ladder and the ladder's cancels; 20 days of the relay thinning beside debt on a ladder, an arbitrageur every block).
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 4 | 50 / 0 / 0 / 0 / 0 / 50 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 13 / 14; 0 / 10 / 11; 0 / 8 / 9 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | cancel | 13 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 13 / 0 |
+  | other | 1 | 0 / 0 / 0 / 0 / 0 / 100 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 13 / 13 / 13; 10 / 10 / 10; 8 / 8 / 8 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | place | 84 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 81 / 0 / 3 |
+  | repay | 1 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | taker trade | 1 | 0 / 0 / 0 / 0 / 0 / 100 / 0.0 | 0 / 0 / 0 / 0 / 0 / 100 / 0.0 | 15 / 15 / 15; 12 / 12 / 12; 10 / 10 / 10 | 14 / 14 / 14; 11 / 11 / 11; 9 / 9 / 9 | 0 / 14 / 0 |
+  | the block's first action (time step, covers, redemption slice) | 2940 | 0 / 2 / 0 / 0 / 0 / 98 / 0.0 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 14 / 14 / 15; 11 / 11 / 12; 9 / 9 / 10 | 0 / 0 / 14; 0 / 0 / 11; 0 / 0 / 9 | 0 / 14 / 0 |
+
+THE PLAIN READING, all streams together (171842 actions; 122522 level writes: 34.2% created a level row, 33.5% emptied one, the rest changed one):
+  | rows per action | read: median / 99th / worst / mean | written: median / 99th / worst / mean | bytes rewritten per action, mean |
+  |---|---|---|---|
+  | one row per level | 4 / 20 / 38 / 4.97 | 1 / 5 / 20 / 0.71 | 29 |
+  | pages of 8 levels | 4 / 15 / 30 / 4.21 | 1 / 4 / 15 / 0.68 | 218 |
+  | pages of 16 levels | 3 / 12 / 23 / 3.62 | 1 / 3 / 14 / 0.66 | 420 |
+  A level record is taken as 40 bytes (what it holds, its share total, its lendable part, its price); a page rewrites all its slots, 320 or 640 bytes, when one level in it changes. With one row per level a created or emptied level is a row insert or delete; in a page it is a slot written in place (a page is inserted or deleted only when its first level comes or its last goes).
+
+ALL STREAMS BY ACTION KIND.
+  | action | count | levels READ: % of actions with 0 / 1 / 2 / 3-4 / 5-8 / 9-16 / more | levels WRITTEN: the same | read: levels, pages of 8, pages of 16 (median / 99th / worst) | written: levels, pages of 8, pages of 16 | level rows created / emptied / changed |
+  |---|---|---|---|---|---|---|
+  | borrow | 8204 | 4 / 6 / 9 / 22 / 35 / 21 / 3.0 | 97 / 2 / 0 / 0 / 0 / 0 / 0.0 | 5 / 21 / 35; 5 / 16 / 29; 4 / 13 / 20 | 0 / 1 / 2; 0 / 1 / 2; 0 / 1 / 2 | 0 / 25 / 199 |
+  | cancel | 10417 | 0 / 4 / 6 / 19 / 39 / 27 / 5.4 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 6 / 22 / 34; 5 / 18 / 29; 5 / 14 / 20 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 0 / 8567 / 1850 |
+  | collateral | 3556 | 4 / 6 / 9 / 22 / 36 / 20 / 3.1 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 5 / 21 / 35; 5 / 16 / 29; 4 / 13 / 21 | 0 / 0 / 1; 0 / 0 / 1; 0 / 0 / 1 | 0 / 0 / 2 |
+  | move | 2067 | 0 / 0 / 4 / 16 / 45 / 30 / 4.9 | 0 / 0 / 100 / 0 / 0 / 0 / 0.0 | 7 / 22 / 31; 6 / 18 / 26; 5 / 14 / 19 | 2 / 2 / 2; 2 / 2 / 2; 2 / 2 / 2 | 1683 / 1729 / 722 |
+  | other | 24736 | 7 / 7 / 10 / 22 / 34 / 18 / 2.5 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 5 / 20 / 35; 4 / 15 / 27; 4 / 12 / 21 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | place | 42762 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 0 / 100 / 0 / 0 / 0 / 0 / 0.0 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 1 / 1 / 1; 1 / 1 / 1; 1 / 1 / 1 | 35139 / 0 / 7623 |
+  | repay | 3314 | 4 / 7 / 8 / 22 / 36 / 20 / 2.8 | 100 / 0 / 0 / 0 / 0 / 0 / 0.0 | 5 / 20 / 28; 5 / 16 / 24; 4 / 12 / 18 | 0 / 0 / 0; 0 / 0 / 0; 0 / 0 / 0 | 0 / 0 / 0 |
+  | taker trade | 38332 | 3 / 7 / 9 / 22 / 37 / 19 / 3.4 | 28 / 53 / 10 / 5 / 3 / 1 / 0.0 | 5 / 21 / 38; 4 / 17 / 30; 4 / 13 / 23 | 1 / 9 / 20; 1 / 8 / 15; 1 / 6 / 14 | 0 / 23512 / 23068 |
+  | the block's first action (time step, covers, redemption slice) | 38454 | 1 / 6 / 8 / 20 / 42 / 20 / 1.9 | 62 / 33 / 4 / 1 / 0 / 0 / 0.0 | 6 / 19 / 35; 4 / 15 / 28; 3 / 12 / 20 | 0 / 3 / 17; 0 / 2 / 15; 0 / 2 / 12 | 5125 / 7172 / 6106 |

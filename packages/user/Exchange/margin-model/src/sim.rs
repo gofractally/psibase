@@ -164,7 +164,7 @@ pub fn arbitrage(m: &mut Market, acct: Acct, p_q32: u128, min_gain: i128) -> Opt
 pub fn best_arbitrage(m: &Market, acct: Acct, p_q32: u128, min_gain: i128) -> Option<(usize, u64, i128, Market)> {
     let mut best: Option<(i128, usize, u64, Market)> = None;
     for s in 0..2 {
-        let probe = (m.res[s] / 200_000).max(2);
+        let probe = (m.res[s] / 200_000).max(2).max(m.p.min_trade);
         match gain_of(m, acct, s, probe, p_q32) {
             Some((g, _)) if g > 0 => {}
             _ => continue,
@@ -290,7 +290,15 @@ pub fn drive(m: &mut Market, path: Path, n: u64, dt: u64, arb: Option<Acct>, tak
                 if stays {
                     *m = trial;
                     note(m, t, &mut o);
-                    o.taker_volume += vol;
+                    // Rules r4: an order may fill in part (the relay at its speed limit); the rest is volume lost.
+                    let part = if m.r4() { m.events.iter().find_map(|e| if let Event::Trade { amount: used, stopped, .. } = e { Some((*used, *stopped)) } else { None }) } else { None };
+                    if let Some((used, stopped)) = part {
+                        let lost = vol * stopped as i128 / (used + stopped).max(1) as i128;
+                        o.taker_volume += vol - lost;
+                        o.taker_lost_volume += lost;
+                    } else {
+                        o.taker_volume += vol;
+                    }
                     o.taker_cost += cost;
                 } else {
                     o.takers_left += 1;

@@ -1,0 +1,8 @@
+# setting: default
+# property: S4-short-by-rounding-dust-only
+# found: after covering everything the contract holds 1014 base but owes 0 to others and 1015 to the curve; losses carried 2, of which rounding dust 2
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+postlend 1 quote -3 100
+borrow 2 quote 40 24
+block 157680000
+poke 0

@@ -1,0 +1,17 @@
+# setting: r4-no-speed-limit
+# property: S2-at-average
+# found: committed orders and the relay at the reference price: quote debt 576544, 18954 of collateral short, 0 the market could not supply
+# start: gen::start(params, seed 14)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 10000, min_borrow: 10000, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: R4, slow_window: 600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: true }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 10000, fuel: 0, redeem_rule: Continuous, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false, redeem_slice: 1, redeem_gap_cap: 600, redeem_fifo: false, rules: R4, grid: SigBits, grid_n: 10, grid_d0_ppm: 10000, grid_kmin: 4, grid_symmetric: false, grid_octaves: 8, maint_margin_ppm: 55000, trigger_ref: AverageWithCovers, level_cap_ppm: 1000000, level_cap_cumulative: false, min_cover: true, penalty_ppm: 1000, speed_ppm: 0, nochase_window: 600, vol_twap: true }
+# replay: cargo run --release --bin replay -- <this file>
+seed 14
+trade 4 base 36861232 1
+trade 2 base 28432164 0
+block 1909
+postlend 0 base -1472 24376642
+trade 4 base 20199874 1
+equity 3 11092093
+borrow 4 base 29051061 -188
+trade 2 quote 18000527 1
+postlend 0 quote -1280 7005770
+borrow 2 quote 576544 186

@@ -1,0 +1,6 @@
+# setting: r4-no-speed-limit
+# property: S2-liquidate-all
+# found: liquidating every position at once: base debt, 19 of collateral short, 0 of debt the market could not supply
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+trade 1 quote 300 0

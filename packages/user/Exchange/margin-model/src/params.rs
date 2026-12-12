@@ -139,6 +139,43 @@ pub enum RefPrice {
     AverageStops,
 }
 
+/// Which rule set the market runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rules {
+    /// Revision 3 and its switches: the band, displacement, the cancel that pays.
+    R3,
+    /// Revision 4 (notes/exchange-rules-r4.md): the lender lock, the edge,
+    /// the trigger by depth at the average, the relay's discipline.
+    R4,
+}
+/// The prices a limit order may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grid {
+    /// Tick i is `(1 + tick_num/tick_den)^i`: the model's first grid.
+    Geometric,
+    /// A price has at most k significant binary digits; k = `grid_n` near
+    /// the slow average and one less per doubling of distance from it
+    /// (`grid_d0_ppm` the band with the full grid), never under `grid_kmin`.
+    /// Tick i is the i-th price with `grid_n` bits; checked at placement and at a move.
+    SigBits,
+}
+/// How the trigger values the relay's part of committed depth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerRef {
+    /// At the slow average (rules r4 section 5, as written). Kept as a
+    /// negative: a cover moves the real relay and not the average, so the
+    /// next cover is valued against reserves the relay no longer has.
+    Average,
+    /// At the slow average, and a cover carries the average with it: the
+    /// average moves by exactly what the cover moved the relay's price.
+    /// A trade still does not move it. The model's default.
+    AverageWithCovers,
+    /// At whichever of spot and the average gives the borrowers less depth.
+    WorseOfSpotAndAverage,
+    /// At spot (what revision 4 removes; kept to show why).
+    Spot,
+}
+
 pub const PPM: u128 = 1_000_000;
 pub const YEAR: u128 = 31_536_000;
 
@@ -312,6 +349,35 @@ pub struct Params {
     /// before the next gets anything. False: every pending request is
     /// filled by the same fraction in each slice (the default).
     pub redeem_fifo: bool,
+    // ---- rules revision 4 ----
+    pub rules: Rules,
+    pub grid: Grid,
+    pub grid_n: u32,
+    pub grid_d0_ppm: u64,
+    pub grid_kmin: u32,
+    /// Distance for the grid as max(p/s, s/p) - 1 instead of |p - s| / s.
+    pub grid_symmetric: bool,
+    /// Doublings of price the sig-bits table spans each way from 1.0.
+    pub grid_octaves: i32,
+    /// The maintenance margin inside a borrower's line, parts per million.
+    pub maint_margin_ppm: u64,
+    pub trigger_ref: TriggerRef,
+    /// Level capacity as a multiple (ppm) of `(m - 1) / (2m)` of the
+    /// relay's reserve of the debt token. 0: no capacity rule.
+    pub level_cap_ppm: u64,
+    /// The capacity binds the debt of every level at or below the ratio, not the level's own alone.
+    pub level_cap_cumulative: bool,
+    /// Minimum cover; false: a level past the edge is covered whole.
+    pub min_cover: bool,
+    /// The charge on the covered, of the collateral their cover sold, to relay equity.
+    pub penalty_ppm: u64,
+    /// The speed limit: the relay does not trade further than this from the slow average (ppm of price). 0: off.
+    pub speed_ppm: u64,
+    /// No chase: seconds over which the reversal side decays to the price a cover left. 0: off.
+    pub nochase_window: u64,
+    /// Volatility from the change of the time-weighted price of each
+    /// sample period, so a push counts by its duration.
+    pub vol_twap: bool,
 }
 
 impl Params {
@@ -323,7 +389,7 @@ impl Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Params::r3()
+        Params::r4()
     }
 }
 impl Params {
@@ -331,6 +397,27 @@ impl Params {
     /// continuous (the owner's ruling of 2026-12-12): the setting `r3-default`.
     pub fn r3() -> Params {
         Params { redeem_rule: RedeemRule::Continuous, ..Params::daily() }
+    }
+    /// Rules revision 4, with the numbers the sweeps propose.
+    pub fn r4() -> Params {
+        let d = Params::r3();
+        Params {
+            rules: Rules::R4,
+            grid: Grid::SigBits,
+            min_order: 10_000,
+            min_borrow: 10_000,
+            min_trade: 10_000,
+            dir: DirFee { mode: FeeMode::R4, route_fee_aware: true, slow_window: 600, ..d.dir.clone() },
+            maint_margin_ppm: 55_000,
+            trigger_ref: TriggerRef::AverageWithCovers,
+            level_cap_ppm: 1_000_000,
+            min_cover: true,
+            penalty_ppm: 1_000,
+            speed_ppm: 50_000,
+            nochase_window: 600,
+            vol_twap: true,
+            ..d
+        }
     }
     /// The default of note section 16: one redemption moment a day. The
     /// setting `redemption-daily-moment`; every older named setting is a
@@ -399,6 +486,22 @@ impl Params {
             redeem_slice: 1,
             redeem_gap_cap: 600,
             redeem_fifo: false,
+            rules: Rules::R3,
+            grid: Grid::Geometric,
+            grid_n: 10,
+            grid_d0_ppm: 10_000,
+            grid_kmin: 4,
+            grid_symmetric: false,
+            grid_octaves: 8,
+            maint_margin_ppm: 0,
+            trigger_ref: TriggerRef::Spot,
+            level_cap_ppm: 0,
+            level_cap_cumulative: false,
+            min_cover: false,
+            penalty_ppm: 0,
+            speed_ppm: 0,
+            nochase_window: 0,
+            vol_twap: false,
         }
     }
 }

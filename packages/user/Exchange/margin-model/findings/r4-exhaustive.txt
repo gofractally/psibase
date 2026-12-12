@@ -1,0 +1,25 @@
+exhaustive, setting default: relay 1000/1000, 3 accounts, least order 1; 462576 distinct states visited, 1500000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  dust-shortfall: 328 times; shortest 4 actions: 2 atom(s) short on a borrow cover of 7 base (allowance 15)
+  lender-locked: 170 times; shortest 4 actions: cancel 1 base -24: cancel: locked: without this order the edge would pass a borrower's line
+exhaustive, setting r4-whole-level: relay 1000/1000, 3 accounts, least order 1; 126414 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  lender-locked: 43 times; shortest 4 actions: cancel 1 base -24: cancel: locked: without this order the edge would pass a borrower's line
+exhaustive, setting r4-trigger-average: relay 1000/1000, 3 accounts, least order 1; 185845 distinct states visited, 600000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  dust-shortfall: 52 times; shortest 4 actions: 2 atom(s) short on a borrow cover of 10 base (allowance 15)
+  lender-locked: 64 times; shortest 4 actions: cancel 1 base -24: cancel: locked: without this order the edge would pass a borrower's line
+exhaustive, setting r4-no-margin: relay 1000/1000, 3 accounts, least order 1; 126395 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S4-short-by-rounding-dust-only: 79 times; shortest 4 actions: after covering everything the contract holds 1011 base but owes 0 to others and 1012 to the curve; losses carried 2, of which rounding dust 2
+  dust-shortfall: 156 times; shortest 4 actions: 2 atom(s) short on a interest cover of 49 quote (allowance 18)
+  lender-locked: 37 times; shortest 4 actions: cancel 1 base -24: cancel: locked: without this order the edge would pass a borrower's line
+exhaustive, setting r4-no-speed-limit: relay 1000/1000, 3 accounts, least order 1; 139168 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S2-liquidate-all: 5508 times; shortest 2 actions: liquidating every position at once: base debt, 19 of collateral short, 0 of debt the market could not supply
+  S2-loss-at-virtual-time-liquidation: 216 times; shortest 4 actions: interest batch on base debt 40: sold 71, collateral short 19, debt written off 0
+  S2-loss-in-displacement: 18 times; shortest 4 actions: borrow batch on base debt 40: sold 67, collateral short 17, debt written off 0
+  S4-drain-S1: 23 times; shortest 3 actions: after the last claim: cash-not-negative: the contract holds -8 quote
+  S4-drain-short: 193 times; shortest 2 actions: after covering everything the contract holds 19 quote but owes 1 to others and 20 to the curve; losses carried 19, of which rounding dust 0
+  S4-equity-not-redeemable: 4924 times; shortest 2 actions: after covering everything the contract holds 1352 quote but owes 0 to others and 1354 to the curve; losses carried 19, of which rounding dust 0
+  S4-short-by-rounding-dust-only: 175 times; shortest 3 actions: after covering everything the contract holds 1322 quote but owes 0 to others and 1323 to the curve; losses carried 18, of which rounding dust 18
+  dust-shortfall: 53 times; shortest 4 actions: 2 atom(s) short on a borrow cover of 7 base (allowance 15)
+  lender-locked: 45 times; shortest 4 actions: cancel 1 base -24: cancel: locked: without this order the edge would pass a borrower's line
+exhaustive, setting r4-grid-other: relay 1000/1000, 3 accounts, least order 1; 125041 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  dust-shortfall: 90 times; shortest 4 actions: 2 atom(s) short on a borrow cover of 7 base (allowance 15)
+  lender-locked: 37 times; shortest 4 actions: cancel 1 base -3: cancel: locked: without this order the edge would pass a borrower's line

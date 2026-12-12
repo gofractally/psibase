@@ -82,15 +82,52 @@ pub fn next_actions_in(m: &Market, r: &mut Rng, mix: Mix) -> Vec<Action> {
         return vec![Action::NewBlock { dt: 86_400 * (1 + r.n(3650)) }];
     }
     let mut v = next_actions_raw(m, r);
+    if m.r4() {
+        v = r4_adapt(m, r, v);
+    }
     if mix == Mix::Dust && r.chance(60) {
         for a in v.iter_mut() {
             match a {
-                Action::Trade { amount, .. } | Action::Post { amount, .. } | Action::Borrow { amount, .. } => *amount = 1 + r.n(300),
+                Action::Trade { amount, .. } | Action::Post { amount, .. } | Action::PostLend { amount, .. } | Action::Borrow { amount, .. } => *amount = 1 + r.n(300),
                 _ => {}
             }
         }
     }
     v
+}
+
+/// Rules r4: most orders lend, prices are on the grid, and some cancels are moves.
+fn r4_adapt(m: &Market, r: &mut Rng, v: Vec<Action>) -> Vec<Action> {
+    let mut out = vec![];
+    // Where this script's own orders were put, so that its cancel finds them.
+    let mut put: Vec<(Acct, usize, i32)> = vec![];
+    for a in v {
+        out.push(match a {
+            Action::Post { acct, hold, amount, .. } => {
+                // By distance from the price, whatever the grid: 0.05% to 30%, most of them near.
+                let ppm = match r.n(10) {
+                    0..=5 => 500 + r.n(20_000),
+                    6..=8 => 20_000 + r.n(80_000),
+                    _ => 100_000 + r.n(200_000),
+                };
+                let tick = m.tick_at(hold, ppm);
+                put.push((acct, hold, tick));
+                if r.chance(70) { Action::PostLend { acct, hold, tick, amount } } else { Action::Post { acct, hold, tick, amount } }
+            }
+            Action::Cancel { acct, hold, tick } => {
+                let tick = if m.order_size(acct, hold, tick).is_some() { tick } else { put.iter().find(|p| p.0 == acct && p.1 == hold).map_or(tick, |p| p.2) };
+                if r.chance(30) {
+                    let by = r.range(1, 8) as i32 * if r.chance(50) { 1 } else { -1 };
+                    let to = if (hold == QUOTE) == (by < 0) { m.grid_snap(hold, tick + by) } else { tick + by };
+                    Action::Move { acct, hold, from: tick, to }
+                } else {
+                    Action::Cancel { acct, hold, tick }
+                }
+            }
+            other => other,
+        });
+    }
+    out
 }
 
 fn next_actions_raw(m: &Market, r: &mut Rng) -> Vec<Action> {

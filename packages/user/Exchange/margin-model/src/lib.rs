@@ -14,6 +14,14 @@
 //!   form is the setting `redemption-24h-notice`. A debt limit against relay
 //!   equity is part of the default (`Params::debt_limit_ppm`).
 //!   Measured in tests/redemption*.rs and tests/debt_limit.rs.
+//! - RULES REVISION 4 (notes/exchange-rules-r4.md) is the default
+//!   (`Params::r4`, code in `model/r4.rs`): the lender lock, the edge, the
+//!   trigger by depth at the average, minimum cover with exact ratios, the
+//!   penalty, level capacity, the relay's discipline (speed limit, no
+//!   chase, a surcharge with no free leg), the sig-bits price grid, and
+//!   redemption paid continuously. Revision 3 is the setting `r3-default`;
+//!   one moment a day is `redemption-daily-moment`. Tests: tests/r4_*.rs;
+//!   results: findings/r4-*.txt.
 //! - `check`: S1 to S4 and the model's own rules, after every action.
 //! - `gen`: random runs from a seed, shrinking. `text`: actions as lines.
 //! - `record`: recorded runs for the page (the only floats).

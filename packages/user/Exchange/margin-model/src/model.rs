@@ -16,6 +16,9 @@ use crate::wide::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+mod r4;
+pub use r4::*;
+
 pub const BASE: usize = 0;
 pub const QUOTE: usize = 1;
 pub const MAX: u64 = (1 << 40) - 1;
@@ -90,6 +93,10 @@ pub enum Action {
     ClaimInterest { acct: Acct, token: usize },
     /// Take what the daily moments and deposits have paid this account's pending shares.
     ClaimRedeemed { acct: Acct },
+    /// Rules r4: a resting order that lends (it earns interest and is under the lender lock).
+    PostLend { acct: Acct, hold: usize, tick: i32, amount: u64 },
+    /// Rules r4: move an order to another price; toward the market always, away only if the lock allows.
+    Move { acct: Acct, hold: usize, from: i32, to: i32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +108,8 @@ pub struct BatchLevel {
     pub charge: u64,
     pub surplus: u64,
     pub shortfall: u64,
+    /// Rules r4: the penalty paid to relay equity on top of `charge`.
+    pub penalty: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Batch {
@@ -249,22 +258,48 @@ struct Detached {
     want: [u64; 2],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct PriceLevel {
     pub out: u64,
     pub shares: u128,
     pub makers: BTreeMap<Acct, u128>,
+    /// Rules r4: the makers whose order here is lendable.
+    pub lend: BTreeSet<Acct>,
+}
+impl std::hash::Hash for PriceLevel {
+    /// As the derived hash was before `lend` existed; the set only when used.
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.out.hash(h);
+        self.shares.hash(h);
+        self.makers.hash(h);
+        if !self.lend.is_empty() {
+            self.lend.hash(h);
+        }
+    }
 }
 impl PriceLevel {
     pub fn size_of(&self, shares: u128) -> u64 {
         muldiv(self.out as u128, shares, self.shares) as u64
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RatioLevel {
     pub units: u128,
     pub locked: u64,
     pub members: BTreeSet<Acct>,
+    /// Rules r4: the exact collateral per unit a minimum cover left the
+    /// level at (same scale as a tick's price). 0: the grid's ratio.
+    pub ratio: u128,
+}
+impl std::hash::Hash for RatioLevel {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.units.hash(h);
+        self.locked.hash(h);
+        self.members.hash(h);
+        if self.ratio != 0 {
+            self.ratio.hash(h);
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pos {
@@ -292,6 +327,16 @@ pub struct Debt {
 pub struct Market {
     pub p: Params,
     pub table: Arc<Vec<u128>>,
+    /// The ratio levels' grid: always geometric. The price table too, unless the grid is sig-bits.
+    pub rtable: Arc<Vec<u128>>,
+    /// Price ticks run from -pticks to +pticks.
+    pub pticks: i32,
+    /// Rules r4: the no-chase price per token a reversal sells.
+    pub nc: [Option<NoChase>; 2],
+    /// Rules r4: penalties paid by the covered; relay equity's, outside the curve, fp.
+    pub penalty: [u128; 2],
+    /// Rules r4: log2 price times seconds since the last volatility sample.
+    pub vol_acc: i128,
     pub names: Vec<String>,
     pub now: u64,
     pub block: u64,
@@ -352,7 +397,8 @@ pub struct Market {
 impl Market {
     pub fn genesis(p: Params, names: &[&str], wallets: &[[u64; 2]], lp: Acct, x: u64, y: u64) -> Market {
         let n = names.len();
-        let table = Arc::new(tick_table(p.tick_num, p.tick_den, p.ticks));
+        let rtable = Arc::new(tick_table(p.tick_num, p.tick_den, p.ticks));
+        let (table, pticks) = if p.grid == Grid::SigBits { (Arc::new(sig_table(p.grid_n, p.grid_octaves)), p.grid_octaves << (p.grid_n - 1)) } else { (rtable.clone(), p.ticks) };
         let debt = Debt {
             sd: 0,
             shares: 0,
@@ -367,6 +413,11 @@ impl Market {
         };
         let mut m = Market {
             table,
+            rtable,
+            pticks,
+            nc: [None, None],
+            penalty: [0, 0],
+            vol_acc: 0,
             names: names.iter().map(|s| s.to_string()).collect(),
             now: 0,
             block: 0,
@@ -427,6 +478,9 @@ impl Market {
             (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending, &self.rq).hash(&mut h);
             (&self.wallet, self.cash, &self.book, &self.debt, &self.claims, self.claims_paid).hash(&mut h);
             (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees, self.surcharge, self.avg, self.fuel_sink).hash(&mut h);
+            if self.r4() {
+                (self.nc, self.penalty, self.vol_acc).hash(&mut h);
+            }
             out = (out << 64) | h.finish() as u128;
         }
         out
@@ -435,10 +489,14 @@ impl Market {
     // ---------------------------------------------------------------- grid
 
     pub fn price(&self, tick: i32) -> u128 {
-        self.table[(tick + self.p.ticks) as usize]
+        self.table[(tick + self.pticks) as usize]
     }
-    fn tick_ok(&self, tick: i32) -> bool {
-        tick >= -self.p.ticks && tick <= self.p.ticks
+    /// The grid ratio of a ratio level.
+    pub fn rprice(&self, level: i32) -> u128 {
+        self.rtable[(level + self.p.ticks) as usize]
+    }
+    pub fn tick_ok(&self, tick: i32) -> bool {
+        tick >= -self.pticks && tick <= self.pticks
     }
     /// What an order level holding token `o` gives for `inp` of the other token (floor).
     pub fn lvl_out(&self, o: usize, tick: i32, inp: u64) -> u64 {
@@ -466,7 +524,7 @@ impl Market {
     }
     /// Collateral locked for `units` at ratio level `level` (ceiling).
     pub fn locked_for(&self, units: u128, level: i32) -> u64 {
-        muldiv_ceil(units, self.price(level), 1 << 64) as u64
+        muldiv_ceil(units, self.rprice(level), 1 << 64) as u64
     }
 
     // ---------------------------------------------------------------- bounds
@@ -480,7 +538,7 @@ impl Market {
         let pt = self.price(tick);
         match self.p.band_edge {
             BandEdge::RMin => {
-                let pj = self.price(*db.levels.keys().next().unwrap());
+                let pj = self.rprice(*db.levels.keys().next().unwrap());
                 let r = db.shares * pj; // ratio = r / (sd * 2^32)
                 let f = self.fee_factor();
                 if d == QUOTE {
@@ -524,16 +582,20 @@ impl Market {
     }
     /// ratio(level) * z^2 >= K, in the key-and-G form, for z > 0.
     fn bound(&self, d: usize, level: i32, z: i128) -> bool {
+        self.bound_ratio(d, self.ratio_of(d, level), z)
+    }
+    fn bound_ratio(&self, d: usize, ratio: u128, z: i128) -> bool {
         if z <= 0 {
             return false;
         }
         let db = &self.debt[d];
         let z2 = (z as u128) * (z as u128);
-        mul(db.shares * self.price(level), z2 * PPM) >= mul(self.k * self.fee_factor(), db.sd << FP)
+        mul(db.shares * ratio, z2 * PPM) >= mul(self.k * self.fee_factor(), db.sd << FP)
     }
     /// 1 + fee in parts per million where the bounds allow for the fee, else 1.
+    /// Rules r4: the penalty and the maintenance margin too.
     pub fn fee_factor(&self) -> u128 {
-        PPM + if self.p.fee_in_bounds { self.p.taker_fee_ppm as u128 } else { 0 }
+        PPM + if self.p.fee_in_bounds { self.p.taker_fee_ppm as u128 } else { 0 } + if self.r4() { (self.p.penalty_ppm + self.p.maint_margin_ppm) as u128 } else { 0 }
     }
     /// The creation bound: against the relay alone, sign condition first.
     pub fn creation_ok(&self, d: usize, level: i32) -> bool {
@@ -543,6 +605,9 @@ impl Market {
     /// The ratio levels of side `d` below the maintenance bound: relay plus
     /// band, less the level's own members' orders, sign condition first.
     pub fn failing_levels(&self, d: usize, relay_only: bool) -> Vec<i32> {
+        if self.r4() {
+            return self.r4_failing_levels(d);
+        }
         let db = &self.debt[d];
         if db.shares == 0 {
             return vec![];
@@ -593,7 +658,7 @@ impl Market {
     /// The greatest tick whose price is at or below the relay's spot price.
     pub fn spot_tick(&self) -> i32 {
         let (x, y) = (self.res[BASE] as u128, self.res[QUOTE] as u128);
-        let (mut lo, mut hi) = (-self.p.ticks, self.p.ticks);
+        let (mut lo, mut hi) = (-self.pticks, self.pticks);
         while lo < hi {
             let mid = (lo + hi + 1).div_euclid(2);
             if mul(self.price(mid), x) <= mul(y, PRICE_ONE) {
@@ -614,7 +679,7 @@ impl Market {
                 self.creation_ok(d, level)
             } else {
                 let z = self.res[d] as u128;
-                mul(self.price(level), z * z) >= mul(self.k, PRICE_ONE)
+                mul(self.rprice(level), z * z * PPM) >= mul(self.k * if self.r4() { self.fee_factor() } else { PPM }, PRICE_ONE)
             }
         };
         let (mut lo, mut hi) = (-(self.p.ticks / st), self.p.ticks / st);
@@ -712,7 +777,8 @@ impl Market {
     /// caller. Returns (out, relay in, relay out, book in, book out).
     fn route(&mut self, s: usize, net: u64) -> Result<[u64; 5], Refusal> {
         if self.dir_on() {
-            return self.route_dir(s, net);
+            let (r, left) = self.route_dir(s, net)?;
+            return if left > 0 { Err(Refusal("trade: no liquidity")) } else { Ok(r) };
         }
         let o = 1 - s;
         let (mut rem, mut out) = (net, 0u64);
@@ -784,6 +850,36 @@ impl Market {
         // seconds of chain time. The first boundary in the gap sees the
         // change since the last sample; the others see none.
         let s = d.vol_sample.max(1);
+        if self.p.vol_twap {
+            // The change of the TIME-WEIGHTED price of each sample period:
+            // a push counts by the time it stood. The price stood at `l`
+            // for the whole gap, so after two boundaries the change is zero.
+            let g = decay((d.vol_window / s).max(1));
+            let one: u128 = 1 << 64;
+            let mut t = self.now - dt;
+            let mut n = 0;
+            loop {
+                let nb = (t / s + 1) * s;
+                if nb > self.now {
+                    break;
+                }
+                if n == 2 {
+                    a.var = muldiv(a.var, pow_q64(g, self.now / s - t / s), one);
+                    t = self.now / s * s;
+                    break;
+                }
+                self.vol_acc += l as i128 * (nb - t) as i128;
+                let twap = (self.vol_acc / s as i128) as i64;
+                let r = (twap - a.last).unsigned_abs() as u128;
+                a.var = muldiv(a.var, g, one) + muldiv(r * r, one - g, one);
+                a.last = twap;
+                self.vol_acc = 0;
+                t = nb;
+                n += 1;
+            }
+            self.vol_acc += l as i128 * (self.now - t) as i128;
+            return;
+        }
         let boundaries = self.now / s - (self.now - dt) / s;
         if boundaries > 0 {
             let r = (l - a.last).unsigned_abs() as u128;
@@ -825,14 +921,15 @@ impl Market {
         let n = d.steps_per_dev.max(1) as i128;
         let sig = self.sigma_q32() as i128;
         match d.mode {
-            FeeMode::Flat => Sched { bands: vec![(0, f)] },
+            FeeMode::R4 => self.r4_schedule(s),
+            FeeMode::Flat => Sched { bands: vec![(0, f)], stop: None },
             FeeMode::B => {
                 // The trend: the fast average against the slow, in bands.
                 let gap = (self.avg.fast as i128 - self.avg.slow as i128) >> 16;
                 // Rising (fast above slow): buying base, that is selling quote, is the trend's side.
                 let on_side = gap != 0 && ((gap > 0) == (s == QUOTE));
                 let steps = (gap.unsigned_abs() as i128 * n / sig) as u64;
-                Sched { bands: vec![(0, if on_side { d.rate(f, 1, steps + 1) } else { f })] }
+                Sched { bands: vec![(0, if on_side { d.rate(f, 1, steps + 1) } else { f })], stop: None }
             }
             FeeMode::A => {
                 // Selling base lowers the price: charged below the slow
@@ -841,7 +938,7 @@ impl Market {
                 let slow = (self.avg.slow >> 16) as i128;
                 let lk = log2_q32(self.k) as i128;
                 let e0 = if s == BASE { lk - slow } else { lk + slow };
-                let mut sc = Sched { bands: vec![(0, 0)] };
+                let mut sc = Sched { bands: vec![(0, 0)], stop: None };
                 for j in 0..4096i128 {
                     let rate = d.rate(f, 2, j as u64 + 1);
                     let u = exp2_int((e0 + j * sig / n) >> 1, MAX as u128 + 1) as u64;
@@ -880,7 +977,9 @@ impl Market {
     /// band by band; a resting order's fill pays the flat base fee. Every
     /// piece rounds its fee up, so cutting an order in pieces never pays
     /// less. The fees are gathered in `tf` (base part, surcharge).
-    fn route_dir(&mut self, s: usize, gross: u64) -> Result<[u64; 5], Refusal> {
+    /// Also returned: what was left unfilled because the relay stood at
+    /// its speed limit and no order rested beyond (rules r4 only).
+    fn route_dir(&mut self, s: usize, gross: u64) -> Result<([u64; 5], u64), Refusal> {
         let o = 1 - s;
         let sched = self.schedule(s);
         let f = self.p.taker_fee_ppm as u128;
@@ -900,11 +999,15 @@ impl Market {
             let (u, v) = (self.res[s], self.res[o]);
             let (rate, end) = sched.at(u);
             let best = self.best(o);
-            let vlim = best.map(|t| self.v_lim_fee(o, t, rate)).unwrap_or(1);
+            let halted = sched.stop.map_or(false, |st| u >= st);
+            let vlim = if halted { v } else { best.map(|t| self.v_lim_fee(o, t, rate)).unwrap_or(1) };
             if v > vlim {
                 let mut target = ceil_div(self.k, vlim as u128);
                 if let Some(e) = end {
                     target = target.min(e as u128);
+                }
+                if let Some(st) = sched.stop {
+                    target = target.min(st as u128);
                 }
                 if target > u as u128 {
                     let (net, fee) = split(rem, target - u as u128, rate as u128);
@@ -938,10 +1041,11 @@ impl Market {
                     bo += o_amt;
                     self.tf[0] += fee;
                 }
+                None if halted => break,
                 None => return Err(Refusal("trade: no liquidity")),
             }
         }
-        Ok([out, ri, ro, bi, bo])
+        Ok(([out, ri, ro, bi, bo], rem))
     }
 
     /// The taker's side of a trade: `used` routed, the fee, `out` received.
@@ -1188,6 +1292,7 @@ impl Market {
         let mut refund = 0;
         if let Some(lvl) = self.book[h].get_mut(&tick) {
             if let Some(sh) = lvl.makers.remove(&acct) {
+                lvl.lend.remove(&acct);
                 refund = if lvl.makers.is_empty() { lvl.out } else { lvl.size_of(sh) };
                 lvl.out -= refund;
                 lvl.shares -= sh;
@@ -1204,9 +1309,22 @@ impl Market {
 
     // ---------------------------------------------------------------- positions
 
+    /// `leave`, and if the account was the last member of a level that
+    /// stands above its grid ratio (rules r4), the level is kept, empty,
+    /// for the caller to rejoin at once at the same ratio.
+    fn leave_keeping(&mut self, d: usize, acct: Acct, rejoin: i32) -> Option<Pos> {
+        let ratio = self.debt[d].pos[acct].and_then(|p| self.debt[d].levels.get(&p.level).map(|l| (p.level, l.ratio)));
+        let pos = self.leave(d, acct);
+        if let Some((level, ratio)) = ratio {
+            if ratio != 0 && level == rejoin && !self.debt[d].levels.contains_key(&level) {
+                self.debt[d].levels.insert(level, RatioLevel { ratio, ..RatioLevel::default() });
+            }
+        }
+        pos
+    }
     fn leave(&mut self, d: usize, acct: Acct) -> Option<Pos> {
         let pos = self.debt[d].pos[acct].take()?;
-        let locked = self.locked_for(pos.units, pos.level);
+        let locked = self.locked_at(d, pos.units, pos.level);
         let lvl = self.debt[d].levels.get_mut(&pos.level).unwrap();
         lvl.units -= pos.units;
         lvl.locked -= locked;
@@ -1219,7 +1337,7 @@ impl Market {
         Some(pos)
     }
     fn join(&mut self, d: usize, acct: Acct, level: i32, units: u128, capped: bool) -> Res {
-        let locked = self.locked_for(units, level);
+        let locked = self.locked_at(d, units, level);
         if self.wallet[acct][1 - d] < locked {
             return no("position: collateral funds");
         }
@@ -1236,7 +1354,11 @@ impl Market {
         Ok(())
     }
     fn level_ok(&self, level: i32) -> bool {
-        self.tick_ok(level) && level % self.p.ratio_stride == 0
+        level >= -self.p.ticks && level <= self.p.ticks && level % self.p.ratio_stride == 0
+    }
+    /// Rules r4: a level at its capacity takes no new debt.
+    fn cap_ok(&self, d: usize, level: i32) -> bool {
+        !self.r4() || self.level_cap(d, level).map_or(true, |c| self.level_debt(d, level, self.p.level_cap_cumulative) <= c)
     }
     fn do_borrow(&mut self, acct: Acct, d: usize, amount: u64, level: i32) -> Res {
         if amount < self.p.min_borrow || !self.level_ok(level) {
@@ -1250,7 +1372,7 @@ impl Market {
             return no("borrow: amount limit");
         }
         let n = if db.shares == 0 { amount as u128 * SHARE_UNIT } else { muldiv_ceil(fp(amount), db.shares, db.sd) };
-        let old = self.leave(d, acct).map_or(0, |p| p.units);
+        let old = self.leave_keeping(d, acct, level).map_or(0, |p| p.units);
         self.join(d, acct, level, old + n, true)?;
         let db = &mut self.debt[d];
         db.sd += fp(amount);
@@ -1263,6 +1385,9 @@ impl Market {
         if self.debt_limit(d).map_or(false, |l| self.limit_debt(d) > l) {
             return no("borrow: above the debt limit");
         }
+        if !self.cap_ok(d, level) {
+            return no("borrow: the level is at its capacity, pick a higher one");
+        }
         self.events.push(Event::Borrowed { acct, side: d, amount, level });
         Ok(())
     }
@@ -1274,11 +1399,17 @@ impl Market {
             Some(p) if p.level != level => p,
             _ => return no("level: no position, or already there"),
         };
+        // Down: to less collateral per unit (rules r4: a level may stand above its grid ratio).
+        let old = self.ratio_of(d, pos.level);
         self.leave(d, acct);
+        let down = if self.r4() { self.ratio_of(d, level) < old } else { level < pos.level };
         // The cap binds a withdrawal; adding collateral is always allowed.
-        self.join(d, acct, level, pos.units, level < pos.level)?;
-        if level < pos.level && !self.creation_ok(d, level) {
+        self.join(d, acct, level, pos.units, down)?;
+        if down && !self.creation_ok(d, level) {
             return no("withdraw: below the creation bound");
+        }
+        if down && !self.cap_ok(d, level) {
+            return no("withdraw: the level is at its capacity");
         }
         self.events.push(Event::Releveled { acct, side: d, from: pos.level, to: level });
         Ok(())
@@ -1298,7 +1429,11 @@ impl Market {
         if self.wallet[acct][d] < pay {
             return no("repay: funds");
         }
-        self.leave(d, acct);
+        if pos.units > n {
+            self.leave_keeping(d, acct, pos.level);
+        } else {
+            self.leave(d, acct);
+        }
         let db = &mut self.debt[d];
         db.sd -= removed;
         db.shares -= n;
@@ -1812,6 +1947,7 @@ impl Market {
         let add = self.interest_for(d, secs);
         self.debt[d].sd += add;
         let v = match self.p.catch_up_trigger {
+            _ if self.r4() => self.failing_levels(d, false),
             CatchUpTrigger::BreakEven => self.cannot_pay(d),
             CatchUpTrigger::Maintenance => {
                 // The maintenance bound, with break-even as the last guard.
@@ -1874,6 +2010,10 @@ impl Market {
             let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
             sets[d] = levels;
             rounds += 1;
+            if self.r4() {
+                self.r4_gap_cover(d, &sets[d], left, rounds > 4 * self.p.max_ratio_levels + 8);
+                continue;
+            }
             let part = self.p.partial_cover && self.p.catch_up_cover == CatchUpCover::Separate && rounds <= 4 * self.p.max_ratio_levels + 8;
             if part && self.minimum_cover_for_gap(d, &sets[d], left) {
                 continue;
@@ -1900,14 +2040,25 @@ impl Market {
         let rest = charged - cut;
         // Orders lend first, the relay the remainder: D_ext = min(SD, order cash).
         let order_cash: u128 = self.book[d].values().map(|l| fp(l.out)).sum();
-        let lenders = muldiv(rest, sd0.min(order_cash), sd0);
+        let r4_lend = if self.r4() { Some(self.r4_lenders(d, sd0)) } else { None };
+        let lenders = muldiv(rest, r4_lend.as_ref().map_or(sd0.min(order_cash), |x| x.0), sd0);
         // Who in the band is paid: not the accounts that owe on this side.
         let mut paid = 0u128;
         let mut credits: Vec<(Acct, u128)> = vec![];
+        if let Some((_, sizes)) = &r4_lend {
+            // Rules r4: the lendable orders inside the edge, equally by size.
+            let total: u128 = sizes.iter().map(|(_, s)| *s as u128).sum();
+            if total > 0 {
+                for (m, s) in sizes {
+                    credits.push((*m, muldiv(lenders, *s as u128, total)));
+                }
+            }
+        }
         let ticks: Vec<i32> = self.book[d].keys().copied().filter(|t| self.in_band(d, *t)).collect();
         let ticks: Vec<i32> = if d == QUOTE { ticks.into_iter().rev().collect() } else { ticks };
         let eligible = |m: &Acct| self.debt[d].pos[*m].is_none();
         match self.p.pay_rule {
+            _ if r4_lend.is_some() => {}
             PayRule::BySize => {
                 let mut sizes: Vec<(Acct, u64)> = vec![];
                 for t in &ticks {
@@ -2023,7 +2174,11 @@ impl Market {
         } else {
             None
         };
-        self.plan(cause, None, relay_only, self.p.limit_cover, &after).expect("the time step is never refused");
+        if self.r4() {
+            self.r4_covers(cause, &after).expect("the time step is never refused");
+        } else {
+            self.plan(cause, None, relay_only, self.p.limit_cover, &after).expect("the time step is never refused");
+        }
         if let Some(usual) = usual {
             let extra: Vec<Event> = self.events.iter().filter_map(|e| if let Event::Batch(b) = e { Some(b.levels.iter().filter(|l| !usual.contains(&(b.side, l.tick))).map(|l| Event::LimitCover { side: b.side, tick: l.tick, debt: l.debt }).collect::<Vec<_>>()) } else { None }).flatten().collect();
             self.events.extend(extra);
@@ -2094,7 +2249,9 @@ impl Market {
             if want[d] == 0 {
                 continue;
             }
+            let l0 = self.lq();
             let (paid, got, fr, fo, fills) = self.buy_exact(d, want[d] - cross[d]);
+            self.nc_note(d, l0);
             // The cover's market order is a taker: its fee comes on top.
             fees[d] = self.fee_on(paid + if self.p.fee_on_crossed { cross[1 - d] } else { 0 });
             self.fees[1 - d] += fp(fees[d]);
@@ -2123,7 +2280,10 @@ impl Market {
                     muldiv_ceil(lv.debt as u128, sold[d] as u128, want[d] as u128) as u64
                 };
                 let pay = charge.min(lv.locked);
-                let (short, surplus) = (charge - pay, lv.locked - pay);
+                // Rules r4: the penalty, from what the cover leaves, to relay equity.
+                let penalty = if self.r4() { (ceil_div(charge as u128 * self.p.penalty_ppm as u128, PPM) as u64).min(lv.locked - pay) } else { 0 };
+                self.penalty[c] += fp(penalty);
+                let (short, surplus) = (charge - pay, lv.locked - pay - penalty);
                 let mut given = 0u64;
                 for (m, u) in &lv.members {
                     let part = muldiv(surplus as u128, *u, lv.units) as u64;
@@ -2137,7 +2297,7 @@ impl Market {
                     self.events.push(Event::Loss { token: c, amount: short, side: d, why: "a level's collateral did not pay its cover", bearer: "relay equity" });
                 }
                 collected += charge;
-                levels.push(BatchLevel { tick: lv.tick, units: lv.units, debt: lv.debt, collateral: lv.locked, charge, surplus, shortfall: short });
+                levels.push(BatchLevel { tick: lv.tick, units: lv.units, debt: lv.debt, collateral: lv.locked, charge, surplus, shortfall: short, penalty });
             }
             let mut owed = 0;
             if collected < sold[d] {
@@ -2312,7 +2472,7 @@ impl Market {
                 }
             }
             self.surplus_dust[c] += fp(rest - given);
-            levels.push(BatchLevel { tick: p.tick, units: p.covered, debt: p.debt, collateral: p.locked, charge, surplus: rest, shortfall: 0 });
+            levels.push(BatchLevel { tick: p.tick, units: p.covered, debt: p.debt, collateral: p.locked, charge, surplus: rest, shortfall: 0, penalty: 0 });
             moved.push((p.tick, to));
         }
         let mut owed = 0;
@@ -2570,6 +2730,7 @@ impl Market {
             Action::Poke { .. } => Ok(()),
             Action::Trade { acct, sell, amount, min_out } => self.do_trade(acct, sell, amount, min_out),
             Action::Post { acct, hold, tick, amount } => self.do_post(acct, hold, tick, amount),
+            Action::PostLend { .. } | Action::Move { .. } => no("only under rules r4"),
             Action::Cancel { acct, hold, tick } => self.do_cancel(acct, hold, tick, cancel_size),
             Action::Borrow { acct, debt, amount, level } => self.do_borrow(acct, debt, amount, level),
             Action::Repay { acct, debt, ppm } => self.do_repay(acct, debt, ppm),
@@ -2624,6 +2785,8 @@ impl Market {
             | Action::CancelRedeem { acct }
             | Action::TransferShares { acct, .. }
             | Action::ClaimRedeemed { acct }
+            | Action::PostLend { acct, .. }
+            | Action::Move { acct, .. }
             | Action::ClaimInterest { acct, .. } => Some(acct),
         }
     }
@@ -2656,6 +2819,13 @@ impl Market {
                 *self = snapshot;
                 return no("trade: below the least order");
             }
+        }
+        if self.r4() {
+            let r = self.apply_r4(a);
+            if r.is_err() {
+                *self = snapshot;
+            }
+            return r;
         }
         self.step();
         let mut cancel_size = 0;

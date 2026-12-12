@@ -1,0 +1,8 @@
+# setting: r4-whole-level
+# property: dust-shortfall
+# found: 2 atom(s) short on a interest cover of 49 quote (allowance 18)
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+postlend 1 quote -3 100
+borrow 2 quote 40 24
+block 157680000
+poke 0

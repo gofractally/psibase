@@ -27,7 +27,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         let locked: u64 = m.debt[1 - t].levels.values().map(|l| l.locked).sum();
         let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
         let assets = ((m.cash[t] as u128) << FP) + m.debt[t].sd + m.loss[t];
-        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t] + m.surcharge[t] + fp(m.rq.held[t]);
+        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t] + m.surcharge[t] + fp(m.rq.held[t]) + m.penalty[t];
         if assets != owed {
             return Err(format!("balance-sheet: {} assets {} != claims {}", tok(t), assets, owed));
         }
@@ -55,7 +55,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
                 match d.pos[*a] {
                     Some(p) if p.level == *j => {
                         u += p.units;
-                        c += m.locked_for(p.units, *j);
+                        c += m.locked_at(t, p.units, *j);
                     }
                     _ => return Err(format!("levels: member {a} of level {j} has no such position")),
                 }
@@ -75,7 +75,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
             return Err("caps: price levels".into());
         }
         for (tick, l) in &m.book[t] {
-            if l.out == 0 || l.makers.values().sum::<u128>() != l.shares || l.makers.values().any(|s| *s == 0) {
+            if l.out == 0 || l.makers.values().sum::<u128>() != l.shares || l.makers.values().any(|s| *s == 0) || l.lend.iter().any(|a| !l.makers.contains_key(a)) {
                 return Err(format!("book: level {tick} holding {}", tok(t)));
             }
         }
@@ -110,6 +110,15 @@ pub fn invariants(m: &Market) -> Result<(), String> {
 /// No position is below the maintenance bound. Written apart from the
 /// model's own test: ratio and reserve are rebuilt here from the parts.
 pub fn maintenance(m: &Market) -> Result<(), String> {
+    if m.r4() {
+        // Rules r4: no level's line is past the edge.
+        for d in 0..2 {
+            if let Some(j) = m.failing_levels(d, false).first() {
+                return Err(format!("maintenance: {} debt level {j} is past the edge after the action", tok(d)));
+            }
+        }
+        return Ok(());
+    }
     for d in 0..2 {
         let db = &m.debt[d];
         let Some(worst) = db.levels.keys().next() else { continue };
@@ -347,7 +356,7 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
         }
         Action::SetLevel { acct, debt, level } => {
             let was = before.debt[debt].pos[acct].map(|p| p.level);
-            if was.map_or(false, |w| level < w) && !m.creation_ok(debt, level) {
+            if was.map_or(false, |w| if m.r4() { m.ratio_of(debt, level) < before.ratio_of(debt, w) } else { level < w }) && !m.creation_ok(debt, level) {
                 f.hard = Some("creation: a withdrawal was admitted below the creation bound".into());
             }
         }
@@ -361,7 +370,7 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
                 batch = true;
                 let c = 1 - b.side;
                 let sum: u64 = b.levels.iter().map(|l| l.charge).sum();
-                let whole = b.levels.iter().all(|l| l.collateral + l.shortfall == l.charge + l.surplus);
+                let whole = b.levels.iter().all(|l| l.collateral + l.shortfall == l.charge + l.surplus + l.penalty);
                 if sum != b.charged || !whole || b.charged + b.displacer_paid < b.sold {
                     f.hard = Some("batch: the charges do not add up to what was sold".into());
                 }
@@ -401,6 +410,9 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
                 // A cancel pays in full at once: in cash, or where the cover
                 // it caused filled it, in the other token at its own price.
                 let filled = size - refund;
+                if m.r4() && filled > 0 {
+                    f.hard = Some("cancel: under rules r4 a cancel returns the whole order or is refused".into());
+                }
                 if filled > 0 && !batch {
                     f.hard = Some("cancel: paid less than the order without a cover having filled it".into());
                 }
@@ -419,6 +431,10 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
     // Between a new block and its first action the time step is still
     // owed; the simulations are made on states that have done it.
     if f.hard.is_some() || depth == Depth::Plain || m.step_due {
+        return f;
+    }
+    if m.r4() {
+        r4_checks(m, &mut f);
         return f;
     }
     // ---- S2, S3, S4: the simulations, after every action ----
@@ -479,4 +495,81 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
         }
     }
     f
+}
+
+/// Rules r4, "no default by construction": the committed orders and the
+/// relay at the reference price can buy all collateral at prices that
+/// repay all debt. The relay is set to the reserves the trigger values it
+/// at, every order that is not lendable is taken away, and everything is covered.
+pub fn s2_at_average(m: &Market) -> Option<String> {
+    let mut c = m.clone();
+    c.res = [c.ref_reserve(BASE) + 1, c.ref_reserve(QUOTE) + 1];
+    while (c.res[0] as u128) * (c.res[1] as u128) < c.k {
+        c.res[0] += 1;
+        c.res[1] += 1;
+    }
+    for h in 0..2 {
+        let ticks: Vec<i32> = c.book[h].keys().copied().collect();
+        for t in ticks {
+            let l = c.book[h].get_mut(&t).unwrap();
+            let out = l.lend_size(None);
+            let lend = l.lend.clone();
+            l.makers.retain(|a, _| lend.contains(a));
+            l.shares = l.makers.values().sum();
+            l.out = out;
+            if l.out == 0 || l.shares == 0 {
+                c.book[h].remove(&t);
+            }
+        }
+    }
+    c.force_cover_all();
+    for e in &c.events {
+        if let Event::Batch(b) = e {
+            let short: u64 = b.levels.iter().map(|l| l.shortfall).sum();
+            if short > b.dust_allowance || b.written_off > 0 {
+                return Some(format!("committed orders and the relay at the reference price: {} debt {}, {} of collateral short, {} the market could not supply", tok(b.side), b.bought + b.written_off, short, b.written_off));
+            }
+        }
+    }
+    None
+}
+
+/// S2 to S4 as rules r4 section 10 restates them.
+fn r4_checks(m: &Market, f: &mut Found) {
+    let (covered, bad) = s2_liquidate_all(m);
+    if let Some(e) = bad {
+        f.soft.push(("S2-liquidate-all", e));
+    }
+    if let Some(e) = s2_at_average(m) {
+        f.soft.push(("S2-at-average", e));
+    }
+    if let Some(e) = s4_equity_redeemable(&covered) {
+        f.soft.push(e);
+    }
+    if m.state_key() % 24 == 0 {
+        if let Err(e) = s4_drain(&covered) {
+            f.soft.push(e);
+        }
+    }
+    // S3: a cancel is free or refused. An order that is not lendable always leaves.
+    for h in 0..2 {
+        for (t, l) in &m.book[h] {
+            for a in l.makers.keys() {
+                let mut c = m.clone();
+                let act = Action::Cancel { acct: *a, hold: h, tick: *t };
+                let g = apply_checked(&mut c, &act, Depth::Plain);
+                if let Some(e) = g.hard {
+                    f.soft.push(("S3-cancel", format!("{act}: {e}")));
+                } else if let Some(why) = g.refused {
+                    if l.lend.contains(a) && why == LOCKED {
+                        f.soft.push(("lender-locked", format!("{act}: {why}")));
+                    } else {
+                        f.soft.push(("S3-cancel-refused", format!("{act}: {why}")));
+                    }
+                } else if c.wallet[*a][h] != m.wallet[*a][h] + l.size_of(l.makers[a]) || c.wallet[*a][1 - h] != m.wallet[*a][1 - h] {
+                    f.soft.push(("S3-cancel-not-whole", format!("{act}: the maker did not get exactly the order back")));
+                }
+            }
+        }
+    }
 }

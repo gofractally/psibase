@@ -290,11 +290,150 @@ fn fee_jump(mode: FeeMode, id: &str) -> String {
     let line = format!("relay equity ends {:+} against holding (fees {}, of which surcharge {})", eq - held, fees + sur, sur);
     println!("{id}: {line}");
     let (title, look) = match mode {
+        FeeMode::R4 => ("The same jump under the relay's discipline of rules r4", line.clone()),
         FeeMode::Flat => ("The fee as a spread: a 10% jump that reverts, FLAT fee (today's)", format!("The outside price (thin black line) jumps 10% at step 100 or so and comes back 50 minutes later. With the flat fee the band from bid to ask is 0.1% each side of the relay price and never changes; the arbitrageur brings the relay price to the outside price in the block of the jump, and again on the way back, paying 0.1% each time. Compare the next two scenarios: the same path and the same takers. Here {line}.")),
         FeeMode::A => ("The fee as a spread: the same jump, setting A (free towards the slow average, surcharged away)", format!("The band is one-sided: the side that moves the price towards the slow average (dashed) is free, the other pays 0.2% and more. At the jump the ask is 3% above the relay price (the cap), so the relay price stops 3% short of the outside price and stays there until the next 300-second sample makes the jump itself one deviation; then the ask falls back and the arbitrageur closes the gap. On the way back the fall is towards the average and free. Here {line}.")),
         FeeMode::B => ("The fee as a spread: the same jump, setting B (the trend's side surcharged, decaying)", format!("In the block of the jump nothing is different from the flat fee: the averages have not moved yet. Over the next blocks the fast average (dashed, grey) runs ahead of the slow one and the ask widens, whatever the relay price does; it narrows again as the slow average catches up, and the same happens to the bid after the fall. The surcharge is paid by the takers who buy in those minutes, not by the arbitrageur who took the jump. Here {line}.")),
     };
     r.finish(id, title, &look)
+}
+
+// ---------------------------------------------------------------- rules r4
+
+fn r4_market(p: Params, names: &[&str]) -> Recorder {
+    Recorder::new(Market::genesis(p, names, &vec![[1 << 39; 2]; names.len()], LP, 100_000_000, 100_000_000))
+}
+/// The arbitrageur's trade of this block at the outside price `pq` (Q32), or an action that does nothing.
+fn r4_arb(r: &mut Recorder, arb: Acct, pq: u128) {
+    let acted = match sim::best_arbitrage(&r.m, arb, pq, 0) {
+        Some((sell, amount, _, _)) => r.act(Action::Trade { acct: arb, sell, amount, min_out: 1 }),
+        None => false,
+    };
+    if !acted {
+        r.act(Action::Poke { acct: LP });
+    }
+}
+fn r4_lend(r: &mut Recorder, acct: Acct, hold: usize, ppm: u64, amount: u64) -> i32 {
+    let tick = r.m.tick_at(hold, ppm);
+    assert!(r.act(Action::PostLend { acct, hold, tick, amount }));
+    tick
+}
+
+fn r4_crash() -> String {
+    let mut r = r4_market(Params::default(), &["lp", "arbitrageur", "alice", "bob", "carol", "dave"]);
+    let (arb, alice, bob, carol, dave) = (1, 2, 3, 4, 5);
+    borrowers(&mut r, QUOTE, &[(alice, 6_000_000, 0), (bob, 6_000_000, 6), (carol, 6_000_000, 20)]);
+    r4_lend(&mut r, dave, QUOTE, 30_000, 5_000_000);
+    r4_lend(&mut r, dave, QUOTE, 80_000, 5_000_000);
+    let t = r.m.tick_at(QUOTE, 50_000);
+    r.act(Action::Post { acct: dave, hold: QUOTE, tick: t, amount: 5_000_000 });
+    let n = 300u64;
+    let offs = sim::Path::Trend { total: -25 }.offsets(200);
+    for t in 0..n {
+        let pq = sim::price_q32(1 << 32, offs[(t as usize).min(199)]);
+        r.outside = Some(pq as f64 / 4294967296.0);
+        r.block(30);
+        r4_arb(&mut r, arb, pq);
+    }
+    r.finish("r4-crash", "Rules r4: a crash", "The outside price (thin black line) falls 25% in 100 minutes and stays. The relay follows no faster than its speed limit lets it: the dashed limits ride the average (dashed), and the arbitrageur can only take the relay to the lower one each block. The longs' solid line is THE EDGE: where the lendable orders and the relay at the average hold as much as the debt. A dot is a level's line; when the edge reaches it the level is covered by the least amount that brings it back inside (a diamond each time), into the relay and into dave's two LENDABLE bids at dave's own prices. His third bid does not lend: it is counted nowhere and he may cancel it at any step. Watch the orders table under the queue: dave's lendable bids are LOCKED while a level stands on them.")
+}
+
+fn r4_locked_maker() -> String {
+    let mut r = r4_market(Params::default(), &["lp", "alice", "bob", "carol", "dave"]);
+    let (alice, bob, carol, dave) = (1, 2, 3, 4);
+    borrow(&mut r, alice, QUOTE, 20_000_000, 0);
+    let t = r4_lend(&mut r, dave, QUOTE, 50_000, 30_000_000);
+    let tc = r.m.tick_at(QUOTE, 30_000);
+    r.act(Action::Post { acct: carol, hold: QUOTE, tick: tc, amount: 5_000_000 });
+    borrow(&mut r, bob, QUOTE, 15_000_000, 30);
+    r.block(60);
+    r.act(Action::Cancel { acct: dave, hold: QUOTE, tick: t });
+    let far = r.m.tick_at(QUOTE, 600_000);
+    r.act(Action::Move { acct: dave, hold: QUOTE, from: t, to: far });
+    r.act(Action::Cancel { acct: carol, hold: QUOTE, tick: tc });
+    let near = r.m.tick_at(QUOTE, 20_000);
+    r.act(Action::Move { acct: dave, hold: QUOTE, from: t, to: near });
+    quiet(&mut r, 6, 3600);
+    r.act(Action::Cancel { acct: dave, hold: QUOTE, tick: near });
+    r.act(Action::Repay { acct: bob, debt: QUOTE, ppm: 1_000_000 });
+    r.act(Action::Cancel { acct: dave, hold: QUOTE, tick: near });
+    r.finish("r4-locked-maker", "Rules r4: a maker tries to leave while locked", "Alice borrows at the lowest level she is admitted at. Dave rests a LENDABLE bid 5% under the price; carol a bid that does not lend. Bob then borrows far above alice: without dave's bid alice would now be past the edge and covered; with it nobody is. Dave's cancel is REFUSED and so is moving his bid far away; nothing is charged for trying. Carol, who does not lend, leaves at once. Dave may always move TOWARD the market. Six quiet hours later he is still locked (and is being paid interest). When bob repays, the edge moves back inside alice's line without dave, and his cancel returns his whole order.")
+}
+
+fn r4_tiny_relay() -> String {
+    let p = Params { redeem_gap_cap: 14_400, ..Params::default() };
+    let mut r = r4_market(p, &["lp", "arbitrageur", "mallory", "carol", "mallory2"]);
+    let (arb, mallory, carol, m2) = (1, 2, 3, 4);
+    let t = r4_lend(&mut r, carol, QUOTE, 110_000, 60_000_000);
+    borrow(&mut r, mallory, QUOTE, 40_000_000, 0);
+    let all = r.m.eq[LP];
+    r.act(Action::RequestRedeem { acct: LP, shares: all });
+    for step in 0..6 * 45u64 {
+        r.block(14_400);
+        r4_arb(&mut r, arb, 1 << 32);
+        if step == 6 * 10 || step == 6 * 25 {
+            r.block(60);
+            r.act(Action::Trade { acct: m2, sell: QUOTE, amount: 90_000_000, min_out: 0 });
+            if r.m.order_size(carol, QUOTE, t).is_some() {
+                r.act(Action::Cancel { acct: carol, hold: QUOTE, tick: t });
+            }
+        }
+    }
+    r.finish("r4-tiny-relay", "Rules r4: the tiny-relay attack attempted", "The attack that took 39.6 million from the maker under rules r3: carol rests a bid of 60,000,000 (lendable here), mallory borrows 40,000,000 at the lowest level, the LP asks for everything. Each step is four hours (in this scenario one payout may stand for four hours, so that 45 days fit; the default is ten minutes) and the relay thins by 5% a day. On day 10 and on day 25 mallory's second account pushes the price as far as the relay will go and carol tries to cancel. The push moves the relay to its speed limit and no further, nobody is covered by it, and carol's cancel is either accepted whole or REFUSED: it is never charged. As the relay thins and interest climbs, mallory's level reaches the edge and is covered a little at each step, into the relay and into carol's bid at carol's price.")
+}
+
+fn r4_run_on_pool() -> String {
+    let p = Params { redeem_gap_cap: 14_400, ..Params::default() };
+    let mut r = r4_market(p, &["lp", "arbitrageur", "lp-b", "alice", "bob", "carol", "dave", "maker"]);
+    let (arb, lpb, alice, bob, carol, dave, maker) = (1, 2, 3, 4, 5, 6, 7);
+    r.act(Action::TransferShares { acct: LP, to: lpb, shares: 40_000_000 });
+    borrowers(&mut r, QUOTE, &[(alice, 8_000_000, 0), (bob, 8_000_000, 6), (carol, 8_000_000, 20)]);
+    borrow(&mut r, dave, BASE, 6_000_000, 4);
+    r4_lend(&mut r, maker, QUOTE, 30_000, 10_000_000);
+    r4_lend(&mut r, maker, QUOTE, 100_000, 10_000_000);
+    r4_lend(&mut r, maker, BASE, 40_000, 10_000_000);
+    r.block(3600);
+    let all = r.m.eq[LP];
+    r.act(Action::RequestRedeem { acct: LP, shares: all });
+    r.act(Action::RequestRedeem { acct: lpb, shares: 40_000_000 });
+    for _ in 0..6 * 40u64 {
+        r.block(14_400);
+        r4_arb(&mut r, arb, 1 << 32);
+    }
+    r.act(Action::ClaimRedeemed { acct: LP });
+    r.act(Action::ClaimRedeemed { acct: lpb });
+    r.finish("r4-run-on-pool", "Rules r4: a run on the pool, paid block by block", "Both holders of relay equity ask for all their shares. There is no daily moment: every step (four hours here; a payout may stand for at most four hours in this scenario) pays the queue its part of 5% a day, pro rata. The relay thins, the edge moves toward the borrowers' lines, and each level is covered by the least amount at the step that makes it due: many small diamonds, none at a time known a day ahead. The maker's lendable orders are locked while a level stands on them and are filled at their own prices by the covers.")
+}
+
+fn r4_jump_revert() -> String {
+    const ARB: Acct = 1;
+    const TAKER: Acct = 2;
+    let mut r = r4_market(Params::default(), &["lp", "arbitrageur", "taker", "alice"]);
+    borrow(&mut r, 3, QUOTE, 10_000_000, 0);
+    let n = 300u64;
+    let offs = sim::Path::JumpRevert { size: -10, hold: 100 }.offsets(n);
+    let mut rng = gen::Rng::new(11);
+    for t in 0..n {
+        let pq = sim::price_q32(1 << 32, offs[t as usize]);
+        r.outside = Some(pq as f64 / 4294967296.0);
+        r.block(30);
+        let mut acted = false;
+        if let Some((sell, amount, _, _)) = sim::best_arbitrage(&r.m, ARB, pq, 0) {
+            acted |= r.act(Action::Trade { acct: ARB, sell, amount, min_out: 1 });
+        }
+        if rng.chance(50) {
+            let sell = rng.n(2) as usize;
+            let amount = (r.m.res[sell] as u128 * (100 + rng.n(901)) as u128 / 1_000_000) as u64;
+            acted |= r.act(Action::Trade { acct: TAKER, sell, amount, min_out: 0 });
+        }
+        if !acted {
+            r.act(Action::Poke { acct: LP });
+        }
+    }
+    let (eq, _, fees, sur) = sim::equity(&r.m, 1 << 32);
+    let line = format!("relay equity ends {:+} against holding (fees {}, of which surcharge and no-chase {})", eq - sim::value(100_000_000, 100_000_000, 1 << 32), fees + sur, sur);
+    println!("r4-jump-revert: {line}");
+    r.finish("r4-jump-revert", "Rules r4: a jump that reverts, under the relay's discipline", &format!("The outside price (thin black line) falls 10% at step 100, stays 50 minutes and comes back; steps are 30 seconds. The relay goes to its lower speed limit at once (5% under the average) and no further; a taker selling there is not filled by the relay. The average (dashed) follows with a 600-second window and takes the limits with it, so the relay reaches the outside price some minutes later. The band from bid to ask widens on the side that leads away from the average (the surcharge) and never falls under the base fee on the other (no free leg). Alice, a long at the lowest level, is covered only as far as the AVERAGE carries the edge to her line: a jump that reverts in time covers little or nothing. On this run {line}."))
 }
 
 fn main() {
@@ -303,6 +442,11 @@ fn main() {
     let mut kept_out = String::from("What each borrower has at the end of the scripted scenarios, in quote at the closing relay price (wallets against the start, plus collateral less debt). Whole liquidation (default) against partial liquidation by minimum cover.\n");
     let part = Params { partial_cover: true, ..Params::daily() };
     let runs = [
+        ("r4-crash", r4_crash()),
+        ("r4-locked-maker", r4_locked_maker()),
+        ("r4-tiny-relay", r4_tiny_relay()),
+        ("r4-run-on-pool", r4_run_on_pool()),
+        ("r4-jump-revert", r4_jump_revert()),
         ("drift", drift(Params::daily(), "drift", &mut kept_out)),
         ("crash", crash(Params::daily(), "crash", &mut kept_out)),
         ("partial-crash", crash(part.clone(), "partial-crash", &mut kept_out)),

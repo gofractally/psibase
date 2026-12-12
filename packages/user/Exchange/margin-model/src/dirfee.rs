@@ -150,6 +150,10 @@ pub enum FeeMode {
     /// that grows exponentially with the gap between the two averages in
     /// deviations, wherever spot is, and decays as the slow one catches up.
     B,
+    /// Rules revision 4: the base fee toward the slow average (no free
+    /// leg), the base fee plus the surcharge beyond `start_steps` away
+    /// from it; with it the speed limit and the no-chase charge.
+    R4,
 }
 
 /// The directional fee's parameters. Windows are in seconds (a block is a
@@ -232,8 +236,21 @@ pub struct Averages {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sched {
     pub bands: Vec<(u64, u64)>,
+    /// The input reserve at which the relay stops trading (the speed limit).
+    pub stop: Option<u64>,
 }
 impl Sched {
+    /// The greater of two schedules at every reserve; `self`'s stop.
+    pub fn max_with(&self, o: &Sched) -> Sched {
+        let mut pts: Vec<u64> = self.bands.iter().chain(&o.bands).map(|b| b.0).collect();
+        pts.sort();
+        pts.dedup();
+        let mut out = Sched { bands: vec![(0, self.at(0).0.max(o.at(0).0))], stop: self.stop };
+        for p in pts.into_iter().skip(1) {
+            out.push(p, self.at(p).0.max(o.at(p).0));
+        }
+        out
+    }
     /// The rate at input reserve `u`, and where its band ends.
     pub fn at(&self, u: u64) -> (u64, Option<u64>) {
         let i = self.bands.partition_point(|b| b.0 <= u) - 1;

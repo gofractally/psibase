@@ -1,0 +1,7 @@
+# setting: r4-no-speed-limit
+# property: S4-short-by-rounding-dust-only
+# found: after covering everything the contract holds 1322 quote but owes 0 to others and 1323 to the curve; losses carried 18, of which rounding dust 18
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+trade 1 quote 300 0
+postlend 1 base 384 100

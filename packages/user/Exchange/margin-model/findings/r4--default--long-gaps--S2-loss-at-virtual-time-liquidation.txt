@@ -1,0 +1,97 @@
+# setting: default, long gaps
+# property: S2-loss-at-virtual-time-liquidation
+# found: interest batch on quote debt 69032: sold 74567, collateral short 17, debt written off 0
+# start: gen::start(params, seed 5)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 10000, min_borrow: 10000, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: R4, slow_window: 600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: true }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 10000, fuel: 0, redeem_rule: Continuous, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false, redeem_slice: 1, redeem_gap_cap: 600, redeem_fifo: false, rules: R4, grid: SigBits, grid_n: 10, grid_d0_ppm: 10000, grid_kmin: 4, grid_symmetric: false, grid_octaves: 8, maint_margin_ppm: 50000, trigger_ref: AverageWithCovers, level_cap_ppm: 1000000, level_cap_cumulative: false, min_cover: true, penalty_ppm: 1000, speed_ppm: 50000, nochase_window: 600, vol_twap: true }
+# replay: cargo run --release --bin replay -- <this file>
+seed 5
+equity 4 3454506
+borrow 2 quote 675594 -152
+trade 0 base 2843677 1
+block 164678400
+block 124070400
+trade 1 base 356006 1
+borrow 1 quote 4599826 -92
+block 16
+trade 3 quote 3090751 0
+block 6625
+trade 2 quote 42445352 0
+redeem 0 3073581
+postlend 3 quote 1512 3061403
+postlend 4 quote 1472 11479073
+borrow 5 quote 4741440 -128
+borrow 4 base 398095 244
+block 215913600
+redeem 4 386000
+block 278640000
+borrow 0 quote 3304156 338
+trade 5 base 506161 1
+unredeem 4
+redeem 0 1083627
+block 1728000
+equity 1 2079490
+trade 4 quote 3285054 0
+borrow 2 quote 5158341 358
+block 13
+trade 3 quote 694895 1
+block 264988800
+trade 4 quote 25404363 1
+block 1123200
+trade 4 base 522961 0
+repay 2 quote 255390
+block 125712000
+block 226454400
+equity 5 2277319
+trade 0 quote 20700295 0
+block 81820800
+block 266198400
+trade 4 base 639668 1
+equity 1 1174725
+borrow 1 base 643270 234
+equity 4 1811555
+redeem 5 2216062
+block 62380800
+block 56937600
+trade 5 base 6146702 0
+equity 1 741269
+block 18
+trade 3 quote 5013038 1
+borrow 2 base 515815 264
+block 218419200
+trade 4 quote 61699164 0
+block 192412800
+block 102556800
+equity 0 1550809
+equity 5 2156626
+trade 0 base 602309 1
+equity 2 6879850
+equity 3 18799381
+equity 5 5480950
+equity 0 2311197
+block 261014400
+postlend 2 quote 1024 74234649
+equity 2 12483764
+borrow 4 quote 104682138 24
+block 212803200
+trade 2 quote 29452628 1
+block 229651200
+equity 1 11824770
+equity 3 16879360
+block 187833600
+trade 5 base 30396080 0
+block 432000
+trade 4 base 110693457 1
+block 309571200
+block 279158400
+equity 5 8075577
+trade 0 base 10890332 1
+equity 0 31000454
+equity 1 25320822
+trade 2 quote 9947878 1
+block 255830400
+trade 3 base 16936029 1
+block 307411200
+block 141004800
+trade 5 base 225536940 1
+block 3141
+postlend 4 base 640 93940958

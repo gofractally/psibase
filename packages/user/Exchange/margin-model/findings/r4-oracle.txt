@@ -1,0 +1,11 @@
+THE ORACLE TEST (rules r4 section 9). An account with a lendable order asks 'would a cancel of x of it be accepted?'. The answer is yes exactly while x is at most the SLACK: the committed depth that can leave before the weakest line is past the edge. That number is what section 9 withholds. Bisection from [0, the order's size] until the slack is known to 1% of itself.
+  400 markets drawn from seeds (relay 100,000,000 a side; alice owes 5 to 25 million at her lowest level; the asker's lendable bid of 10 to 50 million rests 0.5% to 6.5% under the price; bob then borrows up to alice's size far above her): 386 usable. In 19 the whole order may leave (ONE question says so: the slack is at least the order). In 0 nothing may leave (one question). In the other 367 the slack is inside the order:
+  | the service answers with | questions to bracket the slack: median / 90th / most | what stays unknown, % of the true slack: median / worst |
+  |---|---|---|
+  | exact answers | 8 / 9 / 17 | 0.36 / 0.94 |
+  | threshold rounded down to 1% of the side's debt | 8 / 9 / 17 | 0.74 / 100.00 |
+  | to 25% of the debt | 8 / 9 / 17 | 10.12 / 100.00 |
+  | to 5% of the debt | 8 / 9 / 17 | 2.25 / 100.00 |
+  BY PAID ACTIONS instead of questions (no query service at all): a cancel is refused or accepted, so each probe is an order of the size to test and a cancel of it: two actions a probe, about twice the questions above. Placing and cancelling carry no fee; the cost is the fuel of the actions and nothing else. The same bisection can be run with borrows (a borrow that covers somebody shows on the price).
+  One limit of the oracle: an order placed a moment ago tells nothing (taking away what was just added is always accepted). It speaks only once others stand on it.
+  THE NUMBER: about 10 questions, or 20 free actions, locate the distance between the edge and the worst line to 1%. Rounding the threshold hides only the rounding step and costs honest lenders the same step of their own answer. Throttling to one question a block delays it by ten blocks. Section 9 should read 'assume it is known'.

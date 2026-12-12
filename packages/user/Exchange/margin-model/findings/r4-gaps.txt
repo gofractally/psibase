@@ -1,0 +1,7 @@
+default                    400 gaps (an hour to 1000 years): 245 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most covers in one catch-up: 17
+r4-whole-level             400 gaps (an hour to 1000 years): 216 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most covers in one catch-up: 6
+r4-trigger-average         400 gaps (an hour to 1000 years): 251 with covers, 128 with a shortfall beyond rounding dust; worst 168324726 atoms, 847.6593% of the debt covered; most covers in one catch-up: 22
+r4-trigger-worse-of-spot   400 gaps (an hour to 1000 years): 233 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most covers in one catch-up: 24
+r4-no-margin               400 gaps (an hour to 1000 years): 250 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most covers in one catch-up: 16
+r4-no-speed-limit          400 gaps (an hour to 1000 years): 222 with covers, 28 with a shortfall beyond rounding dust; worst 19234594 atoms, 2679.3270% of the debt covered; most covers in one catch-up: 22
+r4-no-chase                400 gaps (an hour to 1000 years): 246 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most covers in one catch-up: 17

@@ -1,0 +1,6 @@
+# setting: r4-no-speed-limit
+# property: S4-drain-short
+# found: after covering everything the contract holds 19 quote but owes 1 to others and 20 to the curve; losses carried 19, of which rounding dust 0
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+trade 2 quote 300 0

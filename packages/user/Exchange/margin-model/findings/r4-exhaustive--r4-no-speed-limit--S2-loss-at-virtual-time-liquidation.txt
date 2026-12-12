@@ -1,0 +1,8 @@
+# setting: r4-no-speed-limit
+# property: S2-loss-at-virtual-time-liquidation
+# found: interest batch on base debt 40: sold 71, collateral short 19, debt written off 0
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+trade 1 quote 300 0
+block 2592000
+poke 0

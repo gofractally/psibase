@@ -1,0 +1,8 @@
+# setting: r4-grid-other
+# property: dust-shortfall
+# found: 2 atom(s) short on a borrow cover of 7 base (allowance 15)
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+block 157680000
+poke 0
+borrow 2 base 40 60

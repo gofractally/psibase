@@ -1,0 +1,7 @@
+# setting: r4-no-speed-limit
+# property: S4-drain-S1
+# found: after the last claim: cash-not-negative: the contract holds -8 quote
+# start: tests/r4_solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+borrow 1 base 40 26
+trade 1 quote 300 0
+trade 2 quote 300 0

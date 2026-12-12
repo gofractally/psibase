@@ -316,3 +316,16 @@ fn holding_a_pushed_price_while_the_queue_is_paid() {
     out.push_str("  A payout is made in both reserves at the ratio of the block before. A bundle taken at a pushed ratio is worth more at the true price, and the pusher pays it when it trades back, as at the daily moment; with the push held all day the whole day's 4.9% is paid at the pushed ratio, so the transfer is the daily figure, no larger. An arbitrageur does not protect the pool here: the payout is made by the block's FIRST action, before that action's own trade, so it sees the price the last action of the block before left. The arbitrageur takes the push back every block and the pusher pays that too. Nobody gains by pushing; a redeemer who pushes gets its own money back less the fees and the arbitrage.\n  A deposit that nets pending shares is one action at the share value of that moment, as before: redemption-moment.txt, section 2 (the depositor who pushes first overpays).\n");
     save("redemption-continuous-push.txt", &out);
 }
+
+/// The same thinning under the rules r4 default: minimum cover, the lock, the relay's discipline.
+#[test]
+fn covers_caused_by_thinning_under_rules_r4() {
+    let mut out = String::from("COVERS CAUSED BY THE POOL THINNING UNDER RULES r4 (default). Same scenario as redemption-continuous-covers.txt: relay 100,000,000 / 100,000,000, no orders; alice owes 20,000,000 quote at the lowest level she is admitted at; the LP asks for everything. Rules r3, daily moment: one cover of 20,002,740, 5,026,547 above spot, the first trade after the public moment gained 4,732,465. Rules r3, continuous: the same lump at 35,280 s, the trade behind it gained 5,109,998.\n");
+    let d = Params::default();
+    out.push_str(&thinning("A. r4 default, blocks of 60 s, nobody trading behind.", d.clone(), 60, 3, false));
+    out.push_str(&thinning("B. The same with an arbitrageur after every block's first action.", d.clone(), 60, 3, true));
+    out.push_str(&thinning("C. r4 with whole-level covers (setting r4-whole-level), an arbitrageur after every block.", setting("r4-whole-level").unwrap(), 60, 3, true));
+    out.push_str(&thinning("D. r4 default, a payout every block of 1 s, one day, an arbitrageur after every block.", d.clone(), 1, 1, true).replace("In 1 days", "In 1 day"));
+    out.push_str("  READING: the lump is gone. Each payout thins the relay a little, her line reaches the edge, and the least cover that brings her back inside is made, never less than the least order (10,000). The trade behind each one is small, and no chase lets it fall to the taker only as the reversal side decays; an arbitrageur sitting behind every block gains the figure above.\n");
+    save("r4-redemption.txt", &out);
+}
