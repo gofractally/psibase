@@ -106,6 +106,22 @@ pub enum CatchUpCover {
 
 pub use crate::dirfee::{DirFee, FeeMode};
 
+/// The reference price for trades that reach a liquidation level (the
+/// note's author's proposal, not decided; off by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefPrice {
+    /// Spot, as `trade_spot` says. The default.
+    Spot,
+    /// The displaced are charged a MOVING AVERAGE of the price (the price
+    /// before each block's first trade, over `ref_window`), never more
+    /// than the cover cost; the taker pays the rest.
+    AveragePays,
+    /// A taker order STOPS at a level while that average has not come
+    /// within `ref_reach_ppm` of the price at the level; once it has, the
+    /// order may cross as under `Spot`.
+    AverageStops,
+}
+
 pub const PPM: u128 = 1_000_000;
 pub const YEAR: u128 = 31_536_000;
 
@@ -201,12 +217,22 @@ pub struct Params {
     /// The directional fee on the relay's part of a trade (note section
     /// 13). `FeeMode::Flat` by default: nothing of it is computed or kept.
     pub dir: DirFee,
+    /// Partial liquidation only (the note's author's variant, not decided):
+    /// an order whose minimum cover cannot be made (it is larger than the
+    /// order, or the order is too small to pay for it) is not refused: the
+    /// cover is cut to what the order's own volume allows, rounded down,
+    /// possibly nothing, and the order fills as far as the bound then
+    /// allows and stops.
+    pub partial_small_fills: bool,
+    pub ref_price: RefPrice,
+    pub ref_window: u64,
+    pub ref_reach_ppm: u64,
 }
 
 impl Params {
     /// Whether the averages are kept at all.
     pub fn uses_averages(&self) -> bool {
-        self.dir.mode != FeeMode::Flat
+        self.dir.mode != FeeMode::Flat || self.ref_price != RefPrice::Spot
     }
 }
 
@@ -252,6 +278,10 @@ impl Default for Params {
             partial_cover: false,
             partial_pay: PartialPay::TriggerPrice,
             dir: DirFee::default(),
+            partial_small_fills: false,
+            ref_price: RefPrice::Spot,
+            ref_window: 600,
+            ref_reach_ppm: 10_000,
         }
     }
 }

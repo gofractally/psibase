@@ -26,7 +26,7 @@ fn findings_dir() -> std::path::PathBuf {
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") { 4000 } else { 3000 })).collect()
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 4000 } else { 3000 })).collect()
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn random_sequences_hold_every_property() {
             let parts = partial_batches;
             verdict.push_str(&format!(
                 "VERDICT, {name} (the defaults with partial liquidation by minimum cover ON{}): {} in {} random steps over {seeds} seeds, S1 to S4 after every action; {parts} partial covers were made. Not asserted: this switch is not decided.\n",
-                match name { "partial" => ", the covered pay the trigger price", "partial-curve-price" => ", the covered pay the curve price", _ => ", the covered pay the trigger price, a redemption paid from the OPENING reserves: the negative" },
+                match name { "partial" => ", the covered pay the trigger price", "partial-curve-price" => ", the covered pay the curve price", "partial-small-fills" => ", the covered pay the trigger price, and an order too small for its minimum cover is not refused: the cover is cut to the order's own volume and the order fills as far as the bound allows", _ => ", the covered pay the trigger price, a redemption paid from the OPENING reserves: the negative" },
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             ));
@@ -107,6 +107,15 @@ fn random_sequences_hold_every_property() {
             verdict.push_str(&format!(
                 "VERDICT, {name} (the defaults with the directional fee ON, setting {}; covers at the base fee, the surcharge on the relay's part only, into its own relay-equity account): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. Not asserted: this setting is not decided.\n",
                 if name == "dir-fee-a" { "A: towards the slow average free, away twice the base fee plus a surcharge by distance in deviations" } else { "B: the base fee both ways, the trend's side surcharged by the gap between the fast and slow averages in deviations" },
+                if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
+                seeds as usize * len
+            ));
+        }
+        if name.starts_with("ref-average") {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
+            verdict.push_str(&format!(
+                "VERDICT, {name} (the defaults with the reference price a moving average of 600 s: {}): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. Not asserted: this switch is the author's proposal.\n",
+                if name == "ref-average-pays" { "the displaced are charged the average, never more than the cover cost, the taker pays the rest" } else { "a taker order stops at a liquidation level until the average is within 1% of the price there" },
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             ));

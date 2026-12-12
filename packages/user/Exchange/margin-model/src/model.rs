@@ -677,6 +677,7 @@ impl Market {
         let a = &mut self.avg;
         a.slow = ema(a.slow, l << 16, pow_q64(decay(d.slow_window), dt));
         a.fast = ema(a.fast, l << 16, pow_q64(decay(d.fast_window), dt));
+        a.reference = ema(a.reference, l << 16, pow_q64(decay(self.p.ref_window), dt));
         // The variance: one sample at every whole multiple of `vol_sample`
         // seconds of chain time. The first boundary in the gap sees the
         // change since the last sample; the others see none.
@@ -689,6 +690,24 @@ impl Market {
             let v = muldiv(a.var, g, one) + muldiv(r * r, one - g, one);
             a.var = muldiv(v, pow_q64(g, boundaries - 1), one);
             a.last = l;
+        }
+    }
+    /// The reference average as a pair of reserves at its price, for `charge_spot`.
+    fn ref_pair(&self) -> [u64; 2] {
+        let (m, whole) = exp2_q32((self.avg.reference >> 16) as i128);
+        let sh = (30 - whole).clamp(0, 62) as u32;
+        [1 << 32, ((m >> sh) as u64).max(1)]
+    }
+    /// Whether the reference average has come within `ref_reach_ppm` of
+    /// the relay's price, from the side a sale of token `s` pushes away from.
+    pub fn ref_reached(&self, s: usize) -> bool {
+        let a = self.avg.reference >> 16;
+        let l = self.lq();
+        let tol = (self.p.ref_reach_ppm * LQ_PER_PPM) as i64;
+        if s == BASE {
+            a <= l + tol
+        } else {
+            a >= l - tol
         }
     }
     /// One deviation of log2 price, Q32: sqrt(variance per sample * samples in the horizon), at least the floor.
@@ -890,6 +909,7 @@ impl Market {
         let mut got = [0u64; 5];
         // The state stopped at the first level, to fall back to.
         let mut stop: Option<(Market, u64, [u64; 5])> = None;
+        let mut why: Option<&'static str> = None;
         loop {
             let mut t = self.clone();
             if let Ok(r) = t.route(s, left) {
@@ -932,11 +952,24 @@ impl Market {
             }
             if self.p.partial_cover {
                 // Minimum cover: only what keeps the bound true at the price the trade ends at.
-                if let Some((m, paid, r)) = self.minimum_cover_for_trade(acct, s, left, amount) {
-                    *self = m;
-                    crossing += paid;
-                    used += left;
-                    add(&mut got, r);
+                match self.minimum_cover_for_trade(acct, s, left, amount) {
+                    Ok((m, paid, r)) => {
+                        *self = m;
+                        crossing += paid;
+                        used += left;
+                        add(&mut got, r);
+                    }
+                    Err(e) => {
+                        why = Some(e);
+                        if self.p.partial_small_fills {
+                            if let Some((m, paid, a, r)) = self.capped_cover_for_trade(acct, s, left, amount) {
+                                *self = m;
+                                crossing += paid;
+                                used += a;
+                                add(&mut got, r);
+                            }
+                        }
+                    }
                 }
                 break;
             }
@@ -957,8 +990,18 @@ impl Market {
             if sets[0].is_empty() && sets[1].is_empty() {
                 break;
             }
+            if self.p.ref_price == RefPrice::AverageStops && !self.ref_reached(s) {
+                why = Some("trade: stopped at a liquidation level: the reference average has not reached it");
+                break;
+            }
             let before = self.clone();
-            self.charge_spot = if self.p.trade_spot == TradeSpot::AtStart { Some(start) } else { None };
+            self.charge_spot = if self.p.ref_price == RefPrice::AveragePays {
+                Some(self.ref_pair())
+            } else if self.p.trade_spot == TradeSpot::AtStart {
+                Some(start)
+            } else {
+                None
+            };
             let r = self.cover(&sets, "trade", Some(acct));
             self.charge_spot = None;
             if r.is_err() {
@@ -983,7 +1026,7 @@ impl Market {
             crossing = 0;
         }
         if used == 0 || got[0] == 0 {
-            return no("trade: nothing fills before the first liquidation level, and the limit does not cover crossing it");
+            return no(why.unwrap_or("trade: nothing fills before the first liquidation level, and the limit does not cover crossing it"));
         }
         if !within(got[0], used + fee_for(used) + crossing) {
             return no("trade: output below the least asked");
@@ -1857,13 +1900,13 @@ impl Market {
     /// the trade ends at, reckoned with the cover's own price impact left
     /// out. Beyond that (the cascade: what the cover's own price impact
     /// calls for) is on the margin: an ordinary batch at the covered's cost.
-    fn minimum_cover_for_trade(&self, acct: Acct, s: usize, left: u64, amount: u64) -> Option<(Market, u64, [u64; 5])> {
+    fn minimum_cover_for_trade(&self, acct: Acct, s: usize, left: u64, amount: u64) -> Result<(Market, u64, [u64; 5]), &'static str> {
         let d = 1 - s;
         let mut t = self.clone();
-        t.route(s, left).ok()?;
+        t.route(s, left).map_err(|e| e.0)?;
         let under = t.failing_levels(d, false);
         if under.is_empty() || !t.failing_levels(s, false).is_empty() {
-            return None;
+            return Err("partial: the order puts a level of the other debt side under");
         }
         let quiet = |f: u64| {
             let mut t = self.clone();
@@ -1873,21 +1916,21 @@ impl Market {
         let payer = if self.p.partial_pay == PartialPay::TriggerPrice { Some(acct) } else { None };
         let mut m = self.clone();
         let from = m.events.len();
-        m.cover_part(d, &under, f0, Self::DEN, "trade", payer, false).ok()?;
+        m.cover_part(d, &under, f0, Self::DEN, "trade", payer, false).map_err(|e| e.0)?;
         // No more than the volume of the order.
         let sold: u64 = m.events[from..].iter().map(|e| if let Event::Batch(b) = e { b.sold } else { 0 }).sum();
         if sold > amount {
-            return None;
+            return Err("partial: the minimum cover sells more collateral than the order's own volume");
         }
         for _ in 0..2 * self.p.max_ratio_levels + 4 {
             let mut t = m.clone();
-            t.route(s, left).ok()?;
+            t.route(s, left).map_err(|e| e.0)?;
             if t.failing(false).is_empty() {
                 break;
             }
             let bad: Vec<i32> = t.failing_levels(d, false).into_iter().filter(|j| m.debt[d].levels.contains_key(j)).collect();
             if bad.is_empty() {
-                return None;
+                return Err("partial: the cascade leaves a level under that it cannot cover");
             }
             let works = |g: u64| {
                 let mut t = m.clone();
@@ -1898,16 +1941,86 @@ impl Market {
             if next.cover_part(d, &bad, g, Self::DEN, "cascade", None, false).is_err() {
                 // A level that cannot be covered in part is covered whole.
                 next = m.clone();
-                next.cover_part(d, &bad, Self::DEN, Self::DEN, "cascade", None, false).ok()?;
+                next.cover_part(d, &bad, Self::DEN, Self::DEN, "cascade", None, false).map_err(|e| e.0)?;
             }
             m = next;
         }
-        let r = m.route(s, left).ok()?;
+        let r = m.route(s, left).map_err(|e| e.0)?;
         if !m.failing(false).is_empty() {
-            return None;
+            return Err("partial: the cover and its cascade do not restore the bound");
         }
         let crossing = m.events[from..].iter().map(|e| if let Event::Batch(b) = e { b.displacer_paid } else { 0 }).sum();
-        Some((m, crossing, r))
+        Ok((m, crossing, r))
+    }
+
+    /// The variant `partial_small_fills`: the minimum cover could not be
+    /// made. Cover the greatest fraction of the levels the order would put
+    /// under whose collateral sold is no more than the order's own volume
+    /// (rounded down; nothing if even the least cover is larger or cannot
+    /// be made), then fill as much of the rest of the order as leaves
+    /// every level at its bound, and stop. Returns the market, what the
+    /// taker paid for the crossing, how much of `left` filled, and its fill.
+    fn capped_cover_for_trade(&self, acct: Acct, s: usize, left: u64, amount: u64) -> Option<(Market, u64, u64, [u64; 5])> {
+        let d = 1 - s;
+        let mut t = self.clone();
+        t.route(s, left).ok()?;
+        let under = t.failing_levels(d, false);
+        if under.is_empty() {
+            return None;
+        }
+        let payer = if self.p.partial_pay == PartialPay::TriggerPrice { Some(acct) } else { None };
+        let cover = |g: u64| -> Option<(Market, u64, u64)> {
+            let mut m = self.clone();
+            let from = m.events.len();
+            m.cover_part(d, &under, g, Self::DEN, "trade", payer, false).ok()?;
+            let (mut sold, mut paid) = (0, 0);
+            for e in &m.events[from..] {
+                if let Event::Batch(b) = e {
+                    sold += b.sold;
+                    paid += b.displacer_paid;
+                }
+            }
+            Some((m, sold, paid))
+        };
+        // The greatest fraction that sells no more than the order's volume.
+        let fits = |g: u64| cover(g).map_or(true, |c| c.1 <= amount);
+        let (mut lo, mut hi) = (0u64, Self::DEN);
+        if fits(hi) {
+            lo = hi;
+        }
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (mut m, paid) = match cover(lo) {
+            Some((m, sold, paid)) if lo > 0 && sold <= amount => (m, paid),
+            _ => (self.clone(), 0),
+        };
+        let safe = |m: &Market, a: u64| -> bool {
+            let mut t = m.clone();
+            a == 0 || (t.route(s, a).is_ok() && t.failing(false).is_empty())
+        };
+        let (mut lo, mut hi) = (0u64, left);
+        if safe(&m, hi) {
+            lo = hi;
+        }
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if safe(&m, mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == 0 {
+            return None;
+        }
+        let r = m.route(s, lo).ok()?;
+        Some((m, paid, lo, r))
     }
 
     /// Minimum cover inside the gap catch-up, where there is no taker (the

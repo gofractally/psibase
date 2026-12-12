@@ -153,11 +153,15 @@ pub fn gain_of(m: &Market, acct: Acct, s: usize, amount: u64, p_q32: u128) -> Op
 }
 
 /// The arbitrageur: the trade against the market that gains the most at
-/// the outside price, if any gains more than `min_gain`. A ternary search
-/// over the amount in each direction (the gain is concave in the amount
-/// while fees rise with distance; where a liquidation level breaks that,
-/// the search may settle for less than the best).
+/// the outside price, if any gains more than `min_gain`: in each direction
+/// the best amount of a doubling grid, then a ternary search around it.
 pub fn arbitrage(m: &mut Market, acct: Acct, p_q32: u128, min_gain: i128) -> Option<(usize, u64, i128)> {
+    let (s, a, gain, t) = best_arbitrage(m, acct, p_q32, min_gain)?;
+    *m = t;
+    Some((s, a, gain))
+}
+/// The same, not applied: (token sold, amount, gain, the market after it).
+pub fn best_arbitrage(m: &Market, acct: Acct, p_q32: u128, min_gain: i128) -> Option<(usize, u64, i128, Market)> {
     let mut best: Option<(i128, usize, u64, Market)> = None;
     for s in 0..2 {
         let probe = (m.res[s] / 200_000).max(2);
@@ -167,17 +171,19 @@ pub fn arbitrage(m: &mut Market, acct: Acct, p_q32: u128, min_gain: i128) -> Opt
         }
         let limit = m.res[s].min(m.wallet[acct][s]);
         let g = |a: u64| gain_of(m, acct, s, a, p_q32).map_or(i128::MIN, |x| x.0);
-        // Bracket the best amount by doubling, then narrow it.
+        // The best of a doubling grid over the whole range (crossing a
+        // liquidation level costs first and gains later, so the gain can
+        // dip and rise again), then narrowed around it.
         let mut a = probe;
         let mut ga = g(a);
-        while a < limit {
-            let b = (a * 2).min(limit);
+        let mut b = probe;
+        while b < limit {
+            b = (b * 2).min(limit);
             let gb = g(b);
-            if gb <= ga {
-                break;
+            if gb > ga {
+                a = b;
+                ga = gb;
             }
-            a = b;
-            ga = gb;
         }
         let (mut lo, mut hi) = ((a / 2).max(1), (a * 2).min(limit));
         while hi - lo > 2 {
@@ -198,8 +204,7 @@ pub fn arbitrage(m: &mut Market, acct: Acct, p_q32: u128, min_gain: i128) -> Opt
         }
     }
     let (gain, s, a, t) = best?;
-    *m = t;
-    Some((s, a, gain))
+    Some((s, a, gain, t))
 }
 
 fn bp(log_q32: i64) -> i64 {

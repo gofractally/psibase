@@ -1,7 +1,7 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 26] = [
+pub const SETTINGS: [&str; 29] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
@@ -28,6 +28,9 @@ pub const SETTINGS: [&str; 26] = [
     "ratio-step-one-tick",
     "dir-fee-a",
     "dir-fee-b",
+    "partial-small-fills",
+    "ref-average-pays",
+    "ref-average-stops",
 ];
 
 pub fn setting(name: &str) -> Option<Params> {
@@ -66,6 +69,10 @@ pub fn setting(name: &str) -> Option<Params> {
         // The directional fee (note section 13), both off by default.
         "dir-fee-a" => Params { dir: DirFee { mode: FeeMode::A, ..d.dir.clone() }, ..d },
         "dir-fee-b" => Params { dir: DirFee { mode: FeeMode::B, ..d.dir.clone() }, ..d },
+        // The note's author's three additions, none decided.
+        "partial-small-fills" => Params { partial_cover: true, partial_small_fills: true, ..d },
+        "ref-average-pays" => Params { ref_price: RefPrice::AveragePays, ..d },
+        "ref-average-stops" => Params { ref_price: RefPrice::AverageStops, ..d },
         // The stress settings of the solvency search.
         "rate-at-ceiling" => Params { rate_initial: d.rate_ceiling, rate_floor: d.rate_ceiling, ..d },
         "dust" => Params { min_order: 1, min_borrow: 1, ..d },

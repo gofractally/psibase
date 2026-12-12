@@ -172,7 +172,7 @@ fn lag_and_when_liquidations_happen() {
         "LAG AND LIQUIDATIONS. Pool 10^9 a side; three longs owe 30,000,000 quote each (9% of the pool's quote in all) at the lowest ratio levels that admit them and 4 and 9 grid steps above. The outside price falls; the arbitrageur (a limit on every order, so it may cross a liquidation level and pay the crossing) and the takers (no limit: they stop at a level) as before; interest runs.\nPer liquidation: the block, the pool price and the outside price then (against the opening price), what the cover paid per unit of base against the outside price, and the level's collateral less its debt valued at the OUTSIDE price just before (negative: under water in the real market while the pool still counted it solvent). 'short' = a loss event in the model (collateral did not pay the cover).\n\n",
     );
     let sets: Vec<(String, Params)> = settings().into_iter().filter(|(n, _)| n.starts_with("flat") || n.ends_with("default") || n.contains("cap 10%") || n.contains("cap 0.5%")).collect();
-    for path in [Path::Trend { total: -25 }, Path::JumpHold { size: -15 }, Path::JumpRevert { size: -15, hold: 600 }, Path::Oscillate { amp: 10, periods: 3 }] {
+    for path in [Path::Trend { total: -25 }, Path::JumpHold { size: -15 }, Path::JumpHold { size: -30 }, Path::JumpRevert { size: -15, hold: 600 }, Path::Oscillate { amp: 10, periods: 3 }] {
         writeln!(out, "{}", path.name()).unwrap();
         for (name, p) in &sets {
             let mut m = with_longs(p.clone());

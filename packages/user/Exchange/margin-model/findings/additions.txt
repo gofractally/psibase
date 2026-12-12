@@ -1,0 +1,169 @@
+1. THE $1 ORDER AT THE EDGE. Pool 1,000,000 a side, fee 0.1%; alice owes 100,000 quote ($1,000 at 100 atoms to the dollar) at the lowest admissible ratio level; a no-limit order has walked the price to the very edge of her level; bob then sells base with a limit:
+  partial ON as built; the price at the very edge:
+    an order of 100 base ($1): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 1000 base ($10): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 10000 base ($100): goes through: 10000 sold for 9469 quote, 0 of it did not trade; debt covered 18432 of 100,000 (18921 base of alice's collateral sold, bob paid 102 for the crossing); alice still owes 81570, her worth at 1:1 changed by -389
+    an order of 100000 base ($1000): goes through: 100000 sold for 80641 quote, 0 of it did not trade; debt covered 57095 of 100,000 (61019 base of alice's collateral sold, bob paid 1712 for the crossing); alice still owes 42906, her worth at 1:1 changed by -2213
+  partial ON with partial_small_fills; the price at the very edge:
+    an order of 100 base ($1): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 1000 base ($10): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 10000 base ($100): goes through: 10000 sold for 9469 quote, 0 of it did not trade; debt covered 18432 of 100,000 (18921 base of alice's collateral sold, bob paid 102 for the crossing); alice still owes 81570, her worth at 1:1 changed by -389
+    an order of 100000 base ($1000): goes through: 100000 sold for 80641 quote, 0 of it did not trade; debt covered 57095 of 100,000 (61019 base of alice's collateral sold, bob paid 1712 for the crossing); alice still owes 42906, her worth at 1:1 changed by -2213
+  partial ON as built; the price 60 base short of the edge:
+    an order of 100 base ($1): goes through: 100 sold for 98 quote, 0 of it did not trade; debt covered 9966 of 100,000 (10144 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 90036, her worth at 1:1 changed by -180
+    an order of 1000 base ($10): goes through: 1000 sold for 972 quote, 0 of it did not trade; debt covered 10842 of 100,000 (11044 base of alice's collateral sold, bob paid 1 for the crossing); alice still owes 89160, her worth at 1:1 changed by -203
+    an order of 10000 base ($100): goes through: 10000 sold for 9473 quote, 0 of it did not trade; debt covered 18432 of 100,000 (18921 base of alice's collateral sold, bob paid 102 for the crossing); alice still owes 81570, her worth at 1:1 changed by -389
+    an order of 100000 base ($1000): goes through: 100000 sold for 80657 quote, 0 of it did not trade; debt covered 57095 of 100,000 (61019 base of alice's collateral sold, bob paid 1712 for the crossing); alice still owes 42906, her worth at 1:1 changed by -2213
+  partial ON with partial_small_fills; the price 60 base short of the edge:
+    an order of 100 base ($1): goes through: 100 sold for 98 quote, 0 of it did not trade; debt covered 9966 of 100,000 (10144 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 90036, her worth at 1:1 changed by -180
+    an order of 1000 base ($10): goes through: 1000 sold for 972 quote, 0 of it did not trade; debt covered 10842 of 100,000 (11044 base of alice's collateral sold, bob paid 1 for the crossing); alice still owes 89160, her worth at 1:1 changed by -203
+    an order of 10000 base ($100): goes through: 10000 sold for 9473 quote, 0 of it did not trade; debt covered 18432 of 100,000 (18921 base of alice's collateral sold, bob paid 102 for the crossing); alice still owes 81570, her worth at 1:1 changed by -389
+    an order of 100000 base ($1000): goes through: 100000 sold for 80657 quote, 0 of it did not trade; debt covered 57095 of 100,000 (61019 base of alice's collateral sold, bob paid 1712 for the crossing); alice still owes 42906, her worth at 1:1 changed by -2213
+  partial ON as built, ratio levels every 0.2% (0.1% ticks); at the edge:
+    an order of 100 base ($1): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 1000 base ($10): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 10000 base ($100): goes through: 10000 sold for 9670 quote, 0 of it did not trade; debt covered 11209 of 100,000 (11349 base of alice's collateral sold, bob paid 35 for the crossing); alice still owes 88793, her worth at 1:1 changed by -107
+    an order of 100000 base ($1000): goes through: 100000 sold for 81396 quote, 0 of it did not trade; debt covered 55661 of 100,000 (59011 base of alice's collateral sold, bob paid 1675 for the crossing); alice still owes 44340, her worth at 1:1 changed by -1676
+  partial ON with partial_small_fills, ratio levels every 0.2%; at the edge:
+    an order of 100 base ($1): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 1000 base ($10): REFUSED: "partial: the minimum cover sells more collateral than the order's own volume"
+    an order of 10000 base ($100): goes through: 10000 sold for 9670 quote, 0 of it did not trade; debt covered 11209 of 100,000 (11349 base of alice's collateral sold, bob paid 35 for the crossing); alice still owes 88793, her worth at 1:1 changed by -107
+    an order of 100000 base ($1000): goes through: 100000 sold for 81396 quote, 0 of it did not trade; debt covered 55661 of 100,000 (59011 base of alice's collateral sold, bob paid 1675 for the crossing); alice still owes 44340, her worth at 1:1 changed by -1676
+  partial ON as built, ratio levels every 0.01% (0.01% ticks); at the edge:
+    an order of 100 base ($1): goes through: 100 sold for 99 quote, 0 of it did not trade; debt covered 168 of 100,000 (170 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 99833, her worth at 1:1 changed by -3
+    an order of 1000 base ($10): goes through: 1000 sold for 995 quote, 0 of it did not trade; debt covered 1229 of 100,000 (1232 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 98773, her worth at 1:1 changed by -5
+    an order of 10000 base ($100): goes through: 10000 sold for 9681 quote, 0 of it did not trade; debt covered 10698 of 100,000 (10826 base of alice's collateral sold, bob paid 32 for the crossing); alice still owes 89304, her worth at 1:1 changed by -98
+    an order of 100000 base ($1000): goes through: 100000 sold for 81403 quote, 0 of it did not trade; debt covered 55663 of 100,000 (59007 base of alice's collateral sold, bob paid 1667 for the crossing); alice still owes 44339, her worth at 1:1 changed by -1679
+  partial ON with partial_small_fills, ratio levels every 0.01%; at the edge:
+    an order of 100 base ($1): goes through: 100 sold for 99 quote, 0 of it did not trade; debt covered 168 of 100,000 (170 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 99833, her worth at 1:1 changed by -3
+    an order of 1000 base ($10): goes through: 1000 sold for 995 quote, 0 of it did not trade; debt covered 1229 of 100,000 (1232 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 98773, her worth at 1:1 changed by -5
+    an order of 10000 base ($100): goes through: 10000 sold for 9681 quote, 0 of it did not trade; debt covered 10698 of 100,000 (10826 base of alice's collateral sold, bob paid 32 for the crossing); alice still owes 89304, her worth at 1:1 changed by -98
+    an order of 100000 base ($1000): goes through: 100000 sold for 81403 quote, 0 of it did not trade; debt covered 55663 of 100,000 (59007 base of alice's collateral sold, bob paid 1667 for the crossing); alice still owes 44339, her worth at 1:1 changed by -1679
+  partial ON with partial_small_fills, ratio levels every 0.01%; 60 base short of the edge:
+    an order of 100 base ($1): goes through: 100 sold for 99 quote, 0 of it did not trade; debt covered 116 of 100,000 (118 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 99885, her worth at 1:1 changed by -3
+    an order of 1000 base ($10): goes through: 1000 sold for 996 quote, 0 of it did not trade; debt covered 1160 of 100,000 (1163 base of alice's collateral sold, bob paid 0 for the crossing); alice still owes 98842, her worth at 1:1 changed by -5
+    an order of 10000 base ($100): goes through: 10000 sold for 9682 quote, 0 of it did not trade; debt covered 10680 of 100,000 (10807 base of alice's collateral sold, bob paid 32 for the crossing); alice still owes 89322, her worth at 1:1 changed by -97
+    an order of 100000 base ($1000): goes through: 100000 sold for 81409 quote, 0 of it did not trade; debt covered 55651 of 100,000 (58994 base of alice's collateral sold, bob paid 1666 for the crossing); alice still owes 44351, her worth at 1:1 changed by -1679
+
+2. PUSH AND TRADE BACK (C3) WITH AN OUTSIDE PRICE. Pool 1,000,000 a side; alice owes 100,000 quote at ratio level 160 (five times her debt); mallory sells 850,000 base and buys back.
+  (a) an arbitrageur at an outside price of 1 (the opening price), no cost of its own, who trades until nothing more gains; flat fee. Mallory, alice and the arbitrageur at 1 quote per base; 'charged' = base taken from alice for her 100,000 of debt.
+    fee 0%, one order with a limit; no arbitrageur, or all of mallory's legs in one transaction: mallory +229240, alice -229242, arbitrageur +0; alice charged 329242  <-- PAYS
+    fee 0%, one order with a limit; the arbitrageur after her sale, before her trade back (in the same block): mallory -665070, alice -229242, arbitrageur +696227; alice charged 329242
+    fee 0%, one order with a limit; the arbitrageur after her sale, before her trade back (in the next block): mallory -665070, alice -229242, arbitrageur +696227; alice charged 329242
+    fee 0%, split: no limit to the edge, then 10,000 with a limit; no arbitrageur, or all of mallory's legs in one transaction: mallory +229240, alice -229242, arbitrageur +0; alice charged 329242  <-- PAYS
+    fee 0%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur between her two orders (in the same block): mallory -504158, alice -1, arbitrageur +365611; alice charged 0
+    fee 0%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur between her two orders (in the next block): mallory -504158, alice -1, arbitrageur +365611; alice charged 0
+    fee 0%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur after her sale, before her trade back (in the same block): mallory -641674, alice -229242, arbitrageur +675807; alice charged 329242
+    fee 0%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur after her sale, before her trade back (in the next block): mallory -641674, alice -229242, arbitrageur +675807; alice charged 329242
+    fee 0.1%, one order with a limit; no arbitrageur, or all of mallory's legs in one transaction: mallory +227162, alice -228972, arbitrageur +0; alice charged 328972  <-- PAYS
+    fee 0.1%, one order with a limit; the arbitrageur after her sale, before her trade back (in the same block): mallory -590099, alice -228972, arbitrageur +680692; alice charged 328972
+    fee 0.1%, one order with a limit; the arbitrageur after her sale, before her trade back (in the next block): mallory -590099, alice -228972, arbitrageur +680692; alice charged 328972
+    fee 0.1%, split: no limit to the edge, then 10,000 with a limit; no arbitrageur, or all of mallory's legs in one transaction: mallory +227192, alice -228972, arbitrageur +0; alice charged 328972  <-- PAYS
+    fee 0.1%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur between her two orders (in the same block): mallory -504565, alice -1, arbitrageur +364644; alice charged 0
+    fee 0.1%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur between her two orders (in the next block): mallory -504565, alice -1, arbitrageur +364644; alice charged 0
+    fee 0.1%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur after her sale, before her trade back (in the same block): mallory -574950, alice -228972, arbitrageur +662922; alice charged 328972
+    fee 0.1%, split: no limit to the edge, then 10,000 with a limit; the arbitrageur after her sale, before her trade back (in the next block): mallory -574950, alice -228972, arbitrageur +662922; alice charged 328972
+  (b) the directional fee on (base fee 0.1%, the fee's defaults), no arbitrageur. Mallory's push is away from the slow average and surcharged; her trade back is towards it.
+    flat, one order: her best push is 850000 base: mallory +227162, alice -228972; alice charged 328972  <-- PAYS
+    flat, split: her best push is 850000 base: mallory +227192, alice -228972; alice charged 328972  <-- PAYS
+    setting A, cap 3%, one order: her best push is 850000 base: mallory +203215, alice -228972; alice charged 328972  <-- PAYS
+    setting A, cap 3%, split: her best push is 850000 base: mallory +203252, alice -228972; alice charged 328972  <-- PAYS
+    setting A, cap 10%, one order: her best push is 1000000 base: mallory +129320, alice -228972; alice charged 328972  <-- PAYS
+    setting A, cap 10%, split: her best push is 900000 base: mallory +138319, alice -228972; alice charged 328972  <-- PAYS
+    setting A, cap 30%, one order: her best push is 1300000 base: mallory -158475, alice -228972; alice charged 328972
+    setting A, cap 30%, split: her best push is 1150000 base: mallory -116475, alice -228972; alice charged 328972
+    setting B, cap 3%, one order: her best push is 850000 base: mallory +227161, alice -228972; alice charged 328972  <-- PAYS
+    setting B, cap 3%, split: her best push is 850000 base: mallory +227191, alice -228972; alice charged 328972  <-- PAYS
+    setting B, cap 10%, one order: her best push is 850000 base: mallory +227161, alice -228972; alice charged 328972  <-- PAYS
+    setting B, cap 10%, split: her best push is 850000 base: mallory +227191, alice -228972; alice charged 328972  <-- PAYS
+    setting B, cap 30%, one order: her best push is 850000 base: mallory +227161, alice -228972; alice charged 328972  <-- PAYS
+    setting B, cap 30%, split: her best push is 850000 base: mallory +227191, alice -228972; alice charged 328972  <-- PAYS
+
+3. THE REFERENCE PRICE AS A MOVING AVERAGE (switch ref_price, off by default; window 600 s; 'reached' = within 1% of the price at the level).
+  C3 within one block (fee 0; the average's window is 600 s and it stands at the opening price):
+    spot at the level (default), one order: mallory +229240, alice -229242; alice charged 329242  <-- PAYS
+    spot at the level (default), split: mallory +229240, alice -229242; alice charged 329242  <-- PAYS
+    (i) the displaced pay the average, one order: mallory -1, alice -1; alice charged 100001
+    (i) the displaced pay the average, split: mallory -1, alice -1; alice charged 100001
+    (ii) the order stops until the average is there, one order: mallory +0, alice -1; alice charged 0
+    (ii) the order stops until the average is there, split: mallory +0, alice -1; alice charged 0
+  C3 held over blocks: mallory pushes to the edge of alice's level and keeps the price there (a no-limit order at the end of every one-second block), then crosses with 10,000 and a limit and trades back. With an arbitrageur (outside price 1, acting first in every block) she has to push again every block:
+   interest running (the default rate):
+    spot at the level (default); held 0 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229242, arbitrageur +0; alice charged 329242 by a trade  <-- PAYS
+    spot at the level (default); held 1 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229242, arbitrageur +0; alice charged 329242 by a trade  <-- PAYS
+    spot at the level (default); held 150 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    spot at the level (default); held 600 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    spot at the level (default); held 1800 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    spot at the level (default); held 6000 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    spot at the level (default); held 0 blocks, arbitrageur every block: her order crossed; mallory +229240, alice -229242, arbitrageur +0; alice charged 329242 by a trade  <-- PAYS
+    spot at the level (default); held 1 blocks, arbitrageur every block: her order crossed; mallory -274916, alice -229242, arbitrageur +365611; alice charged 329242 by a trade
+    spot at the level (default); held 150 blocks, arbitrageur every block: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory -122462299, alice -302222, arbitrageur +56143714; alice charged 0 by a trade
+    (i) the displaced pay the average; held 0 blocks, no arbitrageur: her order crossed; mallory +198, alice -200, arbitrageur +0; alice charged 100200 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1 blocks, no arbitrageur: her order crossed; mallory +397, alice -399, arbitrageur +0; alice charged 100399 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 150 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 600 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1800 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 6000 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 0 blocks, arbitrageur every block: her order crossed; mallory +198, alice -200, arbitrageur +0; alice charged 100200 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1 blocks, arbitrageur every block: her order crossed; mallory -503759, alice -399, arbitrageur +365611; alice charged 100399 by a trade
+    (i) the displaced pay the average; held 150 blocks, arbitrageur every block: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory -122462299, alice -302222, arbitrageur +56143714; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 0 blocks, no arbitrageur: alice was not covered; mallory +0, alice -1, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 1 blocks, no arbitrageur: alice was not covered; mallory +0, alice -1, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 150 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (ii) the order stops until the average is there; held 600 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (ii) the order stops until the average is there; held 1800 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (ii) the order stops until the average is there; held 6000 blocks, no arbitrageur: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory +291109, alice -302222, arbitrageur +0; alice charged 0 by a trade  <-- PAYS
+    (ii) the order stops until the average is there; held 0 blocks, arbitrageur every block: alice was not covered; mallory +0, alice -1, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 1 blocks, arbitrageur every block: alice was not covered; mallory -504158, alice -1, arbitrageur +365611; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 150 blocks, arbitrageur every block: alice was covered by INTEREST while the price was held (no trade crossed; nobody is the displacer); mallory -122462299, alice -302222, arbitrageur +56143714; alice charged 0 by a trade
+   interest OFF (rate 0), to see the rule alone:
+    spot at the level (default); held 0 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 1 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 150 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 600 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 1800 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 6000 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 0 blocks, arbitrageur every block: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    spot at the level (default); held 1 blocks, arbitrageur every block: her order crossed; mallory -274920, alice -229240, arbitrageur +365613; alice charged 329240 by a trade
+    spot at the level (default); held 150 blocks, arbitrageur every block: her order crossed; mallory -120809827, alice -229240, arbitrageur +54841950; alice charged 329240 by a trade
+    (i) the displaced pay the average; held 0 blocks, no arbitrageur: her order crossed; mallory +199, alice -199, arbitrageur +0; alice charged 100199 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1 blocks, no arbitrageur: her order crossed; mallory +398, alice -398, arbitrageur +0; alice charged 100398 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 150 blocks, no arbitrageur: her order crossed; mallory +30386, alice -30386, arbitrageur +0; alice charged 130386 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 600 blocks, no arbitrageur: her order crossed; mallory +112621, alice -112621, arbitrageur +0; alice charged 212621 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1800 blocks, no arbitrageur: her order crossed; mallory +210352, alice -210352, arbitrageur +0; alice charged 310352 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 6000 blocks, no arbitrageur: her order crossed; mallory +229222, alice -229222, arbitrageur +0; alice charged 329222 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 0 blocks, arbitrageur every block: her order crossed; mallory +199, alice -199, arbitrageur +0; alice charged 100199 by a trade  <-- PAYS
+    (i) the displaced pay the average; held 1 blocks, arbitrageur every block: her order crossed; mallory -503762, alice -398, arbitrageur +365613; alice charged 100398 by a trade
+    (i) the displaced pay the average; held 150 blocks, arbitrageur every block: her order crossed; mallory -121008681, alice -30386, arbitrageur +54841950; alice charged 130386 by a trade
+    (ii) the order stops until the average is there; held 0 blocks, no arbitrageur: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 1 blocks, no arbitrageur: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 150 blocks, no arbitrageur: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 600 blocks, no arbitrageur: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 1800 blocks, no arbitrageur: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 6000 blocks, no arbitrageur: her order crossed; mallory +229240, alice -229240, arbitrageur +0; alice charged 329240 by a trade  <-- PAYS
+    (ii) the order stops until the average is there; held 0 blocks, arbitrageur every block: alice was not covered; mallory +0, alice +0, arbitrageur +0; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 1 blocks, arbitrageur every block: alice was not covered; mallory -504160, alice +0, arbitrageur +365613; alice charged 0 by a trade
+    (ii) the order stops until the average is there; held 150 blocks, arbitrageur every block: alice was not covered; mallory -121039067, alice +0, arbitrageur +54841950; alice charged 0 by a trade
+
+3b. THE REFERENCE AVERAGE WHEN THE OUTSIDE PRICE REALLY FALLS. Pool 10^9 a side, three longs of 30,000,000 quote each, the arbitrageur and takers of tests/dirfee_paths.rs, flat fee 0.1%, 7200 one-second blocks:
+  jump -15% and hold
+    spot (default): relay equity -13.5 bp of holding; lag worst 49 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2391881
+        block  2400 (trade): pool 0.8656, outside 0.8613; debt 30000115; the covered were charged 30257265 base, the causer paid 971119; collateral less debt at the outside price +5.10% of the debt
+        block  2402 (interest): pool 0.8605, outside 0.8613; debt 30000115; the covered were charged 35846943 base, the causer paid 0; collateral less debt at the outside price +13.81% of the debt
+    (i) average pays: relay equity -13.5 bp of holding; lag worst 49 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2167942
+        block  2400 (trade): pool 0.8656, outside 0.8613; debt 30000115; the covered were charged 29997278 base, the causer paid 1231106; collateral less debt at the outside price +5.10% of the debt
+        block  2402 (interest): pool 0.8605, outside 0.8613; debt 30000115; the covered were charged 35846943 base, the causer paid 0; collateral less debt at the outside price +13.81% of the debt
+    (ii) average stops: relay equity -13.5 bp of holding; lag worst 49 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2391881
+        block  2400 (trade): pool 0.8656, outside 0.8613; debt 30000115; the covered were charged 30257265 base, the causer paid 971119; collateral less debt at the outside price +5.10% of the debt
+        block  2402 (interest): pool 0.8605, outside 0.8613; debt 30000115; the covered were charged 35846943 base, the causer paid 0; collateral less debt at the outside price +13.81% of the debt
+  trend -25%
+    spot (default): relay equity -62.6 bp of holding; lag worst 15 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2467062
+        block   187 (interest): pool 0.9925, outside 0.9936; debt 30000009; the covered were charged 31228391 base, the causer paid 0; collateral less debt at the outside price +21.23% of the debt
+        block  4132 (interest): pool 0.8661, outside 0.8670; debt 30000196; the covered were charged 35846938 base, the causer paid 0; collateral less debt at the outside price +14.55% of the debt
+    (i) average pays: relay equity -62.6 bp of holding; lag worst 15 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2467062
+        block   187 (interest): pool 0.9925, outside 0.9936; debt 30000009; the covered were charged 31228391 base, the causer paid 0; collateral less debt at the outside price +21.23% of the debt
+        block  4132 (interest): pool 0.8661, outside 0.8670; debt 30000196; the covered were charged 35846938 base, the causer paid 0; collateral less debt at the outside price +14.55% of the debt
+    (ii) average stops: relay equity -62.6 bp of holding; lag worst 15 bp, over 100 bp in 0 blocks; 2 liquidation batch(es); short 0 atoms in 0 loss event(s); the arbitrageur made 2467062
+        block   187 (interest): pool 0.9925, outside 0.9936; debt 30000009; the covered were charged 31228391 base, the causer paid 0; collateral less debt at the outside price +21.23% of the debt
+        block  4132 (interest): pool 0.8661, outside 0.8670; debt 30000196; the covered were charged 35846938 base, the causer paid 0; collateral less debt at the outside price +14.55% of the debt
+
