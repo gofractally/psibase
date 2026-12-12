@@ -17,16 +17,139 @@ use crate::{sig, Refused};
 use psibase::AccountNumber;
 use relay_core::{RelayClaim, RelayProof};
 
-/// Where this client has followed the producers to.
+/// ONE CONSENSUS OF THE CHAIN'S LINE: the producers (and the verify
+/// services' code) in force from one change to the next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
+pub struct Era {
     /// The hash a header names while this consensus is in force with no
     /// change pending (`relay_core::settled`).
     pub consensus: [u8; 32],
-    /// How many changes of producers since the first block led to it.
-    pub changes: u32,
-    /// The consensus is crash-tolerant: it proves no block final.
+    /// The consensus is crash-tolerant: a block is final under it by one
+    /// producer's signed word, and by no producers' commits.
     pub crash_tolerant: bool,
+    /// The first block whose header names this consensus as the one in
+    /// office: the block after the last block of the change that put it
+    /// there (2 for the chain's first).
+    pub since: u32,
+}
+
+/// THE LINE OF CONSENSUS THIS CLIENT HAS FOLLOWED, from the chain id: the
+/// first block's, and one more for each change proven since. `eras[n]` is
+/// the consensus after `n` changes, in office for the blocks from its
+/// `since` up to the block before the next one's.
+///
+/// A BLOCK IS PROVEN UNDER THE CONSENSUS OF ITS OWN TIME. A site published
+/// at block N stays proven at block N however many changes come after: the
+/// proof of N starts from the era N was made under (a provider is asked
+/// for it by that era's number, [`Line::at`]), and is checked against that
+/// era, not the newest. And the other way: an era vouches only for the
+/// blocks of its own time. A block signed by producers who had left
+/// office by then, or by ones not yet in it, is refused, whatever its
+/// header says of itself ([`Line::stand`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    eras: Vec<Era>,
+}
+
+impl Line {
+    /// A line of one consensus (the chain's first, or all a test needs).
+    pub fn first(consensus: [u8; 32], crash_tolerant: bool) -> Line {
+        Line { eras: vec![Era { consensus, crash_tolerant, since: 2 }] }
+    }
+
+    pub fn eras(&self) -> &[Era] {
+        &self.eras
+    }
+
+    /// How many changes of producers were followed.
+    pub fn changes(&self) -> u32 {
+        self.eras.len() as u32 - 1
+    }
+
+    /// The consensus followed to.
+    pub fn newest(&self) -> &Era {
+        self.eras.last().expect("a line has its first consensus")
+    }
+
+    /// How many changes had ended before block `block`: the number of the
+    /// era whose producers were in office at it, as far as this line goes.
+    /// (What a provider is told this client knows when it is asked to
+    /// prove that block.)
+    pub fn at(&self, block: u32) -> u32 {
+        self.eras.iter().skip(1).take_while(|era| era.since <= block).count() as u32
+    }
+
+    /// A line as it was kept. `None`: not one that could have been followed.
+    pub fn kept(eras: Vec<Era>) -> Option<Line> {
+        let line = Line { eras };
+        line.sound().then_some(line)
+    }
+
+    /// Whether `other` is this line or goes on from it.
+    pub fn leads_to(&self, other: &Line) -> bool {
+        other.eras.len() >= self.eras.len() && other.eras[..self.eras.len()] == self.eras[..]
+    }
+
+    /// Whether the line is what could have been followed: each era after
+    /// the one before (a file is only as good as what it says).
+    fn sound(&self) -> bool {
+        !self.eras.is_empty() && self.eras[0].since == 2 && self.eras.windows(2).all(|pair| pair[0].since < pair[1].since)
+    }
+
+    /// WHERE A PROOF STANDS ON THE LINE. The proof starts from the
+    /// consensus `from_consensus`, which must be one this client followed
+    /// the chain to; it carries `changes` from there, each of which must
+    /// be the change this client already followed at that place, or the
+    /// next one after the newest; and the block whose producers vouch
+    /// (`signed`: the block the commits or the signature are of) must be
+    /// of the time the consensus reached was in office.
+    ///
+    /// Gives the line with what the proof added, and the number of the era
+    /// reached. The signatures of the changes are added to `checks`: the
+    /// line given back is good only once they verify.
+    fn stand(&self, from_consensus: &[u8; 32], from: &Option<Vec<u8>>, changes: &[relay_core::ProducerChange], signed: u32, checks: &mut Vec<relay_core::SignatureCheck>) -> Result<(Line, usize), Refused> {
+        let start = self.eras.iter().position(|era| era.consensus == *from_consensus).ok_or("the proof does not start from producers this program has followed the network to")?;
+        let mut line = self.clone();
+        if changes.is_empty() != from.is_none() {
+            return Err("the proof carries the consensus it starts from when it follows a change, and only then".into());
+        }
+        if let Some(from) = from {
+            let (state, from) = relay_core::read_consensus(from).map_err(Refused::from)?;
+            if state != *from_consensus || from.next.is_some() {
+                return Err("the consensus the proof starts from is not the one the claim names".into());
+            }
+            let mut current = from.current;
+            for (index, change) in changes.iter().enumerate() {
+                current = leader_change(&current, change, checks).map_err(Refused::from)?;
+                let era = era_after(&current, change)?;
+                match line.eras.get(start + 1 + index) {
+                    Some(followed) if *followed == era => {}
+                    Some(_) => return Err("the proof changes the producers otherwise than the chain this program has followed did".into()),
+                    None => {
+                        if line.newest().since >= era.since {
+                            return Err("a change of producers in the proof ends before the one before it".into());
+                        }
+                        line.eras.push(era);
+                    }
+                }
+            }
+        }
+        let reached = start + changes.len();
+        let era = &line.eras[reached];
+        if signed < era.since && reached > 0 {
+            return Err(format!("the proof is by producers who were not yet in office at block {signed}").into());
+        }
+        if line.eras.get(reached + 1).is_some_and(|next| signed >= next.since) {
+            return Err(format!("the proof is by producers who had left office by block {signed}: the chain this program has followed changed them before it").into());
+        }
+        Ok((line, reached))
+    }
+}
+
+/// The era a change leaves in force.
+fn era_after(to: &psibase::Consensus, change: &relay_core::ProducerChange) -> Result<Era, Refused> {
+    let ended = relay_core::read_header(&change.ended).ok_or("a producer change's last header is not a block header")?;
+    Ok(Era { consensus: relay_core::settled(to), crash_tolerant: matches!(to.data, psibase::ConsensusData::CftConsensus(_)), since: ended.blockNum.checked_add(1).ok_or("a block number too large")? })
 }
 
 /// A verify service the producers' keys name, with the hash of its code
@@ -85,7 +208,7 @@ fn leader_change(current: &psibase::Consensus, change: &relay_core::ProducerChan
 /// to `chain`, names the first producers, and each change since is proven
 /// by the set before it (`relay_core::check_descent`), with every
 /// signature verified.
-pub fn descent(chain: &[u8; 32], claim: &[u8], proof: &[u8]) -> Result<(Held, Vec<Verifier>), Refused> {
+pub fn descent(chain: &[u8; 32], claim: &[u8], proof: &[u8]) -> Result<(Line, Vec<Verifier>), Refused> {
     let (RelayClaim::Descent(claim), RelayProof::Descent(proof)) = (claim_of(claim)?, proof_of(proof)?) else {
         return Err("the provider did not answer with the descent of the chain's producers".into());
     };
@@ -99,15 +222,30 @@ pub fn descent(chain: &[u8; 32], claim: &[u8], proof: &[u8]) -> Result<(Held, Ve
             return Err(format!("this program cannot check signatures of the verify service {}", verifier.service).into());
         }
     }
+    // The line itself: each consensus on the way, and the block it took
+    // office after (the same walk `check_descent` just made and held to
+    // the claim; the signatures are the ones verified above).
+    let hold = |why: &'static str| Refused(format!("the provider's account of the network's producers does not hold: {why}"));
+    let mut current = relay_core::check_first_block(chain, &proof.first).map_err(hold)?;
+    let mut line = Line::first(relay_core::settled(&current), matches!(current.data, psibase::ConsensusData::CftConsensus(_)));
+    for change in &proof.changes {
+        current = relay_core::check_change(&current, change, &mut Vec::new()).map_err(hold)?;
+        let era = era_after(&current, change)?;
+        if line.newest().since >= era.since {
+            return Err(hold("a change of producers ends before the one before it"));
+        }
+        line.eras.push(era);
+    }
+    if line.newest().consensus != claim.consensus || line.changes() != claim.changes {
+        return Err(hold("the producer changes do not lead to the consensus the claim names"));
+    }
     let verifiers = claim.verifiers.iter().map(|v| Verifier { service: v.service.to_string(), code_hash: v.codeHash }).collect();
-    Ok((Held { consensus: claim.consensus, changes: claim.changes, crash_tolerant: claim.anyOneProducer }, verifiers))
+    Ok((line, verifiers))
 }
 
-fn held_after(held: &Held, claim: &relay_core::CheckpointClaim) -> Result<Held, Refused> {
-    if claim.fromConsensus != held.consensus {
-        return Err("the proof does not start from the producers this program has followed the network to".into());
-    }
-    Ok(Held { consensus: claim.toConsensus, changes: held.changes.checked_add(claim.changes).ok_or("too many changes of producers")?, crash_tolerant: false })
+/// The block the producers' commits of a proof are of: its last header's.
+fn confirmed_block(headers: &[Vec<u8>]) -> Result<u32, Refused> {
+    headers.last().and_then(|bytes| relay_core::read_header(bytes)).map(|header| header.blockNum).ok_or_else(|| "the proof has no header".into())
 }
 
 fn first_header(headers: &[Vec<u8>]) -> Result<relay_core::HeaderRead, Refused> {
@@ -119,15 +257,15 @@ fn first_header(headers: &[Vec<u8>]) -> Result<relay_core::HeaderRead, Refused> 
 /// producers committed the block or one that descends from it
 /// (`relay_core::check_block`), with every signature verified. Gives the
 /// block and the consensus the proof leads to.
-pub fn final_block(chain: &[u8; 32], held: &Held, claim: &[u8], proof: &[u8]) -> Result<(Final, Held), Refused> {
+pub fn final_block(chain: &[u8; 32], line: &Line, claim: &[u8], proof: &[u8]) -> Result<(Final, Line), Refused> {
     let (RelayClaim::Block(claim), RelayProof::Block(proof)) = (claim_of(claim)?, proof_of(proof)?) else {
         return Err("the provider did not answer with the proof that a block is final".into());
     };
     if claim.chain != *chain {
         return Err("the proof is of another network".into());
     }
-    let after = held_after(held, &claim)?;
     let checks = relay_core::check_block(&claim, &proof).map_err(|why| Refused(format!("the proof that block {} is final does not hold: {why}", claim.checkpoint)))?;
+    let (after, _) = line.stand(&claim.fromConsensus, &proof.from, &proof.changes, confirmed_block(&proof.headers)?, &mut Vec::new())?;
     sig::verify_all(&checks)?;
     let header = first_header(&proof.headers)?;
     Ok((Final { number: claim.checkpoint, id: header.id, event_root: claim.rangeRoot }, after))
@@ -167,7 +305,7 @@ pub const MAX_LEADER_HEADERS: usize = 255;
 /// deposed leader's late block), and is refused. Gives the block and
 /// term of the signed header, for the caller to hold. (Awaiting the node
 /// owners' word that this reading of `term` is right.)
-pub fn leader_final_block(chain: &[u8; 32], held: &Held, seen: Option<(u32, u32)>, claim: &[u8], proof: &[u8]) -> Result<(Final, Held, (u32, u32)), Refused> {
+pub fn leader_final_block(chain: &[u8; 32], line: &Line, seen: Option<(u32, u32)>, claim: &[u8], proof: &[u8]) -> Result<(Final, Line, (u32, u32)), Refused> {
     let RelayClaim::Block(claim) = claim_of(claim)? else {
         return Err("the provider did not answer with the claim that a block is final".into());
     };
@@ -175,33 +313,18 @@ pub fn leader_final_block(chain: &[u8; 32], held: &Held, seen: Option<(u32, u32)
     if claim.chain != *chain {
         return Err("the proof is of another network".into());
     }
-    if claim.fromConsensus != held.consensus {
-        return Err("the proof does not start from the producers this program has followed the network to".into());
-    }
     let hold = |why: &'static str| Refused(format!("the proof that block {} is final does not hold: {why}", claim.checkpoint));
 
-    // The changes of producers, in order, from the consensus held (as
-    // `relay_core`'s `check_final`).
+    // Where the proof stands on the line followed: the era it starts
+    // from, the changes it carries, and that its signed block is of the
+    // time of the era reached.
     let mut checks = Vec::new();
     if proof.changes.len() != claim.changes as usize {
         return Err(hold("the proof has not the number of producer changes the claim names"));
     }
-    if proof.changes.is_empty() != proof.from.is_none() {
-        return Err(hold("the proof carries the consensus it starts from when it follows a change, and only then"));
-    }
-    let mut reached = claim.fromConsensus;
-    if let Some(from) = &proof.from {
-        let (state, from) = relay_core::read_consensus(from).map_err(hold)?;
-        if state != claim.fromConsensus || from.next.is_some() {
-            return Err(hold("the consensus the proof starts from is not the one the claim names"));
-        }
-        let mut current = from.current;
-        for change in &proof.changes {
-            current = leader_change(&current, change, &mut checks).map_err(hold)?;
-        }
-        reached = relay_core::settled(&current);
-    }
-    if reached != claim.toConsensus {
+    let signed = confirmed_block(&proof.headers)?;
+    let (after, reached) = line.stand(&claim.fromConsensus, &proof.from, &proof.changes, signed, &mut checks)?;
+    if after.eras[reached].consensus != claim.toConsensus {
         return Err(hold("the producer changes do not lead to the consensus the claim names"));
     }
     let (state, consensus) = relay_core::read_consensus(&proof.consensus).map_err(hold)?;
@@ -257,22 +380,21 @@ pub fn leader_final_block(chain: &[u8; 32], held: &Held, seen: Option<(u32, u32)
     if first.eventMerkleRoot != claim.rangeRoot {
         return Err(hold("the block's header does not carry the event root the claim names"));
     }
-    let changes = held.changes.checked_add(claim.changes).ok_or("too many changes of producers")?;
-    Ok((Final { number: claim.checkpoint, id: first.id, event_root: first.eventMerkleRoot }, Held { consensus: claim.toConsensus, changes, crash_tolerant: true }, (last.blockNum, term)))
+    Ok((Final { number: claim.checkpoint, id: first.id, event_root: first.eventMerkleRoot }, after, (last.blockNum, term)))
 }
 
 /// A CHECKPOINT BLOCK IS FINAL (`relay_core::check_checkpoint`): what the
 /// follower proves the head by, since every checkpoint block has an event
 /// and most blocks have none.
-pub fn checkpoint(chain: &[u8; 32], held: &Held, claim: &[u8], proof: &[u8]) -> Result<(Final, Held), Refused> {
+pub fn checkpoint(chain: &[u8; 32], line: &Line, claim: &[u8], proof: &[u8]) -> Result<(Final, Line), Refused> {
     let (RelayClaim::Checkpoint(claim), RelayProof::Checkpoint(proof)) = (claim_of(claim)?, proof_of(proof)?) else {
         return Err("the provider did not answer with the proof of a checkpoint".into());
     };
     if claim.chain != *chain {
         return Err("the proof is of another network".into());
     }
-    let after = held_after(held, &claim)?;
     let checks = relay_core::check_checkpoint(&claim, &proof).map_err(|why| Refused(format!("the proof of checkpoint {} does not hold: {why}", claim.checkpoint)))?;
+    let (after, _) = line.stand(&claim.fromConsensus, &proof.from, &proof.changes, confirmed_block(&proof.headers)?, &mut Vec::new())?;
     sig::verify_all(&checks)?;
     let header = first_header(&proof.headers)?;
     Ok((Final { number: claim.checkpoint, id: header.id, event_root: header.eventMerkleRoot }, after))

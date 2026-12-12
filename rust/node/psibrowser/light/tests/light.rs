@@ -8,7 +8,7 @@
 //! a test that changes a byte is a test of what the check refuses.
 
 use ipfs_core::{Cid, Digest, Entry};
-use psibrowser_light::chain::{self, Held};
+use psibrowser_light::chain::{self, Line};
 use psibrowser_light::content::{self, Content, Source};
 use psibrowser_light::provider::{self, EventAnswer, Provider};
 use psibrowser_light::serve::{self, Config, Light};
@@ -46,7 +46,7 @@ fn descent() -> (Vec<u8>, Vec<u8>) {
     pair(&json("descent.json")["descent"])
 }
 
-fn held() -> Held {
+fn held() -> Line {
     let (claim, proof) = descent();
     chain::descent(&chain_id(), &claim, &proof).unwrap().0
 }
@@ -81,9 +81,12 @@ fn scratch(name: &str) -> PathBuf {
 fn the_producers_follow_from_the_chain_id() {
     let (claim, proof) = descent();
     let (held, verifiers) = chain::descent(&chain_id(), &claim, &proof).unwrap();
-    assert_eq!(held.changes, 2);
-    assert!(!held.crash_tolerant);
-    assert_eq!(hex(&held.consensus)[..8], *"90ccf93a");
+    assert_eq!(held.changes(), 2);
+    assert!(!held.newest().crash_tolerant);
+    assert_eq!(hex(&held.newest().consensus)[..8], *"90ccf93a");
+    // The line: each consensus on the way, each of a later time than the one before.
+    assert_eq!(held.eras().len(), 3);
+    assert!(held.eras()[0].since == 2 && held.eras().windows(2).all(|pair| pair[0].since < pair[1].since), "{:?}", held.eras());
     assert_eq!(verifiers.iter().map(|v| v.service.as_str()).collect::<Vec<_>>(), ["verify-k1"]);
 }
 
@@ -207,10 +210,14 @@ fn an_event_of_another_block_is_refused() {
 fn a_proof_from_other_producers_is_refused() {
     let (_, _, _, block_final) = forum_answer("forum-site-from-first.json");
     let proven = block_final.unwrap();
-    let refused = chain::final_block(&chain_id(), &held(), &proven.claim, &proven.proof).unwrap_err();
-    assert!(refused.0.contains("does not start from the producers"), "{refused}");
-    let mut elsewhere = held();
-    elsewhere.consensus[0] ^= 1;
+    // (From the chain's first consensus, with the changes since: a line
+    // this program followed, so it proves, and adds nothing to the line.)
+    let (_, after) = chain::final_block(&chain_id(), &held(), &proven.claim, &proven.proof).unwrap();
+    assert_eq!(after, held());
+    // A client whose line has none of the proof's consensus.
+    let elsewhere = Line::first([5; 32], false);
+    let refused = chain::final_block(&chain_id(), &elsewhere, &proven.claim, &proven.proof).unwrap_err();
+    assert!(refused.0.contains("does not start from producers"), "{refused}");
     let (_, _, _, block_final) = forum_answer("forum-site.json");
     let proven = block_final.unwrap();
     assert!(chain::final_block(&chain_id(), &elsewhere, &proven.claim, &proven.proof).is_err());

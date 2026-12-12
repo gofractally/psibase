@@ -14,7 +14,7 @@
 //! * What fails a check is never sent: the reply is a page of this
 //!   program's that says what failed.
 
-use crate::chain::{self, Final, Held};
+use crate::chain::{self, Era, Final, Line};
 use crate::content::Content;
 use crate::provider::{EventAnswer, Provider};
 use crate::site::{self, Body};
@@ -52,9 +52,11 @@ struct AnchorFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ChainFile {
-    consensus: String,
-    changes: u32,
-    crash_tolerant: bool,
+    /// THE LINE OF CONSENSUS FOLLOWED (`chain::Line`): for each, its hash,
+    /// whether it is crash-tolerant, and the first block of its time. Kept
+    /// whole, so that a start with no provider can still check a block
+    /// under the consensus of the block's own time.
+    line: Vec<(String, bool, u32)>,
     proven: Option<(u32, String)>,
     /// On a crash-tolerant chain: the highest block a leader's word was
     /// taken at, and its term (`chain::leader_final_block`, "the term").
@@ -82,7 +84,7 @@ impl SiteRoot {
 }
 
 struct State {
-    held: Held,
+    line: Line,
     leader: Option<(u32, u32)>,
     proven: Option<(Final, u64)>,
     /// `None`: a provider said the account has no site in its files.
@@ -209,7 +211,7 @@ impl Light {
                 return Err(format!("the first run in light mode needs the network's chain id: --chain <64 hex digits>.{told}"));
             }
         };
-        let mut followed: Option<(Held, Vec<chain::Verifier>)> = None;
+        let mut followed: Option<(Line, Vec<chain::Verifier>)> = None;
         let mut why = "no provider was named (--peer http://…)".to_string();
         for provider in &providers {
             match provider.descent().map_err(Refused).and_then(|proven| chain::descent(&chain, &proven.claim, &proven.proof)) {
@@ -221,9 +223,9 @@ impl Light {
             }
         }
         let kept: Option<ChainFile> = read_json(&directory.join("chain.json"));
-        let kept_held = kept.as_ref().and_then(|kept| Some(Held { consensus: crate::unhex32(&kept.consensus)?, changes: kept.changes, crash_tolerant: kept.crash_tolerant }));
-        let held = match (followed, kept_held) {
-            (Some((held, verifiers)), kept_held) => {
+        let kept_line = kept.as_ref().and_then(|kept| Line::kept(kept.line.iter().map(|(consensus, crash_tolerant, since)| Some(Era { consensus: crate::unhex32(consensus)?, crash_tolerant: *crash_tolerant, since: *since })).collect::<Option<Vec<_>>>()?));
+        let line = match (followed, kept_line) {
+            (Some((line, verifiers)), kept_line) => {
                 let verifiers: Vec<(String, String)> = verifiers.iter().map(|v| (v.service.clone(), crate::hex(&v.code_hash))).collect();
                 match &anchor {
                     None => write_json(&directory.join("anchor.json"), &AnchorFile { chain: crate::hex(&chain), verifiers })?,
@@ -232,10 +234,13 @@ impl Light {
                     }
                     Some(_) => {}
                 }
-                // (A provider that is behind names fewer changes than were followed here.)
-                match kept_held {
-                    Some(kept) if kept.changes > held.changes => kept,
-                    _ => held,
+                match kept_line {
+                    // (A provider that is behind names fewer changes than were followed here.)
+                    Some(kept) if line.leads_to(&kept) => kept,
+                    Some(kept) if !kept.leads_to(&line) => {
+                        return Err("the provider's account of the network's producers is not the line this program has followed and kept: the two part ways. Nothing is taken from it.".to_string())
+                    }
+                    _ => line,
                 }
             }
             (None, Some(kept)) if anchor.is_some() => {
@@ -253,7 +258,7 @@ impl Light {
         let store = Store::open(&directory.join("blocks")).map_err(|e| e.to_string())?;
         let mut all: Vec<Box<dyn crate::content::Source>> = sources;
         all.extend(providers.iter().cloned().map(|provider| Box::new(provider) as Box<dyn crate::content::Source>));
-        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default(), let_through: Mutex::default(), not_shown: Mutex::default(), show_unverified: AtomicBool::new(show), switch_token: token });
+        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { line, leader, proven, sites: HashMap::new() }), counters: Counters::default(), let_through: Mutex::default(), not_shown: Mutex::default(), show_unverified: AtomicBool::new(show), switch_token: token });
         light.save_chain();
         Ok(light)
     }
@@ -261,9 +266,7 @@ impl Light {
     fn save_chain(&self) {
         let state = self.state.lock().unwrap();
         let file = ChainFile {
-            consensus: crate::hex(&state.held.consensus),
-            changes: state.held.changes,
-            crash_tolerant: state.held.crash_tolerant,
+            line: state.line.eras().iter().map(|era| (crate::hex(&era.consensus), era.crash_tolerant, era.since)).collect(),
             proven: state.proven.as_ref().map(|(block, _)| (block.number, crate::hex(&block.id))),
             leader: state.leader,
         };
@@ -277,8 +280,8 @@ impl Light {
         let state = self.state.lock().unwrap();
         Status {
             proven: state.proven.as_ref().filter(|(_, at)| *at > 0).map(|(block, at)| (block.number, now().saturating_sub(*at))),
-            changes: state.held.changes,
-            crash_tolerant: state.held.crash_tolerant,
+            changes: state.line.changes(),
+            crash_tolerant: state.line.newest().crash_tolerant,
             sites: state.sites.values().filter(|site| site.is_some()).count(),
         }
     }
@@ -324,8 +327,8 @@ impl Light {
         }
     }
 
-    fn held(&self) -> Held {
-        self.state.lock().unwrap().held.clone()
+    fn line(&self) -> Line {
+        self.state.lock().unwrap().line.clone()
     }
 
     /// Notes a block proven final in this run, if it is the newest.
@@ -341,13 +344,14 @@ impl Light {
     /// word (a crash-tolerant chain's, asked for here). Which of the two
     /// a proof may be is settled by the consensus bytes each check reads,
     /// not by which the provider chose to send.
-    fn final_by(&self, provider: &Provider, held: &Held, block: u32, given: Result<crate::provider::Proven, String>) -> Result<(Final, Held), Refused> {
+    fn final_by(&self, provider: &Provider, line: &Line, block: u32, given: Result<crate::provider::Proven, String>) -> Result<(Final, Line), Refused> {
         match given {
-            Ok(proven) => chain::final_block(&self.chain, held, &proven.claim, &proven.proof),
+            Ok(proven) => chain::final_block(&self.chain, line, &proven.claim, &proven.proof),
             Err(why) => {
-                let proven = provider.leader(block, held.changes).map_err(|leader| Refused(format!("The provider {} cannot prove that block {block} is final: {why}; {leader}", provider.address)))?;
+                // Asked for from the consensus of the block's own time.
+                let proven = provider.leader(block, line.at(block)).map_err(|leader| Refused(format!("The provider {} cannot prove that block {block} is final: {why}; {leader}", provider.address)))?;
                 let seen = self.state.lock().unwrap().leader;
-                let (block, after, leader) = chain::leader_final_block(&self.chain, held, seen, &proven.claim, &proven.proof)?;
+                let (block, after, leader) = chain::leader_final_block(&self.chain, line, seen, &proven.claim, &proven.proof)?;
                 let mut state = self.state.lock().unwrap();
                 if state.leader.map_or(true, |(seen, _)| leader.0 > seen) {
                     state.leader = Some(leader);
@@ -357,11 +361,11 @@ impl Light {
         }
     }
 
-    /// Takes a consensus a proof led to, if it is further than the one held.
-    fn follow_to(&self, after: Held) {
+    /// Takes the line a proof led to, if it goes on from the one held.
+    fn follow_to(&self, after: Line) {
         let mut state = self.state.lock().unwrap();
-        if after.changes > state.held.changes {
-            state.held = after;
+        if state.line.leads_to(&after) {
+            state.line = after;
         }
     }
 
@@ -370,16 +374,29 @@ impl Light {
     /// proves that the site was removed.
     fn site_from(&self, provider: &Provider, account: &str, have: Option<&SiteRoot>) -> Result<Option<SiteRoot>, Refused> {
         let key = chain::account_key(account)?;
-        let held = self.held();
+        let line = self.line();
         let blocks: Vec<u32> = have.map(|have| have.block).into_iter().collect();
-        match provider.event("ipfs", &key, held.changes, &blocks).map_err(|why| Refused(format!("{}: {why}", provider.address)))? {
+        let ask = |changes_known: u32| provider.event("ipfs", &key, changes_known, &blocks).map_err(|why| Refused(format!("{}: {why}", provider.address)));
+        let mut answer = ask(line.changes())?;
+        // THE BLOCK'S OWN TIME. The event may be of a block from before
+        // changes of producers this program has followed since. A provider
+        // proves a block from the consensus it is told the asker knows,
+        // forward: so it is asked again, from the consensus that was in
+        // office at that block (`chain::Line`).
+        if let EventAnswer::Found { block, .. } = &answer {
+            let then = line.at(*block);
+            if then < line.changes() && !have.is_some_and(|have| have.block >= *block) {
+                answer = ask(then)?;
+            }
+        }
+        match answer {
             EventAnswer::None(_) => Ok(None),
             EventAnswer::Found { block, .. } if have.is_some_and(|have| have.block == block) => Ok(have.cloned()),
             EventAnswer::Found { block, .. } if have.is_some_and(|have| have.block > block) => {
                 Err(Refused(format!("The provider {} offered an older version of {account} (of block {block}) than the one held. It was not used.", provider.address)))
             }
             EventAnswer::Found { block, value, events, block_final } => {
-                let (block_final, after) = self.final_by(provider, &held, block, block_final)?;
+                let (block_final, after) = self.final_by(provider, &line, block, block_final)?;
                 if block_final.number != block {
                     return Err("the block proven final is not the event's".into());
                 }
@@ -452,12 +469,12 @@ impl Light {
                 continue;
             }
             let have = self.state.lock().unwrap().proven.as_ref().filter(|(_, at)| *at > 0).map_or(0, |(block, _)| block.number);
-            let held = self.held();
-            if held.crash_tolerant {
+            let line = self.line();
+            if line.newest().crash_tolerant {
                 // A crash-tolerant chain: any block the provider says is
                 // irreversible can be asked for, and is its leader's word.
                 if identity.irreversible > have {
-                    match self.final_by(provider, &held, identity.irreversible, Err("it is a crash-tolerant chain".to_string())) {
+                    match self.final_by(provider, &line, identity.irreversible, Err("it is a crash-tolerant chain".to_string())) {
                         Ok((block, after)) => {
                             self.follow_to(after);
                             self.proved(&block);
@@ -476,8 +493,8 @@ impl Light {
             // its range had an event (`packages/user/Merkle/core/src/range.rs`):
             // on a quiet network there is none to prove, and that is not
             // a fault of the provider's.
-            let Ok(proven) = provider.checkpoint(number, held.changes) else { break };
-            match chain::checkpoint(&self.chain, &held, &proven.claim, &proven.proof) {
+            let Ok(proven) = provider.checkpoint(number, line.at(number)) else { break };
+            match chain::checkpoint(&self.chain, &line, &proven.claim, &proven.proof) {
                 Ok((block, after)) => {
                     self.follow_to(after);
                     self.proved(&block);

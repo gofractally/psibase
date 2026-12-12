@@ -8,7 +8,7 @@
 
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use psibase::{AccountNumber, BftConsensus, BlockHeader, CftConsensus, Checksum256, Claim, Consensus, ConsensusData, JointConsensus, PendingConsensus, Producer};
-use psibrowser_light::chain::{self, Held, LeaderProof};
+use psibrowser_light::chain::{self, LeaderProof, Line};
 use relay_core::{CheckpointClaim, ProducerChange, RelayClaim};
 
 const CHAIN: [u8; 32] = [7; 32];
@@ -76,8 +76,8 @@ impl Made {
     }
 }
 
-fn held(consensus: &Consensus) -> Held {
-    Held { consensus: relay_core::settled(consensus), changes: 0, crash_tolerant: true }
+fn held(consensus: &Consensus) -> Line {
+    Line::first(relay_core::settled(consensus), true)
 }
 
 fn claim(from: &Consensus, to: &Consensus, changes: u32, made: &Made, block: u32) -> Vec<u8> {
@@ -100,7 +100,7 @@ fn simple(set: &Consensus, made: &Made, block: u32, signed: u32, seed: u8) -> Le
     LeaderProof { changes: vec![], from: None, consensus: psio::to_pssz(&JointConsensus { current: set.clone(), next: None }), headers: made.bytes(block, signed), signature: sign(seed, &made.id(signed)) }
 }
 
-fn check(held: &Held, seen: Option<(u32, u32)>, claim: &[u8], proof: &LeaderProof) -> Result<(chain::Final, Held, (u32, u32)), psibrowser_light::Refused> {
+fn check(held: &Line, seen: Option<(u32, u32)>, claim: &[u8], proof: &LeaderProof) -> Result<(chain::Final, Line, (u32, u32)), psibrowser_light::Refused> {
     chain::leader_final_block(&CHAIN, held, seen, claim, &psio::to_pssz(proof))
 }
 
@@ -184,7 +184,7 @@ fn what_is_refused() {
     wrong.chain = [8; 32];
     refuse("another network", &psio::to_pssz(&RelayClaim::Block(wrong)), &good);
     // A client that holds other producers.
-    let elsewhere = Held { consensus: [5; 32], ..held.clone() };
+    let elsewhere = Line::first([5; 32], true);
     assert!(check(&elsewhere, None, &claim11, &good).is_err());
     // No header; too many.
     let mut proof = good.clone();
@@ -201,7 +201,7 @@ fn a_bft_chain_is_not_taken_on_one_producers_word() {
     let mut made = Made::new();
     made.add("a", 1, 10, &joint, None);
     let proof = simple(&set, &made, 10, 10, 1);
-    let held = Held { consensus: relay_core::settled(&set), changes: 0, crash_tolerant: false };
+    let held = Line::first(relay_core::settled(&set), false);
     let refused = check(&held, None, &claim(&set, &set, 0, &made, 10), &proof).unwrap_err();
     assert!(refused.0.contains("not crash-tolerant"), "{refused}");
 }
@@ -251,7 +251,8 @@ fn a_block_after_a_change_of_producers_follows_the_change() {
     let proof = across(&old, &new, &made, change.clone());
     let (block, after, leader) = check(&held(&old), None, &claim(&old, &new, 1, &made, 13), &proof).unwrap();
     assert_eq!((block.number, leader), (13, (14, 2)));
-    assert_eq!(after, Held { consensus: relay_core::settled(&new), changes: 1, crash_tolerant: true });
+    assert_eq!((after.changes(), after.newest().consensus, after.newest().crash_tolerant, after.newest().since), (1, relay_core::settled(&new), true, 13));
+    assert_eq!(after.eras()[0], held(&old).eras()[0]);
     // And from there on, with no change to follow.
     let direct = LeaderProof { changes: vec![], from: None, ..proof.clone() };
     check(&after, Some(leader), &claim(&new, &new, 0, &made, 13), &direct).unwrap();
@@ -369,7 +370,7 @@ fn followed(name: &str, set: &Consensus) -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("anchor.json"), serde_json::json!({ "chain": psibrowser_light::hex(&CHAIN), "verifiers": [] }).to_string()).unwrap();
-    std::fs::write(dir.join("chain.json"), serde_json::json!({ "consensus": psibrowser_light::hex(&relay_core::settled(set)), "changes": 0, "crash_tolerant": true, "proven": null }).to_string()).unwrap();
+    std::fs::write(dir.join("chain.json"), serde_json::json!({ "line": [[psibrowser_light::hex(&relay_core::settled(set)), true, 2]], "proven": null }).to_string()).unwrap();
     dir
 }
 
@@ -441,11 +442,10 @@ fn a_running_chains_door() {
     let identity = provider.identity().unwrap();
     let descent = provider.descent().unwrap();
     let (held, _) = chain::descent(&identity.chain, &descent.claim, &descent.proof).unwrap();
-    assert!(held.crash_tolerant, "the chain is not crash-tolerant");
+    assert!(held.newest().crash_tolerant, "the chain is not crash-tolerant");
     let mut seen = None;
-    // (Blocks since the last change of producers: an older one is not asked for by a client that has followed it.)
     for number in [identity.irreversible - 2, identity.irreversible - 1, identity.irreversible] {
-        let proven = provider.leader(number, held.changes).unwrap();
+        let proven = provider.leader(number, held.at(number)).unwrap();
         let (block, after, leader) = chain::leader_final_block(&identity.chain, &held, seen, &proven.claim, &proven.proof).unwrap_or_else(|refused| panic!("block {number}: {refused}"));
         assert_eq!((block.number, &after), (number, &held));
         assert!(leader.0 >= number);
@@ -460,12 +460,26 @@ fn a_running_chains_door() {
         let all = provider.leader(number, 0).unwrap();
         let claim: RelayClaim = psio::from_pssz(&all.claim).unwrap();
         let RelayClaim::Block(claim) = claim else { panic!() };
-        assert_eq!(claim.changes, held.changes);
+        assert_eq!(claim.changes, held.changes());
+        chain::leader_final_block(&identity.chain, &held, None, &all.claim, &all.proof).unwrap_or_else(|refused| panic!("block {number} from the first consensus: {refused}"));
     }
-    // A block before a change this client has followed is not proven to it under the set it holds.
-    if held.changes > 0 {
-        assert!(provider.leader(2, held.changes).is_err());
+    // A BLOCK OF EACH EARLIER TIME: the last block before each change this
+    // client followed is proven from the consensus in office then, and is
+    // not proven to a client told to start from the newest.
+    for (index, era) in held.eras().iter().enumerate().skip(1) {
+        let number = era.since - 1;
+        // (A change can end at the block after the one before: no block of that time then.)
+        if held.at(number) as usize != index - 1 && number > 2 {
+            continue;
+        }
+        let Ok(proven) = provider.leader(number, held.at(number)) else { continue };
+        let (block, after, _) = chain::leader_final_block(&identity.chain, &held, None, &proven.claim, &proven.proof).unwrap_or_else(|refused| panic!("block {number}, before change {index}: {refused}"));
+        assert_eq!((block.number, &after), (number, &held));
+        println!("block {number} (before change {index}) proven under the consensus of its time");
+    }
+    if held.changes() > 0 {
+        assert!(provider.leader(2, held.changes()).is_err(), "the door proves forward from what the asker says it knows");
     }
     // A block the chain has not made.
-    assert!(provider.leader(identity.head + 1000, held.changes).is_err());
+    assert!(provider.leader(identity.head + 1000, held.changes()).is_err());
 }
