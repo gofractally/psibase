@@ -77,19 +77,47 @@ pub fn status_line(status: &Status) -> String {
     }
 }
 
+/// WHAT WAS CHECKED, for the title. `verified`: the page's own host is
+/// shown from a folder this program proved. `let_through`: whose pages or
+/// code this run let through on a provider's word (`--show-unverified`).
+/// A verified host's page may still have loaded some of those (the shared
+/// library under `/common/`, the supervisor's frame), so they are NAMED,
+/// not hidden behind "verified", and not blown up to a blanket
+/// "UNVERIFIED" either.
+pub fn title_state(verified: bool, crash_tolerant: bool, let_through: &[String]) -> String {
+    if !verified {
+        return "light: UNVERIFIED, on the provider's word".to_string();
+    }
+    // (A crash-tolerant network: the files are the ones ONE producer signed for.)
+    let files = if crash_tolerant { "light: files verified, on one producer's signature" } else { "light: files verified" };
+    if let_through.is_empty() {
+        files.to_string()
+    } else {
+        format!("{files}; UNVERIFIED, on the provider's word: {}", let_through.join(", "))
+    }
+}
+
 /// What the window's title says of the page at `host`: whether what it is
 /// made of was checked.
 pub fn title(light: &Light, host: &str, page_title: &str) -> String {
-    let state = match (light.verified_host(host), light.status().crash_tolerant) {
-        (true, false) => "light: files verified",
-        // (A crash-tolerant network: the files are the ones ONE producer signed for.)
-        (true, true) => "light: files verified, on one producer's signature",
-        (false, _) => "light: UNVERIFIED, on the provider's word",
-    };
+    let state = title_state(light.verified_host(host), light.status().crash_tolerant, &light.on_the_providers_word());
     let page: String = page_title.chars().filter(|c| !c.is_control()).take(60).collect();
     if page.is_empty() {
         format!("{host} · {state}")
     } else {
         format!("{host} · {state} — {page}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_state;
+
+    #[test]
+    fn the_title_names_what_was_let_through() {
+        assert_eq!(title_state(true, false, &[]), "light: files verified");
+        assert_eq!(title_state(true, true, &[]), "light: files verified, on one producer's signature");
+        assert_eq!(title_state(true, true, &["common-api".to_string(), "supervisor".to_string()]), "light: files verified, on one producer's signature; UNVERIFIED, on the provider's word: common-api, supervisor");
+        assert_eq!(title_state(false, true, &["common-api".to_string()]), "light: UNVERIFIED, on the provider's word");
     }
 }

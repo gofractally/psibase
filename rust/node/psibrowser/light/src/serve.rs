@@ -103,6 +103,10 @@ pub struct Light {
     content: Content,
     state: Mutex<State>,
     pub counters: Counters,
+    /// Whose pages or code were let through in this run on a provider's
+    /// word (`--show-unverified`): the accounts, `common-api` for the
+    /// shared library under `/common/` of any host.
+    let_through: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// What a window's title or a status line says.
@@ -226,7 +230,7 @@ impl Light {
         let store = Store::open(&directory.join("blocks")).map_err(|e| e.to_string())?;
         let mut all: Vec<Box<dyn crate::content::Source>> = sources;
         all.extend(providers.iter().cloned().map(|provider| Box::new(provider) as Box<dyn crate::content::Source>));
-        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default() });
+        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default(), let_through: Mutex::default() });
         light.save_chain();
         Ok(light)
     }
@@ -254,6 +258,12 @@ impl Light {
             crash_tolerant: state.held.crash_tolerant,
             sites: state.sites.values().filter(|site| site.is_some()).count(),
         }
+    }
+
+    /// Whose pages or code this run has let through unverified, in order
+    /// of name. Empty without `--show-unverified`: such code is refused.
+    pub fn on_the_providers_word(&self) -> Vec<String> {
+        self.let_through.lock().unwrap().iter().cloned().collect()
     }
 
     /// Whether the app at `host` is shown from a folder this program verified.
@@ -723,6 +733,11 @@ impl Light {
             return self.refuse(client, &head, 502, &what);
         }
         self.counters.passed.fetch_add(1, Ordering::Relaxed);
+        if is_code(content_type) {
+            // (Only with --show-unverified.) Whose it is, for the title.
+            let whose = if head.target.starts_with(site::COMMON_PREFIX) { "common-api".to_string() } else { account.clone().unwrap_or_else(|| "the network's own address".to_string()) };
+            self.let_through.lock().unwrap().insert(whose);
+        }
         let switching = status == 101;
         let mut answer = format!("{first}\r\n");
         for (name, value) in &headers {
