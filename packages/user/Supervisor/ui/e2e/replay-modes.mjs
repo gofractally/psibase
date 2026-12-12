@@ -1,0 +1,382 @@
+// REPLAY PROTECTION AS A PERSON MEETS IT (gofractally/psibase#2512), in
+// Chromium with virtual passkeys, against a running node.
+//
+// A page's transaction is SEQUENCED: its header carries the next sequence
+// of the account, counted from the head block's time. This walks what
+// that means in a browser:
+//
+//   1  an account held by a key file is brought to this browser (the
+//      sign-in page's import), claims its welcome in the wallet (a
+//      sequenced transaction: the account's `txSequence` on the chain is
+//      the sequence the plugin said it signed);
+//   2  a transfer from the wallet: `txSequence` advances to its sequence;
+//   3  three transfers one after the other: three rising sequences, all
+//      applied;
+//   4  A SECOND DEVICE (another browser profile, the same account): a
+//      transfer from each at the same moment. One is applied as signed;
+//      the other is applied too, either with a sequence of its own or
+//      after the supervisor signed it again, once, with the next;
+//   5  THE SENTENCE: device B's push is held on its way while device A
+//      sends, so B's sequence is used when it arrives; it is signed again
+//      and held again while A sends once more. Now B's person reads
+//      "Another transaction of <account> was signed elsewhere a moment
+//      ago: try again." They press again and it is applied;
+//   6  the owner key's transaction from the sign-in pages ("Change it to
+//      your passkey": sequenced) on an account of its own.
+//
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem \
+//   CHAIN_DIR=<chain directory> PSIBASE=<path to the psibase client> \
+//   APP=tokens SHOTS=<dir> node replay-modes.mjs <port>
+//
+// Run from a directory that holds this file, signin-lib.mjs and the
+// Tokens suite's chain-cli.mjs, welcome.mjs and groups.mjs (or name their
+// directory with TOKENS_E2E), and a node_modules with playwright-core.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+process.env.APP ??= "tokens";
+const { S, SIGN_IN, T, app, browser, carryOn, check, person, port, rand, record, root, sessionSub, shots, toFirstScreen } = await import("./signin-lib.mjs");
+const tokensE2e = process.env.TOKENS_E2E ?? new URL("./", import.meta.url).href;
+const { findCli } = await import(new URL("chain-cli.mjs", tokensE2e).href);
+const { claimWelcome } = await import(new URL("welcome.mjs", tokensE2e).href);
+
+const cli = findCli(port);
+if (!cli) throw new Error("the command-line client or the chain's socket was not found: set PSIBASE and CHAIN_DIR");
+const PSI = cli.networkToken();
+if (!PSI) throw new Error("this chain has no network token: the walk sends it");
+const APP = `${S}://${app}.${root}`;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "replay-modes-"));
+
+// ------------------------------------------------------------- the steps
+
+const results = [];
+let shotNo = 0;
+const snap = async (p, name) => {
+    const file = `${shots}/${String(++shotNo).padStart(2, "0")}-${p.label}-${name}.png`;
+    await p.page.screenshot({ path: file, fullPage: true }).catch(() => {});
+    return file;
+};
+const step = async (id, label, p, fn) => {
+    try {
+        const out = await fn(p?.page);
+        results.push({ id, ok: true });
+        console.log(`PASS ${id} ${label}${out ? " — " + out : ""}`);
+        return true;
+    } catch (e) {
+        results.push({ id, ok: false });
+        console.log(`FAIL ${id} ${label} — ${e.message.split("\n")[0]}`);
+        if (p) {
+            console.log(`     at ${p.page.url()}  (${await snap(p, `fail-${id}`)})`);
+            const text = await p.page.locator("body").innerText().catch(() => "");
+            console.log("     text: " + text.replace(/\s+/g, " ").slice(0, 500));
+            for (const l of p.said.slice(-12)) console.log("     " + l);
+        }
+        return false;
+    }
+};
+
+// ------------------------------------------------------------- the chain
+
+/** The account's last sequence, as the chain has it (`Accounts::getAccount(account).txSequence`). */
+const txSequence = async (p, account) => {
+    const r = await p.context.request.post(`${S}://accounts.${root}/graphql`, {
+        headers: { "Content-Type": "application/graphql" },
+        data: `query { getAccount(accountName: "${account}") { txSequence } }`,
+    });
+    if (!r.ok()) throw new Error(`the accounts query answered ${r.status()}: ${(await r.text()).slice(0, 120)}`);
+    return (await r.json()).data.getAccount.txSequence;
+};
+/** The node's head, as a signer reads it. */
+const head = async (p) => (await p.context.request.get(`${S}://supervisor.${root}/common/tapos/head`)).json();
+
+/** An account of `name` held by a new secp256k1 key file, with fuel and a welcome that waits. */
+const heldByKeyFile = (name) => {
+    const pair = crypto.generateKeyPairSync("ec", { namedCurve: "secp256k1" });
+    fs.writeFileSync(path.join(dir, `${name}.pub`), pair.publicKey.export({ format: "pem", type: "spki" }));
+    cli.run(["create", "-k", path.join(dir, `${name}.pub`), name]);
+    cli.fund(name);
+    return { pair, pem: pair.privateKey.export({ format: "pem", type: "pkcs8" }) };
+};
+const toWif = (pair) => {
+    const A58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    const payload = Buffer.concat([Buffer.from([0x80]), Buffer.from(pair.privateKey.export({ format: "jwk" }).d, "base64url"), Buffer.from([1])]);
+    const sum = crypto.createHash("sha256").update(crypto.createHash("sha256").update(payload).digest()).digest().subarray(0, 4);
+    let n = BigInt("0x" + Buffer.concat([payload, sum]).toString("hex"));
+    let out = "";
+    for (; n > 0n; n /= 58n) out = A58[Number(n % 58n)] + out;
+    return out;
+};
+
+// ------------------------------------------------------------ the people
+
+/** A device: a browser profile with its own storage and passkeys. What its frames say is kept. */
+const device = async (label) => {
+    const p = await person(label, true);
+    p.said = [];
+    /** The sequences the transact plugin said it signed with, in order: [sequence, account]. */
+    p.signed = [];
+    /** How often the supervisor signed a transaction again for its sequence. */
+    p.resigned = 0;
+    p.page.on("console", (m) => {
+        const text = m.text();
+        p.said.push(`console.${m.type()} ${text.slice(0, 240)}`);
+        const signed = /Publishing transaction \(sequence (\d+) of ([a-z0-9-]+)\)/.exec(text);
+        if (signed) p.signed.push([Number(signed[1]), signed[2]]);
+        if (text.includes("signed elsewhere; it is signed again") || text.includes("signed elsewhere; the call is made again")) p.resigned += 1;
+    });
+    return p;
+};
+
+/** Brings the account to the device with its key, pasted on the sign-in page (as import-key.mjs does). */
+const importKey = async (p, name, key) => {
+    const page = p.page;
+    await toFirstScreen(page);
+    await page.fill("#start-name", name);
+    await page.waitForSelector("#btn-create:not([disabled])", { timeout: T });
+    await page.click("#btn-create");
+    // No passkey on this device: the vault's page says so, with a way back.
+    await page.waitForSelector("#cancel:not([hidden])", { timeout: T });
+    await page.click("#cancel");
+    await page.waitForSelector("#below button", { timeout: T });
+    await page.click('#below button:has-text("Sign in with a key file")');
+    // A passkey is made for the visitor on the vault's page; then the key is asked for.
+    await page.waitForSelector("#import-key", { timeout: 60000 });
+    await page.fill("#import-name", name);
+    await page.fill("#import-key", toWif(key.pair));
+    await page.click("#import-go");
+    await carryOn(p, name);
+    check((await sessionSub(p)) === name, `the app's session is ${await sessionSub(p)}`);
+};
+
+const main = (page) => page.locator("main");
+const toasts = async (page) => (await page.locator("[data-sonner-toast]").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+/** Fills the wallet's Send form. */
+const fillSend = async (page, to, amount, memo) => {
+    const bar = page.locator('[data-testid="tabbar"]');
+    await bar.getByRole("link", { name: "Wallet", exact: true }).click();
+    await main(page).locator('[data-testid="actions"]').getByRole("link", { name: "Send", exact: true }).click();
+    await page.waitForSelector("#send-to", { timeout: T });
+    await page.fill("#send-to", to);
+    await page.fill("#send-amount", amount);
+    await page.fill("#send-memo", memo);
+};
+const pressSend = (page) => main(page).getByRole("button", { name: "Send", exact: true }).click();
+/** Waits for the toast of a transfer that was applied. */
+const sent = (page, timeout = 45000) => page.locator("[data-sonner-toast]").filter({ hasText: "Sent" }).first().waitFor({ timeout });
+/** Waits until the wallet shows no toast (the one of the transfer before has gone). */
+const quiet = (page) => page.locator("[data-sonner-toast]").first().waitFor({ state: "detached", timeout: 20000 }).catch(() => {});
+/** A transfer through the page, from the form to the toast. Returns the sequence it was applied with. */
+const transfer = async (p, to, amount, memo) => {
+    await quiet(p.page);
+    const before = p.signed.length;
+    await fillSend(p.page, to, amount, memo);
+    await pressSend(p.page);
+    await sent(p.page);
+    check(p.signed.length > before, "the plugin did not say which sequence it signed with");
+    return p.signed[p.signed.length - 1][0];
+};
+
+// ------------------------------------------------------------------ run
+
+const K = `rs${rand()}1`; // the account of the walk: on two devices
+const R = `rr${rand()}1`; // who is paid: the command line's
+const O = `ro${rand()}1`; // the account whose owner key signs (step 6)
+const key = heldByKeyFile(K);
+cli.account(R);
+
+const a = await device("A");
+const b = await device("B");
+
+await step("0", "the node says its head as a signer needs it: the reference block, the head's number and its time, of one block", a, async () => {
+    const h = await head(a);
+    check(typeof h.refBlockIndex === "number" && typeof h.refBlockSuffix === "number" && typeof h.blockNum === "number", JSON.stringify(h));
+    check(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(h.time), `the head's time is written ${JSON.stringify(h.time)}`);
+    check(h.refBlockIndex === (h.blockNum & 0x7f), `the reference block is not the head: ${JSON.stringify(h)}`);
+    return JSON.stringify(h);
+});
+
+await step("1a", `${K}, held by a key file, is brought to device A with its key`, a, async () => {
+    await importKey(a, K, key);
+    await snap(a, "imported");
+    return `in as ${K}`;
+});
+
+await step("1b", `${K} accepts PSI and claims its welcome in the wallet: a sequenced transaction, and the account's txSequence on the chain is the sequence the plugin signed with`, a, async (page) => {
+    check((await txSequence(a, K)) === 0, `a new account's txSequence is ${await txSequence(a, K)}`);
+    const before = a.signed.length;
+    const at = Math.floor(Date.parse((await head(a)).time.replace(/\.\d+Z$/, "Z")) / 1000);
+    await claimWelcome(page, { root, psi: PSI });
+    check(a.signed.length > before, "the plugin did not say which sequence it signed with");
+    const [sequence, account] = a.signed[a.signed.length - 1];
+    const chain = await txSequence(a, K);
+    check(account === K, `the sequence is ${account}'s`);
+    check(chain === sequence, `the chain's txSequence is ${chain}; the plugin signed ${sequence}`);
+    // Counted from the head block's time: within a few blocks of the head read just before.
+    check(sequence >= at && sequence <= at + 120, `sequence ${sequence} is not near the head's time ${at}`);
+    await snap(a, "claimed");
+    return `sequence ${sequence} = txSequence; the head's time was ${at}`;
+});
+
+let last = 0;
+await step("2", `a transfer from the wallet: txSequence advances and equals the sequence the plugin chose`, a, async () => {
+    const before = await txSequence(a, K);
+    const sequence = await transfer(a, R, "1.0001", "replay walk: one");
+    const chain = await txSequence(a, K);
+    check(sequence > before, `sequence ${sequence} is not above the last, ${before}`);
+    check(chain === sequence, `the chain's txSequence is ${chain}; the plugin signed ${sequence}`);
+    last = chain;
+    await snap(a, "sent-one");
+    return `${before} -> ${chain}`;
+});
+
+await step("3", "three transfers one after the other: three rising sequences, all applied", a, async () => {
+    const sequences = [];
+    for (const [i, amount] of ["0.0101", "0.0102", "0.0103"].entries()) sequences.push(await transfer(a, R, amount, `replay walk: burst ${i + 1}`));
+    check(sequences[0] > last && sequences[1] > sequences[0] && sequences[2] > sequences[1], `the sequences are ${last} then ${sequences.join(", ")}`);
+    const chain = await txSequence(a, K);
+    check(chain === sequences[2], `the chain's txSequence is ${chain}, not the last signed, ${sequences[2]}`);
+    last = chain;
+    await snap(a, "burst");
+    return sequences.join(" < ");
+});
+
+await step("4a", `a second device: ${K} is brought to device B with the same key (its own browser profile, its own passkey, its own memory of sequences)`, b, async () => {
+    await importKey(b, K, key);
+    await b.page.goto(`${APP}/`);
+    await b.page.locator('[data-testid="tabbar"]').waitFor({ timeout: 60000 });
+    await snap(b, "second-device");
+    return `in as ${K}`;
+});
+
+await step("4b", "a transfer from each device at the same moment (different amounts): both are applied, and where both chose one sequence the loser was signed again, once, by itself", null, async () => {
+    await quiet(a.page);
+    await quiet(b.page);
+    await fillSend(a.page, R, "0.0201", "replay walk: device A");
+    await fillSend(b.page, R, "0.0202", "replay walk: device B");
+    const [ai, bi, resignedBefore] = [a.signed.length, b.signed.length, a.resigned + b.resigned];
+    await Promise.all([pressSend(a.page), pressSend(b.page)]);
+    await Promise.all([sent(a.page), sent(b.page)]);
+    const as = a.signed.slice(ai).map((s) => s[0]);
+    const bs = b.signed.slice(bi).map((s) => s[0]);
+    const resigned = a.resigned + b.resigned - resignedBefore;
+    const chain = await txSequence(a, K);
+    const collided = as[0] === bs[0];
+    check(chain === Math.max(...as, ...bs), `the chain's txSequence is ${chain}; signed: A ${as}, B ${bs}`);
+    // Two that chose the same sequence: exactly one of them was signed again.
+    if (collided) check(resigned === 1 && as.length + bs.length === 3, `both chose ${as[0]}, and ${resigned} were signed again (A ${as}, B ${bs})`);
+    last = chain;
+    await snap(a, "two-devices-a");
+    await snap(b, "two-devices-b");
+    return `A signed ${as.join(" then ")}, B signed ${bs.join(" then ")}; ${collided ? "the same sequence: one was signed again by the supervisor" : "different sequences: neither was refused"}`;
+});
+
+await step("5", `device B's push is held while device A sends, twice: B's person reads the plain sentence, presses again, and it is applied`, b, async (page) => {
+    await quiet(a.page);
+    await quiet(page);
+    // Device B's pushes wait here until they are let go, one at a time.
+    const held = [];
+    let arrived = () => {};
+    await b.context.route("**/push_transaction*", async (route) => {
+        await new Promise((go) => {
+            held.push(go);
+            arrived();
+        });
+        await route.continue();
+    });
+    const nextHeld = () => new Promise((ok) => (held.length ? ok() : (arrived = ok)));
+    const bi = b.signed.length;
+    await fillSend(page, R, "0.0302", "replay walk: superseded");
+    await pressSend(page);
+    // B's first push is on its way, held. A sends: its sequence is at least B's.
+    await nextHeld();
+    const first = b.signed[b.signed.length - 1][0];
+    const a1 = await transfer(a, R, "0.0301", "replay walk: A goes first");
+    check(a1 >= first, `A's sequence ${a1} is below B's ${first}: B would not be refused`);
+    arrived = () => {};
+    held.shift()();
+    // B is refused, reads the chain's last sequence, signs again with the next: held again. A sends once more.
+    await nextHeld();
+    const second = b.signed[b.signed.length - 1][0];
+    check(second === a1 + 1, `signed again, B chose ${second}; the chain's last was ${a1}`);
+    const a2 = await transfer(a, R, "0.0303", "replay walk: A goes first again");
+    check(a2 >= second, `A's second sequence ${a2} is below B's ${second}`);
+    held.shift()();
+    // Refused twice: the person is told, in a sentence.
+    const sentence = `Another transaction of ${K} was signed elsewhere a moment ago: try again.`;
+    const told = page.getByText("was signed elsewhere a moment ago", { exact: false }).first();
+    await told.waitFor({ timeout: 45000 });
+    const shown = (await told.innerText()).replace(/\s+/g, " ").trim();
+    await snap(b, "the-sentence");
+    check(shown.includes(sentence), `the person reads: "${shown}"`);
+    check(!/sequence \d+ is not above/.test(await page.locator("body").innerText()), "the node's raw refusal is on the page");
+    check((await txSequence(a, K)) === a2, "B's transaction was applied after all");
+    await b.context.unroute("**/push_transaction*");
+    // They press again: the memory is above the chain's last, and it is applied.
+    await quiet(page);
+    const signedBefore = b.signed.length;
+    if (!(await page.locator("#send-amount").isVisible().catch(() => false))) await fillSend(page, R, "0.0302", "replay walk: superseded");
+    else if (!(await page.inputValue("#send-amount"))) await fillSend(page, R, "0.0302", "replay walk: superseded");
+    await pressSend(page);
+    await sent(page);
+    const third = b.signed[b.signed.length - 1][0];
+    const chain = await txSequence(a, K);
+    check(b.signed.length === signedBefore + 1, `the retry was signed ${b.signed.length - signedBefore} times`);
+    check(third > a2 && chain === third, `the retry signed ${third}; A's last was ${a2}; the chain has ${chain}`);
+    await snap(b, "retried");
+    return `B signed ${b.signed.slice(bi).map((s) => s[0]).join(", ")}; A took ${a1} and ${a2}; B read "${shown}"; the retry, ${third}, was applied`;
+});
+
+await step("6", `the owner key's transaction from the sign-in pages (${O}: "Change it to your passkey") is sequenced: the account's txSequence is the head's time`, null, async () => {
+    const owner = heldByKeyFile(O);
+    const c = await device("C");
+    await importKey(c, O, owner);
+    const page = c.page;
+    await page.goto(`${SIGN_IN}?step=manage&app=${app}&path=/&account=${O}`);
+    await page.waitForSelector("#view-manage:not([hidden])", { timeout: T });
+    const at = Math.floor(Date.parse((await head(c)).time.replace(/\.\d+Z$/, "Z")) / 1000);
+    const before = await txSequence(c, O);
+    await page.click("text=Change it to your passkey");
+    await page.waitForSelector("#import-key", { timeout: T });
+    await page.fill("#import-key", owner.pem);
+    await page.click("#import-go");
+    await carryOn(c, O);
+    const r = await record(c, O);
+    check(String(r.active.seq) === "1", `the signing key was not replaced: ${JSON.stringify(r)}`);
+    const chain = await txSequence(c, O);
+    check(chain > before && chain >= at && chain <= at + 120, `txSequence went from ${before} to ${chain}; the head's time was ${at}`);
+    await snap(c, "owner-key");
+    return `txSequence ${before} -> ${chain}; the head's time was ${at}`;
+});
+
+// THE SIGN-UP WITH A PASSKEY. The account is created by the node's sign-up
+// service, which signs for it (XSignup/XKeys: another owner's signer). This
+// step says what a visitor meets: an account, or the words on the page.
+// SIGNUP=0 leaves it out.
+if (process.env.SIGNUP !== "0")
+    await step("7", "a visitor signs up with a passkey (the sign-up service creates the account)", null, async () => {
+        const { signUp } = await import("./signin-lib.mjs");
+        const d = await device("D");
+        const name = `rn${rand()}1`;
+        const refused = [];
+        d.page.on("response", async (r) => {
+            if (r.status() >= 400 || /finali[sz]e|create/.test(r.url())) refused.push(`${r.status()} ${r.url().slice(0, 100)} ${(await r.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300)}`);
+        });
+        await toFirstScreen(d.page);
+        try {
+            await signUp(d, name);
+        } catch (e) {
+            await snap(d, "sign-up");
+            const text = (await d.page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 400);
+            throw new Error(`${e.message.split("\n")[0]}; the page says: "${text}"; the node said: ${refused.slice(-4).join(" | ")}`);
+        }
+        check((await sessionSub(d)) === name, `the app's session is ${await sessionSub(d)}`);
+        await snap(d, "signed-up");
+        return `in as ${name}`;
+    });
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed${failed.length ? ": " + failed.map((r) => r.id).join(", ") : ""}`);
+await browser.close();
+process.exit(failed.length ? 1 : 0);
