@@ -1,6 +1,7 @@
 #include <services/system/Db.hpp>
 
 #include <psibase/dispatch.hpp>
+#include <psibase/indexRequests.hpp>
 
 #include <array>
 #include <limits>
@@ -140,6 +141,27 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
       else
       {
          dbError(sender, db, "open");
+      }
+   }
+   else if (eventsThread(db))
+   {
+      // AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD
+      // (gofractally/psibase#2405): what an app's index service keeps for
+      // its queries. Read only, and by the read rule of `service`: a
+      // caller reads the rows under its own account and under the other
+      // sub-accounts of the same primary account (an app's query service,
+      // `app+1`, reads what its index service, `app+2`, wrote), and
+      // nothing of another app. The node gives the database as the block
+      // before left it and lets only the index thread itself write.
+      if (isWrite(mode))
+      {
+         dbError(sender, db, "write");
+      }
+      auto expected = psio::encode(psio::key{}, sender);
+      expected.pop_back();
+      if (!std::ranges::starts_with(prefix, expected))
+      {
+         prefixError(sender, prefix, "read from");
       }
    }
    else
