@@ -224,10 +224,22 @@ fn accounts(names: &[String]) -> Result<Vec<Account>> {
 
 // ------------------------------------------------------------------ people
 
+thread_local! {
+    /// Profiles has answered Chat since this instance started: reading is allowed.
+    static PROFILES_ANSWERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What Profiles says of these accounts: display name and picture. Chat
 /// keeps no copy on the device. Whatever Profiles refuses with (the user
 /// has not let Chat read profiles), the accounts are shown by their names.
-async fn profiles(accounts: &[String]) -> BTreeMap<String, (String, String)> {
+///
+/// WHETHER CHAT MAY READ IS PROFILES' QUESTION TO THE USER, a sheet over
+/// Chat's page the first time. `first`: this read may be that first one
+/// (the list of the people the account already talks to). Otherwise (a
+/// name being typed) Profiles is asked only once it has answered Chat in
+/// this instance, as Contacts' plugin does for one contact looked up
+/// alone: no key of a search raises a question.
+async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String, String)> {
     let now = pcp::now_ms();
     let mut known = BTreeMap::new();
     let mut ask = Vec::new();
@@ -243,11 +255,12 @@ async fn profiles(accounts: &[String]) -> BTreeMap<String, (String, String)> {
         core.profiles_refused_at != 0 && now.saturating_sub(core.profiles_refused_at) < REFUSED_MS
     });
     ask.truncate(profiles_client_api::MAX_PROFILES);
-    if ask.is_empty() || refused {
+    if ask.is_empty() || refused || !(first || PROFILES_ANSWERED.get()) {
         return known;
     }
     match profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profiles(ask).await {
         Ok(read) => with(|core| {
+            PROFILES_ANSWERED.set(true);
             for profile in read {
                 core.names.insert(profile.account.clone(), (profile.display_name.clone(), profile.avatar.clone(), now));
                 known.insert(profile.account, (profile.display_name, profile.avatar));
@@ -308,7 +321,7 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
     // Listed: what is known to exist (a conversation, Contacts' word, or a chat key).
     let listed: Vec<(String, String, bool)> = found.into_iter().zip(keys).filter(|(held, key)| held.2 || key.is_some()).map(|(held, key)| (held.0, held.1, key.is_some())).collect();
     let names: Vec<String> = listed.iter().map(|held| held.0.clone()).collect();
-    let said = profiles(&names).await;
+    let said = profiles(&names, filter.is_empty()).await;
     Ok(listed
         .into_iter()
         .map(|(account, nickname, has_chat_key)| {
@@ -328,6 +341,7 @@ impl ApiHandler for Chat {
         let first = with(|core| {
             if core.user != user {
                 LOOKUP.set(Lookup::Unknown);
+                PROFILES_ANSWERED.set(false);
             }
             core.me = account(&user).unwrap_or(0);
             core.user = user;
@@ -460,7 +474,8 @@ impl ApiHandler for Chat {
             let draft = core.state.as_ref().and_then(|state| state.get(&state_key("draft", &id))).map(|text| String::from_utf8_lossy(text).into_owned());
             (members, group.and_then(|group| group.admin()).map(name), draft.unwrap_or_default())
         });
-        let said = profiles(&members).await;
+        // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
+        let said = profiles(&members, false).await;
         Ok(api::ConvInfo {
             conv,
             group: row.group,

@@ -276,6 +276,8 @@ pub struct Host {
     pub contacts_asked: usize,
     /// What Profiles' plugin says: account -> display name. None: it refuses.
     pub profiles: Option<BTreeMap<String, String>>,
+    /// How often Profiles' plugin was asked (each one where it is not allowed is a question).
+    pub profiles_asked: usize,
     /// The account's files of this app.
     pub files: BTreeMap<String, Vec<u8>>,
     next: u64,
@@ -302,6 +304,7 @@ impl Host {
             contacts: Some(BTreeMap::new()),
             contacts_asked: 0,
             profiles: Some(BTreeMap::new()),
+            profiles_asked: 0,
             files: BTreeMap::new(),
             next: 10,
         };
@@ -347,6 +350,7 @@ impl Host {
                 match envelope.to.as_str() {
                     "profiles" => {
                         assert_eq!(envelope.method, "profiles");
+                        self.profiles_asked += 1;
                         let (accounts,): (Vec<String>,) = psio::from_pssz(&envelope.body).unwrap();
                         match &self.profiles {
                             Some(names) => {
