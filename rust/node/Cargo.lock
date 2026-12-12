@@ -2818,6 +2818,7 @@ dependencies = [
  "k256",
  "libc",
  "log",
+ "p256",
  "psibase",
  "psinode-difftest",
  "psinode-storage",

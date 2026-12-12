@@ -68,3 +68,6 @@ serde_json = "1.0"
 # The signatures of doc/consensus/vectors/delta-attest-rules.json, checked
 # without a service. The version the prover pins; in the lock file already.
 k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }
+# The signatures the verify services are given (tests/system_services.rs).
+# The version the prover pins; in the lock file already.
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "sha256", "std"] }

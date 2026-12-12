@@ -36,6 +36,8 @@ const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
 const SETCODE_WASM: &[u8] = include_bytes!("data/setcode-service.wasm");
 const PRODUCERS_WASM: &[u8] = include_bytes!("data/producers-service.wasm");
 const AUTH_DELEGATE_WASM: &[u8] = include_bytes!("data/auth-delg-service.wasm");
+const VERIFY_K1_WASM: &[u8] = include_bytes!("data/verify-k1-service.wasm");
+const VERIFY_R1_WASM: &[u8] = include_bytes!("data/verify-r1-service.wasm");
 const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
@@ -62,7 +64,7 @@ impl Chain {
     }
 
     /// `boot`: the rest of the genesis block, after the genesis action
-    /// `delegate`: with the `auth-delg` service
+    /// `delegate`: with the `auth-delg` service and the verify services
     fn with_transact(name: &str, transact: Vec<u8>, delegate: bool, boot: impl FnOnce(&Rc<BlockContext>)) -> Chain {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
@@ -112,6 +114,8 @@ impl Chain {
         };
         if delegate {
             data.services.push(service(account("auth-delg"), 0, AUTH_DELEGATE_WASM.to_vec()));
+            data.services.push(service(account("verify-k1"), CodeRow::IS_VERIFY, VERIFY_K1_WASM.to_vec()));
+            data.services.push(service(account("verify-r1"), CodeRow::IS_VERIFY, VERIFY_R1_WASM.to_vec()));
         }
         let transaction = Transaction {
             tapos: Default::default(),
@@ -1263,4 +1267,176 @@ fn transact_runs_the_transactions_of_blocks() {
     let expected = tapos_of(&chain, 0);
     assert_eq!((tapos_index, suffix), (expected.refBlockIndex, expected.refBlockSuffix));
     chain.finish(bc);
+}
+
+// ---------------------------------------------------------------------
+// The verify services: the claims and proofs they accept and refuse, with
+// the texts of the C++ services (packages/psibase_tests/test/
+// test_verifier_keys.cpp has the same cases).
+
+const K1_ALGORITHM: &[u8] = &[
+    0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a,
+];
+const R1_ALGORITHM: &[u8] = &[
+    0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+    0x03, 0x01, 0x07,
+];
+
+fn spki(algorithm: &[u8], point: &[u8]) -> Vec<u8> {
+    let mut key = vec![0x30, (algorithm.len() + 3 + point.len()) as u8];
+    key.extend_from_slice(algorithm);
+    key.extend_from_slice(&[0x03, (point.len() + 1) as u8, 0x00]);
+    key.extend_from_slice(point);
+    key
+}
+
+struct Curve {
+    service: &'static str,
+    algorithm: &'static [u8],
+    other_algorithm: &'static [u8],
+    /// The key's point, uncompressed and compressed
+    points: [Vec<u8>; 2],
+    /// r || s over `HASH`, low S, and the same with n - s
+    signature: Vec<u8>,
+    high_s: Vec<u8>,
+    /// The field prime
+    prime: [u8; 32],
+}
+
+const HASH: [u8; 32] = [0x5a; 32];
+
+fn k1() -> Curve {
+    use k256::ecdsa::signature::hazmat::PrehashSigner;
+    use k256::ecdsa::{Signature, SigningKey};
+    let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+    let signature: Signature = key.sign_prehash(&HASH).unwrap();
+    let signature = signature.normalize_s().unwrap_or(signature);
+    let high = Signature::from_scalars(signature.r(), -*signature.s()).unwrap();
+    let mut prime = [0xff; 32];
+    prime[27] = 0xfe;
+    prime[28..].copy_from_slice(&[0xff, 0xff, 0xfc, 0x2f]);
+    Curve {
+        service: "verify-k1",
+        algorithm: K1_ALGORITHM,
+        other_algorithm: R1_ALGORITHM,
+        points: [
+            key.verifying_key().to_encoded_point(false).as_bytes().to_vec(),
+            key.verifying_key().to_encoded_point(true).as_bytes().to_vec(),
+        ],
+        signature: signature.to_bytes().to_vec(),
+        high_s: high.to_bytes().to_vec(),
+        prime,
+    }
+}
+
+fn r1() -> Curve {
+    use p256::ecdsa::signature::hazmat::PrehashSigner;
+    use p256::ecdsa::{Signature, SigningKey};
+    let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
+    let signature: Signature = key.sign_prehash(&HASH).unwrap();
+    let signature = signature.normalize_s().unwrap_or(signature);
+    let high = Signature::from_scalars(signature.r(), -*signature.s()).unwrap();
+    let prime: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    ];
+    Curve {
+        service: "verify-r1",
+        algorithm: R1_ALGORITHM,
+        other_algorithm: K1_ALGORITHM,
+        points: [
+            key.verifying_key().to_encoded_point(false).as_bytes().to_vec(),
+            key.verifying_key().to_encoded_point(true).as_bytes().to_vec(),
+        ],
+        signature: signature.to_bytes().to_vec(),
+        high_s: high.to_bytes().to_vec(),
+        prime,
+    }
+}
+
+#[test]
+fn the_verify_services_accept_and_refuse_as_the_cpp_services_do() {
+    let mut chain = Chain::with_transact("verify", wat::parse_str(TRANSACT_WAT).unwrap(), true, |_| {});
+    for curve in [k1(), r1()] {
+        let name = curve.service;
+        let mut verify = |hash: &[u8; 32], key: Vec<u8>, proof: &[u8]| {
+            chain.act(
+                DbMode::verify(),
+                Action {
+                    sender: AccountNumber::default(),
+                    service: account(name),
+                    method: MethodNumber::from("verifySys"),
+                    rawData: psio::to_pssz(&(*hash, Claim { service: account(name), rawData: key.into() }, proof.to_vec())).into(),
+                },
+            )
+        };
+        let invalid = "signature invalid";
+        let unsupported = "unsupported public key";
+        let bad_key = "invalid public key";
+        let uncompressed = spki(curve.algorithm, &curve.points[0]);
+        let compressed = spki(curve.algorithm, &curve.points[1]);
+
+        // Both encodings of the point
+        assert_eq!(verify(&HASH, uncompressed.clone(), &curve.signature), Ok(Vec::new()), "{name}");
+        assert_eq!(verify(&HASH, compressed.clone(), &curve.signature), Ok(Vec::new()), "{name}");
+        // Another hash, a changed signature
+        refused_by(name, verify(&[0x5b; 32], uncompressed.clone(), &curve.signature), invalid);
+        let mut changed = curve.signature.clone();
+        changed[5] ^= 1;
+        refused_by(name, verify(&HASH, uncompressed.clone(), &changed), invalid);
+        // Only the low-S form
+        refused_by(name, verify(&HASH, uncompressed.clone(), &curve.high_s), invalid);
+        // The signature's length; r or s zero; r or s all ones (not below n)
+        refused_by(name, verify(&HASH, uncompressed.clone(), &curve.signature[..63]), invalid);
+        let mut long = curve.signature.clone();
+        long.push(0);
+        refused_by(name, verify(&HASH, uncompressed.clone(), &long), invalid);
+        refused_by(name, verify(&HASH, uncompressed.clone(), &[]), invalid);
+        for (from, byte) in [(0, 0u8), (32, 0), (0, 0xff), (32, 0xff)] {
+            let mut signature = curve.signature.clone();
+            signature[from..from + 32].fill(byte);
+            refused_by(name, verify(&HASH, uncompressed.clone(), &signature), invalid);
+        }
+        // The other parity: a point of the curve, another key
+        let mut other = curve.points[1].clone();
+        other[0] ^= 1;
+        refused_by(name, verify(&HASH, spki(curve.algorithm, &other), &curve.signature), invalid);
+        // The hybrid form, and prefixes that are no encoding at all
+        let y_odd = curve.points[0][64] & 1;
+        for prefix in [0x06 | y_odd, 0x06 | (y_odd ^ 1), 0x00, 0x05, 0x02, 0x03] {
+            let mut point = curve.points[0].clone();
+            point[0] = prefix;
+            refused_by(name, verify(&HASH, spki(curve.algorithm, &point), &curve.signature), bad_key);
+        }
+        for prefix in [0x00, 0x04, 0x05, 0x06] {
+            let mut point = curve.points[1].clone();
+            point[0] = prefix;
+            refused_by(name, verify(&HASH, spki(curve.algorithm, &point), &curve.signature), bad_key);
+        }
+        // Unused bits in the bit string; trailing data; a wrong length
+        let mut bits = uncompressed.clone();
+        let unused = 2 + curve.algorithm.len() + 2;
+        bits[unused] = 1;
+        refused_by(name, verify(&HASH, bits, &curve.signature), unsupported);
+        let mut trailing = uncompressed.clone();
+        trailing.push(0);
+        refused_by(name, verify(&HASH, trailing, &curve.signature), unsupported);
+        refused_by(name, verify(&HASH, uncompressed[..uncompressed.len() - 1].to_vec(), &curve.signature), unsupported);
+        // No key; a key of the other curve
+        refused_by(name, verify(&HASH, Vec::new(), &curve.signature), unsupported);
+        refused_by(name, verify(&HASH, spki(curve.other_algorithm, &curve.points[0]), &curve.signature), unsupported);
+        // A point that is not on the curve
+        let mut off = curve.points[0].clone();
+        off[64] ^= 1;
+        refused_by(name, verify(&HASH, spki(curve.algorithm, &off), &curve.signature), bad_key);
+        // A coordinate that is not below the field prime
+        let mut above = curve.points[0].clone();
+        above[1..33].copy_from_slice(&curve.prime);
+        refused_by(name, verify(&HASH, spki(curve.algorithm, &above), &curve.signature), bad_key);
+        let mut above = curve.points[1].clone();
+        above[1..33].copy_from_slice(&curve.prime);
+        refused_by(name, verify(&HASH, spki(curve.algorithm, &above), &curve.signature), bad_key);
+        // The key is looked at before the signature
+        refused_by(name, verify(&HASH, Vec::new(), &curve.high_s), unsupported);
+    }
 }
