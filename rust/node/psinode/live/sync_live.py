@@ -1369,16 +1369,17 @@ class Live(cc.Capture):
                followers of the Rust producer hold byte for byte.
             6. `vserver::finishtx`: the first figure of its `system`
                argument, the bytes the system stored for the
-               transaction. Transact records a transaction in the row
-               of its expiration second, and a row is billed by its
-               size, `storage_cost(key, value)`
-               (doc/consensus/storage-billing.md): so the figure is
-               the whole cost of the row for the first transaction of
-               a second and, for each after, what the row's cost grows
-               by, which depends on how long the row already is. How
-               many transactions share a second is the pace of the
-               pushes (48 at once against one at a time), not the
-               node. The rest of the argument is compared.
+               transaction. A transaction that is not sequenced is
+               recorded in a row of its own in Transact, and before
+               its row is written up to two rows whose expiration has
+               passed are removed (gofractally/psibase#2512): so the
+               figure is the cost of the transaction's own record row,
+               `storage_cost(key, value)`
+               (doc/consensus/storage-billing.md), less that of the 0,
+               1 or 2 expired rows it removed. How many expired rows
+               stand when a transaction comes is the pace of the
+               pushes before it (48 at once against one at a time),
+               not the node. The rest of the argument is compared.
             """
             action = node.get('action')
             if not isinstance(action, dict):
