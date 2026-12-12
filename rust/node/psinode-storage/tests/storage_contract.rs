@@ -368,6 +368,136 @@ fn the_removed_rows_of_the_tables_around_cost_a_search_nothing() {
     assert_eq!(search(&delta, Kind::LessThan(0), b"c"), (None, far));
 }
 
+/// Rows that were put and removed in the same changes were never in the
+/// tree, and a search steps over their removals all the same: in the changes
+/// alone, when the tree has no row left in the range to compare them with,
+/// so that the tree's cursor is not turned to at all. Such a search is one
+/// that went far by the removals it stepped over (`MergedCursor::skipped`),
+/// and is remembered as any other.
+///
+/// What is observed: `Walked::stepped_in_all`, the removals the searches
+/// given that `Walked` stepped over, as the merged cursor counted them.
+#[test]
+fn a_search_over_removals_of_rows_the_tree_never_had_is_remembered() {
+    let base = Scratch::new("never");
+    let db = Database::open(&base.join("never"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let row = |table: u8, n: u16| [table, (n >> 8) as u8, n as u8];
+    // A tree with a table before and one after, and no tree at all
+    let mut around = SharedRoot::null();
+    for table in *b"ac" {
+        for n in 0..5 {
+            put(&w, &mut around, &row(table, n), b"row");
+        }
+    }
+    let rows = 500;
+    for (what, root) in [("rows around", &around), ("no tree", &SharedRoot::null())] {
+        let mut delta = Delta::new();
+        for n in 0..rows {
+            delta.put(&row(b'b', n), b"row").unwrap();
+        }
+        for n in 0..rows {
+            delta.erase(&row(b'b', n));
+        }
+        // from the bottom
+        let mut memory = Walked::default();
+        assert_eq!(memory.remember_after, 32);
+        let first = |memory: &mut Walked| {
+            w.get_greater_equal_through(root, &delta, b"b", 1, None, None, Some(memory))
+                .unwrap()
+        };
+        assert!(!first(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: every removal, once");
+        assert!(!memory.empty(), "{what}: the search is not remembered");
+        assert!(!first(&mut memory), "{what}");
+        assert!(!first(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        // from the top
+        let mut memory = Walked::default();
+        let last = |memory: &mut Walked| {
+            w.get_max_through(root, &delta, b"b", None, None, Some(memory))
+                .unwrap()
+        };
+        assert!(!last(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}");
+        assert!(!memory.empty(), "{what}: the search from the top is not remembered");
+        assert!(!last(&mut memory), "{what}");
+        assert!(
+            !w.get_less_than_through(root, &delta, b"b\xff\xff\xff", 1, None, None, Some(&mut memory))
+                .unwrap(),
+            "{what}"
+        );
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        // A few removals are not worth it
+        let mut few = Delta::new();
+        for n in 0..5 {
+            few.put(&row(b'b', n), b"row").unwrap();
+            few.erase(&row(b'b', n));
+        }
+        let mut memory = Walked::default();
+        assert!(!w
+            .get_greater_equal_through(root, &few, b"b", 1, None, None, Some(&mut memory))
+            .unwrap());
+        assert_eq!(memory.stepped_in_all(), 5, "{what}");
+        assert!(memory.empty(), "{what}");
+    }
+}
+
+/// A queue filled and emptied in the same changes: 500 rows put, then the
+/// first row searched for and removed until none is left. Each search has
+/// the removals of the rows taken before it in front of the row it finds.
+/// With what the searches remember they step over about two removals for a
+/// row taken (996 in all here: the first 32 searches are not yet remembered,
+/// and each one after steps over the one row taken since); without, over all
+/// that were taken before, and the last search over all 500: 125,250.
+#[test]
+fn a_queue_filled_and_emptied_in_one_block_is_not_searched_from_its_start_each_time() {
+    let base = Scratch::new("queue");
+    let db = Database::open(&base.join("queue"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let row = |table: u8, n: u16| [table, (n >> 8) as u8, n as u8];
+    let mut around = SharedRoot::null();
+    for table in *b"ac" {
+        for n in 0..5 {
+            put(&w, &mut around, &row(table, n), b"row");
+        }
+    }
+    let rows = 500u16;
+    for (what, root) in [("rows around", &around), ("no tree", &SharedRoot::null())] {
+        for front in [true, false] {
+            let mut delta = Delta::new();
+            for n in 0..rows {
+                delta.put(&row(b'b', n), b"row").unwrap();
+            }
+            let mut memory = Walked::default();
+            let mut taken = 0;
+            loop {
+                let mut key = Vec::new();
+                let found = if front {
+                    w.get_greater_equal_through(root, &delta, b"b", 1, Some(&mut key), None, Some(&mut memory))
+                } else {
+                    w.get_max_through(root, &delta, b"b", Some(&mut key), None, Some(&mut memory))
+                }
+                .unwrap();
+                if !found {
+                    break;
+                }
+                let expected = if front { taken } else { rows - 1 - taken };
+                assert_eq!(key, row(b'b', expected), "{what}");
+                delta.erase(&key);
+                taken += 1;
+            }
+            assert_eq!(taken, rows, "{what}");
+            let stepped = memory.stepped_in_all();
+            assert!(
+                stepped <= 4 * u64::from(rows),
+                "{what}, from the {}: {stepped} removals stepped over for {rows} rows taken",
+                if front { "front" } else { "back" }
+            );
+        }
+    }
+}
+
 #[test]
 fn large_opaque_value_foreign_roots_and_read_only_reopen() {
     let base = Scratch::new("large");

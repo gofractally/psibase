@@ -65,10 +65,16 @@ pub struct Walked {
     /// In key order and apart from each other.
     stretches: Vec<Stretch>,
     clock: u64,
+    /// The removals the searches given this stepped over, in all, since it
+    /// was made: what remembering is there to keep small. Nothing reads it
+    /// but tests and measurements.
+    stepped: u64,
     /// A search is remembered once the merged cursor has turned to the tree
     /// this often on its way (about three times for a removed row of the
-    /// tree, once for a removal of a row that was never in it), and always
-    /// when it started from a stretch. (Lowered by tests.)
+    /// tree), or has stepped over this many removals (which counts those of
+    /// rows that were never in the tree, where the tree may not be turned
+    /// to at all), and always when it started from a stretch. (Lowered by
+    /// tests.)
     pub remember_after: u32,
     /// At most this many stretches, the longest unused going first. (Lowered
     /// by tests.)
@@ -80,6 +86,7 @@ impl Default for Walked {
         Walked {
             stretches: Vec::new(),
             clock: 0,
+            stepped: 0,
             remember_after: 32,
             capacity: 16,
         }
@@ -110,6 +117,16 @@ impl Walked {
     }
     pub fn clear(&mut self) {
         self.stretches.clear();
+    }
+    /// A search stepped over `removals` of the changes.
+    pub fn stepped(&mut self, removals: u32) {
+        self.stepped += u64::from(removals);
+    }
+    /// How many removals the searches given this have stepped over, in all.
+    /// (Not undone by [`Self::clear`] or [`Self::rollback`]: it is a count
+    /// of work done.)
+    pub fn stepped_in_all(&self) -> u64 {
+        self.stepped
     }
     /// A point in the order of what was remembered, for [`Self::rollback`].
     pub fn now(&self) -> u64 {

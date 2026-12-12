@@ -609,12 +609,10 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             assert_eq!(first(&db, service, b"r"), "r050");
             assert_eq!(first(&db, service, b"r051"), "s");
             // Rows that were never in the tree, put and removed after every
-            // other row of the database. The search ends with the database
-            // and the tree has no row in what is left of it: its cursor is
-            // not turned to once, which is the measure of a search that
-            // went far, and nothing is remembered. (Before the searches had
-            // an end this one went on to the next database's first row, and
-            // compared each removal with it.)
+            // other row of the database: remembered too, up to the end of
+            // the database. (The tree has no row left in that range, and
+            // its cursor is not turned to once: it is the removals stepped
+            // over in the changes that make this search one that went far.)
             for key in &many {
                 put(&db, service, "new", format!("u{key}").as_bytes());
             }
@@ -623,7 +621,7 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             }
             let was = remembered();
             assert_eq!(first(&db, service, b"u"), "<none>");
-            assert_eq!(remembered(), was);
+            assert_eq!(remembered(), was + 1);
             assert_eq!(first(&db, service, b"u"), "<none>");
             assert_eq!(before(&db, service, b"v"), "t");
         }

@@ -772,10 +772,17 @@ impl<C: MergeableCursor> MergeableCursor for CountedCursor<'_, C> {
 ///
 /// `memory`: what earlier searches of this tree through these changes found
 /// empty ([`Walked`]). A search that starts in such a stretch starts where
-/// the stretch ends, and one that went far (`turns`, how often the merged
-/// cursor turned to the tree) or started from a stretch leaves what it went
-/// through: the part of its range it found empty, and nothing outside the
-/// range.
+/// the stretch ends, and one that went far or started from a stretch leaves
+/// what it went through: the part of its range it found empty, and nothing
+/// outside the range.
+///
+/// A search went far when the merged cursor turned to the tree often
+/// (`turns`), or stepped over many removals of the changes
+/// (`MergedCursor::skipped`): [`Walked::remember_after`] of either. The
+/// second is what the first does not see: removals of rows the tree never
+/// had (put and removed in the same block), which the search steps over in
+/// the changes alone when the tree has no row left in its range to compare
+/// them with.
 fn seek_merged<Base>(
     mut c: MergedCursor<Base>,
     key: &[u8],
@@ -794,7 +801,13 @@ where
     };
     let upper = &upper[..];
     let remembered = memory.as_deref().is_some_and(|memory| !memory.empty());
-    let far = |memory: &Walked| turns.is_some_and(|turns| turns.get() >= memory.remember_after);
+    // (`skipped`: read right after the search, before the cursor is asked
+    // for anything else)
+    let far = |memory: &mut Walked, skipped: u32| {
+        memory.stepped(skipped);
+        skipped >= memory.remember_after
+            || turns.is_some_and(|turns| turns.get() >= memory.remember_after)
+    };
     let found = if !kind.from_the_top() {
         let mut start = Vec::new();
         let (mut moved, mut nothing) = (false, false);
@@ -808,8 +821,9 @@ where
         // (from the end of a stretch that reaches the upper bound: nothing,
         // without a search)
         let found = c.first(if moved { &start } else { lower }, upper)?;
+        let skipped = c.skipped();
         if let Some(memory) = memory.as_deref_mut() {
-            if moved || far(memory) {
+            if far(memory, skipped) || moved {
                 memory.forward_found(lower, upper, found.then(|| c.key()));
             }
         }
@@ -823,16 +837,17 @@ where
             below.extend_from_slice(upper);
             moved = memory.backward(&mut below, &mut below_bounded);
         }
-        let found = if moved {
+        let (found, skipped) = if moved && below.as_slice() <= lower {
             // A stretch that begins at or before the lower bound: nothing,
             // without a search. (And an empty `below` is "no key", which the
             // cursor would take for "no bound".)
-            below.as_slice() > lower && c.last(lower, &below)?
+            (false, 0)
         } else {
-            c.last(lower, upper)?
+            let found = c.last(lower, if moved { &below } else { upper })?;
+            (found, c.skipped())
         };
         if let Some(memory) = memory.as_deref_mut() {
-            if moved || far(memory) {
+            if far(memory, skipped) || moved {
                 memory.backward_found(bounded.then_some(upper), lower, found.then(|| c.key()));
             }
         }
