@@ -2126,8 +2126,13 @@ TEST_CASE("Transact: a transaction whose id begins as an applied one's of its se
    CHECK(std::ranges::is_sorted(row.ids));
    // On the chain, the transaction itself is applied (nothing of the other is there),
    CHECK(Result<void>{t.pushTransaction(trx)}.succeeded());
-   // and with the same expiration it is refused from then on.
-   CHECK(Result<void>{t.pushTransaction(trx)}.failed("duplicate transaction"));
+   // and with the same expiration it is refused from then on, in words
+   // that are true of either case: the same transaction again, or another
+   // whose id begins with the same 48 bits.
+   CHECK(Result<void>{t.pushTransaction(trx)}.failed(IncludedTrx::duplicateText));
+   CHECK(std::string_view{IncludedTrx::duplicateText} ==
+         "duplicate transaction: one with this expiration and the same first 48 bits of its id "
+         "was already applied");
 }
 
 // WHAT THIS TABLE COSTS THE STATE FOR A TRANSACTION (gofractally/psibase#2475):
