@@ -870,6 +870,104 @@ fn the_only_read_surface_is_graphql_and_an_accounts_lists_are_its_own(chain: Cha
     Ok(())
 }
 
+/// The feed's walk of the event index (`trades::indexed_ids`) at the ends of
+/// a market's rows. Three markets with ids one after another are three
+/// ranges of the index side by side: a market's feed begins at its own
+/// newest row though a later market has newer ones, ends at its own oldest
+/// though an earlier market has older ones, and is empty between two
+/// markets that have trades. (A row of this index is the market and an
+/// 8-byte id: no key of it is the beginning of another.)
+#[psibase::test_case(packages("Exchange"))]
+fn a_markets_trade_feed_ends_where_its_neighbours_begin(chain: Chain) -> Result<(), Error> {
+    let f = setup(&chain, true)?;
+    let (lp, trader_account) = (account!("lp"), account!("trader"));
+    let mut markets = vec![f.market];
+    for _ in 0..2 {
+        let base = issue_token(&chain, 10_000_000_000, true, true)?;
+        for user in [lp, trader_account] {
+            fund(&chain, user, base, 10_000_000)?;
+        }
+        markets.push(Wrapper::push_from(&chain, lp).create(base, f.quote, 1_000_000, 100_000_000, 100, 100).get()?);
+    }
+    assert_eq!(markets[1], markets[0] + 1, "the markets are neighbours in the index");
+    assert_eq!(markets[2], markets[1] + 1, "the markets are neighbours in the index");
+    let trader = Wrapper::push_from(&chain, trader_account);
+    let page = |market: u64, arguments: &str| -> Value {
+        let reply = asked(
+            &chain,
+            Some(trader_account),
+            &format!("{{trades(market:{market}, {arguments}){{edges{{cursor node{{eventId sellBase baseAmount}}}} pageInfo{{hasNextPage endCursor}}}}}}"),
+        );
+        assert!(!was_refused(&reply), "{reply}");
+        reply["data"]["trades"].clone()
+    };
+    // (event, sold base, base amount) of every trade of a market, newest
+    // first: one page of all of them, which must be what pages of one row
+    // give when each is asked for after the one before it.
+    let feed = |market: u64| -> Vec<(String, bool, String)> {
+        let row = |edge: &Value| {
+            let node = &edge["node"];
+            (digits(&node["eventId"]), node["sellBase"].as_bool().unwrap(), digits(&node["baseAmount"]))
+        };
+        let whole = page(market, "first:100");
+        assert_eq!(whole["pageInfo"]["hasNextPage"], false, "market {market}");
+        let whole: Vec<_> = whole["edges"].as_array().unwrap().iter().map(row).collect();
+        let mut one_by_one = Vec::new();
+        let mut arguments = "first:1".to_string();
+        loop {
+            let next = page(market, &arguments);
+            let edges = next["edges"].as_array().unwrap();
+            assert!(edges.len() <= 1, "market {market}: {next}");
+            one_by_one.extend(edges.iter().map(row));
+            assert!(one_by_one.len() <= whole.len(), "market {market}: a page went past the market's rows: {one_by_one:?}");
+            if next["pageInfo"]["hasNextPage"] != true {
+                break;
+            }
+            arguments = format!("first:1, after:\"{}\"", next["pageInfo"]["endCursor"].as_str().unwrap());
+        }
+        assert_eq!(one_by_one, whole, "market {market}");
+        whole
+    };
+    let settle = || {
+        for _ in 0..4 {
+            chain.start_block();
+        }
+    };
+    // Trades in the first and the last market, none in the one between.
+    let mut expected: Vec<Vec<(bool, String)>> = vec![Vec::new(); 3];
+    for which in [0, 2, 0, 2] {
+        let sold = trader.trade(markets[which], true, 1000 + 100 * expected[which].len() as u64, 0, 16).get()?;
+        expected[which].insert(0, (true, sold.0.to_string()));
+        let bought = trader.trade(markets[which], false, 20000, 0, 16).get()?;
+        expected[which].insert(0, (false, bought.1.to_string()));
+    }
+    settle();
+    let shown = |market: u64| feed(market).into_iter().map(|(_, sold, base)| (sold, base)).collect::<Vec<_>>();
+    assert_eq!(shown(markets[0]), expected[0], "the first market's feed stops at its own oldest and newest rows");
+    assert!(feed(markets[1]).is_empty(), "a market without trades between two that have them");
+    assert_eq!(shown(markets[2]), expected[2], "the last market's feed stops at its own oldest and newest rows");
+    assert!(feed(markets[2] + 1).is_empty(), "past the last market");
+    let (first, last) = (feed(markets[0]), feed(markets[2]));
+    assert!(first.iter().all(|row| last.iter().all(|other| other.0 != row.0)), "an event is in one market's feed");
+    // A page asked for after the market's oldest row is empty: nothing of
+    // the market before it in the index is returned.
+    for market in [markets[0], markets[2]] {
+        let all = page(market, "first:100");
+        let oldest = all["edges"].as_array().unwrap().last().unwrap()["cursor"].as_str().unwrap().to_string();
+        let past = page(market, &format!("first:10, after:\"{oldest}\""));
+        assert!(past["edges"].as_array().unwrap().is_empty(), "market {market}: {past}");
+        assert_eq!(past["pageInfo"]["hasNextPage"], false);
+    }
+    // One trade in the market between: its feed is that row and the
+    // neighbours' feeds are what they were.
+    let sold = trader.trade(markets[1], true, 1500, 0, 16).get()?;
+    settle();
+    assert_eq!(shown(markets[1]), vec![(true, sold.0.to_string())]);
+    assert_eq!(feed(markets[0]), first);
+    assert_eq!(feed(markets[2]), last);
+    Ok(())
+}
+
 #[psibase::test_case(packages("Exchange"))]
 fn the_trade_feed_is_a_connection_of_what_executed_and_excludes_rejected_actions(
     chain: Chain,
