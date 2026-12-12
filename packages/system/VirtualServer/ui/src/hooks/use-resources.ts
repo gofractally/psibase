@@ -8,9 +8,11 @@
 // figures each block (gofractally/psibase#2451), the page asks the plugin
 // for them as of a later block than it shows (`overview_after`): the node
 // holds that question until it has the block, so one question is open at a
-// time and none is asked while the page is hidden. Nothing is kept beyond
+// time and none is asked while the page is not shown to the person (the dock's
+// word, `dock.visible`: behind another app the document still says "visible"). Nothing is kept beyond
 // the page.
 import type { ClientPluginState } from "@psibase/common-lib";
+import { dock } from "@psibase/common-lib";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -27,6 +29,7 @@ import {
     ROWS,
     type ResourcesPlugin,
 } from "@/lib/plugin";
+import { whenShown } from "@/lib/shown";
 import { why } from "@/lib/words";
 
 /** An answer, or why there is none. */
@@ -196,16 +199,9 @@ export const useResources = (plugin: ResourcesPlugin, days: number) => {
             block = was?.overview.value?.block ?? 0;
             return was;
         });
-        const shown = () =>
-            new Promise<void>((resolve) => {
-                if (document.visibilityState !== "hidden") return resolve();
-                const again = () => {
-                    if (document.visibilityState === "hidden") return;
-                    document.removeEventListener("visibilitychange", again);
-                    resolve();
-                };
-                document.addEventListener("visibilitychange", again);
-            });
+        // (SHOWN TO THE PERSON is the dock's word, DOCK-APPS.md section 12: behind another app the document still says
+        // "visible", and this would go on asking the node there.)
+        const shown = () => whenShown(dock);
         void (async () => {
             while (!over && !told.current) {
                 await shown();
