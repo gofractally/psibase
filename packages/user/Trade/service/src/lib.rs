@@ -125,6 +125,23 @@ pub mod service {
         apart: bool,
     }
 
+    /// A `levelChanged` held back.
+    type LevelEvent = (u32, u8, P, Level, bool);
+
+    /// The `levelChanged` a take holds back, in its own space (no
+    /// allocation): a take closes at most `MAX_LEGS` levels, writes one
+    /// more, and its rest closes one and writes one.
+    struct Held {
+        n: usize,
+        events: [core::mem::MaybeUninit<LevelEvent>; MAX_LEGS as usize + 3],
+    }
+
+    impl Held {
+        fn new() -> Held {
+            Held { n: 0, events: [core::mem::MaybeUninit::uninit(); MAX_LEGS as usize + 3] }
+        }
+    }
+
     /// The balances kept on the stack (those of the account's row and a
     /// few more); an action that touches more tokens (a collect of
     /// orders of many markets) keeps the rest apart.
@@ -172,7 +189,9 @@ pub mod service {
         /// `levelChanged` held back (a take: its own events come after
         /// every collect's; `cancelAll`: one per level, the final state).
         hold: bool,
-        held: Vec<(u32, u8, P, Level, bool)>,
+        held: Vec<LevelEvent>,
+        /// The take's space for them.
+        few: Option<&'a mut Held>,
         /// The tokens of the markets a collect has paid in.
         tokens: [(u32, u32, u32); 4],
         /// A market's row in hand (cancel).
@@ -203,6 +222,7 @@ pub mod service {
                 gone: None,
                 hold: false,
                 held: Vec::new(),
+                few: None,
                 tokens: [(0, 0, 0); 4],
                 market: None,
             };
@@ -503,6 +523,14 @@ pub mod service {
             if !self.hold {
                 return events::level_changed(market, side, p, l, open);
             }
+            if let Some(few) = self.few.as_mut() {
+                // (A take touches a generation of a level once.)
+                if few.n < few.events.len() {
+                    few.events[few.n].write((market, side, p, *l, open));
+                    few.n += 1;
+                    return;
+                }
+            }
             match self.held.iter_mut().find(|e| e.0 == market && e.1 == side && e.2 == p && e.3.g == l.g) {
                 Some(e) => *e = (market, side, p, *l, open),
                 None => self.held.push((market, side, p, *l, open)),
@@ -510,6 +538,14 @@ pub mod service {
         }
 
         fn tell_levels(&mut self) {
+            if let Some(few) = self.few.as_mut() {
+                for e in &few.events[..few.n] {
+                    // (The first `n` are written.)
+                    let (market, side, p, l, open) = unsafe { e.assume_init() };
+                    events::level_changed(market, side, p, &l, open);
+                }
+                few.n = 0;
+            }
             for (market, side, p, l, open) in self.held.drain(..) {
                 events::level_changed(market, side, p, &l, open);
             }
@@ -1059,7 +1095,9 @@ pub mod service {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
         let mut page = Page::empty(0);
+        let mut held = Held::new();
         let mut me = begin(&db, sender, &mut page);
+        me.few = Some(&mut held);
         let mut m = the_market(&db, market);
         let buy = side == 0;
         // What the sender pays with (a collect may add to it when a leg is
@@ -1277,9 +1315,11 @@ pub mod service {
         me.plus(gets, received);
         me.done();
         // One index request for both of the take's records.
-        events::activity(sender, market, kind::TAKE, 0, 0, base, quote, fees, order);
+        // (Amendment 17, U1: the entry's kind says the side.)
+        let kind = if buy { kind::TAKE } else { kind::TAKE_SELL };
+        events::activity(sender, market, kind, 0, 0, base, quote, fees, order);
         let trade = if legs > 0 { Some((side, pool_base, legs)) } else { None };
-        crate::index::request(sender, market, kind::TAKE, 0, 0, base, quote, fees, order, trade);
+        crate::index::request(sender, market, kind, 0, 0, base, quote, fees, order, trade);
         TakeResult { base, quote, fee: fees, order }
     }
 

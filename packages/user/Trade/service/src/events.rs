@@ -33,7 +33,10 @@ pub mod kind {
     pub const PLACE: u8 = 5;
     pub const CANCEL: u8 = 6;
     pub const CLAIM: u8 = 7;
+    /// A take that bought base; one that sold it is `TAKE + 1`
+    /// (Amendment 17, U1: the kind says the take's side).
     pub const TAKE: u8 = 8;
+    pub const TAKE_SELL: u8 = 9;
 }
 
 macro_rules! record {

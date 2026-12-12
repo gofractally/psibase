@@ -412,3 +412,33 @@ has the same reading, written apart from the service):
     side's first level in the book (the take relies on it): no lookup. It is the same level
     as `levels(first: 1)` gives, including a bid level that can no longer buy and has not
     been passed over yet (H1): such a level is still the best bid by the rule R4 names.
+
+## Amendment 17 (a take's kind)
+
+20. U1: A TAKE THAT ONLY RESTS AN ORDER (no leg) carries the kind of its side too: 8 for a buy
+    whose remainder rests as a bid, 9 for a sell whose remainder rests as an ask. The Rust
+    build's index service and query service keep and answer the kind as the action wrote it;
+    nothing filters by kind. U2: nothing is refused (A9).
+
+## What Amendment 15 costs, and what a cheaper test of an order would need (M6)
+
+Measured (PROGRESS.md has the table): testing an order that has nothing to pay costs the
+chain's thread about 0.3 us when its level's row has to be read for it (a page of 32 orders
+on 32 levels adds about 10 us to an action) and about 0.07 us when another order of the page
+is on the same level (a page of 32 on one level adds about 2.5 us: the page's row and one
+level's). That is below the "about a microsecond" M6 names, so nothing more was built. What a
+cheaper test would need, for the record: the level's `acc` cannot be known without the
+level's row (a fill writes no maker's row: that is the design), so the saving is in not
+reading levels at all when nothing happened: a count of fills and closings kept in the
+MARKET's row (which takes write anyway), and beside each page the count its last collect saw
+for each market it has orders in; a page whose markets' counts have not moved is done after
+reading one market row a market instead of one level row a level.
+
+THE ROWS (not compared; for whoever weighs storage): a PAGE is one row, key 18 bytes (the 8 of
+the service, 1, the account 8, the page 1), value 1 byte and then each order in 8 to 61
+bytes (only the bytes its numbers need; about 10 for an order just placed on a level nothing
+filled, about 22 for one that was filled and paid). The ACCOUNT's row (key 17): its turn, up
+to eight balances (12 bytes each; a ninth token's is a row of its own), the count of each
+page (8 bytes, trailing zeros not stored), and, with two or more pages, the highest order id
+of each page (8 bytes each), by which `cancel` and `claim` read only the page that can hold
+the order. An order has no row of its own and no index row.

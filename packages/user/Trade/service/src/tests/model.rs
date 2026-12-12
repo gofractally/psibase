@@ -320,7 +320,9 @@ pub mod kind {
     pub const PLACE: u8 = 5;
     pub const CANCEL: u8 = 6;
     pub const CLAIM: u8 = 7;
+    /// Amendment 17, U1: 8 a take that bought base, 9 one that sold it.
     pub const TAKE: u8 = 8;
+    pub const TAKE_SELL: u8 = 9;
 }
 
 impl Model {
@@ -1051,7 +1053,7 @@ impl Model {
             if legs == 0 && order == 0 {
                 return Err("nothing done");
             }
-            Self::activity(ev, sender, market, kind::TAKE, 0, 0, base, quote, fees, order);
+            Self::activity(ev, sender, market, if buy { kind::TAKE } else { kind::TAKE_SELL }, 0, 0, base, quote, fees, order);
             Ok((base, quote, fees, order))
         })
     }

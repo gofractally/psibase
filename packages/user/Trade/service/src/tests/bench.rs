@@ -103,6 +103,23 @@ macro_rules! timed {
     }};
 }
 
+/// The same for an action that may be refused (a claim of an order an
+/// earlier claim's collect removed with its page: `no order`): kept only
+/// if it was done.
+macro_rules! timed_if_done {
+    ($stat:expr, $push:expr) => {{
+        let t = Instant::now();
+        let r = $push;
+        let wall = t.elapsed().as_nanos() as u64;
+        if r.trace.error.is_none() {
+            let (tx, trade) = trade_time(&r.trace);
+            $stat.wall.push(wall);
+            $stat.tx.push(tx);
+            $stat.trade.push(trade);
+        }
+    }};
+}
+
 /// What an action wrote to trade's rows: (rows written or removed, the
 /// change of key + value bytes, the change of what storage bills).
 fn rows_of_trade(chain: &Chain) -> std::collections::BTreeMap<Vec<u8>, usize> {
@@ -300,8 +317,10 @@ fn throughput(orders: usize, chain: Chain) {
             taken[side as usize] = r.get().unwrap().base;
             finish(&w);
             // The maker takes everything back (not measured), so the book does not grow.
+            // (The first cancel's minimum collect removes every filled order of the page:
+            // the cancels after it find no order.)
             for id in made {
-                trade(alice).cancel(id).get().unwrap();
+                let _ = trade(alice).cancel(id).get();
             }
         }
         let name = if k == 20 { "20 levels, cut at 32 legs".to_string() } else { format!("{k} levels ({} legs)", 2 * k) };
@@ -370,7 +389,7 @@ fn throughput(orders: usize, chain: Chain) {
         // (The buy stopped at the level's price having bought it out or not: buy part of it first.)
         let _ = round;
         for (maker, id) in &ids {
-            let _ = timed!(closed, trade(*maker).claim(*id));
+            timed_if_done!(closed, trade(*maker).claim(*id));
         }
         finish(&w);
         // Part of a level: half of it, the pool being at its price already.
@@ -382,13 +401,13 @@ fn throughput(orders: usize, chain: Chain) {
         finish(&w);
         trade(dave).take(1, 0, 1_000_000, Some(Price { m: p.0, x: p.1 }), false).get().unwrap();
         for (maker, id) in &ids {
-            let _ = timed!(open, trade(*maker).claim(*id));
+            timed_if_done!(open, trade(*maker).claim(*id));
         }
         finish(&w);
         // The rest is bought and claimed, and the pool is brought back down.
         trade(dave).take(1, 0, 1_000_000, Some(Price { m: p.0, x: p.1 }), false).get().unwrap();
         for (maker, id) in &ids {
-            trade(*maker).claim(*id).get().unwrap();
+            let _ = trade(*maker).claim(*id).get();
         }
         let (x2, _) = pool(&w);
         if x2 < x {
@@ -396,8 +415,9 @@ fn throughput(orders: usize, chain: Chain) {
         }
         finish(&w);
     }
-    open.report(orders, "claim (order stays)");
-    closed.report(orders, "claim (closed, removes)");
+    // (Amendment 15: a claim collects its order's whole page, here 50 orders of one level.)
+    open.report(orders, "claim (page of 50 paid)");
+    closed.report(orders, "claim (page of 50 removed)");
 
 }
 
@@ -654,8 +674,10 @@ fn bench_quick(chain: psibase::Chain) -> Result<(), psibase::Error> {
             finish(&w);
             let _ = timed!(stats[side as usize], i >= 20, trade(dave).take(1, side, POOL_X / 20, Some(Price { m: last.0, x: last.1 }), false));
             finish(&w);
+            // (The first cancel's minimum collect removes every filled order of the page:
+            // the cancels after it find no order.)
             for id in made {
-                trade(alice).cancel(id).get().unwrap();
+                let _ = trade(alice).cancel(id).get();
             }
         }
         stats[0].report(1000, &format!("take BUY {k} levels"));
@@ -1010,11 +1032,12 @@ fn orders_told(w: &World) -> usize {
 /// The account's stored balance of a token and what all its orders
 /// would pay in the market-2 quote if collected (asks: what they can claim).
 fn stored_and_owed(w: &World, a: AccountNumber, token: u32) -> (u64, u64) {
+    let login = w.chain.login(a, TRADE).unwrap();
     let mut owed = 0;
     let mut after = String::new();
     let mut stored = 0;
     loop {
-        let v = answer(&w.chain, Some(a), &format!("query {{ me(user: \"{a}\") {{ balances {{ nodes {{ token amount }} }} orders(market: 0{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ claimable }} }} }} }}"));
+        let v = ask_as(&w.chain, &login, &format!("query {{ me(user: \"{a}\") {{ balances {{ nodes {{ token amount }} }} orders(market: 0{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ claimable }} }} }} }}"))["data"].clone();
         stored = v["me"]["balances"]["nodes"].as_array().unwrap().iter().find(|n| n["token"] == json!(token)).map_or(0, |n| n["amount"].as_u64().unwrap());
         let list = &v["me"]["orders"];
         owed += list["nodes"].as_array().unwrap().iter().map(|n| n["claimable"].as_u64().unwrap()).sum::<u64>();
@@ -1040,9 +1063,11 @@ fn pages_case(chain: Chain, n: usize, paying: bool, spread: bool) {
     let near2 = near(POOL_X, POOL_Y, 2);
     let level = Price { m: near2.0, x: near2.1 };
     let name = format!("{n:>3} orders, {}", if paying { "ALL PAYING" } else if spread { "nothing to pay, a level each" } else { "nothing to pay, one level" });
+    // (The pool of the second market is brought to the level's price before the level has orders.)
+    trade(dave).take(2, 0, POOL_X / 20, Some(level), false).get().unwrap();
     for i in 0..n {
         if paying {
-            trade(carol).place(2, 1, level.m, level.x, 50_000_000).get().unwrap();
+            trade(carol).place(2, 1, level.m, level.x, 500_000_000).get().unwrap();
         } else {
             let p = near(POOL_X, POOL_Y, 300 + if spread { (i % 100) as i32 } else { 0 });
             trade(carol).place(1, 1, p.0, p.1, 50_000 + i as u64).get().unwrap();
@@ -1051,10 +1076,6 @@ fn pages_case(chain: Chain, n: usize, paying: bool, spread: bool) {
             finish(&w);
         }
     }
-    if paying {
-        trade(dave).take(2, 0, POOL_X / 20, Some(Price { m: near(POOL_X, POOL_Y, 1).0, x: near(POOL_X, POOL_Y, 1).1 }), false).get().unwrap();
-        trade(dave).take(2, 0, POOL_X / 20 + 1_000, Some(level), false).get();
-    }
     finish(&w);
     let rows = page_rows(&w, carol);
     let of_pages: Vec<(u8, usize, usize)> = rows.iter().copied().filter(|r| r.0 != 255).collect();
@@ -1062,7 +1083,7 @@ fn pages_case(chain: Chain, n: usize, paying: bool, spread: bool) {
     // Before every measured action: every order of the maker earns something.
     let feed = || {
         if paying {
-            trade(dave).take(2, 0, 1_000_000, Some(level), false).get().unwrap();
+            trade(dave).take(2, 0, 20_000, Some(level), false).get().unwrap();
         }
     };
     let mut told = Vec::new();
@@ -1160,8 +1181,7 @@ fn bench_pages_full(chain: psibase::Chain) -> Result<(), psibase::Error> {
     trade(alice).create(w.tokens[0], w.tokens[1], POOL_X, POOL_Y).get().unwrap();
     let near2 = near(POOL_X, POOL_Y, 2);
     let level = Price { m: near2.0, x: near2.1 };
-    let one = near(POOL_X, POOL_Y, 1);
-    trade(dave).take(2, 0, POOL_X / 20, Some(Price { m: one.0, x: one.1 }), false).get().unwrap();
+    trade(dave).take(2, 0, POOL_X / 20, Some(level), false).get().unwrap();
 
     // CAROL: pages 0 to 6 in market 1, a level each order of a page; page 7 on the level of market 2.
     for i in 0..256usize {
@@ -1174,7 +1194,6 @@ fn bench_pages_full(chain: psibase::Chain) -> Result<(), psibase::Error> {
     }
     // BOB: 256 orders on the level (he has none before: his book orders are alice's and bob's... so a third maker is used below).
     let _ = bob;
-    trade(dave).take(2, 0, POOL_X / 20 + 1_000, Some(level), false).get();
     finish(&w);
     // The turn is brought to page 0: the action that collects page 7 says so by its events.
     let mut at_zero = false;
@@ -1284,6 +1303,8 @@ fn bench_pages_storage(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
     let near2 = near(POOL_X, POOL_Y, 2);
     let level = Price { m: near2.0, x: near2.1 };
+    // (The pool is brought to the level's price before the level has orders.)
+    trade(dave).take(1, 0, POOL_X / 20, Some(level), false).get().unwrap();
     for filled in [false, true] {
         let mut have = 0;
         for n in [1usize, 5, 16, 32, 33, 64, 256] {
@@ -1291,7 +1312,7 @@ fn bench_pages_storage(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 if filled {
                     // A fill before each order joins, so `acc0` is not 0; one after, and a claim, so `taken` is not 0.
                     trade(carol).place(1, 1, level.m, level.x, 50_000_000 + have as u64).get().unwrap();
-                    trade(dave).take(1, 0, POOL_X / 20 + 100_000, Some(level), false).get();
+                    trade(dave).take(1, 0, 20_000, Some(level), false).get().unwrap();
                 } else {
                     let p = near(POOL_X, POOL_Y, 300 + (have % 100) as i32);
                     trade(carol).place(1, 1, p.0, p.1, 50_000 + have as u64 * 1_000).get().unwrap();

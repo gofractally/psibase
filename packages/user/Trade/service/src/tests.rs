@@ -1412,7 +1412,8 @@ fn queries_pages_and_who_may_ask(chain: psibase::Chain) -> Result<(), psibase::E
     let bobs = answer(&w.chain, Some(bob), &format!("query {{ me(user: \"{bob}\") {{ orders(market: 1) {{ nodes {{ id }} }} poolShares {{ nodes {{ market }} }} history(market: 1) {{ nodes {{ account kind }} }} }} }}"));
     assert_eq!(bobs["me"]["orders"]["nodes"], json!([]));
     assert_eq!(bobs["me"]["poolShares"]["nodes"], json!([]));
-    assert!(bobs["me"]["history"]["nodes"].as_array().unwrap().iter().all(|n| n["account"] == json!("bob") && n["kind"] == json!(8)));
+    // (Amendment 17, U1: his twelve takes, a buy (kind 8) and a sell (kind 9) in turn; newest first.)
+    assert_eq!(bobs["me"]["history"]["nodes"].as_array().unwrap().iter().map(|n| (n["account"].as_str().unwrap(), n["kind"].as_u64().unwrap())).collect::<Vec<_>>(), (0..12).rev().map(|i| ("bob", 8 + i % 2)).collect::<Vec<_>>());
     // The public root is the same for everybody, signed in or not.
     let q = "query { public { markets { nodes { id poolBase poolQuote shares feeBase feeQuote } } levels(market: 1, side: 0) { nodes { m x remaining shares acc } } trades(market: 1, first: 3) { nodes { side base quote fee poolBase legs } } } }";
     assert_eq!(ask(&w.chain, None, q), ask(&w.chain, Some(alice), q));
@@ -1777,7 +1778,7 @@ fn the_time_of_trades_and_history(chain: psibase::Chain) -> Result<(), psibase::
     use model::kind::*;
     assert_eq!(mine["in1"]["nodes"], json!([
         { "kind": CANCEL, "time": gone },
-        { "kind": TAKE, "time": part },
+        { "kind": TAKE_SELL, "time": part },
         { "kind": PLACE, "time": day },
         { "kind": TAKE, "time": day },
         { "kind": TAKE, "time": last },
@@ -1788,7 +1789,7 @@ fn the_time_of_trades_and_history(chain: psibase::Chain) -> Result<(), psibase::
     ]));
     // Alice's: the market's creation and her one take, each at its block's time.
     let hers = answer(&w.chain, Some(alice), &format!("query {{ me(user: \"{alice}\") {{ history(market: 1) {{ nodes {{ kind time }} }} }} }}"))["me"]["history"]["nodes"].clone();
-    assert_eq!(hers, json!([{ "kind": TAKE, "time": day }, { "kind": CREATE, "time": made }]));
+    assert_eq!(hers, json!([{ "kind": TAKE_SELL, "time": day }, { "kind": CREATE, "time": made }]));
     // The deposits that funded the accounts (market 0) have a time too: no entry is without.
     let all = answer(&w.chain, Some(bob), &format!("query {{ {me} {{ history(market: 0) {{ nodes {{ kind time }} }} }} }}"))["me"]["history"]["nodes"].clone();
     assert_eq!(all.as_array().unwrap().len(), 4);
