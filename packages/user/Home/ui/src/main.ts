@@ -57,6 +57,7 @@ import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
+import { brand } from "./brand";
 import { pwa } from "./pwa";
 // (The app store: what the dock makes of its answers. Who asks is below, "the store".)
 import { type DockApp, type StoreCard, DOCK_KEY, STORE_APP, cardOf, cardsOf, categoriesOf, categoryLabel, dockOf, keepDock, keptDock, namedOf, pageOf, searchOf, storePage } from "./store";
@@ -70,7 +71,11 @@ const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
 
 const here = { protocol: location.protocol, host: location.host };
-/** The network's name, where it has one (asked of the supervisor once somebody is signed in). */
+/**
+ * The network's PROVEN name, an account name, where it has one (asked of the supervisor once somebody is signed in).
+ * What the bar shows first is the name AS PEOPLE READ IT, with the network's logo, where its profile document says
+ * them (brand.ts; README, decision 42): the dock's own reading, signed in or not.
+ */
 let networkName: string | undefined;
 /** The network's host, without the port: what the header shows where the network has no name. */
 const NETWORK = location.hostname.slice(location.hostname.indexOf(".") + 1);
@@ -895,7 +900,12 @@ const readSoon = () => {
 };
 
 const hereNow = () => `${location.pathname}${location.search}${location.hash}`;
-const networkLabel = () => networkName ?? NETWORK;
+const networkLabel = () => brand.name ?? networkName ?? NETWORK;
+// (The network's profile was read, or is another: the bar, the landing page and what pwa.ts says are drawn again.)
+brand.onChange(() => {
+    drawDesktop();
+    draw();
+});
 
 /** The fuel as a line: under the account's name, under its picture, and across its section of the panel. */
 const fuelLine = () => {
@@ -909,7 +919,9 @@ const only = <T>(...nodes: (T | undefined | false)[]) => nodes.filter((n): n is 
 const drawTop = () => {
     const net = networkLabel();
     const netButton = $("net");
-    netButton.replaceChildren(mark(`network ${NETWORK}`, net, "mark net"), el("b", {}, net), el("span", { class: "caret", "aria-hidden": "true" }, "▾"));
+    // (The network's own logo where it has one; else a letter, as for an app with no picture.)
+    const logo = brand.logo ? el("img", { class: "mark net icon", id: "net-logo", alt: "", "aria-hidden": "true", src: brand.logo }) : mark(`network ${NETWORK}`, net, "mark net");
+    netButton.replaceChildren(logo, el("b", {}, net), el("span", { class: "caret", "aria-hidden": "true" }, "▾"));
     netButton.setAttribute("aria-label", who ? `${net}: your apps` : net);
     netButton.setAttribute("aria-expanded", String(panel === "net"));
     (netButton as HTMLButtonElement).disabled = !who;

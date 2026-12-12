@@ -71,6 +71,10 @@ html.ways pre { margin: 8px 0 0; padding: 10px 12px; border-radius: 8px; backgro
 html.ways .w-act { margin: 12px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 html.ways .w-act small { color: var(--dim); font-size: 13px; }
 html.ways .w-build { display: block; }
+/* The technical name, small and quiet beside the installed card's title. */
+html.ways .w-pwa { color: var(--dim); font-size: 13px; font-weight: 400; }
+/* The desktop app's download (downloads.ts). */
+html.ways .w-get { margin: 4px 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); max-width: 34em; }
 html.ways .w-build small { display: block; margin-top: 8px; }
 html.ways .w-press { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 18px; border-radius: 10px; background: var(--acc); color: var(--on-acc); font-weight: 600; text-decoration: none; }
 
@@ -92,7 +96,7 @@ html.ways tbody th { font-weight: 600; width: 19%; }
     html.ways .w-card { padding: 16px; }
     html.ways .w-mode { padding: 14px; }
     html.ways .w-press { width: 100%; }
-    html.ways .w-act small, html.ways .w-now, html.ways .w-next, html.ways .w-unbuilt, html.ways .w-note { font-size: 15px; }
+    html.ways .w-act small, html.ways .w-now, html.ways .w-next, html.ways .w-unbuilt, html.ways .w-note, html.ways .w-pwa { font-size: 15px; }
     html.ways thead { display: none; }
     html.ways table, html.ways tbody, html.ways tr, html.ways th, html.ways td { display: block; width: auto; }
     html.ways tbody th { width: auto; padding: 14px 16px 4px; border-bottom: 0; }
@@ -101,3 +105,6 @@ html.ways tbody th { font-weight: 600; width: 19%; }
     html.ways tr { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
     html.ways tbody tr:last-child { border-bottom: 0; }
 }
+html.ways .w-gets li.w-lead { margin-bottom: 8px; }
+html.ways .w-gets li.w-lead b { display: block; font-size: 1.04em; }
+html.ways .w-gets li.w-lesser { color: var(--dim); font-size: .94em; }

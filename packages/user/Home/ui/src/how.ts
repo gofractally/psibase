@@ -9,11 +9,17 @@
 //     three scenes stand under one another, numbered, beside the same numbered steps.
 //   - THE BROWSER'S OWN QUESTION (`beforeinstallprompt`) is held back here and asked by the component's one button.
 //     This file is the only listener for it on the dock's host.
+//   - WHERE A BROWSER THAT COULD OFFER HAS NOT (the way `menu`), the example shows that browser's own menu, and
+//     under it WHY IT HAS NOT OFFERED: the page's own checks and a plain result (install.ts finds, install-core.ts
+//     concludes). A failure that is the network's is said as the network's.
 //
 // What a reader hears: the stage is one picture whose text is the steps, and the steps follow as a list. Nothing is
 // said by colour alone (the step that is on is also heavier and marked `aria-current`; the entry to press is also
 // heavier and ringed).
-import { type Example, type Way, exampleOf, wayOf } from "./pwa-core";
+import { gather } from "./install";
+import { type Diagnosis, type Facts, diagnose } from "./install-core";
+import { type Example, type Way, browserName, browserOf, exampleOf, shellKeptOf, wayOf } from "./pwa-core";
+import { networkOf, providerOf } from "./ways-core";
 import "./how.css";
 
 type InstallQuestion = Event & { prompt(): Promise<unknown>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
@@ -44,13 +50,50 @@ window.addEventListener("appinstalled", () => {
 });
 for (const query of ["(display-mode: standalone)", "(display-mode: window-controls-overlay)"]) media(query)?.addEventListener?.("change", changed);
 
+/** What this page can tell of its browser and device (pwa-core.ts `Device`, without what changes). */
+export const deviceNow = () => ({
+    userAgent: navigator.userAgent,
+    maxTouchPoints: navigator.maxTouchPoints ?? 0,
+    brands: (navigator as { userAgentData?: { brands?: { brand: string }[] } }).userAgentData?.brands?.map((one) => one.brand),
+    brave: !!(navigator as { brave?: unknown }).brave,
+});
+
+// WHY THE BROWSER HAS NOT OFFERED: found once for a page, and again when something that bears on it changes (a
+// worker took the page, the browser offered after all). The name the browser will show for the app is the
+// manifest's, read with the rest.
+let facts: Facts | undefined;
+let finding: Promise<void> | undefined;
+const find = () =>
+    (finding ??= gather().then(
+        (found) => {
+            facts = found;
+            changed();
+        },
+        () => undefined,
+    ));
+const findAgain = () => {
+    finding = undefined;
+    if (facts) void find();
+};
+navigator.serviceWorker?.addEventListener("controllerchange", () => {
+    findAgain();
+    // (What only the worker gives is said only while it holds the shell: `shellKept`.)
+    changed();
+});
+
+declare const __HOME_WORKER__: boolean;
+/** Whether the worker holds the shell: this build has one (`HOME_WORKER=off` has none), and it controls this page. */
+export const shellKept = () => shellKeptOf({ build: typeof __HOME_WORKER__ === "undefined" || __HOME_WORKER__, controlled: !!navigator.serviceWorker?.controller });
+
 export const installing = {
     /** How this browser installs, now. */
-    way: (): Way => (installedNow ? "installed" : wayOf({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints ?? 0, standalone: standalone(), canPrompt: !!question })),
+    way: (): Way => (installedNow ? "installed" : wayOf({ ...deviceNow(), standalone: standalone(), canPrompt: !!question })),
     /** This is the installed app, or the browser said a moment ago that it was installed from here. */
     installed: () => installedNow || standalone(),
     /** The example for this browser and device. */
-    example: (network: string): Example => exampleOf(installing.way(), network, { userAgent: navigator.userAgent, standalone: standalone() }),
+    example: (network: string): Example => exampleOf(installing.way(), network, { ...deviceNow(), standalone: standalone() }, facts?.manifest.name || undefined),
+    /** Why the browser has not offered, where that is worked out for this example; undefined: not found yet, or not asked. */
+    why: (network: string): Diagnosis | undefined => (facts ? diagnose(facts, { browser: browserOf(deviceNow()), network, provider: providerOf(networkOf(location.hostname)) }) : undefined),
     /** Asks the browser's own question, if it offered one. */
     async ask() {
         const ask = question;
@@ -122,14 +165,36 @@ const safariMenu = (hit: boolean) => {
     const file = word("File");
     return box("x-bar x-menubar", el("b", "", "Safari"), hit ? press(file) : file, word("Edit"), word("View"));
 };
-const chromeTop = (host: string, tool: "install" | "none", hit: "install" | "dots" | "none") => {
+const chromeTop = (host: string, tool: "install" | "none", hit: "install" | "dots" | "none", glyph = "⋮") => {
     const install = el("span", "x-tool", icon(INSTALL));
-    const dots = word("⋮", "x-dots");
+    const dots = word(glyph, "x-dots");
     return box("x-bar x-top", word("‹ ›"), word(host, "x-url"), ...(tool === "install" ? [hit === "install" ? press(install) : install] : []), hit === "dots" ? press(dots) : dots);
 };
 
+/** A browser's menu and the menu it opens beside it: the entry that opens the second, and the one to choose in it. */
+const twoMenus = (first: string, second: string) => {
+    const opens = box("x-hit x-opens", first);
+    return [box("x-menu x-main", box("", "New Tab"), box("", "History"), opens), box("x-menu x-sub", box("", "Save Page As…"), box("", "Create Shortcut…"), press(box("x-hit", second)))];
+};
+
 /** The three scenes of a way that has steps, in the steps' order. */
-const scenesOf = (way: Way, host: string): HTMLElement[] => {
+const scenesOf = (example: Example, host: string): HTMLElement[] => {
+    const way = example.way;
+    const shown = example.menu;
+    if (way === "menu" && shown) {
+        const [first, second] = shown.path;
+        if (stageFrame(example) === "phone") {
+            // (A menu at the foot of the window, where the browser has it there.)
+            const foot = shown.button === "≡";
+            const bar = (hit: boolean) => (foot ? box("x-bar x-bottom", word("‹"), word("›"), hit ? press(word("≡")) : word("≡")) : chromeTop(host, "none", hit ? "dots" : "none", shown.button));
+            return [phone(bar(true), page()), phone(bar(false), page(), menu(foot ? "x-sheet" : "x-more", ["New tab", "Bookmarks", first], 2)), phone(homeScreen())];
+        }
+        return [
+            desk(chromeTop(host, shown.icon ? "install" : "none", "dots", shown.button), page()),
+            desk(chromeTop(host, "none", "none", shown.button), page(), ...twoMenus(first, second ?? first)),
+            desk(chromeTop(host, "none", "none", shown.button), page(), menu("x-bubble", ["Install app?", host, "Install"], 2)),
+        ];
+    }
     switch (way) {
         case "ios":
             return [phone(page(), iosBar(true)), phone(page(), iosBar(false), menu("x-sheet", ["Copy", "Add Bookmark", "Add to Home Screen", "Find on Page"], 2)), phone(homeScreen())];
@@ -142,10 +207,44 @@ const scenesOf = (way: Way, host: string): HTMLElement[] => {
                 desk(box("x-win", page())),
             ];
         case "android":
-            return [phone(chromeTop(host, "none", "dots"), page()), phone(chromeTop(host, "none", "none"), page(), menu("x-more", ["New tab", "Bookmarks", "Install app", "Settings"], 2)), phone(homeScreen())];
+            return [phone(chromeTop(host, "none", "none"), page(), press(box("x-press-btn", example.button ?? ""))), phone(chromeTop(host, "none", "none"), page(), menu("x-sheet", ["Install app?", host, "Install"], 2)), phone(homeScreen())];
         default:
             return [];
     }
+};
+
+/** A phone or a computer is drawn. */
+const stageFrame = (example: Example): "phone" | "desk" => (example.way === "ios" || example.way === "android" || (example.way === "menu" && /^On this (phone|tablet)/.test(example.title)) ? "phone" : "desk");
+
+/** WHY THE BROWSER HAS NOT OFFERED, drawn: the result in a line, the checks (each with a mark that is not only a colour), what may hold it back, what to do. */
+const MARKS = { pass: "✓", fail: "✕", unknown: "?" } as const;
+const STATES = { pass: "in order", fail: "not in order", unknown: "not known" } as const;
+const whyOf = (found: Diagnosis | undefined, who: string, heading: "h3" | "h4") => {
+    const made = box("x-why");
+    made.dataset.verdict = found?.verdict ?? "checking";
+    made.setAttribute("aria-live", "polite");
+    made.append(el(heading, "x-head", `Why ${who} has not offered it`));
+    if (!found) {
+        made.append(el("p", "x-plain", "Checking…"));
+        return made;
+    }
+    made.append(
+        el("p", "x-verdict", found.headline),
+        ...(found.causes.length ? [el("ul", "x-causes", ...found.causes.map((cause) => el("li", "", cause)))] : []),
+        el(
+            "ul",
+            "x-checks",
+            ...found.checks.map((check) => {
+                const line = el("li", "", el("b", "", MARKS[check.state]), el("span", "", check.text));
+                line.dataset.check = check.id;
+                line.dataset.state = check.state;
+                line.querySelector("b")?.setAttribute("aria-label", STATES[check.state]);
+                return line;
+            }),
+        ),
+        el("p", "x-todo", found.todo),
+    );
+    return made;
 };
 
 /** How long a scene stays. */
@@ -189,10 +288,10 @@ export const howTo = (network: string, heading: "h3" | "h4" = "h3"): HTMLElement
         made.append(el(heading, "x-head", example.title), el("p", "x-plain", example.text ?? ""));
         return made;
     }
-    const scenes = scenesOf(example.way, location.hostname);
+    const scenes = scenesOf(example, location.hostname);
     const stage = box("x-stage", ...scenes.map((scene, i) => box("x-scene", el("span", "x-n", String(i + 1)), scene)));
     stage.dataset.at = "0";
-    stage.dataset.frame = scenes[0]?.classList.contains("x-phone") ? "phone" : "desk";
+    stage.dataset.frame = stageFrame(example);
     // (One picture to a reader, and its text is the steps.)
     stage.setAttribute("role", "img");
     stage.setAttribute("aria-label", example.steps.join(" "));
@@ -204,6 +303,14 @@ export const howTo = (network: string, heading: "h3" | "h4" = "h3"): HTMLElement
         button.type = "button";
         button.dataset.how = "install";
         made.append(button);
+    }
+    if (example.diagnosed) {
+        void find();
+        const found = installing.why(network);
+        const why = whyOf(found, browserName(browserOf(deviceNow())), heading);
+        // (What is already installed, or broken on the network's side, is said BEFORE the steps: they are then beside the point.)
+        if (found && found.verdict !== "clear") made.insertBefore(why, made.firstChild);
+        else made.append(why);
     }
     ticking ??= setInterval(tick, SCENE_MS);
     return made;

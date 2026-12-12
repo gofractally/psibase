@@ -23,8 +23,28 @@
 .x .x-steps li::before { content: counter(x-step); position: static; flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); color: inherit; text-align: center; font-size: 13px; font-weight: 400; line-height: 20px; }
 .x .x-steps li.on { color: var(--text); background: var(--card); font-weight: 600; }
 .x .x-steps li.on::before { background: var(--acc); color: var(--on-acc); border-color: var(--acc); font-weight: 600; }
-.x-btn { display: block; width: 100%; min-height: 44px; margin-top: 10px; padding: 8px 14px; border: 0; border-radius: 10px; background: var(--acc); color: var(--on-acc); font: inherit; font-weight: 600; cursor: pointer; }
+/* (The example fills the card it is in, and its button is at the card's foot: two cards side by side end alike.) */
+.x { display: flex; flex-direction: column; }
+.x-btn { display: block; width: 100%; min-height: 44px; margin-top: auto; padding: 8px 14px; border: 0; border-radius: 10px; background: var(--acc); color: var(--on-acc); font: inherit; font-weight: 600; cursor: pointer; }
 .x-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.x .x-steps { margin-bottom: 10px; }
+
+/* WHY THE BROWSER HAS NOT OFFERED (how.ts `whyOf`): the result, then the page's checks. A check's state is its mark
+   (✓ ✕ ?) and its colour both. */
+.x-why { margin: 4px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+.x-why:first-child { margin: 0 0 12px; padding: 0 0 12px; border-top: 0; border-bottom: 1px solid var(--line); }
+.x .x-why p { margin: 0 0 8px; color: var(--dim); font-size: 14px; line-height: 1.4; }
+.x .x-why .x-verdict { color: var(--text); }
+.x-why[data-verdict="ours"] .x-verdict, .x-why[data-verdict="installed"] .x-verdict { font-weight: 600; }
+.x .x-why ul { margin: 0 0 8px; padding: 0; list-style: none; }
+.x .x-why li { display: flex; gap: 8px; margin: 3px 0; padding: 0; color: var(--dim); font-size: 14px; line-height: 1.4; }
+.x .x-why li::before { content: none; }
+.x .x-causes li::before { content: "–"; position: static; flex: none; width: 18px; text-align: center; color: inherit; font-weight: 400; }
+.x-checks b { flex: none; width: 18px; text-align: center; font-weight: 700; }
+.x-checks li[data-state="pass"] b { color: var(--ok); }
+.x-checks li[data-state="fail"] b { color: var(--warn); }
+.x .x-checks li[data-state="fail"] { color: var(--text); }
+.x .x-why .x-todo { margin-bottom: 0; color: var(--text); }
 
 /* THE DRAWN DEVICES. Fixed sizes, so that a ring is where its entry is at any width of the page. */
 .x-phone, .x-desk { position: relative; overflow: hidden; background: var(--x-page); font-size: 9px; line-height: 1.3; color: var(--x-ink); font-weight: 400; }
@@ -55,6 +75,13 @@
 .x-bubble { right: 8px; top: 24px; max-width: 150px; }
 .x-bubble div:first-child { font-weight: 700; }
 .x-more { right: 6px; top: 22px; }
+/* A browser's menu and the one it opens beside it (the way `menu`): the entry that opens the second is marked, the one to choose in the second is ringed. */
+.x-main { right: 6px; top: 22px; width: 96px; }
+.x-sub { right: 98px; top: 52px; width: 104px; }
+.x-menu .x-opens { background: var(--hi); color: var(--text); font-weight: 700; }
+.x-menu .x-opens::after { content: " ▸"; }
+/* The dock's own button, drawn on a phone's page (the way `android`: the press is on the page, not in the browser). */
+.x-press-btn { position: absolute; left: 12%; right: 12%; bottom: 16%; padding: 6px 4px; border-radius: 6px; background: var(--acc); color: var(--on-acc); font-weight: 700; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .x-home { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; align-content: start; padding: 22px 12px; }
 .x-app { display: block; aspect-ratio: 1; border-radius: 7px; background: var(--line); }
 .x-app.x-me { background: var(--acc); box-shadow: 0 0 0 2px var(--text); }
@@ -69,9 +96,9 @@
 @keyframes x-ring { from { transform: scale(.6); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
 
 /* A phone's sizes (the dock's "narrow", and the ways page's own rule for the same width). */
-body[data-width="narrow"] .x .x-head, body[data-width="narrow"] .x .x-steps li, body[data-width="narrow"] .x .x-plain { font-size: 15px; }
+body[data-width="narrow"] .x .x-head, body[data-width="narrow"] .x .x-steps li, body[data-width="narrow"] .x .x-plain, body[data-width="narrow"] .x .x-why p, body[data-width="narrow"] .x .x-why li { font-size: 15px; }
 body[data-width="narrow"] .x-btn { font-size: 17px; }
-@media (max-width: 700px) { html.ways .x .x-head, html.ways .x .x-steps li, html.ways .x .x-plain { font-size: 15px; } html.ways .x-btn { font-size: 17px; } }
+@media (max-width: 700px) { html.ways .x .x-head, html.ways .x .x-steps li, html.ways .x .x-plain, html.ways .x .x-why p, html.ways .x .x-why li { font-size: 15px; } html.ways .x-btn { font-size: 17px; } }
 
 /* REDUCED MOTION: nothing cycles and nothing pulses. The scenes are stills, numbered as the steps are. */
 @media (prefers-reduced-motion: reduce) {
