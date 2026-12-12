@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade: the Markets view (H) (layout mock)</title>
+<!-- A LAYOUT MOCK for the owner (no data, no script): the view as it will be built. Open this file in a browser.
+     Change class="dark" on the html element to see the light appearance. -->
+<link rel="stylesheet" href="../src/trade.css">
+<style>.mock-note{border:1px dashed var(--t-border);border-radius:10px;padding:8px 10px;color:var(--t-muted);margin:0 0 12px;font-size:12px}</style>
+</head>
+<body>
+<div class="trade-page">
+<p class="mock-note">LAYOUT MOCK, view H (Markets). In the dock the top bar is not drawn: the three sections are the page's first line. A visitor sees the table only (no Create, no pool controls). Spread shows — for a market whose best order went, until the view is opened again.</p>
+<header class="trade-header">
+  <h1>Trade</h1>
+  <nav class="trade-sections" aria-label="Sections">
+    <button class="">Trade</button><button class="on">Markets</button><button class="">Your account</button>
+  </nav>
+  <span class="trade-grow"></span>
+  <span class="trade-account">@alice</span>
+</header>
+
+<div class="trade-view-head">
+  <div><h2>Markets</h2><p>Every market of the exchange. Anyone can open one by putting in the first of both tokens.</p></div>
+  <span class="trade-grow"></span>
+  <form class="trade-inline"><label class="trade-field"><span>Open a market by its number</span><span class="trade-input"><input placeholder="e.g. 12" size="8"></span></label><button type="button" class="trade-button trade-button-quiet trade-button-small">Open</button></form>
+  <button type="button" class="trade-button trade-button-small">+ New market</button>
+</div>
+<div class="trade-split">
+  <section class="trade-card trade-scroll">
+    <table class="trade-table">
+      <thead><tr><th>Market</th><th class="n">Price</th><th class="n">In the pool</th><th class="n">Best buyer / seller</th><th class="n">Spread</th><th class="n">Your part of the pool</th><th></th></tr></thead>
+      <tbody>
+        <tr class="on"><td><b>PSI / USD</b> <small>#1</small></td><td class="n">100.07 USD</td><td class="n">99,945.2 PSI · 10,001,480 USD</td><td class="n"><span class="trade-bid">99.875</span> / <span class="trade-ask">100.125</span></td><td class="n">0.25%</td><td class="n">1.2%</td><td class="n"><button class="trade-link">Trade</button> <button class="trade-link">Pool</button></td></tr>
+        <tr><td><b>GOLD / USD</b> <small>#2</small></td><td class="n">2,412.5 USD</td><td class="n">310 GOLD · 747,875 USD</td><td class="n"><span class="trade-bid">2,408</span> / <span class="trade-ask">2,416</span></td><td class="n">0.33%</td><td class="n">—</td><td class="n"><button class="trade-link">Trade</button> <button class="trade-link">Pool</button></td></tr>
+        <tr><td><b>GOLD / PSI</b> <small>#3</small></td><td class="n">24.11 PSI</td><td class="n">120 GOLD · 2,893.2 PSI</td><td class="n">— / <span class="trade-ask">24.5</span></td><td class="n">—</td><td class="n">—</td><td class="n"><button class="trade-link">Trade</button> <button class="trade-link">Pool</button></td></tr>
+      </tbody>
+    </table>
+    <p class="trade-line">3 markets. Prices and pools change here as trades happen.</p>
+  </section>
+  <div class="trade-stack">
+    <section class="trade-card">
+      <div class="trade-card-head"><h3>The pool of PSI / USD</h3></div>
+      <p class="trade-line">Your part of the pool: 1,199.34 PSI and 120,017.76 USD, fees earned included.</p>
+      <label class="trade-field"><span>Add</span><span class="trade-input"><input value="100"><em>PSI</em></span></label>
+      <p class="trade-line">Takes 100 PSI and 10,007.02 USD from your balance.</p>
+      <button class="trade-button">Join the pool</button>
+      <div class="trade-form">
+        <label class="trade-field"><span>Take out</span><span class="trade-input"><input placeholder="100"><em>% of your part</em></span></label>
+        <p class="trade-line">From 1 to 100.</p>
+        <button class="trade-button trade-button-quiet">Leave the pool</button>
+      </div>
+    </section>
+    <section class="trade-card">
+      <div class="trade-card-head"><h3>New market</h3></div>
+      <p class="trade-line">A market is a pool of two tokens. You put in the first of both, from your balance here; that sets the price.</p>
+      <div class="trade-two"><label class="trade-field"><span>Token traded (number)</span><span class="trade-input"><input placeholder="1"></span></label><label class="trade-field"><span>Priced in (number)</span><span class="trade-input"><input placeholder="2"></span></label></div>
+      <div class="trade-two"><label class="trade-field"><span>First amount</span><span class="trade-input"><input placeholder="0"></span></label><label class="trade-field"><span>First amount</span><span class="trade-input"><input placeholder="0"></span></label></div>
+      <button class="trade-button" disabled>Open the market</button>
+    </section>
+  </div>
+</div>
+
+<footer class="trade-line" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:12px">
+  <span>● Live</span><span>Block 48,211 · 1 s ago</span><span class="trade-grow"></span><span>Exchange service: answers by itself what your orders earned</span>
+</footer>
+</div>
+</body>
+</html>

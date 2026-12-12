@@ -53,7 +53,7 @@ body {
     font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
     font-size: 14px;
     line-height: 1.4;
-    max-width: 1100px;
+    max-width: 1280px;
     margin: 0 auto;
     padding: 12px;
     box-sizing: border-box;
@@ -577,4 +577,153 @@ span.trade-ask,
         grid-row: 1;
         grid-column: 4;
     }
+}
+
+/* ---- the sections (Trade, Markets, Your account), tables, the account dialog ---- */
+.trade-sections {
+    display: flex;
+    gap: 2px;
+}
+.trade-sections button {
+    font: inherit;
+    font-weight: 600;
+    color: var(--t-muted);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    padding: 8px 10px;
+    min-height: 36px;
+    cursor: pointer;
+}
+.trade-sections button.on {
+    color: var(--t-fg);
+    border-bottom-color: var(--t-buy);
+}
+.trade-view-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px 16px;
+    margin: 8px 0 12px;
+}
+.trade-view-head h2 {
+    font-size: 20px;
+    margin: 0;
+}
+.trade-view-head p {
+    margin: 2px 0 0;
+    color: var(--t-muted);
+}
+.trade-card + .trade-card,
+.trade-stack > * + * {
+    margin-top: 12px;
+}
+.trade-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.trade-card-head h2,
+.trade-card-head h3 {
+    font-size: 15px;
+    margin: 0;
+}
+.trade-scroll {
+    overflow-x: auto;
+}
+.trade-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.trade-table th {
+    text-align: left;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--t-muted);
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--t-border);
+}
+.trade-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--t-soft);
+}
+.trade-table tr:last-child td {
+    border-bottom: 0;
+}
+.trade-table .n {
+    text-align: right;
+}
+.trade-table tr.on td {
+    background: var(--t-soft);
+}
+.trade-table small {
+    color: var(--t-muted);
+}
+.trade-button-small {
+    width: auto;
+    padding: 6px 12px;
+    border-radius: 8px;
+}
+.trade-inline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px;
+}
+.trade-inline .trade-field {
+    margin-bottom: 0;
+}
+.trade-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+@media (max-width: 760px) {
+    .trade-split {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+dialog.trade-dialog {
+    width: min(560px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    padding: 16px;
+    border: 1px solid var(--t-border);
+    border-radius: 14px;
+    background: var(--t-card);
+    color: var(--t-fg);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.4;
+}
+dialog.trade-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.45);
+}
+.trade-dialog *,
+.trade-dialog *::before {
+    box-sizing: border-box;
+}
+.trade-dialog-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.trade-dialog-head h2 {
+    flex: 1;
+    font-size: 17px;
+    margin: 0;
+}
+.trade-close {
+    border: 0;
+    background: transparent;
+    color: var(--t-muted);
+    font-size: 22px;
+    line-height: 1;
+    padding: 4px 8px;
+    cursor: pointer;
 }

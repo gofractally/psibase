@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade: the account dialog (J) (layout mock)</title>
+<!-- A LAYOUT MOCK for the owner (no data, no script): the view as it will be built. Open this file in a browser.
+     Change class="dark" on the html element to see the light appearance. -->
+<link rel="stylesheet" href="../src/trade.css">
+<style>.mock-note{border:1px dashed var(--t-border);border-radius:10px;padding:8px 10px;color:var(--t-muted);margin:0 0 12px;font-size:12px}</style>
+</head>
+<body>
+<div class="trade-page">
+<p class="mock-note">LAYOUT MOCK, dialog J (Deposit or withdraw): opens over any view from “Deposit / Withdraw” in the ticket, the account view and (at the app’s own address) the header. One balance per token; Max withdraws all of it.</p>
+<header class="trade-header">
+  <h1>Trade</h1>
+  <nav class="trade-sections" aria-label="Sections">
+    <button class="on">Trade</button><button class="">Markets</button><button class="">Your account</button>
+  </nav>
+  <span class="trade-grow"></span>
+  <span class="trade-account">@alice</span>
+</header>
+
+<div class="trade-card" style="opacity:.35;min-height:420px"><p class="trade-line">(the Trade view, behind the dialog)</p></div>
+<dialog class="trade-dialog" open style="position:fixed;top:120px;left:50%;transform:translateX(-50%);box-shadow:0 20px 60px rgba(0,0,0,.5)">
+  <div class="trade-dialog-head"><h2>Deposit or withdraw</h2><button class="trade-close" aria-label="Close">×</button></div>
+  <div class="trade-tabs trade-tabs-small"><button class="on">Deposit</button><button>Withdraw</button><button>Positions</button></div>
+  <table class="trade-table">
+    <thead><tr><th>Token</th><th class="n">To trade with</th><th class="n">In your wallet</th></tr></thead>
+    <tbody>
+      <tr class="on"><td><b>PSI</b></td><td class="n">49,999,975.0000</td><td class="n">50,000,000.0000</td></tr>
+      <tr><td><b>USD</b></td><td class="n">4,999,997,020.1971</td><td class="n">5,000,000,000.0000</td></tr>
+      <tr><td><b>GOLD</b></td><td class="n">12.5000</td><td class="n">0</td></tr>
+    </tbody>
+  </table>
+  <div class="trade-form">
+    <div class="trade-two">
+      <label class="trade-field"><span>Token</span><select><option>PSI</option><option>USD</option><option>GOLD</option></select></label>
+      <label class="trade-field"><span>Amount</span><span class="trade-input"><input value="250"><em>PSI</em></span></label>
+    </div>
+    <button class="trade-link">Max: 50,000,000 PSI</button>
+    <p class="trade-line">Moves 250 PSI from your wallet to trade with. Your wallet asks you first.</p>
+    <button class="trade-button">Deposit 250 PSI</button>
+  </div>
+  <p class="trade-line" style="margin-top:12px;font-size:12px">Positions lists your orders and pool parts in every market. What the exchange may do with your wallet is your wallet’s to show: <u>open your wallet’s permissions</u>.</p>
+</dialog>
+
+<footer class="trade-line" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:12px">
+  <span>● Live</span><span>Block 48,211 · 1 s ago</span><span class="trade-grow"></span><span>Exchange service: answers by itself what your orders earned</span>
+</footer>
+</div>
+</body>
+</html>
