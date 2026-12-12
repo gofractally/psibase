@@ -1,8 +1,9 @@
 //! The system services in Rust (`packages/system/<Name>/service-rs`), run
 //! on the node: `db` (the rules of `open` with the texts of
 //! `packages/system/Db/src/Db.cpp`, a handle it granted in use, the header
-//! reads against the block log's rows) and `accounts` (its tables through
-//! that `db`, its checks and their texts, its calls of an auth service).
+//! reads against the block log's rows), `accounts` (its tables through
+//! that `db`, its checks and their texts, its calls of an auth service),
+//! and at the end `transact` itself, running the transactions of blocks.
 //!
 //! The chain is the one of `native_functions.rs` with the services beside
 //! it: a `transact` that does nothing, the conformance service (which
@@ -34,6 +35,7 @@ const AUTH_NONE_WASM: &[u8] = include_bytes!("data/auth-none-service.wasm");
 const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
 const SETCODE_WASM: &[u8] = include_bytes!("data/setcode-service.wasm");
 const PRODUCERS_WASM: &[u8] = include_bytes!("data/producers-service.wasm");
+const TRANSACT_WASM: &[u8] = include_bytes!("data/transact-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
@@ -55,6 +57,11 @@ struct Chain {
 
 impl Chain {
     fn new(name: &str) -> Chain {
+        Chain::with_transact(name, wat::parse_str(TRANSACT_WAT).unwrap(), |_| {})
+    }
+
+    /// `boot`: the rest of the genesis block, after the genesis action
+    fn with_transact(name: &str, transact: Vec<u8>, boot: impl FnOnce(&Rc<BlockContext>)) -> Chain {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -83,7 +90,7 @@ impl Chain {
                 service(
                     psibase::TRANSACTION_SERVICE,
                     CodeRow::IS_PRIVILEGED,
-                    wat::parse_str(TRANSACT_WAT).unwrap(),
+                    transact,
                 ),
                 service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM.to_vec()),
                 service(account("accounts"), 0, ACCOUNTS_WASM.to_vec()),
@@ -114,6 +121,7 @@ impl Chain {
         let bc = chain.block();
         let (_, result) = bc.push_transaction(trx, false, true);
         result.map_err(|e| e.what()).expect("genesis");
+        boot(&bc);
         chain.finish(bc);
         chain
     }
@@ -1039,4 +1047,174 @@ fn producers_its_rows_checks_and_texts() {
         pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("bob"),))),
         Ok(psio::to_pssz(&None::<(AccountNumber, String, Claim, Option<Claim>, bool)>))
     );
+}
+
+// ---------------------------------------------------------------------
+// transact: the Rust service in the place of the stub. Transactions go
+// through its `processTransaction`, in blocks begun with its startBlock.
+
+use psibase::{Tapos, TimePointSec};
+
+fn action(sender: &str, service: &str, method: &str, args: Vec<u8>) -> Action {
+    Action {
+        sender: account(sender),
+        service: account(service),
+        method: MethodNumber::from(method),
+        rawData: args.into(),
+    }
+}
+
+fn signed(tapos: Tapos, actions: Vec<Action>) -> SignedTransaction {
+    let transaction = Transaction { tapos, actions, claims: Vec::new() };
+    SignedTransaction {
+        transaction: psio::pssz::Nested::new(&transaction).unwrap(),
+        proofs: Vec::new(),
+        subjectiveData: None,
+    }
+}
+
+/// What the actions of an applied transaction returned (the service's
+/// answer to `processTransaction`), or the text it failed with
+fn push(bc: &Rc<BlockContext>, tapos: Tapos, actions: Vec<Action>) -> Result<Vec<Vec<u8>>, String> {
+    let (trace, result) = bc.push_transaction(signed(tapos, actions), true, true);
+    result.map_err(|e| e.what())?;
+    let answer: Vec<u8> = trace.action_traces[0].raw_retval.clone().into();
+    Ok(if answer.is_empty() { Vec::new() } else { psio::from_pssz(&answer).unwrap() })
+}
+
+fn seconds(time: psibase::BlockTime) -> i64 {
+    time.since_epoch().ticks().div_euclid(1_000_000)
+}
+
+/// A tapos of a transaction that is not sequenced, for the block after the
+/// head: the head named, expiring `ahead` seconds after the block's time
+fn tapos_of(chain: &Chain, ahead: i64) -> Tapos {
+    let head = status(chain).head.unwrap();
+    let id = &head.blockId;
+    Tapos {
+        expiration: TimePointSec::from_ticks(seconds(head.header.time) + 1 + ahead),
+        refBlockSuffix: u32::from_le_bytes([id[28], id[29], id[30], id[31]]),
+        flags: 0,
+        refBlockIndex: (head.header.blockNum & 0x7f) as u8,
+    }
+}
+
+fn transact_refused(result: Result<Vec<Vec<u8>>, String>, text: &str) {
+    let error = result.expect_err(text);
+    assert!(
+        error == format!("service 'transact' aborted with message: {text}"),
+        "{error:?} is not the refusal {text:?}"
+    );
+}
+
+#[test]
+fn transact_runs_the_transactions_of_blocks() {
+    let get_auth = |name: &str| action("alice", "accounts", "getAuthOf", psio::to_pssz(&(account(name),)));
+    // THE BOOT, all of it in the genesis block: there is no block to name
+    // and no authority is checked until finishBoot has run.
+    let mut chain = Chain::with_transact("transact", TRANSACT_WASM.to_vec(), |bc| {
+        let boot = Tapos { expiration: TimePointSec::from_ticks(3), ..Default::default() };
+        let mut named = boot.clone();
+        named.refBlockSuffix = 1;
+        transact_refused(push(bc, named, vec![get_auth("alice")]), "transaction references non-existing block");
+        let answer = push(
+            bc,
+            boot.clone(),
+            vec![
+                action("accounts", "accounts", "init", Vec::new()),
+                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("alice"), account("auth-any"), NewAccountMode::RequireNew))),
+                action("accounts", "accounts", "newAccount", psio::to_pssz(&(account("nobody"), account("auth-none"), NewAccountMode::RequireNew))),
+                action("transact", "transact", "finishBoot", Vec::new()),
+            ],
+        );
+        println!("boot: {answer:?}");
+        answer.unwrap();
+        // Authority is checked from here on: the services' accounts are
+        // under auth-delg, which this chain does not have
+        let error = push(bc, boot, vec![action("transact", "transact", "finishBoot", Vec::new())]).unwrap_err();
+        assert_eq!(error, "unknown service account: auth-delg");
+    });
+
+    let bc = chain.block();
+    transact_refused(push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]), "startBlock has not been run");
+    bc.call_start_block().unwrap();
+    // One entry per action once any of them returned something
+    let nothing = action("alice", "transact", "setWork", psio::to_pssz(&(false,)));
+    assert_eq!(
+        push(&bc, tapos_of(&chain, 5), vec![nothing.clone(), get_auth("alice"), nothing.clone()]),
+        Ok(vec![Vec::new(), psio::to_pssz(&account("auth-any")), Vec::new()])
+    );
+    assert_eq!(push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]), Ok(Vec::new()));
+    // Applied once
+    transact_refused(push(&bc, tapos_of(&chain, 6), vec![nothing.clone()]), "duplicate transaction");
+    // The header
+    transact_refused(push(&bc, tapos_of(&chain, -1), vec![get_auth("alice")]), "transaction has expired");
+    transact_refused(
+        push(&bc, tapos_of(&chain, 11), vec![get_auth("alice")]),
+        "transaction was submitted too early: it may expire at most 10 seconds after the block's time",
+    );
+    let mut wrong = tapos_of(&chain, 5);
+    wrong.refBlockSuffix ^= 1;
+    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "transaction references non-existing block");
+    let mut wrong = tapos_of(&chain, 5);
+    wrong.refBlockIndex = wrong.refBlockIndex.wrapping_add(1);
+    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "transaction references non-existing block");
+    let mut wrong = tapos_of(&chain, 5);
+    wrong.flags = 4;
+    transact_refused(push(&bc, wrong, vec![get_auth("alice")]), "unsupported flags on transaction");
+    transact_refused(push(&bc, tapos_of(&chain, 5), Vec::new()), "transaction has no actions");
+    // Authority: the sender's auth service is asked
+    let error = push(&bc, tapos_of(&chain, 5), vec![action("nobody", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)))]).unwrap_err();
+    assert_eq!(error, "service 'transact' aborted with message: Authorization for nobody -> accounts::getauthof failed");
+    // Work a sender left undone
+    transact_refused(
+        push(&bc, tapos_of(&chain, 7), vec![action("alice", "transact", "setWork", psio::to_pssz(&(true,)))]),
+        "Work not completed: alice",
+    );
+    // A sequenced transaction: its sequence in place of a time, kept by
+    // the accounts service
+    let mut sequenced = tapos_of(&chain, 0);
+    sequenced.flags = Tapos::SEQUENCED_FLAG;
+    sequenced.expiration = TimePointSec::from_ticks(1);
+    assert_eq!(push(&bc, sequenced.clone(), vec![nothing.clone()]), Ok(Vec::new()));
+    let error = push(&bc, sequenced.clone(), vec![nothing.clone()]).unwrap_err();
+    assert_eq!(
+        error,
+        "service 'accounts' aborted with message: transaction sequence 1 is not above the last of alice, 1: this or a later transaction of the account was applied"
+    );
+    sequenced.expiration = TimePointSec::from_ticks(0);
+    transact_refused(push(&bc, sequenced.clone(), vec![nothing.clone()]), "transaction sequence must be above 0");
+    // runAs: an account as itself, and the answer of the action passed on
+    let inner = get_auth("nobody");
+    assert_eq!(
+        push(
+            &bc,
+            tapos_of(&chain, 8),
+            vec![action("alice", "transact", "runAs", psio::to_pssz(&(inner, Vec::<psibase::ServiceMethod>::new())))]
+        ),
+        Ok(vec![psio::to_pssz(&psio::to_pssz(&account("auth-none")))])
+    );
+    // as another: its auth service says (auth-none: nobody is), and
+    // auth-any's says yes
+    let as_nobody = action("nobody", "accounts", "getAuthOf", psio::to_pssz(&(account("alice"),)));
+    let error = push(
+        &bc,
+        tapos_of(&chain, 9),
+        vec![action("alice", "transact", "runAs", psio::to_pssz(&(as_nobody, Vec::<psibase::ServiceMethod>::new())))],
+    )
+    .unwrap_err();
+    assert_eq!(error, "service 'transact' aborted with message: runAs: caller is not authorized");
+    chain.finish(bc);
+
+    // The rows: the summary names the head; the applied rows
+    let bc = chain.block();
+    bc.call_start_block().unwrap();
+    assert_eq!(push(&bc, tapos_of(&chain, 5), vec![get_auth("alice")]), Ok(vec![psio::to_pssz(&account("auth-any"))]));
+    let (tapos_index, suffix): (u8, u32) = psio::from_pssz(
+        &push(&bc, tapos_of(&chain, 4), vec![action("alice", "transact", "headTapos", Vec::new())]).unwrap()[0],
+    )
+    .unwrap();
+    let expected = tapos_of(&chain, 0);
+    assert_eq!((tapos_index, suffix), (expected.refBlockIndex, expected.refBlockSuffix));
+    chain.finish(bc);
 }
