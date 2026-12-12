@@ -1374,7 +1374,7 @@ TEST_CASE("push_transaction: the level asked for is one of four, and `applied` i
    DefaultTestChain t;
    auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
    auto             trx      = t.signTransaction(t.makeTransaction(
-       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 10));
    auto exists = [&]
    { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
 
@@ -1486,7 +1486,7 @@ TEST_CASE("push_transaction at `speculative`: the trial's result and the head it
       auto alice    = t.addAccount("alice", aliceKeys.first);
       auto accounts = transactor<Accounts>{alice, Accounts::service};
       auto trx      = t.signTransaction(
-          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}, 30), {aliceKeys});
+          t.makeTransaction({accounts.setAuthServ(AuthAny::service)}, 10), {aliceKeys});
       t.setAutoRun(false);
       auto reply = pushAt(t, "speculative", PsszBody{trx});
       auto trialHead = headOf(t);
@@ -1541,7 +1541,7 @@ TEST_CASE("push_transaction at `block`: answered when the block has ended, namin
    DefaultTestChain t;
    auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
    auto             trx      = t.signTransaction(t.makeTransaction(
-       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 10));
    auto exists = [&]
    { return t.from(Accounts::service).to<Accounts>().exists("alice"_a).returnVal(); };
 
@@ -1599,7 +1599,7 @@ TEST_CASE("push_transaction at `final`: names the block the transaction is in")
    DefaultTestChain t;
    auto             accounts = transactor<Accounts>{Accounts::service, Accounts::service};
    auto             trx      = t.signTransaction(t.makeTransaction(
-       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 30));
+       {accounts.newAccount("alice"_a, AuthAny::service, NewAccountMode::requireNew)}, 10));
    auto finalReply = pushAt(t, "final", PsszBody{trx});
    // The same transaction, by someone who waits for less
    auto blockReply = pushAt(t, "block", PsszBody{trx});
@@ -1816,14 +1816,14 @@ TEST_CASE("push_transaction: the largest transactions a chain accepts")
       // with a trace of more than 4 MiB, which is more than is sent.
       auto accounts = transactor<Accounts>{Accounts::service, Accounts::service};
       auto create = accounts.newAccount("bob"_a, AuthAny::service, NewAccountMode::requireNew);
-      auto first  = t.signTransaction(t.makeTransaction({create}, 20));
+      auto first  = t.signTransaction(t.makeTransaction({create}, 9));
       auto second = t.signTransaction(
           t.makeTransaction({Action{.sender  = alice,
                                     .service = Nop::service,
                                     .method  = MethodNumber{"nop"},
                                     .rawData = std::vector<char>(2 * MiB, 'x')},
                              create},
-                            21));
+                            10));
       t.setAutoRun(false);
       auto firstReply  = pushAt(t, "block", PsszBody{first});
       auto secondReply = pushAt(t, "block", PsszBody{second});
@@ -1895,7 +1895,7 @@ TEST_CASE("RTransact: a producer's transaction that is known already is not vali
    // (A producer's message is looked at in the state of the head block.)
    t.startBlock();
    Action nop{.sender = alice, .service = AccountNumber{"nop"}};
-   auto   trx = t.signTransaction(t.makeTransaction({nop}, 30));
+   auto   trx = t.signTransaction(t.makeTransaction({nop}, 10));
 
    // The first time it is validated, as any transaction is.
    auto first = recvFromProducer(t, trx);
@@ -1991,7 +1991,7 @@ TEST_CASE("push_transaction: a transaction this node knows to be in a block is a
    auto             alice = t.addAccount("alice");
    t.startBlock();
    Action nop{.sender = alice, .service = AccountNumber{"nop"}};
-   auto   trx = t.signTransaction(t.makeTransaction({nop}, 30));
+   auto   trx = t.signTransaction(t.makeTransaction({nop}, 10));
    std::string_view level = GENERATE("block", "final");
    INFO("wait_for=" << level);
    t.setAutoRun(false);
@@ -2138,42 +2138,48 @@ TEST_CASE("push_transaction: a transaction this node knows to be in a block is a
    }
 }
 
-// THE RECORDS OF APPLIED TRANSACTIONS DO NOT PILE UP (gofractally/psibase#2475).
-// A transaction's id is kept until the transaction has expired, so that it
-// cannot be applied twice; after that the record is of no use. A chain that
-// applies well over 20 transactions a block, for longer than they live, must
-// hold no row for a second that has passed, and no more rows than there are
-// seconds of expiration still to come.
+// NO TRANSACTION IS APPLIED TWICE (gofractally/psibase#2512), by one of two
+// rules its signer chooses: the account's sequence (`Tapos::sequenced_flag`)
+// or, without the flag, a row for the transaction's id until its expiration,
+// which is at most `hashWindow` ahead.
 namespace
 {
-   // The rows of transact's table of included transactions (table 3, its
+   // The rows of transact's table of applied transactions (table 3, its
    // primary index), read by their keys: a key is the table's prefix, the
-   // index (0), then the expiration (8 bytes, in the order of time).
-   struct IncludedRows
+   // index (0), then the expiration (4 bytes, in the order of time) and the
+   // first 64 bits of the id.
+   struct AppliedRows
    {
-      std::uint32_t                    rows    = 0;
-      std::uint32_t                    passed  = 0;  // rows whose second is not after `now`
-      std::set<std::vector<char>>      seconds;      // the expirations there are rows for
-      std::size_t                      bytes = 0;    // keys and values together
+      std::uint32_t rows     = 0;
+      std::uint32_t passed   = 0;  // rows whose expiration is not after `now`
+      std::size_t   bytes    = 0;  // keys and values together
+      std::size_t   maxValue = 0;  // the largest value
+      std::size_t   minKey   = ~std::size_t{0};
    };
-   IncludedRows includedRows(TestChain& t, TimePointSec now)
+   AppliedRows appliedRows(TestChain& t, TimePointSec now)
    {
       auto prefix = psibase::tablePrefix(Transact::service, 3);
       prefix.push_back(0);
       auto bound = prefix;
-      psio::to_key(std::tuple{now}, bound);
-      auto         key = prefix;
-      IncludedRows result;
+      psio::to_key(std::tuple{static_cast<std::uint32_t>(now.time_since_epoch().count())}, bound);
+      auto        key = prefix;
+      AppliedRows result;
       while (auto value = t.kvGreaterEqualRaw(DbId::service, key, prefix.size()))
       {
          key.resize(psibase::tester::raw::getKey(nullptr, 0));
          psibase::tester::raw::getKey(key.data(), key.size());
-         REQUIRE(key.size() >= bound.size());
+         REQUIRE(key.size() == prefix.size() + 12);
          ++result.rows;
          result.bytes += key.size() + value->size();
+         result.maxValue = std::max(result.maxValue, value->size());
+         result.minKey   = std::min(result.minKey, key.size());
          if (std::memcmp(key.data(), bound.data(), bound.size()) <= 0)
             ++result.passed;
-         result.seconds.insert(std::vector<char>(key.begin() + prefix.size(), key.begin() + bound.size()));
+         // The value is the key's two members and nothing else.
+         auto row = psio::from_pssz<AppliedTrx>(*value);
+         auto expected = prefix;
+         psio::to_key(std::tuple{row.expiration, row.id}, expected);
+         REQUIRE(expected == key);
          key.push_back(0);
       }
       return result;
@@ -2183,217 +2189,637 @@ namespace
       return std::chrono::time_point_cast<Seconds>(
           t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().current.time);
    }
-}  // namespace
-
-TEST_CASE("Transact: the records of applied transactions keep pace with the load")
-{
-   DefaultTestChain t;
-   t.setAutoBlockStart(false);
-   t.startBlock();
-   auto alice = t.addAccount("alice");
-
-   constexpr int           perBlock = 60;
-   constexpr int           blocks   = 12;
-   constexpr std::uint32_t lifetime = 2;  // seconds; a block is one second
-   for (int block = 0; block < blocks; ++block)
+   std::uint32_t secondsOf(TestChain& t)
    {
-      t.startBlock();
-      for (int i = 0; i < perBlock; ++i)
-      {
-         // (Each its own transaction: the number makes the id.)
-         Action nop{.sender  = alice,
-                    .service = AccountNumber{"nop"},
-                    .rawData = psio::to_pssz(std::uint32_t(block * 1000 + i))};
-         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, lifetime))}.succeeded());
-      }
+      return static_cast<std::uint32_t>(nowOf(t).time_since_epoch().count());
    }
-   auto found = includedRows(t, nowOf(t));
-   INFO("rows: " << found.rows << ", for seconds that have passed: " << found.passed
-                 << ", seconds of expiration there are rows for: " << found.seconds.size());
-   // No row is left for a second that has passed,
-   CHECK(found.passed == 0);
-   // and what stands is no more than the seconds still to come.
-   CHECK(found.rows <= found.seconds.size());
-   CHECK(found.rows >= 1);
-}
-
-// THE FORM OF THE RECORD (gofractally/psibase#2475): one row for each
-// second of expiration, holding the first 48 bits of the id of every
-// transaction applied with that expiration, in order.
-namespace
-{
-   std::vector<char> includedKey(TimePointSec expiration)
+   BlockNum headNumOf(TestChain& t)
    {
-      auto key = psibase::tablePrefix(Transact::service, 3);
-      key.push_back(0);
-      psio::to_key(std::tuple{expiration}, key);
-      return key;
+      return t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head->header.blockNum;
    }
-   // The row of a second, as it is stored
-   std::optional<std::vector<char>> includedRaw(TestChain& t, TimePointSec expiration)
-   {
-      return t.kvGetRaw(DbId::service, includedKey(expiration));
-   }
-   Checksum256 includedIdOf(const SignedTransaction& trx)
+   Checksum256 trxIdOf(const SignedTransaction& trx)
    {
       return sha256(trx.transaction.data(), trx.transaction.size());
    }
+   bool hasAppliedRow(TestChain& t, const SignedTransaction& trx)
+   {
+      auto key = psibase::tablePrefix(Transact::service, 3);
+      key.push_back(0);
+      TimePointSec expiration = trx.transaction->tapos().expiration().unpack();
+      psio::to_key(std::tuple{static_cast<std::uint32_t>(expiration.time_since_epoch().count()),
+                              AppliedTrx::id64(trxIdOf(trx))},
+                   key);
+      return t.kvGetRaw(DbId::service, key).has_value();
+   }
+
+   // An account's row in the accounts service (table 1), as it is stored
+   std::vector<char> accountRaw(TestChain& t, AccountNumber account)
+   {
+      auto key = psibase::tablePrefix(Accounts::service, 1);
+      key.push_back(0);
+      psio::to_key(std::tuple{account}, key);
+      return t.kvGetRaw(DbId::service, key).value();
+   }
+   Account accountRow(TestChain& t, AccountNumber account)
+   {
+      return psio::from_pssz<Account>(accountRaw(t, account));
+   }
+
+   Action nopOf(AccountNumber sender, std::uint32_t tag)
+   {
+      return Action{.sender = sender, .service = AccountNumber{"nop"}, .rawData = psio::to_pssz(tag)};
+   }
+   // A sequenced transaction that names the head
+   SignedTransaction sequencedTrx(TestChain& t, std::vector<Action> actions, std::uint32_t sequence)
+   {
+      Transaction trx;
+      t.fillTaposSequenced(trx, sequence);
+      trx.actions = std::move(actions);
+      return t.signTransaction(std::move(trx));
+   }
+   // A chain with alice and bob, in a block of its own that tests fill
+   struct ReplayChain
+   {
+      DefaultTestChain t;
+      AccountNumber    alice;
+      AccountNumber    bob;
+      ReplayChain()
+      {
+         t.setAutoBlockStart(false);
+         t.startBlock();
+         alice = t.addAccount("alice");
+         bob   = t.addAccount("bob");
+         t.startBlock();
+      }
+      Result<void> push(const SignedTransaction& trx) { return Result<void>{t.pushTransaction(trx)}; }
+   };
 }  // namespace
 
-TEST_CASE("Transact: a transaction is applied once; others of its second are applied too")
+TEST_CASE("Transact sequenced: increasing accepted; equal and lower refused; a gap accepted")
 {
-   DefaultTestChain t;
-   t.setAutoBlockStart(false);
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   CHECK(accountRow(t, c.alice).txSequence == 0);
+
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 2)}, now + 1)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 1);
+
+   // Equal: another transaction with the sequence just used
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 3)}, now + 1))
+             .failed("transaction sequence " + std::to_string(now + 1) + " is not above the last of alice"));
+   // Lower, and the very first one again
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 4)}, now - 5)).failed("is not above the last of alice"));
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now)).failed("is not above the last of alice"));
+   CHECK(accountRow(t, c.alice).txSequence == now + 1);
+
+   // A gap
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 5)}, now + 500)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 500);
+   // and what the gap passed over is dead, in a later block too
    t.startBlock();
-   auto alice = t.addAccount("alice");
-   auto nop   = [&](std::uint32_t n)
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 6)}, now + 499)).failed("is not above the last of alice"));
+}
+
+TEST_CASE("Transact sequenced: at most an hour above the block's time")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   REQUIRE(maxSequenceAhead == 3600);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 3601))
+             .failed("transaction sequence is more than 3600 above the block's time in seconds"));
+   CHECK(accountRow(t, c.alice).txSequence == 0);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 2)}, now + 3600)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 3600);
+   // A faulty wallet cannot put the account out of use: the next second
+   // has the next sequence.
+   t.startBlock();
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 3)}, secondsOf(t) + 3600)).succeeded());
+   // (0 is no sequence.)
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 4)}, 0)).failed("transaction sequence must be above 0"));
+}
+
+TEST_CASE("Transact sequenced: each account its own; the first action's sender's")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 100)).succeeded());
+   // Bob's sequences are his own: lower than alice's last is fine.
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 2)}, now + 1)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 100);
+   CHECK(accountRow(t, c.bob).txSequence == now + 1);
+
+   // Actions of two senders: the sequence is the first one's.
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 3), nopOf(c.alice, 3)}, now + 50)).succeeded());
+   CHECK(accountRow(t, c.bob).txSequence == now + 50);
+   CHECK(accountRow(t, c.alice).txSequence == now + 100);
+   // (now + 60 is below alice's last, and she is not the first sender.)
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.bob, 4), nopOf(c.alice, 4)}, now + 60)).succeeded());
+   // With alice first it is hers, and too low.
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 5), nopOf(c.bob, 5)}, now + 70))
+             .failed("is not above the last of alice"));
+   CHECK(accountRow(t, c.bob).txSequence == now + 60);
+}
+
+TEST_CASE("Transact sequenced: a transaction that fails uses no sequence")
+{
+   ReplayChain c;
+   auto&       t        = c.t;
+   const auto  now      = secondsOf(t);
+   auto        accounts = transactor<Accounts>{c.alice, Accounts::service};
+   // (An action that is refused: it is transact's alone.)
+   auto failing = sequencedTrx(t, {nopOf(c.alice, 0), accounts.useTxSeq(c.alice, now + 99)}, now + 10);
+   CHECK(c.push(failing).failed("only transact may use a transaction sequence"));
+   CHECK(accountRow(t, c.alice).txSequence == 0);
+   // The same sequence is still to be had, by this one again or another.
+   CHECK(c.push(failing).failed("only transact may use a transaction sequence"));
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 10)).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 10);
+}
+
+TEST_CASE("Transact: a trial run uses no sequence and leaves no row")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   // (A trial runs in the state of the head block.)
+   t.startBlock();
+   auto trial = [&](const SignedTransaction& trx)
    {
-      return Action{.sender = alice, .service = AccountNumber{"nop"}, .rawData = psio::to_pssz(n)};
+      transactor<Transact> transact{RTransact::service, Transact::service};
+      Action               act = transact.execTrx(trx.transaction, true);
+      return psibase::tester::runAction(t.nativeHandle(), RunMode::speculative, true, act);
    };
+   auto sequenced = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 5);
+   auto first     = trial(sequenced);
+   INFO(first.error.value_or(""));
+   REQUIRE(!first.error);
+   // The trial ran the storing call,
+   CHECK(calls(first, Accounts::service, "useTxSeq"));
+   // and the account's row is as it was: the trial can be run again, and
+   // the transaction is applied afterwards.
+   CHECK(accountRow(t, c.alice).txSequence == 0);
+   CHECK(!trial(sequenced).error);
+   CHECK(c.push(sequenced).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 5);
+
+   // Not sequenced: the trial leaves no row.
+   auto plain  = t.signTransaction(t.makeTransaction({nopOf(c.alice, 2)}, 5));
+   auto before = appliedRows(t, nowOf(t)).rows;
+   CHECK(!trial(plain).error);
+   CHECK(!hasAppliedRow(t, plain));
+   CHECK(appliedRows(t, nowOf(t)).rows == before);
+   CHECK(!trial(plain).error);
+   CHECK(c.push(plain).succeeded());
+   CHECK(hasAppliedRow(t, plain));
+}
+
+TEST_CASE("Transact sequenced: it names a reference block, in the short form")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   auto        trx = [&](auto&& change)
+   {
+      Transaction result;
+      t.fillTaposSequenced(result, now + 1);
+      result.actions = {nopOf(c.alice, 1)};
+      change(result.tapos);
+      return t.signTransaction(std::move(result));
+   };
+   // None
+   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex = 0; tapos.refBlockSuffix = 0; }))
+             .failed("transaction references non-existing block"));
+   // A block that is not this chain's
+   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockSuffix ^= 1; }))
+             .failed("transaction references non-existing block"));
+   // The long form (one block in 8,192)
+   CHECK(c.push(trx([](Tapos& tapos) { tapos.refBlockIndex |= 0x80; }))
+             .failed("a sequenced transaction must name one of the last 128 blocks"));
+   CHECK(accountRow(t, c.alice).txSequence == 0);
+   CHECK(c.push(trx([](Tapos&) {})).succeeded());
+   // A flag this build does not know is refused, as before.
+   Transaction unknown;
+   t.fillTapos(unknown);
+   unknown.tapos.flags = 0x0004;
+   unknown.actions     = {nopOf(c.alice, 2)};
+   CHECK(c.push(t.signTransaction(std::move(unknown))).failed("unsupported flags on transaction"));
+   REQUIRE(Tapos::valid_flags == 0x0003);
+}
+
+TEST_CASE("Transact sequenced: valid while the head is at most 120 blocks after its reference block")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   REQUIRE(sequencedLifetimeBlocks == 120);
+   const auto reference = headNumOf(t);
+   // Three transactions that name the head as it is now
+   auto early = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 1);
+   auto last  = sequencedTrx(t, {nopOf(c.alice, 2)}, now + 2);
+   auto late  = sequencedTrx(t, {nopOf(c.alice, 3)}, now + 3);
+   CHECK(referenceBlockAge(reference, early.transaction->tapos().refBlockIndex()) == 0);
+   CHECK(c.push(early).succeeded());
+   for (int i = 0; i < 120; ++i)
+      t.startBlock();
+   // The head is 120 blocks after it: accepted.
+   REQUIRE(headNumOf(t) == reference + 120);
+   CHECK(c.push(last).succeeded());
+   CHECK(accountRow(t, c.alice).txSequence == now + 2);
+   // 121: refused, and for that alone (its sequence is above the last).
    t.startBlock();
-   auto first  = t.signTransaction(t.makeTransaction({nop(1)}, 30));
-   auto second = t.signTransaction(t.makeTransaction({nop(2)}, 30));
+   REQUIRE(headNumOf(t) == reference + 121);
+   CHECK(c.push(late).failed("transaction's reference block is more than 120 blocks old"));
+   CHECK(accountRow(t, c.alice).txSequence == now + 2);
+   // Signed again over a recent block, with the same sequence, it is applied.
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 3)}, now + 3)).succeeded());
+
+   // The arithmetic: the block an index names is the latest one at or
+   // below the head with that number modulo 128.
+   CHECK(referenceBlockAge(130, 130 & 0x7f) == 0);
+   CHECK(referenceBlockAge(130, 2) == 0);
+   CHECK(referenceBlockAge(130, 10) == 120);
+   CHECK(referenceBlockAge(130, 9) == 121);
+   CHECK(referenceBlockAge(130, 3) == 127);
+   CHECK(referenceBlockAge(5, 127) == 6);
+}
+
+TEST_CASE("Accounts: a sequence is a field of the account's row, stored for transact alone")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   // An account that changed its authority: authSequence is not 0.
+   REQUIRE(t.from(c.alice).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+   const auto rawBefore = accountRaw(t, c.alice);
+   const auto before    = accountRow(t, c.alice);
+   CHECK(before.authSequence == 1);
+   CHECK(before.txSequence == 0);
+   // The row: two names, authSequence, the four bytes of the sequence, and
+   // the one byte a packed record of this shape begins with.
+   CHECK(rawBefore.size() == 1 + 8 + 8 + 8 + 4);
+
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 7)).succeeded());
+   const auto rawAfter = accountRaw(t, c.alice);
+   const auto after    = accountRow(t, c.alice);
+   // The same size, and nothing changed but the sequence.
+   CHECK(rawAfter.size() == rawBefore.size());
+   CHECK(after.txSequence == now + 7);
+   CHECK(after.authSequence == before.authSequence);
+   CHECK(after.authService == before.authService);
+   CHECK(after.accountNum == before.accountNum);
+   // A change of authority does not touch the sequence.
+   t.startBlock();
+   REQUIRE(t.from(c.alice).to<Accounts>().setAuthServ(AuthAny::service).succeeded());
+   CHECK(accountRow(t, c.alice).authSequence == before.authSequence + 1);
+   CHECK(accountRow(t, c.alice).txSequence == now + 7);
+
+   // Nobody but transact stores one: not the account, not accounts itself.
+   CHECK(t.from(c.alice).to<Accounts>().useTxSeq(c.alice, now + 100).failed(
+       "only transact may use a transaction sequence"));
+   CHECK(t.from(Accounts::service).to<Accounts>().useTxSeq(c.alice, now + 100).failed(
+       "only transact may use a transaction sequence"));
+   CHECK(accountRow(t, c.alice).txSequence == now + 7);
+
+   // A sequenced transaction leaves no row in transact's table.
+   const auto rows = appliedRows(t, nowOf(t)).rows;
+   CHECK(c.push(sequencedTrx(t, {nopOf(c.alice, 2)}, now + 8)).succeeded());
+   CHECK(appliedRows(t, nowOf(t)).rows == rows);
+}
+
+TEST_CASE("Transact hash: expires after the block's time and at most 10 seconds after it")
+{
+   ReplayChain c;
+   auto&       t = c.t;
+   REQUIRE(hashWindow == Seconds{10});
+   CHECK(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, 1)}, 10))).succeeded());
+   CHECK(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, 2)}, 11)))
+             .failed("transaction was submitted too early: it may expire at most 10 seconds"));
+   CHECK(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, 3)}, 1))).succeeded());
+   // At the block's own time it has expired.
+   CHECK(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, 4)}, 0)))
+             .failed("transaction has expired"));
+
+   // One that was too early is applied once the block's time has come near.
+   auto ahead = t.signTransaction(t.makeTransaction({nopOf(c.alice, 5)}, 12));
+   CHECK(c.push(ahead).failed("transaction was submitted too early"));
+   t.startBlock();
+   t.startBlock();
+   CHECK(c.push(ahead).succeeded());
+}
+
+TEST_CASE("Transact hash: a transaction is applied once, and after its window it has expired")
+{
+   ReplayChain c;
+   auto&       t      = c.t;
+   auto        first  = t.signTransaction(t.makeTransaction({nopOf(c.alice, 1)}, 3));
+   auto        second = t.signTransaction(t.makeTransaction({nopOf(c.alice, 2)}, 3));
    REQUIRE(first.transaction->tapos().expiration().unpack() ==
            second.transaction->tapos().expiration().unpack());
-   REQUIRE(includedIdOf(first) != includedIdOf(second));
+   REQUIRE(trxIdOf(first) != trxIdOf(second));
    // Two different transactions with the same expiration are both applied,
-   CHECK(Result<void>{t.pushTransaction(first)}.succeeded());
-   CHECK(Result<void>{t.pushTransaction(second)}.succeeded());
+   CHECK(c.push(first).succeeded());
+   CHECK(c.push(second).succeeded());
+   CHECK(hasAppliedRow(t, first));
+   CHECK(hasAppliedRow(t, second));
    // and each of them only once: in the same block, and in a later one.
-   CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
+   CHECK(c.push(first).failed("duplicate transaction"));
    t.startBlock();
-   CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
-   CHECK(Result<void>{t.pushTransaction(second)}.failed("duplicate transaction"));
-   // (A refused one left no entry: the second's row lists the two.)
-   auto expiration = first.transaction->tapos().expiration().unpack();
-   auto row        = psio::from_pssz<IncludedTrx>(includedRaw(t, expiration).value());
-   CHECK(row.ids.size() == 2);
+   CHECK(c.push(first).failed("duplicate transaction"));
+   CHECK(c.push(second).failed("duplicate transaction"));
+   // When its expiration has passed it is refused as expired, whether or
+   // not its row is still there.
+   t.startBlock();
+   t.startBlock();
+   CHECK(c.push(first).failed("transaction has expired"));
+   CHECK(c.push(second).failed("transaction has expired"));
 }
 
-TEST_CASE("Transact: a second's row is the sorted list of its transactions' first 48 bits")
+// THE TABLE STAYS NEAR THE TRANSACTIONS OF ONE WINDOW: each transaction
+// removes up to two rows whose expiration has passed before it adds its own,
+// and never more; the start of a block removes none and adds none.
+TEST_CASE("Transact hash: each transaction removes up to two expired rows; a block's start none")
 {
-   DefaultTestChain t;
-   t.setAutoBlockStart(false);
-   t.startBlock();
-   auto alice = t.addAccount("alice");
-   t.startBlock();
-   constexpr int            count = 200;
-   std::vector<Checksum256> ids;
-   TimePointSec             expiration;
-   for (int i = 0; i < count; ++i)
-   {
-      Action nop{.sender  = alice,
-                 .service = AccountNumber{"nop"},
-                 .rawData = psio::to_pssz(std::uint32_t(i))};
-      auto   trx = t.signTransaction(t.makeTransaction({nop}, 40));
-      expiration = trx.transaction->tapos().expiration().unpack();
-      ids.push_back(includedIdOf(trx));
-      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
-   }
-   auto raw = includedRaw(t, expiration).value();
-   // THE BYTES: 16 of the packed record (the length of its fixed part, 4;
-   // the expiration, 8; the place of the list, 4), and 6 bytes for each
-   // transaction, with nothing between them.
-   CHECK(IncludedTrx::idBytes == 6);
-   CHECK(raw.size() == 16 + 6 * count);
-   auto row = psio::from_pssz<IncludedTrx>(raw);
-   CHECK(row.expiration == expiration);
-   REQUIRE(row.ids.size() == count);
-   CHECK(std::ranges::is_sorted(row.ids));
-   CHECK(std::ranges::adjacent_find(row.ids) == row.ids.end());
-   // (As the bytes lie: each entry its 6 bytes, one after another.)
-   for (int i = 0; i < count; ++i)
-      REQUIRE(std::memcmp(raw.data() + 16 + 6 * i, row.ids[i].data(), 6) == 0);
-   for (const auto& id : ids)
-   {
-      // An entry is the id's first 6 bytes.
-      CHECK(std::memcmp(IncludedTrx::entry(id).data(), id.data(), 6) == 0);
-      CHECK(row.contains(id));
-   }
-   // One row for the second, however many its transactions.
-   auto found = includedRows(t, nowOf(t));
-   auto key   = includedKey(expiration);
-   CHECK(found.seconds.count(std::vector<char>(key.end() - 8, key.end())) == 1);
-   CHECK(found.rows == found.seconds.size());
-}
-
-// TWO IDS THAT BEGIN WITH THE SAME 48 BITS ARE ONE ENTRY. Such a pair cannot
-// be found by trying, and the tester does not keep a row written straight
-// into a chain's state across a block's start, so this is shown on the row
-// itself, with the two functions the chain's check and record are
-// (`contains` before a transaction runs: "duplicate transaction"; `insert`
-// after it). That a `contains` refuses on the chain is the test of the same
-// transaction twice, above.
-TEST_CASE("Transact: a transaction whose id begins as an applied one's of its second is refused")
-{
-   DefaultTestChain t;
-   auto             alice = t.addAccount("alice");
-   Action           nop{.sender = alice, .service = AccountNumber{"nop"}};
-   auto             trx   = t.signTransaction(t.makeTransaction({nop}, 30));
-   auto             id    = includedIdOf(trx);
-   auto             other = id;
-   other[IncludedTrx::idBytes] ^= 1;  // (the first byte past the 48 bits)
-   REQUIRE(other != id);
-   IncludedTrx row{trx.transaction->tapos().expiration().unpack(), {}};
-   CHECK(!row.contains(id));
-   REQUIRE(row.insert(other));
-   // The other one was applied: this one is found, and has no entry of its own.
-   CHECK(row.contains(id));
-   CHECK(!row.insert(id));
-   CHECK(row.ids.size() == 1);
-   // One that differs within the 48 bits is another entry.
-   auto third = id;
-   third[IncludedTrx::idBytes - 1] ^= 1;
-   CHECK(!row.contains(third));
-   CHECK(row.insert(third));
-   CHECK(row.ids.size() == 2);
-   CHECK(std::ranges::is_sorted(row.ids));
-   // On the chain, the transaction itself is applied (nothing of the other is there),
-   CHECK(Result<void>{t.pushTransaction(trx)}.succeeded());
-   // and with the same expiration it is refused from then on, in words
-   // that are true of either case: the same transaction again, or another
-   // whose id begins with the same 48 bits.
-   CHECK(Result<void>{t.pushTransaction(trx)}.failed(IncludedTrx::duplicateText));
-   CHECK(std::string_view{IncludedTrx::duplicateText} ==
-         "duplicate transaction: one with this expiration and the same first 48 bits of its id "
-         "was already applied");
-}
-
-// WHAT THIS TABLE COSTS THE STATE FOR A TRANSACTION (gofractally/psibase#2475):
-// measured over a busy block and a quiet one.
-TEST_CASE("Transact: what a transaction's record costs the state")
-{
-   DefaultTestChain t;
-   t.setAutoBlockStart(false);
-   t.startBlock();
-   auto alice = t.addAccount("alice");
-   // (Past the boot's own transactions: every row of them has gone.)
-   for (int i = 0; i < 8; ++i)
+   ReplayChain c;
+   auto&       t     = c.t;
+   auto        count = [&] { return appliedRows(t, nowOf(t)); };
+   std::uint32_t tag = 0;
+   auto          one = [&](std::uint32_t lifetime)
+   { REQUIRE(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, ++tag)}, lifetime))).succeeded()); };
+   // Past the chain's own first transactions (the boot's expire a minute
+   // and more ahead), and what they left is removed, two for each
+   // transaction, until nothing expired stands.
+   for (int i = 0; i < 90; ++i)
       t.startBlock();
-   auto push = [&](int n, std::uint32_t tag)
+   for (int round = 0; round < 12 && count().rows > 2; ++round)
    {
-      for (int i = 0; i < n; ++i)
+      while (count().passed > 0)
+         one(1);
+      t.startBlock();
+      t.startBlock();
+   }
+   while (count().passed > 0)
+      one(10);
+   REQUIRE(count().passed == 0);
+   REQUIRE(count().rows <= 3);
+
+   // A BURST: 40 transactions in one block, none of them expired yet.
+   const auto base = count().rows;
+   for (int i = 0; i < 40; ++i)
+      one(2);
+   CHECK(count().rows == base + 40);
+   CHECK(count().passed == 0);
+   // Their time passes. The blocks' starts remove nothing and add nothing.
+   for (int i = 0; i < 3; ++i)
+      t.startBlock();
+   auto standing = count();
+   CHECK(standing.rows == base + 40);
+   CHECK(standing.passed == 40);
+   t.startBlock();
+   CHECK(count().rows == standing.rows);
+
+   // A TRICKLE: each transaction removes two and adds one, no more.
+   auto rows = standing.rows;
+   while (count().passed >= 2)
+   {
+      one(10);
+      CHECK(count().rows == rows - 1);
+      rows -= 1;
+   }
+   // One expired row left, or none: the next removes what there is.
+   auto left = count().passed;
+   one(10);
+   CHECK(count().rows == rows + 1 - left);
+   CHECK(count().passed == 0);
+   // With nothing expired a transaction only adds its row.
+   rows = count().rows;
+   one(10);
+   CHECK(count().rows == rows + 1);
+}
+
+TEST_CASE("Transact hash: a row is its key and 12 bytes; what a transaction costs the state")
+{
+   ReplayChain c;
+   auto&       t = c.t;
+   for (int i = 0; i < 20; ++i)
+      REQUIRE(c.push(t.signTransaction(t.makeTransaction({nopOf(c.alice, 100 + i)}, 5))).succeeded());
+   auto found = appliedRows(t, nowOf(t));
+   REQUIRE(found.rows >= 20);
+   // No row is larger than its key: the value is the expiration and the
+   // 64 bits of the id, which the key holds too after the table's prefix.
+   CHECK(found.maxValue == 12);
+   CHECK(found.minKey == 23);
+   CHECK(found.minKey > found.maxValue);
+   CHECK(found.bytes == found.rows * (found.minKey + 12));
+
+   // A sequenced transaction: the account's row before and after.
+   const auto now    = secondsOf(t);
+   const auto rowLen = accountRaw(t, c.alice).size();
+   const auto rows   = found.rows;
+   REQUIRE(c.push(sequencedTrx(t, {nopOf(c.alice, 1)}, now + 1)).succeeded());
+   CHECK(accountRaw(t, c.alice).size() == rowLen);
+   CHECK(appliedRows(t, nowOf(t)).rows == rows);
+   WARN("replay protection, state per transaction: hash mode one row of " << found.minKey
+        << " bytes of key and 12 of value, removed by a later transaction; sequenced mode no row, the "
+           "account's row of " << rowLen << " bytes rewritten at that size");
+}
+
+TEST_CASE("Transact: the start of a block and the boot's transactions")
+{
+   // The node's own start-of-block transaction is accepted as before (the
+   // chain below runs blocks) and writes no row: a block with nothing in
+   // it leaves the table as it was.
+   ReplayChain c;
+   auto&       t = c.t;
+   for (int i = 0; i < 4; ++i)
+      t.startBlock();
+   auto before = appliedRows(t, nowOf(t)).rows;
+   for (int i = 0; i < 5; ++i)
+      t.startBlock();
+   CHECK(appliedRows(t, nowOf(t)).rows == before);
+
+   // A start of block cannot be pushed by anyone else, with or without
+   // the flag: it has been run.
+   Transaction start;
+   start.tapos.expiration = nowOf(t) + Seconds{1};
+   start.actions = {Action{.sender  = AccountNumber{},
+                           .service = Transact::service,
+                           .method  = MethodNumber{"startBlock"},
+                           .rawData = psio::to_pssz(std::tuple())}};
+   CHECK(c.push(t.signTransaction(Transaction{start})).failed("startBlock has already been run"));
+   start.tapos.flags = Tapos::sequenced_flag;
+   CHECK(c.push(t.signTransaction(Transaction{start})).failed("startBlock is not a sequenced transaction"));
+}
+
+// BOOT: the transactions of a chain's boot have no block to name and are
+// signed before the chain runs, so they are not held to the window (the
+// tester signs them 30 seconds and more ahead: every chain in this file
+// booted that way). They are protected from being applied twice like any
+// transaction that is not sequenced: each has its row.
+TEST_CASE("Transact: the boot's transactions are not held to the window, and have their rows")
+{
+   DefaultTestChain t;
+   auto             now    = nowOf(t);
+   auto             prefix = psibase::tablePrefix(Transact::service, 3);
+   prefix.push_back(0);
+   // The first row that expires later than any transaction could now
+   auto key = prefix;
+   psio::to_key(std::tuple{static_cast<std::uint32_t>(
+                    (now + hashWindow + Seconds{1}).time_since_epoch().count())},
+                key);
+   auto beyond = t.kvGreaterEqualRaw(DbId::service, key, prefix.size());
+   REQUIRE(beyond.has_value());
+   CHECK(beyond->size() == 12);
+}
+
+// RTransact (gofractally/psibase#2512): what it asks of the chain about a
+// transaction it holds, and the order it hands transactions to the node in.
+TEST_CASE("RTransact: one sender's sequenced transactions are handed out in the order of their sequences")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   t.setAutoBlockStart(true);
+   t.setAutoRun(false);
+   // (A push is looked at in the state of the head block.)
+   t.startBlock();
+   t.finishBlock();
+   auto third  = sequencedTrx(t, {nopOf(c.alice, 3)}, now + 30);
+   auto first  = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 10);
+   auto second = sequencedTrx(t, {nopOf(c.alice, 2)}, now + 20);
+   auto other  = sequencedTrx(t, {nopOf(c.bob, 9)}, now + 1);
+   // Pushed out of order, with bob's in between
+   auto thirdReply  = pushAt(t, "block", PsszBody{third});
+   auto otherReply  = pushAt(t, "block", PsszBody{other});
+   auto firstReply  = pushAt(t, "block", PsszBody{first});
+   auto secondReply = pushAt(t, "block", PsszBody{second});
+   while (t.runQueueItem())
+   {
+   }
+   // Handed out: alice's in the order of their sequences, each applied.
+   std::vector<std::uint32_t> applied;
+   while (auto trace = t.pushNextTransaction())
+   {
+      INFO(trace->error.value_or(""));
+      CHECK(!trace->error);
+      applied.push_back(accountRow(t, c.alice).txSequence);
+   }
+   REQUIRE(applied.size() == 4);
+   CHECK(std::ranges::is_sorted(applied));
+   CHECK(applied.back() == now + 30);
+   CHECK(accountRow(t, c.bob).txSequence == now + 1);
+   t.finishBlock();
+   for (auto* reply : {&firstReply, &secondReply, &thirdReply, &otherReply})
+      CHECK(reply->get<PushReply>().outcome == "ok");
+}
+
+TEST_CASE("RTransact: a pending sequenced transaction that a later one passed is answered at once")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   t.setAutoBlockStart(true);
+   t.setAutoRun(false);
+   t.startBlock();
+   t.finishBlock();
+   std::string_view level = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   auto lower = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 10);
+   auto reply = pushAt(t, level, PsszBody{lower});
+   // Tried and queued; no block takes it.
+   while (t.runQueueItem())
+   {
+   }
+   CHECK(!reply.poll());
+   // A later transaction of the account is applied, from somewhere else.
+   REQUIRE(Result<void>{t.pushTransaction(sequencedTrx(t, {nopOf(c.alice, 2)}, now + 20))}.succeeded());
+   CHECK(!reply.poll());
+   // The block ends: the lower one is dead, and whoever waits is told now,
+   // long before its reference block is too old.
+   t.finishBlock();
+   auto answer = reply.get<PushReply>();
+   CHECK(answer.level == "block");
+   CHECK(answer.outcome == "expired");
+   CHECK(answer.id == idOf(lower));
+   CHECK(!answer.block);
+   CHECK(!answer.trace);
+   REQUIRE(!!answer.error);
+   CHECK(*answer.error == "A later transaction of this account was applied; sign it again.");
+   // It is not handed to the node any more,
+   t.startBlock();
+   CHECK(!t.pushNextTransaction());
+   // and pushed again it is refused at once.
+   auto again = pushAt(t, "block", PsszBody{lower}).get();
+   CHECK(again.status != HttpStatus::ok);
+   CHECK(textOf(again).contains("is not above the last of alice"));
+   CHECK(textOf(again).contains("this or a later transaction of the account was applied"));
+}
+
+TEST_CASE("RTransact: a sequenced transaction is known once its sequence is used; a pending one lives by its reference block")
+{
+   ReplayChain c;
+   auto&       t   = c.t;
+   const auto  now = secondsOf(t);
+   t.setAutoBlockStart(true);
+   t.startBlock();
+   auto trx = sequencedTrx(t, {nopOf(c.alice, 1)}, now + 10);
+   // From a producer, new: validated.
+   SECTION("known")
+   {
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+      t.startBlock();
+      // Applied: a copy from another producer is known, and nothing is run.
+      auto again = recvFromProducer(t, trx);
+      REQUIRE(!again.error);
+      CHECK(!calls(again, Transact::service, "checkFirstAuth"));
+      // So is a lower one of the account that never was applied: it is dead.
+      auto dead = recvFromProducer(t, sequencedTrx(t, {nopOf(c.alice, 2)}, now + 5));
+      REQUIRE(!dead.error);
+      CHECK(!calls(dead, Transact::service, "checkFirstAuth"));
+      // A higher one is not.
+      auto next = recvFromProducer(t, sequencedTrx(t, {nopOf(c.alice, 3)}, now + 11));
+      REQUIRE(!next.error);
+      CHECK(calls(next, Transact::service, "checkFirstAuth"));
+   }
+   SECTION("expires with its reference block, not with a time")
+   {
+      t.setAutoRun(false);
+      t.finishBlock();
+      const auto reference = headNumOf(t);
+      auto       pending   = sequencedTrx(t, {nopOf(c.alice, 4)}, now + 12);
+      auto       reply     = pushAt(t, "final", PsszBody{pending});
+      while (t.runQueueItem())
       {
-         Action nop{.sender  = alice,
-                    .service = AccountNumber{"nop"},
-                    .rawData = psio::to_pssz(std::uint32_t(tag + i))};
-         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, 30))}.succeeded());
       }
-   };
-   auto bytes = [&] { return includedRows(t, nowOf(t)).bytes; };
-   t.startBlock();
-   auto before = bytes();
-   push(1, 1000);
-   auto quiet = bytes() - before;
-   t.startBlock();
-   before = bytes();
-   push(400, 2000);
-   auto busy = bytes() - before;
-   INFO("a quiet block's one transaction: " << quiet << " bytes of key and value; a busy block's 400: "
-                                           << busy << " bytes, " << busy / 400.0 << " each");
-   // One second's key and 16 bytes, and 6 bytes for each transaction.
-   CHECK(quiet == includedKey(TimePointSec{}).size() + 16 + 6);
-   CHECK(busy == includedKey(TimePointSec{}).size() + 16 + 6 * 400);
-   WARN("included transactions, bytes of state: a quiet block's one transaction " << quiet
-        << "; a busy block's 400 transactions " << busy << " (" << busy / 400.0 << " each)");
+      CHECK(!reply.poll());
+      // While a block could still hold it, nobody is told it expired.
+      std::optional<PushReply> answer;
+      while (headNumOf(t) < reference + sequencedLifetimeBlocks && !answer)
+      {
+         t.startBlock();
+         t.finishBlock();
+         while (t.runQueueItem())
+         {
+         }
+         answer = reply.poll<PushReply>();
+      }
+      CHECK(!answer);
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         while (t.runQueueItem())
+         {
+         }
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->outcome == "expired");
+      REQUIRE(!!answer->error);
+      CHECK(*answer->error == "The transaction expired before it was in a block.");
+   }
 }
