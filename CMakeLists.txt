@@ -1539,11 +1539,17 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The dock: your account and your apps on one page, each app in a frame"
     SERVICE home
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
+        # The site is kept in Files (the folder `site` of home's files; packages/user/Ipfs/SITES.md), so that
+        # what the dock is made of is under a root the chain proves. Its settings are files of that folder:
+        # the policy (`_csp`), the one page that has another (`_csp-paths`: /opener.html), single-page (`_spa`).
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/ui/dist/*  /
         # The dock's client plugin: its settings file in the user's own files, through the Files app's plugin.
-        DATA ${ClientPlugin_FILE_home} /client/client-plugin.wasm
+        SITE ${ClientPlugin_FILE_home} /client/client-plugin.wasm
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_csp-paths /_csp-paths
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/site-settings/_spa /_spa
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Home/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Www(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Home_js_DEP} ClientPlugins
 )
 
