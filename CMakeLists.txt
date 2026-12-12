@@ -1675,19 +1675,42 @@ psibase_package(
 # theirs: `invite+1` hands it `/pql`, `/pql-schema` and `/i/`.
 set(INVITE_PQL_WASM ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.wasm)
 set(INVITE_PQL_SCHEMA ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/r-invite-pql.schema.json)
+# What it is built from: every file of its own crate and of every crate it
+# depends on by path (rust/psibase, psio, ...), with their workspaces'
+# manifests and lockfiles: listed as cargo_psibase_package lists a package's
+# (cargo-package-inputs.mjs, _psibase_crate_files), so a change in the SDK
+# builds it again in a directory that already holds it.
+set(INVITE_PQL_MANIFEST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml)
+find_program(PSIBASE_NODE node REQUIRED)
+get_property(invite-pql-metadata GLOBAL PROPERTY PSIBASE_CARGO_METADATA_FILES)
+execute_process(
+    COMMAND ${PSIBASE_NODE} ${CMAKE_CURRENT_SOURCE_DIR}/libraries/psibase/sdk/cargo-package-inputs.mjs
+        ${INVITE_PQL_MANIFEST} ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages/metadata ${invite-pql-metadata}
+    OUTPUT_VARIABLE invite-pql-listed
+    COMMAND_ERROR_IS_FATAL ANY
+)
+set(INVITE_PQL_INPUTS)
+string(REPLACE "\n" ";" invite-pql-listed "${invite-pql-listed}")
+foreach(line IN LISTS invite-pql-listed)
+    if(line MATCHES "^crate\t(.+)$")
+        set(invite-pql-crate ${CMAKE_MATCH_1})
+        _psibase_crate_files(${invite-pql-crate} invite-pql-files)
+        list(APPEND INVITE_PQL_INPUTS ${invite-pql-files})
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${invite-pql-crate}/Cargo.toml)
+    elseif(line MATCHES "^input\t(.+)$")
+        list(APPEND INVITE_PQL_INPUTS ${CMAKE_MATCH_1})
+    elseif(line MATCHES "^metadata\t(.+)$")
+        set_property(GLOBAL APPEND PROPERTY PSIBASE_CARGO_METADATA_FILES ${CMAKE_MATCH_1})
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES INVITE_PQL_INPUTS)
 add_custom_command(
     OUTPUT ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA}
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase build
-        --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml
+        --manifest-path ${INVITE_PQL_MANIFEST}
         --target-dir ${USER_WORKSPACE_TARGET}
         --psitest ${CMAKE_CURRENT_BINARY_DIR}/psitest
-    DEPENDS cargo-psibase psitest
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/Cargo.toml
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/lib.rs
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/card.rs
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/page.rs
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/src/png.rs
-        ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Invite/query-service/font/atlas.bin
+    DEPENDS cargo-psibase psitest ${INVITE_PQL_INPUTS}
     VERBATIM
 )
 add_custom_target(InvitePql DEPENDS ${INVITE_PQL_WASM} ${INVITE_PQL_SCHEMA})
