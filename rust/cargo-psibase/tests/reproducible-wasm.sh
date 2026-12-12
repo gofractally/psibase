@@ -27,9 +27,10 @@
 # three services, so two more checks:
 #   - no module holds either tree's path, the home directory, or the user's
 #     name as a part of a path;
-#   - CARGO_MANIFEST_DIR (the one path no remapping reaches: `env!` puts it
-#     in as a string) appears in the sources that are compiled into services
-#     only where tests/manifest-dir-uses.allow says, with a reason.
+#   - CARGO_MANIFEST_DIR and OUT_DIR (the paths no remapping reaches: `env!`
+#     puts them in as strings) appear in the sources that are compiled into
+#     services, OUTSIDE their test modules, only where
+#     tests/manifest-dir-uses.allow says, with a reason.
 #
 # Last, the guard itself (it must not go silent):
 #   repro-nested                 rust/test_reproducible/nested: its build
@@ -101,7 +102,7 @@ clean()
         "$work/first.log" "$work/second.log" "$work/again.log" \
         "$work/nested-strict.log" "$work/nested-1.log" "$work/nested-2.log" \
         "$work/nested-strict-2.log" "$work/other-strict.log" \
-        "$work/failing-cargo" "$work/failing-cargo.log"
+        "$work/failing-cargo" "$work/failing-cargo.log" "$work/selfcheck"
 }
 clean
 
@@ -215,17 +216,92 @@ do
 done
 [ $status -eq 0 ] && echo "no module holds a path of this machine"
 
-# CARGO_MANIFEST_DIR in the sources that are compiled into services.
+# CARGO_MANIFEST_DIR and OUT_DIR in the sources that are compiled into
+# services, outside their test modules.
+#
+# non_test_uses <tree>: "<lines>:<file>" for every source file with such a
+# line that is not inside a `#[cfg(test)] mod ... { }` (the module's lines,
+# from the attribute at the start of a line to the `}` at the start of a
+# line, are taken out before the lines are counted; a test module that is
+# not written that way is counted, which errs on the side of failing).
+non_test_uses()
+{
+    (
+        cd "$1"
+        for dir in rust/psibase rust/psibase_names rust/psibase_service rust/psibase_macros \
+            external/psio/rust
+        do
+            [ -d "$dir" ] || continue
+            find "$dir" -type f -name '*.rs' -path '*/src/*' -not -path '*/target/*' -not -path '*/tests/*'
+        done | sort -u | while read -r file
+        do
+            lines=$(awk '
+                skipping && /^}/ { skipping = 0; next }
+                skipping { next }
+                pending && /^(pub )?mod [A-Za-z_0-9]+ *[{]/ { skipping = 1; pending = 0; next }
+                { pending = 0 }
+                /^#\[cfg\(test\)\]/ { pending = 1; next }
+                { print }
+            ' "$file" | grep -c -e CARGO_MANIFEST_DIR -e OUT_DIR || true)
+            if [ "$lines" -gt 0 ]; then
+                echo "$lines:$file"
+            fi
+        done
+    )
+}
+
+# The check checked: a use inside a test module does not count, one outside
+# does, and trading one for the other (the same number of lines in the file)
+# is seen.
+selfcheck=$work/selfcheck
+mkdir -p "$selfcheck/rust/psibase/src"
+cat > "$selfcheck/rust/psibase/src/lib.rs" <<'END'
+pub fn f() {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let _ = concat!(env!("CARGO_MANIFEST_DIR"), "/vectors.json");
+        let _ = env!("OUT_DIR");
+    }
+}
+END
+in_tests=$(non_test_uses "$selfcheck")
+cat > "$selfcheck/rust/psibase/src/lib.rs" <<'END'
+pub fn f() -> &'static str {
+    env!("CARGO_MANIFEST_DIR")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        let _ = env!("OUT_DIR");
+    }
+}
+END
+swapped=$(non_test_uses "$selfcheck")
+cat > "$selfcheck/rust/psibase/src/lib.rs" <<'END'
+pub fn f() -> Option<&'static str> {
+    option_env!("OUT_DIR")
+}
+END
+out_dir=$(non_test_uses "$selfcheck")
+if [ -z "$in_tests" ] && [ "$swapped" = "1:rust/psibase/src/lib.rs" ] && [ "$out_dir" = "1:rust/psibase/src/lib.rs" ]; then
+    echo "the source check tells a use in a test module from one outside it, and sees OUT_DIR"
+else
+    echo "FAILED: the source check's own check: in tests '$in_tests', swapped '$swapped', OUT_DIR '$out_dir'" >&2
+    status=1
+fi
+
 allow=$src/rust/cargo-psibase/tests/manifest-dir-uses.allow
-found=$(cd "$src" && find rust/psibase rust/psibase_names rust/psibase_service rust/psibase_macros \
-        external/psio/rust -type d -name src -not -path '*/target/*' -not -path '*/tests/*' \
-        -exec grep -r -c --include='*.rs' CARGO_MANIFEST_DIR {} + |
-    grep -v ':0$' | sed 's/^\(.*\):\([0-9]*\)$/\2:\1/' | sort)
+found=$(non_test_uses "$src" | sort)
 allowed=$(grep -v '^#' "$allow" | grep -v '^[[:space:]]*$' | sort)
 if [ "$found" = "$allowed" ]; then
-    echo "CARGO_MANIFEST_DIR is used only where manifest-dir-uses.allow says ($(echo "$allowed" | wc -l | tr -d ' ') files)"
+    echo "CARGO_MANIFEST_DIR and OUT_DIR are used outside tests only where manifest-dir-uses.allow says ($(echo "$allowed" | wc -l | tr -d ' ') files)"
 else
-    echo "FAILED: the uses of CARGO_MANIFEST_DIR in the service-side sources are not the ones in $allow" >&2
+    echo "FAILED: the uses of CARGO_MANIFEST_DIR and OUT_DIR outside tests in the service-side sources are not the ones in $allow" >&2
     echo "in the tree (<lines>:<file>):" >&2
     echo "$found" >&2
     echo "allowed:" >&2

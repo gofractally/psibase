@@ -1,26 +1,30 @@
 # Every source file of the crates that are compiled INTO a service (or that
-# write code into one: the proc-macro crates) in which CARGO_MANIFEST_DIR
-# appears, with the number of lines it appears on, and why that is harmless.
-# rs-reproducible-wasm (reproducible-wasm.sh) fails when the tree differs
-# from this list: a new file, or another count in a listed one.
+# write code into one: the proc-macro crates) in which CARGO_MANIFEST_DIR or
+# OUT_DIR appears OUTSIDE a test module, with the number of lines it appears
+# on, and why that is harmless. rs-reproducible-wasm (reproducible-wasm.sh)
+# fails when the tree differs from this list: a new file, or another count
+# in a listed one.
 #
-# Why it matters: `env!("CARGO_MANIFEST_DIR")` puts the crate's ABSOLUTE
-# directory into the compiled code as a string. No --remap-path-prefix
-# reaches it (it is not a path rustc wrote), so a service that holds one
-# differs from one checkout to the next (gofractally/psibase#2518). The
-# same goes for a proc-macro that reads the variable while it expands and
-# writes the value into its output.
+# Why it matters: `env!("CARGO_MANIFEST_DIR")` and `env!("OUT_DIR")` (and
+# `option_env!`) put an ABSOLUTE directory into the compiled code as a
+# string. No --remap-path-prefix reaches it (it is not a path rustc wrote),
+# so a service that holds one differs from one checkout to the next
+# (gofractally/psibase#2518). The same goes for a proc-macro that reads the
+# variable while it expands and writes the value into its output.
 #
-# The scope is the `src` directories of rust/psibase, rust/psibase_names,
-# rust/psibase_service, rust/psibase_macros and external/psio/rust. Tests
-# under `tests/` are not part of a service and are not listed.
+# What is counted: lines outside `#[cfg(test)] mod ... { }` (the script takes
+# such a module's lines out first: attribute and closing brace at the start
+# of a line, as rustfmt writes them). A use inside a test module is not
+# compiled into a service and is not listed; moving a use out of one, or
+# adding one outside while removing one inside, changes the count here. The
+# three uses in rust/psibase/src/block_id.rs are of that kind (inside
+# `mod tests`, line 659 to the end of the file) and so are not on the list.
+#
+# The scope is the files under a `src` directory of rust/psibase,
+# rust/psibase_names, rust/psibase_service, rust/psibase_macros and
+# external/psio/rust. Files under `tests/` are not part of a service.
 #
 # Format: <lines>:<file>, after the reason.
-
-# Three unit tests read a test vector file (doc/consensus/vectors/...). All
-# three are inside `#[cfg(test)] mod tests` (from line 659 to the end of the
-# file), which is not compiled into a service.
-3:rust/psibase/src/block_id.rs
 
 # `component_name!()`, a proc-macro: reads the crate's Cargo.toml while it
 # expands and writes out only the component's NAME from it
