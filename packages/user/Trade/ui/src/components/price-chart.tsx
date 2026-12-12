@@ -30,7 +30,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Trade } from "@/hooks/use-trade";
 import { type Candle, INTERVALS, INTERVAL_WORDS, Series, timeWords } from "@/lib/candles";
-import { Chart, type Palette, alpha, axisWords, shortWords } from "@/lib/chart";
+import { Chart, type Palette, alpha, axisWords, placeLabels, priceRange, shortWords } from "@/lib/chart";
 import { amountWords, priceWords } from "@/lib/num";
 import type { Store } from "@/lib/store";
 
@@ -167,13 +167,6 @@ export class PriceChart extends Chart {
         const begin = Math.max(0, end - count);
         const n = end - begin;
 
-        const [left, right, top, volumeBottom] = [54, W - 10, 30, H - 22];
-        const bottom = top + (volumeBottom - top) * 0.73;
-        const volumeTop = bottom + 13;
-        const slot = (right - left) / count;
-        const width = Math.max(1, Math.min(18, slot * 0.66));
-        const x = (i: number) => left + (count - n + (i - begin) + 0.5) * slot;
-
         let [lo, hi, most, gaps] = [Infinity, 0, 0, 0];
         let last: Candle | null = null;
         let first: Candle | null = null;
@@ -190,12 +183,22 @@ export class PriceChart extends Chart {
             last = k;
         }
         if (!last || !first) return;
-        const pad = Math.max((hi - lo) * 0.12, hi * 0.00002);
-        const [low, high] = [lo - pad, hi + pad];
+        const { low, high } = priceRange(lo, hi);
+        // The figures beside the rules decide how much room the left edge needs: none is cut.
+        ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
+        const RULES = [0, 0.25, 0.5, 0.75, 1];
+        const figures = RULES.map((f) => axisWords((low + (high - low) * f) * unit, (high - low) * unit));
+        let widest = ctx.measureText(shortWords(most / 10 ** pb)).width;
+        for (const f of figures) widest = Math.max(widest, ctx.measureText(f).width);
+        const [left, right, top, volumeBottom] = [Math.max(54, Math.ceil(widest) + 12), W - 10, 30, H - 22];
+        const bottom = top + (volumeBottom - top) * 0.73;
+        const volumeTop = bottom + 13;
+        const slot = (right - left) / count;
+        const width = Math.max(1, Math.min(18, slot * 0.66));
+        const x = (i: number) => left + (count - n + (i - begin) + 0.5) * slot;
         const py = (p: number) => bottom - ((p - low) / (high - low)) * (bottom - top);
 
         // The rules and the prices beside them.
-        ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
         ctx.textBaseline = "middle";
         ctx.textAlign = "right";
         ctx.fillStyle = c.ink;
@@ -203,12 +206,11 @@ export class PriceChart extends Chart {
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 5]);
         ctx.beginPath();
-        for (const f of [0, 0.25, 0.5, 0.75, 1]) {
-            const p = low + (high - low) * f;
-            const y = Math.round(py(p)) + 0.5;
+        for (let r = 0; r < RULES.length; r++) {
+            const y = Math.round(py(low + (high - low) * RULES[r])) + 0.5;
             ctx.moveTo(left, y);
             ctx.lineTo(right, y);
-            ctx.fillText(axisWords(p * unit, (high - low) * unit), left - 6, y);
+            ctx.fillText(figures[r], left - 6, y);
         }
         ctx.stroke();
         // The last close.
@@ -285,17 +287,16 @@ export class PriceChart extends Chart {
         ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
         ctx.textBaseline = "alphabetic";
         const days = Math.floor(first.start / 86400) !== Math.floor(last.start / 86400) || Math.floor(last.start / 86400) !== Math.floor(now / 86400);
+        // The newest candle's time first, then the oldest shown, then the middle: one that would print over another is left out.
         const marks: number[] = [];
-        for (const i of [begin, begin + (n >> 1), end - 1]) {
+        for (const i of [end - 1, begin, begin + (n >> 1)]) {
             let at = i;
             while (at < end - 1 && !cells[at].candle) at += 1;
             if (cells[at].candle && !marks.includes(at)) marks.push(at);
         }
-        for (let j = 0; j < marks.length; j++) {
-            ctx.textAlign = marks.length === 1 ? "center" : j === 0 ? "left" : j === marks.length - 1 ? "right" : "center";
-            const tx = j === 0 && marks.length > 1 ? Math.max(left, x(marks[j]) - 14) : j === marks.length - 1 && marks.length > 1 ? Math.min(right, x(marks[j]) + 14) : x(marks[j]);
-            ctx.fillText(timeWords(cells[marks[j]].candle!.start, series.interval, days), tx, H - 6);
-        }
+        const words = marks.map((at) => timeWords(cells[at].candle!.start, series.interval, days));
+        ctx.textAlign = "left";
+        for (const label of placeLabels(marks.map((at, j) => ({ x: x(at), width: ctx.measureText(words[j]).width })), left, right)) ctx.fillText(words[label.index], label.x, H - 6);
 
         // Under the pointer: one candle's figures, or what a gap is.
         let readout = "";
@@ -319,14 +320,14 @@ export class PriceChart extends Chart {
                     : `No trades from ${timeWords(cell.from, series.interval, true)} to ${timeWords(cell.to, series.interval, true)}`;
             }
         }
-        const words = readout || `Last ${priceWords(last.c * unit)} ${quote?.label ?? ""}`;
+        const said = readout || `Last ${priceWords(last.c * unit)} ${quote?.label ?? ""}`;
         ctx.fillStyle = readout ? c.text : c.ink;
-        if (ctx.measureText(words).width > W - 8 && readout.includes(" · Vol")) {
+        if (ctx.measureText(said).width > W - 8 && readout.includes(" · Vol")) {
             const [one, two] = [readout.slice(0, readout.indexOf(" · Vol")), readout.slice(readout.indexOf(" · Vol") + 3)];
             ctx.fillText(one, 4, 11);
             ctx.fillStyle = c.ink;
             ctx.fillText(two, 4, 24);
-        } else ctx.fillText(words, 4, 12);
+        } else ctx.fillText(said, 4, 12);
 
         this.shown = { state: series.state, held: series.rows.length, shown: n - gaps, gaps, first: first.start, last: last.start, close: last.c * unit, high: hi * unit, low: lo * unit, volume: Number(last.volumeBase), trades: last.trades, readout };
     }
@@ -365,8 +366,11 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
         let series: Series | null = null;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let over = false;
+        // (Whether the chart said "no trades yet": the first trade's event takes the words away.)
+        let empty = false;
         const said = () => {
             const s = series;
+            empty = !!s && s.state === "ready" && s.rows.length === 0;
             setNote(!s || s.state === "loading" ? "Loading price history…" : s.state === "none" ? "No price history from this service yet." : s.state === "problem" ? `Price history could not be read: ${s.problem}` : s.rows.length === 0 ? "No trades yet: the first one starts the chart." : "");
             buttons();
             if (s?.state === "none") onNone();
@@ -436,7 +440,7 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
             if (d.markets && store.entered !== entered) {
                 entered = store.entered;
                 begin();
-            }
+            } else if (d.candles && series && series.state === "ready" && (series.rows.length === 0) !== empty) said();
         });
         return () => {
             over = true;

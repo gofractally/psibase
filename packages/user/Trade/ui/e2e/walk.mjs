@@ -212,8 +212,10 @@ await step(p, "the charts: depth from the book and the pool; candles from the se
     const before = await chart("#price-chart");
     check(before.state === "ready" && before.held >= 1 && before.trades >= 1, `the candles read ${JSON.stringify(before)}`);
     // Somebody else trades: the newest candle moves by the event, with no request of the page's.
-    cli.push([trade(MAKER, "take", { market: MARKET, side: 0, amount: 30_000, limit: null, rest: false })]);
-    const how = await shown("the trade in the newest candle", where((was) => { const c = document.querySelector("#price-chart")?.chart?.shown; return !!c && (c.last > was.last || c.trades > was.trades); }, before));
+    // (Three trades, in three transactions: a buy, a sell, a buy.)
+    for (const [side, amount] of [[0, 30_000], [1, 20_000], [0, 45_000]]) cli.push([trade(MAKER, "take", { market: MARKET, side, amount, limit: null, rest: false })]);
+    const how = await shown("the three trades in the newest candles", where((was) => { const c = document.querySelector("#price-chart")?.chart?.shown; return !!c && (c.last > was.last ? c.trades >= 1 : c.trades >= was.trades + 3); }, before));
+    await page.waitForTimeout(1500);
     const folded = await chart("#price-chart");
     await shot("real-price");
     // The depth chart followed the same trade (it was not on screen: it is drawn when shown).

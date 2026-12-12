@@ -199,6 +199,21 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.close();
 }
 
+// ---- a market with no trade yet: the first trade's event starts the chart ----
+{
+    const page = await open("history=0");
+    await page.evaluate(() => (window.mock.service.log = []));
+    await page.click("#interval-300");
+    await page.waitForFunction(() => /No trades yet/.test(document.querySelector("#price-note")?.textContent ?? ""));
+    await page.evaluate(() => window.mock.service.take("carol", 1, 0, 50_000n, null, false));
+    await frame(page);
+    await frame(page);
+    const shown = await page.evaluate(() => document.querySelector("#price-chart").chart.shown);
+    check("with no trade yet the chart says so; the first trade's event draws the first candle and takes the words away", shown.held === 1 && shown.trades === 1 && (await page.locator("#price-note").count()) === 0, JSON.stringify(shown));
+    await page.screenshot({ path: `${shots}/mock-one-candle.png` });
+    await page.close();
+}
+
 // ---- a service with no candles query (a build from before Amendment 11) --------
 {
     const page = await open("no-candles");
