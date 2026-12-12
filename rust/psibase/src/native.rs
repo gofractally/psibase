@@ -366,6 +366,15 @@ pub fn kv_first(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
     })
 }
 
+/// [kv_first], with the size of the row's value in place of the value: for
+/// a walk that counts rows and copies none of them.
+pub fn kv_first_size(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<(Vec<u8>, u32)> {
+    first_within(lower, upper, |key| {
+        let size = kv_greater_equal_value_size(db, key, 0)?;
+        Some((get_key_bytes(), size))
+    })
+}
+
 /// The last row of `[lower, upper)`, key and value together. An empty
 /// `upper` is no bound: the range runs to the end of the handle's keys.
 pub fn kv_last(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
@@ -379,11 +388,11 @@ pub fn kv_last(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
 }
 
 /// [kv_first], given the search for the first row at or after a key.
-fn first_within(
+fn first_within<V>(
     lower: &[u8],
     upper: &[u8],
-    at_or_after: impl FnOnce(&[u8]) -> Option<KvRow>,
-) -> Option<KvRow> {
+    at_or_after: impl FnOnce(&[u8]) -> Option<(Vec<u8>, V)>,
+) -> Option<(Vec<u8>, V)> {
     if !upper.is_empty() && lower >= upper {
         return None;
     }
