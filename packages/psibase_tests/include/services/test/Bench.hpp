@@ -14,7 +14,7 @@ namespace TestService
    {
       std::uint32_t                id;
       std::uint8_t                 z;
-      std::array<std::uint8_t, 59> fill;
+      std::array<std::uint8_t, 58> fill;
       using Key = psibase::CompositeKey<&BenchShort::id, &BenchShort::z>;
    };
    PSIO_REFLECT(BenchShort, id, z, fill)
@@ -30,7 +30,7 @@ namespace TestService
       std::uint64_t                d;
       std::uint32_t                id;
       std::uint8_t                 z;
-      std::array<std::uint8_t, 27> fill;
+      std::array<std::uint8_t, 26> fill;
       using Key = psibase::CompositeKey<&BenchLong::a,
                                         &BenchLong::b,
                                         &BenchLong::c,
@@ -83,17 +83,20 @@ namespace TestService
       // Row 0: key bytes as the node has them << 48 | key bytes passed at each
       // call << 32 | value bytes
       std::uint64_t sizes(std::uint8_t table);
-      // `repeat` walks of the whole table, each row read: the rows seen
-      std::uint64_t walk(std::uint8_t table, std::uint32_t repeat);
+      // `repeat` walks from the first row, each of at most `limit` rows
+      // (0: the whole table), each row read: the rows seen. (Memory is
+      // never given back within an action: what a walk can read is bounded.)
+      std::uint64_t walk(std::uint8_t table, std::uint32_t repeat, std::uint32_t limit);
       // The same without reading the rows: the iterator's step alone
-      std::uint64_t steps(std::uint8_t table, std::uint32_t repeat);
-      // `repeat` rounds of `count` point reads, the ids in a scattered order
-      std::uint64_t gets(std::uint8_t table, std::uint32_t count, std::uint32_t repeat);
+      std::uint64_t steps(std::uint8_t table, std::uint32_t repeat, std::uint32_t limit);
+      // `count` point reads, the ids scattered over the first `span` rows:
+      // the bytes read
+      std::uint64_t gets(std::uint8_t table, std::uint32_t span, std::uint32_t count);
       // What an action costs by itself
       void nothing();
 
       // What the caller does `n` times
-      static constexpr std::uint8_t packOnly     = 0;  // packs the action, calls nothing
+      static constexpr std::uint8_t packOnly     = 0;  // packs as an Actor does, calls nothing
       static constexpr std::uint8_t callOnly     = 1;  // raw::call with bytes packed once before
       static constexpr std::uint8_t callAndFetch = 2;  // psibase::call: and the result fetched
       static constexpr std::uint8_t actor        = 3;  // Actor<Bench>::echo: an ordinary call
@@ -110,9 +113,9 @@ namespace TestService
    PSIO_REFLECT(Bench,
                 method(fill, table, first, count),
                 method(sizes, table),
-                method(walk, table, repeat),
-                method(steps, table, repeat),
-                method(gets, table, count, repeat),
+                method(walk, table, repeat, limit),
+                method(steps, table, repeat, limit),
+                method(gets, table, span, count),
                 method(nothing),
                 method(calls, callee, mode, n, argBytes, retBytes),
                 method(echo, data, retBytes))

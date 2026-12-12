@@ -77,7 +77,9 @@ namespace
       }
       void fill(std::uint8_t table, std::uint32_t rows)
       {
-         constexpr std::uint32_t batch = 20'000;
+         // (a service's memory is never given back within an action, and
+         // an instance has 32 MiB)
+         const std::uint32_t batch = table == Bench::value4096 ? 3'000 : 20'000;
          for (std::uint32_t first = 0; first < rows; first += batch)
          {
             REQUIRE(a().fill(table, first, std::min(batch, rows - first)).succeeded());
@@ -106,22 +108,31 @@ namespace
          std::fflush(stdout);
       }
 
-      void walks(std::uint8_t table, std::uint32_t rows, std::uint32_t repeat)
+      // `repeat` walks of `limit` rows each (0: of the whole table)
+      void walks(std::uint8_t table, std::uint32_t rows, std::uint32_t repeat, std::uint32_t limit)
       {
          const auto tag = " table=" + std::to_string(table) + " rows=" + std::to_string(rows) +
-                          " repeat=" + std::to_string(repeat);
-         const auto units = std::uint64_t{rows} * repeat;
+                          " repeat=" + std::to_string(repeat) + " limit=" + std::to_string(limit);
+         const auto units = std::uint64_t{limit ? limit : rows} * repeat;
          measure("what=walk-row-read" + tag, units,
-                 [&] { REQUIRE(a().walk(table, repeat).returnVal() == units); });
+                 [&] { REQUIRE(a().walk(table, repeat, limit).returnVal() == units); });
          measure("what=walk-step-only" + tag, units,
-                 [&] { REQUIRE(a().steps(table, repeat).returnVal() == units); });
+                 [&] { REQUIRE(a().steps(table, repeat, limit).returnVal() == units); });
       }
-      void reads(std::uint8_t table, std::uint32_t rows, std::uint32_t repeat, std::uint32_t value)
+      // `count` reads scattered over a table of `rows` rows, each of `value` bytes
+      void reads(std::uint8_t table, std::uint32_t rows, std::uint32_t count, std::uint32_t value)
       {
-         const auto units = std::uint64_t{rows} * repeat;
-         measure("what=point-read table=" + std::to_string(table) + " rows=" + std::to_string(rows) +
-                     " repeat=" + std::to_string(repeat),
-                 units, [&] { REQUIRE(a().gets(table, rows, repeat).returnVal() == units * value); });
+         measure("what=point-read table=" + std::to_string(table) + " rows=" + std::to_string(rows),
+                 count,
+                 [&] { REQUIRE(a().gets(table, rows, count).returnVal() == std::uint64_t{count} * value); });
+      }
+      // How many times one action can do it: nothing a service allocates is
+      // given back within an action, in the caller or in the callee, and
+      // each has 32 MiB.
+      static std::uint32_t times(std::uint32_t most, std::uint32_t args, std::uint32_t ret)
+      {
+         const std::uint32_t each = 2 * (args + 64) + 2 * (ret + 32) + 64;
+         return std::min(most, (20u << 20) / each);
       }
       void calls(AccountNumber callee,
                  std::uint8_t  mode,
@@ -152,39 +163,40 @@ namespace
 TEST_CASE("bench: a walk and a point read as they are", "[.][bench-base]")
 {
    Fixture f;
+   // (each read costs the row's bytes of the instance's memory for good:
+   // 200,000 rows of 64 bytes are read in one action, not 1,000,000)
+   const std::uint32_t most = 200'000;
    for (std::uint32_t rows : {100u, 10'000u})
    {
       // (the tables are filled to the larger size after the smaller was measured)
       f.fill(Bench::shortKeys, rows);
       f.fill(Bench::longKeys, rows);
-      const std::uint32_t repeat = 1'000'000 / rows;
-      f.walks(Bench::shortKeys, rows, repeat);
-      f.walks(Bench::longKeys, rows, repeat);
-      f.reads(Bench::shortKeys, rows, repeat, 64);
+      f.walks(Bench::shortKeys, rows, most / rows, 0);
+      f.walks(Bench::longKeys, rows, most / rows, 0);
+      f.reads(Bench::shortKeys, rows, most, 64);
    }
    f.fill(Bench::value64, 10'000);
-   f.reads(Bench::value64, 10'000, 30, 64 - 8);
+   f.reads(Bench::value64, 10'000, 100'000, 64 - 12);
    f.fill(Bench::value512, 10'000);
-   f.reads(Bench::value512, 10'000, 30, 512 - 8);
+   f.reads(Bench::value512, 10'000, 15'000, 512 - 12);
    f.fill(Bench::value4096, 10'000);
-   f.reads(Bench::value4096, 10'000, 30, 4096 - 8);
+   f.reads(Bench::value4096, 10'000, 2'000, 4096 - 12);
 }
 
 TEST_CASE("bench: a call between two services as it is", "[.][bench-calls]")
 {
-   Fixture             f;
-   const std::uint32_t n = 20'000;
-   f.calls(Bench::other, Bench::crossing, 50 * n, 0, 0);
+   Fixture f;
+   f.calls(Bench::other, Bench::crossing, 1'000'000, 0, 0);
    for (std::uint32_t args : {16u, 128u, 1024u})
    {
       // A callee that does nothing: entering and leaving an instance
-      f.calls(Bench::nobody, Bench::callOnly, n, args, 0);
+      f.calls(Bench::nobody, Bench::callOnly, 20'000, args, 0);
       for (std::uint32_t ret : {8u, 128u})
          for (std::uint8_t mode : {Bench::packOnly, Bench::calleeWork, Bench::callOnly,
                                    Bench::callAndFetch, Bench::actor})
          {
             const bool inside = mode == Bench::packOnly || mode == Bench::calleeWork;
-            f.calls(Bench::other, mode, inside ? 10 * n : n, args, ret);
+            f.calls(Bench::other, mode, Fixture::times(inside ? 100'000 : 20'000, args, ret), args, ret);
          }
    }
 }
@@ -197,7 +209,7 @@ TEST_CASE("bench: the first call of a service in a transaction", "[.][bench-inst
    for (auto callee : {Bench::nobody, Bench::other})
    {
       std::vector<double> each;
-      for (int i = 0; i < 300; ++i)
+      for (int i = 0; i < 3000; ++i)
          each.push_back(
              once(f.t, [&] {
                 REQUIRE(f.a().calls(callee, Bench::callOnly, 1, 16, 8).succeeded());
@@ -214,11 +226,20 @@ TEST_CASE("bench: a walk over a million rows as it is", "[.][bench-million]")
 {
    Fixture             f;
    const std::uint32_t rows = 1'000'000;
-   f.fill(Bench::shortKeys, rows);
-   f.walks(Bench::shortKeys, rows, 1);
-   f.reads(Bench::shortKeys, rows, 1, 64);
-   f.fill(Bench::longKeys, rows);
-   f.walks(Bench::longKeys, rows, 1);
+   for (std::uint8_t table : {Bench::shortKeys, Bench::longKeys})
+   {
+      f.fill(table, rows);
+      // The whole table in one action, without reading the rows
+      const auto tag = " table=" + std::to_string(table) + " rows=1000000 repeat=1 limit=0";
+      f.measure("what=walk-step-only" + tag, rows,
+                [&] { REQUIRE(f.a().steps(table, 1, 0).returnVal() == rows); });
+      // Reading each row, one action cannot walk it all
+      auto whole = f.a().walk(table, 1, 0);
+      std::printf("BASE what=walk-row-read%s result=%s\n", tag.c_str(),
+                  whole.trace().error ? whole.trace().error->c_str() : "done");
+      f.walks(table, rows, 1, 200'000);
+   }
+   f.reads(Bench::shortKeys, rows, 200'000, 64);
 }
 
 TEST_CASE("bench: the calls of one token transfer", "[.][bench-transfer]")

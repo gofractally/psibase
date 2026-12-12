@@ -18,49 +18,55 @@ namespace
 
    std::uint32_t dataSize(std::uint8_t table)
    {
-      // (the row is the id, the vector's offset and its bytes)
+      // (packed, the row is 12 bytes and the vector's)
       switch (table)
       {
          case Bench::value64:
-            return 64 - 8;
+            return 64 - 12;
          case Bench::value512:
-            return 512 - 8;
+            return 512 - 12;
          case Bench::value4096:
-            return 4096 - 8;
+            return 4096 - 12;
          default:
             abortMessage("not a table of values");
       }
    }
 
    // The scattered order of point reads: a stride that shares no factor with
-   // the counts used
-   std::uint32_t scattered(std::uint32_t i, std::uint32_t count)
+   // the spans used
+   std::uint32_t scattered(std::uint32_t i, std::uint32_t span)
    {
-      return static_cast<std::uint32_t>((std::uint64_t{i} * 7919u) % count);
+      return static_cast<std::uint32_t>((std::uint64_t{i} * 7919u) % span);
    }
 
    template <typename Index>
-   std::uint64_t walkIndex(const Index& index, std::uint32_t repeat)
+   std::uint64_t walkIndex(const Index& index, std::uint32_t repeat, std::uint32_t limit)
    {
       std::uint64_t rows = 0, sum = 0;
       for (std::uint32_t r = 0; r < repeat; ++r)
-         for (auto it = index.begin(), end = index.end(); it != end; ++it)
+      {
+         std::uint32_t left = limit ? limit : ~std::uint32_t{0};
+         for (auto it = index.begin(), end = index.end(); left && it != end; ++it, --left)
          {
             auto row = *it;
             sum += row.id;
             ++rows;
          }
+      }
       check(repeat == 0 || sum != 0 || rows <= repeat, "rows were not read");
       return rows;
    }
 
    template <typename Index>
-   std::uint64_t stepIndex(const Index& index, std::uint32_t repeat)
+   std::uint64_t stepIndex(const Index& index, std::uint32_t repeat, std::uint32_t limit)
    {
       std::uint64_t rows = 0;
       for (std::uint32_t r = 0; r < repeat; ++r)
-         for (auto it = index.begin(), end = index.end(); it != end; ++it)
+      {
+         std::uint32_t left = limit ? limit : ~std::uint32_t{0};
+         for (auto it = index.begin(), end = index.end(); left && it != end; ++it, --left)
             ++rows;
+      }
       return rows;
    }
 
@@ -76,17 +82,16 @@ namespace
    }
 
    template <typename Table>
-   std::uint64_t getValues(Table table, std::uint32_t count, std::uint32_t repeat)
+   std::uint64_t getValues(Table table, std::uint32_t span, std::uint32_t count)
    {
       auto          index = table.template getIndex<0>();
       std::uint64_t bytes = 0;
-      for (std::uint32_t r = 0; r < repeat; ++r)
-         for (std::uint32_t i = 0; i < count; ++i)
-         {
-            auto row = index.get(scattered(i, count));
-            check(row.has_value(), "no such row");
-            bytes += row->data.size();
-         }
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         auto row = index.get(scattered(i, span));
+         check(row.has_value(), "no such row");
+         bytes += row->data.size();
+      }
       return bytes;
    }
 
@@ -95,7 +100,8 @@ namespace
    {
       // The key as the node has it: the table's prefix (in the handle), the
       // index's byte and the key itself (both passed at each call)
-      auto       it     = table.template getIndex<0>().begin();
+      auto       index  = table.template getIndex<0>();
+      auto       it     = index.begin();
       const auto prefix = tablePrefix(getReceiver(), 0).size();
       const auto passed = 1 + it.keyWithoutPrefix().size();
       return (std::uint64_t{prefix + passed} << 48) | (std::uint64_t{passed} << 32) |
@@ -158,48 +164,47 @@ std::uint64_t Bench::sizes(std::uint8_t table)
    }
 }
 
-std::uint64_t Bench::walk(std::uint8_t table, std::uint32_t repeat)
+std::uint64_t Bench::walk(std::uint8_t table, std::uint32_t repeat, std::uint32_t limit)
 {
    Tables tables{getReceiver()};
    if (table == shortKeys)
-      return walkIndex(tables.open<BenchShortTable>().getIndex<0>(), repeat);
+      return walkIndex(tables.open<BenchShortTable>().getIndex<0>(), repeat, limit);
    if (table == longKeys)
-      return walkIndex(tables.open<BenchLongTable>().getIndex<0>(), repeat);
+      return walkIndex(tables.open<BenchLongTable>().getIndex<0>(), repeat, limit);
    abortMessage("not a table to walk");
 }
 
-std::uint64_t Bench::steps(std::uint8_t table, std::uint32_t repeat)
+std::uint64_t Bench::steps(std::uint8_t table, std::uint32_t repeat, std::uint32_t limit)
 {
    Tables tables{getReceiver()};
    if (table == shortKeys)
-      return stepIndex(tables.open<BenchShortTable>().getIndex<0>(), repeat);
+      return stepIndex(tables.open<BenchShortTable>().getIndex<0>(), repeat, limit);
    if (table == longKeys)
-      return stepIndex(tables.open<BenchLongTable>().getIndex<0>(), repeat);
+      return stepIndex(tables.open<BenchLongTable>().getIndex<0>(), repeat, limit);
    abortMessage("not a table to walk");
 }
 
-std::uint64_t Bench::gets(std::uint8_t table, std::uint32_t count, std::uint32_t repeat)
+std::uint64_t Bench::gets(std::uint8_t table, std::uint32_t span, std::uint32_t count)
 {
    Tables tables{getReceiver()};
    if (table == shortKeys)
    {
       auto          index = tables.open<BenchShortTable>().getIndex<0>();
       std::uint64_t bytes = 0;
-      for (std::uint32_t r = 0; r < repeat; ++r)
-         for (std::uint32_t i = 0; i < count; ++i)
-         {
-            auto row = index.get(std::tuple(scattered(i, count), std::uint8_t{0}));
-            check(row.has_value(), "no such row");
-            bytes += sizeof(*row);
-         }
+      for (std::uint32_t i = 0; i < count; ++i)
+      {
+         auto row = index.get(std::tuple(scattered(i, span), std::uint8_t{0}));
+         check(row.has_value(), "no such row");
+         bytes += sizeof(*row);
+      }
       return bytes;
    }
    if (table == value64)
-      return getValues(tables.open<2>(), count, repeat);
+      return getValues(tables.open<2>(), span, count);
    if (table == value512)
-      return getValues(tables.open<3>(), count, repeat);
+      return getValues(tables.open<3>(), span, count);
    if (table == value4096)
-      return getValues(tables.open<4>(), count, repeat);
+      return getValues(tables.open<4>(), span, count);
    abortMessage("not a table to read from");
 }
 
@@ -223,11 +228,13 @@ std::uint64_t Bench::calls(AccountNumber callee,
    };
    const auto         packed = pack();
    const Actor<Bench> to{self, callee};
+   // (how an Actor packs: the arguments written into the action, one buffer)
+   const ActionViewBuilder<Bench> packer{self, callee};
    std::uint64_t      bytes = 0;
    for (std::uint32_t i = 0; i < n; ++i)
    {
       if (mode == packOnly)
-         bytes += pack().size();
+         bytes += packer.echo(data, retBytes).bytes().size();
       else if (mode == callOnly)
          bytes += raw::call(packed.data(), packed.size(), CallFlags::none);
       else if (mode == callAndFetch)
