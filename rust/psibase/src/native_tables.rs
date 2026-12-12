@@ -188,6 +188,118 @@ pub struct StorageUsage {
     pub writeOnlyRemoved: u64,
 }
 
+/// The three integers of [`storage_cost`]. They are fixed in code: no row of
+/// a chain holds them and no action changes them
+/// (doc/consensus/storage-billing.md).
+pub const STORAGE_COST_BASE: u64 = 12;
+pub const STORAGE_COST_DIVISOR: u64 = 256;
+pub const STORAGE_COST_CAP: u64 = 136;
+/// The last `n` of the curve: the largest for which
+/// `STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR` is under
+/// `STORAGE_COST_CAP`. It follows from the three; the test beside
+/// [`storage_cost`] holds it to them.
+pub const STORAGE_COST_LAST_OF_CURVE: u64 = 178;
+
+/// What a stored row is counted as (gofractally/psibase#2509,
+/// doc/consensus/storage-billing.md): with `n = key_len + value_len`,
+///
+/// ```text
+/// n + 12 + floor(n * n / 256)    for n <= 178
+/// n + 136                        for n >= 179
+/// ```
+///
+/// which is `n + min(136, 12 + floor(n * n / 256))` without the square of a
+/// large `n`. `key_len` is the length of the WHOLE stored key: what a
+/// service passes with the prefix of the handle it writes through, which
+/// for a table of a service is the service's account and the table's
+/// number.
+///
+/// This is the one function: the node calls it for every write it counts
+/// (`kvPut`, `kvRemove`), and a service that wants to know what a row will
+/// be counted as calls it too. A new row adds `storage_cost(new)`, a row
+/// that is replaced the difference of the two, a row that is removed takes
+/// off `storage_cost(old)`.
+///
+/// A sum that does not fit 64 bits stays at `u64::MAX`, for the two
+/// lengths and for `n + 136`. No write reaches that: the node refuses a
+/// key over `maxKeySize` (at most 128) and a value over `maxValueSize` (at
+/// most 15 MiB) before it counts.
+pub const fn storage_cost(key_len: u64, value_len: u64) -> u64 {
+    let n = key_len.saturating_add(value_len);
+    if n <= STORAGE_COST_LAST_OF_CURVE {
+        n + STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR
+    } else {
+        n.saturating_add(STORAGE_COST_CAP)
+    }
+}
+
+#[cfg(test)]
+mod storage_cost_tests {
+    use super::*;
+
+    #[test]
+    fn the_check_values() {
+        for (n, cost) in [
+            (0, 12),
+            (1, 13),
+            (16, 29),
+            (41, 59),
+            (64, 92),
+            (128, 204),
+            (178, 313),
+            (179, 315),
+            (1000, 1136),
+        ] {
+            assert_eq!(storage_cost(0, n), cost, "n = {n}");
+            assert_eq!(storage_cost(n, 0), cost, "n = {n}");
+            assert_eq!(storage_cost(n / 3, n - n / 3), cost, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn the_two_cases_are_one_function() {
+        // n + min(cap, base + n * n / divisor), for every n where the
+        // square is small
+        for n in 0..100_000u64 {
+            let curve = STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
+            assert_eq!(storage_cost(n, 0), n + curve.min(STORAGE_COST_CAP), "n = {n}");
+        }
+        // the break is where the curve reaches the cap
+        let curve = |n: u64| STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
+        assert!(curve(STORAGE_COST_LAST_OF_CURVE) < STORAGE_COST_CAP);
+        assert!(curve(STORAGE_COST_LAST_OF_CURVE + 1) >= STORAGE_COST_CAP);
+        assert_eq!(storage_cost(100, 78), 313);
+        assert_eq!(storage_cost(100, 79), 315);
+        assert_eq!(storage_cost(100, 80), 316);
+    }
+
+    #[test]
+    fn one_more_byte_costs_more() {
+        for n in 0..10_000u64 {
+            assert!(storage_cost(n + 1, 0) > storage_cost(n, 0), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn sums_that_do_not_fit_stay_at_the_most() {
+        let most = u64::MAX;
+        assert_eq!(storage_cost(1 << 32, 0), (1 << 32) + 136);
+        assert_eq!(storage_cost(most - 137, 0), most - 1);
+        assert_eq!(storage_cost(most - 136, 0), most);
+        assert_eq!(storage_cost(most - 135, 0), most);
+        assert_eq!(storage_cost(most, 0), most);
+        assert_eq!(storage_cost(most, 1), most);
+        assert_eq!(storage_cost(1 << 63, 1 << 63), most);
+        assert_eq!(storage_cost(most, most), most);
+    }
+
+    #[test]
+    fn it_is_a_constant_function() {
+        const COST: u64 = storage_cost(28, 100);
+        assert_eq!(COST, 204);
+    }
+}
+
 impl ConfigRow {
     pub const DB: DbId = DbId::Native;
     /// The deepest `maxCallDepth` whose trace still has an encoding: a
