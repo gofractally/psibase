@@ -169,7 +169,7 @@ endfunction()
 #                             the bytes a package carries, so the site is stored, hashed and sent compressed;
 #                             a client that does not take Brotli is sent the file decoded (SITES.md).
 #                             PSIBASE_CARGO_PSIBASE names the program (the tree's own build of it; outside
-#                             the tree, `cargo-psibase` on the PATH).
+#                             the tree, the `cargo-psibase` found at configure time, by its full path).
 #   INIT                    - The service has an init action that should be run with no arguments
 #   POSTINSTALL <filename>  - Additional actions that should be run at the end of installation
 #   EXPORT <name>           - Define a name that can be used to refer to the service
@@ -367,7 +367,13 @@ function(psibase_package)
                     if(TARGET cargo-psibase)
                         set(PSIBASE_CARGO_PSIBASE ${CMAKE_BINARY_DIR}/rust/release/cargo-psibase)
                     else()
-                        set(PSIBASE_CARGO_PSIBASE cargo-psibase)
+                        # Outside the tree there is no build of it to name. The one found NOW is
+                        # written into the cache by its full path and used from then on: a
+                        # configure without it stops here, and a build does not take whichever
+                        # `cargo-psibase` the PATH has at that later moment. (Its Brotli decides
+                        # the bytes a site is stored as, and so the site's folder id: name the
+                        # program of the release the package is built for, -DPSIBASE_CARGO_PSIBASE=.)
+                        find_program(PSIBASE_CARGO_PSIBASE cargo-psibase REQUIRED)
                     endif()
                 endif()
                 list(APPEND copy-contents COMMAND ${PSIBASE_CARGO_PSIBASE} compress-site ${outdir}/site/${service})
