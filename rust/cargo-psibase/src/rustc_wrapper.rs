@@ -13,9 +13,10 @@
 //! So each service build runs cargo with this program as `RUSTC_WRAPPER`
 //! (`wrap_service_build`). Cargo then starts every compiler as
 //! `cargo-psibase <rustc> <arguments>`; `main` sees `WRAPPER_MODE` and calls
-//! `run`, which replaces the `-C metadata` value of the build's path
-//! packages with one made from what the package IS, not where it is
-//! (`metadata_key`), and starts the compiler: through the wrapper that was
+//! `run`, which replaces the `-C metadata` value of every crate compiled
+//! for the service target with one made from what the package IS, not
+//! where it is or what machine builds it (`metadata_key`), and starts the
+//! compiler: through the wrapper that was
 //! configured before, if there was one (sccache), or directly.
 //!
 //! What a package is (`package_identity`), from `cargo metadata`:
@@ -26,7 +27,15 @@
 //!   nothing but that it is one. Its name and version are in the key
 //!   anyway, and cargo allows one path package of a name and version in a
 //!   build. No directory above the workspace is ever looked at, so no name
-//!   a machine gave a directory (a clone, a home) can enter a key.
+//!   a machine gave a directory (a clone, a home) can enter a key;
+//! - any other package (a registry, a git repository): its source as
+//!   cargo names it, which holds no path. These get a value of ours too,
+//!   though cargo's own holds no path: cargo's hash of a crate takes in
+//!   the crates it is built with FOR THE HOST (a proc-macro, a build
+//!   script), and theirs the host's name, so `serde` with `derive`, and
+//!   everything above it, has another value on another kind of machine
+//!   (seen by giving cargo another host line: gofractally/psibase#2518).
+//!   No hash of cargo's is in any key.
 //! cargo-psibase writes the table (`write_package_table`); the wrapper
 //! finds the crate it is compiling in it by `CARGO_MANIFEST_DIR`.
 //!
@@ -35,8 +44,6 @@
 //!   build scripts and proc-macros have no `--target` (cargo gives it only
 //!   to what it cross-compiles), and cargo's own probes have no
 //!   `-C metadata`.
-//! - Packages that are not path packages. A registry crate's value does
-//!   not hold a path (cargo hashes the registry's name and the version).
 //! - `-C extra-filename`: cargo decides the names of the files and looks
 //!   for them, so they stay as cargo made them. They still differ between
 //!   two directories; the module does not depend on them.
@@ -86,16 +93,14 @@ const GENERATED_CRATE_IDENTITY: &str = "generated service crate";
 const OUTSIDE_PATH_PACKAGE: &str = "path package outside the workspace";
 
 /// What a package is, as far as a key may know. `source` is the package's
-/// `source` in `cargo metadata`: none for a path package.
-pub fn package_identity(
-    workspace_root: &Path,
-    manifest_dir: &Path,
-    source: Option<&str>,
-) -> Option<String> {
-    if source.is_some() {
-        return None;
+/// `source` in `cargo metadata`: none for a path package, else the
+/// registry (`registry+https://github.com/rust-lang/crates.io-index`) or
+/// the repository and commit.
+pub fn package_identity(workspace_root: &Path, manifest_dir: &Path, source: Option<&str>) -> String {
+    if let Some(source) = source {
+        return format!("source:{source}");
     }
-    Some(match manifest_dir.strip_prefix(workspace_root) {
+    match manifest_dir.strip_prefix(workspace_root) {
         Ok(relative) => {
             let parts: Vec<String> = relative
                 .components()
@@ -104,7 +109,7 @@ pub fn package_identity(
             format!("workspace:{}", parts.join("/"))
         }
         Err(_) => OUTSIDE_PATH_PACKAGE.to_string(),
-    })
+    }
 }
 
 /// Writes the table of the build's packages for the wrapper: a line for
@@ -243,9 +248,10 @@ fn strip_cargo_hash(stem: &str) -> &str {
 /// against it, as a value that does not hold the tree's path:
 /// - the value this wrapper gave it, if it left one beside the file;
 /// - else, for a library (`.rlib`, `.rmeta`: a crate of the same target
-///   that was not rewritten, so a registry crate), the file's name, which
-///   holds cargo's own hash of that crate, its features and its
-///   dependencies. Cargo leaves the hash out of the name of a crate that
+///   that this wrapper did not see compiled, which is the library a
+///   service is made from when the generated crate is built against the
+///   copy cargo leaves at the top of the target directory), the file's
+///   name. Cargo leaves the hash out of the name of a crate that
 ///   is also built as a dynamic library; where it then keeps each build in
 ///   a directory of its own, named by the same hash
 ///   (`build/<package>/<hash>/out`), the hash is taken from there;
@@ -354,7 +360,7 @@ pub fn metadata_key(inputs: &KeyInputs) -> String {
 /// What `rewrite` decided for one compiler call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rewrite {
-    /// Not a path package of a service build: nothing changes.
+    /// Not a crate of a service build: nothing changes.
     Unchanged,
     /// `args[index]` becomes `metadata=<value>`; `sidecar`, if the call
     /// names an output directory, is where the value is left for the
@@ -682,7 +688,7 @@ mod tests {
     /// The environment of a call for the path package in `dir`, in a build
     /// whose workspace is `root` and which has no other package.
     fn crate_env(root: &Path, dir: &Path, name: &str, version: &str) -> CrateEnv {
-        let identity = package_identity(root, dir, None).unwrap();
+        let identity = package_identity(root, dir, None);
         env_with_table(root, &[(identity, dir.to_path_buf())], dir, name, version)
     }
 
@@ -778,8 +784,8 @@ mod tests {
             let psibase = top.path().join(sdk).join("rust/psibase");
             std::fs::create_dir_all(&service).unwrap();
             std::fs::create_dir_all(&psibase).unwrap();
-            let service_identity = package_identity(&workspace, &service, None).unwrap();
-            let psibase_identity = package_identity(&workspace, &psibase, None).unwrap();
+            let service_identity = package_identity(&workspace, &service, None);
+            let psibase_identity = package_identity(&workspace, &psibase, None);
             assert_eq!(service_identity, "workspace:service");
             assert_eq!(psibase_identity, OUTSIDE_PATH_PACKAGE);
             let table = [
@@ -799,14 +805,40 @@ mod tests {
         assert_eq!(here, there);
         assert_ne!(here[0], here[1]);
         // The workspace's own root, and a package from a registry.
+        assert_eq!(package_identity(Path::new("/w"), Path::new("/w"), None), "workspace:");
+    }
+
+    #[test]
+    fn registry_crates_are_keyed_by_what_they_are() {
+        const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+        // One crate in two cargo homes, with the two values cargo gives it
+        // on two kinds of host.
+        let key = |source: Option<&str>, version: &str, features: &[&str], cargo: &str| {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join(format!("registry/src/index-0123/serde-{version}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let identity = package_identity(Path::new("/some/workspace"), &dir, source);
+            value_of(rewrite(
+                &lib_args("serde", cargo, features),
+                &env_with_table(home.path(), &[(identity, dir.clone())], &dir, "serde", version),
+            ))
+        };
+        let base = key(Some(CRATES_IO), "1.0.228", &["derive"], "1111111111111111");
+        assert_eq!(base, key(Some(CRATES_IO), "1.0.228", &["derive"], "2222222222222222"));
+        let all = [
+            base,
+            // two versions, two feature sets
+            key(Some(CRATES_IO), "1.0.100", &["derive"], "1111111111111111"),
+            key(Some(CRATES_IO), "1.0.228", &["derive", "rc"], "1111111111111111"),
+            // one name and version from a registry, from a repository, by path
+            key(Some("git+https://example.com/serde?rev=1#0123"), "1.0.228", &["derive"], "1111111111111111"),
+            key(None, "1.0.228", &["derive"], "1111111111111111"),
+        ];
+        let distinct: std::collections::HashSet<&String> = all.iter().collect();
+        assert_eq!(distinct.len(), all.len(), "{all:?}");
         assert_eq!(
-            package_identity(Path::new("/w"), Path::new("/w"), None).unwrap(),
-            "workspace:"
-        );
-        assert_eq!(
-            package_identity(Path::new("/w"), Path::new("/home/x/.cargo/registry/src/i/serde-1.0.0"),
-                Some("registry+https://github.com/rust-lang/crates.io-index")),
-            None
+            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/serde-1.0.228"), Some(CRATES_IO)),
+            format!("source:{CRATES_IO}")
         );
     }
 
@@ -1000,7 +1032,7 @@ mod tests {
         assert_eq!(rewrite(&probe, &CrateEnv::default()), Rewrite::Unchanged);
         assert_eq!(rewrite(&os(&["-vV"]), &CrateEnv::default()), Rewrite::Unchanged);
 
-        // A package that is not in the table (the registry), and no table.
+        // A package that is not in the table, and no table.
         let registry = tempfile::tempdir().unwrap();
         let other = CrateEnv {
             manifest_dir: Some(registry.path().to_path_buf()),
