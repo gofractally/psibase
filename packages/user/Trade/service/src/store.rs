@@ -38,7 +38,7 @@
 
 use crate::math::Price;
 use psibase::native_raw as raw;
-use psibase::{DbId, KvMode};
+use psibase::{DbId, KvMode, ServiceWrapper};
 
 pub const COUNT: u8 = 0;
 pub const TOKEN: u8 = 1;
@@ -293,8 +293,18 @@ pub struct Db(raw::KvHandle);
 
 impl Db {
     pub fn open(mode: KvMode) -> Db {
-        // Through the platform's `db` service, as every service's tables are.
-        Db(unsafe { psibase::native::psibase_proxy_kv_open(DbId::Service, SERVICE_KEY.as_ptr(), 8, mode) })
+        Self::open_at(DbId::Service, &SERVICE_KEY, mode)
+    }
+
+    /// Asks the platform's `db` service for a database under `prefix`,
+    /// as every service's tables are opened, and takes the handle it
+    /// grants. (The service library does the same and then derives a
+    /// second handle from one it keeps for the action; an action here
+    /// opens its database once, so the one handle is used and closed:
+    /// two host calls fewer.)
+    pub fn open_at(db: DbId, prefix: &[u8; 8], mode: KvMode) -> Db {
+        let granted = psibase::services::db::Wrapper::call().open(db, prefix.to_vec(), mode as u8);
+        Db(unsafe { psibase::KvHandle::import_raw(granted) })
     }
 
     /// A database given by its handle; closed when this is dropped.

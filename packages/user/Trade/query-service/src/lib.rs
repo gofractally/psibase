@@ -193,8 +193,7 @@ mod service {
         if privileged {
             return Db::from_raw(unsafe { psibase::native_raw::kvOpen(DbId::Events2, SERVICE_KEY.as_ptr(), 8, KvMode::Read) });
         }
-        let index = psibase::services::db::Wrapper::call().open(DbId::Events2, SERVICE_KEY.to_vec(), KvMode::Read as u8);
-        Db::from_raw(unsafe { KvHandle::import_raw(index) })
+        Db::open_at(DbId::Events2, &SERVICE_KEY, KvMode::Read)
     }
 
     fn u64_at(b: &[u8], at: usize) -> u64 {

@@ -32,7 +32,8 @@ mod service {
         let seq = inverted(blockNum, eventNum);
         let account = u64::from_le_bytes(v[0..8].try_into().unwrap());
         let market = u32::from_le_bytes(v[8..12].try_into().unwrap());
-        let db = unsafe { psibase::native::psibase_proxy_kv_open(DbId::Service, SERVICE_KEY.as_ptr(), 8, KvMode::Write) };
+        let db = psibase::services::db::Wrapper::call().open(DbId::Service, SERVICE_KEY.to_vec(), KvMode::Write as u8);
+        let db = unsafe { KvHandle::import_raw(db) };
         // HIST: kind, token, amount, base, quote, fee, order as they lie.
         let (k, len) = hist_key(account, market, Some(seq));
         unsafe { raw::kvPut(db, k.as_ptr(), len as u32, v[12..].as_ptr(), HIST_VALUE as u32) };

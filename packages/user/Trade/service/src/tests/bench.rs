@@ -66,13 +66,16 @@ fn spread(v: &mut Vec<u64>) -> (u64, u64, u64) {
 impl Stat {
     fn report(&mut self, book: usize, name: &str) {
         let n = self.tx.len();
-        let (wm, wmed, w99) = spread(&mut self.wall);
+        let (wm, wmed, _) = spread(&mut self.wall);
         let (tm, tmed, t99) = spread(&mut self.tx);
         let (am, amed, a99) = spread(&mut self.trade);
+        // (Sorted by `spread`.) The tenth percentile is the figure least
+        // moved by whatever else the machine is doing.
+        let (t10, a10) = (self.tx[n / 10], self.trade[n / 10]);
         let us = |v: u64| v as f64 / 1000.0;
         println!(
-            "BENCH book {book:>6} | {name:<22} | n {n:>5} | tx us mean {:>7.1} med {:>7.1} p99 {:>7.1} | tps {:>6.0} | trade's action us mean {:>6.1} med {:>6.1} p99 {:>6.1} | wall us mean {:>7.1} med {:>7.1} p99 {:>7.1}",
-            us(tm), us(tmed), us(t99), 1e9 / tm.max(1) as f64, us(am), us(amed), us(a99), us(wm), us(wmed), us(w99)
+            "BENCH book {book:>6} | {name:<26} | n {n:>5} | tx us mean {:>6.1} med {:>6.1} p99 {:>6.1} p10 {:>6.1} | tps {:>5.0} | trade's action us mean {:>5.1} med {:>5.1} p99 {:>6.1} p10 {:>5.1} | wall us mean {:>6.1} med {:>6.1}",
+            us(tm), us(tmed), us(t99), us(t10), 1e9 / tm.max(1) as f64, us(am), us(amed), us(a99), us(a10), us(wm), us(wmed)
         );
     }
 }
@@ -632,4 +635,100 @@ fn bench_queries_book_100000_orders(chain: psibase::Chain) -> Result<(), psibase
         queries(100_000, chain);
     }
     Ok(())
+}
+
+/// A short measurement for tuning: the take path only, on a book of 1,000.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_quick(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 1_000);
+    let [alice, _bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let mut sides = [Stat::default(), Stat::default()];
+    for i in 0..6200 {
+        let _ = timed!(sides[i % 2], i >= 200, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
+        if i % 100 == 99 {
+            finish(&w);
+        }
+    }
+    sides[0].report(1000, "take BUY pool alone");
+    sides[1].report(1000, "take SELL pool alone");
+    for (k, n) in [(1usize, 1_500usize), (4, 800), (16, 400)] {
+        let mut stats = [Stat::default(), Stat::default()];
+        for i in 0..n + 20 {
+            let side = (i % 2) as u8;
+            let (x, y) = pool(&w);
+            let mut last = (0, 0);
+            let mut made = Vec::new();
+            for step in 1..=k as i32 {
+                let p = near(x, y, if side == 0 { step + 1 } else { -step - 1 });
+                let amount = if side == 0 { 10_000 } else { crate::math::quote_ceil(10_000, crate::math::Price { m: p.0, x: p.1 }).unwrap() };
+                made.push(trade(alice).place(1, side ^ 1, p.0, p.1, amount).get().unwrap());
+                last = p;
+            }
+            finish(&w);
+            let _ = timed!(stats[side as usize], i >= 20, trade(dave).take(1, side, POOL_X / 20, Some(Price { m: last.0, x: last.1 }), false));
+            finish(&w);
+            for id in made {
+                trade(alice).cancel(id).get().unwrap();
+            }
+        }
+        stats[0].report(1000, &format!("take BUY {k} levels"));
+        stats[1].report(1000, &format!("take SELL {k} levels"));
+    }
+    let mut place = Stat::default();
+    let mut cancel = Stat::default();
+    let mut ids = Vec::new();
+    for i in 0..2000u64 {
+        let p = near(POOL_X, POOL_Y, 40 + (i % 50) as i32);
+        ids.push(timed!(place, trade(carol).place(1, 1, p.0, p.1, 50_000)).get().unwrap());
+        if i % 100 == 99 {
+            finish(&w);
+        }
+    }
+    for (i, id) in ids.into_iter().enumerate() {
+        let _ = timed!(cancel, trade(carol).cancel(id));
+        if i % 100 == 99 {
+            finish(&w);
+        }
+    }
+    place.report(1000, "place (joins a level)");
+    cancel.report(1000, "cancel");
+    Ok(())
+}
+
+/// What the arithmetic alone costs, run in the tester's engine with no
+/// host call: the pool leg's search, and the rest of a leg's numbers.
+#[test]
+fn bench_math() {
+    if !enabled() {
+        return;
+    }
+    use crate::math::*;
+    let (x, y) = (POOL_X, POOL_Y);
+    let p = { let p = near(x, y, 2); Price { m: p.0, x: p.1 } };
+    let mut best = [u64::MAX; 3];
+    for _ in 0..7 {
+        let t = Instant::now();
+        let mut sum = 0u64;
+        for i in 0..20_000u64 {
+            sum = sum.wrapping_add(buy_pool_leg(x - i, y + i, x / 20, Some(p)));
+        }
+        best[0] = best[0].min(t.elapsed().as_nanos() as u64 / 20_000);
+        let t = Instant::now();
+        for i in 0..20_000u64 {
+            sum = sum.wrapping_add(sell_pool_leg(x + (x / 500) - i, y - (y / 500) + i, x / 20, Some(p)));
+        }
+        best[1] = best[1].min(t.elapsed().as_nanos() as u64 / 20_000);
+        let t = Instant::now();
+        for i in 0..20_000u64 {
+            let q = quote_ceil(10_000 + i, p).unwrap();
+            sum = sum.wrapping_add(fee(q)).wrapping_add(acc_step(q, 300_000 + i as u128) as u64).wrapping_add(earned(150_000, 1u128 << 70, i as u128).unwrap()).wrapping_add(remaining(150_000, 1_000_000 + i, 3_000_000));
+        }
+        best[2] = best[2].min(t.elapsed().as_nanos() as u64 / 20_000);
+        assert!(sum != 1);
+    }
+    println!("BENCH math | pool leg search, bounded: buy {} ns, sell {} ns | a level leg's numbers (price, fee, acc, earned, remaining): {} ns", best[0], best[1], best[2]);
 }
