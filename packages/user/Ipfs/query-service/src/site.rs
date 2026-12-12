@@ -72,7 +72,9 @@ pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
 /// Brotli only if what is stored is at most this (eight chunks): the
 /// whole of it is read and the reply is built here. A larger one is
 /// refused to such a client (406), as every compressed file was.
-pub const MAX_DECODED_FROM: u64 = 8 * core::CHUNK as u64;
+pub const MAX_DECODED_FROM: u64 = core::site_policy::MAX_DECODED_FROM;
+/// … and the file it is decoded to at most this (`core::site_policy`).
+pub const MAX_DECODED: usize = core::site_policy::MAX_DECODED;
 
 /// The policy of a site that sets none: THE SAME WORDS as
 /// `DEFAULT_CSP_HEADER` in `packages/user/Sites/src/Sites.cpp` (read there
@@ -135,19 +137,25 @@ fn root_domain(request: &HttpRequest) -> String {
 /// The site's own policy (`_csp`), if it has a usable one: a file of one
 /// chunk, at most `MAX_CSP` bytes of printable text on one line (it
 /// becomes a header's value).
-fn own_policy(site: &Folder) -> Option<String> {
-    // (Stored as it is: a policy that was stored compressed is not one. The uploaders never compress it.)
-    let entry = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN)?;
+fn own_policy(site: &Folder) -> Option<Option<String>> {
+    // None: the site has no `_csp`. Some(None): it has one that is not
+    // usable (not a file, longer than `MAX_CSP`, more than one line,
+    // stored compressed: the uploaders never compress it), which CLOSES
+    // THE SITE as an unreadable `_csp-paths` does (`core::site_policy`).
+    let entry = site.get(CSP_FILE)?;
+    if entry.kind != FILE || !entry.cid.is_raw() || entry.tsize > MAX_CSP || entry.encoding != core::PLAIN {
+        return Some(None);
+    }
     let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
-    core::site_policy::site(&bytes)
+    Some(core::site_policy::site(&bytes))
 }
 
 /// The policies of single paths (`_csp-paths`). None: the site has no
 /// such file. Some(None): it has one that cannot be read, which closes
 /// the site (`core::site_policy`).
 fn path_policies(site: &Folder) -> Option<Option<core::site_policy::Paths>> {
-    let entry = site.file(PATHS_FILE)?;
-    if !entry.cid.is_raw() || entry.tsize > core::site_policy::MAX_PATHS || entry.encoding != core::PLAIN {
+    let entry = site.get(PATHS_FILE)?;
+    if entry.kind != FILE || !entry.cid.is_raw() || entry.tsize > core::site_policy::MAX_PATHS || entry.encoding != core::PLAIN {
         return Some(None);
     }
     let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
@@ -199,45 +207,10 @@ fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
 
-/// Kept by a browser and used again without asking (not "public": a site
-/// may be behind the sign-in gate). THE SAME WORDS as `keepForever` in
-/// `packages/user/Sites/src/Sites.cpp`.
-pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
-/// Kept, and asked about each time (304 where it is still that content).
-pub const REVALIDATE: &str = "no-cache";
-
-/// Whether a file's name says what it holds, as a bundler writes it: under
-/// an `assets` folder, and before its extension a `-` or `.` and eight
-/// characters of the base64url alphabet with a digit or a capital among
-/// them (`index-B7hKq2Lx.js`). THE SAME RULE as `hasHashedName` in
-/// `packages/user/Sites/src/Sites.cpp` (gofractally/psibase#2291): a site
-/// is answered alike from either store.
-pub fn has_hashed_name(path: &str) -> bool {
-    if !path.contains("/assets/") {
-        return false;
-    }
-    let name = path.rsplit('/').next().unwrap_or("");
-    let Some((stem, _)) = name.rsplit_once('.') else { return false };
-    let stem = stem.as_bytes();
-    if stem.len() < 10 {
-        return false;
-    }
-    let separator = stem[stem.len() - 9];
-    if separator != b'-' && separator != b'.' {
-        return false;
-    }
-    let hash = &stem[stem.len() - 8..];
-    hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-}
-
-/// Whether the address of a request names the content it is answered with,
-/// so that the answer can be kept without asking again: `?v=<the file's
-/// id>` (its ETag), or a hashed name, for the file stored under that very
-/// name (never for the page sent in place of a path that names nothing).
-fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
-    let versioned = query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
-    versioned || (own_name && has_hashed_name(path))
-}
+/// Caching: the one copy of the rule is `core::site_policy` (a light
+/// client makes the same header from the proven folder).
+pub use core::site_policy::{has_hashed_name, KEEP_FOREVER, REVALIDATE};
+use core::site_policy::{names_content, sent_path};
 
 /// What `request` gets from `folder` of `account`'s files, as that
 /// account's site. None: the folder is not there, or it has nothing at
@@ -253,10 +226,18 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     if request.path().starts_with(COMMON_PREFIX) {
         return None;
     }
-    let target = request.target.to_str().ok()?;
-    let (raw_path, query) = target.split_once('?').map_or((target, None), |(path, query)| (path, Some(query)));
+    let target = request.target.to_str().ok();
+    let (raw_path, query) = target.map_or(("", None), |target| target.split_once('?').map_or((target, None), |(path, query)| (path, Some(query))));
     let path = request.path();
-    let names = core::split_path(&path).ok()?;
+    // None: not a path of any site (more than 16 names, a name too long
+    // or with a character no name has). Said below, once the site is
+    // known: A SITE ANSWERS FOR EVERY PATH OF ITS HOST, this one with its
+    // own not-found. (Returning nothing here let `sites` answer with its
+    // page for an account that has none, script and all, on this origin.)
+    let parsed = target.and_then(|_| core::split_path(&path).ok());
+    let names: Vec<&str> = parsed.clone().unwrap_or_default();
+    // The path as the site has it: of the names, each once (`sent_path`).
+    let norm = sent_path(&names);
 
     // The folder: the account's top row, then one row for each name of `folder`.
     let mut at = store::root_of(IPFS, account)?;
@@ -289,6 +270,33 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     // Where the path's first name is looked up.
     let start = if reserved { &top } else { site };
 
+    // The policy of the reply that sends the site's file at `sent` (the
+    // path of the FILE, not of the request: an index page's, and the
+    // single page's, is `…/index.html`).
+    let policy = |sent: &str| {
+        let paths = path_policies(site);
+        core::site_policy::of(sent, paths.as_ref().map(Option::as_ref), own_policy(site).as_ref().map(Option::as_deref), DEFAULT_CSP).replace("{{root}}", &root_domain(request))
+    };
+    let common = |headers: &mut Vec<HttpHeader>, sent: &str| {
+        headers.push(HttpHeader::new("Content-Security-Policy", &policy(sent)));
+        headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
+        headers.push(HttpHeader::new(VERSION_HEADER, &version));
+    };
+    // The site's own not-found (see below, where a path names nothing).
+    let not_found = |sent: &str| {
+        let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
+        headers.extend(cross_origin());
+        common(&mut headers, sent);
+        HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers }
+    };
+    if parsed.is_none() {
+        if !app {
+            index.as_ref()?;
+        }
+        // (No file is sent and no path was read: the site's policy, or a path's whose key is `/`.)
+        return Some(not_found("/"));
+    }
+
     // The path: the first name is in the site's row, read already.
     let mut found: Option<Entry> = None;
     let mut inside: Option<Folder> = None;
@@ -314,22 +322,12 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         missing = true;
     }
 
-    // The policy of the reply that sends the site's file at `sent` (the
-    // path of the FILE, not of the request: an index page's, and the
-    // single page's, is `…/index.html`).
-    let policy = |sent: &str| {
-        let paths = path_policies(site);
-        core::site_policy::of(sent, paths.as_ref().map(Option::as_ref), own_policy(site).as_deref(), DEFAULT_CSP).replace("{{root}}", &root_domain(request))
-    };
-    let common = |headers: &mut Vec<HttpHeader>, sent: &str| {
-        headers.push(HttpHeader::new("Content-Security-Policy", &policy(sent)));
-        headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
-        headers.push(HttpHeader::new(VERSION_HEADER, &version));
-    };
-
     let mut file: Option<(Entry, &str)> = None;
     // The path, in the site, of the file that is sent.
-    let mut sent = path.to_string();
+    // FROM THE NAMES, not from the path as written: `//frame.html`,
+    // `/frame.html/` and `/%2Fframe.html` are the file `frame.html` and
+    // get the policy of `/frame.html`.
+    let mut sent = norm.clone();
     // The file stored under the very name the address says (not an index page, not the single page).
     let mut own_name = false;
     if !missing {
@@ -341,12 +339,14 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
             // A folder, or the site itself: its index page, at the address that ends in '/'.
             folder_entry => {
                 if !raw_path.ends_with('/') {
+                    // (To the path of the names: `//assets` written back as it came would name a host, `//assets/`.)
+                    let folder = if names.is_empty() { "/".to_string() } else { format!("{norm}/") };
                     let mut headers = vec![HttpHeader::new("Location", &match query {
-                        Some(query) => format!("{raw_path}/?{query}"),
-                        None => format!("{raw_path}/"),
+                        Some(query) => format!("{folder}?{query}"),
+                        None => folder,
                     })];
                     headers.push(HttpHeader::new("Cache-Control", "no-cache"));
-                    common(&mut headers, &path);
+                    common(&mut headers, &norm);
                     return Some(HttpReply { status: 302, contentType: "text/html".into(), body: Vec::new().into(), headers });
                 }
                 let page = match folder_entry {
@@ -355,7 +355,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
                     None => index.clone(),
                 };
                 file = page.map(|entry| (entry, INDEX));
-                sent = if path.ends_with('/') { format!("{path}{INDEX}") } else { format!("{path}/{INDEX}") };
+                sent = if names.is_empty() { format!("/{INDEX}") } else { format!("{norm}/{INDEX}") };
             }
         }
     }
@@ -377,10 +377,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // 404 it cannot read is a failed fetch, not "it has none"). The
         // same headers as a found file's, so whoever may read the one may
         // read the other, and nobody else.
-        let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
-        headers.extend(cross_origin());
-        common(&mut headers, &path);
-        return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers });
+        return Some(not_found(&norm));
     };
 
     // As `sites` answers a site's file: any origin may read it.
@@ -392,7 +389,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // `assets`, or `?v=<id>`), it is kept and not asked about again:
         // a page's scripts and styles then cost no request at all the
         // second time, only the page that names them does.
-        HttpHeader::new("Cache-Control", if names_content(query, &path, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
+        HttpHeader::new("Cache-Control", if names_content(query, &sent, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
     ];
     headers.extend(cross_origin());
     common(&mut headers, &sent);
@@ -418,12 +415,23 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
             refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
             return Some(refused);
         }
-        let stored = stored_bytes(&entry);
-        let mut decoder = core::compress::Decompressor::new();
-        let decoded = decoder.write(&stored).and_then(|mut bytes| decoder.finish().map(|rest| { bytes.extend(rest); bytes }));
-        let Ok(body) = decoded else { read::fault(&entry.cid, "a Brotli stream in what is stored for it") };
-        // (To HEAD: no body. The length GET would send is known only by decoding, so none is promised.)
-        let body = if request.method == "HEAD" { Vec::new() } else { body };
+        // To HEAD: the headers, and NOTHING IS DECODED (the length GET
+        // would send is known only by decoding, so none is promised; nor
+        // whether GET would be refused for the decoded size).
+        if request.method == "HEAD" {
+            return Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: Vec::new().into(), headers });
+        }
+        // Decoded up to `MAX_DECODED` bytes and no further: a stream that
+        // is of more is refused as one too large to read is.
+        let body = match core::compress::decompress_up_to(&stored_bytes(&entry), MAX_DECODED) {
+            Ok(body) => body,
+            Err(core::compress::NotDecoded::TooLarge) => {
+                let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
+                refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
+                return Some(refused);
+            }
+            Err(core::compress::NotDecoded::NotBrotli) => read::fault(&entry.cid, "a Brotli stream in what is stored for it"),
+        };
         return Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: body.into(), headers });
     }
     if !entry.cid.is_raw() {
