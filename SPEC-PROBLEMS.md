@@ -9,7 +9,7 @@ builder's order named `c6b235727` or later).
 
 ## A. Cannot be built as written
 
-A1. INTEROP. **"The sender has first credited `amount` to the service in the token service;
+A1. RESOLVED by Amendment 3, T1-T9 (the Rust build's calls are exactly T2-T4; it remembers accepted tokens). **"The sender has first credited `amount` to the service in the token service;
 this action debits it"** (3.1). The token service on head has no credit/debit: it has one
 `transfer` between addresses `{trustee, beneficiary, kind, tag}`.
 - Correction: deposit = the sender first transfers `amount` from its own balance to the
@@ -24,7 +24,7 @@ this action debits it"** (3.1). The token service on head has no credit/debit: i
   deposited (it must have accepted a token to hold it).
 - Memo of both transfers: empty. Data: empty.
 
-A2. INTEROP, STILL OPEN AFTER AMENDMENT 2. **UI events have no wire form on the platform.**
+A2. RESOLVED by Amendment 3, E1, E2, E4 (the numbers are these; `shares`, `acc`, `acc0` of a level or an order are now `u128` in the records below, not strings). **UI events have no wire form on the platform.**
 `emitEvent(kind 0, packed)` takes an event NUMBER (a bit, 0..55) and opaque DATA "whatever
 the service and its readers agree on"; names and fields exist only for history events
 (the service macro's `#[event(history)]`). W3 gives names and field order, W4 says shares /
@@ -44,7 +44,7 @@ field widths of the packed record, and one page must decode both builds.
   integer-to-decimal conversions on the chain thread per level and per order event.
   `u128` in the record would be smaller and faster; the Rust build follows W4 until told.
 
-A3. INTEROP. **A history event that is also streamed needs an audience argument.** Rule 12
+A3. RESOLVED by Amendment 3, E3. **A history event that is also streamed needs an audience argument.** Rule 12
 makes `trades` and `history` results that later events must keep current, so `traded` must
 be streamed to everybody and `activity` to its account. On head a history event is streamed
 only when its FIRST argument is `psibase::Audience { readers: Vec<AccountNumber>,
@@ -60,9 +60,24 @@ field `me` (null data) with the text `permission denied` unless the request's us
 `user`. "Every result knows its block": both roots have a field `block: u32` (the head
 block the answer was read at). The roots' type names are `Public` and `Me`.
 
-## B. Still open AFTER Amendment 1 (the Rust build's choice; INTEROP where marked)
+A5. OPEN, INTEROP (found by running; the C++ build must get the same answer). **The history
+event `activity` cannot have an argument named `order`.** The platform's events service
+(`packages/user/Events/src/REvents.cpp`, `getColumns`) declares the SQL table of a stored
+event with the argument names UNQUOTED (`CREATE TABLE e(audience,account,...,fee,order,...)`),
+and `order` is a reserved word of SQL: the declaration fails, the failure is ignored, and
+every query of the stored event answers `no such table: history.trade.activity`. (`traded`
+has no such name and reads fine.)
+- Nearest form, in the Rust build: the history event is declared
+  `activity(audience, account, market, kind, token, amount, base, quote, fee, orderId)`.
+  ONLY the argument's name in the service's schema (and the SQL column) changes: the packed
+  data is positional and unchanged (E2), the UI event `orderChanged` keeps `order` (no SQL
+  there), and the query's History entry still has the field `order` (W2).
+- The other correction would be in the platform (quote the column names in `getColumns`),
+  which is not this package's to change.
 
-(Amendments 1 and 2 were read at 02:40 and 02:55 and are built to.
+## B. Still open after Amendment 3 (the Rust build's choice; INTEROP where marked)
+
+(Amendments 1, 2 and 3 are read and built to.
 What it leaves open:)
 
 (B1..B3 of an earlier state of this file were settled by Amendment 2: W1, W3, and A2 above.)
