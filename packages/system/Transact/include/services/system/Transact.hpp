@@ -177,96 +177,106 @@ namespace SystemService
    using BlockSummaryTable = psibase::Table<BlockSummary, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(BlockSummaryTable)
 
-   // THE TRANSACTIONS IN THE CHAIN THAT HAVE NOT EXPIRED, kept so that none
-   // is applied twice (gofractally/psibase#2475).
+   // REPLAY PROTECTION (gofractally/psibase#2512; the per-second list of
+   // #2475 is replaced by #2512). A transaction is applied at most once, by
+   // one of two rules, which its signer chooses with `Tapos::sequenced_flag`.
+   // An account needs no setting and may use both.
    //
-   // ONE ROW FOR EACH SECOND OF EXPIRATION. The key is the expiration; the
-   // value is 16 bytes of the packed record (the length of its fixed part,
-   // 4 bytes; the expiration again, 8; the place of the list, 4) and then
-   // the list: the FIRST 48 BITS of the id of every transaction applied
-   // with that expiration (`IncludedTrx::idBytes`, 6 bytes each), in
-   // ascending order, with nothing between them and no count. So a
-   // transaction costs the chain's state 6 bytes until its second has
-   // passed, and a second costs one key and 16 bytes.
+   // SEQUENCED (flag set). `Tapos::expiration` is not a time: it carries a
+   // sequence number of the account that sends the FIRST action. The
+   // sequence must be above the last one that account used, which is a
+   // field of the account's row in Accounts (`Account::txSequence`), and at
+   // most `maxSequenceAhead` above the block's time in seconds: a wallet
+   // signs max(now, the last it signed + 1), with no query. The transaction
+   // must name a reference block in the short form, and is valid while the
+   // head is at most `sequencedLifetimeBlocks` blocks after it. Nothing is
+   // stored for the transaction: the account's row is rewritten at the
+   // size it has.
    //
-   // (It was one row for each transaction, a key and a value of 92 bytes
-   // together, removed 20 a block: a chain applying more than 20
-   // transactions a block kept every row for good.)
-   //
-   // CHECK: read the second's row, search the list: present, "duplicate
-   // transaction". RECORD: insert in order, write the row back. The row is
-   // copied whole for each transaction of its second; that is small beside
-   // what the database copies for any write.
-   //
-   // THE SAME TRANSACTION ALWAYS GIVES THE SAME ENTRY, so a transaction is
-   // never applied twice. Two DIFFERENT transactions of one second whose
-   // ids begin with the same 48 bits are one entry: the second of them is
-   // refused as a duplicate, and its sender sends it again with another
-   // expiration (see `idBytes` for how often).
-   //
-   // REMOVAL is the block's start alone: every row whose second has passed
-   // (see Transact::startBlock for its bound). Nothing is removed by a
-   // transaction.
-   //
-   // A SECOND'S ROW IS NOT SPLIT. `maxIds` bounds it: above what a block
-   // holds today (4 MiB of transactions of 100 bytes or more is under
-   // 42,000 transactions, a row of 252 KB if all of them expire in one
-   // second), and 384 KiB of list. A chain that applies more transactions
-   // of one second than that would split the row HERE, by the leading bits
-   // of the id (the key becomes the expiration and those bits), which
-   // changes neither the check nor what an entry is.
-   struct IncludedTrx
+   // HASH (flag clear). `Tapos::expiration` is a time, after the block's
+   // and at most `hashWindow` after it. The first 64 bits of the
+   // transaction's id are kept in a row of their own (`AppliedTrx`) until
+   // that time has passed.
+
+   /// How far ahead of the block's time a transaction that is not
+   /// sequenced may expire
+   inline constexpr psibase::Seconds hashWindow{10};
+   /// How far above the block's time, in seconds, a sequence may be
+   inline constexpr std::uint32_t maxSequenceAhead = 3600;
+   /// A sequenced transaction is valid while the head is at most this many
+   /// blocks after its reference block. (Below 128: the short form of a
+   /// reference names a block by its number modulo 128.)
+   inline constexpr std::uint32_t sequencedLifetimeBlocks = 120;
+   /// The most rows of expired transactions a transaction removes before
+   /// it adds its own
+   inline constexpr int maxExpiredRemoved = 2;
+
+   /// How many blocks the head is after the block a short-form reference
+   /// names: the latest block, at or below the head, whose number is
+   /// `refBlockIndex` modulo 128 (the block whose suffix BlockSummary holds
+   /// at that index). 0: the head itself. Never above 127.
+   constexpr std::uint32_t referenceBlockAge(psibase::BlockNum headBlockNum,
+                                             std::uint8_t      refBlockIndex)
    {
-      /// THE WIDTH OF AN ENTRY: the first 48 bits of a transaction's id.
-      /// 48 bits refuses a different transaction about once in 280 billion
-      /// at 1,000 a second (32 would be 1 in 4 million, each a second key
-      /// touch for a person).
-      static constexpr std::size_t idBytes = 6;
-      /// A transaction's entry: the first `idBytes` bytes of its id. Entries
-      /// are in the order of those bytes.
-      using Entry = std::array<std::uint8_t, idBytes>;
+      return (headBlockNum - refBlockIndex) & 0x7f;
+   }
 
-      psibase::TimePointSec expiration;
-      std::vector<Entry>    ids;
+   // ONE ROW FOR EACH TRANSACTION THAT IS NOT SEQUENCED, from when it is
+   // applied until a later transaction removes it after its expiration.
+   // The row is its key and nothing else: the expiration, in seconds, and
+   // the first 64 bits of the transaction's id. (The value repeats the two
+   // members, 12 bytes, as every table's does.)
+   //
+   // CHECK AND RECORD, before anything of the transaction runs: remove up
+   // to `maxExpiredRemoved` rows whose expiration has passed, oldest first;
+   // the key present, "duplicate transaction"; otherwise the row is
+   // written. A transaction whose expiration has passed is refused as
+   // expired, so a row that is gone refuses nothing that could be applied.
+   //
+   // SIZE. Each transaction adds one row and removes up to two, so the
+   // table falls towards the rows that have not expired: at most the
+   // transactions of one `hashWindow`. When transactions stop, what is
+   // left stays until later transactions remove it, two each. The start of
+   // a block removes nothing.
+   //
+   // 64 BITS: two different transactions of one second whose ids begin
+   // with the same 64 bits are one key, and the second of them is refused
+   // as a duplicate; its sender signs it again.
+   struct AppliedTrx
+   {
+      /// `Tapos::expiration`, in seconds
+      std::uint32_t expiration;
+      /// The first 64 bits of the transaction's id
+      std::uint64_t id;
 
-      /// The most entries of one second
-      static constexpr std::size_t maxIds = 65536;
+      using Key = psibase::CompositeKey<&AppliedTrx::expiration, &AppliedTrx::id>;
 
-      static Entry entry(const psibase::Checksum256& id)
+      static std::uint64_t id64(const psibase::Checksum256& id)
       {
-         Entry result;
-         std::copy_n(id.begin(), idBytes, result.begin());
+         std::uint64_t result = 0;
+         for (int i = 0; i < 8; ++i)
+            result = (result << 8) | static_cast<std::uint8_t>(id[i]);
          return result;
       }
-      bool contains(const psibase::Checksum256& id) const
-      {
-         return std::binary_search(ids.begin(), ids.end(), entry(id));
-      }
-      /// Puts the transaction's entry in its place. False: it is there.
-      bool insert(const psibase::Checksum256& id)
-      {
-         auto value = entry(id);
-         auto pos   = std::lower_bound(ids.begin(), ids.end(), value);
-         if (pos != ids.end() && *pos == value)
-            return false;
-         ids.insert(pos, value);
-         return true;
-      }
    };
-   PSIO_REFLECT(IncludedTrx, expiration, ids)
-   using IncludedTrxTable = psibase::Table<IncludedTrx, &IncludedTrx::expiration>;
-   PSIO_REFLECT_TYPENAME(IncludedTrxTable)
+   PSIO_REFLECT(AppliedTrx, expiration, id)
+   using AppliedTrxTable = psibase::Table<AppliedTrx, AppliedTrx::Key{}>;
+   PSIO_REFLECT_TYPENAME(AppliedTrxTable)
 
-   /// Whether the transaction `id`, of that expiration, is in the chain and
-   /// has not expired. (Also true, one time in 2^48, of another transaction
-   /// of the same second: see IncludedTrx.)
+   /// Whether a transaction that is not sequenced, with that id and
+   /// expiration, is in the chain and has not been removed. (Also true, one
+   /// time in 2^64, of another transaction of the same second.)
    template <typename Table>
-   bool isIncluded(const Table&                table,
-                   psibase::TimePointSec       expiration,
-                   const psibase::Checksum256& id)
+   bool isApplied(const Table&                table,
+                  psibase::TimePointSec       expiration,
+                  const psibase::Checksum256& id)
    {
-      auto row = table.template getIndex<0>().get(expiration);
-      return row && row->contains(id);
+      auto seconds = expiration.time_since_epoch().count();
+      if (seconds < 0 || seconds > std::int64_t{0xffff'ffff})
+         return false;
+      return table.template getIndex<0>()
+          .get(std::tuple{static_cast<std::uint32_t>(seconds), AppliedTrx::id64(id)})
+          .has_value();
    }
 
    enum class CallbackType : std::uint32_t
@@ -306,8 +316,9 @@ namespace SystemService
    /// All transactions enter the chain through this service
    ///
    /// This privileged service dispatches top-level actions to other
-   /// services, checks TAPoS, detects duplicate transactions, and
-   /// checks authorizations using [SystemService::AuthInterface].
+   /// services, checks TAPoS, sees that no transaction is applied twice
+   /// (by the account's sequence or by the transaction's id, as its signer
+   /// chose), and checks authorizations using [SystemService::AuthInterface].
    ///
    /// Other services use it to get information about the chain,
    /// current block, and head block. They also use it to call actions
@@ -323,7 +334,7 @@ namespace SystemService
       using Tables = psibase::ServiceTables<TransactStatusTable,
                                             ResMonitoringConfigTable,
                                             BlockSummaryTable,
-                                            IncludedTrxTable,
+                                            AppliedTrxTable,
                                             CallbacksTable,
                                             EventIndexerTable,
                                             SnapshotInfoTable>;
