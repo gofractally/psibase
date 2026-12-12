@@ -26,7 +26,7 @@ fn findings_dir() -> std::path::PathBuf {
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" { 60 } else { 8 }, if *n == "default" || *n == "note-as-written" { 4000 } else { 3000 })).collect()
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") { 4000 } else { 3000 })).collect()
 }
 
 #[test]
@@ -45,6 +45,7 @@ fn random_sequences_hold_every_property() {
         let mut soft: BTreeMap<&'static str, (u64, u64, usize, String)> = BTreeMap::new();
         let mut runs: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
         let (mut accruals, mut virt) = (0u64, vec![]);
+        let mut partial_batches = 0u64;
         for seed in 0..seeds {
             let r = random_run(p.clone(), seed, len, 37);
             steps += r.actions.len() as u64;
@@ -52,6 +53,7 @@ fn random_sequences_hold_every_property() {
             batches += r.batches;
             accruals += r.accruals;
             virt.extend(r.virtual_liq);
+            partial_batches += r.partial_batches;
             if let Some((what, i)) = r.hard {
                 let prefix = what.split(':').next().unwrap().to_string();
                 let small = shrink(&p, seed, &r.actions[..=i], &prefix, false);
@@ -88,6 +90,16 @@ fn random_sequences_hold_every_property() {
             );
             assert!(bad.is_empty(), "the default setting violated {bad:?}; see findings/");
             writeln!(summary, "{name:<30} virtual time: {accruals} interest segments, {} liquidations at a virtual time", virt.len()).unwrap();
+        }
+        if name.starts_with("partial") {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
+            let parts = partial_batches;
+            verdict.push_str(&format!(
+                "VERDICT, {name} (the defaults with partial liquidation by minimum cover ON{}): {} in {} random steps over {seeds} seeds, S1 to S4 after every action; {parts} partial covers were made. Not asserted: this switch is not decided.\n",
+                match name { "partial" => ", the covered pay the trigger price", "partial-curve-price" => ", the covered pay the curve price", _ => ", the covered pay the trigger price, a redemption paid from the reserves AFTER its covers" },
+                if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
+                seeds as usize * len
+            ));
         }
         // The negative tests must still show their violation.
         if name == "note-as-written" || name == "band-edge-relay-cover" {

@@ -65,8 +65,25 @@ fn quiet(r: &mut Recorder, blocks: u64, dt: u64) {
     }
 }
 
-fn drift() -> String {
-    let mut r = market(Params::default());
+/// What each borrower has at the end, in quote at the closing relay price:
+/// wallets against the start, plus collateral less debt.
+fn kept(r: &Recorder) -> String {
+    let m = &r.m;
+    let (x, y) = (m.res[0] as f64, m.res[1] as f64);
+    let mut out = vec![];
+    for a in [ALICE, BOB, CAROL, DAVE] {
+        let mut v = (m.wallet[a][0] as f64 - 1e8) * y / x + (m.wallet[a][1] as f64 - 1e8);
+        let mut owes = 0.0;
+        if let Some(p) = m.debt[QUOTE].pos[a] {
+            owes = m.debt[QUOTE].sd as f64 / 4294967296.0 * p.units as f64 / m.debt[QUOTE].shares as f64;
+            v += m.locked_for(p.units, p.level) as f64 * y / x - owes;
+        }
+        out.push(format!("{} {:+.0} (still owes {:.0})", m.names[a], v, owes));
+    }
+    out.join(", ")
+}
+fn drift(p: Params, id: &str, kept_out: &mut String) -> String {
+    let mut r = market(p);
     borrowers(&mut r, QUOTE, &[(ALICE, 40_000, 0), (BOB, 40_000, 3), (CAROL, 40_000, 8)]);
     bid(&mut r, DAVE, 3, 30_000);
     bid(&mut r, DAVE, 9, 30_000);
@@ -77,10 +94,12 @@ fn drift() -> String {
         // Each sale states a limit (any price), so it may cross a level and pay for it.
         r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 2_500, min_out: 1 });
     }
-    r.finish("drift", "A slow drift down", "Watch the relay price sink towards the longs' maintenance line: each ratio level is covered, alone, by the sale that reaches it; the covered are charged the spot price at that moment and the seller pays what the cover cost above it; the line then steps away because debt left.")
+    kept_out.push_str(&format!("{id}: {}\n", kept(&r)));
+    r.finish(id, if id == "drift" { "A slow drift down" } else { "A slow drift down, partial liquidation ON" }, "Watch the relay price sink towards the longs' maintenance line: each ratio level is covered, alone, by the sale that reaches it; the covered are charged the spot price at that moment and the seller pays what the cover cost above it; the line then steps away because debt left.")
 }
-fn crash() -> String {
-    let mut r = market(Params::default());
+fn crash(p: Params, id: &str, kept_out: &mut String) -> String {
+    let part = p.partial_cover;
+    let mut r = market(p);
     borrowers(&mut r, QUOTE, &[(ALICE, 30_000, 0), (BOB, 30_000, 2), (CAROL, 30_000, 4), (DAVE, 30_000, 12)]);
     bid(&mut r, LP, 4, 40_000);
     bid(&mut r, LP, 12, 40_000);
@@ -96,7 +115,11 @@ fn crash() -> String {
     r.block(600);
     r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 250_000, min_out: 1 });
     quiet(&mut r, 6, 600);
-    r.finish("crash", "A crash through several ratio levels", "The first large sale gives no limit and STOPS at the first liquidation level (most of it does not trade); the same sale with a limit crosses the levels one after another, each level covered as the sale reaches it at that moment's price, the seller paying each cover's cost above spot.")
+    kept_out.push_str(&format!("{id}: {}\n", kept(&r)));
+    if part {
+        return r.finish(id, "The same crash with partial liquidation ON (not decided)", "The same sales as in the crash scenario, with minimum cover: the sale with a limit covers only the part of each level that keeps the maintenance line true at the price the sale ends at; what is left of a level keeps its collateral and moves to a higher ratio level (the dots step down in price), and the batches table shows partial covers on the taker's side and, where the cover's own price impact calls for more, a cascade batch at the borrowers' own cost.");
+    }
+    r.finish(id, "A crash through several ratio levels", "The first large sale gives no limit and STOPS at the first liquidation level (most of it does not trade); the same sale with a limit crosses the levels one after another, each level covered as the sale reaches it at that moment's price, the seller paying each cover's cost above spot.")
 }
 fn band() -> String {
     let mut r = market(Params::default());
@@ -188,9 +211,13 @@ fn attack(id: &str, pays_trades: bool) -> String {
 fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
     std::fs::create_dir_all(&dir).unwrap();
+    let mut kept_out = String::from("What each borrower has at the end of the scripted scenarios, in quote at the closing relay price (wallets against the start, plus collateral less debt). Whole liquidation (default) against partial liquidation by minimum cover.\n");
+    let part = Params { partial_cover: true, ..Params::default() };
     let runs = [
-        ("drift", drift()),
-        ("crash", crash()),
+        ("drift", drift(Params::default(), "drift", &mut kept_out)),
+        ("crash", crash(Params::default(), "crash", &mut kept_out)),
+        ("partial-crash", crash(part.clone(), "partial-crash", &mut kept_out)),
+        ("partial-drift", drift(part, "partial-drift", &mut kept_out)),
         ("band", band()),
         ("redemption", redemption()),
         ("quiet", quiet_market()),
@@ -200,6 +227,10 @@ fn main() {
         ("attack-b1", attack("attack-b1", false)),
         ("attack-c3", attack("attack-c3", false)),
     ];
+    let fdir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
+    std::fs::create_dir_all(&fdir).unwrap();
+    std::fs::write(fdir.join("partial-scenarios.txt"), &kept_out).unwrap();
+    print!("{kept_out}");
     for (id, json) in runs {
         let path = dir.join(format!("{id}.json"));
         std::fs::write(&path, &json).unwrap();

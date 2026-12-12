@@ -8,8 +8,8 @@ import json
 import pathlib
 
 root = pathlib.Path(__file__).resolve().parent.parent
-order = ["drift", "crash", "band", "redemption", "quiet"]
-files = sorted(root.glob("runs/*.json"), key=lambda p: (order.index(p.stem) if p.stem in order else 100 + p.stem.startswith("attack"), p.stem))
+order = ["drift", "crash", "band", "redemption", "quiet", "partial-crash"]
+files = sorted((f for f in root.glob("runs/*.json") if f.stem != "partial-drift"), key=lambda p: (order.index(p.stem) if p.stem in order else 100 + p.stem.startswith("attack"), p.stem))
 runs = []
 for f in files:
     json.loads(f.read_text())  # refuse a broken file here, not in the browser

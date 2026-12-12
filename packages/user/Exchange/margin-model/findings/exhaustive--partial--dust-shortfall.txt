@@ -1,0 +1,8 @@
+# setting: partial
+# property: dust-shortfall
+# found: 1 atom(s) short on a trade cover of 3 base (allowance 15)
+# start: tests/solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
+trade 1 base 30 0
+borrow 1 base 40 16
+trade 1 quote 300 1
+trade 1 quote 300 1

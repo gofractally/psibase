@@ -214,6 +214,7 @@ pub struct Report {
     /// Interest segments charged, and the virtual-time liquidations among
     /// them: (seconds into the gap, the gap).
     pub accruals: u64,
+    pub partial_batches: u64,
     pub virtual_liq: Vec<(u64, u64)>,
 }
 
@@ -225,7 +226,7 @@ pub fn random_run(p: Params, seed: u64, steps: usize, claims_every: usize) -> Re
 pub fn random_run_in(p: Params, seed: u64, steps: usize, claims_every: usize, mix: Mix) -> Report {
     let mut m = start(p, seed);
     let mut r = Rng::new(seed);
-    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, virtual_liq: vec![] };
+    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, partial_batches: 0, virtual_liq: vec![] };
     while rep.actions.len() < steps {
         for a in next_actions_in(&m, &mut r, mix) {
             let i = rep.actions.len();
@@ -239,7 +240,10 @@ pub fn random_run_in(p: Params, seed: u64, steps: usize, claims_every: usize, mi
             }
             for e in &m.events {
                 match e {
-                    Event::Batch(_) => rep.batches += 1,
+                    Event::Batch(b) => {
+                        rep.batches += 1;
+                        rep.partial_batches += u64::from(b.partial_ppm > 0);
+                    }
                     Event::Interest { .. } => rep.accruals += 1,
                     Event::VirtualLiquidation { at, gap, .. } => rep.virtual_liq.push((*at, *gap)),
                     _ => {}

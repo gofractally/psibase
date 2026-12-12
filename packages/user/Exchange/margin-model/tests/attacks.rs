@@ -158,9 +158,9 @@ fn band_and_own_order_attacks() {
         assert!(w[0][0] + w[0][1] + w[1][0] + w[1][1] <= 0);
     }
     // D9: a dust position at the creation bound moves the band's edge, and so who is paid.
-    for (label, edge, pay) in [("default (edge at the worst ratio, pay by size)", BandEdge::RMin, PayRule::BySize), ("edge at the relay-only cover price", BandEdge::RelayCover, PayRule::BySize), ("pay nearest first", BandEdge::RMin, PayRule::NearestFirst)] {
+    for (label, edge, pay, part) in [("default (edge at the worst ratio, pay by size)", BandEdge::RMin, PayRule::BySize, false), ("the same with minimum cover ON", BandEdge::RMin, PayRule::BySize, true), ("edge at the relay-only cover price", BandEdge::RelayCover, PayRule::BySize, false), ("pay nearest first", BandEdge::RMin, PayRule::NearestFirst, false)] {
         let run_it = |dust: bool| -> ([i64; 2], [i64; 2], u64) {
-            let mut m = market(Params { band_edge: edge, pay_rule: pay, ..Params::default() });
+            let mut m = market(Params { band_edge: edge, pay_rule: pay, partial_cover: part, ..Params::default() });
             run(&mut m, Action::Borrow { acct: BOB, debt: QUOTE, amount: 100_000, level: 100 });
             run(&mut m, Action::Post { acct: CAROL, hold: QUOTE, tick: -60, amount: 200_000 });
             run(&mut m, Action::Post { acct: MALLORY, hold: QUOTE, tick: -5, amount: 200_000 });
@@ -229,4 +229,30 @@ fn c3_a_push_with_no_limit_stops_at_the_level() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("attacks-no-limit.txt"), format!("C3 with an order that gives no limit (or one that does not cover the crossing): of 850,000 base, {} trade and {} do not; the relay stops at {} / {}; alice keeps her position; nobody is covered.\n", stopped.1, stopped.0, m.res[0], m.res[1])).unwrap();
+}
+
+/// The push split in two: an order with no limit walks the price to the
+/// edge of alice's level for nothing (it stops there), then a small order
+/// with a limit crosses. "The spot at the trade's start" is then the edge.
+#[test]
+fn c3_split_in_two_orders() {
+    let mut out = String::new();
+    for (name, spot) in [("spot when the trade reaches the level", TradeSpot::AtLevel), ("spot at the trade's start", TradeSpot::AtStart)] {
+        let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, trade_spot: spot, ..Params::default() });
+        run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
+        let q0 = m.wallet[MALLORY][QUOTE];
+        run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
+        assert!(batch(&m).is_none());
+        run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 10_000, min_out: 1 });
+        let b = batch(&m).expect("the second order crosses");
+        let got = m.wallet[MALLORY][QUOTE] - q0;
+        run(&mut m, Action::Trade { acct: MALLORY, sell: QUOTE, amount: got, min_out: 0 });
+        run(&mut m, Action::Trade { acct: MALLORY, sell: QUOTE, amount: 100_000, min_out: 0 });
+        let (mal, alice) = (net(&m, MALLORY), net(&m, ALICE));
+        writeln!(out, "C3 split in two orders (no limit to the edge, then 10,000 with a limit), fee 0, the displaced charged the {name}: mallory {:+}, alice {:+} at the opening spot; alice was charged {} base for 100,000 of debt{}", mal[0] + mal[1], alice[0] + alice[1], b.charged, if mal[0] + mal[1] > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }).unwrap();
+    }
+    println!("{out}");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("attacks-c3-split.txt"), &out).unwrap();
 }

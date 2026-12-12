@@ -1,5 +1,8 @@
 VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level): no violation of S1-S4 beyond stated rounding dust found in 400000 random steps over 100 seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused 63 times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.
-1096025 actions (925561 applied, 21261 batches) in 154.5573315s
+VERDICT, partial (the defaults with partial liquidation by minimum cover ON, the covered pay the trigger price): VIOLATED: ["S2-liquidate-all"] in 160000 random steps over 40 seeds, S1 to S4 after every action; 4506 partial covers were made. Not asserted: this switch is not decided.
+VERDICT, partial-curve-price (the defaults with partial liquidation by minimum cover ON, the covered pay the curve price): no violation of S1-S4 beyond stated rounding dust found in 160000 random steps over 40 seeds, S1 to S4 after every action; 5064 partial covers were made. Not asserted: this switch is not decided.
+VERDICT, partial-redemption-after-covers (the defaults with partial liquidation by minimum cover ON, the covered pay the trigger price, a redemption paid from the reserves AFTER its covers): no violation of S1-S4 beyond stated rounding dust found in 160000 random steps over 40 seeds, S1 to S4 after every action; 4557 partial covers were made. Not asserted: this switch is not decided.
+1496033 actions (1261264 applied, 36905 batches) in 234.199199s
 default                        all-at-once-differs-from-one-at-a-time          4 times; smallest  22 actions (seed 74)
 default                        cancel-refused-maker-cannot-pay-displacement     63 times; smallest 819 actions (seed 92)
 default                        dust-shortfall                                  3 times; smallest  18 actions (seed 63)
@@ -7,11 +10,10 @@ default                        one-at-a-time-depends-on-visiting-order         4
 default                        redemption-opening-reserves-unpayable           3 times; smallest  39 actions (seed 0)
 default                        virtual time: 76956 interest segments, 866 liquidations at a virtual time
 note-as-written                S2-liquidate-all                                7 times; smallest  15 actions (seed 1)
-note-as-written                S2-loss-at-virtual-time-liquidation            16 times; smallest  12 actions (seed 40)
+note-as-written                S2-loss-at-virtual-time-liquidation             9 times; smallest  10 actions (seed 15)
 note-as-written                all-at-once-differs-from-one-at-a-time          1 times; smallest  28 actions (seed 2)
 note-as-written                dust-shortfall                                  2 times; smallest   4 actions (seed 37)
 note-as-written                one-at-a-time-depends-on-visiting-order         1 times; smallest  21 actions (seed 2)
-note-as-written                redemption-opening-reserves-unpayable           1 times; smallest  12 actions (seed 44)
 fee-outside-bounds             nothing found
 band-edge-relay-cover          S2-liquidate-all                              196 times; smallest   7 actions (seed 3)
 band-edge-relay-cover          S2-loss-at-virtual-time-liquidation             2 times; smallest   5 actions (seed 1)
@@ -27,6 +29,19 @@ displacer-pays-off             redemption-opening-reserves-unpayable           1
 displacer-pays-trades-off      cancel-refused-maker-cannot-pay-displacement     11 times; smallest  37 actions (seed 2)
 trade-spot-at-start            redemption-opening-reserves-unpayable           1 times; smallest  39 actions (seed 0)
 market-order-crosses           nothing found
+partial                        S2-liquidate-all                                7 times; smallest 3380 actions (seed 28)
+partial                        all-at-once-differs-from-one-at-a-time          1 times; smallest  10 actions (seed 33)
+partial                        cancel-refused-maker-cannot-pay-displacement      6 times; smallest  34 actions (seed 21)
+partial                        dust-shortfall                                 23 times; smallest  10 actions (seed 12)
+partial                        one-at-a-time-depends-on-visiting-order         1 times; smallest  10 actions (seed 33)
+partial-curve-price            all-at-once-differs-from-one-at-a-time          1 times; smallest  35 actions (seed 38)
+partial-curve-price            cancel-refused-maker-cannot-pay-displacement    173 times; smallest 114 actions (seed 14)
+partial-curve-price            dust-shortfall                                 45 times; smallest   5 actions (seed 20)
+partial-curve-price            one-at-a-time-depends-on-visiting-order         1 times; smallest  35 actions (seed 38)
+partial-redemption-after-covers all-at-once-differs-from-one-at-a-time          4 times; smallest   9 actions (seed 9)
+partial-redemption-after-covers cancel-refused-maker-cannot-pay-displacement     43 times; smallest  33 actions (seed 27)
+partial-redemption-after-covers dust-shortfall                                 20 times; smallest  10 actions (seed 12)
+partial-redemption-after-covers one-at-a-time-depends-on-visiting-order         5 times; smallest   8 actions (seed 9)
 displaced-bear-cover-fee       redemption-opening-reserves-unpayable           1 times; smallest  39 actions (seed 0)
 fee-on-crossed                 redemption-opening-reserves-unpayable           1 times; smallest  39 actions (seed 0)
 catch-up-at-break-even         redemption-opening-reserves-unpayable           1 times; smallest  34 actions (seed 0)

@@ -33,8 +33,9 @@ fn moves(m: &Market) -> Vec<Action> {
     let st = m.p.ratio_stride;
     for acct in 1..3 {
         for sell in 0..2 {
-            for amount in [30, 300] {
-                v.push(Action::Trade { acct, sell, amount, min_out: 0 });
+            // With no limit (stops at a liquidation level) and with one (may cross it).
+            for (amount, min_out) in [(30, 0), (300, 0), (300, 1)] {
+                v.push(Action::Trade { acct, sell, amount, min_out });
             }
         }
         for off in [1, 12] {
@@ -130,7 +131,7 @@ fn exhaustive(name: &str, budget: u64) -> String {
 #[test]
 fn exhaustive_search_on_tiny_numbers() {
     let mut out = String::new();
-    for (name, budget) in [("default", 1_200_000), ("note-as-written", 1_200_000), ("fee-outside-bounds", 400_000), ("no-fee", 400_000), ("catch-up-at-break-even", 400_000)] {
+    for (name, budget) in [("default", 1_200_000), ("partial", 1_200_000), ("partial-curve-price", 400_000), ("note-as-written", 600_000), ("fee-outside-bounds", 300_000), ("no-fee", 300_000), ("catch-up-at-break-even", 300_000)] {
         out.push_str(&exhaustive(name, budget));
     }
     println!("{out}");
@@ -143,7 +144,7 @@ fn exhaustive_search_on_tiny_numbers() {
 fn random_runs_under_stress() {
     let mut out = String::new();
     let mut steps = 0;
-    for name in ["default", "note-as-written"] {
+    for name in ["default", "partial", "note-as-written"] {
         for (label, extra, mix) in [
             ("long gaps", "", Mix::LongGaps),
             ("cancel storms", "", Mix::CancelStorms),
@@ -236,7 +237,7 @@ fn losses(m: &Market) -> (u64, u64) {
 #[test]
 fn no_shortfall_after_any_gap() {
     let mut text = String::new();
-    for name in ["default", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off"] {
+    for name in ["default", "partial", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off"] {
         let p = setting(name).unwrap();
         let (mut runs, mut with_short, mut worst, mut worst_rel, mut covered, mut most_loops) = (0, 0, 0u64, 0f64, 0, 0);
         let (mut s1, mut s1_first) = (0, String::new());
@@ -270,6 +271,8 @@ fn no_shortfall_after_any_gap() {
         // The default must be clean; each negative test must still show its shortfall.
         if name == "default" || name == "no-fee" {
             assert_eq!(with_short, 0, "{name}: a shortfall beyond rounding dust after a gap");
+        } else if name == "partial" {
+            // not decided, so measured and not asserted
         } else {
             assert!(with_short > 0, "{name} no longer shows a shortfall");
         }

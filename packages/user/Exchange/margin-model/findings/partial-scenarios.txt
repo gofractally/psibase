@@ -1,0 +1,5 @@
+What each borrower has at the end of the scripted scenarios, in quote at the closing relay price (wallets against the start, plus collateral less debt). Whole liquidation (default) against partial liquidation by minimum cover.
+drift: alice +12190 (still owes 0), bob +10013 (still owes 0), carol +5671 (still owes 0), dave -47086 (still owes 0)
+crash: alice +13386 (still owes 0), bob +12967 (still owes 0), carol +11825 (still owes 0), dave +7331 (still owes 0)
+partial-crash: alice +13881 (still owes 1499), bob +13454 (still owes 2072), carol +13454 (still owes 2072), dave +12267 (still owes 3196)
+partial-drift: alice +7696 (still owes 5166), bob +5491 (still owes 8387), carol +2300 (still owes 15864), dave -45282 (still owes 0)

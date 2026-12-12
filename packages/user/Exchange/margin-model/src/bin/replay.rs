@@ -30,6 +30,8 @@ fn main() {
     let p: Params = setting(&name).unwrap_or_else(|| panic!("no setting named {name}"));
     let actions = exchange_margin_model::text::parse(&body).unwrap();
     let mut m = gen::start(p, seed);
+    #[allow(unused_mut)]
+    let mut _unused = ();
     println!("setting {name}, seed {seed}: relay {} base / {} quote", m.res[0], m.res[1]);
     for (i, a) in actions.iter().enumerate() {
         let f = apply_checked(&mut m, a, Depth::Claims);
@@ -42,6 +44,19 @@ fn main() {
         }
         for (n, d) in f.soft {
             println!("      FOUND {n}: {d}");
+            if n == "S2-liquidate-all" {
+                // What the simulated liquidation of everything did.
+                println!("        state: relay {:?}, K {}, debt base {} quote {}", m.res, m.k, m.debt[0].sd >> 32, m.debt[1].sd >> 32);
+                for d in 0..2 {
+                    for (j, l) in &m.debt[d].levels {
+                        println!("        side {d} level {j}: units {}, collateral {}, members {:?}", l.units, l.locked, l.members);
+                    }
+                }
+                let (all, _) = exchange_margin_model::check::s2_liquidate_all(&m);
+                for e in &all.events {
+                    println!("        sim: {e:?}");
+                }
+            }
         }
     }
     println!("after: relay {} / {}, debt base {} quote {}, losses {:?}", m.res[0], m.res[1], m.debt[0].sd >> 32, m.debt[1].sd >> 32, [m.loss[0] >> 32, m.loss[1] >> 32]);

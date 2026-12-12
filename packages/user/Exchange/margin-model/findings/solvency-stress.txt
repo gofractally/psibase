@@ -1,4 +1,4 @@
-384015 actions
+576022 actions
 default, long gaps: 12 seeds of 4000 actions
   dust-shortfall: 43 times; smallest 16 actions (seed 1): 2 atom(s) short on a interest cover of 997596 quote (allowance 20)
 default, cancel storms: 12 seeds of 4000 actions
@@ -7,6 +7,15 @@ default, dust-sized positions: 12 seeds of 4000 actions
   dust-shortfall: 136 times; smallest 5 actions (seed 3): 1 atom(s) short on a interest cover of 147 quote (allowance 25)
 default, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
   dust-shortfall: 134 times; smallest 9 actions (seed 10): 2 atom(s) short on a interest cover of 12306 base (allowance 15)
+partial, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 155 times; smallest 7 actions (seed 1): 1 atom(s) short on a interest cover of 2219 base (allowance 10)
+partial, cancel storms: 12 seeds of 4000 actions
+  dust-shortfall: 8 times; smallest 8 actions (seed 4): 1 atom(s) short on a trade cover of 12 base (allowance 10)
+partial, dust-sized positions: 12 seeds of 4000 actions
+  dust-shortfall: 70 times; smallest 5 actions (seed 3): 1 atom(s) short on a interest cover of 147 quote (allowance 25)
+partial, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 865 times; smallest 4 actions (seed 8): 1 atom(s) short on a interest cover of 36 quote (allowance 10)
+  redemption-opening-reserves-unpayable: 1 times; smallest 14 actions (seed 1): the reserves after the covers could not pay a share of the opening reserves
 note-as-written, long gaps: 12 seeds of 4000 actions
   S2-liquidate-all: 2 times; smallest 20 actions (seed 9): liquidating every position at once: base debt, 21940 of collateral short, 0 of debt the market could not supply
   S2-loss-at-redemption: 1 times; smallest 54 actions (seed 4): redemption batch on base debt 2229115: sold 127507, collateral short 101, debt written off 0

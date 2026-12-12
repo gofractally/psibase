@@ -1,0 +1,2 @@
+C3 split in two orders (no limit to the edge, then 10,000 with a limit), fee 0, the displaced charged the spot when the trade reaches the level: mallory +229240, alice -229240 at the opening spot; alice was charged 329240 base for 100,000 of debt  <-- GAIN WITHOUT PRICE RISK
+C3 split in two orders (no limit to the edge, then 10,000 with a limit), fee 0, the displaced charged the spot at the trade's start: mallory +229240, alice -229240 at the opening spot; alice was charged 329240 base for 100,000 of debt  <-- GAIN WITHOUT PRICE RISK

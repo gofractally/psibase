@@ -293,7 +293,7 @@ impl Recorder {
                 p.band_edge,
                 p.pay_rule,
                 if p.displacer_pays { "goes through only if its account can pay the displacement it causes, else it is refused" } else { "displaces at the batch price (displacement OFF)" },
-                if p.displacer_pays_trades { "ON (a trade stops at a liquidation level unless its limit covers the crossing; an order with no limit stops)" } else { "OFF" },
+                if p.displacer_pays_trades { if p.partial_cover { "ON (a trade stops at a liquidation level unless its limit covers the crossing; an order with no limit stops); PARTIAL LIQUIDATION by minimum cover ON" } else { "ON (a trade stops at a liquidation level unless its limit covers the crossing; an order with no limit stops); liquidation is of whole levels" } } else { "OFF" },
                 p.catch_up_trigger
             )),
             self.frames.join(",\n")

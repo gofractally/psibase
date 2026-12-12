@@ -1,0 +1,77 @@
+OWNER EXAMPLE 1, minimum cover ON: alice owes 100,000 ($1,000) at ratio level 22, the price stands at the edge of her level, bob sells 100 base ($1) with a limit. Order refused; debt covered 0 of 100,000 (0 base of her collateral sold; bob paid 0 for the crossing); alice still owes 100000; of bob's order None did not trade.
+OWNER EXAMPLE 1, whole liquidation (default): alice owes 100,000 ($1,000) at ratio level 22, the price stands at the edge of her level, bob sells 100 base ($1) with a limit. Order refused; debt covered 0 of 100,000 (0 base of her collateral sold; bob paid 0 for the crossing); alice still owes 100000; of bob's order None did not trade.
+OWNER EXAMPLE 2, minimum cover ON, covered pay the curve price: pool $200,000 a side; alice owes 1,000,000 ($10,000) at ratio level 12, the price at the edge of her level; bob sells 1,000,000 base ($10,000) with a limit. Order accepted; debt covered 638785 ($6388) of 1,000,000, of which 255550 as cascade at her own cost; bob paid 0 for the crossing; alice still owes 361217 and sits at ratio level Some(22); her worth at 1:1 changed by -31904; of bob's order Some(0) did not trade.
+OWNER EXAMPLE 2, minimum cover ON, covered pay the trigger price: pool $200,000 a side; alice owes 1,000,000 ($10,000) at ratio level 12, the price at the edge of her level; bob sells 1,000,000 base ($10,000) with a limit. Order accepted; debt covered 550588 ($5506) of 1,000,000, of which 167353 as cascade at her own cost; bob paid 8055 for the crossing; alice still owes 449414 and sits at ratio level Some(22); her worth at 1:1 changed by -16803; of bob's order Some(0) did not trade.
+OWNER EXAMPLE 2, whole liquidation (default): pool $200,000 a side; alice owes 1,000,000 ($10,000) at ratio level 12, the price at the edge of her level; bob sells 1,000,000 base ($10,000) with a limit. Order accepted; debt covered 1000000 ($10000) of 1,000,000, of which 0 as cascade at her own cost; bob paid 54921 for the crossing; alice still owes 0 and sits at ratio level None; her worth at 1:1 changed by -15138; of bob's order Some(0) did not trade.
+PUSH AND TRADE BACK (review r3 C3) by level size. Pool 1,000,000 a side; alice alone at the lowest level the creation bound admits; mallory sells 400,000 base with a limit, then trades back. Gains at 1 quote per base.
+ level   fee liquidation                        |    mallory      alice |  taker side   cascade  debt left
+    2%    0% minimum cover, trigger price       |       +370       -372 |       19106        74        822  <-- GAIN
+    2%    0% minimum cover, curve price         |       +776       -778 |       19106       480        416  <-- GAIN
+    2%    0% whole, spot at the level (default) |       +382       -382 |       20000         0          0  <-- GAIN
+    2%    0% whole, spot at the trade's start   |         +0         +0 |       20000         0          0
+    2%  0.1% minimum cover, trigger price       |       -368       -353 |       19086        76        840
+    2%  0.1% minimum cover, curve price         |        +58       -779 |       19086       491        425  <-- GAIN
+    2%  0.1% whole, spot at the level (default) |       -356       -362 |       20000         0          0
+    2%  0.1% whole, spot at the trade's start   |       -718         +0 |       20000         0          0
+    5%    0% minimum cover, trigger price       |       +794       -796 |       44413       681       4908  <-- GAIN
+    5%    0% minimum cover, curve price         |      +3164      -3166 |       44413      2857       2732  <-- GAIN
+    5%    0% whole, spot at the level (default) |       +806       -806 |       50000         0          0  <-- GAIN
+    5%    0% whole, spot at the trade's start   |         +0         +0 |       50000         0          0
+    5%  0.1% minimum cover, trigger price       |        -10       -752 |       44369       686       4946
+    5%  0.1% minimum cover, curve price         |      +2399      -3165 |       44369      2879       2753  <-- GAIN
+    5%  0.1% whole, spot at the level (default) |        -10       -757 |       50000         0          0
+    5%  0.1% whole, spot at the trade's start   |       -767         +0 |       50000         0          0
+    8%    0% minimum cover, trigger price       |      +1205      -1206 |       65732      2783      11486  <-- GAIN
+    8%    0% minimum cover, curve price         |      +6668      -6670 |       65732      7182       7088  <-- GAIN
+    8%    0% whole, spot at the level (default) |       +914       -914 |       80000         0          0  <-- GAIN
+    8%    0% whole, spot at the trade's start   |         +0         +0 |       80000         0          0
+    8%  0.1% minimum cover, trigger price       |       +345      -1146 |       65672      2795      11534  <-- GAIN
+    8%  0.1% minimum cover, curve price         |      +5860      -6668 |       65672      7210       7119  <-- GAIN
+    8%  0.1% whole, spot at the level (default) |        +23       -840 |       80000         0          0  <-- GAIN
+    8%  0.1% whole, spot at the trade's start   |       -817         +0 |       80000         0          0
+   12%    0% minimum cover, trigger price       |      +1724      -1725 |       90003      6730      23268  <-- GAIN
+   12%    0% minimum cover, curve price         |     +12569     -12571 |       90003     14670      15329  <-- GAIN
+   12%    0% whole, spot at the level (default) |       +322       -322 |      120000         0          0  <-- GAIN
+   12%    0% whole, spot at the trade's start   |         +0         +0 |      120000         0          0
+   12%  0.1% minimum cover, trigger price       |       +801      -1649 |       89935      6746      23320  <-- GAIN
+   12%  0.1% minimum cover, curve price         |     +11708     -12572 |       89935     14702      15365  <-- GAIN
+   12%  0.1% whole, spot at the level (default) |       -672       -216 |      120000         0          0
+   12%  0.1% whole, spot at the trade's start   |       -888         +0 |      120000         0          0
+   16%    0% minimum cover, trigger price       |      +5099      -5100 |      107917     14646      37438  <-- GAIN
+   16%    0% minimum cover, curve price         |     +21131     -21132 |      107917     23329      28755  <-- GAIN
+   16%    0% whole, spot at the level (default) |      +1282      -1282 |      160000         0          0  <-- GAIN
+   16%    0% whole, spot at the trade's start   |         +0         +0 |      160000         0          0
+   16%  0.1% minimum cover, trigger price       |      +4118      -5014 |      107847     14666      37489  <-- GAIN
+   16%  0.1% minimum cover, curve price         |     +20222     -21135 |      107847     23360      28795  <-- GAIN
+   16%  0.1% whole, spot at the level (default) |       +182      -1147 |      160000         0          0  <-- GAIN
+   16%  0.1% whole, spot at the trade's start   |       -965         +0 |      160000         0          0
+   20%    0% minimum cover, trigger price       |      +9171      -9173 |      123251     22962      53789  <-- GAIN
+   20%    0% minimum cover, curve price         |     +30704     -30705 |      123251     32784      43966  <-- GAIN
+   20%    0% whole, spot at the level (default) |      +1836      -1836 |      200000         0          0  <-- GAIN
+   20%    0% whole, spot at the trade's start   |         +0         +0 |      200000         0          0
+   20%  0.1% minimum cover, trigger price       |      +8137      -9077 |      123184     22981      53836  <-- GAIN
+   20%  0.1% minimum cover, curve price         |     +29753     -30712 |      123184     32812      44005  <-- GAIN
+   20%  0.1% whole, spot at the level (default) |       +626      -1675 |      200000         0          0  <-- GAIN
+   20%  0.1% whole, spot at the trade's start   |      -1049         +0 |      200000         0          0
+pool ten times deeper, level 12%, fee 0.1%, minimum cover at the trigger price: mallory +8020, alice -16462, taker side 899338, cascade 67446, debt left 233218 (the figures scale with the pool)
+
+JOINING A LEVEL. Pool 1,000,000; alice owes 30,000 (3% of the pool) at the lowest level that admits 150,000 of debt; mallory's second account may join the SAME level with 120,000; mallory then pushes 400,000 base with a limit and trades back. At 1 quote per base.
+fee 0%, trigger price: alice ALONE on the level: mallory +8176, alice -8178, debt covered 26417, alice still owes 3585. With the joiner on her level: mallory +4876 and her joining account -3903 (together +973), alice -977; covered on the taker's side 103051, as cascade 13341; alice still owes 6722.
+fee 0%, curve price: alice ALONE on the level: mallory +9811, alice -9813, debt covered 27941, alice still owes 2061. With the joiner on her level: mallory +19836 and her joining account -15870 (together +3966), alice -3969; covered on the taker's side 103051, as cascade 22695; alice still owes 4851.
+fee 0.1%, trigger price: alice ALONE on the level: mallory +7389, alice -8131, debt covered 26374, alice still owes 3627. With the joiner on her level: mallory +3907 and her joining account -3835 (together +72), alice -960; covered on the taker's side 102981, as cascade 13360; alice still owes 6732.
+fee 0.1%, curve price: alice ALONE on the level: mallory +9058, alice -9803, debt covered 27914, alice still owes 2087. With the joiner on her level: mallory +18936 and her joining account -15872 (together +3064), alice -3969; covered on the taker's side 102981, as cascade 22727; alice still owes 4859.
+
+REPEATED PARTIAL COVERS. Pool 1,000,000; alice owes 100,000 and the price stands at the edge of her level. Mallory sells 20,000 base with a limit and buys back, 40 times (minimum cover), against ONE such push under whole liquidation. At 1 quote per base, from the edge.
+fee 0%, minimum cover, trigger price, 40 pushes: 2 batches, debt covered 27400, alice still owes 72602; alice -871, mallory +869, taker fees to relay equity 0
+fee 0%, minimum cover, curve price, 40 pushes: 2 batches, debt covered 27400, alice still owes 72602; alice -985, mallory +983, taker fees to relay equity 0
+fee 0%, whole (spot at the level), 1 push: 1 batches, debt covered 100000, alice still owes 0; alice -740, mallory +740, taker fees to relay equity 0
+fee 0%, whole (spot at the start), 1 push: 1 batches, debt covered 100000, alice still owes 0; alice -740, mallory +740, taker fees to relay equity 0
+fee 0.1%, minimum cover, trigger price, 40 pushes: 2 batches, debt covered 27400, alice still owes 72602; alice -863, mallory -800, taker fees to relay equity 1655
+fee 0.1%, minimum cover, curve price, 40 pushes: 2 batches, debt covered 27400, alice still owes 72602; alice -988, mallory -675, taker fees to relay equity 1655
+fee 0.1%, whole (spot at the level), 1 push: 1 batches, debt covered 100000, alice still owes 0; alice -649, mallory +400, taker fees to relay equity 248
+fee 0.1%, whole (spot at the start), 1 push: 1 batches, debt covered 100000, alice still owes 0; alice -649, mallory +400, taker fees to relay equity 248
+
+INTEREST AT THE BOUND. Pool 1,000,000; alice owes 100,000 at the lowest level; nothing trades; a block every 600 s for 30 days; the rate is held at the ceiling, 500% a year, so that interest reaches the bound within the month.
+minimum cover: first cover at block 62; 15 of 4320 blocks had a cover (15 batches: one batch, one level row and one or two fills a block); debt covered 110589 for 124473 base, smallest cover 259 quote; taker fees on those covers 133 base (0.107% of what was sold: the fee rounds up on every cover); alice still owes 0 at ratio level None; alice's worth at 1:1 changed by -24472
+whole liquidation (default): first cover at block 62; 1 of 4320 blocks had a cover (1 batches: one batch, one level row and one or two fills a block); debt covered 100590 for 111952 base, smallest cover 100590 quote; taker fees on those covers 112 base (0.100% of what was sold: the fee rounds up on every cover); alice still owes 0 at ratio level None; alice's worth at 1:1 changed by -11952
+

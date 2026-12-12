@@ -1,7 +1,7 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 23] = [
+pub const SETTINGS: [&str; 24] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
@@ -16,6 +16,7 @@ pub const SETTINGS: [&str; 23] = [
     "market-order-crosses",
     "partial",
     "partial-curve-price",
+    "partial-redemption-after-covers",
     "displaced-bear-cover-fee",
     "fee-on-crossed",
     "catch-up-at-break-even",
@@ -47,6 +48,7 @@ pub fn setting(name: &str) -> Option<Params> {
         "trade-spot-at-start" => Params { trade_spot: TradeSpot::AtStart, ..d },
         "market-order-crosses" => Params { market_order_crosses: true, ..d },
         "partial" => Params { partial_cover: true, ..d },
+        "partial-redemption-after-covers" => Params { partial_cover: true, redemption_pay: RedemptionPay::AfterCovers, ..d },
         "partial-curve-price" => Params { partial_cover: true, partial_pay: PartialPay::CurvePrice, ..d },
         "displaced-bear-cover-fee" => Params { displacer_pays_cover_fee: false, ..d },
         "fee-on-crossed" => Params { fee_on_crossed: true, ..d },
