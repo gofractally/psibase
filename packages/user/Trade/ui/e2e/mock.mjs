@@ -55,7 +55,48 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     check("nothing personal is asked for a visitor", requests.personal === 0, JSON.stringify(requests));
     await page.screenshot({ path: `${shots}/mock-visitor-light.png`, fullPage: true });
 
+    // ---- the price chart: candles with volume ----
+    const price = () => page.evaluate(() => document.querySelector("#price-chart").chart.shown);
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready" && !document.querySelector("#price-note"));
+    await frame(page);
+    const p0 = await price();
+    check("the price chart shows the newest candles of one page, with gaps where nothing traded", p0.held === 100 && p0.shown + p0.gaps === 60 && p0.gaps >= 1 && p0.high > p0.low, JSON.stringify(p0));
+    const asked0 = await page.evaluate(() => window.mock.service.requests.public);
+    const cdrawn0 = await page.evaluate(() => window.chartFrames.drawn);
+    await page.evaluate(() => window.mock.service.take("carol", 1, 0, 400_000n, null, false));
+    await frame(page);
+    const p1 = await price();
+    const sameCandle = p1.last === p0.last;
+    check("a trade is folded into the newest candle by its event (or starts a new one)", sameCandle ? p1.trades === p0.trades + 1 && p1.volume === p0.volume + 400_000 : p1.trades === 1 && p1.last > p0.last, `${JSON.stringify([p0.last, p0.trades, p0.close])} -> ${JSON.stringify([p1.last, p1.trades, p1.close])}`);
+    check("with one drawing and no request", (await page.evaluate(() => window.chartFrames.drawn)) === cdrawn0 + 1 && (await page.evaluate(() => window.mock.service.requests.public)) === asked0);
+    {
+        const box = await page.locator("#price-chart").boundingBox();
+        await page.mouse.move(box.x + box.width - 14 - (box.width - 64) / 60 / 2, box.y + box.height / 2);
+        await frame(page);
+        const p = await price();
+        check("under the pointer: the candle's open, high, low, close, volume and trades", /· O [\d.,]+ H [\d.,]+ L [\d.,]+ C [\d.,]+ · Vol [\d.,]+ PSI · \d+ trades?$/.test(p.readout), p.readout);
+        await page.mouse.move(2, 2);
+    }
+    await page.screenshot({ path: `${shots}/mock-price-light.png` });
+    // Older candles: a page at a time, as the chart is moved back.
+    await page.click("#older-candles");
+    await page.click("#older-candles");
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.held > 100);
+    const p2 = await price();
+    const asked1 = await page.evaluate(() => window.mock.service.requests.public);
+    check("moving back reads one page of older candles", p2.held === 200 && asked1 === asked0 + 1 && p2.last < p1.last, `${p2.held} held, ${asked1 - asked0} request`);
+    await page.click("#latest-candles");
+    // The interval switch: one read of the other series.
+    await page.click("#interval-3600");
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.state === "ready" && document.querySelector("#price-chart").chart.shown.first % 3600 === 0);
+    const p3 = await price();
+    check("the interval switch shows the hour candles", p3.held < 30 && p3.held >= 4 && p3.last % 3600 === 0 && (await page.evaluate(() => window.mock.service.requests.public)) === asked1 + 1, JSON.stringify(p3));
+    await page.click("#interval-60");
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.held === 100);
+
     // ---- the depth chart and the trades beside it ----
+    await page.click("#chart-depth");
+    await page.waitForFunction(() => document.querySelector("#depth-chart").chart.shown);
     const shown = () => page.evaluate(() => document.querySelector("#depth-chart").chart.shown);
     const colours = () =>
         page.evaluate(() => {
@@ -127,11 +168,55 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.close();
 }
 
+// ---- a trade at an interval's boundary: the device's clock is not the block's ----
+{
+    const page = await open("history=5");
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready");
+    // This device's clock is two seconds ahead of the block's, and a boundary of the minute is a second away.
+    await page.evaluate(() => {
+        const t0 = performance.now();
+        const from = Math.floor(Date.now() / 60000) * 60000 + 60000 - 1000;
+        const device = () => from + (performance.now() - t0);
+        window.store().clock = device;
+        window.mock.service.clock = () => Math.floor((device() - 2000) / 1000);
+    });
+    // (The interval is chosen again so that the page's one timer is set by this clock.)
+    await page.click("#interval-300");
+    await page.click("#interval-60");
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown?.state === "ready" && !document.querySelector("#price-note"));
+    await page.waitForTimeout(1500);
+    const asked = await page.evaluate(() => window.mock.service.requests.public);
+    await page.evaluate(() => window.mock.service.take("carol", 1, 0, 123_000n, null, false));
+    await frame(page);
+    const folded = await page.evaluate(() => document.querySelector("#price-chart").chart.shown);
+    const service = await page.evaluate(() => window.mock.service.candles(1, 60, 1).edges[0].node.start);
+    check("a trade whose block is before the boundary and whose event arrives after it is first folded into the new candle", folded.last === service + 60, `page ${folded.last}, service ${service}`);
+    await page.waitForFunction((start) => document.querySelector("#price-chart").chart.shown.last === start, service, { timeout: 8000 }).catch(() => {});
+    const mended = await page.evaluate(() => document.querySelector("#price-chart").chart.shown);
+    const after = await page.evaluate(() => window.mock.service.requests.public);
+    check("and is put right by ONE request shortly after the boundary", mended.last === service && after === asked + 2, `page ${mended.last}, service ${service}, requests ${after - asked - 1}`);
+    await page.waitForTimeout(500);
+    await page.close();
+}
+
+// ---- a service with no candles query (a build from before Amendment 11) --------
+{
+    const page = await open("no-candles");
+    await page.waitForFunction(() => document.querySelector("#chart-depth")?.getAttribute("aria-selected") === "true");
+    await frame(page);
+    check("with no price history from the service the depth chart is shown first", await page.locator("#depth-chart").isVisible());
+    await page.click("#chart-price");
+    check("and the price chart says so plainly, with no error", (await text(page, "#price-note")) === "No price history from this service yet." && (await page.locator(".trade-problem").count()) === 0);
+    await page.screenshot({ path: `${shots}/mock-no-candles.png` });
+    await page.close();
+}
+
 // ---- a book deeper than what is held: the chart marks the edge -------------
 {
     const page = await open("levels=70");
+    await page.click("#chart-depth");
     await page.selectOption("#depth-range", "0");
-    await frame(page);
+    await page.waitForFunction(() => document.querySelector("#depth-chart").chart.shown?.edges > 0).catch(() => {});
     const d = await page.evaluate(() => document.querySelector("#depth-chart").chart.shown);
     check("with more levels on the node than are held, the chart draws the held ones and marks where they end", d.bids === 50 && d.asks === 50 && d.edges === 2, JSON.stringify(d));
     await page.screenshot({ path: `${shots}/mock-depth-edge.png` });
@@ -289,7 +374,12 @@ if (perf) {
     const page = await open("user=alice");
     await page.waitForSelector("#orders .trade-row");
     const nodes = await page.evaluate(() => ({ all: document.querySelectorAll("*").length, rows: document.querySelectorAll(".trade-list .trade-row").length }));
-    const charts = await page.evaluate(() => window.perfCharts());
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready");
+    const priceRows = await page.evaluate(() => window.perfCharts());
+    await page.click("#chart-depth");
+    await page.waitForFunction(() => document.querySelector("#depth-chart").chart.shown);
+    const charts = [...(await page.evaluate(() => window.perfCharts())), ...priceRows];
+    await page.click("#chart-price");
     console.table(charts);
     fs.writeFileSync(`${shots}/perf-charts.json`, JSON.stringify({ chromium: browser.version(), charts }, null, 2));
     const table = await page.evaluate(() => window.perf());

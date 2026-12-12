@@ -8,7 +8,7 @@
 // queries are made for them.
 import { type ReactNode, useCallback, useState } from "react";
 
-import { DepthView } from "@/components/depth-chart";
+import { Charts } from "@/components/charts";
 import { BookSideList, TradesList } from "@/components/lists";
 import { ActivityPanel, FundsPanel, NewMarket, OrderTicket, OrdersPanel, PoolPanel } from "@/components/tickets";
 import { type Trade, useStorePart, useTrade } from "@/hooks/use-trade";
@@ -138,9 +138,7 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
                     <PoolCard trade={trade} />
                     {/* The charts, and the newest trades beside them (under them on a phone). */}
                     <div className="trade-top">
-                        <section className="trade-card trade-chart-card" aria-label="Charts">
-                            <DepthView store={store} />
-                        </section>
+                        <Charts trade={trade} />
                         <section className="trade-card" aria-label="Recent trades">
                             <div className="trade-row trade-row-4 trade-head">
                                 <span>Trades</span>

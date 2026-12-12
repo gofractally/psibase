@@ -235,14 +235,29 @@ host alone adds the block time to an update. Either way the action service's eve
    The page skips a record with `base = 0` rather than divide.
 5. Day candles: `start` is a multiple of 86400 seconds since 1970, so a day is a UTC day. The page
    labels the time axis in the device's local time and a day candle by its UTC date.
-6. The index's candles trail the `traded` events by a block (C3), and an answer and the events can
-   overlap. BUILT TO: the page keeps, for each candle it folded into, how many trades it has added
-   since the last answer; an answer for a candle replaces it WHOLE (the service's figures), and the
-   trades that arrived in the last blocks before the answer (the plugin's count of `traded` events
-   of blocks later than the answer's block minus 2, as P14 does for `trades`) are folded onto it
-   again only if the answer's `trades` count shows they are not in it yet. Without a key on a trade
-   (G7) this is by count: exact unless the index is more than two blocks behind.
+6. The index's candles trail the `traded` events by a block (C3), and an answer and the events
+   overlap: a trade's event may have been folded by the page before an answer that does not have it
+   yet, or may be in both. A trade has no key (G7). BUILT TO: the plugin asks the newest candles
+   TOGETHER WITH the newest trades in one request (`public { candles(...) trades(market, first: 30) }`:
+   one index, one moment) and tells, as it does for the trades list (P14), how many of the `traded`
+   events of the last blocks (the answer's block minus 2 and later) are not in that list: `pending`.
+   The page then takes the answer as the truth from its oldest candle on (what it held from there
+   on is dropped) and folds its `pending` newest trades onto it. Exact unless the index is more than
+   two blocks behind, or trades alike in every field straddle the cut, or an event of a block the
+   answer is already past arrives after the answer (it is then folded a second time; the check
+   after the next boundary of the interval puts the candle right). A key on a trade (block and
+   sequence) and the same key as "last trade folded" on a candle's answer would make this exact:
+   PROPOSED for stage 2, with P14.
 7. `trades` (the count) and the volumes hold at their maximum (note 1): the page's fold saturates
    the same way.
 8. Which candle is "the newest" when the chart shows an older page: the fold always goes to the
    candle of the trade's own interval start, whether or not it is on screen.
+9. The texts the plugin sends (beside those of P4): the newest page
+   `query { public { candles(market: M, interval: I, first: N) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: M, first: 30) { edges { node { market side base quote fee poolBase legs } } pageInfo { hasNextPage endCursor } } } }`
+   and an older page the same without `trades` and with `after: "<cursor>"`. `N` is 100 for a page
+   and 2 for the check after a boundary. Every integer of a candle is read as a number or as a
+   decimal string (W4). `start` is taken as seconds (note 2).
+10. A build with no `candles` (before Amendment 11): the question fails as a whole. The plugin then
+   asks `query { public { market(id: M) { id } } }`; if that is answered, the chart says "No price
+   history from this service yet." and the page shows the depth chart first; `bad interval` is
+   passed on as the service said it.

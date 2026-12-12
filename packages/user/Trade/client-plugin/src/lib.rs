@@ -14,6 +14,11 @@
 //! - PERSONAL, only with a user signed in, when a market is opened:
 //!   `me(user) { balances poolShares orders(market) }`, once. More
 //!   orders or the history: one request for each press.
+//! - PUBLIC, when the price chart is shown or its interval changed:
+//!   `public { candles trades }`, once; older candles one
+//!   `public { candles(after) }` for each page the chart is moved back;
+//!   and the view asks the newest two again shortly after an interval's
+//!   boundary if a trade came in it (SPEC-PROBLEMS P18).
 //! After those nothing is asked again: every later change comes by an
 //! event and is put over the row it names.
 
@@ -24,7 +29,7 @@ pub mod math;
 pub mod query;
 pub mod wire;
 
-use api::{events, ApiHandler, Entered, History, Mine, MoreLevels, MoreOrders, Receipt, TokenInfo, Waiting, Wallet};
+use api::{events, ApiHandler, Candles, Entered, History, Mine, MoreLevels, MoreOrders, Receipt, TokenInfo, Waiting, Wallet};
 use fold::{Side, State};
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, Error, Notify, Remote, Result};
@@ -126,13 +131,19 @@ pub fn decimal(units: u64, precision: u8) -> String {
 /// (where the node did not say: the newest block an event named, which
 /// the host asks every read to be at least of).
 async fn read(text: String) -> Result<(Value, u32)> {
+    let (body, block) = read_body(text).await?;
+    Ok((query::data(&body)?, block))
+}
+
+/// The same, before the answer is looked into: what the node sent.
+async fn read_body(text: String) -> Result<(Vec<u8>, u32)> {
     let (body, block) = match host::read(text.clone()).await {
         Ok(stamped) => (stamped.body, stamped.block.map(|b| b.number)),
         Err(e) if e.is_unknown_method() => (host::query(text).await?.into_bytes(), None),
         Err(e) => return Err(e),
     };
     let head = with(|s| s.state.head);
-    Ok((query::data(&body)?, block.unwrap_or(head)))
+    Ok((body, block.unwrap_or(head)))
 }
 
 fn put_markets(session: &mut Session, list: &Value, block: u32) {
@@ -369,6 +380,45 @@ impl ApiHandler for Trade {
             let all = s.state.levels(side);
             MoreLevels { levels: all.into_iter().skip(from).collect(), more: s.state.book[side as usize].more }
         }))
+    }
+
+    async fn candles(&self, market: u32, interval: u32, first: u32, after: String) -> Result<Candles> {
+        own_view_only()?;
+        start();
+        let newest = after.is_empty();
+        let asked = match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
+            Ok((body, block)) => query::data(&body).map(|data| (data, block)),
+            Err(refused) => Err(refused),
+        };
+        let (data, block) = match asked {
+            Ok(read) => read,
+            // The standard's own refusal (an interval that is not one of the four).
+            Err(refused) if refused.to_string().contains("bad interval") => return Err(refused),
+            // Anything else: if the service answers its smallest public question it is there and has no
+            // `candles` (a build from before Amendment 11), which is said as that and is no failure.
+            Err(refused) => {
+                return match read(query::probe(market)).await {
+                    Ok((_, block)) => Ok(Candles { block, unavailable: true, ..Candles::default() }),
+                    Err(_) => Err(refused),
+                }
+            }
+        };
+        let public = &data["public"];
+        let (nodes, more, cursor) = query::connection(&public["candles"]);
+        let rows: Vec<api::Candle> = nodes.into_iter().map(query::candle_of).collect();
+        // The trades that came by events and that the index had not taken when it answered (it trails by a block).
+        let pending = if newest {
+            let (listed, _, _) = query::connection(&public["trades"]);
+            let listed: Vec<api::Trade> = listed.into_iter().map(query::trade_of).collect();
+            with(|s| {
+                let recent = s.state.recent_trades(market, block.saturating_sub(fold::INDEX_LAG));
+                let same = |a: &api::Trade, b: &api::Trade| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() };
+                (recent.len() - fold::within(&listed, &recent, same)) as u32
+            })
+        } else {
+            0
+        };
+        Ok(Candles { block, rows, next: if more { cursor } else { String::new() }, pending, unavailable: false })
     }
 
     async fn mine(&self, market: u32) -> Result<Mine> {

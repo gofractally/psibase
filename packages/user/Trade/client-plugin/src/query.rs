@@ -22,6 +22,7 @@ const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
 const MARKET: &str = "id base quote poolBase poolQuote shares feeBase feeQuote";
 const LEVEL: &str = "m x generation remaining shares acc";
 const TRADE: &str = "market side base quote fee poolBase legs";
+const CANDLE: &str = "start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades";
 const ORDER_BEFORE_G3: &str = "id market side m x generation shares acc0 taken remaining claimable";
 
 thread_local! {
@@ -58,6 +59,20 @@ pub fn market(id: u32) -> String {
 
 pub fn levels(market: u32, side: u8, cursor: &str) -> String {
     format!("query {{ public {{ levels(market: {market}, side: {side}, first: {LEVELS_PAGE}{}) {{ edges {{ node {{ {LEVEL} }} }} {PAGE_INFO} }} }} }}", after(cursor))
+}
+
+/// Candles of an interval, newest first (Amendment 11, C1). `with_trades`:
+/// the newest trades in the same answer, read from the same index at the
+/// same moment, so that the events the index has not taken yet can be
+/// told (`fold::within`).
+pub fn candles(market: u32, interval: u32, first: u32, cursor: &str, with_trades: bool) -> String {
+    let trades = if with_trades { format!(" trades(market: {market}, first: {TRADES_PAGE}) {{ edges {{ node {{ {TRADE} }} }} {PAGE_INFO} }}") } else { String::new() };
+    format!("query {{ public {{ candles(market: {market}, interval: {interval}, first: {first}{}) {{ edges {{ node {{ {CANDLE} }} }} {PAGE_INFO} }}{trades} }} }}", after(cursor))
+}
+
+/// The smallest public question there is: whether the service answers at all.
+pub fn probe(market: u32) -> String {
+    format!("query {{ public {{ market(id: {market}) {{ id }} }} }}")
 }
 
 // ---- personal ----
@@ -202,6 +217,24 @@ pub fn level_of(v: &Value) -> BookRow {
 pub fn trade_of(v: &Value) -> crate::api::Trade {
     let text = |name: &str| n64(&v[name]).to_string();
     crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: 0 }
+}
+
+pub fn candle_of(v: &Value) -> crate::api::Candle {
+    let text = |name: &str| n64(&v[name]).to_string();
+    crate::api::Candle {
+        start: n64(&v["start"]) as u32,
+        open_quote: text("openQuote"),
+        open_base: text("openBase"),
+        high_quote: text("highQuote"),
+        high_base: text("highBase"),
+        low_quote: text("lowQuote"),
+        low_base: text("lowBase"),
+        close_quote: text("closeQuote"),
+        close_base: text("closeBase"),
+        volume_base: text("volumeBase"),
+        volume_quote: text("volumeQuote"),
+        trades: n64(&v["trades"]).min(u32::MAX as u64) as u32,
+    }
 }
 
 pub fn order_of(v: &Value, market: u32) -> Held {

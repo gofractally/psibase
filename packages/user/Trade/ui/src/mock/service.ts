@@ -4,6 +4,7 @@
 // names. For developing and measuring the page with no chain. It is not
 // in the production bundle (src/main.tsx loads it only in the `mock`
 // mode) and it is not a reference: the service builders' text decides.
+import { type Candle, INTERVALS, foldTrade } from "../lib/candles";
 import { type Price, baseFor, ceilDiv, earnedOf, fee, priceKey, quoteCeil, quoteFloor, remainingOf } from "../lib/num";
 
 export const MIN_ORDER = 10000n;
@@ -64,6 +65,12 @@ export class MockService {
     private before = new Map<string, bigint>();
     private listeners: ((block: number, events: ServiceEvent[]) => void)[] = [];
     requests = { public: 0, personal: 0 };
+    /** A block's time, in whole seconds: every event of an action is of that block (Amendment 11, note 2). */
+    clock: () => number = () => Math.floor(Date.now() / 1000);
+    /** Every trade with its block and its block's time, oldest first: what the index service keeps the candles from. */
+    log: { market: number; block: number; time: number; base: bigint; quote: bigint }[] = [];
+    /** How many blocks the index answers behind the chain (C3: one; 0 here unless a test sets it). */
+    indexLag = 0;
 
     onBlock(listener: (block: number, events: ServiceEvent[]) => void) {
         this.listeners.push(listener);
@@ -136,7 +143,10 @@ export class MockService {
                 if (now !== was) this.out.push({ name: "balanceChanged", account: who, token: Number(token), amount: now });
             }
             for (const e of this.out) {
-                if (e.name === "traded") this.trades.set(e.market, [e, ...(this.trades.get(e.market) ?? [])]);
+                if (e.name === "traded") {
+                    this.trades.set(e.market, [e, ...(this.trades.get(e.market) ?? [])]);
+                    this.log.push({ market: e.market, block: this.block + 1, time: this.clock(), base: e.base, quote: e.quote });
+                }
                 if (e.name === "activity") this.history.set(e.account, [e, ...(this.history.get(e.account) ?? [])]);
             }
             this.block += 1;
@@ -506,6 +516,57 @@ export class MockService {
         trades: (market: number, first: number, after?: string | null) =>
             page((this.trades.get(market) ?? []).map((e) => (e.name === "traded" ? { market: e.market, side: e.side, base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), poolBase: e.poolBase.toString(), legs: e.legs } : null)), first, after),
     };
+    /** How many trades of a market the index has not taken yet (they are in blocks it trails by). */
+    notIndexed(market: number): number {
+        return this.log.filter((t) => t.market === market && t.block > this.block - this.indexLag).length;
+    }
+    /**
+     * Amendment 11, C1: `public { candles(market, interval, first, after) }`, newest first. An interval other than the
+     * four is the query error `bad interval`; a market that does not exist is an empty page. Kept as the index service
+     * keeps them: each trade folded in as it is taken, in emission order, by its block's time.
+     */
+    candles(market: number, interval: number, first: number, after?: string | null) {
+        this.requests.public++;
+        if (!(INTERVALS as readonly number[]).includes(interval)) throw new Error("bad interval");
+        const rows: Candle[] = [];
+        for (const t of this.log) if (t.market === market && t.block <= this.block - this.indexLag) foldTrade(rows, interval, t.time, t.base, t.quote);
+        const text = rows.reverse().map((c) => ({
+            start: c.start,
+            openQuote: `${c.openQuote}`,
+            openBase: `${c.openBase}`,
+            highQuote: `${c.highQuote}`,
+            highBase: `${c.highBase}`,
+            lowQuote: `${c.lowQuote}`,
+            lowBase: `${c.lowBase}`,
+            closeQuote: `${c.closeQuote}`,
+            closeBase: `${c.closeBase}`,
+            volumeBase: `${c.volumeBase}`,
+            volumeQuote: `${c.volumeQuote}`,
+            trades: c.trades,
+        }));
+        return page(text, Math.min(first, 100), after);
+    }
+    /**
+     * A past to look at: `count` candles' worth of trades at `interval` seconds, ending now, with a gap of two hours
+     * here and there (no trade, so no candle). Not actions: only the log the candles are kept from.
+     */
+    seedHistory(market: number, count: number, interval = 60) {
+        const now = this.clock();
+        const past: MockService["log"] = [];
+        let time = now - (now % interval) - interval;
+        let price = 100;
+        for (let i = 0; i < count; i++) {
+            const trades = 1 + ((i * 7) % 4);
+            for (let k = 0; k < trades; k++) {
+                price = Math.max(80, Math.min(125, price + Math.sin(i * 0.37 + k) * 0.22 + (((i * 31 + k * 17) % 11) - 5) * 0.03));
+                const base = BigInt(20_000 + ((i * 13 + k * 29) % 40) * 9_000);
+                past.push({ market, block: 0, time: time + interval - 1 - k * Math.max(1, Math.floor(interval / 5)), base, quote: BigInt(Math.round(Number(base) * price)) });
+            }
+            time -= i % 37 === 36 ? 7200 + interval : interval;
+        }
+        past.sort((a, b) => a.time - b.time);
+        this.log = [...past, ...this.log];
+    }
     private marketRow(m: MarketState) {
         return { id: m.id, base: m.base, quote: m.quote, poolBase: m.x.toString(), poolQuote: m.y.toString(), shares: m.t.toString(), feeBase: m.fx.toString(), feeQuote: m.fy.toString() };
     }

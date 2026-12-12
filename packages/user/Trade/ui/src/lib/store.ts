@@ -14,6 +14,7 @@
 //   does it, off this thread where the browser has shared workers, for
 //   the orders of the level that changed only), so there is no
 //   arithmetic here at all: amounts stay text until a row is on screen.
+import type { Series } from "./candles";
 import { priceKey } from "./num";
 import type { Activity, Delta, Entered, Level, Market, Mine, Order, TokenInfo, Trade } from "./plugin";
 import { idOf } from "./plugin";
@@ -51,6 +52,8 @@ export type Dirty = {
     orders: number[];
     ordersMoved: boolean;
     trades: boolean;
+    /** The candles of the series that is watched changed (a trade was folded, or an answer came). */
+    candles: boolean;
     pool: boolean;
     funds: boolean;
     markets: boolean;
@@ -59,7 +62,7 @@ export type Dirty = {
 
 const MOST_DIRTY = 256;
 export const MOST_TRADES = 200;
-const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, pool: false, funds: false, markets: false, activity: false });
+const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, candles: false, pool: false, funds: false, markets: false, activity: false });
 
 const afterIndex = (ids: number[], id: number): number => {
     let low = 0;
@@ -95,6 +98,10 @@ export class Store {
     /** The user's newest history rows that came by events, newest first. */
     activity: Activity[] = [];
     ownLoaded = false;
+    /** The candles the price chart shows (one market, one interval), or none: each `traded` event is folded into them. */
+    series: Series | null = null;
+    /** One more at every `setEntered`: what was read for the market before is to be read again. */
+    entered = 0;
 
     dirty: Dirty = clean();
     /** Counts for the report: events applied and rows written. */
@@ -128,6 +135,11 @@ export class Store {
         for (const level of e.bids) this.addLevel(this.sides[0], level);
         for (const level of e.asks) this.addLevel(this.sides[1], level);
         this.trades = e.trades.slice(0, MOST_TRADES);
+        // (A trade the plugin joined from its events of the last blocks: it arrived about now.)
+        const now = this.clock();
+        for (const t of this.trades) if (t.block > 0 && t.at === undefined) t.at = now;
+        this.entered += 1;
+        this.series = null;
         this.everything();
     }
 
@@ -181,10 +193,16 @@ export class Store {
         side.rows.set(key, { key, m: level.m, x: level.x, generation: level.generation, remaining: level.remaining });
     }
 
+    /** The watched series changed by an answer (not by an event): its chart is told in the next frame. */
+    candlesChanged() {
+        this.dirty.candles = true;
+        this.schedule();
+    }
+
     private everything() {
         const d = this.dirty;
         d.levelsMoved = [true, true];
-        d.ordersMoved = d.trades = d.pool = d.funds = d.markets = d.activity = true;
+        d.ordersMoved = d.trades = d.candles = d.pool = d.funds = d.markets = d.activity = true;
         this.schedule();
     }
 
@@ -241,6 +259,11 @@ export class Store {
                 if (trades[i].market !== this.marketId) continue;
                 trades[i].at = now;
                 this.trades.unshift(trades[i]);
+                // Amendment 11, C3: into the newest candle of the interval shown. Nothing is asked and nothing drawn here.
+                if (this.series !== null) {
+                    this.series.fold(trades[i], Math.floor(now / 1000));
+                    d.candles = true;
+                }
             }
             if (this.trades.length > MOST_TRADES) this.trades.length = MOST_TRADES;
             d.trades = true;

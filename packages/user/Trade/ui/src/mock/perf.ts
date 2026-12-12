@@ -11,7 +11,9 @@
 // Performance API as `trade:apply`) and then drawn by ONE `flush` (what
 // the animation frame runs: `trade:flush`).
 import type { DepthChart } from "../components/depth-chart";
-import type { Delta, Entered, Level, Mine, Order } from "../lib/plugin";
+import type { PriceChart } from "../components/price-chart";
+import { Series } from "../lib/candles";
+import type { Candle, Delta, Entered, Level, Mine, Order } from "../lib/plugin";
 import { Store } from "../lib/store";
 import { writes } from "../lib/vlist";
 
@@ -169,13 +171,14 @@ const timed = (runs: number, once: () => void): number => {
     return Math.round(((performance.now() - a) / runs) * 1000 * 10) / 10;
 };
 
-export const measureCharts = (levels = [100, 5000]): ChartMeasured[] => {
+export const measureCharts = (levels = [100, 5000], candles = [200, 2000]): ChartMeasured[] => {
     const store = Store.last!;
     const frame = store.frame;
     store.frame = () => undefined;
     const out: ChartMeasured[] = [];
     const depth = (document.querySelector("#depth-chart") as (HTMLCanvasElement & { chart?: DepthChart }) | null)?.chart;
-    if (depth) {
+    // (Only the chart that is on screen: one that is not is never drawn, so there is nothing to time.)
+    if (depth?.visible) {
         const was = depth.percent;
         for (const held of levels) {
             fill(held);
@@ -187,6 +190,38 @@ export const measureCharts = (levels = [100, 5000]): ChartMeasured[] => {
             }
         }
         depth.percent = was;
+    }
+    const price = (document.querySelector("#price-chart") as (HTMLCanvasElement & { chart?: PriceChart }) | null)?.chart;
+    if (price?.visible) {
+        const kept = store.series;
+        const [count, skip] = [price.count, price.skip];
+        for (const held of candles) {
+            const series = (store.series = new Series(1, 60));
+            const rows: Candle[] = [];
+            const end = Math.floor(Date.now() / 60000) * 60;
+            for (let i = 0; i < held; i++) {
+                const p = 1000 + Math.round(Math.sin(i * 0.21) * 40) + (i % 7);
+                rows.push({ start: end - i * 60 - (i > held / 2 ? 7200 : 0), open_quote: `${p * 1000}`, open_base: "1000", high_quote: `${(p + 9) * 1000}`, high_base: "1000", low_quote: `${(p - 8) * 1000}`, low_base: "1000", close_quote: `${(p + (i % 3) - 1) * 1000}`, close_base: "1000", volume_base: `${50_000 + ((i * 37) % 90) * 1000}`, volume_quote: "1", trades: 3 });
+            }
+            series.takeNewest(rows, "", [], end);
+            for (const n of [60, 100]) {
+                price.count = n;
+                price.skip = 0;
+                out.push({ chart: "price", held, window: `${n} candles on screen`, note: "drawn again (a trade was folded, or the pointer moved)", drawUs: timed(300, () => ((price.dirty = true), price.paint())) });
+            }
+            price.all = true;
+            out.push({ chart: "price", held, window: `all ${held} on screen (not offered: the page shows at most 100)`, note: "drawn again", drawUs: timed(100, () => ((price.dirty = true), price.paint())) });
+            price.all = false;
+            // One `traded` event: the handler's whole work for it (the trade into the list, and folded into the newest candle).
+            let n = 0;
+            const one = (): Delta => ({ block: 10 + n, markets: [], levels: [], trades: [{ market: 1, side: n & 1, base: `${10_000 + (n % 50)}`, quote: `${10_000_000 + (n++ % 977) * 100}`, fee: "10", pool_base: "0", legs: 1, block: 10 + n }], balances: [], shares: [], orders: [], activity: [] });
+            out.push({ chart: "price", held, window: "-", note: "ONE traded event applied by the handler: listed and folded into the newest candle (no drawing)", drawUs: timed(20000, () => store.applyDelta(one())) });
+            store.series = null;
+            out.push({ chart: "price", held, window: "-", note: "the same event with no candles watched (the trade listed only): the fold is the difference", drawUs: timed(20000, () => store.applyDelta(one())) });
+        }
+        store.series = kept;
+        [price.count, price.skip] = [count, skip];
+        price.dirty = true;
     }
     store.frame = frame;
     return out;

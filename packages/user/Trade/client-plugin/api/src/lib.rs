@@ -83,6 +83,41 @@ pub struct Trade {
     pub block: u32,
 }
 
+/// A candle of one interval (the standard's Amendment 11, C1). Each of
+/// the four prices is the (quote, base) pair of the trade that set it: a
+/// price is `quote / base`, compared by cross-multiplication. `start`:
+/// seconds since 1970, a multiple of the interval.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Candle {
+    pub start: u32,
+    pub open_quote: String,
+    pub open_base: String,
+    pub high_quote: String,
+    pub high_base: String,
+    pub low_quote: String,
+    pub low_base: String,
+    pub close_quote: String,
+    pub close_base: String,
+    pub volume_base: String,
+    pub volume_quote: String,
+    pub trades: u32,
+}
+
+/// A page of candles, newest first, as of `block`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Candles {
+    pub block: u32,
+    pub rows: Vec<Candle>,
+    /// The cursor to ask older candles with; empty: there are none.
+    pub next: String,
+    /// Of the newest page only: how many of the newest trades that came
+    /// by events are NOT in these candles yet (the index trails the
+    /// events by a block). The view folds those onto the answer.
+    pub pending: u32,
+    /// This build of the service has no `candles` query.
+    pub unavailable: bool,
+}
+
 /// What the service holds for the user of one token. "0": none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Balance {
@@ -237,6 +272,11 @@ interface! {
         fn token(id: u32) -> TokenInfo;
         /// The next levels of a side of the open market (0 bid, 1 ask).
         fn more_levels(side: u8) -> MoreLevels;
+        /// Candles of a market at an interval of 60, 300, 3600 or 86400
+        /// seconds, newest first: at most `first` (1 to 100) after the
+        /// cursor `after` (empty: the newest). Asked once for a series;
+        /// the view then folds each trade of `block(delta)` itself.
+        fn candles(market: u32, interval: u32, first: u32, after: String) -> Candles;
 
         // ---- personal: the signed-in user's own ----
 

@@ -195,3 +195,33 @@ fn a_list_read_one_block_late_neither_loses_nor_doubles_a_row() {
     let recent = s.recent_trades(1, 12);
     assert_eq!(recent.iter().map(|t| t.base.as_str()).collect::<Vec<_>>(), ["4", "3", "2"]);
 }
+
+#[test]
+fn the_trades_the_index_has_not_taken_are_counted_for_the_candles() {
+    use trade_client_plugin::fold::within;
+    // Events of the last blocks, newest first; the index's list, newest first.
+    let recent = ["d", "c", "b"];
+    assert_eq!(recent.len() - within(&["d", "c", "b", "a"], &recent, |x, y| x == y), 0);
+    assert_eq!(recent.len() - within(&["c", "b", "a"], &recent, |x, y| x == y), 1);
+    assert_eq!(recent.len() - within(&["a"], &recent, |x, y| x == y), 3);
+    assert_eq!(within(&["a"], &[] as &[&str], |x, y| x == y), 0);
+}
+
+#[test]
+fn the_candles_question_and_its_answer() {
+    use trade_client_plugin::query;
+    let text = query::candles(3, 300, 100, "", true);
+    assert_eq!(
+        text,
+        "query { public { candles(market: 3, interval: 300, first: 100) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: 3, first: 30) { edges { node { market side base quote fee poolBase legs } } pageInfo { hasNextPage endCursor } } } }"
+    );
+    assert_eq!(query::candles(3, 60, 2, "c9", false), "query { public { candles(market: 3, interval: 60, first: 2, after: \"c9\") { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } } }");
+    // A number or a decimal string for any integer (W4); a u64 above 2^53 keeps its digits.
+    let data = query::data(br#"{"data":{"public":{"candles":{"edges":[{"node":{"start":1797091500,"openQuote":"1000","openBase":10,"highQuote":18446744073709551615,"highBase":"3","lowQuote":693,"lowBase":7,"closeQuote":2010,"closeBase":20,"volumeBase":"18446744073709551615","volumeQuote":4006,"trades":4294967295}}],"pageInfo":{"hasNextPage":true,"endCursor":"x"}}}}}"#).unwrap();
+    let (nodes, more, cursor) = query::connection(&data["public"]["candles"]);
+    let c = query::candle_of(nodes[0]);
+    assert!(more && cursor == "x");
+    assert_eq!((c.start, c.trades), (1797091500, u32::MAX));
+    assert_eq!((c.open_quote.as_str(), c.open_base.as_str(), c.high_quote.as_str(), c.high_base.as_str()), ("1000", "10", "18446744073709551615", "3"));
+    assert_eq!((c.low_quote.as_str(), c.close_base.as_str(), c.volume_base.as_str(), c.volume_quote.as_str()), ("693", "20", "18446744073709551615", "4006"));
+}

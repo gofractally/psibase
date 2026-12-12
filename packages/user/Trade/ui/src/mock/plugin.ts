@@ -35,6 +35,8 @@ export class MockPlugin implements TradePlugin {
     /** What a refusal of the wallet looks like once, for the deposit ticket's test. */
     walletAsksOnce = false;
     walletGranted = false;
+    /** As against a build of the service from before Amendment 11: no `candles` query. */
+    noCandles = false;
 
     constructor(readonly service: MockService) {
         service.onBlock((block, events) => this.message(block, events));
@@ -227,6 +229,13 @@ export class MockPlugin implements TradePlugin {
                 const m = s.markets[id - 1];
                 return answer({ block: s.block, markets: list, more_markets: false, market: id, tokens: TOKENS.filter((t) => t.id === m.base || t.id === m.quote), bids: bids.rows, more_bids: bids.more, asks: asks.rows, more_asks: asks.more, trades } satisfies Entered);
             }
+            case "candles": {
+                // (As the real plugin: a service with no `candles` query is said so, not thrown.)
+                if (this.noCandles) return answer({ block: s.block, rows: [], next: "", pending: 0, unavailable: true });
+                const page = s.candles(a.market as number, a.interval as number, a.first as number, (a.after as string) || null);
+                const rows = page.edges.map(({ node: c }) => ({ start: c.start, open_quote: c.openQuote, open_base: c.openBase, high_quote: c.highQuote, high_base: c.highBase, low_quote: c.lowQuote, low_base: c.lowBase, close_quote: c.closeQuote, close_base: c.closeBase, volume_base: c.volumeBase, volume_quote: c.volumeQuote, trades: c.trades }));
+                return answer({ block: s.block, rows, next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "", pending: (a.after as string) ? 0 : s.notIndexed(a.market as number), unavailable: false });
+            }
             case "more_levels": {
                 const side = (a.side as number) & 1;
                 const page = this.levelsOf(this.market, side, this.cursors[side]);
@@ -307,7 +316,7 @@ export class MockPlugin implements TradePlugin {
 }
 
 /** A chain to look at: one market, a ladder on each side, makers and a taker. */
-export const seeded = (levels = 12): MockPlugin => {
+export const seeded = (levels = 12, history = 0): MockPlugin => {
     const s = new MockService();
     for (const who of ["alice", "bob", "carol"]) {
         s.fund(who, 1, 10n ** 12n);
@@ -324,6 +333,7 @@ export const seeded = (levels = 12): MockPlugin => {
     s.place("alice", 1, 0, 798, -3, 30_000_000n);
     s.take("carol", 1, 0, 700_000n, null, false);
     s.take("carol", 1, 1, 150_000n, null, false);
+    if (history > 0) s.seedHistory(1, history);
     return new MockPlugin(s);
 };
 

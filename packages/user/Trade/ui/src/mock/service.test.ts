@@ -93,3 +93,57 @@ describe("the mock service gives the text's pinned numbers", () => {
         expect(s.balance("bob", 2)).toBe(10n ** 15n + 20_025_000n);
     });
 });
+
+describe("the mock's candles (Amendment 11, C1)", () => {
+    const traded = () => {
+        const { s } = setup();
+        let now = 1_000_000_030;
+        s.clock = () => now;
+        s.create("alice", 1, 2, 1_000_000_000n, 100_000_000_000n);
+        s.take("carol", 1, 0, 100_000n, null, false);
+        now += 20; // the same minute
+        s.take("carol", 1, 0, 200_000n, null, false);
+        now += 30; // exactly on the next minute's boundary: the new candle
+        s.take("carol", 1, 1, 50_000n, null, false);
+        now += 7200; // two hours with no trade: no candle
+        s.take("carol", 1, 0, 10_000n, null, false);
+        return { s };
+    };
+    it("one candle for each interval that had a trade, newest first, the pairs of the trades that set them", () => {
+        const { s } = traded();
+        const rows = s.candles(1, 60, 100).edges.map((e) => e.node);
+        expect(rows.map((c) => [c.start, c.trades])).toEqual([[1_000_007_280, 1], [1_000_000_080, 1], [1_000_000_020, 2]]);
+        const first = rows[2];
+        const [a, b] = s.log;
+        expect([first.openQuote, first.openBase, first.closeQuote, first.closeBase]).toEqual([`${a.quote}`, `${a.base}`, `${b.quote}`, `${b.base}`]);
+        // A buy moves the pool's price up: the second buy is the high, the first the low.
+        expect([first.highQuote, first.lowQuote]).toEqual([`${b.quote}`, `${a.quote}`]);
+        expect(first.volumeBase).toBe("300000");
+        expect(first.volumeQuote).toBe(`${a.quote + b.quote}`);
+    });
+    it("a day is a UTC day; an hour holds its minutes", () => {
+        const { s } = traded();
+        expect(s.candles(1, 3600, 100).edges.map((e) => [e.node.start, e.node.trades])).toEqual([[1_000_004_400, 1], [999_997_200, 3]]);
+        expect(s.candles(1, 86400, 100).edges.map((e) => [e.node.start % 86400, e.node.trades])).toEqual([[0, 4]]);
+    });
+    it("another interval is the error `bad interval`; a market that does not exist is an empty page", () => {
+        const { s } = traded();
+        expect(() => s.candles(1, 61, 100)).toThrow("bad interval");
+        expect(s.candles(9, 60, 100).edges).toEqual([]);
+    });
+    it("is paged by first and after, older candles after the cursor", () => {
+        const { s } = traded();
+        const one = s.candles(1, 60, 2);
+        expect(one.edges.map((e) => e.node.start)).toEqual([1_000_007_280, 1_000_000_080]);
+        expect(one.pageInfo.hasNextPage).toBe(true);
+        const two = s.candles(1, 60, 2, one.pageInfo.endCursor);
+        expect(two.edges.map((e) => e.node.start)).toEqual([1_000_000_020]);
+        expect(two.pageInfo.hasNextPage).toBe(false);
+    });
+    it("an index a block behind answers without the newest block's trade, and says how many it lacks", () => {
+        const { s } = traded();
+        s.indexLag = 1;
+        expect(s.candles(1, 60, 100).edges.map((e) => e.node.start)).toEqual([1_000_000_080, 1_000_000_020]);
+        expect(s.notIndexed(1)).toBe(1);
+    });
+});
