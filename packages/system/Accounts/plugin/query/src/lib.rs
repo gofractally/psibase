@@ -32,6 +32,14 @@ struct Data {
 }
 
 fn lookup_account(name: String) -> Result<Option<Account>, Error> {
+    Ok(lookup_row(name)?.map(|acct_val| Account {
+        account_num: acct_val.accountNum.to_string(),
+        auth_service: acct_val.authService.to_string(),
+        auth_sequence: acct_val.authSequence,
+    }))
+}
+
+fn lookup_row(name: String) -> Result<Option<AccountsService::Account>, Error> {
     let acct_num = AccountNumber::from_exact(&name)
         .map_err(|err| ErrorType::InvalidAccountName(err.to_string()))?;
 
@@ -45,14 +53,7 @@ fn lookup_account(name: String) -> Result<Option<Account>, Error> {
     let response_root = serde_json::from_str::<ResponseRoot>(&response_str)
         .map_err(|e| ErrorType::QueryError(e.to_string()))?;
 
-    match response_root.data.getAccount {
-        Some(acct_val) => Ok(Some(Account {
-            account_num: acct_val.accountNum.to_string(),
-            auth_service: acct_val.authService.to_string(),
-            auth_sequence: acct_val.authSequence,
-        })),
-        None => Ok(None),
-    }
+    Ok(response_root.data.getAccount)
 }
 
 fn generate_account(prefix: Option<String>) -> Result<String, Error> {
@@ -103,6 +104,10 @@ fn generate_account(prefix: Option<String>) -> Result<String, Error> {
 impl API for AccountsQuery {
     fn get_account(name: String) -> Result<Option<Account>, Error> {
         lookup_account(name)
+    }
+
+    fn get_tx_sequence(name: String) -> Result<Option<u32>, Error> {
+        Ok(lookup_row(name)?.map(|row| row.txSequence))
     }
 
     fn gen_rand_account(prefix: Option<String>) -> Result<String, Error> {

@@ -19,6 +19,13 @@ interface api {
     /// - [Error] InvalidAccountName - The account name is not a valid psibase account name
     get-account: func(name: string) -> result<option<account>, error>;
 
+    /// The sequence of the account's last sequenced transaction, as the
+    /// chain has it now (gofractally/psibase#2512): 0 if it has sent none.
+    /// What a signer reads after the chain refused a transaction for its
+    /// sequence, and at no other time: a transaction is signed without it.
+    /// - None - The account name is valid but has not been created
+    get-tx-sequence: func(name: string) -> result<option<u32>, error>;
+
     /// Generates a random account number not in use on the network
     /// Supports optional prefix of up to 9 chars, must not start with "x-"
     gen-rand-account: func(prefix: option<string>) -> result<string, error>;
