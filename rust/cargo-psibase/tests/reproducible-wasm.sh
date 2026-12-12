@@ -42,6 +42,10 @@ else
     sum() { shasum -a 256 "$1" | cut -c1-64; }
 fi
 
+# A crate that cannot be given a path-free value stops the build here; in an
+# ordinary build it is a warning (rustc_wrapper.rs).
+export PSIBASE_RUSTC_WRAPPER_STRICT=1
+
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 first=$work/a
