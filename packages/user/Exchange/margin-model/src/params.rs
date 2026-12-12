@@ -1,0 +1,181 @@
+//! Every number the design note has not fixed, and every rule it marks as
+//! unconfirmed, is a field here. Nothing of the kind is a constant in the model.
+
+/// Where the band's edge lies (note section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandEdge {
+    /// The worst position's ratio taken as a price (the author's recommendation).
+    RMin,
+    /// The price at which a cover of all debt against the relay alone would end.
+    RelayCover,
+}
+/// How the lenders' part of interest is shared inside the band (section 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayRule {
+    /// In proportion to size; the far edge earns the same per unit as the best price.
+    BySize,
+    /// Only the orders nearest the price, up to the amount lent by orders.
+    NearestFirst,
+}
+/// Which bound decides the covers when a redemption takes effect (section 4a; review r3 D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedemptionBound {
+    /// Relay plus band, as every other cover.
+    Maintenance,
+    /// The relay alone, as section 4a's arithmetic is written.
+    RelayOnly,
+}
+/// What reserves a redemption is paid from (section 4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedemptionPay {
+    /// A share of the reserves as they stood before the covers of the same step.
+    OpeningReserves,
+    /// A share of the reserves after those covers.
+    AfterCovers,
+}
+/// What happens when both debt sides have levels to cover (review r3 C2).
+/// The owner ruled `Crossed` ("crossing is fair"); the other two are kept
+/// only so that the property test can show what they would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideRule {
+    /// Both sides' worst levels are taken together and the two covers are
+    /// crossed against each other at the opening spot price; only the rest
+    /// is bought from the market.
+    Crossed,
+    QuoteFirst,
+    BaseFirst,
+}
+/// Which failing levels a round of the planner adds to the batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanSearch {
+    /// Every level below its bound (the owner: none is spared by the order of visiting).
+    All,
+    /// One at a time; kept to show what order of visiting would change.
+    WorstFirst,
+    BestFirst,
+}
+
+/// The form of the cap on one gap's interest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapForm {
+    /// Growth at most 1/(1 - d + d^2), d = SD/Y: the worst case of all debt
+    /// in one level exactly at the bound. Constant time; may cap early.
+    Formula,
+    /// Growth at most r*Y^2/(K + r*Y*SD) for the actual worst level's ratio r:
+    /// the point at which that level just pays a cover of all debt.
+    BreakEven,
+    /// No cap. Not a design option (the owner ruled the cap); kept so the
+    /// test can show the smallest gap that then produces a shortfall.
+    Off,
+}
+
+pub const PPM: u128 = 1_000_000;
+pub const YEAR: u128 = 31_536_000;
+
+/// A yearly rate in parts per million as the stored per-second rate (scale 2^64).
+pub const fn per_year(ppm: u64) -> u128 {
+    ((ppm as u128) << 64) / (PPM * YEAR)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Params {
+    // ---- the grid ----
+    /// The grid's base is 1 + tick_num/tick_den. Tick i is base^i.
+    pub tick_num: u64,
+    pub tick_den: u64,
+    /// Ticks run from -ticks to +ticks.
+    pub ticks: i32,
+    /// Ratio levels sit on every `ratio_stride`-th tick of the same grid.
+    pub ratio_stride: i32,
+    /// Hard caps (review r3 C4): occupied ratio levels per debt side, price levels per book side.
+    pub max_ratio_levels: usize,
+    pub max_price_levels: usize,
+    /// Least order and least borrow, in atoms.
+    pub min_order: u64,
+    pub min_borrow: u64,
+    // ---- the rate (section 9) ----
+    pub rate_period: u64,
+    pub rate_gain_ppm: u64,
+    pub rate_max_step_ppm: u64,
+    pub rate_floor: u128,
+    pub rate_ceiling: u128,
+    pub rate_initial: u128,
+    /// d* = 1 - 1/sqrt(m*), in parts per million. 105,573 for m* = 1.25.
+    pub util_target_ppm: u64,
+    /// Most rate steps one catch-up takes (the note says the count is bounded;
+    /// it is only when this cap exists: see the decisions list).
+    pub max_catchup_steps: u64,
+    // ---- interest and equity ----
+    /// Relay equity's cut of all interest.
+    pub equity_cut_ppm: u64,
+    pub redemption_delay: u64,
+    /// Relay shares locked for good at genesis so the relay never empties.
+    pub min_equity_lock: u64,
+    // ---- switches: rules not confirmed by the owner ----
+    pub band_edge: BandEdge,
+    pub pay_rule: PayRule,
+    pub redemption_bound: RedemptionBound,
+    pub redemption_pay: RedemptionPay,
+    pub side_rule: SideRule,
+    pub plan_search: PlanSearch,
+    /// Whether the part of two covers that is crossed pays the taker fee.
+    pub fee_on_crossed: bool,
+    /// One gap's interest is capped at the break-even point (owner); the
+    /// excess is not charged. Which form of the cap is a choice.
+    pub interest_cap: CapForm,
+    /// Section 8 sets the rate before the step's covers. True moves it after.
+    pub rate_after_covers: bool,
+    /// The taker's fee on every trade and every cover's market order
+    /// (section 7a, owner). All of it goes to relay equity.
+    pub taker_fee_ppm: u64,
+    /// Displacement (section 0): the positions an action puts below
+    /// maintenance are charged spot as it stood, the causer pays the rest.
+    /// For a BORROW this is the owner's rule and not a switch. This switch
+    /// is the same rule for collateral withdrawals, cancels and any other
+    /// action of an account that is not a trade.
+    pub displacer_pays: bool,
+    /// In a displacement the fee on the cover is part of what the displacer
+    /// pays (the author's reading). False: the displaced bear it.
+    pub displacer_pays_cover_fee: bool,
+    /// The same for a trade that causes covers.
+    pub displacer_pays_trades: bool,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            tick_num: 1,
+            tick_den: 100,
+            ticks: 700,
+            ratio_stride: 2,
+            max_ratio_levels: 32,
+            max_price_levels: 64,
+            min_order: 100,
+            min_borrow: 100,
+            rate_period: 3600,
+            rate_gain_ppm: 125_000,
+            rate_max_step_ppm: 50_000,
+            rate_floor: per_year(5_000),
+            rate_ceiling: per_year(5_000_000),
+            rate_initial: per_year(50_000),
+            util_target_ppm: 105_573,
+            max_catchup_steps: 512,
+            equity_cut_ppm: 250_000,
+            redemption_delay: 86_400,
+            min_equity_lock: 1_000,
+            band_edge: BandEdge::RMin,
+            pay_rule: PayRule::BySize,
+            redemption_bound: RedemptionBound::Maintenance,
+            redemption_pay: RedemptionPay::OpeningReserves,
+            side_rule: SideRule::Crossed,
+            plan_search: PlanSearch::All,
+            fee_on_crossed: false,
+            interest_cap: CapForm::Formula,
+            rate_after_covers: false,
+            taker_fee_ppm: 1_000,
+            displacer_pays: true,
+            displacer_pays_cover_fee: true,
+            displacer_pays_trades: false,
+        }
+    }
+}

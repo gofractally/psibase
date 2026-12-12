@@ -1,0 +1,1311 @@
+//! The model: one market, exact integers, no floats.
+//!
+//! Tokens are indexed BASE = 0 and QUOTE = 1. A debt side is named by the
+//! token owed: side QUOTE is the longs (base collateral, quote debt), side
+//! BASE the shorts. `book[h]` holds the resting orders whose funds are token
+//! `h`: `book[QUOTE]` the bids, `book[BASE]` the asks. So the orders that lend
+//! to side `d`, and its band, are in `book[d]`.
+//!
+//! Amounts are atoms in u64 (at most 2^40 - 1, as the contract). Debt,
+//! interest claims and every named remainder are kept in atoms * 2^32
+//! ("fp"), so a one-second interest credit does not floor to zero.
+
+use crate::params::*;
+use crate::wide::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub const BASE: usize = 0;
+pub const QUOTE: usize = 1;
+pub const MAX: u64 = (1 << 40) - 1;
+pub const FP: u32 = 32;
+/// Debt shares minted per atom borrowed while the pool's price is 1.
+pub const SHARE_UNIT: u128 = 1 << 16;
+/// A tick's price is an integer over 2^48.
+pub const PRICE_ONE: u128 = 1 << 48;
+pub type Acct = usize;
+
+pub fn tok(t: usize) -> &'static str {
+    if t == BASE {
+        "base"
+    } else {
+        "quote"
+    }
+}
+pub fn ceil_atoms(fp: u128) -> u64 {
+    ((fp + ((1 << FP) - 1)) >> FP) as u64
+}
+fn fp(a: u64) -> u128 {
+    (a as u128) << FP
+}
+
+/// The tick table. Tick i is base^i as an integer over 2^48, by one fixed
+/// recurrence from tick 0 = 2^48: upward p + floor(p*num/den), downward
+/// floor(p*den/(den+num)). The table is a function of the base alone.
+pub fn tick_table(num: u64, den: u64, ticks: i32) -> Vec<u128> {
+    let n = ticks as usize;
+    let mut t = vec![0u128; 2 * n + 1];
+    t[n] = PRICE_ONE;
+    for i in n + 1..=2 * n {
+        t[i] = t[i - 1] + t[i - 1] * num as u128 / den as u128;
+    }
+    for i in (0..n).rev() {
+        t[i] = t[i + 1] * den as u128 / (den + num) as u128;
+    }
+    for i in 1..=2 * n {
+        assert!(t[i] > t[i - 1], "ticks strictly increase");
+    }
+    t
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal(pub &'static str);
+type Res = Result<(), Refusal>;
+fn no(why: &'static str) -> Res {
+    Err(Refusal(why))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Time passes and a new block begins; the next action does the time step.
+    NewBlock { dt: u64 },
+    /// An action that does nothing itself (it carries the time step).
+    Poke { acct: Acct },
+    Trade { acct: Acct, sell: usize, amount: u64, min_out: u64 },
+    /// `hold` is the token the order holds: QUOTE for a bid, BASE for an ask.
+    Post { acct: Acct, hold: usize, tick: i32, amount: u64 },
+    Cancel { acct: Acct, hold: usize, tick: i32 },
+    /// Borrow `amount` of token `debt`; the account's whole position on that
+    /// side then sits at ratio level `level`.
+    Borrow { acct: Acct, debt: usize, amount: u64, level: i32 },
+    /// Repay a part of the account's debt units (1,000,000 = all).
+    Repay { acct: Acct, debt: usize, ppm: u32 },
+    /// Move to another ratio level: up adds collateral, down withdraws it.
+    SetLevel { acct: Acct, debt: usize, level: i32 },
+    AddEquity { acct: Acct, shares: u64 },
+    RequestRedeem { acct: Acct, shares: u64 },
+    CancelRedeem { acct: Acct },
+    TransferShares { acct: Acct, to: Acct, shares: u64 },
+    ClaimInterest { acct: Acct, token: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchLevel {
+    pub tick: i32,
+    pub units: u128,
+    pub debt: u64,
+    pub collateral: u64,
+    pub charge: u64,
+    pub surplus: u64,
+    pub shortfall: u64,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub cause: &'static str,
+    pub side: usize,
+    pub levels: Vec<BatchLevel>,
+    /// Collateral sold and debt bought: the batch's one price is sold / bought.
+    pub sold: u64,
+    pub bought: u64,
+    pub from_relay: u64,
+    pub from_orders: u64,
+    pub crossed: u64,
+    pub written_off: u64,
+    /// What the levels were charged in all, and what the causer paid on top.
+    pub charged: u64,
+    /// The taker fee on the market part of the cover, in the collateral token; it is inside `sold`.
+    pub fee: u64,
+    pub displacer: Option<Acct>,
+    pub displacer_paid: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Interest { side: usize, charged: u128, to_band: u128, to_equity: u128, residual: u128 },
+    /// One gap's interest met a cap: what the rate asked, and both caps (fp).
+    InterestCap { side: usize, debt: u128, asked: u128, formula: u128, break_even: u128 },
+    Rate { side: usize, old: u128, new: u128, periods: u64, steps: u64 },
+    Batch(Batch),
+    /// A loss nobody in the level can pay; `bearer` names who carries it.
+    Loss { token: usize, amount: u64, side: usize, why: &'static str, bearer: &'static str },
+    Redeemed { shares: u64, paid: [u64; 2], fallback: bool },
+    Trade { acct: Acct, sell: usize, amount: u64, fee: u64, out: u64, relay_in: u64, relay_out: u64, book_in: u64, book_out: u64 },
+    Posted { acct: Acct, hold: usize, tick: i32, amount: u64 },
+    Cancelled { acct: Acct, hold: usize, tick: i32, size: u64, refund: u64 },
+    Borrowed { acct: Acct, side: usize, amount: u64, level: i32 },
+    Repaid { acct: Acct, side: usize, paid: u64 },
+    Releveled { acct: Acct, side: usize, from: i32, to: i32 },
+    EquityAdded { acct: Acct, shares: u64, paid: [u64; 2] },
+    RedeemRequested { acct: Acct, shares: u64, hour: u64 },
+    RedeemCancelled { acct: Acct, shares: u64 },
+    SharesMoved { acct: Acct, to: Acct, shares: u64 },
+    InterestClaimed { acct: Acct, token: usize, amount: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct PriceLevel {
+    pub out: u64,
+    pub shares: u128,
+    pub makers: BTreeMap<Acct, u128>,
+}
+impl PriceLevel {
+    pub fn size_of(&self, shares: u128) -> u64 {
+        muldiv(self.out as u128, shares, self.shares) as u64
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct RatioLevel {
+    pub units: u128,
+    pub locked: u64,
+    pub members: BTreeSet<Acct>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pos {
+    pub level: i32,
+    pub units: u128,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debt {
+    /// Total debt, interest included, fp.
+    pub sd: u128,
+    pub shares: u128,
+    /// Per second, scale 2^64.
+    pub rate: u128,
+    pub rate_time: u64,
+    pub levels: BTreeMap<i32, RatioLevel>,
+    pub pos: Vec<Option<Pos>>,
+    // running totals, fp
+    pub cum_charged: u128,
+    pub cum_band: u128,
+    pub cum_equity: u128,
+    pub cum_residual: u128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Market {
+    pub p: Params,
+    pub table: Arc<Vec<u128>>,
+    pub names: Vec<String>,
+    pub now: u64,
+    pub block: u64,
+    pub last_step: u64,
+    pub step_due: bool,
+    /// The curve: reserves and the stored constant.
+    pub res: [u64; 2],
+    pub k: u128,
+    pub eq_total: u64,
+    pub eq: Vec<u64>,
+    pub eq_locked: u64,
+    /// Shares under notice, by the hour they take effect.
+    pub pending: BTreeMap<u64, BTreeMap<Acct, u64>>,
+    pub wallet: Vec<[u64; 2]>,
+    /// Tokens the contract holds. Signed so that a shortage is seen by the
+    /// property test instead of hidden by a refusal.
+    pub cash: [i128; 2],
+    pub supply: [u64; 2],
+    pub book: [BTreeMap<i32, PriceLevel>; 2],
+    pub debt: [Debt; 2],
+    /// Unpaid interest per account and token, fp.
+    pub claims: Vec<[u128; 2]>,
+    pub claims_paid: [u128; 2],
+    // Named accounts, fp, per token.
+    /// Every rounding remainder of debt and interest.
+    pub residual: [u128; 2],
+    /// Relay equity's interest, kept outside the curve.
+    pub equity_interest: [u128; 2],
+    /// What a fill's proceeds leave over when shared among makers.
+    pub fill_dust: [u128; 2],
+    /// What a level's surplus leaves over when shared among members.
+    pub surplus_dust: [u128; 2],
+    /// Shortfalls and written-off debt, carried by relay equity.
+    pub loss: [u128; 2],
+    /// Taker fees: relay equity's, kept outside the curve.
+    pub fees: [u128; 2],
+    pub events: Vec<Event>,
+}
+
+impl Market {
+    pub fn genesis(p: Params, names: &[&str], wallets: &[[u64; 2]], lp: Acct, x: u64, y: u64) -> Market {
+        let n = names.len();
+        let table = Arc::new(tick_table(p.tick_num, p.tick_den, p.ticks));
+        let debt = Debt {
+            sd: 0,
+            shares: 0,
+            rate: p.rate_initial,
+            rate_time: 0,
+            levels: BTreeMap::new(),
+            pos: vec![None; n],
+            cum_charged: 0,
+            cum_band: 0,
+            cum_equity: 0,
+            cum_residual: 0,
+        };
+        let mut m = Market {
+            table,
+            names: names.iter().map(|s| s.to_string()).collect(),
+            now: 0,
+            block: 0,
+            last_step: 0,
+            step_due: false,
+            res: [x, y],
+            k: x as u128 * y as u128,
+            eq_total: x,
+            eq: vec![0; n],
+            eq_locked: p.min_equity_lock,
+            pending: BTreeMap::new(),
+            wallet: wallets.to_vec(),
+            cash: [x as i128, y as i128],
+            supply: [0, 0],
+            book: [BTreeMap::new(), BTreeMap::new()],
+            debt: [debt.clone(), debt],
+            claims: vec![[0, 0]; n],
+            claims_paid: [0, 0],
+            residual: [0, 0],
+            equity_interest: [0, 0],
+            fill_dust: [0, 0],
+            surplus_dust: [0, 0],
+            loss: [0, 0],
+            fees: [0, 0],
+            events: vec![],
+            p,
+        };
+        assert!(x > m.eq_locked && x <= MAX && y <= MAX && x > 0 && y > 0);
+        assert!(m.wallet[lp][0] >= x && m.wallet[lp][1] >= y);
+        m.eq[lp] = x - m.eq_locked;
+        for t in 0..2 {
+            m.supply[t] = m.wallet.iter().map(|w| w[t]).sum();
+        }
+        m.wallet[lp][0] -= x;
+        m.wallet[lp][1] -= y;
+        m
+    }
+
+    // ---------------------------------------------------------------- grid
+
+    pub fn price(&self, tick: i32) -> u128 {
+        self.table[(tick + self.p.ticks) as usize]
+    }
+    fn tick_ok(&self, tick: i32) -> bool {
+        tick >= -self.p.ticks && tick <= self.p.ticks
+    }
+    /// What an order level holding token `o` gives for `inp` of the other token (floor).
+    pub fn lvl_out(&self, o: usize, tick: i32, inp: u64) -> u64 {
+        let p = self.price(tick);
+        (if o == QUOTE { muldiv(inp as u128, p, PRICE_ONE) } else { muldiv(inp as u128, PRICE_ONE, p) }) as u64
+    }
+    /// What must be paid to take exactly `out` from such a level (ceiling).
+    pub fn lvl_in(&self, o: usize, tick: i32, out: u64) -> u64 {
+        let p = self.price(tick);
+        (if o == QUOTE { muldiv_ceil(out as u128, PRICE_ONE, p) } else { muldiv_ceil(out as u128, p, PRICE_ONE) }) as u64
+    }
+    /// The relay's reserve of token `o` below which its marginal price is
+    /// worse than the level's.
+    fn v_lim(&self, o: usize, tick: i32) -> u64 {
+        let p = self.price(tick);
+        let v = if o == QUOTE { muldiv(self.k, p, PRICE_ONE) } else { muldiv(self.k, PRICE_ONE, p) };
+        (isqrt(v) + 1) as u64
+    }
+    fn best(&self, o: usize) -> Option<i32> {
+        if o == QUOTE {
+            self.book[o].keys().next_back().copied()
+        } else {
+            self.book[o].keys().next().copied()
+        }
+    }
+    /// Collateral locked for `units` at ratio level `level` (ceiling).
+    pub fn locked_for(&self, units: u128, level: i32) -> u64 {
+        muldiv_ceil(units, self.price(level), 1 << 64) as u64
+    }
+
+    // ---------------------------------------------------------------- bounds
+
+    /// Whether an order level at `tick` in `book[d]` is inside side `d`'s band.
+    pub fn in_band(&self, d: usize, tick: i32) -> bool {
+        let db = &self.debt[d];
+        if db.shares == 0 {
+            return false;
+        }
+        let pt = self.price(tick);
+        match self.p.band_edge {
+            BandEdge::RMin => {
+                let pj = self.price(*db.levels.keys().next().unwrap());
+                let r = db.shares * pj; // ratio = r / (sd * 2^32)
+                if d == QUOTE {
+                    // bid asks 2^48/pt base per quote <= ratio
+                    mul(db.sd, 1 << 80) <= mul(r, pt)
+                } else {
+                    // ask asks pt/2^48 quote per base <= ratio
+                    mul(pt, db.sd) <= mul(r, 1 << 16)
+                }
+            }
+            BandEdge::RelayCover => {
+                let z = self.res[d] as i128 - ceil_atoms(db.sd) as i128;
+                if z <= 0 {
+                    return true;
+                }
+                let z2 = (z as u128) * (z as u128);
+                if d == QUOTE {
+                    mul(z2, PRICE_ONE) <= mul(self.k, pt)
+                } else {
+                    mul(pt, z2) <= mul(self.k, PRICE_ONE)
+                }
+            }
+        }
+    }
+    /// The band of side `d`: its total and each maker's part.
+    pub fn band(&self, d: usize) -> (u64, BTreeMap<Acct, u64>) {
+        let mut total = 0;
+        let mut by = BTreeMap::new();
+        if self.debt[d].shares == 0 {
+            return (0, by);
+        }
+        for (t, lvl) in &self.book[d] {
+            if self.in_band(d, *t) {
+                total += lvl.out;
+                for (m, s) in &lvl.makers {
+                    *by.entry(*m).or_insert(0) += lvl.size_of(*s);
+                }
+            }
+        }
+        (total, by)
+    }
+    /// ratio(level) * z^2 >= K, in the key-and-G form, for z > 0.
+    fn bound(&self, d: usize, level: i32, z: i128) -> bool {
+        if z <= 0 {
+            return false;
+        }
+        let db = &self.debt[d];
+        let z2 = (z as u128) * (z as u128);
+        mul(db.shares * self.price(level), z2) >= mul(self.k << FP, db.sd)
+    }
+    /// The creation bound: against the relay alone, sign condition first.
+    pub fn creation_ok(&self, d: usize, level: i32) -> bool {
+        let z = self.res[d] as i128 - ceil_atoms(self.debt[d].sd) as i128;
+        self.bound(d, level, z)
+    }
+    /// The ratio levels of side `d` below the maintenance bound: relay plus
+    /// band, less the level's own members' orders, sign condition first.
+    pub fn failing_levels(&self, d: usize, relay_only: bool) -> Vec<i32> {
+        let db = &self.debt[d];
+        if db.shares == 0 {
+            return vec![];
+        }
+        let (b, by) = if relay_only { (0, BTreeMap::new()) } else { self.band(d) };
+        let base = self.res[d] as i128 + b as i128 - ceil_atoms(db.sd) as i128;
+        let mut bad = vec![];
+        for (j, lvl) in &db.levels {
+            let own: u64 = lvl.members.iter().map(|m| by.get(m).copied().unwrap_or(0)).sum();
+            if !self.bound(d, *j, base - own as i128) {
+                bad.push(*j);
+            }
+        }
+        bad
+    }
+    /// What the planner adds to the batch next: nothing when all is well.
+    fn failing(&self, relay_only: bool) -> Vec<(usize, i32)> {
+        let pick = |d: usize| -> Vec<(usize, i32)> {
+            let f = self.failing_levels(d, relay_only);
+            match self.p.plan_search {
+                PlanSearch::All => f.into_iter().map(|t| (d, t)).collect(),
+                PlanSearch::WorstFirst => f.first().map(|t| (d, *t)).into_iter().collect(),
+                PlanSearch::BestFirst => f.last().map(|t| (d, *t)).into_iter().collect(),
+            }
+        };
+        let (q, b): (Vec<(usize, i32)>, Vec<(usize, i32)>) = (pick(QUOTE), pick(BASE));
+        match self.p.side_rule {
+            SideRule::Crossed => q.into_iter().chain(b).collect(),
+            SideRule::QuoteFirst => if q.is_empty() { b } else { q },
+            SideRule::BaseFirst => if b.is_empty() { q } else { b },
+        }
+    }
+    pub fn maintenance_ok(&self) -> bool {
+        self.failing_levels(QUOTE, false).is_empty() && self.failing_levels(BASE, false).is_empty()
+    }
+
+    /// The greatest tick whose price is at or below the relay's spot price.
+    pub fn spot_tick(&self) -> i32 {
+        let (x, y) = (self.res[BASE] as u128, self.res[QUOTE] as u128);
+        let (mut lo, mut hi) = (-self.p.ticks, self.p.ticks);
+        while lo < hi {
+            let mid = (lo + hi + 1).div_euclid(2);
+            if mul(self.price(mid), x) <= mul(y, PRICE_ONE) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+    /// The lowest ratio level on the grid that meets the creation bound of
+    /// side `d` now (for a first borrower: as if the pool's price were 1).
+    pub fn min_creation_level(&self, d: usize) -> Option<i32> {
+        let st = self.p.ratio_stride;
+        let ok = |i: i32| {
+            let level = i * st;
+            if self.debt[d].shares > 0 {
+                self.creation_ok(d, level)
+            } else {
+                let z = self.res[d] as u128;
+                mul(self.price(level), z * z) >= mul(self.k, PRICE_ONE)
+            }
+        };
+        let (mut lo, mut hi) = (-(self.p.ticks / st), self.p.ticks / st);
+        if !ok(hi) {
+            return None;
+        }
+        while lo < hi {
+            let mid = (lo + hi).div_euclid(2);
+            if ok(mid) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        Some(lo * st)
+    }
+    /// For the property test: cover every level of both sides as one batch
+    /// at its one price, as the time step would.
+    pub fn force_cover_all(&mut self) {
+        self.events.clear();
+        let sets = [self.debt[0].levels.keys().copied().collect(), self.debt[1].levels.keys().copied().collect()];
+        self.cover(&sets, "test", None).unwrap();
+    }
+
+    // ---------------------------------------------------------------- book and relay
+
+    /// Take `out_amt` from a level for `in_amt` of the other token; the
+    /// makers are paid at once, by shares, rounded down.
+    fn fill_level(&mut self, o: usize, tick: i32, out_amt: u64, in_amt: u64) {
+        let s = 1 - o;
+        let lvl = self.book[o].get_mut(&tick).unwrap();
+        lvl.out -= out_amt;
+        let mut paid = 0u64;
+        for (m, sh) in &lvl.makers {
+            let part = muldiv(in_amt as u128, *sh, lvl.shares) as u64;
+            self.wallet[*m][s] += part;
+            paid += part;
+        }
+        if lvl.out == 0 {
+            self.book[o].remove(&tick);
+        }
+        self.cash[s] -= paid as i128;
+        self.fill_dust[s] += fp(in_amt - paid);
+    }
+
+    /// Buy up to `want` of token `d`, paying the other token, relay and
+    /// orders together, best price first. Returns (paid, got, from relay,
+    /// from orders). The relay part is exact-output, rounded to the relay.
+    fn buy_exact(&mut self, d: usize, want: u64) -> (u64, u64, u64, u64) {
+        let s = 1 - d;
+        let (mut paid, mut got, mut fr, mut fo) = (0u64, 0u64, 0u64, 0u64);
+        let mut relay_dead = false;
+        while got < want {
+            let left = want - got;
+            let best = self.best(d);
+            let (u, v) = (self.res[s], self.res[d]);
+            let vlim = if relay_dead { v } else { best.map(|t| self.v_lim(d, t)).unwrap_or(1) };
+            if v > vlim {
+                let take = left.min(v - vlim);
+                let nv = v - take;
+                let nu = ceil_div(self.k, nv as u128);
+                if nu > MAX as u128 {
+                    relay_dead = true;
+                    continue;
+                }
+                let nu = (nu as u64).max(u);
+                self.res[s] = nu;
+                self.res[d] = nv;
+                paid += nu - u;
+                got += take;
+                fr += take;
+                continue;
+            }
+            match best {
+                Some(t) => {
+                    let take = left.min(self.book[d][&t].out);
+                    let inp = self.lvl_in(d, t, take);
+                    self.fill_level(d, t, take, inp);
+                    paid += inp;
+                    got += take;
+                    fo += take;
+                }
+                None => break,
+            }
+        }
+        (paid, got, fr, fo)
+    }
+
+    fn do_trade(&mut self, acct: Acct, s: usize, amount: u64, min_out: u64) -> Res {
+        if amount == 0 || self.wallet[acct][s] < amount {
+            return no("trade: funds");
+        }
+        let o = 1 - s;
+        let fee = self.fee_on(amount);
+        if fee >= amount {
+            return no("trade: too small for the fee");
+        }
+        let (mut rem, mut out) = (amount - fee, 0u64);
+        let (mut ri, mut ro, mut bi, mut bo) = (0u64, 0u64, 0u64, 0u64);
+        while rem > 0 {
+            let best = self.best(o);
+            let vlim = best.map(|t| self.v_lim(o, t)).unwrap_or(1);
+            let (u, v) = (self.res[s], self.res[o]);
+            if v > vlim {
+                let target = ceil_div(self.k, vlim as u128);
+                if target > u as u128 {
+                    let take = (rem as u128).min(target - u as u128) as u64;
+                    let nu = u + take;
+                    if nu > MAX {
+                        return no("trade: amount limit");
+                    }
+                    let nv = (ceil_div(self.k, nu as u128) as u64).min(v);
+                    self.res[s] = nu;
+                    self.res[o] = nv;
+                    rem -= take;
+                    out += v - nv;
+                    ri += take;
+                    ro += v - nv;
+                    continue;
+                }
+            }
+            match best {
+                Some(t) => {
+                    let avail = self.book[o][&t].out;
+                    let cap = self.lvl_in(o, t, avail);
+                    let (o_amt, i_amt) = if rem >= cap { (avail, cap) } else { (self.lvl_out(o, t, rem), rem) };
+                    self.fill_level(o, t, o_amt, i_amt);
+                    rem -= i_amt;
+                    out += o_amt;
+                    bi += i_amt;
+                    bo += o_amt;
+                }
+                None => return no("trade: no liquidity"),
+            }
+        }
+        if out < min_out || out == 0 {
+            return no("trade: output below the least asked");
+        }
+        self.wallet[acct][s] -= amount;
+        self.cash[s] += amount as i128;
+        self.fees[s] += fp(fee);
+        self.wallet[acct][o] += out;
+        self.cash[o] -= out as i128;
+        self.events.push(Event::Trade { acct, sell: s, amount, fee, out, relay_in: ri, relay_out: ro, book_in: bi, book_out: bo });
+        Ok(())
+    }
+
+    /// The taker fee on an amount paid, rounded up.
+    pub fn fee_on(&self, amount: u64) -> u64 {
+        ceil_div(amount as u128 * self.p.taker_fee_ppm as u128, PPM) as u64
+    }
+    pub fn order_size(&self, acct: Acct, hold: usize, tick: i32) -> Option<u64> {
+        let lvl = self.book[hold].get(&tick)?;
+        lvl.makers.get(&acct).map(|s| lvl.size_of(*s))
+    }
+    fn do_post(&mut self, acct: Acct, h: usize, tick: i32, amount: u64) -> Res {
+        if !self.tick_ok(tick) || amount < self.p.min_order || self.wallet[acct][h] < amount {
+            return no("post: tick, size or funds");
+        }
+        // A resting order may not cross the relay or the other side of the book.
+        let pt = self.price(tick);
+        let (x, y) = (self.res[BASE] as u128, self.res[QUOTE] as u128);
+        let below = mul(pt, x) < mul(y, PRICE_ONE);
+        let above = mul(pt, x) > mul(y, PRICE_ONE);
+        let other = self.best(1 - h);
+        let clear = if h == QUOTE { below && other.map_or(true, |a| tick < a) } else { above && other.map_or(true, |b| tick > b) };
+        if !clear {
+            return no("post: crossing order, trade first");
+        }
+        if !self.book[h].contains_key(&tick) && self.book[h].len() >= self.p.max_price_levels {
+            return no("post: price level cap");
+        }
+        if self.book[h].values().map(|l| l.out as u128).sum::<u128>() + amount as u128 > MAX as u128 {
+            return no("post: amount limit");
+        }
+        let lvl = self.book[h].entry(tick).or_default();
+        let sh = if lvl.shares == 0 { amount as u128 * SHARE_UNIT } else { muldiv(amount as u128, lvl.shares, lvl.out as u128) };
+        if sh == 0 {
+            if lvl.shares == 0 {
+                self.book[h].remove(&tick);
+            }
+            return no("post: too small for the level");
+        }
+        lvl.out += amount;
+        lvl.shares += sh;
+        *lvl.makers.entry(acct).or_insert(0) += sh;
+        self.wallet[acct][h] -= amount;
+        self.cash[h] += amount as i128;
+        self.events.push(Event::Posted { acct, hold: h, tick, amount });
+        Ok(())
+    }
+    /// Return what is left of an order. Zero if a cover has filled it whole.
+    fn do_cancel(&mut self, acct: Acct, h: usize, tick: i32, size: u64) -> Res {
+        let mut refund = 0;
+        if let Some(lvl) = self.book[h].get_mut(&tick) {
+            if let Some(sh) = lvl.makers.remove(&acct) {
+                refund = if lvl.makers.is_empty() { lvl.out } else { lvl.size_of(sh) };
+                lvl.out -= refund;
+                lvl.shares -= sh;
+                if lvl.makers.is_empty() {
+                    self.book[h].remove(&tick);
+                }
+            }
+        }
+        self.wallet[acct][h] += refund;
+        self.cash[h] -= refund as i128;
+        self.events.push(Event::Cancelled { acct, hold: h, tick, size, refund });
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- positions
+
+    fn leave(&mut self, d: usize, acct: Acct) -> Option<Pos> {
+        let pos = self.debt[d].pos[acct].take()?;
+        let locked = self.locked_for(pos.units, pos.level);
+        let lvl = self.debt[d].levels.get_mut(&pos.level).unwrap();
+        lvl.units -= pos.units;
+        lvl.locked -= locked;
+        lvl.members.remove(&acct);
+        if lvl.members.is_empty() {
+            self.debt[d].levels.remove(&pos.level);
+        }
+        self.wallet[acct][1 - d] += locked;
+        self.cash[1 - d] -= locked as i128;
+        Some(pos)
+    }
+    fn join(&mut self, d: usize, acct: Acct, level: i32, units: u128, capped: bool) -> Res {
+        let locked = self.locked_for(units, level);
+        if self.wallet[acct][1 - d] < locked {
+            return no("position: collateral funds");
+        }
+        if capped && !self.debt[d].levels.contains_key(&level) && self.debt[d].levels.len() >= self.p.max_ratio_levels {
+            return no("position: ratio level cap");
+        }
+        let lvl = self.debt[d].levels.entry(level).or_default();
+        lvl.units += units;
+        lvl.locked += locked;
+        lvl.members.insert(acct);
+        self.debt[d].pos[acct] = Some(Pos { level, units });
+        self.wallet[acct][1 - d] -= locked;
+        self.cash[1 - d] += locked as i128;
+        Ok(())
+    }
+    fn level_ok(&self, level: i32) -> bool {
+        self.tick_ok(level) && level % self.p.ratio_stride == 0
+    }
+    fn do_borrow(&mut self, acct: Acct, d: usize, amount: u64, level: i32) -> Res {
+        if amount < self.p.min_borrow || !self.level_ok(level) {
+            return no("borrow: amount or level");
+        }
+        if self.debt[1 - d].pos[acct].is_some() {
+            return no("borrow: the account owes the other token");
+        }
+        let db = &self.debt[d];
+        if ceil_atoms(db.sd) as u128 + amount as u128 > MAX as u128 {
+            return no("borrow: amount limit");
+        }
+        let n = if db.shares == 0 { amount as u128 * SHARE_UNIT } else { muldiv_ceil(fp(amount), db.shares, db.sd) };
+        let old = self.leave(d, acct).map_or(0, |p| p.units);
+        self.join(d, acct, level, old + n, true)?;
+        let db = &mut self.debt[d];
+        db.sd += fp(amount);
+        db.shares += n;
+        self.wallet[acct][d] += amount;
+        self.cash[d] -= amount as i128;
+        if !self.creation_ok(d, level) {
+            return no("borrow: below the creation bound");
+        }
+        self.events.push(Event::Borrowed { acct, side: d, amount, level });
+        Ok(())
+    }
+    fn do_set_level(&mut self, acct: Acct, d: usize, level: i32) -> Res {
+        if !self.level_ok(level) {
+            return no("level: not on the grid");
+        }
+        let pos = match self.debt[d].pos[acct] {
+            Some(p) if p.level != level => p,
+            _ => return no("level: no position, or already there"),
+        };
+        self.leave(d, acct);
+        // The cap binds a withdrawal; adding collateral is always allowed.
+        self.join(d, acct, level, pos.units, level < pos.level)?;
+        if level < pos.level && !self.creation_ok(d, level) {
+            return no("withdraw: below the creation bound");
+        }
+        self.events.push(Event::Releveled { acct, side: d, from: pos.level, to: level });
+        Ok(())
+    }
+    fn do_repay(&mut self, acct: Acct, d: usize, ppm: u32) -> Res {
+        let pos = match self.debt[d].pos[acct] {
+            Some(p) => p,
+            None => return no("repay: no debt"),
+        };
+        let n = if ppm as u128 >= PPM { pos.units } else { muldiv(pos.units, ppm as u128, PPM) };
+        if n == 0 {
+            return no("repay: nothing");
+        }
+        let db = &self.debt[d];
+        let removed = if n == db.shares { db.sd } else { muldiv_ceil(n, db.sd, db.shares).min(db.sd) };
+        let pay = ceil_atoms(removed);
+        if self.wallet[acct][d] < pay {
+            return no("repay: funds");
+        }
+        self.leave(d, acct);
+        let db = &mut self.debt[d];
+        db.sd -= removed;
+        db.shares -= n;
+        self.wallet[acct][d] -= pay;
+        self.cash[d] += pay as i128;
+        self.residual[d] += fp(pay) - removed;
+        if pos.units > n {
+            self.join(d, acct, pos.level, pos.units - n, false)?;
+        }
+        self.events.push(Event::Repaid { acct, side: d, paid: pay });
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- equity
+
+    fn do_add_equity(&mut self, acct: Acct, shares: u64) -> Res {
+        if shares == 0 {
+            return no("equity: nothing");
+        }
+        let s = self.eq_total as u128;
+        let dx = ceil_div(shares as u128 * self.res[0] as u128, s);
+        let dy = ceil_div(shares as u128 * self.res[1] as u128, s);
+        if self.res[0] as u128 + dx > MAX as u128 || self.res[1] as u128 + dy > MAX as u128 || s + shares as u128 > MAX as u128 {
+            return no("equity: amount limit");
+        }
+        let (dx, dy) = (dx as u64, dy as u64);
+        if self.wallet[acct][0] < dx || self.wallet[acct][1] < dy {
+            return no("equity: funds");
+        }
+        self.wallet[acct][0] -= dx;
+        self.wallet[acct][1] -= dy;
+        self.cash[0] += dx as i128;
+        self.cash[1] += dy as i128;
+        self.res[0] += dx;
+        self.res[1] += dy;
+        self.k = self.res[0] as u128 * self.res[1] as u128;
+        self.eq_total += shares;
+        self.eq[acct] += shares;
+        self.events.push(Event::EquityAdded { acct, shares, paid: [dx, dy] });
+        Ok(())
+    }
+    pub fn effect_hour(&self, at: u64) -> u64 {
+        (at + self.p.redemption_delay + 3599) / 3600
+    }
+    fn do_request_redeem(&mut self, acct: Acct, shares: u64) -> Res {
+        if shares == 0 || self.eq[acct] < shares {
+            return no("redeem: shares");
+        }
+        let hour = self.effect_hour(self.now);
+        self.eq[acct] -= shares;
+        *self.pending.entry(hour).or_default().entry(acct).or_insert(0) += shares;
+        self.events.push(Event::RedeemRequested { acct, shares, hour });
+        Ok(())
+    }
+    fn do_cancel_redeem(&mut self, acct: Acct) -> Res {
+        let mut back = 0;
+        for m in self.pending.values_mut() {
+            back += m.remove(&acct).unwrap_or(0);
+        }
+        self.pending.retain(|_, m| !m.is_empty());
+        if back == 0 {
+            return no("redeem: nothing under notice");
+        }
+        self.eq[acct] += back;
+        self.events.push(Event::RedeemCancelled { acct, shares: back });
+        Ok(())
+    }
+    /// Pay the redemptions whose hour has come. `open` is the reserves as
+    /// they stood before the covers of this step.
+    fn pay_redemptions(&mut self, open: [u64; 2]) {
+        let hours: Vec<u64> = self.pending.keys().copied().filter(|h| h * 3600 <= self.now).collect();
+        if hours.is_empty() {
+            return;
+        }
+        let mut who: BTreeMap<Acct, u64> = BTreeMap::new();
+        for h in hours {
+            for (a, n) in self.pending.remove(&h).unwrap() {
+                *who.entry(a).or_insert(0) += n;
+            }
+        }
+        let n: u64 = who.values().sum();
+        let s = self.eq_total as u128;
+        let share = |r: u64| (r as u128 * n as u128 / s) as u64;
+        let mut amt = [share(open[0]), share(open[1])];
+        let mut fallback = self.p.redemption_pay == RedemptionPay::AfterCovers;
+        if !fallback && (amt[0] >= self.res[0] || amt[1] >= self.res[1]) {
+            fallback = true;
+        }
+        if fallback {
+            amt = [share(self.res[0]), share(self.res[1])];
+        }
+        let mut paid = [0u64; 2];
+        for (a, mine) in &who {
+            for t in 0..2 {
+                let part = (amt[t] as u128 * *mine as u128 / n as u128) as u64;
+                self.wallet[*a][t] += part;
+                self.cash[t] -= part as i128;
+                paid[t] += part;
+            }
+        }
+        self.res[0] -= paid[0];
+        self.res[1] -= paid[1];
+        self.eq_total -= n;
+        self.k = self.res[0] as u128 * self.res[1] as u128;
+        self.events.push(Event::Redeemed { shares: n, paid, fallback });
+    }
+
+    // ---------------------------------------------------------------- time
+
+    /// One rate adjustment for a period at utilisation `util_ppm`.
+    pub fn rate_step(&self, rate: u128, util_ppm: u64) -> u128 {
+        let p = &self.p;
+        let dev = p.rate_gain_ppm as i128 * (util_ppm as i128 - p.util_target_ppm as i128) / p.util_target_ppm as i128;
+        let dev = dev.clamp(-(p.rate_max_step_ppm as i128), p.rate_max_step_ppm as i128);
+        let next = rate as i128 + rate as i128 * dev / PPM as i128;
+        (next.max(0) as u128).clamp(p.rate_floor, p.rate_ceiling)
+    }
+    /// The rate after `periods` whole periods at one utilisation, and the
+    /// steps it took. A step that changes nothing is a fixed point (the
+    /// utilisation is the same for the whole gap), so the loop ends there;
+    /// it also ends at `max_catchup_steps`.
+    pub fn catch_up(&self, mut rate: u128, util_ppm: u64, periods: u64) -> (u128, u64) {
+        let mut steps = 0;
+        while steps < periods.min(self.p.max_catchup_steps) {
+            let next = self.rate_step(rate, util_ppm);
+            if next == rate {
+                break;
+            }
+            rate = next;
+            steps += 1;
+        }
+        (rate, steps)
+    }
+    /// Utilisation of side `d` against the relay alone, parts per million.
+    pub fn utilisation_ppm(&self, d: usize) -> u64 {
+        (ceil_atoms(self.debt[d].sd) as u128 * PPM / self.res[d] as u128).min(10 * PPM) as u64
+    }
+    fn rate_steps(&mut self, d: usize) {
+        let periods = (self.now - self.debt[d].rate_time) / self.p.rate_period;
+        if periods == 0 {
+            return;
+        }
+        let util = self.utilisation_ppm(d);
+        let old = self.debt[d].rate;
+        let (rate, steps) = self.catch_up(old, util, periods);
+        let db = &mut self.debt[d];
+        db.rate = rate;
+        db.rate_time += periods * self.p.rate_period;
+        if rate != old {
+            self.events.push(Event::Rate { side: d, old, new: rate, periods, steps });
+        }
+    }
+    /// The most interest one gap may add to side `d`, in both forms:
+    /// (formula, break-even). Y = reserve + band as it stands now.
+    ///
+    /// Formula: growth at most 1/(1 - d + d^2), d = SD/Y, so the addition
+    /// is at most SD * SD*(Y-SD) / (Y^2 - Y*SD + SD^2).
+    /// Break-even: growth at most r*Y^2/(K + r*Y*SD) for the worst level's
+    /// ratio r, so the addition is at most SD * (r*Y*(Y-SD) - K) / (K + r*Y*SD).
+    /// Both are rounded DOWN: numerators from values rounded down,
+    /// denominators from values rounded up, the division floored.
+    pub fn interest_caps(&self, d: usize) -> (u128, u128) {
+        let db = &self.debt[d];
+        let sd = db.sd;
+        let y_atoms = self.res[d] + self.band(d).0;
+        let y = fp(y_atoms);
+        let (s_lo, s_hi) = (sd >> 12, (sd + 4095) >> 12);
+        let (y_lo, y_hi) = (y >> 12, (y + 4095) >> 12);
+        if db.shares == 0 || y_lo <= s_hi {
+            return (0, 0);
+        }
+        let formula = muldiv(sd, s_lo * (y_lo - s_hi), y_hi * y_hi - y_lo * s_lo + s_hi * s_hi);
+        // r as an integer over 2^24, down and up.
+        let pj = self.price(*db.levels.keys().next().unwrap());
+        let r_lo = muldiv(db.shares, pj, sd << 8);
+        let r_hi = r_lo + 1;
+        let (ya, sa) = (y_atoms as u128, ceil_atoms(sd) as u128);
+        let gain = r_lo * ya * (ya - sa);
+        let k24 = self.k << 24;
+        let break_even = if gain <= k24 { 0 } else { muldiv(sd, gain - k24, k24 + r_hi * ya * sa) };
+        (formula, break_even)
+    }
+    fn accrue(&mut self, d: usize, dt: u64) {
+        let sd0 = self.debt[d].sd;
+        if sd0 == 0 || dt == 0 {
+            return;
+        }
+        let mut charged = muldiv(sd0, self.debt[d].rate * dt as u128, 1 << 64);
+        let (formula, break_even) = self.interest_caps(d);
+        if charged > formula.min(break_even) {
+            self.events.push(Event::InterestCap { side: d, debt: sd0, asked: charged, formula, break_even });
+        }
+        charged = match self.p.interest_cap {
+            CapForm::Formula => charged.min(formula),
+            CapForm::BreakEven => charged.min(break_even),
+            CapForm::Off => charged,
+        };
+        if charged == 0 {
+            return;
+        }
+        let cut = charged * self.p.equity_cut_ppm as u128 / PPM;
+        let rest = charged - cut;
+        // Orders lend first, the relay the remainder: D_ext = min(SD, order cash).
+        let order_cash: u128 = self.book[d].values().map(|l| fp(l.out)).sum();
+        let lenders = muldiv(rest, sd0.min(order_cash), sd0);
+        // Who in the band is paid: not the accounts that owe on this side.
+        let mut paid = 0u128;
+        let mut credits: Vec<(Acct, u128)> = vec![];
+        let ticks: Vec<i32> = self.book[d].keys().copied().filter(|t| self.in_band(d, *t)).collect();
+        let ticks: Vec<i32> = if d == QUOTE { ticks.into_iter().rev().collect() } else { ticks };
+        let eligible = |m: &Acct| self.debt[d].pos[*m].is_none();
+        match self.p.pay_rule {
+            PayRule::BySize => {
+                let mut sizes: Vec<(Acct, u64)> = vec![];
+                for t in &ticks {
+                    let lvl = &self.book[d][t];
+                    sizes.extend(lvl.makers.iter().filter(|(m, _)| eligible(m)).map(|(m, s)| (*m, lvl.size_of(*s))));
+                }
+                let total: u128 = sizes.iter().map(|(_, s)| *s as u128).sum();
+                if total > 0 {
+                    for (m, s) in sizes {
+                        credits.push((m, muldiv(lenders, s as u128, total)));
+                    }
+                }
+            }
+            PayRule::NearestFirst => {
+                let mut left = (sd0.min(order_cash) >> FP) as u64;
+                let mut w: Vec<(Acct, u64)> = vec![];
+                for t in &ticks {
+                    let lvl = &self.book[d][t];
+                    let take = left.min(lvl.out);
+                    left -= take;
+                    if take == 0 {
+                        break;
+                    }
+                    for (m, s) in lvl.makers.iter().filter(|(m, _)| eligible(m)) {
+                        w.push((*m, muldiv(take as u128, *s, lvl.shares) as u64));
+                    }
+                }
+                let total: u128 = w.iter().map(|(_, s)| *s as u128).sum();
+                if total > 0 {
+                    for (m, s) in w {
+                        credits.push((m, muldiv(lenders, s as u128, total)));
+                    }
+                }
+            }
+        }
+        for (m, c) in &credits {
+            self.claims[*m][d] += c;
+            paid += c;
+        }
+        // An empty band: the lenders' part goes to relay equity.
+        let (to_band, resid, to_equity) = if credits.is_empty() { (0, 0, charged) } else { (paid, lenders - paid, charged - lenders) };
+        self.residual[d] += resid;
+        self.equity_interest[d] += to_equity;
+        let db = &mut self.debt[d];
+        db.sd += charged;
+        db.cum_charged += charged;
+        db.cum_band += to_band;
+        db.cum_equity += to_equity;
+        db.cum_residual += resid;
+        self.events.push(Event::Interest { side: d, charged, to_band, to_equity, residual: resid });
+    }
+    /// The first action of a block: accrual, the rate, redemptions and one
+    /// batch of covers.
+    fn step(&mut self) {
+        if !self.step_due {
+            return;
+        }
+        self.step_due = false;
+        let dt = self.now - self.last_step;
+        self.last_step = self.now;
+        for d in 0..2 {
+            self.accrue(d, dt);
+        }
+        if !self.p.rate_after_covers {
+            for d in 0..2 {
+                self.rate_steps(d);
+            }
+        }
+        let matured = self.pending.keys().next().map_or(false, |h| h * 3600 <= self.now);
+        let relay_only = matured && self.p.redemption_bound == RedemptionBound::RelayOnly;
+        let open = self.res;
+        let cause = if matured { "redemption" } else { "time" };
+        self.plan(cause, None, relay_only, &|m: &mut Market| {
+            m.pay_redemptions(open);
+            Ok(())
+        })
+        .expect("the time step is never refused");
+        if self.p.rate_after_covers {
+            for d in 0..2 {
+                self.rate_steps(d);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- the batch
+
+    /// Cover the named ratio levels, whole, as one batch per side.
+    fn cover(&mut self, sets: &[Vec<i32>; 2], cause: &'static str, displacer: Option<Acct>) -> Res {
+        if sets[0].is_empty() && sets[1].is_empty() {
+            return Ok(());
+        }
+        struct Lv {
+            tick: i32,
+            units: u128,
+            locked: u64,
+            members: Vec<(Acct, u128)>,
+            debt: u64,
+        }
+        let spot = self.res;
+        let mut sides: [Vec<Lv>; 2] = [vec![], vec![]];
+        let mut want = [0u64; 2];
+        for d in 0..2 {
+            let (sd0, sh0) = (self.debt[d].sd, self.debt[d].shares);
+            let mut ticks = sets[d].clone();
+            ticks.sort();
+            for t in ticks {
+                let db = &mut self.debt[d];
+                let lvl = db.levels.remove(&t).expect("a level in the batch exists");
+                let mut removed = muldiv_ceil(lvl.units, sd0, sh0).min(db.sd);
+                db.shares -= lvl.units;
+                if db.shares == 0 {
+                    removed = db.sd;
+                }
+                db.sd -= removed;
+                let debt = ceil_atoms(removed);
+                let members = lvl.members.iter().map(|m| (*m, db.pos[*m].take().unwrap().units)).collect();
+                self.residual[d] += fp(debt) - removed;
+                want[d] += debt;
+                sides[d].push(Lv { tick: t, units: lvl.units, locked: lvl.locked, members, debt });
+            }
+        }
+        // Both sides at once: cross the two covers at the opening spot.
+        let mut cross = [0u64; 2];
+        if self.p.side_rule == SideRule::Crossed && want[0] > 0 && want[1] > 0 {
+            let q_of_b = muldiv(want[BASE] as u128, spot[QUOTE] as u128, spot[BASE] as u128) as u64;
+            if want[QUOTE] <= q_of_b {
+                cross[QUOTE] = want[QUOTE];
+                cross[BASE] = muldiv(want[QUOTE] as u128, spot[BASE] as u128, spot[QUOTE] as u128) as u64;
+            } else {
+                cross[BASE] = want[BASE];
+                cross[QUOTE] = q_of_b;
+            }
+        }
+        let order = if self.p.side_rule == SideRule::BaseFirst { [BASE, QUOTE] } else { [QUOTE, BASE] };
+        let mut sold = [0u64; 2];
+        let mut fees = [0u64; 2];
+        let mut stats = [(0u64, 0u64, 0u64, 0u64); 2];
+        for d in order {
+            if want[d] == 0 {
+                continue;
+            }
+            let (paid, got, fr, fo) = self.buy_exact(d, want[d] - cross[d]);
+            // The cover's market order is a taker: its fee comes on top.
+            fees[d] = self.fee_on(paid + if self.p.fee_on_crossed { cross[1 - d] } else { 0 });
+            self.fees[1 - d] += fp(fees[d]);
+            sold[d] = paid + cross[1 - d] + fees[d];
+            let written_off = want[d] - cross[d] - got;
+            stats[d] = (got + cross[d], fr, fo, written_off);
+            if written_off > 0 {
+                self.loss[d] += fp(written_off);
+                self.events.push(Event::Loss { token: d, amount: written_off, side: d, why: "the market could not supply the cover", bearer: "relay equity" });
+            }
+        }
+        for d in 0..2 {
+            if sides[d].is_empty() {
+                continue;
+            }
+            let c = 1 - d;
+            let mut levels = vec![];
+            let mut collected = 0u64;
+            for lv in &sides[d] {
+                // Displaced: charged spot as it stood. Otherwise the batch's one price.
+                let charge = if displacer.is_some() {
+                    let fee_part = if self.p.displacer_pays_cover_fee { 0 } else { muldiv_ceil(lv.debt as u128, fees[d] as u128, want[d] as u128) as u64 };
+                    muldiv_ceil(lv.debt as u128, spot[c] as u128, spot[d] as u128) as u64 + fee_part
+                } else {
+                    muldiv_ceil(lv.debt as u128, sold[d] as u128, want[d] as u128) as u64
+                };
+                let pay = charge.min(lv.locked);
+                let (short, surplus) = (charge - pay, lv.locked - pay);
+                let mut given = 0u64;
+                for (m, u) in &lv.members {
+                    let part = muldiv(surplus as u128, *u, lv.units) as u64;
+                    self.wallet[*m][c] += part;
+                    given += part;
+                }
+                self.cash[c] -= given as i128;
+                self.surplus_dust[c] += fp(surplus - given);
+                if short > 0 {
+                    self.loss[c] += fp(short);
+                    self.events.push(Event::Loss { token: c, amount: short, side: d, why: "a level's collateral did not pay its cover", bearer: "relay equity" });
+                }
+                collected += charge;
+                levels.push(BatchLevel { tick: lv.tick, units: lv.units, debt: lv.debt, collateral: lv.locked, charge, surplus, shortfall: short });
+            }
+            let mut owed = 0;
+            if collected < sold[d] {
+                owed = sold[d] - collected;
+                let a = displacer.expect("only a displaced batch is charged less than it cost");
+                if self.wallet[a][c] < owed {
+                    return no("displacer cannot pay for the covers its action causes");
+                }
+                self.wallet[a][c] -= owed;
+                self.cash[c] += owed as i128;
+            }
+            self.residual[c] += fp(collected + owed - sold[d]);
+            let (bought, fr, fo, written_off) = stats[d];
+            self.events.push(Event::Batch(Batch {
+                cause,
+                side: d,
+                levels,
+                sold: sold[d],
+                bought,
+                from_relay: fr,
+                from_orders: fo,
+                crossed: cross[d],
+                written_off,
+                charged: collected,
+                fee: fees[d],
+                displacer,
+                displacer_paid: owed,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Run `after` with the covers it makes necessary done FIRST, from the
+    /// state as it stood: add failing levels to the batch until none fails
+    /// in the state after "batch, then the action".
+    fn plan(&mut self, cause: &'static str, displacer: Option<Acct>, relay_only: bool, after: &dyn Fn(&mut Market) -> Res) -> Res {
+        let base = self.clone();
+        after(self)?;
+        let mut fails = self.failing(relay_only);
+        if fails.is_empty() {
+            return Ok(());
+        }
+        let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
+        loop {
+            for (d, t) in fails {
+                if !base.debt[d].levels.contains_key(&t) || sets[d].contains(&t) {
+                    return no("the action leaves its own position below the maintenance bound");
+                }
+                sets[d].push(t);
+            }
+            let mut trial = base.clone();
+            trial.cover(&sets, cause, displacer)?;
+            after(&mut trial)?;
+            fails = trial.failing(relay_only);
+            if fails.is_empty() {
+                *self = trial;
+                return Ok(());
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    fn act(&mut self, a: &Action, cancel_size: u64) -> Res {
+        match *a {
+            Action::NewBlock { .. } => unreachable!(),
+            Action::Poke { .. } => Ok(()),
+            Action::Trade { acct, sell, amount, min_out } => self.do_trade(acct, sell, amount, min_out),
+            Action::Post { acct, hold, tick, amount } => self.do_post(acct, hold, tick, amount),
+            Action::Cancel { acct, hold, tick } => self.do_cancel(acct, hold, tick, cancel_size),
+            Action::Borrow { acct, debt, amount, level } => self.do_borrow(acct, debt, amount, level),
+            Action::Repay { acct, debt, ppm } => self.do_repay(acct, debt, ppm),
+            Action::SetLevel { acct, debt, level } => self.do_set_level(acct, debt, level),
+            Action::AddEquity { acct, shares } => self.do_add_equity(acct, shares),
+            Action::RequestRedeem { acct, shares } => self.do_request_redeem(acct, shares),
+            Action::CancelRedeem { acct } => self.do_cancel_redeem(acct),
+            Action::TransferShares { acct, to, shares } => {
+                if shares == 0 || acct == to || self.eq[acct] < shares {
+                    return no("shares: nothing to move");
+                }
+                self.eq[acct] -= shares;
+                self.eq[to] += shares;
+                self.events.push(Event::SharesMoved { acct, to, shares });
+                Ok(())
+            }
+            Action::ClaimInterest { acct, token } => {
+                let amount = (self.claims[acct][token] >> FP) as u64;
+                if amount == 0 {
+                    return no("interest: nothing to claim");
+                }
+                self.claims[acct][token] -= fp(amount);
+                self.claims_paid[token] += amount as u128;
+                self.wallet[acct][token] += amount;
+                self.cash[token] -= amount as i128;
+                self.events.push(Event::InterestClaimed { acct, token, amount });
+                Ok(())
+            }
+        }
+    }
+
+    pub fn actor(a: &Action) -> Option<Acct> {
+        match *a {
+            Action::NewBlock { .. } => None,
+            Action::Poke { acct }
+            | Action::Trade { acct, .. }
+            | Action::Post { acct, .. }
+            | Action::Cancel { acct, .. }
+            | Action::Borrow { acct, .. }
+            | Action::Repay { acct, .. }
+            | Action::SetLevel { acct, .. }
+            | Action::AddEquity { acct, .. }
+            | Action::RequestRedeem { acct, .. }
+            | Action::CancelRedeem { acct }
+            | Action::TransferShares { acct, .. }
+            | Action::ClaimInterest { acct, .. } => Some(acct),
+        }
+    }
+
+    /// Apply one action. It applies in full or is refused; a refusal leaves
+    /// the state exactly as it was (the time step included: a refused
+    /// transaction keeps nothing).
+    pub fn apply(&mut self, a: &Action) -> Res {
+        self.events.clear();
+        if let Action::NewBlock { dt } = *a {
+            self.now += dt;
+            self.block += 1;
+            self.step_due = true;
+            return Ok(());
+        }
+        let acct = Self::actor(a).unwrap();
+        if acct >= self.names.len() {
+            return no("no such account");
+        }
+        let snapshot = self.clone();
+        self.step();
+        let mut cancel_size = 0;
+        let (cause, pays) = match *a {
+            Action::Trade { .. } => ("trade", self.p.displacer_pays_trades),
+            Action::Cancel { acct, hold, tick } => match self.order_size(acct, hold, tick) {
+                Some(s) => {
+                    cancel_size = s;
+                    ("cancel", self.p.displacer_pays)
+                }
+                None => {
+                    *self = snapshot;
+                    return no("cancel: no such order");
+                }
+            },
+            // The owner's rule, not a switch: a borrower pays for the covers it causes.
+            Action::Borrow { .. } => ("borrow", true),
+            Action::SetLevel { .. } => ("collateral", self.p.displacer_pays),
+            _ => ("other", self.p.displacer_pays),
+        };
+        let displacer = if pays { Some(acct) } else { None };
+        let a2 = a.clone();
+        let r = self.plan(cause, displacer, false, &move |m: &mut Market| m.act(&a2, cancel_size));
+        if r.is_err() {
+            *self = snapshot;
+        }
+        r
+    }
+}

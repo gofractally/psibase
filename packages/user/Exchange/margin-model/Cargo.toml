@@ -1,0 +1,25 @@
+# Host-only model of the paper design for margin, lending and liquidation
+# (gofractally/psibase#2508). Not part of any package: it is its own
+# workspace so that the build of packages/user is not changed in any way.
+[package]
+name = "exchange-margin-model"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+doctest = false
+
+# No dependencies: exact integers only, JSON written by hand.
+[dependencies]
+
+# `cargo test` is the one command; the random runs need the optimiser.
+[profile.test]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
+[profile.release]
+overflow-checks = true

@@ -1,0 +1,318 @@
+//! What must hold. `invariants` recomputes everything from the parts and
+//! trusts none of the model's own totals. `apply_checked` wraps one action
+//! with the checks that compare before and after.
+use crate::model::*;
+use crate::params::*;
+use crate::wide::*;
+
+fn fp(a: u64) -> u128 {
+    (a as u128) << FP
+}
+
+/// The state invariants. Err names the property and says what was found.
+pub fn invariants(m: &Market) -> Result<(), String> {
+    for t in 0..2 {
+        // No negative balance; conservation to the atom.
+        if m.cash[t] < 0 {
+            return Err(format!("cash-not-negative: the contract holds {} {}", m.cash[t], tok(t)));
+        }
+        let wallets: u128 = m.wallet.iter().map(|w| w[t] as u128).sum();
+        if wallets + m.cash[t] as u128 != m.supply[t] as u128 {
+            return Err(format!("conservation: {} wallets {} + contract {} != supply {}", tok(t), wallets, m.cash[t], m.supply[t]));
+        }
+        // The balance sheet: what the contract holds plus what it is owed
+        // equals every claim on it, each in a named account.
+        let orders: u64 = m.book[t].values().map(|l| l.out).sum();
+        let locked: u64 = m.debt[1 - t].levels.values().map(|l| l.locked).sum();
+        let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
+        let assets = ((m.cash[t] as u128) << FP) + m.debt[t].sd + m.loss[t];
+        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t];
+        if assets != owed {
+            return Err(format!("balance-sheet: {} assets {} != claims {}", tok(t), assets, owed));
+        }
+        // The relay's own holding never goes negative: y_a = y - (SD - D_ext).
+        if fp(m.res[t]) + m.debt[t].sd.min(fp(orders)) < m.debt[t].sd {
+            return Err(format!("relay-holding: {} reserve less than what the relay has lent", tok(t)));
+        }
+        // Interest charged = credited to the band + relay equity + residual.
+        let d = &m.debt[t];
+        if d.cum_charged != d.cum_band + d.cum_equity + d.cum_residual {
+            return Err(format!("interest-split: {} charged {} != {} + {} + {}", tok(t), d.cum_charged, d.cum_band, d.cum_equity, d.cum_residual));
+        }
+        if claims + (m.claims_paid[t] << FP) != d.cum_band {
+            return Err(format!("interest-claims: {} unpaid {} + paid {} != credited {}", tok(t), claims, m.claims_paid[t], d.cum_band));
+        }
+        if d.rate < m.p.rate_floor || d.rate > m.p.rate_ceiling {
+            return Err(format!("rate-bounds: {} rate {}", tok(t), d.rate));
+        }
+        // Positions add up to their levels and the levels to the pool.
+        let mut units = 0u128;
+        for (j, lvl) in &d.levels {
+            let mut u = 0u128;
+            let mut c = 0u64;
+            for a in &lvl.members {
+                match d.pos[*a] {
+                    Some(p) if p.level == *j => {
+                        u += p.units;
+                        c += m.locked_for(p.units, *j);
+                    }
+                    _ => return Err(format!("levels: member {a} of level {j} has no such position")),
+                }
+            }
+            if u != lvl.units || c != lvl.locked || u == 0 {
+                return Err(format!("levels: level {j} units or collateral do not add up"));
+            }
+            units += u;
+        }
+        if units != d.shares || d.pos.iter().flatten().map(|p| p.units).sum::<u128>() != d.shares {
+            return Err(format!("levels: {} units {} != pool shares {}", tok(t), units, d.shares));
+        }
+        if (d.shares == 0) != (d.sd == 0) {
+            return Err(format!("pool: {} debt {} with {} shares", tok(t), d.sd, d.shares));
+        }
+        if m.book[t].len() > m.p.max_price_levels {
+            return Err("caps: price levels".into());
+        }
+        for (tick, l) in &m.book[t] {
+            if l.out == 0 || l.makers.values().sum::<u128>() != l.shares || l.makers.values().any(|s| *s == 0) {
+                return Err(format!("book: level {tick} holding {}", tok(t)));
+            }
+        }
+    }
+    if (m.res[0] as u128) * (m.res[1] as u128) < m.k {
+        return Err("curve: x*y < K".into());
+    }
+    let pending: u64 = m.pending.values().flat_map(|h| h.values()).sum();
+    if m.eq.iter().sum::<u64>() + pending + m.eq_locked != m.eq_total {
+        return Err("equity: shares do not add up".into());
+    }
+    maintenance(m)
+}
+
+/// No position is below the maintenance bound. Written apart from the
+/// model's own test: ratio and reserve are rebuilt here from the parts.
+pub fn maintenance(m: &Market) -> Result<(), String> {
+    for d in 0..2 {
+        let db = &m.debt[d];
+        let Some(worst) = db.levels.keys().next() else { continue };
+        let debt = ceil_atoms(db.sd) as i128;
+        for (j, lvl) in &db.levels {
+            // Band: the orders holding the debt token at a price the worst ratio can pay.
+            let mut band = 0i128;
+            for (t, o) in &m.book[d] {
+                let asked_num; // what the order asks, collateral per debt, as num/den
+                let asked_den;
+                if d == QUOTE {
+                    asked_num = PRICE_ONE;
+                    asked_den = m.price(*t);
+                } else {
+                    asked_num = m.price(*t);
+                    asked_den = PRICE_ONE;
+                }
+                let inside = match m.p.band_edge {
+                    // worst ratio = shares * price(worst) / (sd * 2^32)
+                    BandEdge::RMin => mul(asked_num << FP, db.sd) <= mul(db.shares * m.price(*worst), asked_den),
+                    BandEdge::RelayCover => {
+                        let z = m.res[d] as i128 - debt;
+                        z <= 0 || mul(asked_num, (z * z) as u128) <= mul(m.k, asked_den)
+                    }
+                };
+                if inside {
+                    let own: u64 = o.makers.iter().filter(|(a, _)| lvl.members.contains(a)).map(|(_, s)| o.size_of(*s)).sum();
+                    band += (o.out - own) as i128;
+                }
+            }
+            let z = m.res[d] as i128 + band - debt;
+            let ok = z > 0 && mul(db.shares * m.price(*j), (z * z) as u128) >= mul(m.k << FP, db.sd);
+            if !ok {
+                return Err(format!("maintenance: {} debt level {j} is below the bound after the action", tok(d)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What one checked action found.
+#[derive(Default, Debug)]
+pub struct Found {
+    pub refused: Option<&'static str>,
+    /// A property that must hold and did not.
+    pub hard: Option<String>,
+    /// Design claims that did not hold here: (name, detail). These are
+    /// reported with a smallest sequence; they do not stop the run.
+    pub soft: Vec<(&'static str, String)>,
+}
+
+fn same_but_search(a: &Market, b: &Market) -> bool {
+    let mut b2 = b.clone();
+    b2.p.plan_search = a.p.plan_search;
+    b2.p.side_rule = a.p.side_rule;
+    *a == b2
+}
+
+/// Apply one action with every before-and-after check. `deep` adds the
+/// checks that need extra copies of the state.
+pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
+    let mut f = Found::default();
+    let before = m.clone();
+    let r = m.apply(a);
+    if let Err(Refusal(why)) = r {
+        f.refused = Some(why);
+        let mut cmp = m.clone();
+        cmp.events = before.events.clone();
+        if cmp != before {
+            f.hard = Some(format!("refusal-changes-nothing: refused ({why}) but the state changed"));
+        }
+        return f;
+    }
+    if let Err(e) = invariants(m) {
+        f.hard = Some(e);
+        return f;
+    }
+    let actor = Market::actor(a);
+    // Admission: a borrow or a withdrawal leaves the account at or above creation.
+    match *a {
+        Action::Borrow { acct, debt, .. } => {
+            let p = m.debt[debt].pos[acct].expect("a borrower has a position");
+            if !m.creation_ok(debt, p.level) {
+                f.hard = Some("creation: a borrow was admitted below the creation bound".into());
+            }
+        }
+        Action::SetLevel { acct, debt, level } => {
+            let was = before.debt[debt].pos[acct].map(|p| p.level);
+            if was.map_or(false, |w| level < w) && !m.creation_ok(debt, level) {
+                f.hard = Some("creation: a withdrawal was admitted below the creation bound".into());
+            }
+        }
+        _ => {}
+    }
+    let mut batch = false;
+    let mut displaced_paid = [0u64; 2];
+    for e in &m.events {
+        match e {
+            Event::Batch(b) => {
+                batch = true;
+                let c = 1 - b.side;
+                let sum: u64 = b.levels.iter().map(|l| l.charge).sum();
+                let whole = b.levels.iter().all(|l| l.collateral + l.shortfall == l.charge + l.surplus);
+                if sum != b.charged || !whole || b.charged + b.displacer_paid < b.sold {
+                    f.hard = Some("batch: the charges do not add up to what was sold".into());
+                }
+                if b.displacer.is_none() {
+                    // One price: every level pays the same per unit of debt, to the rounding.
+                    for l in &b.levels {
+                        let fair = muldiv_ceil(l.debt as u128, b.sold as u128, b.levels.iter().map(|l| l.debt as u128).sum()) as u64;
+                        if l.charge != fair {
+                            f.hard = Some("batch: levels were charged different prices".into());
+                        }
+                    }
+                }
+                displaced_paid[c] += b.displacer_paid;
+                if b.levels.iter().any(|l| l.shortfall > 0) || b.written_off > 0 {
+                    let name = match b.cause {
+                        "time" => "loss-after-time",
+                        "redemption" => "loss-at-redemption",
+                        "trade" => "loss-in-trade-batch",
+                        _ => "loss-in-displacement",
+                    };
+                    f.soft.push((name, format!("{} batch on {} debt: sold {}, bought {}, written off {}", b.cause, tok(b.side), b.sold, b.bought, b.written_off)));
+                }
+            }
+            Event::Redeemed { fallback: true, .. } if m.p.redemption_pay == RedemptionPay::OpeningReserves => {
+                f.soft.push(("redemption-opening-reserves-unpayable", "the reserves after the covers could not pay a share of the opening reserves".into()));
+            }
+            Event::Cancelled { acct, hold, tick, size, refund } => {
+                // A cancel pays in full at once: in cash, or where the cover
+                // it caused filled it, in the other token at its own price.
+                let filled = size - refund;
+                if filled > 0 && !batch {
+                    f.hard = Some("cancel: paid less than the order without a cover having filled it".into());
+                }
+                let o = 1 - hold;
+                let got = (m.wallet[*acct][o] + displaced_paid[o]) as i128 - before.wallet[*acct][o] as i128;
+                // What the fill owes at the order's own price, less the
+                // rounding of a shared level (one atom a maker, kept in fill dust).
+                let due = if filled > 0 { m.lvl_in(*hold, *tick, filled) as i128 - 2 } else { 0 };
+                if got < due {
+                    f.hard = Some(format!("cancel: {filled} was filled by the cover but only {got} came for it, {due} due"));
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = actor;
+    if f.hard.is_some() || !deep {
+        return f;
+    }
+    // The batch does not depend on the order in which levels are visited.
+    {
+        let mut alt = before.clone();
+        alt.p.plan_search = PlanSearch::WorstFirst;
+        let mut alt2 = before.clone();
+        alt2.p.plan_search = PlanSearch::BestFirst;
+        let (ok, ok2) = (alt.apply(a).is_ok(), alt2.apply(a).is_ok());
+        if ok != ok2 || alt.p.plan_search == alt2.p.plan_search || !same_but_search(&alt, &alt2) {
+            f.soft.push(("one-at-a-time-depends-on-visiting-order", "adding one level at a time, worst-first and best-first give different results".into()));
+        }
+        if !ok || !same_but_search(m, &alt) {
+            f.soft.push(("all-at-once-differs-from-one-at-a-time", "taking every failing level at once covers levels that one at a time would spare".into()));
+        }
+        if before.p.side_rule != SideRule::Crossed {
+            let mut alt = before.clone();
+            alt.p.side_rule = if before.p.side_rule == SideRule::QuoteFirst { SideRule::BaseFirst } else { SideRule::QuoteFirst };
+            let ok = alt.apply(a).is_ok();
+            if !ok || !same_but_search(m, &alt) {
+                f.soft.push(("batch-depends-on-side-order", "quote-first and base-first give different results".into()));
+            }
+        }
+    }
+    // Covering every position at once from the whole market: every debt is
+    // repaid and no level runs out of collateral.
+    {
+        let mut all = m.clone();
+        all.force_cover_all();
+        if all.events.iter().any(|e| matches!(e, Event::Loss { .. })) {
+            f.soft.push(("full-cover-shortfall", "covering every position at once leaves a loss".into()));
+        }
+    }
+    // Every order's cancel pays out in full at once and leaves the contract solvent.
+    for h in 0..2 {
+        for (tick, lvl) in &m.book[h] {
+            for acct in lvl.makers.keys() {
+                let mut c = m.clone();
+                let act = Action::Cancel { acct: *acct, hold: h, tick: *tick };
+                let g = apply_checked(&mut c, &act, false);
+                if let Some(e) = g.hard {
+                    f.soft.push(("cancel-pays-in-full", format!("{act}: {e}")));
+                } else if let Some(why) = g.refused {
+                    f.soft.push(("cancel-refused", format!("{act}: {why}")));
+                }
+            }
+        }
+    }
+    // Cancelling every order in the band at once covers no position that
+    // is at or above the creation bound.
+    for d in 0..2 {
+        let safe: Vec<i32> = m.debt[d].levels.keys().copied().filter(|j| m.creation_ok(d, *j)).collect();
+        if safe.is_empty() {
+            continue;
+        }
+        let mut c = m.clone();
+        loop {
+            let next = c.book[d].iter().find(|(t, _)| c.in_band(d, **t)).map(|(t, l)| (*t, *l.makers.keys().next().unwrap()));
+            let Some((tick, acct)) = next else { break };
+            let before_levels: Vec<i32> = c.debt[d].levels.keys().copied().collect();
+            if c.apply(&Action::Cancel { acct, hold: d, tick }).is_err() {
+                break;
+            }
+            for e in &c.events {
+                if let Event::Batch(b) = e {
+                    if b.side == d && b.levels.iter().any(|l| safe.contains(&l.tick) && before_levels.contains(&l.tick)) {
+                        f.soft.push(("band-cancel-covers-a-safe-position", format!("a {} debt level at or above the creation bound was covered", tok(d))));
+                    }
+                }
+            }
+        }
+    }
+    f
+}
