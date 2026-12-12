@@ -11,6 +11,9 @@
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/UiEvent.hpp>
+#include <psibase/schema.hpp>
+#include <psio/graphql/pql.hpp>
+#include <psio/graphql/pql_client.hpp>
 #include <psio/json.hpp>
 #include <psio/json_value.hpp>
 #include <services/system/Accounts.hpp>
@@ -2035,6 +2038,75 @@ TEST_CASE("chain: what is not an action of trade is refused", "[chain][entry]")
 // ── what a query costs (not a test: run with "[qbench]") ──────────────────
 
 
+namespace
+{
+   struct Bytes
+   {
+      std::string       contentType() const { return "application/octet-stream"; }
+      std::vector<char> body() const { return bytes; }
+      std::vector<char> bytes;
+   };
+   /// A pql client of the query service, as a page's plugin is one: the
+   /// schema the service publishes, a text compiled against it, the answer
+   /// read back as JSON
+   struct Pql
+   {
+      using Schema = psio::graphql::pql::published_schema;
+      using Query  = psio::graphql::pql::compiled_query;
+      Fixture& f;
+      Schema   schema;
+
+      static const psio::pssz_ir::CustomHandlers& handlers()
+      {
+         static const auto all = psibase::psibase_types();
+         return all;
+      }
+      static Schema fetch(Fixture& f)
+      {
+         auto reply = f.t.get(Trade::service, "/pql-schema");
+         REQUIRE(reply.status == HttpStatus::ok);
+         REQUIRE(reply.contentType == "application/octet-stream");
+         auto schema = psio::graphql::pql::read_schema(reply.body);
+         if (!schema.has_value())
+            FAIL("the schema is not read: " + schema.error());
+         return std::move(*schema);
+      }
+      explicit Pql(Fixture& f) : f(f), schema(fetch(f)) {}
+
+      Query compile(std::string_view text) const
+      {
+         auto query = psio::graphql::pql::compile(schema, text, {.handlers = &handlers()});
+         if (!query.has_value())
+            FAIL(std::string(text) + ": " + query.error().message);
+         return std::move(*query);
+      }
+      std::vector<char> post(std::optional<AccountNumber> a, const std::vector<char>& request) const
+      {
+         HttpReply reply;
+         if (a)
+         {
+            if (!f.logins.count(*a))
+               f.logins[*a] = f.t.login(*a, Trade::service);
+            reply = f.t.post(Trade::service, "/pql", Bytes{request}, f.logins[*a]);
+         }
+         else
+            reply = f.t.post(Trade::service, "/pql", Bytes{request});
+         REQUIRE(reply.status == HttpStatus::ok);
+         return std::move(reply.body);
+      }
+      std::string ask(std::optional<AccountNumber> a, std::string_view text) const
+      {
+         auto query   = compile(text);
+         auto request = query.request();
+         REQUIRE(request.has_value());
+         auto json = psio::graphql::pql::read_answer(schema, query, post(a, *request), {.handlers = &handlers()});
+         if (!json.has_value())
+            FAIL(std::string(text) + ": the answer is not read: " + json.error());
+         return *json;
+      }
+   };
+}  // namespace
+
 TEST_CASE("bench: what a query costs", "[.qbench]")
 {
    Fixture    f;
@@ -2056,6 +2128,7 @@ TEST_CASE("bench: what a query costs", "[.qbench]")
    }
    f.t.startBlock();
    f.t.startBlock();
+   const Pql  pql{f};
    const auto time = [&](const char* what, std::optional<AccountNumber> user, const std::string& text)
    {
       std::vector<long long> ns;
@@ -2069,8 +2142,23 @@ TEST_CASE("bench: what a query costs", "[.qbench]")
          bytes = body.size();
          REQUIRE(!contains(body, "errors"));
       }
-      std::printf("qbench %-26s %8lld ns  (99%%: %8lld)  answer %6zu bytes\n", what, Times::at(ns, 50),
-                  Times::at(ns, 99), bytes);
+      // The same by pql; the request is compiled once, as a page does it
+      const auto             request = pql.compile(text).request();
+      std::vector<long long> binary;
+      std::size_t            binaryBytes = 0;
+      REQUIRE(request.has_value());
+      for (int i = 0; i < 40; ++i)
+      {
+         const auto t0   = std::chrono::steady_clock::now();
+         const auto body = pql.post(user, *request);
+         const auto t1   = std::chrono::steady_clock::now();
+         binary.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+         binaryBytes = body.size();
+      }
+      std::printf("qbench %-22s text %7lld ns (99%%: %7lld) %6zu bytes | pql %7lld ns (99%%: %7lld) %6zu bytes, "
+                  "asked in %zu\n",
+                  what, Times::at(ns, 50), Times::at(ns, 99), bytes, Times::at(binary, 50), Times::at(binary, 99),
+                  binaryBytes, request->size());
    };
    const auto pub = [](const std::string& inner) { return "{ public { " + inner + " } }"; };
    const auto me  = [](const std::string& inner) { return "{ me(user: \"alice\") { " + inner + " } }"; };
@@ -2159,4 +2247,95 @@ TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
    f.t.startBlock();
    CHECK(list<QHistory>(f, f.alice, "history", std::format("market: {}", market)).size() == 1);
    CHECK(list<QTrade>(f, {}, "trades", std::format("market: {}", market)).size() == 1);
+}
+
+// The page asks by pql where the service publishes a schema. Every query,
+// asked both ways of the same chain, says the same.
+TEST_CASE("chain: every query answers by pql what it answers as text", "[chain][pql]")
+{
+   Fixture f;
+   replay(f);
+   f.t.startBlock();
+   f.t.startBlock();
+   const Pql  pql{f};
+   const auto conn = [](const char* fields)
+   {
+      return std::format(" {{ edges {{ node {{ {} }} cursor }} pageInfo {{ hasNextPage endCursor }} }}", fields);
+   };
+   // A number and a decimal string of the same value are the same answer
+   // (the text form writes a 128-bit number bare, a pql client reads it to
+   // a string): a string of digits loses its quotes on both sides
+   const auto byValue = [](std::string_view json)
+   {
+      std::string out;
+      for (std::size_t i = 0; i < json.size();)
+      {
+         if (json[i] == '"')
+         {
+            std::size_t j = i + 1;
+            while (j < json.size() && json[j] >= '0' && json[j] <= '9')
+               ++j;
+            if (j > i + 1 && j < json.size() && json[j] == '"')
+            {
+               out.append(json.substr(i + 1, j - i - 1));
+               i = j + 1;
+               continue;
+            }
+         }
+         out.push_back(json[i++]);
+      }
+      return out;
+   };
+   unsigned   rows = 0, wide = 0;
+   const auto same = [&](std::optional<AccountNumber> user, const std::string& inner)
+   {
+      const std::string text =
+          user ? std::format("{{ me(user: \"{}\") {{ {} }} }}", user->str(), inner) : "{ public { " + inner + " } }";
+      const auto a = user ? f.queryAs(*user, text) : f.query(text);
+      const auto b = pql.ask(user, text);
+      INFO(text);
+      INFO(a);
+      INFO(b);
+      CHECK(byValue(a) == byValue(b));
+      wide += a != b;
+      CHECK(!contains(a, "errors"));
+      for (std::size_t at = a.find("\"cursor\""); at != std::string::npos; at = a.find("\"cursor\"", at + 1))
+         ++rows;
+   };
+   same({}, std::format("market(id: 1) {{ {} }}", QMarket::fields));
+   same({}, std::format("market(id: 77) {{ {} }}", QMarket::fields));
+   for (const char* page : {"first: 100", "first: 2", "first: 0"})
+   {
+      same({}, std::format("markets({})", page) + conn(QMarket::fields));
+      for (u32 market : {1u, 2u})
+      {
+         same({}, std::format("levels(market: {}, side: 0, {})", market, page) + conn(QLevel::fields));
+         same({}, std::format("levels(market: {}, side: 1, {})", market, page) + conn(QLevel::fields));
+         same({}, std::format("trades(market: {}, {})", market, page) + conn(QTrade::fields));
+      }
+      for (auto user : {f.alice, f.bob, f.carol})
+      {
+         same(user, std::format("balances({})", page) + conn(QBalance::fields));
+         same(user, std::format("poolShares({})", page) + conn(QShare::fields));
+         for (u32 market : {0u, 1u, 2u})
+         {
+            same(user, std::format("orders(market: {}, {})", market, page) + conn(QOrder::fields));
+            same(user, std::format("history(market: {}, {})", market, page) + conn(QHistory::fields));
+         }
+      }
+   }
+   std::printf("pql: %u rows read both ways; %u answers differ in how a number is written\n", rows, wide);
+   CHECK(rows >= 50);
+   // Another account's, and nobody's: refused both ways
+   const std::string hers = std::format("{{ me(user: \"alice\") {{ balances(first: 5){} }} }}", conn(QBalance::fields));
+   for (std::optional<AccountNumber> who : {std::optional<AccountNumber>{f.bob}, std::optional<AccountNumber>{}})
+   {
+      const auto a = who ? f.queryAs(*who, hers) : f.query(hers);
+      const auto b = pql.ask(who, hers);
+      INFO(a);
+      INFO(b);
+      CHECK(contains(a, "permission denied"));
+      CHECK(contains(b, "permission denied"));
+      CHECK(!contains(b, "\"amount\""));
+   }
 }
