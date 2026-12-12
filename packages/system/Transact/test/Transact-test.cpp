@@ -1914,6 +1914,230 @@ TEST_CASE("RTransact: a producer's transaction that is known already is not vali
    CHECK(!calls(again, HttpServer::service, "sendProds"));
 }
 
+// A PUSH OF A TRANSACTION THIS NODE KNOWS TO BE IN A BLOCK IS ANSWERED AT
+// ONCE (gofractally/psibase#2511). Found on a network of two producers: the
+// same bytes pushed again through the producer that had the transaction
+// from the other one were held until the transaction expired and then
+// answered "The transaction expired before it was in a block", although it
+// was in one. The node keeps such a transaction queued (it came by `recv`,
+// or its only client asked for `speculative` and was answered) and nobody
+// waited when it was applied, so there is no record of the application: a
+// later push joined a wait that nothing ends but the expiration.
+namespace
+{
+   void runQueue(TestChain& t)
+   {
+      while (t.runQueueItem())
+      {
+      }
+   }
+
+   // Applies the next queued transaction in the block being built
+   void applyNext(TestChain& t)
+   {
+      auto trace = t.pushNextTransaction();
+      REQUIRE(!!trace);
+      INFO(trace->error.value_or(""));
+      REQUIRE(!trace->error);
+   }
+
+   // What the push is told now: everything queued for it has run and no
+   // block has ended since. A push that is held instead is followed to its
+   // end, past the expiration, so that the failure says what it was told.
+   std::optional<PushReply> answeredNow(TestChain&               t,
+                                        AsyncHttpReply&          reply,
+                                        const SignedTransaction& trx)
+   {
+      runQueue(t);
+      if (auto got = reply.poll<PushReply>())
+         return got;
+      t.startBlock(trx.transaction->tapos().expiration().unpack());
+      t.finishBlock();
+      std::optional<PushReply> late;
+      for (int i = 0; i < 8 && !late; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         late = reply.poll<PushReply>();
+      }
+      if (late)
+         UNSCOPED_INFO("HELD until the transaction expired, then answered: level "
+                       << late->level << ", outcome " << late->outcome << ", error \""
+                       << late->error.value_or("") << "\"");
+      else
+         UNSCOPED_INFO("HELD, and not answered after the transaction expired");
+      return {};
+   }
+
+   // The answer to a push of a transaction that is in the chain and of
+   // whose application this node has no record: what the trial of a
+   // duplicate says (PUSH-LEVELS.md, "pushes the same bytes again").
+   void checkDuplicate(const std::optional<PushReply>& answer, const SignedTransaction& trx)
+   {
+      REQUIRE(!!answer);
+      CHECK(answer->level == "speculative");
+      CHECK(answer->outcome == "trial_failed");
+      CHECK(answer->id == idOf(trx));
+      CHECK(!answer->block);
+      REQUIRE(!!answer->error);
+      INFO(*answer->error);
+      CHECK(answer->error->contains("duplicate transaction"));
+   }
+}  // namespace
+
+TEST_CASE("push_transaction: a transaction this node knows to be in a block is answered at once")
+{
+   DefaultTestChain t;
+   auto             alice = t.addAccount("alice");
+   t.startBlock();
+   Action nop{.sender = alice, .service = AccountNumber{"nop"}};
+   auto   trx = t.signTransaction(t.makeTransaction({nop}, 30));
+   std::string_view level = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   t.setAutoRun(false);
+
+   // The transaction arrives from the producer a client gave it to, is
+   // tried and queued here, and nobody waits for it on this node.
+   auto handedOver = [&]
+   {
+      auto trace = recvFromProducer(t, trx);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      runQueue(t);
+   };
+
+   SECTION("handed over by a producer, in an irreversible block: refused as a duplicate")
+   {
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      for (int i = 0; i < 3; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      auto reply = pushAt(t, level, PsszBody{trx});
+      checkDuplicate(answeredNow(t, reply, trx), trx);
+   }
+   SECTION("handed over by a producer, in the block that has just ended: refused as a duplicate")
+   {
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      checkDuplicate(answeredNow(t, reply, trx), trx);
+   }
+   SECTION("handed over by a producer, applied in the block being built: answered when it ends")
+   {
+      // The push arrives after the transaction was applied and before its
+      // block has ended: what the push reads is the block before.
+      t.setAutoBlockStart(false);
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      // Not known to the push: it joined the wait
+      CHECK(!reply.poll());
+      t.finishBlock();
+      checkDuplicate(answeredNow(t, reply, trx), trx);
+   }
+   SECTION("first pushed here at `speculative`, then applied: refused as a duplicate")
+   {
+      auto first = pushAt(t, "speculative", PsszBody{trx});
+      runQueue(t);
+      REQUIRE(first.get<PushReply>().outcome == "ok");
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      checkDuplicate(answeredNow(t, reply, trx), trx);
+   }
+
+   // The states beside those: none of them is answered as a duplicate.
+   SECTION("handed over by a producer and in no block yet: waits, and is told of the block")
+   {
+      handedOver();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      CHECK(!reply.poll());
+      // A block ends without it: still waiting
+      t.startBlock();
+      t.finishBlock();
+      runQueue(t);
+      CHECK(!reply.poll());
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto                     in = headOf(t);
+      std::optional<PushReply> answer = reply.poll<PushReply>();
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      INFO(answer->error.value_or(""));
+      CHECK(answer->level == level);
+      CHECK(answer->outcome == "ok");
+      REQUIRE(!!answer->block);
+      CHECK(*answer->block == in);
+      REQUIRE(!!answer->trace);
+      CHECK(!answer->trace->error);
+   }
+   SECTION("in a block of which this node has the record: answered from the record")
+   {
+      auto first = pushAt(t, "block", PsszBody{trx});
+      runQueue(t);
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto in = headOf(t);
+      REQUIRE(first.get<PushReply>().outcome == "ok");
+      auto                     reply  = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      std::optional<PushReply> answer = reply.poll<PushReply>();
+      if (level == "block")
+         REQUIRE(!!answer);
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      INFO(answer->error.value_or(""));
+      CHECK(answer->level == level);
+      CHECK(answer->outcome == "ok");
+      REQUIRE(!!answer->block);
+      CHECK(*answer->block == in);
+   }
+   SECTION("handed over by a producer and never in a block: `expired`")
+   {
+      handedOver();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      CHECK(!reply.poll());
+      t.startBlock(trx.transaction->tapos().expiration().unpack());
+      t.finishBlock();
+      std::optional<PushReply> answer;
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->level == "block");
+      CHECK(answer->outcome == "expired");
+      REQUIRE(!!answer->error);
+      CHECK(*answer->error == "The transaction expired before it was in a block.");
+   }
+}
+
 // THE RECORDS OF APPLIED TRANSACTIONS DO NOT PILE UP (gofractally/psibase#2475).
 // A transaction's id is kept until the transaction has expired, so that it
 // cannot be applied twice; after that the record is of no use. A chain that
