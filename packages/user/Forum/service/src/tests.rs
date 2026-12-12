@@ -475,3 +475,103 @@ fn the_client_plugins_queries_are_answered(chain: psibase::Chain) -> Result<(), 
     assert!(rest["myCommunities"].is_null() && rest["staff"]["edges"].as_array().is_some_and(|staff| staff.len() == 2), "{rest}");
     Ok(())
 }
+
+/// `Db`'s `next` and `prev` (the searches `kv_first` and `kv_last`) against
+/// `forum_core`'s map, on the chain's database: every key of a small set
+/// and some that are not rows, with every length of prefix, over the empty
+/// database, the full one and some between. The keys hold what the bounds
+/// turn on: the empty key, a key that is another's prefix, 0 and 255 at
+/// the end, and a prefix of 255s only, which has no end.
+#[psibase::test_case(packages("Forum"))]
+fn a_keys_neighbours_are_the_maps_at_every_bound(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use forum_core::store::{Mem, Read, Store};
+    // A test writes the chain's rows between blocks only.
+    chain.finish_block();
+    chain.select_chain();
+    let mut db = crate::Db::open(KvMode::ReadWrite);
+    // Nothing was done yet: the service has no row.
+    assert_eq!(db.next(&[], 0), None);
+    assert_eq!(db.prev(&[255, 255, 255, 255], 0), None);
+
+    let keys: [&[u8]; 11] = [&[], &[0], &[0, 0], &[1], &[1, 0], &[1, 255], &[1, 255, 0], &[2], &[255], &[255, 255], &[255, 255, 7]];
+    let asked: [&[u8]; 6] = [&[0, 1], &[1, 1], &[1, 254, 255], &[3], &[255, 0], &[255, 255, 255]];
+    let mut mem = Mem::default();
+    let mut compared = 0;
+    for present in [0u32, 1, 1 << 3, 1 << 10, 0b101_0101_0101, 0b010_1010_1010, 0b000_0111_1000, 0b111_0000_0000, 0b111_1111_1111] {
+        for (i, key) in keys.iter().enumerate() {
+            if present & (1 << i) != 0 {
+                db.put(key, &[i as u8]);
+                mem.put(key, &[i as u8]);
+            } else {
+                db.remove(key);
+                mem.remove(key);
+            }
+            assert_eq!(db.get(key), mem.get(key), "{key:?} in {present:b}");
+        }
+        for at in keys.iter().chain(&asked) {
+            for prefix in 0..=at.len() {
+                assert_eq!(db.next(at, prefix), mem.next(at, prefix), "next({at:?}, {prefix}) in {present:b}");
+                assert_eq!(db.prev(at, prefix), mem.prev(at, prefix), "prev({at:?}, {prefix}) in {present:b}");
+                compared += 2;
+            }
+        }
+    }
+    // 9 sets of rows, 2 searches, and a prefix of every length of the 17 keys.
+    assert_eq!(compared, 9 * 2 * 48);
+    Ok(())
+}
+
+/// The same bounds through the query service, whose searches the node
+/// answers: a list between two others' rows is empty while it has none,
+/// and is its own rows only, from either end, when it has some.
+#[psibase::test_case(packages("Forum"))]
+fn a_list_ends_where_its_neighbours_begin(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let [alice, ..] = people(&chain)?;
+    for (n, slug) in ["before", "between", "after"].into_iter().enumerate() {
+        let id = Wrapper::push_from(&chain, alice).createCommunity(slug.into(), 0, 210, "ψ".into(), slug.into(), "".into()).get()?;
+        assert_eq!(id as usize, n + 1);
+    }
+    let topic = |community: u32, title: &str| -> Result<u32, psibase::Error> {
+        let (brotli, len, body) = text("the first post");
+        let id = Wrapper::push_from(&chain, alice).newTopic(community, 1, title.into(), brotli, len, body).get()?;
+        chain.start_block();
+        Ok(id)
+    };
+    for community in [1, 3] {
+        for n in 0..2 {
+            topic(community, &format!("of {community}, {n}"))?;
+        }
+    }
+    let page = |args: &str| answer(&chain, None, &format!("query {{ topics(community: 2, {args}) {{ edges {{ cursor node {{ title }} }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"))["topics"].clone();
+    let titles = |page: &serde_json::Value| -> Vec<String> { page["edges"].as_array().unwrap().iter().map(|edge| edge["node"]["title"].as_str().unwrap().to_string()).collect() };
+    let more = |page: &serde_json::Value| (page["pageInfo"]["hasPreviousPage"].as_bool().unwrap(), page["pageInfo"]["hasNextPage"].as_bool().unwrap());
+
+    // No row of its own, rows on both sides.
+    for args in ["first: 10", "last: 10", "category: 1, first: 10", "category: 1, last: 10"] {
+        let none = page(args);
+        assert_eq!((titles(&none), more(&none)), (vec![], (false, false)), "{args}");
+    }
+
+    for title in ["a", "b", "c"] {
+        topic(2, title)?;
+    }
+    // Most recent first.
+    let all = page("first: 10");
+    assert_eq!((titles(&all), more(&all)), (vec!["c".to_string(), "b".into(), "a".into()], (false, false)));
+    assert_eq!(page("last: 10"), all);
+    assert_eq!(page("category: 1, last: 10"), all);
+    let cursor = |n: usize| all["edges"][n]["cursor"].as_str().unwrap().to_string();
+    // The first row and the last, and what is beyond each: nothing.
+    let first = page("first: 1");
+    assert_eq!((titles(&first), more(&first)), (vec!["c".to_string()], (false, true)));
+    let last = page("last: 1");
+    assert_eq!((titles(&last), more(&last)), (vec!["a".to_string()], (true, false)));
+    assert_eq!(titles(&page(&format!("last: 10, before: \"{}\"", cursor(0)))), Vec::<String>::new());
+    assert_eq!(titles(&page(&format!("first: 10, after: \"{}\"", cursor(2)))), Vec::<String>::new());
+    // And from a row toward each end.
+    assert_eq!(titles(&page(&format!("first: 10, after: \"{}\"", cursor(0)))), ["b", "a"]);
+    assert_eq!(titles(&page(&format!("last: 10, before: \"{}\"", cursor(2)))), ["c", "b"]);
+    assert_eq!(titles(&page(&format!("last: 1, before: \"{}\"", cursor(1)))), ["c"]);
+    assert_eq!(titles(&page(&format!("first: 1, after: \"{}\"", cursor(1)))), ["a"]);
+    Ok(())
+}

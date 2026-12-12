@@ -16,7 +16,7 @@
 pub use forum_core as core;
 
 use forum_core::store::{Read, Store};
-use psibase::native::{get_key_bytes, kv_get_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_put_bytes, kv_remove_bytes};
+use psibase::native::{kv_first, kv_get_bytes, kv_last, kv_put_bytes, kv_remove_bytes, KvRow};
 use psibase::{DbId, KvHandle, KvMode};
 
 /// The service's rows: `forum_core`'s keys behind the service's account.
@@ -38,8 +38,10 @@ impl Db {
         full
     }
 
-    fn found(&self, value: Option<Vec<u8>>) -> Option<(Vec<u8>, Vec<u8>)> {
-        value.map(|value| (get_key_bytes()[self.prefix.len()..].to_vec(), value))
+    /// A row a search found, its key as `forum_core` wrote it. The search
+    /// gives the key as the handle takes it, which is `full`'s.
+    fn found(&self, row: Option<KvRow>) -> Option<KvRow> {
+        row.map(|(key, value)| (key[self.prefix.len()..].to_vec(), value))
     }
 }
 
@@ -47,11 +49,18 @@ impl Read for Db {
     fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         kv_get_bytes(&self.handle, &self.full(key))
     }
+    // The rows that start with `from[..prefix]` at or after `from`: from
+    // `from` to the end of that prefix. A prefix with no end (every byte
+    // 255) is the empty upper bound, which is none.
     fn next(&self, from: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.found(kv_greater_equal_bytes(&self.handle, &self.full(from), (self.prefix.len() + prefix) as u32))
+        let end = psio::key::key_prefix_upper_bound(&self.full(&from[..prefix])).unwrap_or_default();
+        self.found(kv_first(&self.handle, &self.full(from), &end))
     }
+    // The rows that start with `before[..prefix]` before `before`: from the
+    // prefix itself, the least key that starts with it, to `before`. The
+    // upper bound is never the empty one: it holds the service's account.
     fn prev(&self, before: &[u8], prefix: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.found(kv_less_than_bytes(&self.handle, &self.full(before), (self.prefix.len() + prefix) as u32))
+        self.found(kv_last(&self.handle, &self.full(&before[..prefix]), &self.full(before)))
     }
 }
 
