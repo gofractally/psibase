@@ -805,6 +805,36 @@ Each with the alternative that was not taken.
     promising "works offline": it does not, the shell opens and says that
     there is no network.
 
+## Ways to use the network (`/ways.html`)
+
+One page that says the three ways in and what each costs: **Web**,
+**Installed web app** (the PWA below), and **App** (`rust/node/psibrowser`),
+whose card holds its two modes, **Light** and **Full**. Every word is in
+`ui/src/ways-core.ts`, held by `ways-core.test.ts` to what is built: the
+web and the installed app trust the provider for everything; light mode
+checks pages and code against the chain and takes a provider's word for
+queries; full mode asks nobody and needs the bandwidth and disk. The App
+card's button is "Build from source" with the path: there is no download,
+and no link pretends there is.
+
+- A DOCUMENT OF ITS OWN on the dock's host (`ui/ways.html`, `src/ways.ts`,
+  `src/ways.css`), not a part of the dock's page: it has no bar and puts
+  nothing in one. It holds no session and asks the network nothing.
+- Reached from Settings ("Ways to use <network>", a plain link) and back
+  with "‹ Home". The install card links to it the same way:
+  `el("a", { class: "link", href: "/ways.html" }, "Other ways to use it")`.
+- The dock's worker keeps it with the shell (it is a file of the build),
+  so it opens with no network.
+- It marks the way in use only where a page can know: the installed app
+  (the display mode), and psibrowser's light mode (this page's own reply
+  carries `Psibase-Light`). A browser's tab and psibrowser's full mode
+  look the same to a page, so neither is claimed.
+- The build gives the host one style sheet, so every rule of this page is
+  under `html.ways` with `w-` classes; checked in headless Chromium at
+  375, 440 and 1280 px in both schemes (no sideways scroll, 17 pt text on
+  a phone, nothing under 13 pt, presses 44 pt, contrast at least 4.5:1)
+  and that the dock's own page is not restyled.
+
 ## Installed as an app: what a person meets
 
 - **Chromium (Android, desktop).** On the landing page: the invitation
