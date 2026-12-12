@@ -55,6 +55,68 @@ pub struct NativeFunctions {
     /// The service runs for an index request, on an index thread: its
     /// host calls are held to `index_gas::RULES`.
     pub index_service: bool,
+    /// The instance's `psibase_alloc` is running for a host call of its
+    /// own: any host call it makes but `abortMessage` fails.
+    pub in_alloc: bool,
+}
+
+/// The destination rule (`doc/consensus/host-api.md`, section 1): the
+/// answer `bytes`, of an object `full` bytes long, goes to the caller.
+///
+/// `dest_size > 0`: into the caller's `dest_size` bytes at `dest`, all of
+/// which must be the instance's memory; at most that many are written and
+/// the rest are left as they were; returns `full`. Otherwise the alloc
+/// form: `dest` must be 0, at most `-dest_size` bytes (no cap for 0) are
+/// placed where the instance's `psibase_alloc` says, called once with the
+/// exact count and not at all for none; returns `(full << 32) | ptr`.
+///
+/// Everything the host call reads has been read before this is called.
+fn deliver(
+    cx: &mut HostContext<'_, NativeFunctions>,
+    bytes: &[u8],
+    full: usize,
+    dest: u32,
+    dest_size: i32,
+) -> Result<i64> {
+    if dest_size > 0 {
+        let count = bytes.len().min(dest_size as usize);
+        charge_bytes(cx, count)?;
+        let mut memory = cx.memory();
+        let room = memory
+            .slice_mut(Span { ptr: dest, len: dest_size as u32 })
+            .map_err(|e| Error::msg(e.to_string()))?;
+        room[..count].copy_from_slice(&bytes[..count]);
+        return Ok(full as i64);
+    }
+    check(dest == 0, "a destination is given with no size")?;
+    let cap = if dest_size == 0 { usize::MAX } else { dest_size.unsigned_abs() as usize };
+    let count = bytes.len().min(cap);
+    if count == 0 {
+        return Ok((full as i64) << 32);
+    }
+    charge_bytes(cx, count)?;
+    check(
+        cx.has_entry(psizam::engine::EntryPoint::Alloc),
+        "the service has no psibase_alloc",
+    )?;
+    cx.host_mut().in_alloc = true;
+    let made = cx.alloc(count as u32);
+    cx.host_mut().in_alloc = false;
+    let ptr = match made.map_err(Error::from)? {
+        Some(ptr) => ptr,
+        None => return Err(Error::msg("stack overflow")),
+    };
+    // The memory is looked up again: the export may have grown it
+    let mut memory = cx.memory();
+    memory
+        .copy_to(Span { ptr, len: count as u32 }, &bytes[..count])
+        .map_err(|_| Error::msg("psibase_alloc returned a range outside the memory"))?;
+    Ok(((full as i64) << 32) | i64::from(ptr))
+}
+
+/// The bytes of an answer from `offset` on: none past its end.
+fn from_offset(bytes: &[u8], offset: u32) -> &[u8] {
+    &bytes[(offset as usize).min(bytes.len())..]
 }
 
 /// An index service is charged for the bytes a host call reads or writes
@@ -646,22 +708,6 @@ impl NativeFunctions {
         self.result_value = result;
         self.result_value.len() as u32
     }
-    fn set_result_option(&mut self, result: Option<Vec<u8>>) -> u32 {
-        match result {
-            Some(value) => self.set_result(value),
-            None => self.clear_result(),
-        }
-    }
-    fn set_result_kv(&mut self, result: Option<KvResult>) -> u32 {
-        match result {
-            Some(kv) => {
-                self.result_key = kv.key;
-                self.result_value = kv.value;
-                self.result_value.len() as u32
-            }
-            None => self.clear_result(),
-        }
-    }
     fn tc(&self) -> Rc<TransactionContext> {
         self.transaction_context
             .upgrade()
@@ -808,7 +854,7 @@ fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRef
 fn call_impl(
     cx: &mut HostContext<'_, NativeFunctions>,
     tc: &Rc<TransactionContext>,
-    data: Span,
+    act: Action,
     flags_raw: u64,
 ) -> Result<u32> {
     // An index service is alone with its database: its gas is counted in
@@ -816,7 +862,7 @@ fn call_impl(
     // one call it makes is the one every service's library makes for its
     // standard database, and the node answers that itself.
     if let Some(thread) = db_mode_of(tc).index {
-        return standard_open(cx, tc, data, flags_raw, thread);
+        return standard_open(cx, tc, act, flags_raw, thread);
     }
     let remaining_stack = cx.stack_remaining();
     check(
@@ -828,12 +874,7 @@ fn call_impl(
     let _call_open = tc.enter_call()?;
 
     let (act, caller_flags) = {
-        let (memory, host) = cx.memory_and_host();
-        let data = memory
-            .slice(data)
-            .map_err(|e| Error::msg(e.to_string()))?;
-        // TODO (C++): don't unpack rawData
-        check(strict::<Action>(data), "call: invalid data format")?;
+        let host = cx.host_mut();
         if flags_raw == call_flags::RUN_MODE_RPC || flags_raw == call_flags::RUN_MODE_CALLBACK {
             let db_mode = db_mode_of(tc);
             check(
@@ -843,7 +884,6 @@ fn call_impl(
         } else if flags_raw != call_flags::NONE {
             return Err(host.abort(tc, format!("Invalid call flags: {flags_raw}").as_bytes()));
         }
-        let act: Action = psio::from_pssz_trusted(data);
         let mut caller_flags = host.code.flags;
         if act.sender != host.code.codeNum {
             check(
@@ -941,16 +981,12 @@ fn call_impl(
 fn standard_open(
     cx: &mut HostContext<'_, NativeFunctions>,
     tc: &Rc<TransactionContext>,
-    data: Span,
+    act: Action,
     flags_raw: u64,
     thread: u8,
 ) -> Result<u32> {
     const REFUSED: &str = "an index service cannot call another service";
-    charge_bytes(cx, data.len as usize)?;
-    let (memory, host) = cx.memory_and_host();
-    let data = memory.slice(data).map_err(|e| Error::msg(e.to_string()))?;
-    check(strict::<Action>(data), "call: invalid data format")?;
-    let act: Action = psio::from_pssz_trusted(data);
+    let host = cx.host_mut();
     check(
         act.service == psibase::services::db::SERVICE && act.method == psibase::MethodNumber::from("open"),
         REFUSED,
@@ -981,14 +1017,16 @@ fn kv_put_impl(
     handle: u32,
     key: Span,
     value: Span,
+    write: bool,
 ) -> Result<()> {
+    // `write` false: every check of the arguments is made and nothing is
+    // written or counted (a put whose condition does not hold).
     // Nothing a caller does after an abort can last
     tc.fail_if_aborting()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
     let (bucket_db, full_key, value) = {
         let (memory, host) = cx.memory_and_host();
-        host.clear_result();
         let bucket = host.buckets.get(handle)?.clone();
         if !bucket.is_write() {
             return Err(host.abort(
@@ -1014,7 +1052,13 @@ fn kv_put_impl(
         }
         check_not_failed_events_table(bucket_db, &full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
-        if w.chargeable {
+        if w.chargeable && !write {
+            // The rows of native are held to their rules either way
+            if w.refundable && bucket_db == DbId::Native {
+                let existing = database.kv_get_raw(bucket_db, &full_key)?;
+                verify_write_constrained(tc, &full_key, value, existing.as_deref())?;
+            }
+        } else if w.chargeable {
             // Storage billing (doc/consensus/storage-billing.md): the two
             // counters of the database only grow, by what the row costs:
             // a fixed function of the two lengths, the same on every chain.
@@ -1050,16 +1094,21 @@ fn kv_put_impl(
             }
         } else if bucket_db == DbId::NativeSubjective {
             verify_write_subjective(&database, &full_key, value)?;
-            admit_stored_code(tc, &full_key, value, true)?;
-            crate::usage_meter::note_run_posted(&tc.block_context, &full_key);
-        } else if bucket_db == DbId::NativeSession
+            if write {
+                admit_stored_code(tc, &full_key, value, true)?;
+                crate::usage_meter::note_run_posted(&tc.block_context, &full_key);
+            }
+        } else if write
+            && bucket_db == DbId::NativeSession
             && !verify_write_session(tc, host.code.codeNum, host.is_local(), &full_key, value)?
         {
             return Ok(());
         }
         (bucket_db, full_key, value.to_vec())
     };
-    database.kv_put_raw(bucket_db, &full_key, &value)?;
+    if write {
+        database.kv_put_raw(bucket_db, &full_key, &value)?;
+    }
     Ok(())
 }
 
@@ -1069,12 +1118,28 @@ fn kv_remove_impl(
     handle: u32,
     key: Span,
 ) -> Result<()> {
+    let full_key = {
+        let (memory, host) = cx.memory_and_host();
+        let bucket = host.buckets.get(handle)?;
+        let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
+        bucket.key(key)
+    };
+    kv_remove_key(cx, tc, handle, &full_key)
+}
+
+/// `kvRemove` of a key of the handle, given whole (with the handle's
+/// prefix): what `kvRemoveRange` is defined as, row by row.
+fn kv_remove_key(
+    cx: &mut HostContext<'_, NativeFunctions>,
+    tc: &Rc<TransactionContext>,
+    handle: u32,
+    full_key: &[u8],
+) -> Result<()> {
     tc.fail_if_aborting()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
-    let (bucket_db, full_key) = {
-        let (memory, host) = cx.memory_and_host();
-        host.clear_result();
+    let bucket_db = {
+        let host = cx.host_mut();
         let bucket = host.buckets.get(handle)?.clone();
         if !bucket.is_write() {
             return Err(host.abort(
@@ -1083,29 +1148,145 @@ fn kv_remove_impl(
             ));
         }
         check_handle_write(&bucket, &db_mode)?;
-        let key = memory.slice(key).map_err(|e| Error::msg(e.to_string()))?;
-        let full_key = bucket.key(key);
         let bucket_db = bucket.db;
-        check_not_failed_events_table(bucket_db, &full_key)?;
+        check_not_failed_events_table(bucket_db, full_key)?;
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.refundable {
-            if let Some(existing) = database.kv_get_raw(bucket_db, &full_key)? {
+            if let Some(existing) = database.kv_get_raw(bucket_db, full_key)? {
                 // (refused before it is counted)
                 if bucket_db == DbId::Native {
-                    verify_remove_constrained(tc, &full_key, &existing)?;
+                    verify_remove_constrained(tc, full_key, &existing)?;
                 }
                 let mut usage = tc.storage_usage.get();
                 usage.objectiveRemoved += psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                 tc.storage_usage.set(usage);
             }
         }
-        (bucket_db, full_key)
+        bucket_db
     };
     if bucket_db == DbId::NativeSubjective {
-        crate::usage_meter::note_run_removed(&tc.block_context, &full_key);
+        crate::usage_meter::note_run_removed(&tc.block_context, full_key);
     }
-    database.kv_remove_raw(bucket_db, &full_key)?;
+    database.kv_remove_raw(bucket_db, full_key)?;
     Ok(())
+}
+
+/// The most rows one `kvRemoveRange` removes.
+const MAX_REMOVE_ROWS: u32 = 1024;
+
+/// The range of a scan or of a range removal, as keys of the database:
+/// `[low, high)`, an empty `high` being no bound, walked from the bottom
+/// or from the top.
+struct ScanRange {
+    low: Vec<u8>,
+    high: Vec<u8>,
+    reverse: bool,
+}
+
+/// `kvScan`'s and `kvRemoveRange`'s range, from their arguments
+/// (`doc/consensus/host-api.md`, section 2): relative to the handle's
+/// prefix; an empty `upper` is the end of the handle's own keys; a flag
+/// that excludes `lower` or includes `upper` is one zero byte on the
+/// node's own copy of the bound. The handle must be one the service reads.
+fn scan_range(
+    cx: &mut HostContext<'_, NativeFunctions>,
+    tc: &Rc<TransactionContext>,
+    handle: u32,
+    lower: Span,
+    upper: Span,
+    flags: u32,
+) -> Result<(ScanRange, Bucket)> {
+    const REVERSE: u32 = 1;
+    const LOWER_EXCLUDED: u32 = 2;
+    const UPPER_INCLUDED: u32 = 4;
+    check(flags & !(REVERSE | LOWER_EXCLUDED | UPPER_INCLUDED) == 0, "unknown flags of a range")?;
+    let (memory, host) = cx.memory_and_host();
+    let bucket = host.buckets.get(handle)?.clone();
+    if !bucket.is_read() {
+        return Err(host.abort(tc, format!("Cannot read from this db handle {bucket}").as_bytes()));
+    }
+    check_handle_read(&bucket, &db_mode_of(tc))?;
+    let lower = memory.slice(lower).map_err(|e| Error::msg(e.to_string()))?;
+    let upper = memory.slice(upper).map_err(|e| Error::msg(e.to_string()))?;
+    let max_key = tc.config.borrow().maxKeySize as usize;
+    check(
+        bucket.prefix.len() + lower.len().max(upper.len()) <= max_key,
+        "key is too big",
+    )?;
+    let mut low = bucket.key(lower);
+    if flags & LOWER_EXCLUDED != 0 {
+        low.push(0);
+    }
+    let high = if upper.is_empty() {
+        psinode_storage::prefix_end(&bucket.prefix)
+    } else {
+        let mut high = bucket.key(upper);
+        if flags & UPPER_INCLUDED != 0 {
+            high.push(0);
+        }
+        high
+    };
+    Ok((ScanRange { low, high, reverse: flags & REVERSE != 0 }, bucket))
+}
+
+/// Gives `row` each row of the range in the range's order, until it says
+/// to stop. Every step is one bounded search of the store: its bound is
+/// the longest prefix the two ends share, which holds the whole range.
+fn walk(
+    tc: &Rc<TransactionContext>,
+    bucket: &Bucket,
+    mut range: ScanRange,
+    mut row: impl FnMut(KvResult) -> Result<bool>,
+) -> Result<()> {
+    let db = bucket.db;
+    let database = &tc.block_context.db;
+    loop {
+        let bounded = !range.high.is_empty();
+        if bounded && range.low >= range.high {
+            return Ok(());
+        }
+        // A run that is out of time ends here as it would in wasm
+        if tc.timed_out() {
+            return Err(Error::Timeout);
+        }
+        let shared = if bounded {
+            range.low.iter().zip(&range.high).take_while(|(a, b)| a == b).count()
+        } else {
+            0
+        };
+        let found = if !range.reverse {
+            greater_equal_not_erased(tc, db, &range.low, shared)?
+        } else {
+            let found = if bounded {
+                database.kv_less_than_raw(db, &range.high, shared)?
+            } else {
+                database.kv_max_raw(db, &[])?
+            };
+            below_erased(tc, db, found, shared)?
+        };
+        let Some(found) = found else {
+            return Ok(());
+        };
+        if !range.reverse {
+            if bounded && found.key >= range.high {
+                return Ok(());
+            }
+            range.low.clone_from(&found.key);
+            range.low.push(0);
+        } else {
+            if found.key < range.low {
+                return Ok(());
+            }
+            if found.key.is_empty() {
+                // Nothing is below the empty key
+                return row(found).map(|_| ());
+            }
+            range.high.clone_from(&found.key);
+        }
+        if !row(found)? {
+            return Ok(());
+        }
+    }
 }
 
 /// The preconditions shared by the socket functions.
@@ -1161,6 +1342,11 @@ fn random_bytes(dest: &mut [u8]) -> Result<()> {
 impl Host for NativeFunctions {
     #[inline]
     fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        // Before any gas rule: while the instance makes room for a host
+        // call's answer it makes no host call but an abort
+        if cx.host().in_alloc && name != "abortMessage" {
+            return Err(Error::msg(format!("{name} was called while psibase_alloc runs")).into());
+        }
         if !cx.host().index_service {
             return Ok(());
         }
@@ -1180,26 +1366,11 @@ impl Host for NativeFunctions {
         }
     }
 
-    fn get_result(cx: &mut HostContext<'_, Self>, dest: Span, offset: u32) -> HostResult<u32> {
-        charge_bytes(cx, cx.host().result_value.len().min(dest.len as usize))?;
-        let (mut memory, host) = cx.memory_and_host();
-        let offset = offset as usize;
-        if offset < host.result_value.len() && dest.len != 0 {
-            let count = (host.result_value.len() - offset).min(dest.len as usize);
-            memory.slice_mut(dest)?[..count]
-                .copy_from_slice(&host.result_value[offset..offset + count]);
-        }
-        Ok(host.result_value.len() as u32)
-    }
-
-    fn get_key(cx: &mut HostContext<'_, Self>, dest: Span) -> HostResult<u32> {
-        charge_bytes(cx, cx.host().result_key.len().min(dest.len as usize))?;
-        let (mut memory, host) = cx.memory_and_host();
-        if !host.result_key.is_empty() {
-            let count = host.result_key.len().min(dest.len as usize);
-            memory.slice_mut(dest)?[..count].copy_from_slice(&host.result_key[..count]);
-        }
-        Ok(host.result_key.len() as u32)
+    fn get_result(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32, offset: u32) -> HostResult<i64> {
+        let result = std::mem::take(&mut cx.host_mut().result_value);
+        let answer = deliver(cx, from_offset(&result, offset), result.len(), dest, dest_size);
+        cx.host_mut().result_value = result;
+        Ok(answer?)
     }
 
     fn write_console(cx: &mut HostContext<'_, Self>, text: Span) -> HostResult<()> {
@@ -1290,18 +1461,45 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
-    fn get_current_action(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
-        let packed = psio::to_pssz(&cx.host_mut().current_act().action);
-        charge_bytes(cx, packed.len())?;
-        Ok(cx.host_mut().set_result(packed))
-    }
-
-    fn call(cx: &mut HostContext<'_, Self>, action: Span, flags: u64) -> HostResult<u32> {
+    fn call(
+        cx: &mut HostContext<'_, Self>,
+        sender: u64,
+        service: u64,
+        method: u64,
+        args: Span,
+        flags: u64,
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
+        charge_bytes(cx, args.len as usize)?;
+        // The arguments are read out of the caller's memory before
+        // anything runs
+        let act = Action {
+            sender: psibase::AccountNumber::new(sender),
+            service: psibase::AccountNumber::new(service),
+            method: psibase::MethodNumber::new(method),
+            rawData: cx.memory().slice(args)?.to_vec().into(),
+        };
         let saved = tc.remaining_stack.get();
-        let result = call_impl(cx, &tc, action, flags);
+        let result = call_impl(cx, &tc, act, flags);
         tc.remaining_stack.set(saved);
-        Ok(result?)
+        // What `call_impl` left as the result is the return value, or the
+        // bytes of an abort when its size came back as `-size - 1`. It
+        // stays the result for `getResult` (what did not fit).
+        let aborted = (result? as i32) < 0;
+        let value = std::mem::take(&mut cx.host_mut().result_value);
+        let answer = deliver(cx, &value, value.len(), dest, dest_size);
+        cx.host_mut().result_value = value;
+        let answer = answer?;
+        Ok(if !aborted {
+            answer
+        } else if dest_size > 0 {
+            -answer - 1
+        } else {
+            // The alloc form: `-size - 1` above the pointer
+            ((-(answer >> 32) - 1) << 32) | (answer & 0xffff_ffff)
+        })
     }
 
     fn set_retval(cx: &mut HostContext<'_, Self>, data: Span) -> HostResult<()> {
@@ -1386,20 +1584,59 @@ impl Host for NativeFunctions {
         Ok(())
     }
 
-    fn import_handles(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
+    fn import_handles(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32) -> HostResult<i64> {
         let tc = tc_of(cx);
         let host = cx.host_mut();
         let handles = host.buckets.add(
             &mut tc.imported_handles.borrow_mut(),
             WasmConfigRow::MAX_HANDLES,
         )?;
-        Ok(host.set_result(psio::to_pssz(&handles)))
+        let packed = psio::to_pssz(&handles);
+        host.set_result(packed.clone());
+        Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
     }
 
-    fn kv_put(cx: &mut HostContext<'_, Self>, handle: u32, key: Span, value: Span) -> HostResult<()> {
+    fn kv_put(
+        cx: &mut HostContext<'_, Self>,
+        handle: u32,
+        key: Span,
+        value: Span,
+        flags: u32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
+        check(flags <= 2, "kvPut: unknown flags")?;
         charge_bytes(cx, key.len as usize + value.len as usize)?;
-        Ok(kv_put_impl(cx, &tc, handle, key, value)?)
+        // What was there, where the service may know: through a handle it
+        // can read, of a database that reads the same on every node.
+        let was = {
+            let (memory, host) = cx.memory_and_host();
+            let bucket = host.buckets.get(handle)?;
+            let readable = bucket.is_read() && check_handle_read(bucket, &db_mode_of(&tc)).is_ok();
+            if readable {
+                let full_key = bucket.key(memory.slice(key)?);
+                let existing = tc
+                    .block_context
+                    .db
+                    .kv_get_raw(bucket.db, &full_key)?
+                    .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value));
+                Some(existing.map_or(-1, |value| value.len() as i64))
+            } else {
+                None
+            }
+        };
+        let Some(was) = was else {
+            check(flags == 0, "kvPut: a database that is not read takes no condition")?;
+            kv_put_impl(cx, &tc, handle, key, value, true)?;
+            return Ok(-2);
+        };
+        let write = match flags {
+            1 => was < 0,
+            2 => was >= 0,
+            _ => true,
+        };
+        // Every check is made whether or not the row is written
+        kv_put_impl(cx, &tc, handle, key, value, write)?;
+        Ok(was)
     }
 
     fn kv_remove(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<()> {
@@ -1408,122 +1645,146 @@ impl Host for NativeFunctions {
         Ok(kv_remove_impl(cx, &tc, handle, key)?)
     }
 
-    fn kv_get(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<u32> {
+    fn kv_remove_range(
+        cx: &mut HostContext<'_, Self>,
+        handle: u32,
+        lower: Span,
+        upper: Span,
+        flags: u32,
+        max_rows: u32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
-        let (memory, host) = cx.memory_and_host();
-        let bucket = host.buckets.get(handle)?;
-        if !bucket.is_read() {
-            return Err(host
-                .abort(
-                    &tc,
-                    format!("Cannot read from this db handle {bucket}").as_bytes(),
-                )
-                .into());
+        check(max_rows != 0, "kvRemoveRange: maxRows is 0")?;
+        let max_rows = max_rows.min(MAX_REMOVE_ROWS) as usize;
+        charge_bytes(cx, lower.len as usize + upper.len as usize)?;
+        let (range, bucket) = scan_range(cx, &tc, handle, lower, upper, flags)?;
+        // The rows a scan of the range returns, in its order: the keys
+        // first, then each removed as `kvRemove` removes it.
+        let mut keys: Vec<Vec<u8>> = Vec::new();
+        let mut more = false;
+        walk(&tc, &bucket, range, |row| {
+            if keys.len() == max_rows {
+                more = true;
+                return Ok(false);
+            }
+            keys.push(row.key);
+            Ok(true)
+        })?;
+        for key in &keys {
+            if cx.host().index_service {
+                check(cx.charge_gas(crate::index_gas::REMOVE_ROW), "the event is out of gas")?;
+            }
+            charge_bytes(cx, key.len() - bucket.prefix.len())?;
+            kv_remove_key(cx, &tc, handle, key)?;
         }
-        check_handle_read(bucket, &db_mode_of(&tc))?;
-        let full_key = bucket.key(memory.slice(key)?);
-        let result = tc
-            .block_context
-            .db
-            .kv_get_raw(bucket.db, &full_key)?
-            .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value));
-        let bytes = key.len as usize + result.as_ref().map_or(0, Vec::len);
-        let found = host.set_result_option(result);
-        charge_bytes(cx, bytes)?;
-        Ok(found)
+        Ok((i64::from(more) << 32) | keys.len() as i64)
     }
 
-    fn kv_greater_equal(
+    fn kv_get(
         cx: &mut HostContext<'_, Self>,
         handle: u32,
         key: Span,
-        match_key_size: u32,
-    ) -> HostResult<u32> {
+        dest: u32,
+        dest_size: i32,
+        offset: u32,
+    ) -> HostResult<i64> {
         let tc = tc_of(cx);
-        let (memory, host) = cx.memory_and_host();
-        check(
-            match_key_size <= key.len,
-            "matchKeySize is larger than key",
-        )?;
-        let bucket = host.buckets.get(handle)?;
-        if !bucket.is_read() {
-            return Err(host
-                .abort(
-                    &tc,
-                    format!("Cannot read from this db handle {bucket}").as_bytes(),
-                )
-                .into());
-        }
-        check_handle_read(bucket, &db_mode_of(&tc))?;
-        let full_key = bucket.key(memory.slice(key)?);
-        let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let result = bucket.trim_result(greater_equal_not_erased(&tc, bucket.db, &full_key, full_match_size)?);
-        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
-        let found = host.set_result_kv(result);
-        charge_bytes(cx, bytes)?;
-        Ok(found)
+        charge_bytes(cx, key.len as usize)?;
+        let value = {
+            let (memory, host) = cx.memory_and_host();
+            let bucket = host.buckets.get(handle)?;
+            if !bucket.is_read() {
+                return Err(host
+                    .abort(
+                        &tc,
+                        format!("Cannot read from this db handle {bucket}").as_bytes(),
+                    )
+                    .into());
+            }
+            check_handle_read(bucket, &db_mode_of(&tc))?;
+            let full_key = bucket.key(memory.slice(key)?);
+            check(
+                full_key.len() <= tc.config.borrow().maxKeySize as usize,
+                "key is too big",
+            )?;
+            tc.block_context
+                .db
+                .kv_get_raw(bucket.db, &full_key)?
+                .filter(|value| !erased_failed_event(&tc, bucket.db, &full_key, value))
+        };
+        let Some(value) = value else {
+            return Ok(-1);
+        };
+        Ok(deliver(cx, from_offset(&value, offset), value.len(), dest, dest_size)?)
     }
 
-    fn kv_less_than(
+    fn kv_scan(
         cx: &mut HostContext<'_, Self>,
         handle: u32,
-        key: Span,
-        match_key_size: u32,
-    ) -> HostResult<u32> {
+        lower: Span,
+        upper: Span,
+        flags: u32,
+        dest: u32,
+        dest_size: i32,
+        max_rows: u32,
+        max_value: u32,
+    ) -> HostResult<i64> {
+        use psio::pssz::BoundedList;
         let tc = tc_of(cx);
-        let (memory, host) = cx.memory_and_host();
+        check(max_rows != 0, "kvScan: maxRows is 0")?;
+        let max_rows = (max_rows as usize).min(psibase::MAX_SCAN_ROWS);
+        let room = (dest_size != 0).then_some(dest_size.unsigned_abs() as usize);
         check(
-            match_key_size <= key.len,
-            "matchKeySize is larger than key",
+            room.is_none_or(|room| room >= psibase::SCAN_RESULT_FIXED),
+            "kvScan: the destination holds no result",
         )?;
-        let bucket = host.buckets.get(handle)?;
-        if !bucket.is_read() {
-            return Err(host
-                .abort(
-                    &tc,
-                    format!("Cannot read from this db handle {bucket}").as_bytes(),
-                )
-                .into());
+        charge_bytes(cx, lower.len as usize + upper.len as usize)?;
+        let (range, bucket) = scan_range(cx, &tc, handle, lower, upper, flags)?;
+        let prefix = bucket.prefix.len();
+        let mut found = psibase::ScanResult::default();
+        let mut size = psibase::SCAN_RESULT_FIXED;
+        walk(&tc, &bucket, range, |mut row| {
+            if found.keys.0.len() == max_rows {
+                found.more = true;
+                return Ok(false);
+            }
+            let copied = row.value.len().min(max_value as usize);
+            let with = size
+                + psibase::scan_row_size(row.key.len() - prefix, (max_value != 0).then_some(copied));
+            if room.is_some_and(|room| with > room) {
+                // Whole rows as asked: this one is not returned in part
+                found.more = true;
+                found.need = with as u32;
+                return Ok(false);
+            }
+            size = with;
+            found.value_sizes.0.push(row.value.len() as u32);
+            found.keys.0.push(BoundedList(row.key.split_off(prefix)));
+            if max_value != 0 {
+                row.value.truncate(copied);
+                found.values.0.push(BoundedList(row.value));
+            }
+            Ok(true)
+        })?;
+        if cx.host().index_service {
+            let rows = found.keys.0.len() as u64;
+            check(
+                cx.charge_gas(rows.saturating_mul(crate::index_gas::SCAN_ROW)),
+                "the event is out of gas",
+            )?;
         }
-        check_handle_read(bucket, &db_mode_of(&tc))?;
-        let full_key = bucket.key(memory.slice(key)?);
-        let full_match_size = bucket.prefix.len() + match_key_size as usize;
-        let found = tc.block_context.db.kv_less_than_raw(bucket.db, &full_key, full_match_size)?;
-        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_match_size)?);
-        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
-        let found = host.set_result_kv(result);
-        charge_bytes(cx, bytes)?;
-        Ok(found)
+        let packed = psio::to_pssz(&found);
+        debug_assert_eq!(packed.len(), size);
+        Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
     }
 
     /// Storage billing (gofractally/psibase#2437): what this execution's
     /// writes have added to and removed from the billed databases so far.
-    fn kv_get_storage_usage(cx: &mut HostContext<'_, Self>) -> HostResult<u32> {
+    fn kv_get_storage_usage(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32) -> HostResult<i64> {
         let host = cx.host_mut();
         check(host.is_privileged(), "kvGetStorageUsage requires privileges")?;
-        Ok(host.kv_get_storage_usage_result())
-    }
-
-    fn kv_max(cx: &mut HostContext<'_, Self>, handle: u32, key: Span) -> HostResult<u32> {
-        let tc = tc_of(cx);
-        let (memory, host) = cx.memory_and_host();
-        let bucket = host.buckets.get(handle)?;
-        if !bucket.is_read() {
-            return Err(host
-                .abort(
-                    &tc,
-                    format!("Cannot read from this db handle {bucket}").as_bytes(),
-                )
-                .into());
-        }
-        check_handle_read(bucket, &db_mode_of(&tc))?;
-        let full_key = bucket.key(memory.slice(key)?);
-        let found = tc.block_context.db.kv_max_raw(bucket.db, &full_key)?;
-        let result = bucket.trim_result(below_erased(&tc, bucket.db, found, full_key.len())?);
-        let bytes = key.len as usize + result.as_ref().map_or(0, |row| row.key.len() + row.value.len());
-        let found = host.set_result_kv(result);
-        charge_bytes(cx, bytes)?;
-        Ok(found)
+        let packed = psio::to_pssz(&host.tc().storage_usage.get());
+        Ok(deliver(cx, &packed, packed.len(), dest, dest_size)?)
     }
 
     fn checkout_subjective(cx: &mut HostContext<'_, Self>) -> HostResult<()> {
@@ -1640,7 +1901,7 @@ impl Host for NativeFunctions {
             .socket_set_flags(fd, mask, value, &sockets, &tc.owned_sockets)?)
     }
 
-    fn read_file(cx: &mut HostContext<'_, Self>, path: Span) -> HostResult<u32> {
+    fn read_file(cx: &mut HostContext<'_, Self>, path: Span, dest: u32, dest_size: i32) -> HostResult<i64> {
         let tc = tc_of(cx);
         check(
             db_mode_of(&tc).is_subjective,
@@ -1653,7 +1914,13 @@ impl Host for NativeFunctions {
         // way of not reading the file is the same -1 to the service, as in
         // the C++; why is not said, to the service or in the log.
         let content = crate::mount::installed().and_then(|mounts| mounts.read(&path).ok());
-        Ok(cx.host_mut().set_result_option(content))
+        let Some(content) = content else {
+            return Ok(-1);
+        };
+        let answer = deliver(cx, &content, content.len(), dest, dest_size);
+        // (what did not fit is `getResult`'s)
+        cx.host_mut().set_result(content);
+        Ok(answer?)
     }
 
     fn emit_event(cx: &mut HostContext<'_, Self>, kind: u32, event: Span) -> HostResult<()> {
@@ -1797,40 +2064,37 @@ impl Host for NativeFunctions {
     }
 
     /// The size as 8 bytes, little-endian, in the result buffer.
-    fn file_size(cx: &mut HostContext<'_, Self>, name: Span, pending: u32) -> HostResult<u32> {
+    fn file_size(cx: &mut HostContext<'_, Self>, name: Span, pending: u32) -> HostResult<i64> {
         let tc = tc_of(cx);
         let (memory, host) = cx.memory_and_host();
         let files = files_of(host, &db_mode_of(&tc))?;
-        Ok(
-            match files.size(host.code.codeNum, memory.slice(name)?, pending != 0) {
-                Some(size) => host.set_result(size.to_le_bytes().to_vec()),
-                None => host.clear_result(),
-            },
-        )
+        Ok(files
+            .size(host.code.codeNum, memory.slice(name)?, pending != 0)
+            .map_or(-1, |size| size as i64))
     }
 
     fn file_read(
         cx: &mut HostContext<'_, Self>,
         name: Span,
         offset: u64,
-        length: u32,
-    ) -> HostResult<u32> {
+        dest: u32,
+        dest_size: i32,
+    ) -> HostResult<i64> {
         // What one call returns is bounded like any other value a service
-        // reads.
-        const MAX_READ: u32 = 8 * 1024 * 1024;
+        // reads (`MAX_FILE_READ`); the destination's size is the length
+        // asked for.
+        const MAX_READ: usize = 8 * 1024 * 1024;
         let tc = tc_of(cx);
-        let (memory, host) = cx.memory_and_host();
-        let files = files_of(host, &db_mode_of(&tc))?;
-        let data = files.read(
-            host.code.codeNum,
-            memory.slice(name)?,
-            offset,
-            length.min(MAX_READ) as usize,
-        );
-        Ok(match data {
-            Some(data) => host.set_result(data),
-            None => host.clear_result(),
-        })
+        let length = if dest_size == 0 { MAX_READ } else { (dest_size.unsigned_abs() as usize).min(MAX_READ) };
+        let data = {
+            let (memory, host) = cx.memory_and_host();
+            let files = files_of(host, &db_mode_of(&tc))?;
+            files.read(host.code.codeNum, memory.slice(name)?, offset, length)
+        };
+        let Some(data) = data else {
+            return Ok(-1);
+        };
+        Ok(deliver(cx, &data, data.len(), dest, dest_size)?)
     }
 
     fn socket_subscribe(

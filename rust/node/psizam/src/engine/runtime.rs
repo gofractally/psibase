@@ -1126,6 +1126,15 @@ impl<'a, T: 'static> HostContext<'a, T> {
         self.caller.data().entries[entry as usize].is_some()
     }
 
+    /// Calls the calling instance's `psibase_alloc(size)` on the stack
+    /// budget that is set now: for the arguments of an entry into the
+    /// instance, whose one charge covers it.
+    pub fn alloc_on_this_stack(&mut self, size: u32) -> Result<u32, CallError> {
+        let outcome = enter_in(self.caller.as_context_mut(), EntryPoint::Alloc, &[u64::from(size)]);
+        self.memory = None;
+        outcome
+    }
+
     /// Calls the calling instance's `psibase_alloc(size)` from inside a
     /// host call, for the bytes that call is about to write: the export
     /// runs with what the caller has left of its stack less

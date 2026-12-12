@@ -170,6 +170,7 @@ impl ExecutionContext {
             result_key: Vec::new(),
             result_value: Vec::new(),
             buckets: Default::default(),
+            in_alloc: false,
             index_service: self
                 .transaction_context
                 .upgrade()
@@ -190,10 +191,37 @@ impl ExecutionContext {
     ) -> (ActionContext, Result<()>) {
         let started = tc.tracing.then(std::time::Instant::now);
         let stack = tc.remaining_stack.get();
-        let (a, b) = (ac.action.service.value, ac.action.sender.value);
+        // What the entry is given (`doc/consensus/host-api.md`, section 3):
+        // an action's three words, and its arguments where the instance's
+        // `psibase_alloc` makes room for them. An export entered by name
+        // is x-http's `recv` or `close`, which take their bytes the same
+        // way.
+        let entry = match name {
+            Some("recv") => EntryPoint::Recv,
+            Some("close") => EntryPoint::Close,
+            _ => entry,
+        };
+        let name = name.filter(|name| !matches!(*name, "recv" | "close"));
+        let words = [ac.action.sender.value, ac.action.service.value, ac.action.method.value];
+        let service = ac.action.service.value;
+        // The bytes are read out before the instance runs: the action
+        // context is the instance's while it does.
+        let args: Vec<u8> = ac.action.rawData.to_vec();
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
-            None => instance.enter(entry, a, b),
+            None => {
+                let ptr = if args.is_empty() {
+                    0
+                } else {
+                    if !instance.has_entry(EntryPoint::Alloc) {
+                        return Err(no_alloc());
+                    }
+                    let ptr = instance.alloc(args.len() as u32)?;
+                    placed(instance.memory_mut(), ptr, &args)?;
+                    ptr
+                };
+                instance.enter(entry, &entry_args(entry, words, ptr, args.len()))
+            }
         };
 
         let active = self.active.get();
@@ -222,7 +250,24 @@ impl ExecutionContext {
             self.active.set(std::ptr::null_mut());
             let outcome = cx.run(stack, |cx| match name {
                 Some(name) => cx.call_void(name),
-                None => cx.enter(entry, a, b),
+                None => {
+                    let ptr = if args.is_empty() {
+                        0
+                    } else {
+                        if !cx.has_entry(EntryPoint::Alloc) {
+                            return Err(no_alloc());
+                        }
+                        // (the stack `run` set is the callee's whole
+                        // budget: the entry's one charge covers this)
+                        let ptr = enter_alloc(cx, args.len() as u32)?;
+                        let mut memory = cx.memory();
+                        memory
+                            .copy_to(psizam::engine::Span { ptr, len: args.len() as u32 }, &args)
+                            .map_err(|_| outside_memory())?;
+                        ptr
+                    };
+                    cx.enter(entry, &entry_args(entry, words, ptr, args.len()))
+                }
             });
             self.active.set(active);
             let ac = cx.host_mut().act_stack.pop().expect("pushed above");
@@ -271,7 +316,7 @@ impl ExecutionContext {
                             instance.host_mut().act_stack.push(ac);
                             self.initializing.set(true);
                             let init_began = std::time::Instant::now();
-                            let mut outcome = instance.init(stack, a);
+                            let mut outcome = instance.init(stack, service);
                             tc.start_time.set(tc.start_time.get() + init_began.elapsed());
                             self.initializing.set(false);
                             let initialized = outcome.is_ok();
@@ -358,4 +403,49 @@ impl ExecutionContext {
     ) -> (ActionContext, Result<()>) {
         self.run(tc, ac, EntryPoint::Called, Some(name))
     }
+}
+
+/// The arguments of an entry point: `called` takes the action's three
+/// words and where its arguments are; the others only where their bytes
+/// are.
+fn entry_args(entry: EntryPoint, words: [u64; 3], ptr: u32, len: usize) -> Vec<u64> {
+    match entry {
+        EntryPoint::Called => vec![words[0], words[1], words[2], u64::from(ptr), len as u64],
+        _ => vec![u64::from(ptr), len as u64],
+    }
+}
+
+/// A service that is to take arguments has no `psibase_alloc`.
+fn no_alloc() -> psizam::engine::CallError {
+    psizam::engine::CallError::NoExport("no callable export named psibase_alloc".into())
+}
+
+/// What `psibase_alloc` returned does not lie inside the instance's memory.
+fn outside_memory() -> psizam::engine::CallError {
+    psizam::engine::CallError::Host(psizam::engine::HostError::msg(
+        "psibase_alloc returned a range outside the memory",
+    ))
+}
+
+/// Copies `bytes` to `ptr` of an instance's memory, which must hold them.
+fn placed(memory: &mut [u8], ptr: u32, bytes: &[u8]) -> std::result::Result<(), psizam::engine::CallError> {
+    let start = ptr as usize;
+    let room = start.checked_add(bytes.len()).and_then(|end| memory.get_mut(start..end));
+    match room {
+        Some(room) => {
+            room.copy_from_slice(bytes);
+            Ok(())
+        }
+        None => Err(outside_memory()),
+    }
+}
+
+/// `psibase_alloc` of the instance a host function is suspended in, for
+/// the arguments of an entry into it: the stack is the one the entry runs
+/// on, already set.
+fn enter_alloc(
+    cx: &mut psizam::engine::HostContext<'_, NativeFunctions>,
+    size: u32,
+) -> std::result::Result<u32, psizam::engine::CallError> {
+    cx.alloc_on_this_stack(size)
 }
