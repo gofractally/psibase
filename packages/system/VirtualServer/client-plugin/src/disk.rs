@@ -1017,7 +1017,7 @@ pub struct Param {
     pub value: String,
 }
 
-pub const PARAMS_QUERY: &str = "query { billingToken { precision symbol } getBillingConfig { historyPrice quietDiscountPpm } getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { rowOverhead minObject } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
+pub const PARAMS_QUERY: &str = "query { billingToken { precision symbol } getBillingConfig { historyPrice quietDiscountPpm } getNetworkVariables { blockReplayFactor perBlockSysCpuNs objStorageBytes } storageCost { base divisor cap } cpuPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } networkPricing { doublingTimeSec halvingTimeSec thresholds { idlePct congestedPct } } diskParams { giveBackFeePpm surgeTargetRate surgeBlocksAvg surgeIdlePpm surgeCongestedPpm surgeDoublingSec surgeHalvingSec acctWindowBlocks acctAllowance acctFactorPpm indexWindowBlocks } }";
 
 pub fn params_of(data: &Value) -> Vec<Param> {
     let mut out = Vec::new();
@@ -1062,7 +1062,11 @@ pub fn params_of(data: &Value) -> Vec<Param> {
     }
     let cost = &data["storageCost"];
     if !cost.is_null() {
-        say("Row cost: overhead · least object", format!("{} · {} bytes", number(&cost["rowOverhead"]), number(&cost["minObject"])));
+        // The curve of gofractally/psibase#2509, in its own numbers.
+        say(
+            "Row cost: a row of n bytes",
+            format!("n + {} + n²/{} bytes, at most n + {}", number(&cost["base"]), number(&cost["divisor"]), number(&cost["cap"])),
+        );
     }
     out
 }
@@ -1417,7 +1421,7 @@ mod tests {
     #[test]
     fn the_parameters_are_listed_in_plain_words() {
         let data = json!({ "billingToken": psi(), "getBillingConfig": { "historyPrice": 100, "quietDiscountPpm": 50_000 }, "getNetworkVariables": { "blockReplayFactor": 5, "perBlockSysCpuNs": 20_000_000, "objStorageBytes": "19000000000" },
-            "storageCost": { "rowOverhead": 128, "minObject": 128 },
+            "storageCost": { "base": 12, "divisor": 256, "cap": 136 },
             "cpuPricing": { "doublingTimeSec": 600, "halvingTimeSec": 1800, "thresholds": { "idlePct": "45.0000", "congestedPct": "55.0000" } },
             "networkPricing": null,
             "diskParams": { "giveBackFeePpm": 100_000, "surgeTargetRate": 1024, "surgeBlocksAvg": 60, "surgeIdlePpm": 500_000, "surgeCongestedPpm": 1_000_000,
@@ -1436,6 +1440,6 @@ mod tests {
         assert_eq!(value("Disk surge: target growth"), "88.5 MB a day");
         assert_eq!(value("Disk surge: account allowance"), "4.2 MB");
         assert_eq!(value("Disk index: averaged over"), "1 day");
-        assert_eq!(value("Row cost: overhead · least object"), "128 · 128 bytes");
+        assert_eq!(value("Row cost: a row of n bytes"), "n + 12 + n²/256 bytes, at most n + 136");
     }
 }

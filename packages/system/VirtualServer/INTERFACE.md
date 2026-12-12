@@ -12,7 +12,7 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 
 | Figure | Unit |
 |---|---|
-| Disk | Billed bytes: a row is `row_overhead + max(key + value, min_object)` (`get_storage_cost`) |
+| Disk | Billed bytes: with `n = key + value`, a row is `n + 12 + n*n/256` up to 178 bytes and `n + 136` above (`psibase::storage_cost`; gofractally/psibase#2509). The curve is fixed in the node's code; `get_storage_cost` says its three numbers, which are informative: a client computes with `psibase::storage_cost` or asks the query `rowCost` |
 | Tokens | The billing token's smallest unit (`u64`), or a decimal string in queries. Every decimal in a query has a twin ending `Units` with the whole number |
 | A price of disk (spot price, surge fee, index) | Tokens per MB: per 1,000,000 bytes (`DISK_PRICE_BYTES`) |
 | A rate in parts per million | `ppm` |
@@ -29,7 +29,7 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 | `get_disk_index() -> DiskIndex` | Anyone, any service | The index, the spot price, the running sum and its block |
 | `get_disk_params() -> DiskParams` | Anyone | The parameters |
 | `set_disk_params(params: DiskParams)` | The service itself | Sets all of them |
-| `get_storage_cost() -> StorageCost` | Anyone | `row_overhead`, `min_object` |
+| `get_storage_cost() -> StorageCost` | Anyone | The curve's three numbers, to show: `base` 12, `divisor` 256, `cap` 136. Informative: they do not define the function, and nothing computes a cost from them |
 | `get_resources(user) -> Fuel` | `user` | Two figures: the account's `fuel`, and what waits in its fuel `escrow` in `tokens` to be taken into it at the next refill. (It answered their sum as a `Quantity`) |
 | `set_billing_params(history_price: Quantity, quiet_discount_ppm: u32)` | The service itself | What a kept record of billing costs, and the discount for an account that is sent none. (It had a first argument `floor`: gone, see Fuel) |
 | `set_inviter(account, inviter)` | `invite` alone | Records the inviter of a new account. Only for an account whose row names no inviter: set once. The inviter must be an account that exists, and not `vserver`. Makes the account's row, as the system's own, if it has none |
@@ -37,7 +37,8 @@ Declarations: `rust/psibase/src/services/virtual_server.rs` (Rust),
 | `set_commission(rate_ppm: u32)` | The service itself | The commission rate, in parts per million: 100,000 from `init_billing` until set; 0: no commission. What is already due is not changed |
 | `set_billing_events(events: u8)` | Any account, for itself | 0: a UI event for each transaction, nothing kept (the default). 1 (`BILLING_HISTORY`): the record is kept in the history as well. 2 (`BILLING_QUIET`): no event |
 
-Removed: `set_storage_refund_fee`, `StorageCost.refund_fee_ppm`, the refund of
+Removed: `StorageCost.row_overhead` and `StorageCost.min_object` (the figure is
+the curve, with nothing a chain sets); `set_storage_refund_fee`, `StorageCost.refund_fee_ppm`, the refund of
 tokens on a net decrease; the `floor` of `set_billing_params` and of
 `getBillingConfig`.
 
@@ -137,7 +138,7 @@ pub struct DiskIndex {
 
 pub struct DiskParams { /* below */ }
 
-pub struct StorageCost { pub row_overhead: u32, pub min_object: u32 }
+pub struct StorageCost { pub base: u32, pub divisor: u32, pub cap: u32 }
 ```
 
 A service that wants the average price over a span of its own keeps
@@ -291,7 +292,7 @@ installed.
 Removed: `diskDays`, `resourceDays`, `diskAccountDays`; the old shape of
 `diskHistory` (`kind bytes tokens tokensUnits curve netSurge acctSurge
 basisDelta spotPrice`); `getBillingConfig { floor }`; `diskRefund`,
-`storageCost { refundFeePpm }`, `diskPricing { feePpm feePct reserve relayShortfall relayExcess }`.
+`storageCost { refundFeePpm }`, `storageCost { rowOverhead minObject }` (now `storageCost { base divisor cap }`), `diskPricing { feePpm feePct reserve relayShortfall relayExcess }`.
 
 ## Formulas
 
