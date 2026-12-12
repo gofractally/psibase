@@ -53,7 +53,7 @@ import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -217,7 +217,9 @@ const frameFor = (app: string, path: string): HTMLIFrameElement => {
     // The app keeps its own origin (and with it its own session and storage); it cannot navigate this tab or open
     // windows. Downloads are the file store's.
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-downloads");
-    frame.setAttribute("allow", "clipboard-write");
+    // (The camera and microphone only for an app the account lets have them: desk.ts `frameAllow`. Read as the frame
+    // is made: a change of the setting holds from the next time the app's frame is made.)
+    frame.setAttribute("allow", frameAllow(settings?.get(), app));
     frame.dataset.app = app;
     // NOT SHOWN UNTIL ITS PAGE HAS SAID HELLO (dock.css): a page takes the person's scheme as its library starts,
     // which is when it says hello, and until then its box could be the other scheme's inside this shell.
@@ -1283,6 +1285,7 @@ const mePanel = (): (Node | string)[] => {
             // (The web, the installed app, the program: what each gives and whose word each takes. A document of its own: ways.ts.)
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the app: what each gives"))),
             ...reachRows(),
+            ...mediaRows(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
@@ -1338,6 +1341,21 @@ const reachRows = (): Node[] => {
         ...named.map((app) => {
             const on = mayReachClosed(now, app);
             return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "reach", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "People can reach you here while it is closed" : "Only while you have it open")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
+        }),
+    ];
+};
+
+/** "MAY USE THE CAMERA AND MICROPHONE", for each app that could: the default-on ones in the dock and those the account decided. */
+const mediaRows = (): Node[] => {
+    const now = settings?.get();
+    const named = [...new Set([...MEDIA_DEFAULT, ...Object.keys(now?.media ?? {})])].filter(inDock).sort();
+    if (!named.length) return [];
+    return [
+        el("div", { class: "rule" }),
+        el("div", { class: "head" }, el("span", {}, "May use the camera and microphone")),
+        ...named.map((app) => {
+            const on = mayUseMedia(now, app);
+            return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
         }),
     ];
 };
@@ -1449,6 +1467,15 @@ document.addEventListener("click", (event) => {
             peer.sync();
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="reach"][data-app="${app}"]`)?.focus();
+        }
+        case "media": {
+            // THE ACCOUNT SAYS WHETHER AN APP'S FRAME MAY ASK FOR THE CAMERA AND MICROPHONE: one of its settings.
+            const app = t.dataset.app;
+            if (!who || !settings || !app || !isApp(app)) return;
+            const now = settings.get();
+            settings.set({ media: { ...now.media, [app]: !mayUseMedia(now, app) } });
+            drawPanels();
+            return void document.querySelector<HTMLElement>(`#panel-me [data-do="media"][data-app="${app}"]`)?.focus();
         }
         case "close-panel":
             return closePanel();
