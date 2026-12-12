@@ -55,3 +55,28 @@ def irreversible(num):
         print("commitNum: %d" % commitNum)
         return commitNum >= num
     return result
+
+def block_after(num):
+    '''
+    True once the head block's number is above num: a block was made after
+    num was read.
+
+    For a wait, or a "no block", that follows a stop and a start of the
+    node. new_block() judges the head block by its date against the clock,
+    and a node that is told to stop finishes the block it has open: when
+    the node is up again, the last block of the run before can be less
+    than a second old and is taken for a new one. A number that was read
+    after the start is not met by a block of the run before.
+    '''
+    print("waiting for a block after %s" % num)
+    def result(node):
+        try:
+            header = node.get_block_header()
+            if header is None:
+                return False
+            blockNum = header['blockNum']
+        except requests.exceptions.HTTPError:
+            return False
+        print("blockNum: %d" % blockNum)
+        return blockNum > num
+    return result

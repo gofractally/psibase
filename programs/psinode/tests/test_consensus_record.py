@@ -373,6 +373,11 @@ class TestConsensusRecord(unittest.TestCase):
         os.rename(path, path + '.unreadable')
         offset = os.path.getsize(a.logpath)
         a.start()
+        # The head it starts with is the last block of the run before. The
+        # node that was stopped finished the block it had open, so that
+        # block can be less than a second old here: "no block" is judged
+        # by the block's number, not by its date against the clock.
+        head = a.get_block_header()['blockNum']
         (left, wait, end) = waiting(self, a, offset)
         self.assertGreaterEqual(wait, 300)
         self.assertLessEqual(wait, 600)
@@ -380,7 +385,7 @@ class TestConsensusRecord(unittest.TestCase):
         self.assertGreaterEqual(left, wait - 30)
         self.assertLess(abs((end - datetime.now(timezone.utc)).total_seconds() - left), 30)
         with self.assertRaises(TimeoutError):
-            a.wait(new_block(), timeout=10)
+            a.wait(block_after(head), timeout=10)
         # (no record, and no file: nothing is written before the wait is over)
         self.assertIsNone(read_record(a))
         a.shutdown()
@@ -404,8 +409,10 @@ class TestConsensusRecord(unittest.TestCase):
         if started:
             self.assertIn('No consensus record for %s on this chain: what it signed before' % a.producer, read_log(a, offset))
             self.assertNotIn('was given: it signs without waiting', read_log(a, offset))
+            # (still the head of the run before the record was moved
+            # away: neither start since has signed anything)
             with self.assertRaises(TimeoutError):
-                a.wait(new_block(), timeout=5)
+                a.wait(block_after(head), timeout=5)
             a.shutdown()
         elif hasattr(a, 'child'):
             a.child.kill()
