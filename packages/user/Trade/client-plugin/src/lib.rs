@@ -70,6 +70,42 @@ mod others {
     }
 }
 
+/// THE BLOCK'S TIME (Amendment 12, D3; SPEC-PROBLEMS P18). The host's
+/// `subscribe` once more, read with a notice that has the block's `time`
+/// behind the three fields every host gives: a host that says a block's
+/// time (branch `claude/host-block-time`) says it on the block's own
+/// notice of the HEAD subscription, in microseconds; from a host that
+/// does not, the fourth field is absent and reads as none (PSSZ: a
+/// trailing optional). Declared here, not taken from the host's crate, so
+/// that this one plugin runs under either host.
+pub mod head {
+    use psibase_client_plugin::{host::Query, interface};
+    use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+    pub struct Notice {
+        pub block: u32,
+        pub answer: Option<Vec<u8>>,
+        pub events: Vec<Vec<u8>>,
+        /// Microseconds since 1970; none: the host did not say it.
+        pub time: Option<i64>,
+    }
+
+    interface! {
+        pub trait Head = "host" {
+            fn subscribe(request: Query) -> Notice;
+        }
+    }
+
+    /// A block's time in whole seconds, rounded down (D1's unit); none where the host said none.
+    pub fn seconds(notice: &Notice) -> Option<u32> {
+        notice.time.filter(|us| *us > 0).map(|us| (us / 1_000_000).min(u32::MAX as i64) as u32)
+    }
+
+    /// After this many block notices in a row with no time the host is taken to say none, and is not listened to.
+    pub const SILENT: u32 = 3;
+}
+
 #[derive(Default)]
 struct Session {
     started: bool,
@@ -241,6 +277,40 @@ async fn follow() -> Result<()> {
     }
 }
 
+/// The chain's head, block after block, for the BLOCKS' TIMES: each one a
+/// host says is passed to the views as a `block` with no rows
+/// (`Delta::time`). A trade's event comes before its block's notice (the
+/// node sends a transaction's events when it is applied); the view joins
+/// the two by the block's number. Under a host that says no time this
+/// ends after `head::SILENT` notices and costs nothing more.
+async fn follow_head() -> Result<()> {
+    loop {
+        let mut notices = head::head::Proxy(pcp::Streaming::new(envelope::HOST)).subscribe(host::Query { content_type: host::HEAD.to_string(), body: Vec::new() });
+        let (mut heard, mut silent, mut first) = (false, 0, true);
+        while let Some(notice) = notices.next().await {
+            let Ok(notice) = notice else { break };
+            heard = true;
+            // (The first reply is the head the host knows, at once: it never has a time.)
+            if std::mem::replace(&mut first, false) {
+                continue;
+            }
+            match head::seconds(&notice) {
+                Some(time) => {
+                    silent = 0;
+                    emit().block(api::Delta { block: notice.block, time, ..api::Delta::default() });
+                }
+                None => {
+                    silent += 1;
+                    if silent >= head::SILENT {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let _ = host::sleep(if heard { 1_000 } else { 5_000 }).await;
+    }
+}
+
 /// Says, for the developer, each event of this service that is not one of
 /// the standard's eight records: a service that emits another number or
 /// packs another way keeps the page from following it, and this is the
@@ -268,6 +338,7 @@ fn start() {
     // subscription "not-signed-in" each time it is asked. What a visitor sees is as of its read.)
     if first && fold::follows(&host::user()) {
         pcp::spawn(follow());
+        pcp::spawn(follow_head());
     }
 }
 
@@ -634,6 +705,21 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_notice_is_read_from_a_host_that_says_the_time_and_from_one_that_does_not() {
+        // What a host of today packs: the three fields of `psibase_client_plugin::host::Update`.
+        let old = psio::to_pssz(&host::Update { block: 7, answer: None, events: Vec::new() });
+        let read: head::Notice = psio::from_pssz(&old).expect("a notice without a time is read");
+        assert_eq!((read.block, read.time, head::seconds(&read)), (7, None, None));
+        // What a host that says the time packs: the same with the time behind.
+        let new = psio::to_pssz(&head::Notice { block: 8, answer: None, events: Vec::new(), time: Some(1_797_093_540_999_999) });
+        let read: head::Notice = psio::from_pssz(&new).unwrap();
+        assert_eq!(head::seconds(&read), Some(1_797_093_540), "whole seconds, rounded down");
+        // And a plugin built before reads the new notice as it read the old.
+        let before: host::Update = psio::from_pssz(&new).expect("the three fields are read from the longer notice");
+        assert_eq!(before.block, 8);
+    }
 
     #[test]
     fn the_schema_can_be_written() {
