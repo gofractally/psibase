@@ -32,6 +32,8 @@ struct Host {
     profiles: Profiles,
     /// The accounts Profiles was asked about, in order.
     profile_reads: Vec<String>,
+    /// How many calls Profiles' plugin got (one may name many accounts).
+    profile_calls: usize,
     /// The queries the plugin had the host make of its service.
     queries: Vec<String>,
     /// `present` and `dismiss` as they came: (method, route or "", request id).
@@ -55,6 +57,7 @@ impl Host {
             names: Vec::new(),
             profiles: Profiles::NeedsUser,
             profile_reads: Vec::new(),
+            profile_calls: 0,
             queries: Vec::new(),
             told: Vec::new(),
             events: Vec::new(),
@@ -96,18 +99,29 @@ impl Host {
                 }
                 // Another app's plugin, through the broker: only Profiles is asked.
                 if envelope.to == "profiles" {
-                    assert_eq!(envelope.method, "profile");
-                    let (account,): (String,) = psio::from_pssz(&envelope.body).unwrap();
-                    self.profile_reads.push(account.clone());
+                    // One account (`profile`), or a list of them in one call (`profiles`).
+                    let listed = envelope.method == "profiles";
+                    let accounts: Vec<String> = if listed {
+                        psio::from_pssz::<(Vec<String>,)>(&envelope.body).unwrap().0
+                    } else {
+                        assert_eq!(envelope.method, "profile");
+                        vec![psio::from_pssz::<(String,)>(&envelope.body).unwrap().0]
+                    };
+                    self.profile_calls += 1;
+                    self.profile_reads.extend(accounts.iter().cloned());
                     let (method, body) = match self.profiles {
                         Profiles::Allows => {
-                            let profile = self.names.iter().find(|(a, _)| *a == account).map(|(a, name)| Profile {
+                            let of = |account: &String| self.names.iter().find(|(a, _)| a == account).map(|(a, name)| Profile {
                                 account: a.clone(),
                                 display_name: name.clone(),
-                                bio: String::new(),
+                                bio: format!("About {a}."),
                                 avatar: format!("/avatar/{a}"),
                             });
-                            (OK, psio::to_pssz(&profile))
+                            if listed {
+                                (OK, psio::to_pssz(&accounts.iter().map(|a| of(a).unwrap_or_else(|| Profile { account: a.clone(), ..Profile::default() })).collect::<Vec<_>>()))
+                            } else {
+                                (OK, psio::to_pssz(&of(&accounts[0])))
+                            }
                         }
                         Profiles::NeedsUser => (ERROR, psio::to_pssz(&"needs-user: profiles contacts-1: whether contacts may read profiles is yours to decide, in profiles".to_string())),
                     };
@@ -141,6 +155,11 @@ impl Host {
                     "dismiss" => {
                         let a: args::dismiss = psio::from_pssz(&envelope.body).unwrap();
                         self.told.push(("dismiss".to_string(), String::new(), a.request));
+                        Vec::new()
+                    }
+                    "dismiss_to" => {
+                        let a: args::dismiss_to = psio::from_pssz(&envelope.body).unwrap();
+                        self.told.push(("dismiss_to".to_string(), format!("{}{}", a.asker, a.back), a.request));
                         Vec::new()
                     }
                     other => panic!("the plugin asked the host for {other}"),
@@ -422,9 +441,11 @@ fn the_list_is_exported_as_a_text_and_imported_on_another_device() {
     let mut host = Host::start();
     let imported = host.import(&text, false);
     assert_eq!((imported.problem.as_str(), imported.added, imported.changed, imported.kept, imported.skipped.len()), ("", 2, 0, 0, 0));
-    assert_eq!(host.list(), before, "the same contacts, with their nicknames, notes and when they were added");
     assert_eq!(host.queries.len(), 1, "one question to the service for the whole text");
+    // (Counted before the list is read: reading it asks Profiles, whose answer is an event of its own.)
     assert_eq!(host.events("contacts_changed"), 1);
+    assert_eq!(host.list(), before, "the same contacts, with their nicknames, notes and when they were added");
+    host.events.clear();
     // The same text again changes nothing.
     let again = host.import(&text, false);
     assert_eq!((again.added, again.changed, again.kept), (0, 0, 2));
@@ -472,51 +493,55 @@ fn an_import_takes_plain_lines_and_the_old_list_and_says_what_it_left_out() {
 }
 
 #[test]
-fn names_and_pictures_come_from_profiles_only_when_asked_for_and_never_hold_the_list() {
+fn people_are_shown_through_profiles_a_list_at_a_time_and_never_hold_the_list() {
     let mut host = Host::start();
     host.names = vec![("bob".to_string(), "Robert Paulson".to_string())];
     assert!(host.add("bob", "Buddy", "").done());
     assert!(host.add("carol", "", "").done());
-    // Not turned on: Profiles is not asked anything, and the list has no names.
-    assert!(host.list().iter().all(|c| c.display_name.is_empty() && c.avatar.is_empty()));
+    // Adding asks Profiles nothing; neither does looking one contact up
+    // alone before Profiles ever answered (the welcome's page does both).
     assert!(host.profile_reads.is_empty());
-    let status = host.status();
-    assert!(!status.profiles_on && !status.profiles_refused);
-
-    // Turned on while Profiles has no answer from the user: its refusal
-    // is the view's, with its kind; the list is as before.
-    let refused = host.call_on("contacts", VIEW, "show_profiles", psio::to_pssz(&(true,))).unwrap_err();
-    assert!(refused.starts_with("needs-user: profiles "), "{refused}");
-    assert_eq!(host.profile_reads, strings(&["alice"]), "asked once, for the user's own profile");
+    let _ = host.view("contact", psio::to_pssz(&("bob".to_string(),)));
+    assert!(host.profile_reads.is_empty(), "one contact looked up alone raises no question");
+    // ON UNLESS TURNED OFF. The list is answered at once from what is held
+    // (nothing yet); Profiles is asked after it, ONCE for the whole page.
+    // It has no answer from the user: the list stays plain, the status
+    // says so, and Profiles is left alone.
+    assert!(host.status().profiles_on);
+    assert_eq!(host.shown(), strings(&["Buddy/bob", "/carol"]));
+    assert_eq!(host.profile_calls, 1, "one call for the page, not one for each row");
+    assert_eq!(host.profile_reads, strings(&["bob", "carol"]));
     let status = host.status();
     assert!(status.profiles_on && status.profiles_refused);
-    assert_eq!(host.shown(), strings(&["Buddy/bob", "/carol"]));
     assert!(host.list().iter().all(|c| c.display_name.is_empty()));
-    assert_eq!(host.profile_reads.len(), 1, "Profiles said no: it is left alone");
+    assert_eq!(host.profile_calls, 1, "Profiles said no: it is not asked again");
 
-    // The user allowed it in Profiles; turned on again here.
+    // The user allowed it in Profiles; "Show them" here asks again.
     host.profiles = Profiles::Allows;
     let on: bool = psio::from_pssz(&host.view("show_profiles", psio::to_pssz(&(true,)))).unwrap();
     assert!(on);
     host.events.clear();
     host.profile_reads.clear();
-    // The list is answered at once from what is held (nothing yet); the
-    // profiles are read after it, and the views are told that they came.
+    host.profile_calls = 0;
     let first = host.list();
     assert!(first.iter().all(|c| c.display_name.is_empty()));
+    assert_eq!(host.profile_calls, 1);
     assert_eq!(host.profile_reads, strings(&["bob", "carol"]));
     assert_eq!(host.events("contacts_changed"), 1);
     let list = host.list();
-    assert_eq!((list[0].account.as_str(), list[0].display_name.as_str(), list[0].avatar.as_str()), ("bob", "Robert Paulson", "/avatar/bob"));
+    assert_eq!((list[0].account.as_str(), list[0].display_name.as_str(), list[0].avatar.as_str(), list[0].bio.as_str()), ("bob", "Robert Paulson", "/avatar/bob", "About bob."));
+    // The user's own nickname and note are still there beside it.
+    assert_eq!(list[0].nickname, "Buddy");
     // An account that gave no profile: nothing known of it, and no picture.
-    assert_eq!((list[1].account.as_str(), list[1].display_name.as_str(), list[1].avatar.as_str()), ("carol", "", ""));
-    assert_eq!(host.profile_reads.len(), 2, "what was just read is not read again");
+    assert_eq!((list[1].account.as_str(), list[1].display_name.as_str(), list[1].avatar.as_str(), list[1].bio.as_str()), ("carol", "", "", ""));
+    assert_eq!(host.profile_calls, 1, "what was just read is not read again");
     assert_eq!(host.events("contacts_changed"), 0);
 
-    // Turned off: what was read is not shown.
+    // Turned off: what was read is not shown, and Profiles is not asked.
     let on: bool = psio::from_pssz(&host.view("show_profiles", psio::to_pssz(&(false,)))).unwrap();
     assert!(!on);
-    assert!(host.list().iter().all(|c| c.display_name.is_empty() && c.avatar.is_empty()));
+    assert!(host.list().iter().all(|c| c.display_name.is_empty() && c.avatar.is_empty() && c.bio.is_empty()));
+    assert_eq!(host.profile_calls, 1);
 }
 
 #[test]
@@ -605,6 +630,83 @@ fn another_app_gets_the_one_contact_the_user_picks_and_nothing_else() {
 }
 
 #[test]
+fn another_app_suggests_a_contact_and_the_user_adds_it_or_not_in_contacts_own_view() {
+    let mut host = Host::start();
+    assert!(host.add("bob", "Buddy", "").done());
+    host.events.clear();
+    let suggest = |account: &str, nickname: &str, back: &str| psio::to_pssz(&(account.to_string(), nickname.to_string(), back.to_string()));
+    let answer = |id: &str, add: bool, nickname: &str| psio::to_pssz(&(id.to_string(), add, nickname.to_string()));
+    assert!(host.call_on("invite", "invite/view", "suggest", suggest("carol", "Mom", "/")).is_err(), "a view asks its own app's plugin");
+    assert!(host.app("invite", "suggest", suggest("Not A Name!", "", "")).unwrap_err().contains("not a name an account can have"));
+
+    // The invite app suggests carol as "Mom": written down, Contacts' view is asked to the front, nothing is added.
+    let needs = host.app("invite", "suggest", suggest("carol", " Mom ", "/")).unwrap_err();
+    let asked = host.requests().pop().unwrap();
+    assert_eq!((asked.app.as_str(), asked.what.as_str(), asked.text.as_str()), ("invite", what::ADD, "carol\nMom\n/"));
+    assert_eq!(needs, format!("needs-user: contacts {}: adding carol to your contacts is yours to decide, in contacts", asked.id));
+    assert_eq!(host.told, [("present".to_string(), "add".to_string(), asked.id.clone())]);
+    assert!(host.contact("carol").is_none());
+    // The same again is the same request; another account takes its place (one waits for an app).
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).is_err());
+    assert_eq!(host.requests().len(), 1);
+    assert!(host.app("invite", "suggest", suggest("erin", "", "//evil.example")).is_err());
+    let other = host.requests();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].text, "erin\n\n", "a way back that is not a path of the asker's site is not kept");
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).is_err());
+    let asked = host.requests().pop().unwrap();
+
+    // Only Contacts' own view answers. A nickname that is another contact's leaves the request waiting.
+    host.told.clear();
+    assert!(host.app("invite", "answer_suggestion", answer(&asked.id, true, "Mom")).is_err());
+    assert!(host.told.is_empty() && host.contact("carol").is_none());
+    let taken: Outcome = psio::from_pssz(&host.view("answer_suggestion", answer(&asked.id, true, "buddy"))).unwrap();
+    assert_eq!(taken.problem, problem::NICKNAME_TAKEN);
+    assert_eq!(host.requests().len(), 1);
+    assert!(host.told.is_empty());
+    // The user changes the nickname and adds: a contact like any other, and the person is sent back.
+    let done: Outcome = psio::from_pssz(&host.view("answer_suggestion", answer(&asked.id, true, "Mum"))).unwrap();
+    assert!(done.done());
+    assert_eq!(host.contact("carol").map(|c| c.nickname), Some("Mum".to_string()));
+    assert_eq!(host.told, [("dismiss".to_string(), String::new(), asked.id.clone()), ("dismiss_to".to_string(), "invite/".to_string(), asked.id.clone())]);
+    assert!(host.requests().is_empty());
+    assert!(host.events("contacts_changed") >= 1);
+
+    // Another app does not get the answer; the invite app does, once, and only about that account.
+    assert!(host.app("market", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "));
+    let added: bool = psio::from_pssz(&host.app("invite", "suggest", suggest("carol", "Mom", "/")).unwrap()).unwrap();
+    assert!(added);
+    // AN APP IS NEVER TOLD WITHOUT THE VIEW, not even that an account is a contact already: asked again.
+    assert!(host.app("invite", "suggest", suggest("carol", "Mom", "/")).unwrap_err().starts_with("needs-user: "));
+    assert!(host.app("invite", "suggest", suggest("bob", "", "")).unwrap_err().starts_with("needs-user: "));
+    // A contact already, confirmed in the view: it stays as the user has it, and the app is told it is one.
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    assert!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, true, "Somebody"))).unwrap().done());
+    assert_eq!(host.contact("bob").map(|c| c.nickname), Some("Buddy".to_string()));
+    assert!(psio::from_pssz::<bool>(&host.app("invite", "suggest", suggest("bob", "", "")).unwrap()).unwrap());
+
+    // "Not now": nothing is added, and the app is told the user said no.
+    assert!(host.app("invite", "suggest", suggest("erin", "E", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    assert!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, false, "E"))).unwrap().done());
+    assert!(host.contact("erin").is_none());
+    assert_eq!(host.app("invite", "suggest", suggest("erin", "E", "")).unwrap_err(), "declined: you did not add erin to your contacts");
+    // An answer about one account is not the answer about another, and an old one is nothing.
+    assert!(host.app("invite", "suggest", suggest("erin", "E", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    host.view("answer_suggestion", answer(&id, true, "E"));
+    assert!(host.app("invite", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "), "erin's answer is not carol's");
+    let id = host.requests().into_iter().find(|r| r.app == "invite").unwrap().id;
+    host.view("answer_suggestion", answer(&id, true, ""));
+    broker::advance(11 * 60_000);
+    assert!(host.app("invite", "suggest", suggest("carol", "", "")).unwrap_err().starts_with("needs-user: "), "asked again, not answered with the old answer");
+    // A person who does not exist on the network cannot be added this way either.
+    assert!(host.app("market", "suggest", suggest("nobody", "", "")).is_err());
+    let id = host.requests().into_iter().find(|r| r.text.starts_with("nobody")).unwrap().id;
+    assert_eq!(psio::from_pssz::<Outcome>(&host.view("answer_suggestion", answer(&id, true, ""))).unwrap().problem, problem::NO_SUCH_ACCOUNT);
+}
+
+#[test]
 fn another_app_resolves_names_only_once_the_user_allowed_it() {
     let mut host = Host::start();
     assert!(host.add("bob", "Buddy", "").done());
@@ -652,6 +754,7 @@ fn nobody_signed_in_has_no_list() {
         names: Vec::new(),
         profiles: Profiles::NeedsUser,
         profile_reads: Vec::new(),
+        profile_calls: 0,
         queries: Vec::new(),
         told: Vec::new(),
         events: Vec::new(),

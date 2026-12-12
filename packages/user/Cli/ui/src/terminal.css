@@ -5,6 +5,13 @@ body {
     background: #101014;
     overflow: hidden;
 }
+/* The light scheme: the terminal's own light background (main.ts THEMES). */
+@media (prefers-color-scheme: light) {
+    html,
+    body {
+        background: #fbfbfd;
+    }
+}
 #terminal {
     position: fixed;
     inset: 0;

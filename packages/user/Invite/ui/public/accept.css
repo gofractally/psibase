@@ -1,0 +1,84 @@
+/* The accept page (invite.<network>/i/<id>): one column, dark or light as the person chose (or as the device is),
+   Apple's sizes on a phone (17pt body, 44pt targets, the safe areas). */
+:root {
+    --bg: #0f1117;
+    --panel: #171a23;
+    --line: #262a36;
+    --ink: #f2f3f7;
+    --muted: #9aa1b2;
+    --accent: #7c8cff;
+    --accent-ink: #0f1117;
+    --ok: #57d28a;
+    --bad: #ff8a7a;
+    --alert: #3a1d1a;
+    --alert-ink: #ffc9c0;
+}
+@media (prefers-color-scheme: light) {
+    :root {
+        --bg: #f4f5f8;
+        --panel: #ffffff;
+        --line: #d5d9e3;
+        --ink: #14171f;
+        --muted: #566074;
+        --accent: #3a4bd1;
+        --accent-ink: #ffffff;
+        --ok: #17713f;
+        --bad: #b3261e;
+        --alert: #fde8e5;
+        --alert-ink: #8c1d18;
+    }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+    margin: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+    background: var(--bg);
+    color: var(--ink);
+    font: 17px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main {
+    max-width: 26rem;
+    margin: 0 auto;
+    padding: calc(env(safe-area-inset-top) + 2.5rem) calc(env(safe-area-inset-right) + 1.25rem) calc(env(safe-area-inset-bottom) + 2rem) calc(env(safe-area-inset-left) + 1.25rem);
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+}
+.identicon { align-self: center; border-radius: 16px; }
+h1 { margin: 1rem 0 0; font-size: 1.25rem; line-height: 1.3; font-weight: 500; text-align: center; color: var(--muted); overflow-wrap: anywhere; }
+h1 b { color: var(--ink); font-weight: 700; }
+.lede { margin: 1rem 0 0; text-align: center; color: var(--muted); }
+/* (Each row's two cells are as tall as the taller one, so that the line over a row is ONE line: with the cells
+   centred instead, the amount beside a two-line label had its line lower than the label's. The amount is centred
+   within its cell.) */
+.gives { margin: 1.5rem 0 0; padding: 0 1rem; background: var(--panel); border-radius: 14px; display: grid; grid-template-columns: 1fr auto; align-items: stretch; }
+.gives dt, .gives dd { margin: 0; padding: 0.8rem 0; border-top: 1px solid var(--line); }
+.gives dt:first-of-type, .gives dt:first-of-type + dd { border-top: 0; }
+.gives dt { display: flex; flex-direction: column; justify-content: center; }
+.gives dd { display: flex; align-items: center; justify-content: flex-end; padding-left: 1rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.gives small { display: block; margin-top: 0.15rem; font-size: 0.8rem; color: var(--muted); }
+form { margin-top: 1.5rem; display: flex; flex-direction: column; }
+label { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.4rem 0.15rem; }
+.field { display: flex; align-items: center; gap: 0.5rem; min-height: 48px; padding: 0 0.9rem; background: var(--panel); border: 1.5px solid var(--line); border-radius: 12px; }
+.field:focus-within { border-color: var(--accent); }
+.field span { color: var(--muted); }
+.field input { flex: 1; min-width: 0; min-height: 44px; border: 0; outline: 0; background: none; color: var(--ink); font: inherit; }
+.says { margin: 0.45rem 0 0 0.15rem; min-height: 1.3em; font-size: 0.85rem; color: var(--muted); }
+.says.ok { color: var(--ok); }
+.says.bad { color: var(--bad); }
+.alert { margin: 0.75rem 0 0; padding: 0.7rem 0.9rem; border-radius: 12px; background: var(--alert); color: var(--alert-ink); font-size: 0.95rem; }
+.button {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 50px; margin-top: 1rem; padding: 0 1rem;
+    border: 0; border-radius: 12px;
+    font: inherit; font-weight: 700; text-decoration: none; text-align: center;
+    cursor: pointer;
+}
+.button.primary { background: var(--accent); color: var(--accent-ink); }
+.button.ghost { background: var(--panel); color: var(--ink); }
+.button:disabled { opacity: 0.45; cursor: default; }
+.button:focus-visible, .field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.note { margin: 0.9rem 0.15rem 0; font-size: 0.8rem; color: var(--muted); }
+[hidden] { display: none !important; }

@@ -64,7 +64,9 @@ export type EventSocketHandlers = {
     reset?(): void;
 };
 
-type Wanted = { service: string; query: string; sent: boolean };
+/** Where a query that is not GraphQL text is POSTed on the service's host, and as what (door.ts). */
+export type QueryDoor = { target: string; contentType: string };
+type Wanted = { service: string; query: string | Uint8Array; door?: QueryDoor; sent: boolean };
 
 const BLOCK_SUB = 0;
 /** How long a connection opened ahead (`prepare`) is kept for a subscription that has not come. */
@@ -84,7 +86,9 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     const sendQuery = (sub: number, want: Wanted) => {
         socket!.send(
             deps.codec.pack({
-                query: { sub, service: deps.accountNumber(want.service), target: "/graphql", body: want.query },
+                query: want.door
+                    ? { sub, service: deps.accountNumber(want.service), target: want.door.target, body: want.query, contentType: want.door.contentType }
+                    : { sub, service: deps.accountNumber(want.service), target: "/graphql", body: want.query },
             }),
         );
         want.sent = true;
@@ -210,14 +214,17 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
     }
 
     return {
-        /** `query` (GraphQL text) of `service`, then its events. Replaces the service's earlier one. */
-        subscribe(sub: number, service: string, query: string) {
+        /**
+         * `query` of `service`, then its events: GraphQL text for its `/graphql`, or (with `door`) a body
+         * for another of its doors (a pql request for `/pql`). Replaces the service's earlier one.
+         */
+        subscribe(sub: number, service: string, query: string | Uint8Array, door?: QueryDoor) {
             for (const [old, want] of [...wanted])
                 if (want.service === service) {
                     wanted.delete(old);
                     on.ended(old, failure("host", "replaced by a newer subscription"));
                 }
-            const want = { service, query, sent: false };
+            const want: Wanted = { service, query, ...(door ? { door } : {}), sent: false };
             wanted.set(sub, want);
             if (!started) {
                 started = true;

@@ -1,0 +1,566 @@
+//! Favor's terminal view without a client or a node: its screen is
+//! delivered a size and keys by hand, a fake plugin answers what the view
+//! asks, and the frames it sends are read back as text.
+
+use favor_cli_view::__dispatcher as view;
+use favor_cli_view::{BALANCE, NO_PEOPLE, PAGE};
+use favor_client_api::{self as api, api::args};
+use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
+use psibase_client_plugin::rt::testing as client;
+use psibase_client_plugin::term::{Frame, Key};
+use psibase_client_plugin::{Connection, Edge, Page, PageInfo};
+
+const PLUGIN: &str = "favor";
+
+/// Words no screen of this app says.
+const NEVER: &[&str] = &["debt", "owe", "iou", "collect", "repay", "credit"];
+
+/// The fake plugin: what it holds, what it was asked, what it refuses.
+#[derive(Default)]
+struct World {
+    ties: Vec<api::Tie>,
+    /// The newest first, as the plugin gives them.
+    entries: Vec<api::Entry>,
+    requests: Vec<api::Request>,
+    settings: api::Settings,
+    /// What those who pass a favor on keep, in the next quote.
+    fee: &'static str,
+    refuse: Option<(&'static str, &'static str)>,
+    asked: Vec<Envelope>,
+    frame: Option<Frame>,
+    /// Every screen that was shown.
+    shown: Vec<String>,
+    /// The client's status line, as the view last set it.
+    hint: String,
+}
+
+fn ok<T: psio::pssz::PsszPack<psio::Pssz>>(value: &T) -> Result<Vec<u8>, String> {
+    Ok(psio::to_pssz(value))
+}
+
+/// A page of `rows` as the plugin answers it: a cursor is a row's number.
+fn page_of<T: Clone>(rows: &[T], page: &Page) -> Connection<T> {
+    let from = page.after.as_ref().map_or(0, |cursor| cursor.parse::<usize>().expect("a cursor the plugin gave") + 1);
+    let size = page.first.expect("the view pages forward") as usize;
+    let to = (from + size).min(rows.len());
+    Connection {
+        edges: (from..to).map(|n| Edge { node: rows[n].clone(), cursor: n.to_string() }).collect(),
+        page_info: PageInfo {
+            has_next_page: to < rows.len(),
+            has_previous_page: from > 0,
+            start_cursor: if from < to { from.to_string() } else { String::new() },
+            end_cursor: if from < to { (to - 1).to_string() } else { String::new() },
+        },
+        block: 7,
+    }
+}
+
+fn done(text: impl Into<String>) -> api::Done {
+    api::Done { text: text.into(), block: 8, transaction: "ab".repeat(32), reference: String::new() }
+}
+
+impl World {
+    fn answer(&mut self, e: &Envelope) -> Result<Vec<u8>, String> {
+        if let Some((method, words)) = self.refuse {
+            if e.method == method {
+                return Err(words.to_string());
+            }
+        }
+        let b = &e.body[..];
+        match e.method.as_str() {
+            "people" => ok(&page_of(&self.ties, &psio::from_pssz::<args::people>(b).unwrap().page)),
+            "history" => ok(&page_of(&self.entries, &psio::from_pssz::<args::history>(b).unwrap().page)),
+            "requests" => ok(&page_of(&self.requests, &psio::from_pssz::<args::requests>(b).unwrap().page)),
+            "settings" => ok(&self.settings),
+            "quote" => {
+                let a = psio::from_pssz::<args::quote>(b).unwrap();
+                let total = if self.fee == "0" { a.amount.clone() } else { format!("{}.5", a.amount) };
+                ok(&api::Quote { payee: a.payee, symbol: a.symbol, amount: a.amount, fee: self.fee.into(), total, expires_at: 1_797_516_300, reference: "0123456789abcdef0123456789abcdef".into(), encoded_route: "sealed".into() })
+            }
+            "record_favor" => {
+                let a = psio::from_pssz::<args::record_favor>(b).unwrap();
+                // As the service: the balance moves in the payee's favor.
+                if let Some(tie) = self.ties.iter_mut().find(|tie| tie.peer == a.quote.payee && tie.symbol == a.quote.symbol) {
+                    tie.shown_to_you = a.quote.amount.clone();
+                }
+                ok(&done(format!("Recorded: a favor of {} {} that @{} showed you.", a.quote.amount, a.quote.symbol, a.quote.payee)))
+            }
+            "extend" => {
+                let a = psio::from_pssz::<args::extend>(b).unwrap();
+                match self.ties.iter_mut().find(|tie| tie.peer == a.peer && tie.symbol == a.symbol) {
+                    Some(tie) => (tie.you_extend, tie.your_fee_ppm, tie.your_forwarding) = (a.amount.clone(), a.fee_ppm, a.forwarding),
+                    None => self.ties.push(api::Tie { peer: a.peer.clone(), symbol: a.symbol.clone(), you_extend: a.amount.clone(), your_fee_ppm: a.fee_ppm, your_forwarding: a.forwarding, ..tie("", "", "0", "0") }),
+                }
+                ok(&done(if a.amount == "0" { format!("Your good will to @{} in {} has ended. What is on record between you stays.", a.peer, a.symbol) } else { format!("You extend @{} good will of {} {}.", a.peer, a.amount, a.symbol) }))
+            }
+            "record_return" => {
+                let a = psio::from_pssz::<args::record_return>(b).unwrap();
+                ok(&done(format!("Recorded: @{} returned a favor of {} {}.", a.peer, a.amount, a.symbol)))
+            }
+            "set_receiving" => {
+                self.settings.request_only = psio::from_pssz::<args::set_receiving>(b).unwrap().request_only;
+                ok(&done("From now on a favor you showed somebody is recorded only against a request of yours."))
+            }
+            "create_request" => {
+                let a = psio::from_pssz::<args::create_request>(b).unwrap();
+                let (hash, secret) = ("c0".repeat(32), "5e".repeat(32));
+                let expires_at = self.settings.server_time + a.valid_seconds;
+                self.requests.insert(0, api::Request { hash: hash.clone(), symbol: a.symbol, amount: a.amount, expires_at, from: a.from, secret: secret.clone(), ..Default::default() });
+                ok(&api::Made { done: done("Request made. Give its secret to the person it is for."), hash, secret, expires_at })
+            }
+            "revoke_request" => {
+                let hash = psio::from_pssz::<args::revoke_request>(b).unwrap().hash;
+                let request = self.requests.iter_mut().find(|request| request.hash == hash).expect("a request");
+                (request.revoked, request.secret) = (true, String::new());
+                ok(&done("Request revoked: it cannot be used any more."))
+            }
+            other => panic!("the view asked its plugin for {other}"),
+        }
+    }
+
+    /// Answers what the view asks until it asks nothing more.
+    fn pump(&mut self) {
+        loop {
+            let sent = client::sent();
+            if sent.is_empty() {
+                break;
+            }
+            for e in sent {
+                // A view sends to its own app's plugin and to the screen, nothing else.
+                assert!(e.to == HOST || e.to == PLUGIN, "{e:?}");
+                if e.to == HOST {
+                    match e.method.as_str() {
+                        "frame" => self.frame = Some(psio::from_pssz::<(Frame,)>(&e.body).unwrap().0),
+                        "hint" => self.hint = psio::from_pssz::<(String,)>(&e.body).unwrap().0,
+                        "quit" => self.asked.push(e),
+                        other => panic!("the view asked its client for {other}"),
+                    }
+                    continue;
+                }
+                match self.answer(&e) {
+                    Ok(body) => client::reply(view, e.request, OK, body),
+                    Err(words) => client::reply(view, e.request, ERROR, psio::to_pssz(&words.to_string())),
+                }
+                self.asked.push(e);
+            }
+        }
+        if self.frame.is_some() {
+            let screen = self.screen();
+            let said = screen.to_lowercase();
+            for word in NEVER {
+                assert!(!said.split(|c: char| !c.is_alphabetic()).any(|w| w == *word || w.strip_suffix('s') == Some(word) || w.strip_suffix("ed") == Some(word)), "the screen says {word:?}:\n{screen}");
+            }
+            self.shown.push(screen);
+        }
+    }
+
+    fn open(mut self) -> World {
+        client::reset();
+        client::login(view, "alice", PLUGIN, "c0ffee");
+        assert!(client::sent().is_empty(), "a view does nothing until it has a screen");
+        client::request(view, HOST, 0, "resize", psio::to_pssz(&(150u16, 34u16)));
+        self.pump();
+        assert_eq!(self.commands(), ["people", "settings"]);
+        self.asked.clear();
+        self
+    }
+
+    fn key(&mut self, code: &str) {
+        let key = Key { code: code.to_string(), ctrl: false, alt: false };
+        client::request(view, HOST, 0, "key", psio::to_pssz(&(key,)));
+        self.pump();
+    }
+
+    fn type_in(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(&c.to_string());
+        }
+    }
+
+    /// What the plugin was asked, in order.
+    fn commands(&self) -> Vec<&str> {
+        self.asked.iter().filter(|e| e.to == PLUGIN).map(|e| e.method.as_str()).collect()
+    }
+
+    fn last(&self, method: &str) -> &Envelope {
+        self.asked.iter().rev().find(|e| e.to == PLUGIN && e.method == method).unwrap_or_else(|| panic!("{method} was not asked: {:?}", self.commands()))
+    }
+
+    fn hint(&self) -> String {
+        self.hint.clone()
+    }
+
+    /// Whether a row of the screen begins with `text`.
+    fn row_begins(&self, text: &str) -> bool {
+        self.screen().lines().any(|line| line.trim_start().starts_with(text))
+    }
+
+    fn screen(&self) -> String {
+        let frame = self.frame.as_ref().expect("a frame");
+        let mut rows = vec![vec![' '; frame.cols as usize]; frame.rows as usize];
+        for run in &frame.runs {
+            for (i, ch) in run.text.chars().enumerate() {
+                if let Some(cell) = rows[run.y as usize].get_mut(run.x as usize + i) {
+                    *cell = ch;
+                }
+            }
+        }
+        rows.into_iter().map(|r| r.into_iter().collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The screen's text with its line breaks taken out: a long line is wrapped.
+    fn flat(&self) -> String {
+        self.screen().split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The line of the screen that has `text`, its runs of spaces made one.
+    fn line(&self, text: &str) -> String {
+        let screen = self.screen();
+        screen.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("{text:?} is not shown:\n{screen}")).split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn tie(peer: &str, symbol: &str, shown_to_you: &str, shown_by_you: &str) -> api::Tie {
+    api::Tie {
+        peer: peer.into(),
+        symbol: symbol.into(),
+        shown_to_you: shown_to_you.into(),
+        shown_by_you: shown_by_you.into(),
+        you_extend: "0".into(),
+        they_extend: "0".into(),
+        can_flow_to_you: "0".into(),
+        can_flow_to_them: "0".into(),
+        your_fee_ppm: 0,
+        their_fee_ppm: 0,
+        your_forwarding: true,
+        their_forwarding: true,
+    }
+}
+
+fn entry(id: u32, kind: &str, peer: &str, amount: &str, memo: &str) -> api::Entry {
+    api::Entry { id: id.to_string(), kind: kind.into(), symbol: "PSI".into(), peer: peer.into(), amount: amount.into(), earned: "0".into(), memo: memo.into(), time: 1_797_516_300, ..Default::default() }
+}
+
+/// A newcomer (alice) whom dan invited with 200 PSI, and who has shown bob
+/// favors of 3.5 HOURS, with good will of 10 HOURS each way.
+fn world() -> World {
+    let invited = api::Tie { they_extend: "200".into(), can_flow_to_them: "200".into(), ..tie("dan", "PSI", "200", "0") };
+    let friend = api::Tie { you_extend: "10".into(), they_extend: "10".into(), can_flow_to_you: "13.5".into(), can_flow_to_them: "6.5".into(), your_fee_ppm: 2500, their_forwarding: false, ..tie("bob", "HOURS", "0", "3.5") };
+    World {
+        ties: vec![friend, invited],
+        entries: vec![
+            api::Entry { symbol: "HOURS".into(), ..entry(9, api::kind::SHOWN_BY_YOU, "bob", "3.5", "helped move the piano") },
+            api::Entry { from: "carol".into(), to: "erin".into(), peer: String::new(), earned: "0.25".into(), ..entry(5, api::kind::PASSED_ON, "", "10", "") },
+            entry(1, api::kind::INVITE_SHOWN_TO_YOU, "dan", "200", "Invite: fuel and welcome gift"),
+        ],
+        settings: api::Settings { request_only: false, routing_ready: true, server_time: 1_797_516_300 },
+        fee: "0",
+        ..World::default()
+    }
+}
+
+#[test]
+fn the_people_are_listed_each_with_its_figures() {
+    let w = world().open();
+    assert!(w.screen().contains(BALANCE));
+    // The figures, in the order of the heading.
+    assert_eq!(w.line("Person"), "Person Symbol Showed you You showed You extend They extend Can flow to you Can flow back");
+    assert_eq!(w.line("@bob"), "> @bob HOURS 0 3.5 10 10 13.5 6.5");
+    assert_eq!(w.line("@dan"), "@dan PSI 200 0 0 200 0 200");
+    assert!(w.hint().contains("e: extend good will") && w.hint().contains("f: record a favor"));
+}
+
+#[test]
+fn somebody_new_is_told_how_to_begin() {
+    let w = World { ties: vec![], entries: vec![], ..world() }.open();
+    assert!(w.screen().contains(NO_PEOPLE));
+}
+
+#[test]
+fn one_person_is_shown_in_full() {
+    let mut w = world().open();
+    w.key("Down");
+    w.key("Enter");
+    assert!(w.commands().is_empty(), "a person is shown from what was read");
+    assert_eq!(w.line("@dan ·"), "@dan · PSI");
+    assert!(w.screen().contains("Favor @dan showed you: 200 PSI. Return the favor when you can."));
+    assert_eq!(w.line("Favors they have shown you"), "Favors they have shown you 200 PSI");
+    assert_eq!(w.line("Favors you have shown them"), "Favors you have shown them 0 PSI");
+    assert_eq!(w.line("Good will you extend"), "Good will you extend 0 PSI yours to set: e");
+    assert_eq!(w.line("Good will they extend"), "Good will they extend 200 PSI theirs to set");
+    assert_eq!(w.line("Can flow to you"), "Can flow to you 0 PSI how much more favor they can show you");
+    assert_eq!(w.line("Can flow back to @dan"), "Can flow back to @dan 200 PSI how much favor you can show them");
+    // The other one: what is kept and passed on, each side's own.
+    w.key("Esc");
+    w.key("Up");
+    w.key("Enter");
+    assert!(w.screen().contains("Favors you have shown @bob: 3.5 HOURS. @bob can return the favor."));
+    assert!(w.flat().contains("toward @bob: yes; you keep 2500 millionths of each."));
+    assert!(w.flat().contains("By way of @bob toward you: no; they keep 0 millionths."));
+}
+
+#[test]
+fn a_long_list_is_read_a_page_at_a_time() {
+    let ties: Vec<api::Tie> = (0..PAGE + 5).map(|n| tie(&format!("friend{n:02}"), "HOURS", "0", "1")).collect();
+    let mut w = World { ties, ..world() }.open();
+    assert!(w.screen().contains("There are more: m reads on."));
+    for _ in 0..PAGE - 1 {
+        w.key("Down");
+    }
+    assert!(w.line(&format!("friend{:02}", PAGE - 1)).starts_with('>'));
+    w.key("Down");
+    assert!(w.line(&format!("friend{:02}", PAGE - 1)).starts_with('>'), "nothing beyond what was read");
+    w.key("m");
+    assert_eq!(w.commands(), ["people"]);
+    let asked = psio::from_pssz::<args::people>(&w.last("people").body).unwrap().page;
+    assert_eq!(asked, Page::after(PAGE, (PAGE - 1).to_string()));
+    assert!(!w.screen().contains("There are more"));
+    for _ in 0..5 {
+        w.key("Down");
+    }
+    assert!(w.line(&format!("friend{:02}", PAGE + 4)).starts_with('>'));
+}
+
+#[test]
+fn the_history_says_each_entry_in_a_sentence() {
+    let mut w = world().open();
+    w.key("h");
+    assert_eq!(w.commands(), ["history"]);
+    assert_eq!(psio::from_pssz::<args::history>(&w.last("history").body).unwrap().page, Page::first(PAGE));
+    let screen = w.flat();
+    assert!(screen.contains("9 2026-12-17 14:05 UTC You showed @bob a favor of 3.5 HOURS “helped move the piano”"), "{screen}");
+    assert!(screen.contains("5 2026-12-17 14:05 UTC A favor of 10 PSI went by way of you, from @carol to @erin; you kept 0.25"), "{screen}");
+    // An invite's entry is told as what it was; its note is not repeated.
+    assert!(screen.contains("1 2026-12-17 14:05 UTC @dan invited you: the fuel and the welcome gift your account began with, a favor of 200 PSI"), "{screen}");
+    assert!(!screen.contains("Invite: fuel"));
+    w.key("Esc");
+    assert!(w.screen().contains("Person"));
+}
+
+#[test]
+fn older_history_is_read_on_request() {
+    let entries: Vec<api::Entry> = (0..PAGE + 3).rev().map(|n| entry(n + 1, api::kind::SHOWN_TO_YOU, "bob", "1", "")).collect();
+    let mut w = World { entries, ..world() }.open();
+    w.key("h");
+    assert!(w.screen().contains("There are older ones: m reads on."));
+    w.asked.clear();
+    w.key("m");
+    assert_eq!(psio::from_pssz::<args::history>(&w.last("history").body).unwrap().page, Page::after(PAGE, (PAGE - 1).to_string()));
+    // The first of the older ones is at the top; the oldest is there.
+    assert!(w.row_begins("3 ") && w.row_begins("1 ") && !w.row_begins("4 "), "{}", w.screen());
+    assert!(!w.screen().contains("There are older ones"));
+}
+
+#[test]
+fn good_will_is_extended_to_somebody_new() {
+    let mut w = world().open();
+    w.key("e");
+    assert!(w.screen().contains("Extend good will"));
+    assert!(w.flat().contains("It is yours alone to set, and it binds nobody."));
+    // The symbol begins as the one an invite's favor is in.
+    assert_eq!(w.line("Symbol"), "Symbol PSI");
+    w.type_in("carol");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("50");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!((a.peer.as_str(), a.symbol.as_str(), a.amount.as_str(), a.fee_ppm, a.forwarding), ("carol", "PSI", "50", 0, true));
+    // What is shown was read again, and the plugin's sentence is said.
+    assert_eq!(w.commands(), ["extend", "people", "settings"]);
+    assert!(w.screen().contains("You extend @carol good will of 50 PSI."));
+    assert_eq!(w.line("@carol"), "@carol PSI 0 0 50 0 0 0");
+}
+
+#[test]
+fn good_will_is_changed_and_ended_from_the_persons_own_screen() {
+    let mut w = world().open();
+    w.key("Enter");
+    w.key("e");
+    // What is there now is what the form begins with.
+    assert_eq!(w.line("Person"), "Person bob");
+    assert_eq!(w.line("Good will (0 ends it)"), "Good will (0 ends it) 10");
+    assert_eq!(w.line("You keep (millionths)"), "You keep (millionths) 2500");
+    for _ in 0..2 {
+        w.key("Tab");
+    }
+    w.key("Backspace");
+    w.key("Backspace");
+    w.type_in("25");
+    w.key("Tab");
+    w.key("Tab");
+    w.key("Backspace");
+    w.type_in("n");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!((a.peer.as_str(), a.symbol.as_str(), a.amount.as_str(), a.fee_ppm, a.forwarding), ("bob", "HOURS", "25", 2500, false));
+    assert!(w.screen().contains("You extend @bob good will of 25 HOURS."));
+
+    // Ending it is asked once more, and any other key leaves it.
+    w.key("Enter");
+    w.asked.clear();
+    w.key("x");
+    assert!(w.flat().contains("End the good will you extend @bob in HOURS? What is on record between you stays. y: yes"));
+    w.key("n");
+    assert!(w.commands().is_empty() && w.screen().contains("Nothing was changed."));
+    w.key("x");
+    w.key("y");
+    let a = psio::from_pssz::<args::extend>(&w.last("extend").body).unwrap();
+    assert_eq!((a.peer.as_str(), a.amount.as_str(), a.fee_ppm, a.forwarding), ("bob", "0", 2500, false), "what is kept and passed on stays as it was");
+    assert!(w.flat().contains("Your good will to @bob in HOURS has ended."));
+}
+
+#[test]
+fn a_favor_is_quoted_first_and_recorded_on_a_yes() {
+    let mut w = world().open();
+    w.key("Down");
+    w.key("Enter");
+    w.key("f");
+    assert!(w.screen().contains("Record a favor somebody showed you"));
+    assert_eq!(w.line("Who showed you the favor"), "Who showed you the favor dan");
+    w.type_in("12");
+    w.key("Tab");
+    w.type_in("lunch");
+    w.key("Enter");
+    assert_eq!(w.commands(), ["quote"], "nothing is recorded before the yes");
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!((q.payee.as_str(), q.symbol.as_str(), q.amount.as_str(), q.reference.as_str(), q.request_secret.as_str()), ("dan", "PSI", "12", "", ""));
+    let screen = w.flat();
+    assert!(screen.contains("Record this favor? @dan showed you a favor of 12 PSI. It is recorded directly between the two of you. Note: “lunch”"), "{screen}");
+    assert!(w.hint().contains("y: record it"));
+
+    // Back, and nothing was recorded; again, and a yes records what was quoted.
+    w.key("Esc");
+    assert!(w.screen().contains("Record a favor somebody showed you"));
+    w.key("Enter");
+    w.key("y");
+    assert_eq!(w.commands(), ["quote", "quote", "record_favor", "people", "settings"]);
+    let a = psio::from_pssz::<args::record_favor>(&w.last("record_favor").body).unwrap();
+    assert_eq!((a.quote.payee.as_str(), a.quote.amount.as_str(), a.quote.total.as_str(), a.quote.encoded_route.as_str(), a.memo.as_str()), ("dan", "12", "12", "sealed", "lunch"));
+    assert_eq!(a.quote.reference, "0123456789abcdef0123456789abcdef", "the quote's own reference");
+    assert!(w.screen().contains("Recorded: a favor of 12 PSI that @dan showed you."));
+}
+
+#[test]
+fn a_favor_that_goes_by_way_of_others_says_what_they_keep() {
+    let mut w = World { fee: "0.5", ..world() }.open();
+    w.key("f");
+    w.type_in("erin");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in("4");
+    w.key("Tab");
+    w.key("Tab");
+    w.type_in(&"5e".repeat(32));
+    w.key("Enter");
+    let q = psio::from_pssz::<args::quote>(&w.last("quote").body).unwrap();
+    assert_eq!((q.payee.as_str(), q.request_secret), ("erin", "5e".repeat(32)));
+    assert!(w.flat().contains("It goes by way of others, who keep 0.5 PSI: 4.5 PSI is put on your side."), "{}", w.screen());
+}
+
+#[test]
+fn a_favor_returned_is_recorded() {
+    let mut w = world().open();
+    w.key("Enter");
+    w.key("t");
+    assert!(w.screen().contains("Record a favor returned"));
+    assert!(w.flat().contains("It lowers the favors you have shown them, and cannot be more than those."));
+    w.type_in("1.5");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::record_return>(&w.last("record_return").body).unwrap();
+    assert_eq!((a.peer.as_str(), a.symbol.as_str(), a.amount.as_str(), a.reference.as_str()), ("bob", "HOURS", "1.5", ""));
+    assert!(w.screen().contains("Recorded: @bob returned a favor of 1.5 HOURS."));
+}
+
+#[test]
+fn a_request_is_made_shown_with_its_secret_and_revoked() {
+    let mut w = world().open();
+    w.key("q");
+    assert_eq!(w.commands(), ["requests"]);
+    assert!(w.screen().contains("No requests yet. n makes one."));
+    w.key("n");
+    assert!(w.screen().contains("New request"));
+    assert_eq!(w.line("Good for (days)"), "Good for (days) 7");
+    // The symbol and "any amount" are there; for bob only.
+    w.type_in("bob");
+    w.key("Enter");
+    let a = psio::from_pssz::<args::create_request>(&w.last("create_request").body).unwrap();
+    assert_eq!((a.symbol.as_str(), a.amount.as_str(), a.valid_seconds, a.from.as_str()), ("PSI", "0", 7 * 86400, "bob"));
+    assert!(w.screen().contains("Request made. Give its secret to the person it is for."));
+    assert_eq!(w.line("c0c0c0c0c0c0"), "> c0c0c0c0c0c0 open any PSI @bob 2026-12-24 14:05 UTC");
+    assert!(w.screen().contains(&"5e".repeat(32)), "its secret is shown");
+
+    w.key("v");
+    assert!(w.flat().contains("Revoke request c0c0c0c0c0c0? It cannot be used any more. y: yes"));
+    w.key("y");
+    assert_eq!(psio::from_pssz::<args::revoke_request>(&w.last("revoke_request").body).unwrap().hash, "c0".repeat(32));
+    assert!(w.line("c0c0c0c0c0c0").contains("revoked"));
+    assert!(w.screen().contains("Request revoked: it cannot be used any more."));
+    w.key("v");
+    assert!(w.screen().contains("Only a request that can still be used is revoked."));
+    // A number of days out of range is said before anything is asked.
+    w.key("n");
+    w.key("Up");
+    w.type_in("0");
+    assert_eq!(w.line("Good for (days)"), "Good for (days) 70");
+    w.asked.clear();
+    w.key("Enter");
+    assert!(w.commands().is_empty() && w.screen().contains("A request is good for 1 to 30 days."));
+}
+
+#[test]
+fn the_settings_are_shown_and_requests_only_is_switched() {
+    let mut w = world().open();
+    w.key("s");
+    assert!(w.flat().contains("Requests only off: anybody who has a way to you can record a favor you showed them"));
+    assert!(w.flat().contains("Recording favors ready"));
+    assert!(w.flat().contains("The chain's time 2026-12-17 14:05 UTC"));
+    w.key("o");
+    assert!(psio::from_pssz::<args::set_receiving>(&w.last("set_receiving").body).unwrap().request_only);
+    assert!(w.flat().contains("Requests only on: a favor you showed somebody is recorded only against a request of yours"));
+    assert!(w.screen().contains("From now on a favor you showed somebody is recorded only against a request of yours."));
+}
+
+#[test]
+fn a_network_that_has_not_set_recording_up_is_said_so() {
+    let mut w = World { settings: api::Settings { routing_ready: false, ..world().settings }, ..world() }.open();
+    w.key("s");
+    assert!(w.flat().contains("Recording favors not set up on this network yet: ties, favors returned and requests work"));
+}
+
+#[test]
+fn a_refusal_is_said_in_the_plugins_words_and_nothing_is_lost() {
+    const NO_WAY: &str = "No way was found to record this favor now: there is not enough good will between you and @dan, directly or by way of others.";
+    let mut w = World { refuse: Some(("quote", NO_WAY)), ..world() }.open();
+    w.key("Down");
+    w.key("Enter");
+    w.key("f");
+    w.type_in("999");
+    w.key("Enter");
+    assert!(w.flat().contains(NO_WAY));
+    // The form is still there, as typed.
+    assert_eq!(w.line("Amount"), "Amount 999");
+    assert_eq!(w.commands(), ["quote"]);
+}
+
+#[test]
+fn nobody_signed_in_is_asked_to_sign_in() {
+    const SIGN_IN: &str = "not-signed-in: Sign in to see the favors you have given and been shown.";
+    let mut w = World { refuse: Some(("people", SIGN_IN)), ..world() };
+    client::reset();
+    client::login(view, "", PLUGIN, "c0ffee");
+    client::request(view, HOST, 0, "resize", psio::to_pssz(&(150u16, 34u16)));
+    w.pump();
+    assert!(w.screen().contains("Sign in to see the favors you have given and been shown."));
+    assert!(!w.screen().contains("not-signed-in"));
+}
+
+#[test]
+fn escape_leaves_the_app_from_the_list_only() {
+    let mut w = world().open();
+    w.key("Enter");
+    w.key("Esc");
+    assert!(!w.asked.iter().any(|e| e.method == "quit"));
+    w.key("Esc");
+    assert!(w.asked.iter().any(|e| e.to == HOST && e.method == "quit"));
+}

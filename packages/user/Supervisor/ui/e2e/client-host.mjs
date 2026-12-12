@@ -12,6 +12,10 @@
 //   PLAYWRIGHT_CORE=<dir holding node_modules/playwright-core> \
 //   node client-host.mjs <port> [name]
 //
+// (On a chain whose certificate is the developer CA's, as tools/page-load/boot-chain.sh
+// boots one, also NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca/ca.pem: three steps ask the node
+// from this script's own process, which trusts only what Node does.)
+//
 // Every step asserts what it says and prints PASS or FAIL.
 //
 // ON A NETWORK THAT BILLS (a chain booted from the Genesis package, as
@@ -19,8 +23,11 @@
 // when the account's fuel is below its auto-fill threshold, by reading the
 // transaction that is PUSHED (the body of the POST to /push_transaction,
 // unpacked here by a reader of its own, not the host's): see "FUEL" below.
-// Those steps set the account's auto-fill setting and put it back; on a
-// network that does not bill they print one SKIP line and assert nothing.
+// The auto-fill setting is the DEVICE's (one row the host keeps for the
+// user in this browser, changed with no transaction): those steps change
+// it, prove that nothing is pushed for it, and end with it on, below 20%,
+// up to the initial amount; on a network that does not bill they print one
+// SKIP line and assert nothing.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -404,6 +411,18 @@ const harness = async (app, p = page) => {
 };
 const legacyPluginRequests = () => requests.filter((u) => /\/plugin\.wasm|\/[a-z-]+\.wasm/.test(u) && !/client-plugin\.wasm|supervisor\.wasm/.test(u));
 
+/**
+ * The sign-up service's provider, after its button: a stand-in provider with a page of its own (#login, #approve)
+ * is signed in to as `name`; the development provider (tools/page-load/boot-chain.sh) has no page, and the name's
+ * form follows at once.
+ */
+const providerSignIn = async (name) => {
+    await page.waitForSelector("#login, #form:not([hidden]) #name", { timeout: 30000 });
+    if (!(await page.locator("#login").isVisible())) return;
+    await page.fill("#login", name);
+    await page.click("#approve");
+};
+
 await step(`${A}: an account made in the browser with a passkey`, async () => {
     // Sign-up on this branch: the provider first, then the username,
     // then its passkey on the vault's page (sign-in/signup.ts).
@@ -413,9 +432,7 @@ await step(`${A}: an account made in the browser with a passkey`, async () => {
     // The sign-up service's own pages (gofractally/psibase#2390): the ways it offers, its provider, then the name.
     await page.waitForSelector("#providers button", { timeout: 30000 });
     await page.click("#providers button >> nth=0");
-    await page.waitForSelector("#login", { timeout: 30000 });
-    await page.fill("#login", A);
-    await page.click("#approve");
+    await providerSignIn(A);
     await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
     if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
     await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });
@@ -874,9 +891,16 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
 // ---------------------------------------------------------------------
 // FUEL, on a network that bills: what is SIGNED when the account's fuel is
 // below its auto-fill threshold. Every assertion reads the PUSHED
-// transaction's action list. The account's own setting is changed through
-// the resource app's own page (its client plugin's `set_auto_fill`, a
-// transaction of the page's own app) and put back at the end.
+// transaction's action list.
+//
+// THE AUTO-FILL SETTING IS THE DEVICE'S, NOT THE CHAIN'S: whether it is on,
+// the percent below which the fuel is filled and the level it is topped up
+// to are ONE ROW the host keeps for the user in this browser (the resource
+// app's client plugin's `AutoFill` table; `set_auto_fill` writes it,
+// `auto_fill` reads it, and the host reads the same row when it bounds a
+// fill before signing). Changing it pushes NO transaction. With nothing
+// kept: on, below 20%, up to the INITIAL AMOUNT (the fuel the account was
+// made with). The chain's `conf_buffer` row is read by nothing here.
 {
     const SIGN_IN_PAGE = `https://supervisor.${root}/sign-in.html`;
     const VSERVER = accountNumber("vserver");
@@ -920,8 +944,45 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         const digits = units.toString().padStart(decimals + 1, "0");
         return decimals ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}` : digits;
     };
-    const setAutoFill = (threshold, capacity) =>
-        pushedBy(() => page.evaluate(([threshold_percent, capacity]) => window.plugin.call("set_auto_fill", { threshold_percent, capacity }), [threshold, capacity]));
+    const autoFillNow = () => page.evaluate(() => window.plugin.call("auto_fill", {}));
+    /**
+     * Keeps the setting on this device, and answers what was pushed meanwhile (nothing, if it is what it says).
+     * `topUp`: the level in the token's smallest unit, as digits; "": the account's initial amount.
+     */
+    const setAutoFill = (on, threshold, topUp) =>
+        pushedBy(async () => {
+            const value = await page.evaluate(([on, threshold_percent, top_up]) => window.plugin.call("set_auto_fill", { on, threshold_percent, top_up, at: Date.now() }), [on, threshold, String(topUp)]);
+            // (A transaction would be on its way by now; one that is not yet gets this long to show itself.)
+            await page.waitForTimeout(1000);
+            return value;
+        });
+    /** The rows the host keeps in this browser for the resource app's `AutoFill` table, as [chain, user, app, table, key]: read in a tab of the supervisor's origin, from its IndexedDB. */
+    const keptRows = async () => {
+        const tab = await context.newPage();
+        try {
+            await tab.goto(`https://supervisor.${root}/common/chainid`);
+            return await tab.evaluate(async () => {
+                if (!(await indexedDB.databases()).some((d) => d.name === "psibase-client-plugin-tables")) return [];
+                const db = await new Promise((resolve, reject) => {
+                    const open = indexedDB.open("psibase-client-plugin-tables");
+                    open.onsuccess = () => resolve(open.result);
+                    open.onerror = () => reject(open.error);
+                });
+                try {
+                    const keys = await new Promise((resolve, reject) => {
+                        const all = db.transaction("rows", "readonly").objectStore("rows").getAllKeys();
+                        all.onsuccess = () => resolve(all.result);
+                        all.onerror = () => reject(all.error);
+                    });
+                    return keys.filter((k) => Array.isArray(k) && k[2] === "vserver" && k[3] === "AutoFill");
+                } finally {
+                    db.close();
+                }
+            });
+        } finally {
+            await tab.close();
+        }
+    };
     const hostSend = (memo) =>
         pushedBy(() => page.evaluate((memo) => window.plugin.call("send", { token: 1, to: "prod", amount: "0.1000", memo, require_ack: false }), memo));
     const legacySend = async (memo) => {
@@ -935,17 +996,23 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
         );
     };
 
-    let before; // the account's fuel and setting as found
+    let before; // the account's fuel as found, with nothing kept on this device
     let billed = false;
     let asked = false; // whether the network could be asked at all
-    await step("FUEL: the resource app's own page says the account's fuel and its auto-fill setting", async () => {
+    await step("FUEL: the resource app's own page says the account's fuel; NOTHING IS KEPT on this device, so auto-fill is on, below 20%, up to the initial amount", async () => {
         await resourcesPage();
         before = await fuelNow();
         asked = true;
         billed = before.enabled === true;
         if (!billed) return "this network does not bill";
         expect(/^[0-9]+$/.test(before.balance) && /^[0-9]+$/.test(before.capacity) && BigInt(before.capacity) > 0n, `fuel() is ${JSON.stringify(before)}`);
-        return `fuel ${before.balance_text} of ${before.capacity_text} (token ${before.token}), refilled below ${before.threshold_percent}%`;
+        const kept = await autoFillNow();
+        expect(kept.on === true && kept.threshold_percent === 20 && kept.top_up === "" && Number(kept.at) === 0, `with nothing kept, auto_fill() is ${JSON.stringify(kept)}`);
+        expect((await keptRows()).length === 0, "the host keeps an auto-fill row in this browser already");
+        expect(/^[0-9]+$/.test(before.initial) && BigInt(before.initial) > 0n, `the account has no initial amount: ${JSON.stringify(before)}`);
+        expect(before.threshold_percent === 20 && before.capacity === before.initial, `the defaults are not below 20% up to the initial amount: ${JSON.stringify(before)}`);
+        expect(BigInt(before.balance) <= BigInt(before.initial), `the fuel ${before.balance} is above the initial amount ${before.initial}`);
+        return `fuel ${before.balance_text} of ${before.capacity_text} (token ${before.token}), refilled below ${before.threshold_percent}%; the initial amount is ${before.initial_text}`;
     });
     if (!asked) {
         // (The step above failed and said why: this is not a network that does not bill.)
@@ -953,33 +1020,56 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
     } else if (!billed) {
         console.log("SKIP FUEL: this network does not bill: the fuel steps prove nothing here and assert nothing");
     } else {
-        // A capacity a quarter above what the account holds, refilled below 90%: the fuel is then below
+        // A level a quarter above what the account holds, filled below 90%: the fuel is then below
         // its threshold, and after ONE refill it is above it again (a transaction costs far less than a tenth).
-        const raised = () => fuelNow().then((f) => written((BigInt(f.balance) * 5n) / 4n, f.capacity_text));
-        let lowAt; // the setting under which the fuel is low
+        const raised = () => fuelNow().then((f) => ((BigInt(f.balance) * 5n) / 4n).toString());
+        const below = (f, percent) => BigInt(f.balance) * 100n < BigInt(f.capacity) * BigInt(percent);
+        let lowAt; // the level under which the fuel is low, in units
         try {
-            await step("FUEL: the account's own setting is raised above what it holds (a transaction of the resource app's own page: its one action, nothing added)", async () => {
+            await step("FUEL: the setting is changed ON THIS DEVICE and NO transaction is pushed for it: on, below 90%, up to a level above what the account holds; the fuel is what it was", async () => {
+                const had = await fuelNow();
                 lowAt = await raised();
-                const { result, sent } = await setAutoFill(90, lowAt);
+                const { result, sent } = await setAutoFill(true, 90, lowAt);
                 expect(result.ok, `set_auto_fill failed: ${result.error}`);
-                expect(sent.length === 1 && applied(sent[0]), `pushed: ${JSON.stringify(sent.map((p) => [p.status, p.error]))}`);
-                const [a] = sent[0].actions;
-                expect(sent[0].actions.length === 1 && a.service === VSERVER && a.sender === ME, `the pushed transaction is ${words(sent)}`);
+                expect(sent.length === 0, `changing the setting pushed ${sent.length} transaction(s): ${words(sent)}`);
+                const kept = await autoFillNow();
+                expect(kept.on === true && kept.threshold_percent === 90 && kept.top_up === lowAt && Number(kept.at) > 0, `auto_fill() is ${JSON.stringify(kept)}`);
                 const now = await fuelNow();
-                expect(now.threshold_percent === 90 && BigInt(now.balance) * 100n < BigInt(now.capacity) * 90n, `the fuel is not below its threshold: ${JSON.stringify(now)}`);
-                return `pushed ${words(sent)}; fuel ${now.balance_text} of ${now.capacity_text}, refilled below 90%`;
+                expect(now.threshold_percent === 90 && now.capacity === lowAt && below(now, 90), `the fuel is not below its threshold: ${JSON.stringify(now)}`);
+                expect(now.balance === had.balance, `the fuel went from ${had.balance} to ${now.balance}: something was paid`);
+                return `nothing pushed; fuel ${now.balance_text} of ${now.capacity_text}, refilled below 90%`;
+            });
+
+            await step(`FUEL: it is kept for THIS USER in THIS BROWSER: one row of the host's own table, under ${A} and vserver; the page loaded again reads the same; a setting that is refused (in words) leaves it`, async () => {
+                const rows = await keptRows();
+                expect(rows.length === 1 && rows[0][1] === A && rows[0][4] === "00", `the host's rows for vserver's AutoFill are ${JSON.stringify(rows)}`);
+                // A new document (and with it a new frame of the supervisor): what it reads is what is kept.
+                await resourcesPage();
+                const kept = await autoFillNow();
+                expect(kept.on === true && kept.threshold_percent === 90 && kept.top_up === lowAt, `loaded again, auto_fill() is ${JSON.stringify(kept)}`);
+                const percent = await setAutoFill(true, 0, lowAt);
+                expect(!percent.result.ok && /1 to 100 percent/.test(percent.result.error) && percent.sent.length === 0, `a percent of 0 was answered ${JSON.stringify(percent.result)}`);
+                const least = await fuelNow().then((f) => f.least);
+                const level = await setAutoFill(true, 90, (BigInt(least) - 1n).toString());
+                expect(!level.result.ok && /at least/.test(level.result.error) && level.sent.length === 0, `a level below the least (${least}) was answered ${JSON.stringify(level.result)}`);
+                const still = await autoFillNow();
+                expect(still.on === kept.on && still.threshold_percent === 90 && still.top_up === lowAt && Number(still.at) === Number(kept.at), `after two refusals auto_fill() is ${JSON.stringify(still)}`);
+                return `the row ${JSON.stringify(rows[0].slice(1))}; refused: "${percent.result.error}", "${level.result.error}"`;
             });
 
             await step("FUEL: the resource app's OWN transaction carries no refill though one is due (the broker asks no fuel for a transaction of the fuel app itself, so no action of vserver ever follows a fuel prefix)", async () => {
-                const { result, sent } = await setAutoFill(90, lowAt);
-                expect(result.ok, `set_auto_fill failed: ${result.error}`);
-                expect(sent.length === 1 && sent[0].actions.length === 1 && sent[0].actions[0].service === VSERVER && applied(sent[0]), `pushed: ${words(sent)}`);
+                const low = await fuelNow();
+                expect(low.threshold_percent === 90 && below(low, 90), `the fuel is not below its threshold: ${JSON.stringify(low)}`);
+                // (Its one transaction that asks nobody: the account's billing history, which is off, is turned off.)
+                const { result, sent } = await pushedBy(() => page.evaluate(() => window.plugin.call("keep_history", { on: false })));
+                expect(result.ok, `keep_history failed: ${result.error}`);
+                expect(sent.length === 1 && sent[0].actions.length === 1 && sent[0].actions[0].service === VSERVER && sent[0].actions[0].sender === ME && applied(sent[0]), `pushed: ${words(sent)}`);
                 const now = await fuelNow();
-                expect(BigInt(now.balance) * 100n < BigInt(now.capacity) * 90n, `the fuel is not below its threshold: ${JSON.stringify(now)}`);
+                expect(below(now, 90), `the fuel is not below its threshold: ${JSON.stringify(now)}`);
                 return `pushed ${words(sent)} with fuel ${now.balance_text} of ${now.capacity_text}, refilled below 90%`;
             });
 
-            await step("FUEL (a): with fuel below the threshold, a page's own transaction through the host is signed with EXACTLY the two pinned fuel actions and then the page's action, and applies", async () => {
+            await step("FUEL (a) ON: with fuel below the threshold, a page's own transaction through the host is signed with EXACTLY the two pinned fuel actions and then the page's action, and applies; the fill is up to the level chosen on this device", async () => {
                 const low = await fuelNow();
                 await harness("tokens");
                 await page.evaluate(() => window.live());
@@ -997,7 +1087,8 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 expect(refill.from.trustee === ME && refill.from.beneficiary === ME && refill.from.kind === 0 && refill.from.tag === "", `it is not from the user's own balance: ${JSON.stringify(refill.from, (_, v) => (typeof v === "bigint" ? String(v) : v))}`);
                 expect(refill.to.trustee === VSERVER && refill.to.beneficiary === ME && refill.to.kind === 31 && refill.to.tag === "", "it is not to the user's own fuel");
                 expect(refill.token === low.token && refill.memo === "Refilling resource buffer" && refill.data.length === 0 && refill.flags === 0, `the refill is ${told(actions[0], A)}, token ${refill.token}`);
-                expect(refill.amount > 0n && refill.amount <= BigInt(low.capacity), `the refill of ${refill.amount} is not within the capacity ${low.capacity}`);
+                // Exactly what is missing to the level chosen on this device: neither the chain's row nor the initial amount.
+                expect(refill.amount === BigInt(lowAt) - BigInt(low.balance), `the refill of ${refill.amount} is not what is missing to the level ${lowAt} from ${low.balance}`);
                 // 2. vserver.refresh_res with no arguments: the one byte 00.
                 expect(isRefresh(actions[1]) && actions[1].data.length === 1 && actions[1].data[0] === 0, `the second action is ${told(actions[1], A)} with ${actions[1].data.toString("hex")}`);
                 // 3. the page's own action: tokens.transfer to another account.
@@ -1009,10 +1100,16 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 await page.waitForFunction(async (had) => (await window.plugin.call("balances", window.page1)).edges.find((e) => e.node.token.id === 1)?.node.amount !== had, had, { timeout: 20000 });
                 const has = await psi();
                 expect(units(had) - units(has) === 1000n + refill.amount, `the balance went from ${had} to ${has}, the refill was ${refill.amount} units`);
-                return `pushed ${words(sent)}; the balance went from ${had} to ${has}`;
+                // And the fuel is at the level, less what this transaction itself cost.
+                await resourcesPage();
+                const full = await fuelNow();
+                expect(BigInt(full.balance) <= BigInt(lowAt) && !below(full, 90), `after the fill the fuel is ${full.balance} of ${full.capacity}`);
+                return `pushed ${words(sent)}; the balance went from ${had} to ${has}; fuel ${low.balance_text} -> ${full.balance_text} of ${full.capacity_text}`;
             });
 
-            await step("FUEL: the fuel is at its capacity again, so the next transaction of the page carries no refill", async () => {
+            await step("FUEL: the fuel is at its level again, so the next transaction of the page carries no refill", async () => {
+                await harness("tokens");
+                await page.evaluate(() => window.live());
                 const { result, sent, took } = await hostSend("no refill is due");
                 console.log(`TIMING a later transaction of the page (everything loaded): ${took} ms`);
                 expect(result.ok, `the send failed: ${result.error}`);
@@ -1020,33 +1117,35 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 return `pushed ${words(sent)}`;
             });
 
-            await step("FUEL (b): on the same chain a LEGACY page's transaction still gets its legacy refill", async () => {
+            await step("FUEL (b): a LEGACY page's transaction carries NO refill though the device's setting says one is due: the legacy path adds none any more (the setting is the device's, read by the host of client plugins alone), and the transaction applies", async () => {
                 await resourcesPage();
-                const { result: set } = await setAutoFill(90, await raised());
-                expect(set.ok, `set_auto_fill failed: ${set.error}`);
+                lowAt = await raised();
+                const { result: set, sent: setting } = await setAutoFill(true, 90, lowAt);
+                expect(set.ok && setting.length === 0, `set_auto_fill: ${JSON.stringify(set)}, pushed ${words(setting)}`);
                 const low = await fuelNow();
-                expect(BigInt(low.balance) * 100n < BigInt(low.capacity) * 90n, `the fuel is not below its threshold: ${JSON.stringify(low)}`);
-                const { result, sent } = await legacySend("legacy, with its refill");
+                expect(low.capacity === lowAt && below(low, 90), `the fuel is not below its threshold: ${JSON.stringify(low)}`);
+                const { result, sent } = await legacySend("legacy, no refill");
                 expect(result.ok, `the legacy send failed: ${result.error}`);
                 expect(sent.length === 1 && applied(sent[0]), `pushed ${sent.length}: ${JSON.stringify(sent.map((p) => [p.status, p.error]))}`);
                 const actions = sent[0].actions;
-                expect(actions.filter(isRefill).length === 1 && actions.filter(isRefresh).length === 1, `the legacy transaction has no refill: ${words(sent)}`);
-                expect(actions.some((a) => a.service === TOKENS && !isRefill(a) && transferArgs(a.data).memo === "legacy, with its refill"), `the legacy transaction has no send: ${words(sent)}`);
+                expect(!actions.some((a) => isRefill(a) || isRefresh(a)), `the legacy transaction carries a refill: ${words(sent)}`);
+                expect(actions.some((a) => a.service === TOKENS && transferArgs(a.data).memo === "legacy, no refill"), `the legacy transaction has no send: ${words(sent)}`);
                 await resourcesPage();
                 const now = await fuelNow();
-                expect(BigInt(now.balance) > BigInt(low.balance), `the fuel did not rise: ${low.balance} -> ${now.balance}`);
-                return `pushed ${words(sent)}; fuel ${low.balance_text} -> ${now.balance_text}`;
+                expect(BigInt(now.balance) <= BigInt(low.balance) && below(now, 90), `the fuel rose: ${low.balance} -> ${now.balance}`);
+                return `pushed ${words(sent)}; fuel ${low.balance_text} -> ${now.balance_text} of ${now.capacity_text}`;
             });
 
-            await step("FUEL (c): with the account's auto-fill threshold at 0 no fuel action is added, by the host or by the legacy path, though the fuel is far below its capacity", async () => {
+            await step("FUEL (c) OFF: with auto-fill turned off on this device (no transaction for that either) no fuel action is added, by the host or by the legacy path, though the fuel is below the threshold that is kept", async () => {
                 await resourcesPage();
-                const f = await fuelNow();
-                // Twice the capacity, never refilled: the fuel is at half.
-                const { result: set, sent: setting } = await setAutoFill(0, written(BigInt(f.capacity) * 2n, f.capacity_text));
+                const { result: set, sent: setting } = await setAutoFill(false, 90, lowAt);
                 expect(set.ok, `set_auto_fill failed: ${set.error}`);
-                expect(setting.length === 1 && setting[0].actions.length === 1, `the setting's transaction is ${words(setting)}`);
+                expect(setting.length === 0, `turning auto-fill off pushed ${words(setting)}`);
+                const kept = await autoFillNow();
+                expect(kept.on === false && kept.threshold_percent === 90 && kept.top_up === lowAt, `turned off, auto_fill() is ${JSON.stringify(kept)}`);
                 const low = await fuelNow();
-                expect(low.threshold_percent === 0 && BigInt(low.balance) * 100n < BigInt(low.capacity) * 60n, `the setting is ${JSON.stringify(low)}`);
+                // (fuel() says 0 while it is off; the percent is kept for when it is turned on again.)
+                expect(low.threshold_percent === 0 && low.capacity === lowAt && below(low, 90), `the setting is ${JSON.stringify(low)}`);
                 await harness("tokens");
                 await page.evaluate(() => window.live());
                 const host = await hostSend("no auto-fill");
@@ -1055,15 +1154,35 @@ await step("the wallet's own page (the legacy path) still shows the balance", as
                 const legacy = await legacySend("legacy, no auto-fill");
                 expect(legacy.result.ok, `the legacy send failed: ${legacy.result.error}`);
                 expect(legacy.sent.length === 1 && !legacy.sent[0].actions.some((a) => isRefill(a) || isRefresh(a)) && applied(legacy.sent[0]), `the legacy path pushed ${words(legacy.sent)}`);
-                return `the host pushed ${words(host.sent)}; the legacy path pushed ${words(legacy.sent)}; fuel ${low.balance_text} of ${low.capacity_text}`;
+                await resourcesPage();
+                const now = await fuelNow();
+                expect(BigInt(now.balance) < BigInt(low.balance), `the fuel did not fall: ${low.balance} -> ${now.balance}`);
+                return `the host pushed ${words(host.sent)}; the legacy path pushed ${words(legacy.sent)}; fuel ${low.balance_text} -> ${now.balance_text} of ${low.capacity_text}`;
+            });
+
+            await step("FUEL (d) ON again, the same row: the next transaction of the page carries the fill, to the level that was kept while it was off", async () => {
+                await resourcesPage();
+                const { result: set, sent: setting } = await setAutoFill(true, 90, lowAt);
+                expect(set.ok && setting.length === 0, `set_auto_fill: ${JSON.stringify(set)}, pushed ${words(setting)}`);
+                const low = await fuelNow();
+                expect(low.threshold_percent === 90 && below(low, 90), `the fuel is not below its threshold: ${JSON.stringify(low)}`);
+                await harness("tokens");
+                await page.evaluate(() => window.live());
+                const { result, sent } = await hostSend("filled again");
+                expect(result.ok, `the send failed: ${result.error}`);
+                expect(sent.length === 1 && sent[0].actions.length === 3 && isRefill(sent[0].actions[0]) && isRefresh(sent[0].actions[1]) && applied(sent[0]), `pushed: ${words(sent)}`);
+                const refill = transferArgs(sent[0].actions[0].data);
+                expect(refill.amount === BigInt(lowAt) - BigInt(low.balance), `the refill of ${refill.amount} is not what is missing to the level ${lowAt} from ${low.balance}`);
+                return `pushed ${words(sent)}`;
             });
         } finally {
-            await step("FUEL: the account's setting is put back as it was found", async () => {
+            await step("FUEL: the setting is put back to what nothing kept means (on, below 20%, no level of the user's own: the initial amount), again with no transaction", async () => {
                 await resourcesPage();
-                const { result } = await setAutoFill(before.threshold_percent, before.capacity_text);
+                const { result, sent } = await setAutoFill(true, 20, "");
                 expect(result.ok, `set_auto_fill failed: ${result.error}`);
+                expect(sent.length === 0, `putting the setting back pushed ${words(sent)}`);
                 const now = await fuelNow();
-                expect(now.threshold_percent === before.threshold_percent && now.capacity === before.capacity, `the setting is ${JSON.stringify(now)}`);
+                expect(now.threshold_percent === 20 && now.capacity === before.initial, `the setting is ${JSON.stringify(now)}`);
                 return `refilled below ${now.threshold_percent}% of ${now.capacity_text}`;
             });
         }
@@ -2107,9 +2226,7 @@ await step(`another account (${B}) is made and entered in ANOTHER tab: this tab'
     await page.click('#acct-list button[data-signup="provider"]', { timeout: 60000 });
     await page.waitForSelector("#providers button", { timeout: 60000 });
     await page.click("#providers button >> nth=0");
-    await page.waitForSelector("#login", { timeout: 30000 });
-    await page.fill("#login", B);
-    await page.click("#approve");
+    await providerSignIn(B);
     await page.waitForSelector("#form:not([hidden]) #name", { timeout: 60000 });
     if ((await page.inputValue("#name")) !== B) await page.fill("#name", B);
     await page.waitForSelector("#create:not([disabled])", { timeout: 30000 });

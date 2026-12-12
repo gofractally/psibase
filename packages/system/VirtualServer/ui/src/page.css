@@ -1,0 +1,162 @@
+/* The page's own layout rules, over the shared UI's utilities (these are
+   unlayered, so they win over a utility class of the same weight).
+
+   WIDTH. The page fills the frame it is given, to a limit past which a
+   chart would only grow: no narrow column in the middle of a wide screen.
+   Prose is capped at a readable measure wherever it stands. */
+.rs-body {
+    width: 100%;
+    max-width: 1760px;
+    margin-inline: auto;
+}
+.rs-prose {
+    max-width: 68ch;
+}
+
+/* THE DEVICE'S EDGES. Inside the dock the dock keeps its frame clear of
+   them; at the page's own address the page does (these are 0 where the
+   browser keeps the page clear itself). */
+.rs-page {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.rs-header {
+    padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+}
+
+/* A panel with an address within the page (`/#get`): clear of the top when
+   scrolled to, and marked when it takes the focus on arrival. */
+.rs-anchor {
+    scroll-margin-top: 12px;
+}
+.rs-anchor:focus {
+    outline: none;
+}
+/* Arrived at by its address: a ring that fades, whether or not the browser let it take the focus. */
+.rs-anchor[data-arrived] {
+    animation: rs-arrived 2.4s ease-out;
+}
+@keyframes rs-arrived {
+    0%,
+    45% {
+        box-shadow: 0 0 0 3px var(--ring);
+    }
+    100% {
+        box-shadow: 0 0 0 3px transparent;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .rs-anchor[data-arrived] {
+        animation: none;
+        box-shadow: 0 0 0 3px var(--ring);
+    }
+}
+.rs-anchor:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+}
+
+/* A wide table (the positions, the history) scrolls inside its own panel,
+   never the page. */
+.rs-page table {
+    border-collapse: collapse;
+}
+
+/* ON A PHONE: Apple's sizes. Body text 17 pt (22 leading), the small print
+   13 pt (footnote), nothing under 11 pt; every control at least 44 x 44 pt. */
+@media (max-width: 640px) {
+    .rs-page {
+        font-size: 17px;
+        line-height: 22px;
+    }
+    .rs-page .text-sm,
+    .rs-page .text-base {
+        font-size: 17px;
+        line-height: 22px;
+    }
+    .rs-page .text-xs {
+        font-size: 13px;
+        line-height: 18px;
+    }
+    .rs-page .text-lg {
+        font-size: 20px;
+        line-height: 25px;
+    }
+    .rs-page .text-2xl {
+        font-size: 28px;
+        line-height: 34px;
+    }
+    .rs-page button,
+    .rs-page [role="tab"] {
+        min-height: 44px;
+        min-width: 44px;
+        font-size: 17px;
+        line-height: 22px;
+    }
+    .rs-page button[data-slot="button"],
+    .rs-page .rs-page-button {
+        height: auto;
+        padding-inline: 16px;
+        white-space: normal;
+    }
+    .rs-page input {
+        min-height: 44px;
+        font-size: 17px;
+    }
+    /* "Figures as a table": the line itself is the control. */
+    .rs-page summary {
+        padding-block: 13px;
+    }
+    /* THE POSITIONS AND THE HISTORY: on a phone a row is a block of its own, each figure on a line with its
+       column's name before it, the note under them. (A table of eight columns does not fit 375 pt, and one
+       that scrolls sideways hides what it says.) */
+    .rs-page .rs-stack,
+    .rs-page .rs-stack tbody,
+    .rs-page .rs-stack tr {
+        display: block;
+    }
+    .rs-page .rs-stack thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .rs-page .rs-stack tr {
+        padding-block: 10px;
+    }
+    .rs-page .rs-stack td {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        min-width: 0;
+        padding: 2px 0;
+        text-align: right;
+        white-space: normal;
+    }
+    .rs-page .rs-stack td::before {
+        content: attr(data-label);
+        flex: none;
+        color: var(--muted-foreground);
+        font-size: 13px;
+        text-align: left;
+    }
+    .rs-page .rs-stack td:first-child {
+        font-weight: 600;
+        text-align: left;
+    }
+    .rs-page .rs-stack td:first-child::before,
+    .rs-page .rs-stack td.rs-note::before {
+        content: none;
+    }
+    .rs-page .rs-stack td.rs-note {
+        display: block;
+        padding-top: 4px;
+        font-size: 13px;
+        line-height: 18px;
+        text-align: left;
+    }
+}

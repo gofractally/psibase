@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 
-import { clientPlugin } from "@psibase/common-lib";
+import { clientPlugin, dock } from "@psibase/common-lib";
 
 import type { ContactsPlugin, Events, Methods } from "@/lib/plugin";
 
@@ -18,7 +18,7 @@ const plugin = clientPlugin<Methods, Events>() as unknown as ContactsPlugin;
 createRoot(document.getElementById("root")!).render(
     <ThemeProvider defaultTheme="system" storageKey="vite-ui-theme">
         <QueryClientProvider client={queryClient}>
-            <App plugin={plugin} />
+            <App plugin={plugin} dock={dock} />
             <Toaster />
         </QueryClientProvider>
     </ThemeProvider>,

@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
+import page from "../index.html?raw";
 
-import { MAX_ICON, appsOf, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown } from "./desk";
+import { HOME_SETTINGS, cleanSettings, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -57,40 +60,37 @@ describe("what is kept", () => {
         expect(again.desks.alice.routes).toEqual({ tokens: "/send" });
         expect(again.desks.bob.open).toEqual(["contacts"]);
         closed(deskOf(again, "alice"), "tokens");
-        expect(again.desks.alice).toEqual({ open: ["ipfs"], routes: {}, side: "left" });
+        expect(again.desks.alice).toEqual({ open: ["ipfs"], routes: {} });
         expect(again.desks.bob.open).toEqual(["contacts"]);
     });
     it("leaves out what it did not write", () => {
         const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: ["tokens", "tokens", "BAD", 3], routes: { tokens: "//x", ipfs: "/ok" }, side: "middle" }, "NOT AN ACCOUNT": { open: [] } } }));
-        expect(stored.desks).toEqual({ alice: { open: ["tokens"], routes: { ipfs: "/ok" }, side: "left" } });
+        expect(stored.desks).toEqual({ alice: { open: ["tokens"], routes: { ipfs: "/ok" } } });
         expect(read("{").desks).toEqual({});
         expect(read(JSON.stringify({ v: 2, desks: { alice: {} } })).desks).toEqual({});
     });
 });
 
 describe("the dock's widths", () => {
-    it("are narrow, medium and wide", () => {
+    it("are narrow (a phone) and wide", () => {
         expect(widthClass(390)).toBe("narrow");
         expect(widthClass(700)).toBe("narrow");
-        expect(widthClass(1024)).toBe("medium");
+        expect(widthClass(701)).toBe("wide");
         expect(widthClass(1400)).toBe("wide");
     });
 });
 
 describe("why an app's page is not showing in its frame (`whyNotShown`)", () => {
-    it("with no sign otherwise, the app was not opened as this account yet: one press", () => {
-        expect(whyNotShown({ saidWhoAsked: true, entered: false })).toBe("not-opened");
+    it("THERE IS NO 'not opened as you yet': the dock's session serves every app, so a page that does not show is never answered with a round", () => {
+        for (const saidWhoAsked of [true, false, undefined]) expect(["no-referer", "refused"]).toContain(whyNotShown({ saidWhoAsked }));
+    });
+    it("the browser does not say which page asks: the app's host refused the dock, and that is said", () => {
+        expect(whyNotShown({ saidWhoAsked: false })).toBe("no-referer");
+    });
+    it("otherwise why is not known here, and the browser is not blamed", () => {
+        expect(whyNotShown({ saidWhoAsked: true })).toBe("refused");
         // (The dock's small frame has not loaded yet: nothing is concluded from that.)
-        expect(whyNotShown({ saidWhoAsked: undefined, entered: false })).toBe("not-opened");
-    });
-    it("the browser does not say which page asks: the app's host refused the dock, and the press would lead back here", () => {
-        expect(whyNotShown({ saidWhoAsked: false, entered: false })).toBe("no-referer");
-    });
-    it("the person already went through the round for this app and it still does not show: refused, and the browser is not blamed", () => {
-        expect(whyNotShown({ saidWhoAsked: true, entered: true })).toBe("refused");
-        expect(whyNotShown({ saidWhoAsked: undefined, entered: true })).toBe("refused");
-        // (Both signs: the browser's is the one that is known.)
-        expect(whyNotShown({ saidWhoAsked: false, entered: true })).toBe("no-referer");
+        expect(whyNotShown({ saidWhoAsked: undefined })).toBe("refused");
     });
 });
 
@@ -124,5 +124,230 @@ describe("what each app is called (`appsOf`): the one list every client reads", 
         const called = Object.fromEntries(apps.map((a) => [a.app, a.name]));
         expect(called).toMatchObject({ bridge: "Token Bridge", symbol: "Symbols", ipfs: "Files", favor: "Favor", exchange: "Exchange", contacts: "Contacts", profiles: "Profile", cli: "Terminal", vserver: "Resources" });
         for (const app of apps) expect(app.about.length).toBeGreaterThan(10);
+    });
+});
+
+describe("THE DOCK'S ACCOUNT BY ITS TWO KEEPERS: the node's session and this device's supervisor", () => {
+    it("they agree, or the supervisor has not said yet: apps are shown", () => {
+        expect(parted("alice", "alice")).toBe("agree");
+        expect(parted("alice", undefined)).toBe("unknown");
+        // Nobody is signed in to the dock: there is nothing to part.
+        expect(parted(null, "")).toBe("unknown");
+        expect(parted(null, "bob")).toBe("unknown");
+    });
+    it("the node has a session and this device's supervisor holds nobody (the session was made at another port): parted", () => {
+        expect(parted("alice", "")).toBe("nobody");
+    });
+    it("this device's supervisor is entered as somebody else", () => {
+        expect(parted("alice", "bob")).toBe("another");
+    });
+    it("the note names the account and offers the one press; for two accounts, both", () => {
+        const nobody = partedNote("alice", "");
+        expect(nobody.said).toContain("alice");
+        expect(nobody.presses).toEqual([{ account: "alice", label: "Sign in here as alice" }]);
+        // (It says what the round will ask: the sign-in page takes no name from an address.)
+        expect(nobody.hint).toContain("type alice");
+        const another = partedNote("alice", "bob");
+        expect(another.said).toContain("alice");
+        expect(another.said).toContain("bob");
+        expect(another.presses.map((p) => p.account)).toEqual(["alice", "bob"]);
+        expect(another.presses.map((p) => p.label)).toEqual(["Continue as alice", "Continue as bob"]);
+    });
+});
+
+describe("the account's favourite apps (the network's panel)", () => {
+    const installed = ["tokens", "ipfs", "forum"];
+    it("a new account sees every installed app, until it edits the list", () => {
+        const desk: Desk = { open: [], routes: {} };
+        expect(favouritesOf(desk, installed)).toEqual(installed);
+        expect(installed.every((app) => isFavourite(desk, app))).toBe(true);
+    });
+    it("the first star taken away writes the list down as it was shown, less that one; a star given joins the end", () => {
+        const desk: Desk = { open: [], routes: {} };
+        toggleFavourite(desk, "ipfs", installed);
+        expect(desk.favs).toEqual(["tokens", "forum"]);
+        expect(isFavourite(desk, "ipfs")).toBe(false);
+        toggleFavourite(desk, "ipfs", installed);
+        expect(favouritesOf(desk, installed)).toEqual(["tokens", "forum", "ipfs"]);
+    });
+    it("an edited list may be empty, and stays empty; an app that is no longer installed is not shown; one that is not installed is not starred", () => {
+        const desk: Desk = { open: [], routes: {}, favs: ["gone", "forum"] };
+        expect(favouritesOf(desk, installed)).toEqual(["forum"]);
+        toggleFavourite(desk, "forum", installed);
+        toggleFavourite(desk, "gone", installed);
+        toggleFavourite(desk, "NOT AN APP", installed);
+        expect(favouritesOf(desk, installed)).toEqual([]);
+    });
+    it("is kept with the account's desk, and what is read back is held to app names", () => {
+        const stored = read(JSON.stringify({ v: 1, desks: { alice: { open: [], routes: {}, favs: ["forum", "forum", "BAD", 3, "tokens"] }, bob: { open: [], routes: {} } } }));
+        expect(stored.desks.alice.favs).toEqual(["forum", "tokens"]);
+        expect(stored.desks.bob.favs).toBeUndefined();
+        const many = read(JSON.stringify({ v: 1, desks: { alice: { favs: Array.from({ length: 60 }, (_, i) => `app${i}`) } } }));
+        expect(many.desks.alice.favs).toHaveLength(MAX_FAVS);
+    });
+});
+
+describe("fuel as one number (`fuelPercent`): the tank's balance as a share of its capacity", () => {
+    it("is whole percent, rounded down, held to 0..100", () => {
+        expect(fuelPercent("72", "100")).toBe(72);
+        expect(fuelPercent("0", "100000")).toBe(0);
+        expect(fuelPercent("99999", "100000")).toBe(99);
+        expect(fuelPercent("100000", "100000")).toBe(100);
+        expect(fuelPercent("250000", "100000")).toBe(100);
+        expect(fuelPercent("123456789012345678901234", "246913578024691357802468")).toBe(50);
+    });
+    it("says nothing where the figures are not whole numbers of the smallest unit, or there is no capacity", () => {
+        expect(fuelPercent("7.5", "10")).toBeUndefined();
+        expect(fuelPercent(7, 10)).toBeUndefined();
+        expect(fuelPercent("5", "0")).toBeUndefined();
+        expect(fuelPercent("-1", "10")).toBeUndefined();
+        expect(fuelPercent(undefined, "10")).toBeUndefined();
+    });
+});
+
+describe("the welcome of a new account", () => {
+    const installed = ["tokens", "favor", "contacts", "profiles", "forum"];
+    it("is Profile, Contacts, Favor, each at its welcome page with the inviter", () => {
+        expect(welcomeSteps("dan", installed, "p4w8ah")).toEqual([
+            { app: "profiles", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
+            { app: "contacts", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
+            { app: "favor", path: "/welcome.html?inviter=dan&invite=p4w8ah" },
+        ]);
+    });
+    it("names an inviter to no page without the invite the claim is checked by", () => {
+        expect(welcomeSteps("dan", installed)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+        expect(welcomeSteps("dan", installed, "NOT AN ID")).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+    });
+    it("asks nothing about an inviter when there is none", () => {
+        expect(welcomeSteps("", installed)).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+        expect(welcomeSteps("Not An Account", installed, "p4w8ah")).toEqual([{ app: "profiles", path: WELCOME_PATH }]);
+    });
+    it("leaves out an app the network does not have", () => {
+        expect(welcomeSteps("dan", ["profiles", "contacts"], "p4w8ah").map((s) => s.app)).toEqual(["profiles", "contacts"]);
+        expect(welcomeSteps("dan", ["tokens"], "p4w8ah")).toEqual([]);
+    });
+    it("is started by the dock's own address, and only by an account's name", () => {
+        expect(welcomeAsked("/", "?welcome=dan&invite=p4w8ah", "sat")).toEqual({ inviter: "dan", at: 0, invite: "p4w8ah" });
+        expect(welcomeAsked("/", "?welcome", "sat")).toEqual({ inviter: "", at: 0 });
+        expect(welcomeAsked("/", "?welcome=", "sat")).toEqual({ inviter: "", at: 0 });
+        expect(welcomeAsked("/", "", "sat")).toBeUndefined();
+        expect(welcomeAsked("/", "?welcome=Dan%20Larimer", "sat")).toBeUndefined();
+        expect(welcomeAsked("/", "?welcome=//evil.example", "sat")).toBeUndefined();
+        expect(welcomeAsked("/@tokens/", "?welcome=dan&invite=p4w8ah", "sat")).toBeUndefined();
+    });
+    it("takes no inviter on an address's word alone: the invite to check it by is named too", () => {
+        expect(welcomeAsked("/", "?welcome=dan", "sat")).toBeUndefined();
+        expect(welcomeAsked("/", "?welcome=dan&invite=", "sat")).toBeUndefined();
+        expect(welcomeAsked("/", "?welcome=dan&invite=../x", "sat")).toBeUndefined();
+        expect(welcomeAsked("/", "?welcome=dan&invite=zzzzzzz", "sat")).toBeUndefined();
+    });
+    it("does not make an account its own inviter", () => {
+        expect(welcomeAsked("/", "?welcome=sat&invite=p4w8ah", "sat")).toBeUndefined();
+    });
+    it("knows a welcome page's route, which is not a place to open the app at again", () => {
+        expect(isWelcomeRoute("/welcome.html")).toBe(true);
+        expect(isWelcomeRoute("/welcome.html?inviter=dan")).toBe(true);
+        expect(isWelcomeRoute("/welcome.htmlx")).toBe(false);
+        expect(isWelcomeRoute("/")).toBe(false);
+        expect(isWelcomeRoute(undefined)).toBe(false);
+    });
+    it("is kept with the account's desk, and only as what this file writes", () => {
+        const kept = (welcome: unknown) => read(JSON.stringify({ v: 1, desks: { sat: { open: [], routes: {}, welcome } } })).desks.sat.welcome;
+        expect(kept({ inviter: "dan", at: 1, invite: "p4w8ah" })).toEqual({ inviter: "dan", at: 1, invite: "p4w8ah" });
+        expect(kept({ inviter: "dan", at: 1 })).toBeUndefined();
+        expect(kept({ inviter: "", at: 0 })).toEqual({ inviter: "", at: 0 });
+        expect(kept({ inviter: "Dan!", at: 0 })).toBeUndefined();
+        expect(kept({ inviter: "dan", at: -1 })).toBeUndefined();
+        expect(kept({ inviter: "dan", at: 99 })).toBeUndefined();
+        expect(kept({ inviter: "dan", at: "1" })).toBeUndefined();
+        expect(kept("dan")).toBeUndefined();
+        expect(STORE_KEY).toBe("home.desk.v1");
+    });
+});
+
+describe('"Account & keys" in the dock\'s frame (`keysPage`, `keysMayGo`)', async () => {
+    const { KEYS_APP, keysMayGo, keysPage } = await import("./desk");
+    const where = { protocol: "https:", host: "home.example.net:8443" };
+    it("is the sign-in page's manage step, returning to the dock's address of it", () => {
+        const q = new URLSearchParams(keysPage("alice").split("?")[1]);
+        expect(keysPage("alice").startsWith("/sign-in.html?")).toBe(true);
+        expect([q.get("step"), q.get("app"), q.get("path"), q.get("account")]).toEqual(["manage", "home", `/@${KEYS_APP}/`, "alice"]);
+    });
+    it("takes the tab to the sign-in page, the vault's passkey page or the dock, and nowhere else", () => {
+        expect(keysMayGo("https://supervisor.example.net:8443/sign-in.html?step=account&app=home", where)).toBe(true);
+        expect(keysMayGo("https://vault.example.net:8443/passkey.html?do=get", where)).toBe(true);
+        expect(keysMayGo("https://home.example.net:8443/", where)).toBe(true);
+        for (const no of [
+            "https://supervisor.example.net:8443/switch.html?app=tokens",
+            "https://vault.example.net:8443/cli-login.html",
+            "https://vault.example.net:8443/",
+            "https://tokens.example.net:8443/",
+            "https://supervisor.example.net/sign-in.html",
+            "http://supervisor.example.net:8443/sign-in.html",
+            "https://supervisor.example.net.evil.example/sign-in.html",
+            "javascript:alert(1)",
+            "/sign-in.html",
+            "",
+            7,
+            null,
+        ])
+            expect(keysMayGo(no, where)).toBe(false);
+    });
+});
+
+describe("the app in front asks for the tab (`appMayLeave`)", async () => {
+    const { appMayLeave } = await import("./desk");
+    const where = { protocol: "https:", host: "home.example.net:8443" };
+    it("goes to a page of that app's own host, and to no other host", () => {
+        expect(appMayLeave("invite", "https://invite.example.net:8443/i/abc#secret", where)).toBe(true);
+        for (const no of ["https://tokens.example.net:8443/i/abc", "https://invite.example.net/i/abc", "http://invite.example.net:8443/i/abc", "https://invite.example.net:8443.evil.example/", "javascript:alert(1)", "/i/abc", "", 7, undefined, `https://invite.example.net:8443/${"a".repeat(5000)}`])
+            expect(appMayLeave("invite", no, where)).toBe(false);
+    });
+});
+
+describe("a link a framed page hands over names an app of this network, or it does not (`appAt`)", async () => {
+    const { appAt } = await import("./desk");
+    const where = { protocol: "https:", host: "home.example.net:8443" };
+    it("an app's own host is that app, with the place in it", () => {
+        expect(appAt("https://forum.example.net:8443/", where)).toEqual({ app: "forum", path: "/" });
+        expect(appAt("https://forum.example.net:8443/c/meta?sort=new#top", where)).toEqual({ app: "forum", path: "/c/meta?sort=new#top" });
+    });
+    it("anything else is not: another site, port or scheme, a host below an app's, the network itself, no address", () => {
+        for (const no of ["https://example.org/", "https://forum.example.net/", "http://forum.example.net:8443/", "https://a.forum.example.net:8443/", "https://example.net:8443/", "https://forum.example.net:8443.evil.example/", "javascript:alert(1)", "/c/meta", "", 7, undefined, `https://forum.example.net:8443/${"a".repeat(5000)}`])
+            expect(appAt(no, where)).toBeUndefined();
+    });
+});
+
+describe("the look is the person's choice", () => {
+    it("the dock's own page has both palettes, asks the device the ordinary way, and reads the choice before it is drawn", () => {
+        const palette = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
+        expect(page).toContain('<meta name="color-scheme" content="dark light" />');
+        // (Before the style and before the body: the first picture is already in the person's scheme.)
+        expect(page.indexOf('<script src="/common/preferences.js"></script>')).toBeGreaterThan(0);
+        expect(page.indexOf('<script src="/common/preferences.js"></script>')).toBeLessThan(page.indexOf("<body>"));
+        expect(palette).toMatch(/@media \(prefers-color-scheme: light\) \{\s*:root \{/);
+        // (A scheme fixed on the root would be the dock's, not the person's.)
+        expect(palette).not.toMatch(/:root \{[^}]*color-scheme:/);
+    });
+    it("every colour of the dark palette has its light one", () => {
+        const palette = readFileSync(new URL("./dock.css", import.meta.url), "utf8");
+        const names = (block: string) => [...block.matchAll(/(--[a-z-]+):\s*(#|0 18px)/g)].map((m) => m[1]).sort();
+        const dark = palette.slice(palette.indexOf(":root {"), palette.indexOf("@media (prefers-color-scheme: light)"));
+        const light = palette.slice(palette.indexOf("@media (prefers-color-scheme: light)"), palette.indexOf("* { box-sizing"));
+        expect(names(light)).toEqual(names(dark));
+        expect(names(light).length).toBe(12);
+    });
+});
+
+describe("the account's settings", () => {
+    it("are auto and no edited list for an account that chose nothing", () => {
+        expect(HOME_SETTINGS).toEqual({ appearance: "auto" });
+        expect(cleanSettings({})).toEqual({});
+    });
+    it("take only what is well made", () => {
+        expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
+        expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
+        expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
+        expect(settingsKeyOf("alice")).toBe("home.settings.v1.alice");
     });
 });

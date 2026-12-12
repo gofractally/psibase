@@ -9,7 +9,34 @@
 //!   (the last four: the row to start after)
 //! - `GET /events?trustee=T&after=ROW&limit=N[&token=..&kind=..&tag=..]`
 //! - `GET /escrow?token=K&trustee=T&beneficiary=B&kind=..[&tag=..]`
+//!
+//! BOTH QUERY DOORS, AND A SCHEMA THAT LACKS A FIELD. It also answers
+//! `/graphql` (text, itself) and `/pql` (with `/pql-schema`) from one
+//! root, as a service on its way from text to pql does, and one field
+//! (`textOnly`) is `#[pql(skip)]`: in its own text door and NOT in the
+//! schema it publishes. That is what Tokens' own query service was before
+//! it answered pql only (`history`, `tokenHistory`, `accepted`), and what
+//! the hosts and the node's virtual `/graphql` must not mistake for a
+//! service that has no such field (tests.rs:
+//! `a_field_only_the_services_own_text_door_has_is_answered_by_it`).
 #![allow(non_snake_case)]
+
+/// The root of the two doors.
+pub struct Doors;
+
+#[psio::graphql_object]
+#[async_graphql::Object]
+impl Doors {
+    /// In the published schema and in the text door.
+    async fn both(&self, n: u32) -> u32 {
+        n + 1
+    }
+    /// In the text door only.
+    #[pql(skip)]
+    async fn textOnly(&self, n: u32) -> u32 {
+        n + 2
+    }
+}
 
 #[psibase::service(name = "ti-hold+1")]
 mod service {
@@ -26,6 +53,9 @@ mod service {
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        if matches!(request.path().as_ref(), "/graphql" | "/pql" | "/pql-schema") {
+            return serve_pql(&request, &crate::Doors).or_else(|| serve_graphql(&request, crate::Doors));
+        }
         let q = request.query();
         let trustee = account(&q, "trustee");
         let limit = number(&q, "limit").unwrap_or(100u32);

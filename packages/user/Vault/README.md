@@ -76,6 +76,179 @@ switch only its own origin can set (`localStorage` `psibase-vault.test.partition
 origin. `e2e/partitioned.mjs` runs any browser suite that way;
 `Supervisor/ui/e2e/partition.mjs` is the suite about it.
 
+## V comes from the passkey (decided 2026-12-10)
+
+**What the design said, and what replaced it.** gofractally/psibase#2334
+(sections 2, 7 and 8, as this code cited them) made the vault secret V at
+random the first time an account was unlocked in a browser, kept it there as
+one wrapper per passkey (V under a key from that passkey), and meant it to
+reach another device as a copy of the wrapper kept by the node ("a new
+device goes passkey, root, guest log-in, fetch, unwrap"). The node's copy
+was never built, so a vault existed in the browser it was made in and in the
+backup files its owner saved, and everything that hung off V (every app's
+secret, and the settings key) differed from device to device. The owner
+overruled that on 2026-12-10: "the passkey is what is supposed to be
+portable across devices, everything must derive from it."
+
+**What is so now.** `P = H(8, root, account)` (`passkey/account-keys.ts`
+`vaultSecretOf`; the root is `H(1, passkey secret)` as before, and a passkey
+without PRF reaches the same root through `passkey/fallback.ts` as before).
+P is made where the wrap key is made, while the passkey's prompt is up, and
+wiped with it: there is no prompt more than there was.
+
+- A vault made from now on has **V = P** (the record says `rooted`). Any
+  device with the passkey makes the same V, the same app secrets `V_S` and
+  the same settings key, with nothing fetched from anywhere. Everything that
+  hung off V keeps its derivation from V.
+- **A vault from before keeps its V** (made at random; nothing is migrated
+  and nothing re-derived: its wallets, sub-seeds and state are exactly as
+  they were). The first time its passkey OPENS the vault in that browser
+  after the upgrade (a sign-in, or unlocking a locked vault; a passkey use
+  that only shows or rotates a key does not open it), P is kept BESIDE V,
+  sealed under `K(V, 7)` (`portable` in the record). Until then nothing
+  changes at all for it. Walked across the upgrade of the page on a scratch
+  chain by `demo/e2e/vault-upgrade-walk.mjs`.
+- **The settings key is made from P and from nothing else**
+  (`session.ts settingsKeyOf`: `K(K(P, 4, app), 6, app)`, which for a rooted
+  vault is the `K(V_S, 6, service)` the derivation always named). In a vault
+  from before, whose passkey has not been used here since, there is no
+  settings key yet: the frame answers `locked` with `passkey: true`, and a
+  grant carries 32 zero bytes for it. Nothing had ever been encrypted under
+  the old, per-browser settings key (nothing asked for it), so none is lost.
+
+**Existing vaults: beside, not migrated.** *Migrating* (making V := P in an
+old vault) would change every app secret under it: the wallets and sub-seeds
+made from the old V would be gone unless each app moved its funds first.
+*Beside* costs one more sealed field and a rule (what must be the same on
+every device comes from P; what an old vault already made stays on V), and
+strands nothing. What it leaves: an old vault's app secrets stay
+per-browser, as they were; they travel by the backup file.
+
+**The cases the random V was for.**
+
+- *More than one passkey* (a keychain passkey and a YubiKey). Two passkeys
+  have two roots, so two Ps. In a browser where the vault is unlocked, a
+  second passkey is given a wrapper of the SAME V (as before), and the P
+  that stands is the first one's; so on that browser both passkeys open one
+  vault with one settings key. **On a device that never saw the account, the
+  second passkey makes another V and another settings key**: the person
+  sees the app's defaults there, not their settings, until the two are
+  bridged. THE BRIDGE IS NOT BUILT: a wrapper of the first passkey's V under
+  each later passkey's wrap key, kept with the account's passkey list (which
+  is already found and read from the root: purposes 5 and 6, and the
+  largeBlob labels), so that a device with only the second passkey fetches
+  one small record and unwraps. Until it is, the vault's own page must say,
+  where a second passkey is added, that the second passkey alone opens a
+  separate vault on a new device. `store.ts wrapperUnit / takeWrapperUnit /
+  nodeCopy` are the hooks; `nodeCopy` still stores nothing.
+- *A passkey replaced* (the account recovered with a new one). Where the
+  vault is unlocked when the new passkey is first used, V is wrapped for the
+  new passkey and P stands: nothing is lost on that browser. Where it is
+  locked, the old vault cannot be read and is left as it is (it comes back
+  from its backup file, as before). On every OTHER device the new passkey
+  makes a new V: app secrets and settings made under the old passkey are
+  not reachable there without the bridge above or the backup file. The page
+  that replaces a passkey must say so before it is done: "Your apps' keys
+  and settings were made from the passkey you are replacing. Unlock your
+  vault here first, or save a backup file, or they stay behind."
+- *An account that does not exist yet* (the provisional vault of a sign-up):
+  V = P of the passkey just made. A sign-up that was given up and started
+  again with a new passkey makes the vault again from the new passkey
+  (`startAgain`), as before; a vault that is not provisional is never
+  replaced.
+- *The root is not kept after the prompt*: P is made during the prompt, like
+  the wrap key, and what is kept of it is V (the browser's non-exportable
+  cache, as before) or the sealed `portable`.
+
+**The backup file and the grant.** Both are unchanged in format. The backup
+file is still needed: for what cannot be derived (imported phrases, erasable
+sub-seeds: the vault's state, which is per browser), for a vault from before
+(its V), and for an account whose passkey is lost. Restoring a backup makes
+a vault with the file's V; if that is not P, P is kept beside it at the
+passkey's next use, as above. The grant (`enter/grant.ts`) carries the
+settings key made from P (or none).
+
+**Alternatives not taken.** (a) The node's copy of the wrapper, as #2334 had
+it: one more thing to fetch before a vault can be made, a window in which
+two devices each mint a V, and a service to keep it; the owner's rule makes
+the first passkey need none of it. (b) The settings key from the root
+directly: the root is deliberately not kept after the prompt, and a key per
+app under it would be a second tree beside V's. (c) Migrating old vaults:
+above.
+
+**Each app has its own keys, as before** (the owner, 2026-12-10: "each app
+gets its own encryption keys so secrets from one app don't leak to others").
+Re-rooting V changes nothing of this: an app's secret is `K(V, 4, service)`
+and everything of the app's comes from it (its sub-seeds; its settings key
+from `K(P, 4, service)`), so two apps of one account have unrelated keys
+(tested), and no app's key can be made from another's. WHO MAY ASK: the
+vault's frame answers its key-store operations to the Supervisor's `host`
+only (`answer.ts`); under an app's pages in a browser that keeps storage
+apart, the frame holds ONE app's grant and refuses a request that names
+another (`keystore.ts`: `grant.app !== request.app`: `no-key`). THE HAND-OFF
+TO AN APP'S PAGE IS NOT BUILT (the vault's `ks/seal` and `ks/open` have no
+caller in the Supervisor). When it is, the app must be named by the Supervisor from the
+ORIGIN of the page that asked, never from anything the page says, and a
+request that names another app than its origin must be refused, with a test
+of exactly that.
+
+**All encryption and decryption is done in the vault, and the result is
+passed back** (the owner, 2026-12-10). An app never receives its settings
+key. The frame has two operations (`keystore.ts`, `session.ts sealBytes /
+openBytes`): `ks/seal { account, app, name, data }` gives the sealed bytes,
+`ks/open { account, app, name, sealed }` gives the bytes back. AES-256-GCM
+under the app's settings key (from P), with the network, the account, the
+app and the name as additional data: what was sealed for one app, account or
+name does not open for another, and what was changed does not open. At most
+256 KiB a call (settings, not files). Neither asks the person anything: a
+locked vault answers `locked`, and the caller goes on with its device copy
+and tries later (common-lib `settings.ts load`). The operation that returned
+the key to the host (`ks/settings-key`) is removed. WHO NAMES THE APP: only
+Supervisor's `host` may call these (`answer.ts`), and it must name the app
+from the origin of the page that asked. THAT CALL IS BUILT (2026-12-11):
+a page's `seal` / `unseal` (common-lib `clientPlugin()`), carried by
+Supervisor's frame, which decides the app (the origin that posted; in the
+dock, the app the dock made the frame for), the account (the one the page's
+host runs as; another is refused there) and the size before this frame is
+asked (`Supervisor/ui/src/host/seal.ts`, tested there). The vault's own
+words for a refusal are not passed on to the page: it is told `locked`,
+`refused` or `unavailable`. ONE MORE CALLER of `ks/open`, also Supervisor's
+`host`: to answer a page at its own address the account's appearance on a
+device where the dock never ran, it opens the dock's settings file as the
+dock's data of the signed-in account and hands the page the appearance and
+nothing else (`host/user-preferences.ts`).
+
+WHAT INSTALLING THIS PAGE DOES TO A VAULT THAT EXISTS (walked across the
+upgrade, `demo/e2e/vault-upgrade-walk.mjs`, on a clone of the live chain's
+data and on a gated chain, 2026-12-11): NOTHING, until the passkey next
+OPENS that vault in that browser (a sign-in, or unlocking a locked vault);
+then ONE sealed field is added beside what was there (`portable`: the
+passkey's secret, sealed under the vault's own V). V is not re-derived, no
+key is changed or removed, and the record's other bytes are what they were.
+UNTIL THEN such a vault is unlocked but has no settings key: `ks/seal` and
+`ks/open` answer `locked` with `passkey: true`, nobody is asked anything,
+and an app's settings stay on the device (the helper's device copy) and are
+written the first time the key is there.
+
+**Where a secret still leaves the vault's own page, as read on 2026-12-10**
+(not an audit; each is the existing design and none was changed here):
+
+| What | To where | Stays because |
+|---|---|---|
+| The grant: the account's signing key, the app's `V_S`, its settings key and its entries of the state (`enter/grant.ts`, `make-grant.ts`) | The vault's OWN frame under an app's pages, in a browser that keeps storage apart; sealed to a one-time key of that frame, kept under a key the browser will not export | It does not leave the vault's origin, only its own page's storage. The settings key in it is used by the frame to seal and open there; under the new rule it could carry less (the frame needs the settings key, and `V_S` only for the app's signing sub-seeds) |
+| What a passkey just unlocked, from `/passkey.html` to the frame in Supervisor's sign-in page (`passkey/held.ts`) | The vault's own frame, the same way | The same |
+| `derive-secret` (`answer.ts`): bytes derived from one of an app's sub-seeds | THE APP'S PLUGIN, through Supervisor | An existing call for an app that needs a secret of its own. It is a key crossing out of the vault's origin and is against the new rule in spirit: to be decided, not changed here |
+| The account's signing key, sealed, on `/cli-login.html` | A terminal client on this computer | A terminal signs for itself; the person asked for it, after the passkey |
+| A recovery phrase shown; the backup file (V under a password) | The person | Theirs to keep; each after the passkey |
+
+Signatures leave, keys do not: `sign`, `ks/sign`. How Supervisor's own
+worker signs is a separate design and was not reviewed here.
+
+**Tests.** `src/portable.test.ts` (vectors; two devices and one passkey; an
+old vault; two passkeys; a sign-up started again; seal and open: the round
+trip, another device, another app, name or account, a changed file, a caller
+that is not the host, a locked vault, the limits).
+
 ## What the vault depends on outside its own origin
 
 The vault's pages ask their own host for these things, and nothing else:

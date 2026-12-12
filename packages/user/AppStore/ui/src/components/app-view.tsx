@@ -9,8 +9,10 @@ import { addedSays, categoryName, dateOf, hostOf, pathOf } from "@/lib/words";
 import { Button } from "@shared/shadcn/ui/button";
 
 import { AccountName } from "./account-name";
+import { CardRating } from "./app-card";
 import { AppIcon, ControlMark } from "./app-icon";
 import { Markdown } from "./markdown";
+import { Ratings, type ReviewsProps } from "./reviews";
 
 export type AppViewProps = {
     page: AppPage;
@@ -24,6 +26,8 @@ export type AppViewProps = {
     onSignIn: () => void;
     /** Opens the app's terms of service, in the store. */
     onTerms: () => void;
+    /** The app's reviews, and the account's own. */
+    reviews: ReviewsProps;
 };
 
 const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
@@ -42,7 +46,7 @@ const OutsideLink = ({ label, href }: { label: string; href: string }) => (
     </li>
 );
 
-export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, onTerms }: AppViewProps) => {
+export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, onTerms, reviews }: AppViewProps) => {
     const { card } = page;
     const [told, setTold] = useState(false);
     return (
@@ -85,8 +89,11 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                                 In your dock <Check aria-hidden className="size-4" />
                             </span>
                             <span className="flex gap-2">
+                                {/* A PLAIN LINK, in the same place: in the dock the library hands it to the dock, which shows
+                                    the app in its frame (DOCK-APPS.md, 4). Never `target="_blank"`: that asks for a window
+                                    of its own, which an installed dock can only give by handing the person to the browser. */}
                                 <Button asChild className="h-11 rounded-full px-6">
-                                    <a href={address} target="_blank" rel="noopener" data-testid="open-app">
+                                    <a href={address} data-testid="open-app">
                                         Open
                                     </a>
                                 </Button>
@@ -116,6 +123,14 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                     <dt className="sr-only">Added</dt>
                     <dd>{addedSays(card.added, card.pre_added)}</dd>
                 </div>
+                {Number(card.reviews) > 0 && (
+                    <div data-testid="page-rating">
+                        <dt className="sr-only">Rating</dt>
+                        <dd className="text-foreground/80">
+                            <CardRating card={card} />
+                        </dd>
+                    </div>
+                )}
                 <div className="flex gap-1">
                     <dt>Published</dt>
                     <dd>{dateOf(card.published)}</dd>
@@ -141,6 +156,8 @@ export const AppView = ({ page, address, user, busy, onAdd, onRemove, onSignIn, 
                     <Markdown text={page.about} />
                 </Section>
             )}
+
+            <Ratings page={page} user={user} reviews={reviews} />
 
             {page.works_with.length > 0 && (
                 <Section title="Works with">

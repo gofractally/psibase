@@ -57,7 +57,7 @@ let pages = 0;
  * A page of the wallet, and the module loaded into it afresh. `whoami`: what
  * the node answers, in turn (the last one again after that).
  */
-const page = async ({ whoami = [{ account: null }], session = store(), path = "/issuer?a=1#top", framed = false } = {}) => {
+const page = async ({ whoami = [{ account: null }], session = store(), path = "/issuer?a=1#top", framed = false, inDock = undefined } = {}) => {
     const win = listeners();
     const doc = listeners();
     const frames = [];
@@ -97,6 +97,15 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
         },
         body: { append: (frame) => frames.push(frame) },
     });
+    // (In a frame of the dock, where the browser lists the page's ancestors: `inDock` is the dock's origin.)
+    const told = [];
+    if (inDock) {
+        win.parent = { postMessage: (data, to) => told.push([data, to]) };
+        win.top = win.parent;
+        win.location.ancestorOrigins = [inDock];
+        win.history = { pushState: () => undefined, replaceState: () => undefined };
+        Object.assign(doc, { documentElement: { dataset: {}, scrollHeight: 0 }, querySelector: () => null, title: "Wallet", adoptedStyleSheets: [] });
+    }
     globalThis.window = win;
     globalThis.document = doc;
     globalThis.fetch = async (address, options) => {
@@ -108,7 +117,7 @@ const page = async ({ whoami = [{ account: null }], session = store(), path = "/
     const { account } = await import(`../src/account.ts?page=${++pages}`);
     /** The vault's frame answers the page's question. */
     const answer = (frame, origin, data) => win.fire("message", { origin, source: frame.contentWindow, data });
-    return { account, win, doc, frames, went, fetched, session, answer };
+    return { account, win, doc, frames, went, fetched, session, answer, told };
 };
 
 /** Lets what was started run as far as it can without a timer. */
@@ -1036,4 +1045,56 @@ test("every other switch is the sign-in page's round, as before", async () => {
     await rest();
     to = await leaving(chooser, () => chooser.account.switchTo());
     assert.ok(signIn(to) && !to.searchParams.has("switch"), to.href);
+});
+
+// ---------------------------------------------------------------------
+// IN THE DOCK (2026-12-10): the account is the dock's, and the app's own
+// host is not asked. Being signed in to the dock is enough for every app
+// in it: no page tells the dock who its own host says, and no round follows.
+
+const DOCK = "https://home.psibase.example:8443";
+
+/** A page of the wallet in a frame of the dock, where the browser lists the page's ancestors. */
+const docked = async ({ whoami = [{ account: "mallory" }], hello = { account: "alice", supervisor: true } } = {}) => {
+    const p = await page({ whoami, framed: true, inDock: DOCK });
+    const ready = p.account.ready;
+    await settle();
+    if (hello) p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "hello", ...hello } });
+    return { ...p, ready };
+};
+
+test("in the dock the account is the dock's: the app's own host is not asked, whatever session it has", async () => {
+    const p = await docked();
+    assert.equal(await p.ready, "alice", "who the dock said, from the dock's origin");
+    assert.equal(p.account.current, "alice");
+    assert.deepEqual(p.fetched, [], "/common/whoami of the app's own host is not asked: its session (mallory's here) is not the page's");
+    assert.equal(await p.account.refresh(), "alice", "asked again: still the dock's word");
+    assert.deepEqual(p.fetched, []);
+});
+
+test("in the dock nothing is told of the app's own host's session, and nothing leaves for a round", async () => {
+    const p = await docked({ whoami: [{ account: null }] });
+    await p.ready;
+    await settle();
+    assert.equal(p.told.filter(([m]) => m?.type === "session").length, 0, "no `session` message: the dock asks for no round per app");
+    assert.deepEqual(p.went, [], "the page stays where it is");
+    // (The old call is still there for a page built against the older library, and says nothing.)
+    const { dock } = await import(`../src/dock.ts`);
+    assert.equal(typeof dock.session, "function");
+});
+
+test("in the dock with nobody signed in to it: nobody, and still the app's host is not asked", async () => {
+    const p = await docked({ hello: { account: null, supervisor: false } });
+    assert.equal(await p.ready, null);
+    assert.deepEqual(p.fetched, []);
+});
+
+test("a word that does not come from the dock's window at the dock's origin is not the account", async () => {
+    const p = await docked({ hello: null });
+    p.win.fire("message", { origin: "https://evil.psibase.example:8443", source: p.win.parent, data: { dock: 1, type: "hello", account: "mallory", supervisor: true } });
+    p.win.fire("message", { origin: DOCK, source: {}, data: { dock: 1, type: "hello", account: "mallory", supervisor: true } });
+    await settle();
+    assert.equal(p.account.current, null, "nothing was concluded");
+    p.win.fire("message", { origin: DOCK, source: p.win.parent, data: { dock: 1, type: "hello", account: "alice", supervisor: true } });
+    assert.equal(await p.ready, "alice");
 });

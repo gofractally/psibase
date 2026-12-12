@@ -1,0 +1,75 @@
+/*
+ * What the wallet's pages need that the shared theme has no class for.
+ * Everything is in the base layer, so a class on an element still wins.
+ */
+
+@layer base {
+    /*
+     * A WIDE WINDOW: the page fills it, and what is READ keeps a readable
+     * line (about 70 characters). The measure is the text's, not the page's.
+     */
+    @media (min-width: 1024px) {
+        main p,
+        main [data-slot="card-description"],
+        main li > span:only-child,
+        main ul.list-disc > li {
+            max-width: 72ch;
+        }
+    }
+
+    /*
+     * A PHONE (and any window too narrow for the side list). Apple's
+     * guidelines: body text is 17 pt, and everything that is pressed is at
+     * least 44 x 44 pt.
+     */
+    @media (max-width: 1023px) {
+        /* Every size of the theme is in rem: the body's becomes 17. */
+        html {
+            font-size: 17px;
+        }
+
+        /* What is drawn as a control is drawn 44 high. */
+        [data-slot="button"],
+        [data-slot="input"],
+        [data-slot="textarea"],
+        [data-slot="select-trigger"],
+        input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="hidden"]),
+        select,
+        textarea {
+            min-height: 44px;
+        }
+        [data-slot="button"] {
+            min-width: 44px;
+        }
+
+        /*
+         * What is drawn smaller (a link in a sentence, the "i" beside a
+         * name, a switch) is PRESSED in 44 x 44 around its middle: drawn
+         * as it is, with a larger area that takes the touch. (The area is
+         * the element's FIRST box, so a control inside another, like the
+         * "i" on a token's row, stays above the row's.)
+         */
+        a,
+        button,
+        [role="switch"],
+        [role="checkbox"],
+        [role="radio"],
+        [role="tab"] {
+            position: relative;
+        }
+        a::before,
+        button::before,
+        [role="switch"]::before,
+        [role="checkbox"]::before,
+        [role="radio"]::before,
+        [role="tab"]::before {
+            content: "";
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: max(100%, 44px);
+            height: max(100%, 44px);
+            transform: translate(-50%, -50%);
+        }
+    }
+}

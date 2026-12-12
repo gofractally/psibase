@@ -2,8 +2,9 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
         <meta name="color-scheme" content="dark light" />
+        <script src="/common/preferences.js"></script>
         <!-- No icon of its own: without this a browser asks for /favicon.ico, which is not there. -->
         <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='9'%20fill='%231f6feb'/%3E%3Ccircle%20cx='16'%20cy='14'%20r='4.5'%20fill='none'%20stroke='%23fff'%20stroke-width='3'/%3E%3Cpath%20d='M16%2018.5v6m0-3h3.5'%20stroke='%23fff'%20stroke-width='3'%20stroke-linecap='round'/%3E%3C/svg%3E" />
         <title>Welcome</title>
@@ -844,6 +845,168 @@
 
                 #signin h1 {
                     font-size: 26px;
+                }
+            }
+
+            /*
+             * IN THE DOCK'S FRAME (src/sign-in/in-dock.ts: the manage step, "Account & keys"). The dock's bar is
+             * above this page and names it: no mark, no network name, no card in the middle of the screen. The
+             * page uses the frame's width: the accounts down the left, the chosen account beside them, text no
+             * wider than a line reads well. On a phone: one column, 17px text, every control 44px high at least,
+             * and the chosen account's two sections ("Account", "Security") on a bar along the bottom.
+             */
+            #signin[data-layout="dock"] {
+                background: var(--si-bg);
+            }
+
+            #signin[data-layout="dock"] .si-backdrop,
+            #signin[data-layout="dock"] .si-brand {
+                display: none;
+            }
+
+            #signin[data-layout="dock"] .si-shell {
+                display: block;
+                /* (A browser that aligns blocks too would keep the card in the middle.) */
+                place-items: normal;
+                padding: 28px 32px 40px;
+            }
+
+            #signin[data-layout="dock"] .si-card {
+                width: 100%;
+                max-width: 1120px;
+                margin: 0;
+                padding: 0;
+                border: 0;
+                border-radius: 0;
+                background: none;
+                box-shadow: none;
+                backdrop-filter: none;
+                -webkit-backdrop-filter: none;
+                animation: none;
+            }
+
+            #signin[data-layout="dock"] h1 {
+                font-size: 24px;
+                margin-bottom: 6px;
+            }
+
+            #signin[data-layout="dock"] .si-lede,
+            #signin[data-layout="dock"] .si-notice,
+            #signin[data-layout="dock"] .si-hint {
+                max-width: 68ch;
+            }
+
+            #signin[data-layout="dock"] .si-lede {
+                margin-bottom: 18px;
+            }
+
+            #signin[data-layout="dock"] #mg-below,
+            #signin[data-layout="dock"] .si-foot {
+                text-align: left;
+            }
+
+            #signin[data-layout="dock"] .si-btn,
+            #signin[data-layout="dock"] .si-acct,
+            #signin[data-layout="dock"] .si-input {
+                min-height: 44px;
+            }
+
+            #signin[data-layout="dock"] .si-link,
+            #signin[data-layout="dock"] .si-tab {
+                min-height: 44px;
+                min-width: 44px;
+                display: inline-flex;
+                align-items: center;
+            }
+
+            #signin[data-layout="dock"] .si-view.si-center {
+                padding: 64px 0;
+                max-width: 560px;
+            }
+
+            @media (min-width: 760px) {
+                #signin[data-layout="dock"] #mg-body {
+                    grid-template-columns: 280px minmax(0, 720px);
+                    gap: 28px;
+                }
+
+                #signin[data-layout="dock"] .si-panel {
+                    padding: 20px;
+                    gap: 16px;
+                }
+
+                #signin[data-layout="dock"] .si-facts {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 10px 28px;
+                }
+
+                #signin[data-layout="dock"] .si-facts .si-hint {
+                    grid-column: 1 / -1;
+                }
+
+                #signin[data-layout="dock"] .si-actions {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 16px 20px;
+                    padding-top: 16px;
+                    border-top: 1px solid var(--si-card-border);
+                }
+            }
+
+            @media (max-width: 759px) {
+                #signin[data-layout="dock"] {
+                    font-size: 17px;
+                }
+
+                #signin[data-layout="dock"] .si-shell {
+                    padding: 16px max(16px, env(safe-area-inset-right)) calc(49px + 28px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+                }
+
+                #signin[data-layout="dock"] .si-lede,
+                #signin[data-layout="dock"] .si-btn,
+                #signin[data-layout="dock"] .si-input,
+                #signin[data-layout="dock"] .si-dest-host {
+                    font-size: 17px;
+                }
+
+                #signin[data-layout="dock"] .si-row,
+                #signin[data-layout="dock"] .si-hint,
+                #signin[data-layout="dock"] .si-link,
+                #signin[data-layout="dock"] .si-foot {
+                    font-size: 15px;
+                }
+
+                #signin[data-layout="dock"] .si-row {
+                    min-height: 44px;
+                    align-items: center;
+                }
+
+                #signin[data-layout="dock"] .si-tabs {
+                    position: fixed;
+                    z-index: 5;
+                    left: 0;
+                    right: 0;
+                    bottom: 0;
+                    gap: 0;
+                    height: calc(49px + env(safe-area-inset-bottom));
+                    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+                    background: var(--si-bg-2);
+                    border-top: 1px solid var(--si-card-border);
+                    border-bottom: 0;
+                }
+
+                #signin[data-layout="dock"] .si-tab {
+                    flex: 1;
+                    justify-content: center;
+                    min-height: 49px;
+                    padding: 0 8px;
+                    border-bottom: 0;
+                    border-top: 2px solid transparent;
+                    font-size: 15px;
+                }
+
+                #signin[data-layout="dock"] .si-tab.si-current {
+                    color: var(--si-accent);
+                    border-top-color: var(--si-accent);
                 }
             }
 

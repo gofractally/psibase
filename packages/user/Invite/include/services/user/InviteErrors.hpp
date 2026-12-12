@@ -31,5 +31,12 @@ namespace UserService
       constexpr std::string_view fprintInvalid   = "Fingerprint is invalid";
       constexpr std::string_view tooManyAccounts =
           "Invite with this many accounts is too expensive to create";
+      constexpr std::string_view giftEmpty = "A gift invite gives fuel or a gift: both are zero";
+      constexpr std::string_view giftTooLarge =
+          "The fuel and the gift together are more than the favor service records as one amount";
+      constexpr std::string_view favorDNE =
+          "The favor service is not installed: a gift invite's favor is recorded there";
+      constexpr std::string_view notExpired = "The invite has not expired: only its inviter can delete it";
+      constexpr std::string_view notGiftInvite = "Not a gift invite";
    }  // namespace Errors
 }  // namespace UserService

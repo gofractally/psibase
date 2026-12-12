@@ -13,7 +13,7 @@ export const Back = ({
 }) => (
     <Link
         to={to}
-        className="text-muted-foreground hover:text-foreground flex items-center gap-0.5 px-4 pt-1 text-sm lg:hidden"
+        className="text-muted-foreground hover:text-foreground flex min-h-[44px] items-center gap-0.5 self-start px-4 text-sm lg:hidden"
     >
         <ChevronLeft className="size-4" />
         {label}
@@ -61,7 +61,7 @@ export const FormScreen = ({
 }) => (
     <div className="flex flex-1 flex-col">
         <Back {...back} />
-        <div className="space-y-4 px-5 pb-8 pt-3 lg:max-w-xl lg:px-7 lg:pt-6">
+        <div className="space-y-4 px-5 pb-8 pt-1 lg:max-w-2xl lg:px-7 lg:pt-6">
             <div>
                 <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
                 {lede && (

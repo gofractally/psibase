@@ -1,0 +1,30 @@
+[package]
+name = "forum-pkg"
+description = "Communities: topics, replies, likes, moderators"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+package-name = "Forum"
+services = ["forum"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Host = "0.29.0"
+HttpServer = "0.29.0"
+Profiles = "0.29.0"
+# Files: the site is the folder `site` of the `forum` account's files.
+Ipfs = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+forum = { path = "service", version = "0.29.0" }
+r-forum = { path = "query-service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

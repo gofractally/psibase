@@ -47,7 +47,6 @@ import {
 import { callWallet, callWalletAs } from "@/lib/plugin";
 import { ACCOUNT_PATTERN, ISSUER_NAME_PATTERN, tokenName } from "@/lib/wallet";
 
-import { PageContainer } from "@shared/components/page-container";
 import { cn } from "@shared/lib/utils";
 import {
     AlertDialog,
@@ -1568,56 +1567,63 @@ export const Issuer = () => {
     const owned = useIssuedTokens(user);
 
     return (
-        <PageContainer className="space-y-5 px-5 pt-1.5 lg:px-7 lg:pt-6">
+        // Creating beside the tokens already issued where the window is
+        // wide enough for both; one under the other, at a readable width,
+        // where it is not.
+        <div className="w-full space-y-5 px-5 pb-8 pt-1.5 lg:px-7 lg:pt-6">
             <div>
                 <h1 className="text-3xl font-bold tracking-tight">Issue</h1>
                 <div className="text-muted-foreground text-[13px]">
                     Create a token, and look after the ones you issue
                 </div>
             </div>
-            <CreateToken user={user} />
+            <div className="grid items-start gap-5 min-[1600px]:grid-cols-2">
+                <div className="max-w-4xl">
+                    <CreateToken user={user} />
+                </div>
 
-            <div className="space-y-4">
-                <h2 className="text-lg font-semibold">Tokens you issue</h2>
-                {owned.data?.more && (
-                    // Only the first hundred are read: with more, no number.
-                    <p
-                        className="text-muted-foreground text-sm"
-                        data-testid="owned-more"
-                    >
-                        100+ tokens. The first hundred are listed.
-                    </p>
-                )}
-                {owned.isPending ? (
-                    <Skeleton className="h-40 w-full" />
-                ) : owned.isError ? (
-                    <div className="text-sm">
-                        <p>Your tokens could not be loaded.</p>
-                        <Button
-                            variant="outline"
-                            className="mt-2"
-                            onClick={() => owned.refetch()}
+                <div className="max-w-4xl space-y-4">
+                    <h2 className="text-lg font-semibold">Tokens you issue</h2>
+                    {owned.data?.more && (
+                        // Only the first hundred are read: with more, no number.
+                        <p
+                            className="text-muted-foreground text-sm"
+                            data-testid="owned-more"
                         >
-                            Try again
-                        </Button>
-                    </div>
-                ) : owned.data.tokens.length === 0 ? (
-                    <p className="text-muted-foreground text-sm">
-                        You issue no tokens. Create one above.
-                    </p>
-                ) : (
-                    // Newest first: a token just created is at the top.
-                    [...owned.data.tokens]
-                        .reverse()
-                        .map((token) => (
-                            <OwnedToken
-                                key={token.id}
-                                token={token}
-                                user={user}
-                            />
-                        ))
-                )}
+                            100+ tokens. The first hundred are listed.
+                        </p>
+                    )}
+                    {owned.isPending ? (
+                        <Skeleton className="h-40 w-full" />
+                    ) : owned.isError ? (
+                        <div className="text-sm">
+                            <p>Your tokens could not be loaded.</p>
+                            <Button
+                                variant="outline"
+                                className="mt-2"
+                                onClick={() => owned.refetch()}
+                            >
+                                Try again
+                            </Button>
+                        </div>
+                    ) : owned.data.tokens.length === 0 ? (
+                        <p className="text-muted-foreground text-sm">
+                            You issue no tokens. Create one above.
+                        </p>
+                    ) : (
+                        // Newest first: a token just created is at the top.
+                        [...owned.data.tokens]
+                            .reverse()
+                            .map((token) => (
+                                <OwnedToken
+                                    key={token.id}
+                                    token={token}
+                                    user={user}
+                                />
+                            ))
+                    )}
+                </div>
             </div>
-        </PageContainer>
+        </div>
     );
 };

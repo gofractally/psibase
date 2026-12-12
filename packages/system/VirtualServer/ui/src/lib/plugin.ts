@@ -184,6 +184,22 @@ export type Fuel = {
     credit_text: string;
     waiting: string;
     waiting_text: string;
+    /** The first fuel the account was given, as the chain's history has it: what the top-up level starts at. "0": the chain keeps none. */
+    initial: string;
+    initial_text: string;
+    /** The least a top-up level may be chosen as: what the network says an account needs to act. */
+    least: string;
+    least_text: string;
+};
+
+/** The account's auto-fill setting on this device, as the plugin keeps it. */
+export type AutoFillSetting = {
+    on: boolean;
+    threshold_percent: number;
+    /** The account's own top-up level in the smallest unit, as digits; "": its initial amount. */
+    top_up: string;
+    /** When it was changed on this device (ms); 0: nothing is kept here, and these are the defaults. */
+    at: Count;
 };
 
 type None = Record<string, never>;
@@ -202,6 +218,18 @@ export type Methods = {
     reserve: { args: { bytes: number }; result: string };
     give_back: { args: { bytes: number }; result: string };
     keep_history: { args: { on: boolean }; result: string };
+    /**
+     * Fills the fuel to its top-up level from the account's balance of the billing token (as much as it has). The
+     * transaction's id; empty: nothing was missing, or there was nothing to buy it with.
+     */
+    fill: { args: None; result: string };
+    /** The account's auto-fill setting on this device. */
+    auto_fill: { args: None; result: AutoFillSetting };
+    /**
+     * Keeps the auto-fill setting ON THIS DEVICE: on or off, filled when below `threshold_percent` (1 to 100) of the
+     * top-up level, and that level in the smallest unit ("": the account's initial amount). NO TRANSACTION.
+     */
+    set_auto_fill: { args: { on: boolean; threshold_percent: number; top_up: string; at: number }; result: null };
 };
 
 export type Events = {

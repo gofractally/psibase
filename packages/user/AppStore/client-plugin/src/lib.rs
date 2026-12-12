@@ -1,13 +1,14 @@
-//! The app store's client plugin (`/client-plugin.wasm`): the store's
+//! The app store's client plugin (`/client/client-plugin.wasm`): the store's
 //! logic on the person's own device. The page is a view of it.
 //!
 //! It reads the store's own query service (the host attaches the
-//! person's session) and sends two actions of the store's service, `add`
-//! and `remove`. It asks nothing of any other app.
+//! person's session) and sends actions of the store's own service: `add`
+//! and `remove`, `review` and `removeReview`. It asks nothing of any
+//! other app.
 
 pub use appstore_client_api as api;
 
-use api::{events, ApiHandler, AppPage, Card, WorksWith};
+use api::{events, ApiHandler, AppPage, Card, Rating, Review, WorksWith};
 use appstore::Wrapper as Service;
 use psibase::ServiceWrapper;
 use psibase_client_plugin::{apps, envelope, host, kind, Connection, Edge, Error, Notify, Page, PageInfo, Result};
@@ -51,7 +52,53 @@ pub fn control_says(kind: &str, owner: &str, service: &str) -> String {
     }
 }
 
-const CARD: &str = "account name line category icon banner version control added preAdded published updated";
+const CARD: &str = "account name line category icon banner version control added preAdded published updated reviews rating";
+const REVIEW: &str = "account name stars time text";
+
+/// The most reviews asked for at a time (the store gives no more).
+pub const MAX_REVIEWS: u32 = 20;
+
+/// An average in tenths of a star as it is shown: "4.6"; "" for none.
+pub fn average_says(tenths: u32) -> String {
+    if tenths == 0 {
+        String::new()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
+
+#[derive(Deserialize)]
+struct ReviewJson {
+    account: String,
+    name: String,
+    stars: u8,
+    time: u32,
+    text: String,
+}
+
+fn review(r: ReviewJson) -> Review {
+    Review { account: r.account, name: r.name, stars: r.stars, time: r.time, text: r.text }
+}
+
+/// The text of the query for a page of an app's reviews.
+pub fn reviews_query(app: &str, page: &Page) -> Result<String> {
+    let app = account(app)?;
+    let (size, from_the_front) = page.size()?;
+    if !from_the_front {
+        return Err(Error::new("reviews are read from the newest"));
+    }
+    let mut arguments = format!("app: \"{app}\", first: {}", size.min(MAX_REVIEWS as _));
+    if let Some(after) = page.after.as_deref().filter(|c| !c.is_empty()) {
+        arguments.push_str(&format!(", after: \"{}\"", account(after)?));
+    }
+    Ok(format!("query {{ reviews({arguments}) {{ reviews {{ {REVIEW} }} hasNextPage endCursor }} }}"))
+}
+
+/// What a person is told when the store refuses a review, in plain
+/// words: the store's own sentence where it said one of them.
+pub fn refusal(error: &str) -> Option<&'static str> {
+    [appstore::ADD_TO_REVIEW, appstore::NO_REVIEW, "A rating is 1 to 5 stars", "A review is at most 1,000 characters"].into_iter().find(|said| error.contains(said))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +115,8 @@ struct CardJson {
     pre_added: bool,
     published: u32,
     updated: u32,
+    reviews: u64,
+    rating: u32,
 }
 
 fn card(c: CardJson) -> Card {
@@ -84,6 +133,8 @@ fn card(c: CardJson) -> Card {
         pre_added: c.pre_added,
         published: c.published,
         updated: c.updated,
+        reviews: c.reviews,
+        average: average_says(c.rating),
     }
 }
 
@@ -202,13 +253,21 @@ impl ApiHandler for Store {
             source: String,
             terms: String,
             mine: bool,
+            rating: RatingJson,
+            my_review: Option<ReviewJson>,
+        }
+        #[derive(Deserialize)]
+        struct RatingJson {
+            reviews: u64,
+            average: String,
+            bars: Vec<u32>,
         }
         #[derive(Deserialize)]
         struct Data {
             app: Option<PageJson>,
         }
         let data: Data = ask(format!(
-            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine }} }}"
+            "query {{ app(account: \"{account}\") {{ card {{ {CARD} }} developerName control {{ kind owner service }} about shots worksWith {{ account name reason }} source terms mine rating {{ reviews average bars }} myReview {{ {REVIEW} }} }} }}"
         ))
         .await?;
         let Some(page) = data.app else { return Ok(None) };
@@ -235,8 +294,24 @@ impl ApiHandler for Store {
             source: page.source,
             terms: page.terms,
             mine: page.mine,
+            rating: Rating { reviews: page.rating.reviews, average: page.rating.average, bars: page.rating.bars },
+            my_review: page.my_review.map(review),
             card: card(page.card),
         }))
+    }
+
+    async fn my_apps(&self) -> Result<Vec<Card>> {
+        own_view_only()?;
+        if host::user().is_empty() {
+            return Ok(Vec::new());
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Data {
+            my_cards: Vec<CardJson>,
+        }
+        let data: Data = ask(format!("query {{ myCards {{ {CARD} }} }}")).await?;
+        Ok(data.my_cards.into_iter().map(card).collect())
     }
 
     async fn add(&self, account: String) -> Result<String> {
@@ -248,6 +323,78 @@ impl ApiHandler for Store {
         own_view_only()?;
         change(&account, false).await
     }
+
+    async fn reviews(&self, account: String, page: Page) -> Result<Connection<Review>> {
+        own_view_only()?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Reviews {
+            reviews: Vec<ReviewJson>,
+            has_next_page: bool,
+            end_cursor: String,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            reviews: Reviews,
+        }
+        let data: Data = ask(reviews_query(&account, &page)?).await?;
+        let edges: Vec<Edge<Review>> = data.reviews.reviews.into_iter().map(|r| Edge { cursor: r.account.clone(), node: review(r) }).collect();
+        Ok(Connection {
+            page_info: PageInfo {
+                has_next_page: data.reviews.has_next_page,
+                has_previous_page: false,
+                start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+                end_cursor: data.reviews.end_cursor,
+            },
+            edges,
+            block: 0,
+        })
+    }
+
+    async fn review(&self, account: String, stars: u8, text: String) -> Result<String> {
+        own_view_only()?;
+        // Refused here, in the store's own words, before anything is signed.
+        let text = appstore::review_text_typed(&text);
+        appstore::stars_ok(stars).and_then(|_| appstore::review_text_ok(&text)).map_err(Error::new)?;
+        let (name, number) = signed_in_for(&account)?;
+        let action = Service::pack().review(number, stars, text);
+        send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        Ok("Your review is posted".to_string())
+    }
+
+    async fn remove_review(&self, account: String) -> Result<String> {
+        own_view_only()?;
+        let (name, number) = signed_in_for(&account)?;
+        let action = Service::pack().removeReview(number);
+        send(action.method.to_string(), action.rawData.to_vec(), &name).await?;
+        Ok("Your review is removed".to_string())
+    }
+}
+
+/// The app a signed-in account's command is about, as text and as a number.
+fn signed_in_for(app: &str) -> Result<(String, psibase::AccountNumber)> {
+    if host::user().is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    let name = account(app)?;
+    let number = psibase::AccountNumber::from_exact(&name).map_err(|_| Error::new("that is not an account"))?;
+    Ok((name, number))
+}
+
+/// One action of the store's service as the person's own transaction;
+/// then the views are told that `app` changed. A refusal the store has a
+/// plain sentence for is said in that sentence.
+async fn send(method: String, data: Vec<u8>, app: &str) -> Result<()> {
+    let mut transaction = host::transaction();
+    transaction.add(method, data);
+    if let Err(error) = transaction.submit().await {
+        return Err(match refusal(&error.to_string()) {
+            Some(said) => Error::new(said),
+            None => error,
+        });
+    }
+    events::api::Proxy(Notify::views()).changed(app.to_string());
+    Ok(())
 }
 
 async fn change(app: &str, add: bool) -> Result<String> {
@@ -286,6 +433,20 @@ mod tests {
         assert!(apps_query("", "", &Page::after(24, "todo")).unwrap().contains("after: \"todo\""));
         assert!(account("To Do").is_err());
         assert_eq!(account("todo").unwrap(), "todo");
+    }
+
+    #[test]
+    fn a_review_is_asked_for_and_refused_in_plain_words() {
+        assert!(reviews_query("todo", &Page::first(20)).unwrap().contains("reviews(app: \"todo\", first: 20)"));
+        assert!(reviews_query("todo", &Page::first(500)).unwrap().contains("first: 20)"));
+        assert!(reviews_query("todo", &Page::after(20, "alice")).unwrap().contains("after: \"alice\""));
+        assert!(reviews_query("todo\") {", &Page::first(20)).is_err());
+        assert!(reviews_query("todo", &Page::after(20, "a\") {")).is_err());
+        assert_eq!((average_says(46), average_says(50), average_says(0)), ("4.6".to_string(), "5.0".to_string(), String::new()));
+        // The store's own sentence is what the person reads, whatever is wrapped around it.
+        assert_eq!(refusal("service 'appstore' aborted with message: Add this app to review it"), Some("Add this app to review it"));
+        assert_eq!(refusal("…: You have not reviewed this app"), Some("You have not reviewed this app"));
+        assert_eq!(refusal("out of fuel"), None);
     }
 
     #[test]

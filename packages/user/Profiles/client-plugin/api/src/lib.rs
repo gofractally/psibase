@@ -18,22 +18,31 @@
 //!   answer (`answer_request`). Allowed: a row of the persistent table
 //!   `Permission` is written, and the call, delivered once more by the
 //!   broker, returns the profile; from then on that app is not asked
-//!   about again. Declined: the call fails with the kind `declined`,
-//!   nothing is saved, and the app is not asked about again IN THIS
-//!   SESSION (a refusal is remembered until the plugin starts again, so
-//!   that an app cannot ask until it wears the user down, and a user who
-//!   refused by mistake is asked again next time).
-//!   Where the view cannot be presented now, the request stays on record:
-//!   the user decides it whenever they are in Profiles, and the caller
-//!   asks again.
+//!   about again. Declined: the call fails with the kind `declined`, and
+//!   THE NO IS KEPT as a yes is (the persistent table `Declined`): the app
+//!   is not asked about again on this device, after a reload, a sign-out
+//!   or a browser restart, so that an app cannot ask until it wears the
+//!   user down. A user who refused by mistake changes it in Profiles' own
+//!   view (`declined`, `grant`, `ask_again`).
+//!   THE QUESTION IS RAISED ONCE. The calls an app makes together (one for
+//!   every account its page shows) are one request and one question. A
+//!   question the user put off without deciding (the host ended the
+//!   presentation: "Not now") is not raised again by the app's next calls:
+//!   the request waits in Profiles, the caller is told `needs-user` at
+//!   once, and the question comes up by itself again no sooner than a day
+//!   later. Where the view cannot be presented now, likewise.
 //! - the user's own view: `my_profile`, `set_profile`; what was granted
-//!   (`permissions`, a connection), `grant` and `revoke`; what waits for a
+//!   (`permissions`, a connection), `grant` and `revoke`; what was refused
+//!   (`declined`, `ask_again`); what waits for a
 //!   decision (`requests`, `pending_request`, `answer_request`).
 
 use psibase_client_plugin::{interface, Connection, Page};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 pub const SERVICE: &str = "profiles";
+
+/// The most accounts one `profiles` call names.
+pub const MAX_PROFILES: usize = 50;
 
 /// What a permission lets an app read.
 pub mod what {
@@ -48,8 +57,9 @@ pub struct Profile {
     /// Empty: the account has given none.
     pub display_name: String,
     pub bio: String,
-    /// Where its picture is served, if it has one: a path of the profiles
-    /// service's own site (`/avatar/<account>`).
+    /// Where its picture is served: a path of the profiles service's own
+    /// site (`/avatar/<account>`). EMPTY: it has no picture, and nothing
+    /// is to be asked for (the service says which: `avatar(account)`).
     pub avatar: String,
 }
 
@@ -93,11 +103,27 @@ interface! {
         /// app's plugin: with the user's permission, asked for the first
         /// time (see the head of this file). From this app's own view: at once.
         fn profile(account: String) -> Option<Profile>;
+        /// SEVERAL ACCOUNTS' PROFILES IN ONE CALL: what an app that shows
+        /// a list of people asks (a page of contacts, of members), instead
+        /// of one `profile` for each. The answer has one entry for each
+        /// account asked, in the order asked; an account that has made no
+        /// profile (or a name that is no account) has its `account` and
+        /// the rest empty. At most [`MAX_PROFILES`] accounts; more is a
+        /// failure, not a shorter answer. Whether the caller may read is
+        /// decided ONCE for the call, exactly as `profile` decides it: one
+        /// request, one question, and a refusal is the whole call's.
+        fn profiles(accounts: Vec<String>) -> Vec<Profile>;
 
         // ---- for this app's own view ----
         fn my_profile() -> Profile;
         /// One transaction. Its id.
         fn set_profile(display_name: String, bio: String) -> String;
+        /// The user's own picture: one transaction (the service's
+        /// `uploadAvatar`). Its id. `image` is the picture's bytes written
+        /// as base64 (a view has them from a file the user chose; JSON
+        /// carries text), at most 100 KiB of bytes; `content_type` one of
+        /// `image/png`, `image/jpeg`, `image/webp`, `image/gif`.
+        fn set_picture(image: String, content_type: String) -> String;
         /// The apps that were let read profiles.
         fn permissions(page: Page) -> Connection<Granted>;
         /// Takes an app's permission back: it is asked about again the
@@ -113,6 +139,12 @@ interface! {
         /// The user's decision. The request is done either way; the client
         /// goes back to where the user was.
         fn answer_request(id: String, allow: bool);
+        /// The apps the user said no to: not asked about again until
+        /// `grant` or `ask_again`.
+        fn declined(page: Page) -> Connection<Granted>;
+        /// Forgets a no: the app is asked about the next time it wants a
+        /// profile.
+        fn ask_again(app: String);
     }
 }
 

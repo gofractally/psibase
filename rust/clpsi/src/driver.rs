@@ -151,6 +151,9 @@ pub enum Msg {
     Described { id: u64, app: String, lines: Vec<String> },
     /// A subscription that was held back is due.
     Subscribe(events::Command),
+    /// A plugin's call that waited to learn how its service takes a
+    /// query ([`crate::pql`]): that is known now.
+    DoorKnown(HostCall),
     /// The modules that are no longer what their app has: (service, file).
     Modules(Vec<(String, String)>),
     /// A transaction of this session was applied: what its reply said.
@@ -465,6 +468,33 @@ async fn read_at_least(node: &Node, service: &str, request: &host::Query, at_lea
     Ok(answer)
 }
 
+/// What the event socket is asked for a plugin's subscription: the node
+/// makes the query as a request to the service's host and sends its
+/// answer, then the service's events. GraphQL text goes to `/graphql` (the
+/// node's default content type); a pql request to `/pql` as the bytes it
+/// is (`host::door`), and comes back as the pql answer's bytes. A query
+/// that is fetched and not posted (the pql schema) is not a subscription.
+/// `to_break`: the development switch that sends a query the service
+/// refuses in place of the next ones.
+fn subscription(sub: u32, app: &str, request: host::Query, to_break: Option<&mut u32>) -> Result<events::Command> {
+    let (mut target, mut content_type, mut query) = match host::door(&request.content_type) {
+        Some(door) if door.method == "POST" => (door.path, door.content_type.map(str::to_string), request.body),
+        Some(_) => return Err(anyhow!("{}", failure(kind::HOST, format!("{} is read, not subscribed to", request.content_type)))),
+        None => {
+            // GraphQL text, or a form the service's `/graphql` takes: text.
+            if std::str::from_utf8(&request.body).is_err() {
+                return Err(anyhow!("the event socket carries a query for /graphql as text"));
+            }
+            ("/graphql", Some(request.content_type).filter(|t| t != host::GRAPHQL), request.body)
+        }
+    };
+    if let Some(left) = to_break.filter(|left| **left > 0) {
+        *left -= 1;
+        (target, content_type, query) = ("/graphql", None, b"query { clpsiTestNoSuchField }".to_vec());
+    }
+    Ok(events::Command::Subscribe { sub, service: app.to_string(), target: target.to_string(), query, content_type })
+}
+
 /// A subscription is good once it has lived this long after its answer.
 const PROVEN_AFTER: Duration = Duration::from_secs(2);
 
@@ -573,6 +603,10 @@ struct Sub {
     at_least: u32,
     /// The last block the subscriber was sent an update of.
     told: u32,
+    /// The subscription's GraphQL text as this host compiled it for a
+    /// service that takes pql: how its answer is read ([`crate::pql`]).
+    /// None: the query went as the plugin gave it.
+    compiled: Option<crate::pql::Compiled>,
 }
 
 impl Sub {
@@ -1336,6 +1370,7 @@ impl Driver {
                     self.module_changed(&app, &file);
                 }
             }
+            Msg::DoorKnown(call) => self.host_call(call),
             Msg::Subscribe(command) => {
                 // Still wanted (its asker may have ended meanwhile)?
                 let wanted = match &command {
@@ -1422,12 +1457,36 @@ impl Driver {
                         return;
                     }
                 }
+                // The answer to a query this host compiled, as the GraphQL
+                // answer the plugin asked for.
+                let body = match entry.compiled.as_ref().map(|compiled| compiled.answer(&body)) {
+                    None => body,
+                    Some(Ok(crate::pql::Answer::Json(json))) => json,
+                    Some(unread) => {
+                        // The service has other field definitions than the
+                        // schema held (it was upgraded), or answered what
+                        // cannot be read with it: the schema is forgotten,
+                        // and the plugin's next subscription fetches it.
+                        let app = entry.app.clone();
+                        self.subs.remove(&sub);
+                        self.node.doors.forget(&app);
+                        if let Some(socket) = &self.socket {
+                            let _ = socket.send(events::Command::Unsubscribe { sub });
+                        }
+                        let why = match unread {
+                            Err(why) => why,
+                            _ => "the service has other field definitions than the query was compiled for: subscribe again".to_string(),
+                        };
+                        self.broker.host_fail(call, &failure(kind::REFUSED, why));
+                        return;
+                    }
+                };
                 entry.answered = Some(block);
                 entry.answered_at = Some(Instant::now());
                 entry.told = block;
                 let update = host::Update {
                     block,
-                    // As the service gave it: what it is, is the plugin's to know.
+                    // As the service gave it, or as it was read above.
                     answer: Some(body),
                     events: vec![],
                 };
@@ -1596,6 +1655,18 @@ impl Driver {
             }
             "subscribe" => {
                 let a: args::subscribe = psio::from_pssz(&call.body).map_err(bad)?;
+                if a.request.content_type == host::GRAPHQL && self.node.doors.known(&call.app).is_none() {
+                    // How the service takes a query is not known yet: it
+                    // is asked (once a session), and the call made then.
+                    let (node, tx, call) = (self.node.clone(), self.tx.clone(), call.clone());
+                    tokio::spawn(async move {
+                        let _ = match node.door(&call.app).await {
+                            Ok(_) => tx.send(Msg::DoorKnown(call)),
+                            Err(error) => tx.send(Msg::Done { id, result: Err(error) }),
+                        };
+                    });
+                    return Ok(());
+                }
                 self.next_sub += 1;
                 let sub = self.next_sub;
                 if a.request.content_type == host::HEAD {
@@ -1603,7 +1674,7 @@ impl Driver {
                     // everybody: nothing is asked of the node for it.
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
-                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block });
+                    self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block, compiled: None });
                     let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
@@ -1626,16 +1697,33 @@ impl Driver {
                     });
                     return Ok(());
                 }
-                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0 });
-                // The event socket takes a query's body as text, with its
-                // content type; the node's default is GraphQL.
-                let mut query = String::from_utf8(a.request.body).map_err(|_| anyhow!("the event socket carries a query as text"))?;
-                if let Some(left) = self.break_queries.get_mut(&call.app).filter(|left| **left > 0) {
-                    *left -= 1;
-                    query = "query { clpsiTestNoSuchField }".to_string();
-                }
-                let content_type = Some(a.request.content_type).filter(|t| t != host::GRAPHQL);
-                let command = events::Command::Subscribe { sub, service: call.app.clone(), query, content_type };
+                // GraphQL text for a service that takes pql is compiled
+                // here, as for a read; the answer is read with it when it comes.
+                let (request, compiled) = match self.node.doors.known(&call.app) {
+                    Some(crate::pql::Door::Pql(schema)) if a.request.content_type == host::GRAPHQL => {
+                        let text = std::str::from_utf8(&a.request.body).map_err(|_| anyhow!("the query is not text"))?;
+                        match crate::pql::compile(&schema, text) {
+                            Ok(crate::pql::Text::Compiled(compiled)) => (host::Query::pql(compiled.body.clone()), Some(compiled)),
+                            Ok(crate::pql::Text::Answered(_)) => return Err(anyhow!("a question about the schema is read, not subscribed to")),
+                            Err(_) => {
+                                // Not in the schema held: as text to
+                                // `/graphql`, where the service's own door
+                                // may have it and the node's otherwise says
+                                // why not (node.rs: `text_door`). A schema
+                                // seen fresh to lack some text stays; any
+                                // other may be an old one and is asked for
+                                // by the plugin's next read.
+                                if !self.node.doors.lacks(&call.app, schema.hash) {
+                                    self.node.doors.forget(&call.app);
+                                }
+                                (a.request, None)
+                            }
+                        }
+                    }
+                    _ => (a.request, None),
+                };
+                self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: None, answered_at: None, command: None, asked_again: 0, at_least: self.at_least_of(self.whose(call.root)), told: 0, compiled });
+                let command = subscription(sub, &call.app, request, self.break_queries.get_mut(&call.app))?;
                 if let Some(entry) = self.subs.get_mut(&sub) {
                     entry.command = Some(command.clone());
                 }
@@ -2407,7 +2495,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_subscriber_is_told_of_a_block_once() {
-        let mut sub = Sub { call: 1, app: "tokens".into(), command: None, asked_again: 0, answered: Some(1332), answered_at: None, at_least: 0, told: 1332 };
+        let mut sub = Sub { call: 1, app: "tokens".into(), command: None, asked_again: 0, answered: Some(1332), answered_at: None, at_least: 0, told: 1332, compiled: None };
         // Block 1333 holds the user's transaction: its events come first,
         // then the head's notice when the block is published.
         assert!(sub.tells_of(1333, 2));
@@ -2887,6 +2975,31 @@ pub(crate) mod tests {
     }
 
     /// The failures a view was answered to its request 7.
+    #[test]
+    fn a_subscription_goes_to_the_door_of_its_content_type() {
+        let sent = |request: host::Query, to_break: Option<&mut u32>| match subscription(7, "forum", request, to_break) {
+            Ok(events::Command::Subscribe { sub, service, target, query, content_type }) => Ok((sub, service, target, query, content_type)),
+            Ok(_) => panic!("a subscription"),
+            Err(error) => Err(error.to_string()),
+        };
+        // GraphQL text: as it always was (the node's default content type).
+        assert_eq!(sent(host::Query::graphql("{ mine }"), None), Ok((7, "forum".to_string(), "/graphql".to_string(), b"{ mine }".to_vec(), None)));
+        // A pql request: its bytes, which are no text, to `/pql`.
+        let body = vec![0xff, 0, 0xc3, 0x28];
+        assert_eq!(
+            sent(host::Query::pql(body.clone()), None),
+            Ok((7, "forum".to_string(), "/pql".to_string(), body.clone(), Some("application/octet-stream".to_string())))
+        );
+        // The schema is fetched (`query`), never subscribed to; and what
+        // goes to `/graphql` is text.
+        assert!(sent(host::Query::pql_schema(), None).unwrap_err().contains("is read, not subscribed to"));
+        assert!(sent(host::Query { content_type: host::GRAPHQL.into(), body: body.clone() }, None).is_err());
+        // The development switch breaks a pql subscription as it breaks a text one.
+        let mut left = 1;
+        assert_eq!(sent(host::Query::pql(body.clone()), Some(&mut left)).unwrap().2, "/graphql");
+        assert_eq!((left, sent(host::Query::pql(body), Some(&mut left)).unwrap().2), (0, "/pql".to_string()));
+    }
+
     fn failures(view: &Fake) -> Vec<String> {
         view.replies(7).into_iter().filter(|(method, _)| method == ERROR).map(|(_, body)| psio::from_pssz::<String>(&body).unwrap()).collect()
     }

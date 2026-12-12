@@ -1,0 +1,652 @@
+//! The invite service's queries, and an invite's own address.
+//!
+//! - One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`:
+//!   `POST /pql`, `GET /pql-schema`). No query text is parsed here.
+//! - `GET /i/<id>`: the document a link to an invite opens (`page.rs`), and
+//!   `GET /i/<id>.png`: the picture a preview of the link shows, drawn here
+//!   from the invite's record when it is asked for (`card.rs`, `png.rs`).
+//!
+//! The invite service and its first query service (`invite+1`) are C++,
+//! which has no pql: `invite+1` hands these paths of `invite`'s host to this
+//! service and answers everything else itself.
+//!
+//! What is answered is public: an invite's terms hold no secret (the secret
+//! is in the link's fragment, which no server is sent; the key it unlocks is
+//! stored encrypted under it).
+
+pub mod card;
+pub mod page;
+pub mod png;
+
+/// A whole number of a token's smallest unit as a decimal string with
+/// `precision` places.
+pub fn decimal(value: u64, precision: u8) -> String {
+    let scale = 10u64.pow(precision as u32);
+    if precision == 0 {
+        return value.to_string();
+    }
+    format!("{}.{:0width$}", value / scale, value % scale, width = precision as usize)
+}
+
+/// What a gift invite's state is called, at `now` (seconds).
+pub fn state_name(state: u8, expires: i64, now: i64) -> &'static str {
+    use psibase::services::invite::{GIFT_CANCELLED, GIFT_EXPIRED, GIFT_OPEN, GIFT_USED};
+    match state {
+        GIFT_OPEN if now >= expires => "expired",
+        GIFT_OPEN => "open",
+        GIFT_USED => "used",
+        GIFT_CANCELLED => "cancelled",
+        GIFT_EXPIRED => "expired",
+        _ => "unknown",
+    }
+}
+
+/// An amount as a person reads it: a decimal without the zeros that say
+/// nothing (`100.0000` is `100`, `0.5000` is `0.5`).
+pub fn plain(decimal: &str) -> String {
+    match decimal.split_once('.') {
+        Some((whole, part)) => {
+            let part = part.trim_end_matches('0');
+            if part.is_empty() {
+                whole.to_string()
+            } else {
+                format!("{whole}.{part}")
+            }
+        }
+        None => decimal.to_string(),
+    }
+}
+
+const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// An invite's id as its address has it: base 36, lower case, no leading zero.
+pub fn id_text(mut id: u32) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push(DIGITS[(id % 36) as usize]);
+        id /= 36;
+        if id == 0 {
+            break;
+        }
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap()
+}
+
+/// The id an address names, if it is written the one way an id is.
+pub fn id_of(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() > 7 || (text.len() > 1 && text.starts_with('0')) {
+        return None;
+    }
+    let mut id: u64 = 0;
+    for byte in text.bytes() {
+        id = id * 36 + DIGITS.iter().position(|digit| *digit == byte)? as u64;
+    }
+    u32::try_from(id).ok()
+}
+
+/// What a request under `/i/` asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// The document of the invite written this way (which may be no id at all).
+    Page(String),
+    /// The picture of the invite with this id; the version the address names, if any.
+    Picture(u32, Option<String>),
+}
+
+/// `/i/<id>` and `/i/<id>.png[?v=<version>]`; anything else under `/i/` is nothing.
+pub fn asked(target: &str) -> Option<Asked> {
+    let (path, query) = target.split_once('?').map_or((target, ""), |(path, query)| (path, query));
+    let rest = path.strip_prefix("/i/")?;
+    if let Some(id) = rest.strip_suffix(".png") {
+        let version = query.split('&').find_map(|pair| pair.strip_prefix("v=")).map(str::to_string);
+        return Some(Asked::Picture(id_of(id)?, version));
+    }
+    // An address nobody could have been given is still answered, with a page that says so.
+    if rest.is_empty() || rest.len() > 32 || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(Asked::Page(rest.to_string()))
+}
+
+/// Why `text` cannot be the name of a new account whoever has which
+/// accounts; nothing if it can. The rules of the accounts service
+/// (`packages/system/Accounts/src/Accounts.cpp`) and of the network's
+/// sign-up (`packages/local/XSignup/src/XSignup.cpp`, `nameShapeProblem`),
+/// in the words a person choosing a name needs.
+pub fn name_shape_problem(text: &str) -> Option<String> {
+    const SHORTEST: usize = 8;
+    if text.is_empty() {
+        return Some("8 to 10 lowercase letters, digits or hyphens, starting with a letter.".into());
+    }
+    if !text.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return Some("A name starts with a letter.".into());
+    }
+    if !text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Some("Use lowercase letters, digits and hyphens.".into());
+    }
+    if text.len() < SHORTEST {
+        return Some(format!("A name is 8 to 10 characters: {} more needed.", SHORTEST - text.len()));
+    }
+    if text.ends_with('-') {
+        return Some("A name cannot end with a hyphen.".into());
+    }
+    if text.starts_with("x-") {
+        return Some("Names that start with x- are kept for the network's own services.".into());
+    }
+    // Names are packed into 64 bits: long ones, and ones with many digits or hyphens, do not fit.
+    match psibase::AccountNumber::from_exact(text) {
+        Ok(name) if name.value != 0 && name.to_string() == text && !name.is_subaccount() => None,
+        _ => Some("That name doesn't fit. Try a shorter one, or fewer digits and hyphens.".into()),
+    }
+}
+
+/// Whether the request already has the picture of this `etag` (`If-None-Match`).
+pub fn has_already(headers: &[psibase::HttpHeader], etag: &str) -> bool {
+    headers.iter().filter(|header| header.matches("If-None-Match")).any(|header| {
+        let value = header.value.to_string_lossy();
+        value.split(',').map(|one| one.trim().trim_start_matches("W/")).any(|one| one == "*" || one == etag)
+    })
+}
+
+/// The host a browser reaches this service at: the request's host, with
+/// the port the `Host` header names where the node listens on one that is
+/// not the scheme's own (a network on this computer).
+pub fn reached_at(host: &str, headers: &[psibase::HttpHeader]) -> String {
+    if host.rsplit_once(':').is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())) {
+        return host.to_string();
+    }
+    let port = headers.iter().find(|header| header.matches("Host")).and_then(|header| {
+        let value = header.value.to_string_lossy().to_string();
+        let (_, port) = value.rsplit_once(':')?;
+        (!port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit())).then(|| port.to_string())
+    });
+    match port {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
+}
+
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The network's name, as the dock shows it: the name of its root host,
+/// which the request names (`invite.<network>[:port]`).
+pub fn network_of(host: &str) -> String {
+    let root = host.split_once('.').map_or(host, |(_, root)| root);
+    root.rsplit_once(':').map_or(root, |(name, port)| if port.bytes().all(|b| b.is_ascii_digit()) { name } else { root }).to_string()
+}
+
+/// What the tokens service's query service (`tokens+1`) is asked here: what
+/// the invite service holds for others, which only the trustee and its own
+/// sub-accounts are told (`packages/user/Tokens/query-service`, `heldBy`).
+pub mod tokens_query {
+    #[psibase::service(name = "tokens+1", dispatch = false)]
+    #[allow(non_snake_case, unused_variables)]
+    pub mod held {
+        use psibase::AccountNumber;
+
+        #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+        pub struct HeldRow {
+            pub token_id: u32,
+            pub beneficiary: AccountNumber,
+            pub kind: u8,
+            /// Empty, or the 32 hex digits of the tag.
+            pub tag: String,
+            pub amount: u64,
+            pub terms: u8,
+            pub orders: u8,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+        pub struct HeldKey {
+            pub token_id: u32,
+            pub beneficiary: AccountNumber,
+            pub kind: u8,
+            pub tag: String,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+        pub struct HeldPage {
+            pub rows: Vec<HeldRow>,
+            pub more: bool,
+        }
+
+        #[action]
+        fn heldBy(trustee: AccountNumber, after: Option<HeldKey>, limit: u32) -> HeldPage {
+            unimplemented!()
+        }
+    }
+}
+
+#[psibase::service(name = "invite+2")]
+#[allow(non_snake_case)]
+mod service {
+    use crate::tokens_query::held;
+    use crate::page::Shown;
+    use psibase::services::token_types::Quantity;
+    use psibase::services::{accounts, invite, tokens, transact, virtual_server};
+    use psibase::*;
+
+    /// A gift invite, as the page that previews it and the page that
+    /// accepts it show it.
+    #[derive(psio::GraphqlObject)]
+    struct GiftInvite {
+        id: u32,
+        /// The id as the invite's address has it: `/i/<address>`.
+        address: String,
+        /// Who made the invite and paid for it: who shows the new account the favor.
+        inviter: AccountNumber,
+        /// The token of the `tokens` service the fuel and the gift are in,
+        /// its number of decimal places, and what it is called.
+        token: u32,
+        precision: u8,
+        label: String,
+        /// What the new account is given as fuel: a decimal, and the whole
+        /// number of the token's smallest unit as digits.
+        fuel: String,
+        fuel_units: String,
+        /// What the new account is given to spend (it waits for the account
+        /// until it accepts the token), likewise.
+        gift: String,
+        gift_units: String,
+        /// The favor the inviter shows the new account, as the `favor` service
+        /// will record it: `fuel + gift`, in favor's denomination `favor_symbol`, as a decimal
+        /// and as the whole number of favor's unit (8 decimal places).
+        favor: String,
+        favor_units: String,
+        favor_symbol: String,
+        /// From when on the invite cannot be used: seconds since 1970.
+        expires: u32,
+        /// `open`: it can be used. `used`: it created `account`. `expired`:
+        /// it ran out unused. `cancelled`: its inviter took it back.
+        state: String,
+        /// The account it created; empty while there is none.
+        account: String,
+        /// Whether what it held still waits to be given back: it ran out
+        /// and nobody has sent `reclaim` yet.
+        reclaimable: bool,
+    }
+
+    /// What making a gift invite takes, for the account that would make it.
+    #[derive(psio::GraphqlObject)]
+    struct Quote {
+        /// Whether the network bills resources: without that there is no
+        /// token to give, and no gift invite.
+        billing: bool,
+        token: u32,
+        precision: u8,
+        label: String,
+        /// What the network takes for the transaction that will create the
+        /// account, beyond the fuel and the gift: never given back.
+        cost: String,
+        cost_units: String,
+        /// What the account's deposit with the invite service holds now.
+        deposit: String,
+        deposit_units: String,
+    }
+
+    /// Whether a new account can have a name.
+    #[derive(psio::GraphqlObject)]
+    struct NameCheck {
+        ok: bool,
+        /// Why not, for the person choosing; empty if it can.
+        problem: String,
+        /// Whether an account of this name exists.
+        taken: bool,
+    }
+
+    /// The first transaction of an account a gift invite created: the two
+    /// actions of the tokens service by which it takes the gift that waits
+    /// for it. Each is the action's packed arguments, in hex; the account
+    /// itself sends them.
+    #[derive(psio::GraphqlObject)]
+    struct Claim {
+        account: String,
+        token: u32,
+        /// The gift, as a decimal.
+        amount: String,
+        /// `tokens.accept(token)`.
+        accept: String,
+        /// `tokens.transfer` of what waits, to the account's balance.
+        take: String,
+    }
+
+    /// The one action of the transaction that uses an invite, for the
+    /// holder of the invite's key to sign and send.
+    #[derive(psio::GraphqlObject)]
+    struct Creation {
+        /// The sender of an action a credential pays for.
+        sender: String,
+        service: String,
+        method: String,
+        /// `invite.newAccount(account, owner, active)`: the packed arguments, in hex.
+        data: String,
+    }
+
+    fn now() -> i64 {
+        transact::Wrapper::call().currentBlock().time.floor::<psibase::psio::time::Seconds>().ticks()
+    }
+
+    /// What a token is called: its symbol, or the name its issuer gave it, or its number.
+    fn label_of(token: u32, row: &Option<tokens::TokenRow>) -> String {
+        if let Some(row) = row.as_ref().filter(|row| row.symbol.value != 0) {
+            return row.symbol.to_string().to_ascii_uppercase();
+        }
+        match tokens::Wrapper::call().getName(token) {
+            Some(name) if !name.name.is_empty() => name.name,
+            _ => format!("#{token}"),
+        }
+    }
+
+    fn gift_of(gift: invite::GiftRecord) -> GiftInvite {
+        let row = tokens::Wrapper::call().getToken(gift.token);
+        let precision = row.as_ref().map_or(0, |token| token.precision);
+        let expires = gift.expires.ticks();
+        let state = crate::state_name(gift.state, expires, now());
+        GiftInvite {
+            id: gift.id,
+            address: crate::id_text(gift.id),
+            inviter: gift.inviter,
+            token: gift.token,
+            precision,
+            label: label_of(gift.token, &row),
+            fuel: crate::decimal(gift.fuel.value, precision),
+            fuel_units: gift.fuel.value.to_string(),
+            gift: crate::decimal(gift.gift.value, precision),
+            gift_units: gift.gift.value.to_string(),
+            favor: crate::decimal(gift.favor, 8),
+            favor_units: gift.favor.to_string(),
+            favor_symbol: "PSI".to_string(),
+            expires: expires.clamp(0, u32::MAX as i64) as u32,
+            state: state.to_string(),
+            account: if gift.account.value == 0 { String::new() } else { gift.account.to_string() },
+            reclaimable: gift.state == invite::GIFT_OPEN && state == "expired",
+        }
+    }
+
+    /// The invite as its page and its picture say it. `written`: the id as
+    /// the address has it.
+    fn shown(written: &str, host: &str) -> Shown {
+        let network = crate::network_of(host);
+        let unknown = || Shown { id: written.to_string(), network: network.clone(), state: "unknown".to_string(), ..Shown::default() };
+        let Some(id) = crate::id_of(written) else { return unknown() };
+        let Some(gift) = invite::Wrapper::call().getGift(id) else { return unknown() };
+        let gift = gift_of(gift);
+        let amount = |decimal: &str, units: &str| if units == "0" { String::new() } else { format!("{} {}", crate::plain(decimal), gift.label) };
+        Shown {
+            id: written.to_string(),
+            network,
+            inviter: gift.inviter.to_string(),
+            fuel: amount(&gift.fuel, &gift.fuel_units),
+            gift: amount(&gift.gift, &gift.gift_units),
+            favor: format!("{} {}", crate::plain(&gift.favor), gift.favor_symbol),
+            // The key is of use only while the invite is: it is not handed out after.
+            secret: if gift.state == "open" { invite::Wrapper::call().getInvite(id).map_or(String::new(), |record| record.secret) } else { String::new() },
+            state: gift.state,
+            account: gift.account,
+            expires: gift.expires,
+        }
+    }
+
+    struct Query;
+
+    #[psio::graphql_object]
+    impl Query {
+        /// The gift invite with this id, whatever became of it; null for an
+        /// id that never was a gift invite. Public.
+        fn gift_invite(&self, id: u32) -> Option<GiftInvite> {
+            invite::Wrapper::call().getGift(id).map(gift_of)
+        }
+
+        /// The gift invites `inviter` made, whatever became of them: at
+        /// most 100, by id. Public, as each of them is.
+        fn gift_invites(&self, inviter: AccountNumber) -> Vec<GiftInvite> {
+            invite::Wrapper::call().getGifts(inviter, None, 100).into_iter().map(gift_of).collect()
+        }
+
+        /// What a gift invite costs beyond what it gives, and what
+        /// `inviter` has on deposit with the invite service to pay for one.
+        fn quote(&self, inviter: AccountNumber) -> Quote {
+            let Some(token) = virtual_server::Wrapper::call().get_billing_token().filter(|_| virtual_server::Wrapper::call().is_billing_enabled()) else {
+                return Quote { billing: false, token: 0, precision: 0, label: String::new(), cost: "0".into(), cost_units: "0".into(), deposit: "0".into(), deposit_units: "0".into() };
+            };
+            let row = tokens::Wrapper::call().getToken(token);
+            let precision = row.as_ref().map_or(0, |token| token.precision);
+            let cost = invite::Wrapper::call().getGiftCost().value;
+            let deposit = invite::Wrapper::call().getDeposit(inviter).value;
+            Quote {
+                billing: true,
+                token,
+                precision,
+                label: label_of(token, &row),
+                cost: crate::decimal(cost, precision),
+                cost_units: cost.to_string(),
+                deposit: crate::decimal(deposit, precision),
+                deposit_units: deposit.to_string(),
+            }
+        }
+
+        /// Whether a new account can be called `name`: the shape of a name,
+        /// and that nobody has it.
+        fn name_check(&self, name: String) -> NameCheck {
+            if let Some(problem) = crate::name_shape_problem(&name) {
+                // (Whether it is taken is said for a name of any shape that is a name at all.)
+                let taken = AccountNumber::from_exact(&name).is_ok_and(|account| account.value != 0 && accounts::Wrapper::call().exists(account));
+                return NameCheck { ok: false, problem, taken };
+            }
+            let taken = accounts::Wrapper::call().exists(AccountNumber::from_exact(&name).unwrap());
+            NameCheck { ok: !taken, problem: if taken { "That name is taken.".into() } else { String::new() }, taken }
+        }
+
+        /// The action that creates `account` with an invite: `owner` and
+        /// `active` are the account's two public keys (DER
+        /// SubjectPublicKeyInfo, in hex) and the sequence values they
+        /// were derived with. Null where the name or a key is none.
+        /// Nothing is looked up: the same arguments, the same bytes.
+        fn creation(&self, account: String, owner: String, owner_seq: String, active: String, active_seq: String) -> Option<Creation> {
+            use psibase::services::auth_sig::{KeySpec, SubjectPublicKeyInfo};
+            if crate::name_shape_problem(&account).is_some() {
+                return None;
+            }
+            let key = |text: &str, seq: &str| -> Option<KeySpec> {
+                let der = crate::unhex(text).filter(|der| der.len() <= 256 && psibase::verifier_for(der).is_some())?;
+                Some(KeySpec { key: SubjectPublicKeyInfo(der), seq: seq.parse().ok()?, verifier: None })
+            };
+            let action = invite::Wrapper::pack_from(psibase::services::credentials::CREDENTIAL_SENDER).newAccount(
+                AccountNumber::from_exact(&account).ok()?,
+                key(&owner, &owner_seq)?,
+                key(&active, &active_seq)?,
+            );
+            Some(Creation { sender: action.sender.to_string(), service: action.service.to_string(), method: "newAccount".to_string(), data: crate::hex(&action.rawData) })
+        }
+
+        /// The actions by which the account that the gift invite `id`
+        /// created takes its gift; null where nothing waits for it (no such
+        /// invite, not used, no gift, or taken already).
+        fn claim(&self, id: u32) -> Option<Claim> {
+            let gift = invite::Wrapper::call().getGift(id)?;
+            if gift.state != invite::GIFT_USED || gift.account.value == 0 || gift.gift.value == 0 {
+                return None;
+            }
+            // What the invite service holds for the account, after the row no tag comes after.
+            let after = held::HeldKey { token_id: gift.token, beneficiary: gift.account, kind: 0, tag: "f".repeat(32) };
+            let page = held::Wrapper::call().heldBy(invite::SERVICE, Some(after), 8);
+            let waits = page.rows.into_iter().find(|row| {
+                row.token_id == gift.token && row.beneficiary == gift.account && row.kind == tokens::KIND_PENDING && row.amount == gift.gift.value
+            })?;
+            let from = tokens::Address { trustee: invite::SERVICE, beneficiary: gift.account, kind: tokens::KIND_PENDING, tag: waits.tag };
+            let accept = tokens::Wrapper::pack_from(gift.account).accept(gift.token);
+            let take = tokens::Wrapper::pack_from(gift.account).transfer(gift.token, from, tokens::Address::own(gift.account), Quantity::new(waits.amount), "".to_string().try_into().ok()?, vec![], 0, 0);
+            let precision = tokens::Wrapper::call().getToken(gift.token).map_or(0, |token| token.precision);
+            Some(Claim {
+                account: gift.account.to_string(),
+                token: gift.token,
+                amount: crate::decimal(waits.amount, precision),
+                accept: crate::hex(&accept.rawData),
+                take: crate::hex(&take.rawData),
+            })
+        }
+    }
+
+    fn header(name: &str, value: &str) -> HttpHeader {
+        HttpHeader::new(name, value)
+    }
+
+    /// An invite's own address: its document and its picture.
+    fn serve_invite(request: &HttpRequest) -> Option<HttpReply> {
+        if request.method != "GET" && request.method != "HEAD" {
+            return None;
+        }
+        let target = request.target.to_string_lossy();
+        let host = crate::reached_at(&request.host, &request.headers);
+        match crate::asked(&target)? {
+            crate::Asked::Page(written) => {
+                let shown = shown(&written, &host);
+                Some(HttpReply {
+                    status: 200,
+                    contentType: "text/html".into(),
+                    body: crate::page::html(&shown, &host).into_bytes().into(),
+                    headers: vec![
+                        header("Content-Security-Policy", crate::page::POLICY),
+                        // What it says changes when the invite is used: asked for anew each time.
+                        header("Cache-Control", "no-store"),
+                        header("X-Content-Type-Options", "nosniff"),
+                    ],
+                })
+            }
+            crate::Asked::Picture(id, version) => {
+                let shown = shown(&crate::id_text(id), &host);
+                if shown.state == "unknown" {
+                    return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"There is no such invite.".to_vec().into(), headers: vec![header("Cache-Control", "no-store")] });
+                }
+                let current = shown.version();
+                let etag = format!("\"{current}\"");
+                // Under an address that names this very version the picture never changes; under any
+                // other it is asked about each time, and answered "you have it" while it stands.
+                let keep = if version.as_deref() == Some(current.as_str()) { "public, max-age=31536000, immutable" } else { "public, no-cache" };
+                let headers = vec![header("ETag", &etag), header("Cache-Control", keep), header("X-Content-Type-Options", "nosniff")];
+                if crate::has_already(&request.headers, &etag) {
+                    return Some(HttpReply { status: 304, contentType: "image/png".into(), body: Vec::new().into(), headers });
+                }
+                Some(HttpReply { status: 200, contentType: "image/png".into(), body: crate::card::png(&shown.card()).into(), headers })
+            }
+        }
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        // Nothing here depends on who asks.
+        serve_pql(&request, &Query).or_else(|| serve_invite(&request))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+
+    #[test]
+    fn amounts_are_read_without_empty_places() {
+        assert_eq!(plain("100.0000"), "100");
+        assert_eq!(plain("0.5000"), "0.5");
+        assert_eq!(plain("12.0340"), "12.034");
+        assert_eq!(plain("7"), "7");
+    }
+
+    #[test]
+    fn an_id_is_written_one_way() {
+        for id in [0u32, 1, 35, 36, 1_000_000, u32::MAX] {
+            assert_eq!(id_of(&id_text(id)), Some(id), "{id}");
+        }
+        assert_eq!(id_text(0), "0");
+        assert_eq!(id_text(u32::MAX), "1z141z3");
+        // Not an id: empty, a leading zero, capitals, too large, other characters.
+        for text in ["", "01", "8F3K2A", "1z141z4", "zzzzzzzz", "a-b", "a.png"] {
+            assert_eq!(id_of(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_asked_under_i() {
+        assert_eq!(asked("/i/8f3k2a"), Some(Asked::Page("8f3k2a".into())));
+        assert_eq!(asked("/i/8f3k2a?utm=1"), Some(Asked::Page("8f3k2a".into())));
+        // A page is given for what is no id too: it says there is no such invite.
+        assert_eq!(asked("/i/ZZZZZZZZZZ"), Some(Asked::Page("ZZZZZZZZZZ".into())));
+        assert_eq!(asked("/i/8f3k2a.png"), Some(Asked::Picture(id_of("8f3k2a").unwrap(), None)));
+        assert_eq!(asked("/i/8f3k2a.png?v=abc&x=1"), Some(Asked::Picture(id_of("8f3k2a").unwrap(), Some("abc".into()))));
+        for target in ["/i/", "/i", "/i/a/b", "/i/a.png/b", "/i/01.png", "/i/../pql", "/x/8f3k2a", "/i/a%2e"] {
+            assert_eq!(asked(target), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn the_shape_of_a_name() {
+        for name in ["satstack", "alice-bob", "abcdefghij", "a1b2c3d4"] {
+            assert_eq!(name_shape_problem(name), None, "{name}");
+        }
+        assert!(name_shape_problem("").unwrap().starts_with("8 to 10"));
+        assert_eq!(name_shape_problem("short").unwrap(), "A name is 8 to 10 characters: 3 more needed.");
+        assert_eq!(name_shape_problem("1satstack").unwrap(), "A name starts with a letter.");
+        assert_eq!(name_shape_problem("SatStack").unwrap(), "A name starts with a letter.");
+        assert_eq!(name_shape_problem("sat_stack").unwrap(), "Use lowercase letters, digits and hyphens.");
+        assert_eq!(name_shape_problem("satstack-").unwrap(), "A name cannot end with a hyphen.");
+        assert!(name_shape_problem("x-satstack").unwrap().contains("x-"));
+        assert!(name_shape_problem("abcdefghijklmnopqrstuvwxyz").unwrap().contains("doesn't fit"));
+    }
+
+    #[test]
+    fn a_picture_the_asker_has_is_not_sent_again() {
+        let with = |value: &str| vec![psibase::HttpHeader::new("if-none-match", value)];
+        assert!(has_already(&with("\"abc\""), "\"abc\""));
+        assert!(has_already(&with("\"old\", W/\"abc\""), "\"abc\""));
+        assert!(has_already(&with("*"), "\"abc\""));
+        assert!(!has_already(&with("\"abd\""), "\"abc\""));
+        assert!(!has_already(&[], "\"abc\""));
+    }
+
+    #[test]
+    fn a_link_names_the_port_a_browser_uses() {
+        let with = |value: &str| vec![psibase::HttpHeader::new("host", value)];
+        assert_eq!(reached_at("invite.psibase.localhost", &with("invite.psibase.localhost:8180")), "invite.psibase.localhost:8180");
+        assert_eq!(reached_at("invite.psibase.io", &with("invite.psibase.io")), "invite.psibase.io");
+        assert_eq!(reached_at("invite.psibase.io", &[]), "invite.psibase.io");
+        assert_eq!(reached_at("invite.psibase.localhost:8180", &with("x:1")), "invite.psibase.localhost:8180");
+        // Only a port is taken from the header: nothing else of it reaches the page.
+        assert_eq!(reached_at("invite.psibase.io", &with("evil.example:80\"><script>")), "invite.psibase.io");
+        assert_eq!(reached_at("invite.psibase.io", &with("evil.example:123456")), "invite.psibase.io");
+    }
+
+    #[test]
+    fn the_network_is_named_by_its_host() {
+        assert_eq!(network_of("invite.psibase.io"), "psibase.io");
+        assert_eq!(network_of("invite.psibase.localhost:8180"), "psibase.localhost");
+    }
+
+    #[test]
+    fn decimals() {
+        assert_eq!(decimal(100_0000, 4), "100.0000");
+        assert_eq!(decimal(5, 4), "0.0005");
+        assert_eq!(decimal(7, 0), "7");
+        assert_eq!(decimal(200_0000_0000, 8), "200.00000000");
+    }
+
+    #[test]
+    fn an_open_invite_past_its_time_is_expired() {
+        use psibase::services::invite::*;
+        assert_eq!(state_name(GIFT_OPEN, 100, 99), "open");
+        assert_eq!(state_name(GIFT_OPEN, 100, 100), "expired");
+        assert_eq!(state_name(GIFT_USED, 100, 200), "used");
+        assert_eq!(state_name(GIFT_CANCELLED, 100, 50), "cancelled");
+        assert_eq!(state_name(GIFT_EXPIRED, 100, 200), "expired");
+    }
+}

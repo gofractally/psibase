@@ -21,6 +21,7 @@ import {
     sameKey,
 } from "./device";
 import { clearFast, fastApps, setFast } from "./fast-switch";
+import { backToDock, fromDock, inDock, leave, sendToTab, takeDockAction, takeNotice, topAddress } from "./in-dock";
 import { pushAsOwnerToBlock } from "./owner-tx";
 import { type AccountKeys, type Unlocked, accountKeys, terminalNote, toExportKeyPage } from "./passkey";
 
@@ -92,6 +93,8 @@ export const runManageStep = async (ctx: PageContext) => {
         what: string,
         arg?: string,
     ) => {
+        // (In the dock's frame nothing is done with a passkey: the choice goes to this page in the tab. in-dock.ts.)
+        if (inDock) return void sendToTab({ what, account: name, ...(arg !== undefined ? { arg } : {}) });
         notice();
         let unlocked: Unlocked | undefined;
         let message: string | void = undefined;
@@ -182,11 +185,12 @@ export const runManageStep = async (ctx: PageContext) => {
     // is shown on the vault's own page, after the passkey is used there,
     // and comes to no other page. The visitor returns here.
     const exportKey = async (name: string) => {
+        if (inDock) return void sendToTab({ what: "export", account: name });
         notice();
         try {
             const record = await fetchRecord(authOrigin, name, net.token);
             if (!record) throw new Error(`${name} could not be read.`);
-            await toExportKeyPage(name, record.owner.seq, record.active.seq, window.location.href);
+            await toExportKeyPage(name, record.owner.seq, record.active.seq, topAddress().href);
         } catch (e) {
             notice(e instanceof Error ? e.message : "Something went wrong.");
         }
@@ -322,7 +326,7 @@ export const runManageStep = async (ctx: PageContext) => {
                     }),
                     linkButton(`Log in to ${name} with its passkey`, () => {
                         noteRelogin(ctx.app, name);
-                        window.location.assign(
+                        leave(
                             `${window.location.pathname}?${new URLSearchParams({ app: ctx.app, path: ctx.path, ...enterParams(), relogin: name, why: "replaced" })}`,
                         );
                     }),
@@ -626,7 +630,10 @@ export const runManageStep = async (ctx: PageContext) => {
         const home = `${window.location.protocol}//${window.location.host.split(".").slice(1).join(".")}/`;
         const toApp = () => window.location.assign(net.siblingOrigin(ctx.app) + ctx.path);
         setLinks($("mg-below"), [
-            ...(ctx.app === "www"
+            // (In the dock's frame the dock's bar is the way back and the way home: nothing of it is drawn here.)
+            ...(inDock
+                ? []
+                : ctx.app === "www"
                 ? [{ label: `Home (${ctx.rootName})`, run: toApp }]
                 : [
                       { label: `Return to ${ctx.app}`, run: toApp },
@@ -639,12 +646,15 @@ export const runManageStep = async (ctx: PageContext) => {
     };
 
     await render();
+    // In the dock's frame: what this page, in a tab of its own, did with the passkey just now (in-dock.ts).
+    if (inDock) notice(takeNotice());
 
     // The visitor chose one of the actions above, was sent to the vault's
     // page for the passkey, and is back with it used: the action is carried
     // on. It is the one they chose (and, for the ones that take a second
     // click, confirmed) on this page in this tab; a link cannot bring one.
-    const carried = ctx.carried();
+    // (Or chose it in the dock's frame a moment ago, and the dock brought the tab here to have it done: in-dock.ts.)
+    const carried = ctx.carried() ?? takeDockAction();
     if (carried && loadDevice().accounts.some((a) => a.name === carried.account)) {
         selected = carried.account;
         const name = carried.account;
@@ -654,5 +664,12 @@ export const runManageStep = async (ctx: PageContext) => {
         else if (carried.what === "propose") await proposeKeys(name);
         else if (carried.what === "partner" && carried.arg && ANY_NAME_RULE.test(carried.arg))
             await changePartner(name, carried.arg);
+        else if (carried.what === "export") await exportKey(name);
+    }
+    // REACHED FROM THE DOCK'S FRAME, by way of the vault's page: what was chosen there is done (or was given up),
+    // and the visitor is returned to the dock with what there is to say. Nothing more is asked in this tab.
+    if (fromDock()) {
+        const said = $("mg-notice");
+        backToDock(said.hidden ? undefined : (said.textContent ?? undefined));
     }
 };

@@ -8,22 +8,28 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-appstore"
-# The site: the pages (../ui) and the client plugin (`/client-plugin.wasm`,
-# which the build puts in ../client-plugin/dist).
+# The site (the pages, ../ui; the client plugin, `/client/client-plugin.wasm`,
+# which the build puts in ../client-plugin/dist) is KEPT IN FILES: the
+# folder `site` of this account's files in `ipfs`, which the query service
+# serves (`serve_site`). So the store has a site deployed as every app it
+# lists has, and can list itself.
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_spa` (one document for every address under it: `/app/<account>`)
+    # and `_csp` (the default policy with the key vault's frame, the
+    # account menu's avatar, and the dock as a frame's parent. Pictures
+    # come from this host only: a listing's icon and screenshots are served
+    # by this app's own query service, `/listing/...`).
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
-    # One document for every address under it (`/app/<account>`).
-    { sender = "appstore", service = "sites", method = "enablespa", data = { enable = true } },
-    # The default policy (Sites) with the key vault's frame, the account
-    # menu's avatar, and the dock as a frame's parent. Pictures come from
-    # this host only: a listing's icon and screenshots are served by this
-    # app's own query service (`/listing/...`). A policy is set whole.
-    { sender = "appstore", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
-    # What everybody has without adding it: the network's basics.
-    { sender = "appstore", service = "appstore", method = "setPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
+    # What everybody has without adding it: the network's basics. Kept only
+    # where no list was ever set, so installing the package again leaves the
+    # network's own list as it is.
+    { sender = "appstore", service = "appstore", method = "initPreAdded", data = { apps = ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"] } },
 ]
 
 [dependencies]

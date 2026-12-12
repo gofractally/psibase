@@ -61,6 +61,7 @@ import { refusedAs } from "./call-as";
 import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
+import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -105,6 +106,22 @@ export type Legacy = {
      * none the page is told it was not done, and visits the sign-in page.
      */
     signOut?(origin: string): Promise<boolean>;
+    /**
+     * THE VAULT'S FRAME, asked to seal or open `app`'s data of `account` (./seal.ts, which decided both): its answer
+     * as it came. Asked as Supervisor's own `host`. Optional: where there is none the page is told `unavailable`.
+     */
+    seal?(op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string): Promise<VaultSaid>;
+    /**
+     * `account`'s own preferences as its files keep them (the dock's sealed file, opened by the vault's frame), for
+     * a page at its own address (./user-preferences.ts). Undefined: not to be had now. Optional.
+     */
+    preferences?(account: string, token: () => Promise<string | undefined>): Promise<Record<string, unknown> | undefined>;
+    /**
+     * A page at its own address (not under the dock, not the terminal) is `account`'s from now: where this device
+     * keeps nothing of the account's preferences the frame's own page learns them (host-entry.ts), so that every
+     * page of the network is drawn right from its first frame, WHATEVER LIBRARY THE APP WAS BUILT WITH. Optional.
+     */
+    learn?(account: string, token: () => Promise<string | undefined>): void;
 };
 
 type Page = {
@@ -209,7 +226,13 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
 
     /** The check's stores as a document of this origin has them. */
     const stores = async (origin: string, user: string): Promise<ConsentStores> => {
-        const [{ idbVouches }, { readAutoFill }, { readVerifiers }] = await Promise.all([import("./vouches"), import("./consent"), import("./verifiers")]);
+        const [{ idbVouches }, { readAutoFill, FUEL_APP }, { readVerifiers }, { indexedDbBackend }, { AUTO_FILL_TABLE, AUTO_FILL_KEY }] = await Promise.all([
+            import("./vouches"),
+            import("./consent"),
+            import("./verifiers"),
+            import("./tables"),
+            import("./transaction"),
+        ]);
         const page = serviceFromOrigin(origin);
         /** One GraphQL query of a service, with the user's token; undefined: the node did not answer it. */
         const ask = async (service: string, query: string) => {
@@ -235,7 +258,8 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
                 return app === page ? (await legacy.identity(origin, user)).user : undefined;
             },
             vouched: (chain, u, service, app) => idbVouches(window.indexedDB).has(chain, u, service, app),
-            autoFill: (u) => readAutoFill(u, ask),
+            // (The device's row: the host's tables for this user and network, where the resource app's plugin keeps it.)
+            autoFill: async (u) => readAutoFill(u, ask, async () => indexedDbBackend(await chainIdPromise, u)(FUEL_APP, AUTO_FILL_TABLE).get(AUTO_FILL_KEY)),
         };
     };
 
@@ -385,6 +409,7 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
         page.host = host;
         page.user = as;
         host.attach(page.channel);
+        if (as && page.channel.shell === undefined) legacy.learn?.(as, tokenOf(page.origin, as));
     };
     const couldNotStart = (page: Page) => (e: unknown) =>
         page.channel.send({
@@ -527,6 +552,25 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // THE DOCK'S WORD, on a channel this frame made as the dock's (the origin was the dock's): no other page's.
             if (page.channel.shell === DOCK_APP && !page.channel.terminal) page.host?.undecided(page.channel, request.app, request.request);
             return;
+        }
+        if (request.action === "seal" || request.action === "unseal") {
+            // THE VAULT SEALS OR OPENS THE APP'S DATA (./seal.ts): whose it is, is decided HERE, from the origin that
+            // posted, what this frame made the channel as, and whom its host runs as; nothing in the message names an app.
+            const whose = sealWhose(app, page.channel, page.host ? page.user : undefined, request);
+            if (!whose.ok) return post({ kind: "seal", id: request.id, ok: false, code: whose.code, message: whose.message });
+            const said = legacy.seal ? await legacy.seal(whose.op, whose.account, whose.app, whose.name, whose.data).catch(() => ({ ok: false, code: "unavailable" })) : { ok: false, code: "unavailable" };
+            // (The page left, or its host is another account's by now: what was opened for the one is not handed to the other.)
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "seal", id: request.id, ...sealAnswer(whose.op, said) });
+        }
+        if (request.action === "user-preferences") {
+            // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to
+            // (common-lib preferences.ts). Only what every page is told anyway (the dock's hello says the same), and
+            // only of the account this page's host runs as. Not for the terminal page.
+            const user = page.host && page.channel.shell === undefined ? page.user : undefined;
+            const found = user && legacy.preferences ? await legacy.preferences(user, tokenOf(page.origin, user)).catch(() => undefined) : undefined;
+            if (page.closed || page.user !== user) return;
+            return post(found ? { kind: "user-preferences", id: request.id, ok: true, preferences: found } : { kind: "user-preferences", id: request.id, ok: false });
         }
         if (request.action === "network-name") {
             if (page.host) page.host.networkName(page.channel, request.id);

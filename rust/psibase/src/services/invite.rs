@@ -19,22 +19,68 @@ use async_graphql::{InputObject, SimpleObject};
 /// An invite object
 pub struct InviteRecord {
     /// The id of the invite (not sequential)
-    id: u32,
+    pub id: u32,
 
     /// The id of the credential associated with the invite
-    cid: u32,
+    pub cid: u32,
 
     /// The creator of the invite object
-    inviter: AccountNumber,
+    pub inviter: AccountNumber,
 
     /// Represents the number of accounts this invite can be used to create
-    numAccounts: u16,
+    pub numAccounts: u16,
 
     /// A flag that represents whether to use hooks to notify the inviter when the invite is updated
-    useHooks: bool,
+    pub useHooks: bool,
 
     /// The encrypted secret used to redeem the invite
-    secret: String,
+    pub secret: String,
+}
+
+/// What became of a gift invite ([`GiftRecord::state`]).
+/// Nobody has used it. (It may be past `expires`: then it can no longer be
+/// used, and anybody may send `reclaim`.)
+pub const GIFT_OPEN: u8 = 0;
+/// It created `account`.
+pub const GIFT_USED: u8 = 1;
+/// The inviter took it back (`delInvite`) before anybody used it.
+pub const GIFT_CANCELLED: u8 = 2;
+/// It ran out unused and what it held went back to the inviter (`reclaim`).
+pub const GIFT_EXPIRED: u8 = 3;
+
+/// The terms of a gift invite (`giftInvite`): what the account it creates is
+/// given, and the favor the inviter shows it by that. Kept after the invite
+/// is used, cancelled or reclaimed. It holds no secret.
+#[derive(
+    Debug,
+    Clone,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
+pub struct GiftRecord {
+    /// The id of the invite
+    pub id: u32,
+    /// Who made the invite and paid for it
+    pub inviter: AccountNumber,
+    /// The token `fuel` and `gift` are in: the one resources are billed in
+    pub token: u32,
+    /// What the new account is given as fuel, in the token's smallest unit
+    pub fuel: crate::services::token_types::Quantity,
+    /// What the new account is given to spend, in the token's smallest unit
+    pub gift: crate::services::token_types::Quantity,
+    /// The favor shown, as the `favor` service records it:
+    /// `fuel + gift` in favor's own unit (8 decimal places), denomination `PSI`
+    pub favor: u64,
+    /// From when on the invite cannot be used
+    pub expires: crate::TimePointSec,
+    /// One of the `GIFT_` values
+    pub state: u8,
+    /// The account it created; the null account while there is none
+    pub account: AccountNumber,
 }
 
 #[derive(
@@ -86,7 +132,7 @@ pub mod InviteHooks {
 #[crate::service(name = "invite", dispatch = false, psibase_mod = "crate")]
 #[allow(non_snake_case, unused_variables)]
 mod service {
-    use crate::services::auth_sig::SubjectPublicKeyInfo;
+    use crate::services::auth_sig::{KeySpec, SubjectPublicKeyInfo};
     use crate::services::token_types::Quantity;
     use crate::{AccountNumber, TimePointSec};
 
@@ -140,10 +186,45 @@ mod service {
         unimplemented!()
     }
 
+    /// Creates an invite that makes ONE account and funds it: a favor the
+    /// sender shows the new account. Returns the invite's id.
+    ///
+    /// `fuel` becomes the new account's fuel, all of it. `gift` is sent to
+    /// the new account and WAITS for it (`{invite, account, pending}`) until
+    /// the account accepts the token and takes it. Both are in the token
+    /// resources are billed in and are taken now from the sender's deposit
+    /// ([`super::KIND_DEPOSIT`]), with `getGiftCost()` for the transaction
+    /// that creates the account.
+    ///
+    /// When the invite is used, the `favor` service records the favor shown:
+    /// `fuel + gift` in the sender's favor, in its denomination `PSI`. An
+    /// invite nobody used gives `fuel + gift` back to the sender's deposit:
+    /// by `delInvite`, or, once it has expired, by anybody's `reclaim`.
+    #[action]
+    fn giftInvite(inviteId: u32, payload: Vec<u8>, fuel: Quantity, gift: Quantity) -> u32 {
+        unimplemented!()
+    }
+
+    /// What `giftInvite` takes from the deposit beyond `fuel + gift`: the
+    /// fuel of the invite's credential. Nothing where billing is off.
+    #[action]
+    fn getGiftCost() -> Quantity {
+        unimplemented!()
+    }
+
     /// Called by an invite credential (not a user account) to create the specified
-    /// account. The new account is authorized by the specified public key.
+    /// account. The new account is authorized by the specified public key,
+    /// which is both its owner key and its active key.
     #[action]
     fn createAccount(account: AccountNumber, accountKey: SubjectPublicKeyInfo) {
+        unimplemented!()
+    }
+
+    /// `createAccount` for an account with an owner key and an active key,
+    /// each with the sequence value it was derived with: the account a
+    /// sign-up makes (`auth-sig::newAccount`). Called by an invite credential.
+    #[action]
+    fn newAccount(account: AccountNumber, owner: KeySpec, active: KeySpec) {
         unimplemented!()
     }
 
@@ -162,6 +243,35 @@ mod service {
     /// The return value contains the refund quantity.
     #[action]
     fn delInvite(inviteId: u32) -> Quantity {
+        unimplemented!()
+    }
+
+    /// Returns to the inviter's deposit what an EXPIRED invite still holds,
+    /// and deletes the invite: `delInvite`, for anybody, once the invite can
+    /// no longer be used. The return value contains the refund quantity.
+    #[action]
+    fn reclaim(inviteId: u32) -> Quantity {
+        unimplemented!()
+    }
+
+    /// The terms of a gift invite and what became of it; nothing for an id
+    /// that never was one. Public: it holds no secret.
+    #[action]
+    fn getGift(inviteId: u32) -> Option<crate::services::invite::GiftRecord> {
+        unimplemented!()
+    }
+
+    /// The gift invites `inviter` made, whatever became of them, by id: at
+    /// most `limit` (never more than 100) of those whose id is above `after`.
+    #[action]
+    fn getGifts(inviter: AccountNumber, after: Option<u32>, limit: u16) -> Vec<crate::services::invite::GiftRecord> {
+        unimplemented!()
+    }
+
+    /// What `inviter`'s deposit with this service holds, in the token
+    /// resources are billed in. For this service's own query service.
+    #[action]
+    fn getDeposit(inviter: AccountNumber) -> Quantity {
         unimplemented!()
     }
 

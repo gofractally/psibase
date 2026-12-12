@@ -1,9 +1,17 @@
+//! The nft service's queries.
+//!
+//! One GraphQL schema, served as pql and nothing else (`psibase::serve_pql`:
+//! `POST /pql`, `GET /pql-schema`). No query text is parsed here: a
+//! client's host compiles it against the published schema, and a tool that
+//! posts text to `/graphql` is answered by the node's virtual door.
+
 mod events;
 
 #[psibase::service(name = "nft+1")]
 #[allow(non_snake_case)]
 mod service {
-    use async_graphql::{connection::Connection, *};
+    use psibase::pql::EventConnection;
+    use psio::graphql::Connection;
     use nft::{
         service::NID,
         tables::{
@@ -16,7 +24,7 @@ mod service {
 
     use crate::events::OwnerChangeEvent;
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(Debug, Clone, psio::GraphqlObject)]
     struct UserDetail {
         account: AccountNumber,
         authService: AccountNumber,
@@ -31,31 +39,45 @@ mod service {
         }
     }
 
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[derive(Debug, Clone, psio::GraphqlObject)]
     struct NftDetail {
         id: NID,
         owner: UserDetail,
         issuer: UserDetail,
     }
 
-    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    /// What a field that can refuse answers: the refusal is the field's
+    /// error, in these words, and the field is null.
+    type Answer<T> = Result<T, String>;
+
+    /// The state of an NFT's id, as `nftStatus` words it.
+    #[derive(Copy, Clone, Eq, PartialEq)]
     enum NftLife {
-        #[graphql(name = "available")]
         Available,
-        #[graphql(name = "burned")]
         Burned,
-        #[graphql(name = "active")]
         Active,
     }
 
-    #[derive(SimpleObject)]
+    impl NftLife {
+        fn word(self) -> String {
+            match self {
+                NftLife::Available => "available",
+                NftLife::Burned => "burned",
+                NftLife::Active => "active",
+            }
+            .to_string()
+        }
+    }
+
+    #[derive(psio::GraphqlObject)]
     struct NftStatusView {
-        state: NftLife,
+        /// `available`, `burned` or `active`.
+        state: String,
         nftDetail: Option<NftDetail>,
     }
 
     /// An offer of an NFT that has not been accepted or taken back.
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct OfferView {
         nftId: NID,
         creditor: AccountNumber,
@@ -65,7 +87,7 @@ mod service {
     /// Everything one account may see of the nft service, for a page that
     /// then keeps it current from the events the account is sent
     /// (`nft::events::View`).
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct AccountView {
         /// The NFTs the account owns, including ones it has on offer.
         owned: Vec<NID>,
@@ -91,24 +113,27 @@ mod service {
             }
         }
 
-        fn check_user_auth(&self, user: AccountNumber) -> async_graphql::Result<()> {
+        fn check_user_auth(&self, user: AccountNumber) -> Answer<()> {
             if self.user != Some(user) {
-                return Err(async_graphql::Error::new(format!(
+                return Err(format!(
                     "permission denied: '{}' must authorize your app to make this query. Send it through `nft:plugin/authorized::graphql`.",
                     user
-                )));
+                ));
             }
             Ok(())
         }
     }
 
-    #[Object]
+    // The query root, on psio's engine alone: each method is a field
+    // (named in camelCase), its parameters the field's arguments, an `Err`
+    // the field's error.
+    #[psio::graphql_object]
     impl Query {
         /// Paginated history of ownership changes for `account`.
         ///
         /// Requires the queried account to authorize the request through
         /// `nft:plugin/authorized::graphql`.
-        async fn ownerChanges(
+        fn ownerChanges(
             &self,
             account: AccountNumber,
             nft_id: Option<NID>,
@@ -117,7 +142,7 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<EventConnection<OwnerChangeEvent>> {
+        ) -> Answer<EventConnection<OwnerChangeEvent>> {
             self.check_user_auth(account)?;
 
             let mut conditions = vec!["account = ?".to_string()];
@@ -137,14 +162,14 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
+                .pql()
         }
 
         /// What `user` owns, the offers to and from `user`, and `user`'s
         /// setting: the start of a live view. At most 1000 of each; an
         /// account with more pages through `nfts`, `userCredits` and
         /// `userDebits`. The account itself only.
-        async fn accountView(&self, user: AccountNumber) -> async_graphql::Result<AccountView> {
+        fn accountView(&self, user: AccountNumber) -> Answer<AccountView> {
             self.check_user_auth(user)?;
             const MOST: usize = 1000;
             let service = psibase::services::nft::SERVICE;
@@ -181,7 +206,7 @@ mod service {
         /// the two; with neither argument, which would be every NFT there
         /// is, for nobody. One NFT is looked up by its id by anybody
         /// (`nftDetails`, `nftStatus`).
-        async fn nfts(
+        fn nfts(
             &self,
             issuer: Option<AccountNumber>,
             user: Option<AccountNumber>,
@@ -189,11 +214,11 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<RawKey, Nft>> {
+        ) -> Answer<Connection<Nft>> {
             if !crate::may_list(self.user, issuer, user) {
-                return Err(async_graphql::Error::new(
-                    "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer; look one NFT up by its id with `nftDetails`. Send a listing through `nft:plugin/authorized::graphql`.",
-                ));
+                return Err(
+                    "permission denied: an account's NFTs are listed for that account and an issuer's for that issuer; look one NFT up by its id with `nftDetails`. Send a listing through `nft:plugin/authorized::graphql`.".into(),
+                );
             }
             let table = NftTable::with_service(psibase::services::nft::SERVICE);
             match (issuer, user) {
@@ -203,8 +228,7 @@ mod service {
                         .last(last)
                         .before(before)
                         .after(after)
-                        .query()
-                        .await
+                        .pql()
                 }
                 (Some(issuer), None) => {
                     TableQuery::subindex::<(AccountNumber, NID)>(
@@ -215,8 +239,7 @@ mod service {
                     .last(last)
                     .before(before)
                     .after(after)
-                    .query()
-                    .await
+                    .pql()
                 }
                 (None, Some(user)) => {
                     TableQuery::subindex::<(AccountNumber, NID)>(
@@ -227,8 +250,7 @@ mod service {
                     .last(last)
                     .before(before)
                     .after(after)
-                    .query()
-                    .await
+                    .pql()
                 }
                 (Some(issuer), Some(user)) => {
                     TableQuery::subindex::<NID>(table.get_index_by_issuer(), &(issuer, user))
@@ -236,15 +258,14 @@ mod service {
                         .last(last)
                         .before(before)
                         .after(after)
-                        .query()
-                        .await
+                        .pql()
                 }
             }
         }
 
         /// Current NFT holder settings for `user` (no history). The user
         /// only, as the service's own `getNftHolder`.
-        async fn userConf(&self, user: AccountNumber) -> async_graphql::Result<NftHolder> {
+        fn userConf(&self, user: AccountNumber) -> Answer<NftHolder> {
             self.check_user_auth(user)?;
             Ok(NftHolder::get_or_new(user))
         }
@@ -253,7 +274,7 @@ mod service {
         ///
         /// Requires the queried account to authorize the request through
         /// `nft:plugin/authorized::graphql`.
-        async fn user_pending(
+        fn user_pending(
             &self,
             user: AccountNumber,
             nft_id: Option<NID>,
@@ -261,7 +282,7 @@ mod service {
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<RawKey, UserPending>> {
+        ) -> Answer<Connection<UserPending>> {
             self.check_user_auth(user)?;
 
             if let Some(nft_id) = nft_id {
@@ -277,25 +298,17 @@ mod service {
                 if before.is_none() && after.is_none() && last.is_none() {
                     let index = UserPendingTable::with_service(psibase::services::nft::SERVICE)
                         .get_index_pk();
-                    return connection::query_with(
-                        None::<String>,
-                        None::<String>,
-                        first,
-                        None,
-                        |_: Option<RawKey>, _: Option<RawKey>, first: Option<usize>, _: Option<usize>| async move {
-                            let mut conn = Connection::new(false, false);
-                            // `first: 0` asks for no rows
-                            if first != Some(0) {
-                                if let Some(row) = index.get(&(user, nft_id)) {
-                                    let mut key = index.prefix.clone();
-                                    key.extend_from_slice(&psio::to_key(&(user, nft_id)));
-                                    conn.edges.push(connection::Edge::new(RawKey::new(key), row));
-                                }
-                            }
-                            Ok::<_, &'static str>(conn)
-                        },
-                    )
-                    .await;
+                    if first.is_some_and(|first| first < 0) {
+                        return Err("The \"first\" parameter must be a non-negative number".into());
+                    }
+                    // `first: 0` asks for no rows
+                    let row = (first != Some(0)).then(|| index.get(&(user, nft_id))).flatten().map(|row| {
+                        let mut key = index.prefix.clone();
+                        key.extend_from_slice(&psio::to_key(&(user, nft_id)));
+                        // A cursor is the key of the row, in hex.
+                        (psio::to_hex(&key), row)
+                    });
+                    return Ok(Connection::new(row, false, false));
                 }
                 TableQuery::subindex::<NID>(
                     UserPendingTable::with_service(psibase::services::nft::SERVICE).get_index_pk(),
@@ -305,8 +318,7 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
-                .await
+                .pql()
             } else {
                 TableQuery::subindex::<NID>(
                     UserPendingTable::with_service(psibase::services::nft::SERVICE).get_index_pk(),
@@ -316,17 +328,16 @@ mod service {
                 .last(last)
                 .before(before)
                 .after(after)
-                .query()
-                .await
+                .pql()
             }
         }
 
         /// First id at or after `begin` that `mint` can create. The search wraps, and never returns 0.
-        async fn firstAvailableId(&self, begin: u32) -> u32 {
+        fn firstAvailableId(&self, begin: u32) -> u32 {
             Nft::first_available_id(begin)
         }
 
-        async fn nftDetails(&self, nftId: NID) -> Option<NftDetail> {
+        fn nftDetails(&self, nftId: NID) -> Option<NftDetail> {
             match Nft::status(nftId) {
                 NftStatus::Active(nft) => Some(self.nft_detail(&nft)),
                 NftStatus::Available | NftStatus::Burned => None,
@@ -334,18 +345,18 @@ mod service {
         }
 
         /// `available` when `nftId` was never minted, `burned` after burn, `active` while it exists.
-        async fn nftStatus(&self, nftId: NID) -> NftStatusView {
+        fn nftStatus(&self, nftId: NID) -> NftStatusView {
             match Nft::status(nftId) {
                 NftStatus::Available => NftStatusView {
-                    state: NftLife::Available,
+                    state: NftLife::Available.word(),
                     nftDetail: None,
                 },
                 NftStatus::Burned => NftStatusView {
-                    state: NftLife::Burned,
+                    state: NftLife::Burned.word(),
                     nftDetail: None,
                 },
                 NftStatus::Active(nft) => NftStatusView {
-                    state: NftLife::Active,
+                    state: NftLife::Active.word(),
                     nftDetail: Some(self.nft_detail(&nft)),
                 },
             }
@@ -355,14 +366,14 @@ mod service {
         ///
         /// Requires the queried account to authorize the request through
         /// `nft:plugin/authorized::graphql`.
-        async fn userCredits(
+        fn userCredits(
             &self,
             user: AccountNumber,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<RawKey, CreditRecord>> {
+        ) -> Answer<Connection<CreditRecord>> {
             self.check_user_auth(user)?;
 
             TableQuery::subindex::<NID>(
@@ -373,22 +384,21 @@ mod service {
             .last(last)
             .before(before)
             .after(after)
-            .query()
-            .await
+            .pql()
         }
 
         /// NFTs credited to `user` that have not yet been debited or uncredited.
         ///
         /// Requires the queried account to authorize the request through
         /// `nft:plugin/authorized::graphql`.
-        async fn userDebits(
+        fn userDebits(
             &self,
             user: AccountNumber,
             first: Option<i32>,
             last: Option<i32>,
             before: Option<String>,
             after: Option<String>,
-        ) -> async_graphql::Result<Connection<RawKey, CreditRecord>> {
+        ) -> Answer<Connection<CreditRecord>> {
             self.check_user_auth(user)?;
 
             TableQuery::subindex::<NID>(
@@ -399,8 +409,7 @@ mod service {
             .last(last)
             .before(before)
             .after(after)
-            .query()
-            .await
+            .pql()
         }
     }
 
@@ -434,8 +443,8 @@ mod service {
         .then_some(user)
         .flatten();
 
-        None.or_else(|| serve_graphql(&request, Query { user }))
-            .or_else(|| serve_graphiql(&request))
+        // `POST /pql` and `GET /pql-schema`: the whole of what is served.
+        serve_pql(&request, &Query { user })
     }
 }
 

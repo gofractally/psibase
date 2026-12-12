@@ -46,6 +46,58 @@ struct Fuel {
     credit_text: String,
     waiting: String,
     waiting_text: String,
+    /// The first fuel the account was given: what the top-up level starts at.
+    initial: String,
+    initial_text: String,
+    /// The least a top-up level may be.
+    least: String,
+    least_text: String,
+}
+
+/// The plugin's `Setting`, as it packs it: the auto-fill setting kept on
+/// this device.
+#[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack)]
+struct Setting {
+    on: bool,
+    threshold_percent: u32,
+    /// The user's own top-up level, in the smallest unit; empty: the first fuel.
+    top_up: String,
+    /// 0: nothing is kept on this device.
+    at: u64,
+}
+
+/// What was typed as "on" or "off".
+fn on_off(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "yes" | "y" => Some(true),
+        "off" | "no" | "n" => Some(false),
+        _ => None,
+    }
+}
+
+/// An amount as typed ("40", "40.5") in the token's smallest unit, as
+/// digits, for a token of `decimals` places; empty stays empty (the first
+/// fuel). None: not such an amount.
+fn typed_units(text: &str, decimals: usize) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(String::new());
+    }
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() || fraction.len() > decimals || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let units: u64 = format!("{whole}{fraction:0<decimals$}").parse().ok()?;
+    Some(units.to_string())
+}
+
+/// What the three fields say, as the plugin's `set_auto_fill` takes them
+/// (on, percent, top-up level in units), or why not in words.
+fn typed_setting(fields: &[String; 3], decimals: usize) -> std::result::Result<(bool, u32, String), String> {
+    let on = on_off(&fields[0]).ok_or("auto-fill is on or off")?;
+    let percent = fields[1].trim().parse::<u32>().ok().filter(|p| (1..=100).contains(p)).ok_or("fill when below: a number from 1 to 100")?;
+    let top_up = typed_units(&fields[2], decimals).ok_or(format!("top up to: an amount with at most {decimals} decimals, or empty for your first fuel"))?;
+    Ok((on, percent, top_up))
 }
 
 /// The plugin's `Prices`, as it packs it.
@@ -112,8 +164,10 @@ struct Page {
     prices: Option<Prices>,
     /// The user's last charges, newest first.
     charges: Vec<Charge>,
-    /// Setting what it is kept at: the threshold and the capacity, and which is typed into.
-    edit: Option<([String; 2], usize)>,
+    /// The auto-fill setting kept on this device.
+    setting: Option<Setting>,
+    /// Setting what it is kept at: on or off, the percent and the top-up level, and which is typed into.
+    edit: Option<([String; 3], usize)>,
     /// The Disk screen, while it is open.
     disk: Option<DiskScreen>,
     message: String,
@@ -156,7 +210,7 @@ async fn ask<T: psio::pssz::PsszUnpack<psio::Pssz> + psio::pssz::PsszPack<psio::
 const HINT: &str = "f fill it now   t what it is kept at   d disk   r read again   Esc leave";
 const DISK_HINT: &str = "b reserve disk   g give disk back   r read again   Esc back";
 const AMOUNT_HINT: &str = "type megabytes   Enter send   Esc cancel";
-const EDIT_HINT: &str = "Tab the other field   Enter save   Esc cancel";
+const EDIT_HINT: &str = "Tab the next field   Enter keep on this device   Esc cancel";
 
 /// The Disk screen's lines, the rows that take a click, and the cursor.
 fn disk_lines(d: &DiskScreen, signed_in: bool) -> (Vec<Line<'static>>, Vec<(usize, &'static str)>, Option<(u16, u16)>) {
@@ -295,7 +349,10 @@ fn redraw() {
                 let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
                 let percent = if capacity == 0 { 0 } else { (balance as u128 * 100 / capacity as u128).min(100) as usize };
                 let filled = percent * 40 / 100;
-                lines.push(Line::from(format!("  Fuel   {} of {}   (token #{})", fuel.balance_text, fuel.capacity_text, fuel.token)));
+                lines.push(Line::from(match capacity {
+                    0 => format!("  Fuel   {}   (token #{})", fuel.balance_text, fuel.token),
+                    _ => format!("  Fuel   {} of {}, what it is topped up to   (token #{})", fuel.balance_text, fuel.capacity_text, fuel.token),
+                }));
                 lines.push(Line::styled(
                     format!("  [{}{}] {percent}%", "█".repeat(filled), "·".repeat(40 - filled)),
                     Style::new().fg(if percent < 10 { Color::LightRed } else { Color::Green }),
@@ -312,28 +369,41 @@ fn redraw() {
                 ));
                 lines.push(Line::from(""));
                 lines.push(Line::from("  Every transaction you send is paid for from your credit, in the network's token."));
-                lines.push(Line::from(match fuel.threshold_percent {
-                    0 => "  It is NOT refilled for you: when it is used up, your transactions are refused.".to_string(),
-                    t => format!("  When it is below {t}% this client refills it from your balance, in the transaction that needs it."),
+                lines.push(Line::from(match (fuel.threshold_percent, capacity) {
+                    (0, _) => "  Auto-fill is OFF on this device: when it is used up, your transactions are refused.".to_string(),
+                    (_, 0) => "  Auto-fill is on, with no level to fill to: the network keeps no first fuel for this account. Choose one (t).".to_string(),
+                    (t, _) => format!("  Auto-fill is on: below {t}% of {} this client fills it to {} from your balance, in the transaction that needs it.", fuel.capacity_text, fuel.capacity_text),
                 }));
+                let own = p.setting.as_ref().is_some_and(|s| !s.top_up.is_empty());
+                lines.push(Line::styled(
+                    match (own, fuel.initial.as_str()) {
+                        (true, "0" | "") => "  The top-up level is your own choice. Kept on this device: changing it is no transaction.".to_string(),
+                        (true, _) => format!("  The top-up level is your own choice (your first fuel was {}). Kept on this device: changing it is no transaction.", fuel.initial_text),
+                        (false, "0" | "") => "  Kept on this device: changing it is no transaction.".to_string(),
+                        (false, _) => "  The top-up level is your first fuel. Kept on this device: changing it is no transaction.".to_string(),
+                    },
+                    dim,
+                ));
                 lines.push(Line::from(""));
                 match &p.edit {
                     Some((fields, focus)) => {
-                        lines.push(Line::from(format!("  Refill when below (percent, 0: never)   {}", fields[0])));
-                        lines.push(Line::from(format!("  Fill it to (the capacity)               {}", fields[1])));
-                        cursor = Some((42 + fields[*focus].chars().count() as u16, (lines.len() - 2 + *focus) as u16));
+                        lines.push(Line::from(format!("  Auto-fill (on / off)                    {}", fields[0])));
+                        lines.push(Line::from(format!("  Fill when below (percent, 1 to 100)     {}", fields[1])));
+                        lines.push(Line::from(format!("  Top up to (empty: your first fuel)      {}", fields[2])));
+                        lines.push(Line::styled(format!("  At least {}. A fill takes only what your balance has.", fuel.least_text), dim));
+                        cursor = Some((42 + fields[*focus].chars().count() as u16, (lines.len() - 4 + *focus) as u16));
                     }
                     None => {
                         hits.push((lines.len(), "f"));
                         lines.push(Line::styled("  f   Fill it now, from your balance", bold));
                         hits.push((lines.len(), "t"));
-                        lines.push(Line::styled("  t   Change when it is refilled, and how full", bold));
+                        lines.push(Line::styled("  t   Auto-fill: on or off, when, and up to what (kept on this device)", bold));
                         hits.push((lines.len(), "d"));
                         lines.push(Line::styled("  d   Disk: its price, what you hold reserved, reserve and give back", bold));
                     }
                 }
-                // The token's decimals, as the capacity is written.
-                let decimals = fuel.capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+                // The token's decimals, as the fuel is written.
+                let decimals = fuel.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
                 if let Some(prices) = &p.prices {
                     lines.push(Line::from(""));
                     lines.push(Line::styled("What the network charges now", head));
@@ -411,6 +481,9 @@ async fn reload() {
         Ok(fuel) => with(|p| p.fuel = Some(fuel)),
         Err(error) => say(Err(error)),
     }
+    // (Signed out, or a network that does not bill: there is no setting.)
+    let setting = ask::<Setting>("auto_fill", psio::to_pssz(&())).await.ok();
+    with(|p| p.setting = setting);
     redraw();
     // The prices and the statement: shown where they are had, and no
     // failure of theirs takes the fuel off the screen.
@@ -596,17 +669,26 @@ impl ViewHandler for View {
                 "Esc" => with(|p| p.edit = None),
                 "Tab" | "Up" | "Down" | "BackTab" => with(|p| {
                     if let Some((_, focus)) = &mut p.edit {
-                        *focus = 1 - *focus;
+                        *focus = match code {
+                            "Up" | "BackTab" => (*focus + 2) % 3,
+                            _ => (*focus + 1) % 3,
+                        };
                     }
                 }),
                 "Enter" => {
                     let Some((fields, _)) = with(|p| p.edit.take()) else { return Ok(()) };
-                    let [threshold, capacity] = fields;
-                    let result = match threshold.trim().parse::<u32>() {
-                        Ok(threshold) => ask::<String>("set_auto_fill", psio::to_pssz(&(threshold, capacity))).await,
-                        Err(_) => Err(pcp::Error::new("a threshold is a number from 0 to 100")),
+                    let decimals = with(|p| p.fuel.as_ref().map_or(0, |f| f.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len())));
+                    let result = match typed_setting(&fields, decimals) {
+                        // (It answers nothing: there is no body to read. Read as a value, the empty answer was
+                        // said as a failure, "record header truncated", though the row was kept.)
+                        Ok((on, percent, top_up)) => Remote::to(host::service())
+                            .timeout(0)
+                            .call_raw("set_auto_fill", psio::to_pssz(&(on, percent, top_up, pcp::now_ms())))
+                            .await
+                            .map(|_| ()),
+                        Err(why) => Err(pcp::Error::new(why)),
                     };
-                    say(result.map(|id| format!("Saved  ·  transaction {}…", id.chars().take(12).collect::<String>())));
+                    say(result.map(|()| "Kept on this device. No transaction was sent.".to_string()));
                     reload().await;
                 }
                 "Backspace" => with(|p| {
@@ -650,7 +732,10 @@ impl ViewHandler for View {
             "t" => {
                 with(|p| {
                     if let Some(fuel) = p.fuel.as_ref().filter(|f| f.enabled) {
-                        p.edit = Some(([fuel.threshold_percent.to_string(), fuel.capacity_text.clone()], 0));
+                        let decimals = fuel.balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+                        let kept = p.setting.clone().unwrap_or(Setting { on: true, threshold_percent: 20, ..Default::default() });
+                        let level = kept.top_up.parse::<i64>().map_or(String::new(), |units| written(units, decimals));
+                        p.edit = Some(([if kept.on { "on" } else { "off" }.to_string(), kept.threshold_percent.to_string(), level], 0));
                     }
                 });
                 term::client().hint(with(|p| if p.edit.is_some() { EDIT_HINT } else { HINT }).to_string());
@@ -676,4 +761,41 @@ psibase_client_plugin::export! {
             Ok(Vec::new())
         }
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(on: &str, percent: &str, level: &str) -> [String; 3] {
+        [on.to_string(), percent.to_string(), level.to_string()]
+    }
+
+    #[test]
+    fn what_is_typed_is_the_three_things_the_plugin_keeps() {
+        // On, 20 percent, the first fuel (nothing typed): the defaults as they are shown.
+        assert_eq!(typed_setting(&fields("on", "20", ""), 4), Ok((true, 20, String::new())));
+        // A level is typed in the token, and kept in its smallest unit.
+        assert_eq!(typed_setting(&fields("off", "35", "40"), 4), Ok((false, 35, "400000".to_string())));
+        assert_eq!(typed_setting(&fields(" On ", " 100 ", " 40.5 "), 4), Ok((true, 100, "405000".to_string())));
+        assert_eq!(typed_setting(&fields("on", "1", "7"), 0), Ok((true, 1, "7".to_string())));
+    }
+
+    #[test]
+    fn what_cannot_be_kept_is_said_in_words() {
+        assert!(typed_setting(&fields("maybe", "20", ""), 4).unwrap_err().contains("on or off"));
+        for percent in ["0", "101", "", "a", "-5", "20.5"] {
+            assert!(typed_setting(&fields("on", percent, ""), 4).unwrap_err().contains("1 to 100"), "{percent}");
+        }
+        for level in ["1.23456", "abc", ".5", "1e3", "-4", "99999999999999999999999"] {
+            assert!(typed_setting(&fields("on", "20", level), 4).unwrap_err().contains("top up to"), "{level}");
+        }
+    }
+
+    #[test]
+    fn an_amount_is_written_with_the_tokens_decimals() {
+        assert_eq!(written(1_000_000, 4), "100.0000");
+        assert_eq!(written(137_500, 4), "13.7500");
+        assert_eq!(typed_units("13.75", 4), Some("137500".to_string()));
+    }
 }

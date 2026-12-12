@@ -33,6 +33,7 @@ const PURPOSE = {
     listLocator: 5,
     listKey: 6,
     vaultWrap: 7,
+    vaultSecret: 8,
 } as const;
 
 const u32le = (v: number) => {
@@ -113,6 +114,17 @@ export const listKey = (chainId: Uint8Array, root: Uint8Array) =>
  */
 export const vaultWrapKey = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
     H(chainId, PURPOSE.vaultWrap, need(root, 32, "root"), u64le(account));
+
+/**
+ * THE VAULT SECRET V OF AN ACCOUNT, FROM ITS PASSKEY (decided 2026-12-10; the
+ * Vault's README, "V comes from the passkey"): H(8, root, account). The same
+ * on every device that has the passkey, with nothing fetched from anywhere.
+ * A vault made from now on has this as its V; a vault from before keeps the
+ * V it has and holds this beside it (session.ts `openWith`). Made where the
+ * wrap key is made, while the passkey's prompt is up, and wiped with it.
+ */
+export const vaultSecretOf = (chainId: Uint8Array, root: Uint8Array, account: bigint) =>
+    H(chainId, PURPOSE.vaultSecret, need(root, 32, "root"), u64le(account));
 
 // ------------------------------------------------- account name -> number
 // As psibase::AccountNumber (NameEncoder<u64, 10>{36}): at most 10 characters.

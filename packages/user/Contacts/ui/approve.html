@@ -1,0 +1,92 @@
+<!doctype html>
+<!--
+    Contacts' approval page:
+    https://contacts.<root>/approve.html?request=<id>&user=<account>
+
+    ANOTHER APP ASKED CONTACTS FOR SOMETHING THE USER DECIDES. The dock
+    (home.<root>) puts this page on top of the app that asked
+    (packages/user/Supervisor/DOCK-APPS.md, 6); on this app's own host the
+    asking page sends the person here and they are sent back afterwards.
+
+    What it answers today is ONE kind of request: an app SUGGESTS AN ACCOUNT
+    for the user's contacts (`suggest`: the invite app, of the account an
+    invite made). The user sees who, can change the nickname the app
+    offered, and adds the contact or does not. The app is told only whether
+    that one account is a contact now. The other two kinds (`pick`,
+    `resolve`) are answered in the Contacts page itself, and this page says
+    so.
+
+    It is a view of the client plugin and nothing else (src/approve.ts). It
+    reads the request by its id and shows only that record.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <script src="/common/preferences.js"></script>
+        <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
+        <meta name="psibase-plugins" content="host-only" />
+        <title>Your answer · Contacts</title>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+        <style>
+            /* THE APPROVAL PAGE: one question, asked for another app. The sheet is the welcome page's (welcome.html): Apple's
+               sizes (17 pt text, every control at least 44 x 44 pt, the safe areas left clear), both palettes, no header:
+               the dock's bar over this page says whose page it is and who asked. */
+            :root { --bg: #0b0d12; --card: #151923; --line: #262c3a; --text: #e8eaf0; --dim: #8b93a7; --acc: #7c8cff; --on-acc: #0b0d12; --bad: #ff8a7a; }
+            /* The light palette: the person's choice (their Settings in the dock), or the device's where they chose none. */
+            @media (prefers-color-scheme: light) { :root { --bg: #f4f5f8; --card: #ffffff; --line: #d5d9e3; --text: #14171f; --dim: #566074; --acc: #3a4bd1; --on-acc: #ffffff; --bad: #b3261e; } }
+            * { box-sizing: border-box; }
+            html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+            body { font: 17px/1.35 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; -webkit-text-size-adjust: 100%; }
+            [hidden] { display: none !important; }
+            .pane { max-width: 440px; margin: 0 auto; padding: calc(22px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+            h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.2; font-weight: 700; }
+            .sub { margin: 0 0 18px; color: var(--dim); }
+            .acct { white-space: nowrap; }
+            .hero { display: grid; justify-items: center; gap: 10px; margin: 8px 0 18px; text-align: center; }
+            .hero h1 { margin: 6px 0 0; }
+            .hero p { margin: 0; color: var(--dim); max-width: 300px; }
+            .face { width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; border: 0; padding: 0; background: hsl(var(--h, 172) 50% 37%); color: #fff; font: 700 36px/1 system-ui, sans-serif; }
+            .face.square { width: 96px; height: 96px; border-radius: 22px; }
+            .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            button, input, textarea { font: inherit; color: inherit; }
+            button { cursor: pointer; }
+            .field { display: block; width: 100%; min-height: 48px; margin: 0 0 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+            .field::placeholder { color: var(--dim); }
+            .field:focus-visible, .big:focus-visible, .link:focus-visible, .face:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+            textarea.field { min-height: 92px; resize: vertical; }
+            .big { display: block; width: 100%; min-height: 50px; margin: 14px 0 0; padding: 12px 16px; border: 0; border-radius: 12px; background: var(--acc); color: var(--on-acc); font-weight: 700; text-align: center; }
+            .big.ghost { min-height: 44px; margin-top: 6px; background: none; color: var(--acc); }
+            .big:disabled { opacity: .5; cursor: default; }
+            .link { display: inline-grid; place-items: center; min-height: 44px; min-width: 44px; padding: 0 10px; border: 0; background: none; color: var(--acc); cursor: pointer; }
+            .lines { border: 1px solid var(--line); border-radius: 14px; background: var(--card); margin: 0 0 10px; }
+            .lines > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 9px 14px; border-top: 1px solid var(--line); }
+            .lines > div:first-child { border-top: 0; }
+            .lines small { display: block; color: var(--dim); font-size: 13px; }
+            .amt { flex: none; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .fine { margin: 10px 2px 0; color: var(--dim); font-size: 14px; }
+            .fine.bad { color: var(--bad); }
+            .fine:empty { display: none; }
+            .label { display: block; margin: 0 2px 6px; color: var(--dim); font-size: 14px; }
+        </style>
+    </head>
+    <body>
+        <main class="pane">
+            <div class="hero">
+                <span class="face square" id="face" aria-hidden="true" hidden></span>
+                <h1 id="title"></h1>
+                <p id="about"></p>
+            </div>
+            <div id="naming" hidden>
+                <label class="label" for="nickname">Your name for them (optional)</label>
+                <input class="field" id="nickname" maxlength="40" autocomplete="off" autocapitalize="words" enterkeyhint="done" placeholder="Nickname" />
+            </div>
+            <p class="fine" id="status" aria-live="polite"></p>
+            <button class="big" id="add" type="button" hidden>Add contact</button>
+            <button class="big ghost" id="skip" type="button" hidden>Not now</button>
+        </main>
+        <script type="module" src="/src/approve.ts"></script>
+    </body>
+</html>

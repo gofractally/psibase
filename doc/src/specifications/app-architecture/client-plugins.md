@@ -271,7 +271,7 @@ into the user's fuel (`tokens.refuel`: a plugin adds only its own service's acti
 a handle the broker holds; they go first in the transaction. *Which app is asked* is a host
 setting (the resource service's name, `vserver`; `clpsi`: `$CLPSI_FUEL_APP`), not something a
 plugin or a view can say. *The user is not asked about what is added:* their auto-fill setting
-on the chain is their word for it, and whether a transaction needs their approval is decided
+on the device is their word for it, and whether a transaction needs their approval is decided
 by what was asked for before anything was added. The plugin has a few seconds; if it fails, is
 late or does not exist, the transaction goes on as it was: keeping fuel up never fails the
 transaction it travels with. A transaction the chain refuses for want of fuel fails with the
@@ -548,20 +548,24 @@ arguments, whoever made them:
 | 2 | `vserver` | `refresh_res` | none: the one byte `00` that packing no arguments gives | exactly that byte |
 
 Exactly these two, in this order, each sent by `u`; and no other action of `vserver` later
-in the transaction. The setting is read from the resource service, in one query
-(`getBillingConfig { enabled token }`, `userResources(account) { bufferCapacityUnits
-autoFillThresholdPercent }`), only when there is a prefix. *The bound is an integer of the
-token's smallest unit*, read from a field that is one (`bufferCapacityUnits`: a string that
-must be all digits; gofractally/psibase#2365), never from a decimal's text: one query,
-one integer, nothing scaled. A node whose resource service does not know that field is
-older than the host: a transaction that carries a refill is refused there in those words
-(one without a refill is not affected). When
+in the transaction. The setting is the DEVICE'S: one row the resource app's client plugin
+keeps in the host's own table for the user (`AutoFill`: on, percent, top-up level; changed
+with no transaction), which the host reads from its table itself, never from what the plugin
+says in passing. With no row: on, below 20%, up to the account's initial amount, which is
+the oldest movement into its fuel in the token service's history (one query of `tokens`).
+Whether the network bills and in which token is one query of the resource service
+(`getBillingConfig { enabled token }`). All are read only when there is a prefix. *The bound
+is an integer of the token's smallest unit*, from the row or from the history's raw amount,
+never from a decimal's text. A row that is not exactly the plugin's row is refused, not
+replaced by the defaults. When
 the network cannot be asked, the refusal says that, not that auto-fill is off. The memo is
 one constant of the resource app's client plugin (`REFILL_MEMO`), which a test holds equal
 to the pinned text. *Why this is safe:* both actions
 move the user's own tokens into the user's own fuel and raise the user's own limits, by an
-amount the user's own setting bounds; nobody else gains, and a user who has not turned
-auto-fill on is never refilled.
+amount the user's own setting bounds; nobody else gains, and a user who has turned
+auto-fill off on the device is never refilled. (The setting is a row the resource app's own
+plugin writes: that app is trusted with it, as it was trusted to ask for the action that
+changed the setting on the chain.)
 
 *The denylist* (policy, by service, in the check): STANDING is refused for, and CONFIRMED
 will never approve, actions of the account-control services: every service whose name
@@ -1252,6 +1256,52 @@ reach the page, the network or another view.
 - It asks no question of its own yet except the one before the file chooser: what would
   need the user's confirmation is declined by the browser's host, as for every page.
 
+### The user's preferences, and an app's settings
+
+Two things a page keeps for a person, and one rule for each (2026-12-10). The builder's side of
+both is in `packages/user/Supervisor/DOCK-APPS.md`, sections 10 and 11.
+
+**The user's preferences are the person's, and every page honours them.** They are chosen in one
+place, the dock's Settings, per account: today `appearance` (`dark`, `auto`, `light`; `auto` is
+the device's scheme, live). A later key is one more name in the same object. A page asks the
+shared library (`preferences.current`, `preferences.scheme`, `preferences.subscribe`), in the
+dock and at its own address; an app never sets them. The answer has no wait: the dock keeps the
+preferences of the account in front in a cookie of the network's domain, which the page's first
+script (`/common/preferences.js`) reads before the page is drawn, and it says them to each page
+under its bar. The library then makes the page's ordinary questions of the device
+(`prefers-color-scheme` in its style sheets, the shared theme's root class, `color-scheme`) come
+out as the person chose, so a page written for the device with both palettes needs no code. The
+cookie is the device's carrier and nothing else: any page of the network can write it, so it
+holds nothing that matters to anybody's safety. Alternative not taken: a host call answered by
+the supervisor's frame. It is the right owner of the answer on a device where the dock was never
+opened (below), but its answer comes after the first picture, so it cannot be the only path.
+
+**An app's settings for a user are a sealed file of the user's own.** `files.<network>/@<user>/
+apps/<app>/<name>` (the folder `apps` of an account's files is kept for apps), sealed by the vault
+with a key of that app's own for that account: the user's files are public, so the file is
+ciphertext. **All encryption and decryption is done in the vault and the result passed back**: an
+app sends bytes and gets sealed bytes, and the reverse; it never holds the key. The vault takes
+the key from who asks (the app's origin, as the supervisor's host reports it) and binds the
+account, the app and the name into what it seals. The key comes from the passkey (the vault
+secret is `H(8, root, account)` since 2026-12-10), so the settings follow the account to every
+device that has the passkey. Browser storage is the cache for the first picture, never the store
+of record; the store is an interface (Files on the network now; a provider's store, or the
+person's own local app, later). The shared library's `openSettings` is the one implementation:
+a pjson document; `get` at once from the cache; one write after a burst of `set`s (a write is a
+transaction the user's fuel pays for); `load` reconciles with the file, which is the truth
+unless the device holds a change it never wrote; a locked vault never holds the page up. The
+user-wide preferences above are Home's settings file (`@<user>/apps/home/preferences`): the dock
+is where they are chosen and what tells every other page; no other app can read that file, by
+design.
+
+*Not built (the helper keeps the device's copy only until they are):* the supervisor's call
+that carries an app's bytes to the vault's `ks/seal` / `ks/open` and back (the app named by its
+origin); a write of a user's file with no question per write (the design book's Files has a
+grant of a tier and a quota per app, given once; the tree's service has none yet); the bridge for
+an account's second passkey (the Vault's README); the supervisor answering the preferences from
+Home's file on a device where the dock was never opened. The vault change itself is in the tree
+and tested, and is on no chain yet.
+
 ## While legacy plugins exist
 
 The file name selects (`/plugin.wasm` is legacy; `/client/client-plugin.wasm` is this), the module's
@@ -1449,8 +1499,10 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   refill is answered "nothing" for a host transaction, and the pushed transaction is compared
   with the checked list; `e2e/client-host.mjs` holds it to a billed chain (its FUEL steps
   read the pushed transaction's actions: a page's own transaction with a refill due is
-  exactly the two pinned fuel actions and the page's; a legacy page keeps its refill; with
-  auto-fill off nothing is added). What remains, by name: a transaction under a STANDING
+  exactly the two pinned fuel actions and the page's, the fill being what is missing to the
+  level kept on the device; changing the setting pushes no transaction; a legacy page's
+  transaction carries no refill; with auto-fill off on the device nothing is added). What
+  remains, by name: a transaction under a STANDING
   permission is refused on WebKit (the session of the app that keeps the permission cannot
   be established there); a plugin that no page has opened is not loaded, so a payment under
   a standing permission needs a page of the app that keeps the permission open in the same
@@ -1486,7 +1538,8 @@ In the browser (covered by `Supervisor/ui/e2e/client-host.mjs` against a node, a
   this browser, with a test (see the point on logging one app out, above) and `host.ask`; bringing another
   app's page to the front for `present`; loading a plugin that another plugin addresses and no
   page has opened; a query in a form
-  other than GraphQL text on the socket.
+  other than GraphQL text on the socket (a pql request is carried on `claude/forum`: see
+  "pql" below).
 
 Also on head, terminal only (every item is covered by `wallet_test.py` against a node):
 
@@ -1526,6 +1579,30 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
 - A decision about another app's data is shown by that app's own view: `host.present` /
   `host.dismiss`, the failure kind `needs-user`, the broker holding the caller's request and
   delivering the call once more. Built for profiles (the wallet asking for a display name).
+  *Profiles asks once (2026-12-10, Forum in the dock):* its approval page is `/approve.html` (the
+  question and two buttons, one press; `packages/user/Profiles/ui/approve.html`); both answers are
+  kept by its plugin in persistent tables (`Permission`, `Declined`) and neither is asked for
+  again; the calls an app makes together are ONE request, each joining the one presentation; a
+  question the user put off ("Not now": the host ended the presentation undecided) is not raised
+  again by the app's next calls, the request waits in Profiles and comes up by itself no sooner
+  than a day later (`Raised`, `RAISE_AGAIN_MS`). The dock joins a `present` said again for the
+  request it is showing (it used to answer it `undecided`, which released every waiting call).
+  NOT DECIDED: whether reading what `profiles+1` answers anybody should need a permission at all.
+- **The dock is one bar (2026-12-10; `packages/user/Home`, its README decisions 3, 4, 17 to 20).**
+  The dock's bar is the only bar around an app: the network (a button that opens the account's
+  favourite apps), which app is open, the account with its fuel as a line under the name. It shows
+  only what the dock and the supervisor know; an app has no way to put anything in it, and draws no
+  header of its own in its frame (Forum is the example; `packages/user/Supervisor/DOCK-APPS.md`
+  section 3). Everything the bar opens, the dock's notes and another app's approval page hang from
+  under the bar. The bar's two figures (fuel in percent, the balance of the billing token) are
+  read through the one supervisor from the apps that own them, on channels the dock opens AS THOSE
+  APPS' VIEWS (`vserver`: `fuel()`; `tokens`: `token`, `balances`), which the owner confirmed as
+  the rule: a bundled app may act as a view of another app where the query permission is granted,
+  because it only reports what the source app says; an app that is not bundled needs that grant.
+  No change to the supervisor. A change of the dock's account loads every app's frame anew at the
+  same address. NOT BUILT: the notifications bell (its data is undecided); favourites kept
+  anywhere but on the device; Files, Contacts, Exchange and Resources dropping their own header in
+  a frame.
 - **Contacts (a candidate, gofractally/psibase#2436; not on head, not covered by
   `wallet_test.py`, in no default package set):** `packages/user/Contacts`: a client plugin
   whose state is NOT a mirror of the chain: the user's contacts are a persistent table kept
@@ -1547,6 +1624,48 @@ Also on head, terminal only (every item is covered by `wallet_test.py` against a
   `host.subscribe` take a content type and bytes and give the answer's bytes (today GraphQL
   text and JSON; a compiled query with a packed answer is another content type). Query text
   and answer parsing are in one module per plugin.
+- **pql (a candidate on `claude/forum`, 10 December 2026; not on head).** A service that
+  answers pql (a GraphQL query compiled against the schema it publishes: `POST /pql`,
+  answered in pssz; `GET /pql-schema`) parses no GraphQL text. All conversion is in two
+  places, and neither a service nor a plugin has any:
+  - **The host compiles.** A plugin sends GraphQL text and reads a GraphQL answer (JSON), as
+    before (`host::query`, `read`, `read_at`, `subscribe`). The host asks each service once
+    whether it publishes a schema; if it does, the host compiles the text, sends the compiled
+    query to `/pql` (for a subscription: on the event socket) and writes the answer as JSON;
+    if not, the text goes to `/graphql` as it always did. A service that says the query was
+    compiled for other field definitions has its schema fetched again and the query sent
+    again, once. `host/pql.ts` in the Supervisor (psio's JS client) and `rust/clpsi/src/pql.rs`
+    (psio's Rust client); `host/pql-fixture.json` holds what the terminal's host sends and
+    reads, and the browser's host is tested to the same bytes.
+  - **`http` has a virtual `/graphql`** for what has no host (curl, a script): for a service
+    that publishes a pql schema, GraphQL text POSTed to its `/graphql` is compiled on the
+    chain (the `http+2` service, `GraphqlProxy`: psio's C++ client), the service's `/pql` is
+    asked as the request would have been delivered, and the answer is a GraphQL response.
+    A service that answers `/graphql` itself is untouched.
+
+  A published schema is not a promise that it holds every field: a service that answers both
+  doors itself (one on its way from text to pql) may have at its own `/graphql` fields its pql
+  schema lacks (Tokens before it was pql only: `history`, `tokenHistory`, `accepted`). So a
+  text that does not compile against the schema the service publishes now is not refused by a
+  host: it is sent as text to `/graphql` (a subscription likewise), and the node's virtual
+  door, when the text does not compile there either, asks the service's OWN `/graphql` before
+  it answers with the compiler's words (only a service with no text door gets those). Both
+  hosts and `http` did refuse such a text until 10 December 2026, which made every account's
+  history unreadable in the Wallet on a chain with such a Tokens.
+  A query compiled before it reaches the host is carried as it is: `application/x-pql` to
+  `/pql`, `application/x-pql-schema` (an empty body) is the service's `GET /pql-schema`
+  (`host::door` in `rust/psibase_client_plugin`, `host/door.ts` in the Supervisor; the same
+  session, floor and block stamp). Forum's query service serves `/pql` and `/pql-schema`
+  only; its client plugin sends text. Not run against a node or in a browser yet.
+  The query services of Tokens, Symbol, Nft, Profiles and Contacts serve `/pql` and
+  `/pql-schema` only as well (no async-graphql, `serve_graphql` or GraphiQL in them); their
+  plugins and pages send the same text as before. For them the psibase Rust library has the
+  pql forms of its two pagers: `TableQuery::pql()` and `EventQuery::pql()`
+  (`psibase::pql::EventConnection`), the same rows, cursors and `pageInfo` as the
+  async-graphql ones. *Not migrated:* Ipfs (its client plugin fetches a chunk by POSTing
+  `application/x-ipfs-chunk` to `/graphql`, and the virtual `/graphql` of a service with a
+  pql schema refuses a body that is not GraphQL: that request needs a door first), and after
+  it Bridge and Relay. Chain tests only; not run against a node or in a browser.
 - Failures carry a kind (`declined`, `chain`, `unknown-outcome`, `instance-ended`,
   `not-signed-in`, `host`, `needs-user`, `refused`; `needs-user: no-terminal: …` is the
   terminal host's word for "nobody is there to be asked", which is not `declined`); a subscription's end too (`no-place`,
@@ -1882,6 +2001,24 @@ Known shortcuts and gaps in the prototype:
   NOT built: signing in on a second network through the browser (the key comes from
   `clpsi key import`); a carry in a browser host (the web page finishes a transfer in the other
   network's own window).
+
+- **Forum's terminal view (a candidate on `claude/forum`, 10 December 2026; not on head, not
+  yet run under `clpsi` against a node).** `packages/user/Forum/cli-view`, built as
+  `/cli/cli.wasm` beside Forum's client plugin (`CLI_VIEW_APPS`). It calls only
+  `forum-client-api`: the directory, the user's communities and invitations, a community's
+  front page (for a members-only community seen from outside: its name, description, member
+  count and how to join, and no topic is asked for), topics, a topic's posts, likes, members,
+  a member, notifications, the review queue and the staff log, each a screen; and every
+  command of the plugin from a command line (`:`; `help` lists them). Every list is read a
+  page at a time with the cursor the plugin gave (`more`, `earlier`, `latest`); showing a
+  topic calls `mark_read`, showing notifications `mark_seen`; the plugin's five events make
+  the screen that can be about them ask again. What other people wrote is drawn through one
+  function that turns control and text-reordering characters into `�`; an account's name is
+  drawn by one function (`draw::account`), and inside a post's text only for the post's
+  `mentions`. Tests: `cli-view/tests/screen.rs`, against a played plugin. *Not built:*
+  drafts, a composer of more than one line (`\n` in the line stands for a new line), a
+  community's hue as a colour, opening a topic AT a post (the plugin has no page "around
+  post N", so a notification opens its topic from the top).
 
 ## Where legacy code departs from these principles
 

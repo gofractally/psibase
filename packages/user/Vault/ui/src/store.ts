@@ -22,9 +22,13 @@
 // Both are in this origin's IndexedDB. Script on any other origin,
 // Supervisor's included, cannot read either.
 //
-// NOT BUILT YET: the copy kept by the node (see `nodeCopy`, below) and
-// secrets stored for apps. Until the first, a vault exists in the browser
-// it was made in and in the backup files its owner saved.
+// SINCE 2026-12-10 V COMES FROM THE PASSKEY (README, "V comes from the
+// passkey"): a vault made by the passkey has the same V on every device
+// that has it, and needs no copy anywhere. NOT BUILT: the wrapper kept with
+// the account's passkeys for a SECOND passkey of the account (see
+// `nodeCopy`, below), and secrets stored for apps. A vault from before, and
+// what cannot be derived (the state), exist in the browser they were made
+// in and in the backup files their owner saved.
 
 import { dbName, here } from "./place";
 
@@ -74,6 +78,21 @@ export interface VaultRecord {
      * without the mark is never replaced.
      */
     provisional?: boolean;
+    /**
+     * V IS P, the vault secret from the passkey (derive.ts): a vault made
+     * since 2026-12-10 by the passkey itself. Absent: V was made at random
+     * in a browser (before then), or came from a backup file.
+     */
+    rooted?: boolean;
+    /**
+     * P, IN A VAULT WHOSE V IS NOT P: AES-256-GCM(K(V, 7), nonce, P), with
+     * the vault's id as additional data. Kept the first time the passkey is
+     * used here after 2026-12-10 and never replaced (a later passkey of the
+     * account has another P; the first one's stands). Absent in such a vault:
+     * the passkey has not been used here since, and nothing that comes from
+     * P (the settings key) can be made yet.
+     */
+    portable?: { nonce: Uint8Array; data: Uint8Array };
     /**
      * When the vault was last locked by its holder. What a passkey unlocked
      * BEFORE then does not open it again (enter/page.ts): the lock asks for
@@ -239,11 +258,11 @@ const copied = async (id: string) => {
 };
 
 /** A new vault: its first wrapper, and its state if it is being restored. Never over one that exists. */
-export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false) => {
+export const create = async (id: string, wrapper: Wrapper, state?: VaultRecord["state"], provisional = false, rooted = false) => {
     const there = await load(id);
     // Only over one that was made for an account that never came to be.
     if (there && !(there.provisional && provisional)) throw new Error("This account already has a vault in this browser.");
-    await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}) });
+    await save({ id, revision: 1, wrappers: [wrapper], state, ...(provisional ? { provisional } : {}), ...(rooted ? { rooted } : {}) });
     await copied(id);
 };
 
@@ -257,6 +276,37 @@ export const addWrapper = async (id: string, wrapper: Wrapper) => {
     if (!record) throw new Error("No vault to add a passkey to.");
     await save({ ...record, revision: record.revision + 1, wrappers: [...record.wrappers, wrapper] });
     await copied(id);
+};
+
+/** This vault's V was found to be P itself (a vault restored from a backup file of a vault made by the same passkey). */
+export const markRooted = async (id: string) => {
+    const record = await load(id);
+    if (!record || record.rooted || record.portable) return;
+    await save({ ...record, rooted: true });
+};
+
+/** Keeps P beside a V that is not P, under `key` (derive.ts `portableWrapKey` of V). Once: what is kept is never replaced. */
+export const keepPortable = async (id: string, key: Uint8Array, p: Uint8Array) => {
+    const record = await load(id);
+    if (!record || record.rooted || record.portable) return;
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad(id) }, await aes(key, ["encrypt"]), p as BufferSource);
+    await save({ ...record, portable: { nonce, data: new Uint8Array(data) } });
+};
+
+/**
+ * P of the vault `id`, given its V and the key P is kept under: V itself
+ * where the vault is rooted; what is kept beside it otherwise; undefined
+ * where nothing is (the passkey has not been used here since 2026-12-10).
+ */
+export const portableOf = async (id: string, v: Uint8Array, key: Uint8Array): Promise<Uint8Array | undefined> => {
+    const record = await load(id);
+    if (!record) return undefined;
+    if (record.rooted) return Uint8Array.from(v);
+    if (!record.portable) return undefined;
+    return new Uint8Array(
+        await crypto.subtle.decrypt({ name: "AES-GCM", iv: record.portable.nonce as BufferSource, additionalData: aad(id) }, await aes(key, ["decrypt"]), record.portable.data as BufferSource),
+    );
 };
 
 /** The account exists and its passkey opened this vault: it is the account's from now on. */

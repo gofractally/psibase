@@ -11,14 +11,20 @@
 //! WHAT IT ASKS OF OTHERS.
 //! - Its own service, by query through the host: whether an account
 //!   exists ([`known`]). A client plugin can query no other service.
-//! - Profiles' client plugin, through the broker: an account's display
-//!   name and picture, only once the user turned that on
-//!   (`show_profiles`), and never while a list is being answered: the
-//!   list is answered from what is held, the profiles are read afterwards
-//!   and the views are told when something came.
+//! - Profiles' client plugin, through the broker: PEOPLE ARE SHOWN THROUGH
+//!   PROFILES (display name, picture, the few words an account says of
+//!   itself), unless the user turned that off (`show_profiles`). Asked a
+//!   list at a time (`profiles`: one call for the accounts a page shows),
+//!   and never while a list is being answered: the list is answered from
+//!   what is held, the profiles are read afterwards and the views are
+//!   told when something came. Whether Contacts may read is Profiles' to
+//!   decide and to ask the user (once; a no is kept there): once it said
+//!   no, it is left alone until the user says "Show them" again.
 //!
-//! WHAT OTHER APPS GET. One contact the user picks (`pick`), or the
-//! account a name stands for (`resolve`, once the user allowed that app).
+//! WHAT OTHER APPS GET. One contact the user picks (`pick`), the account
+//! a name stands for (`resolve`, once the user allowed that app), or the
+//! word that an account they suggested is a contact now (`suggest`: the
+//! user adds it here, in this app's own view, or does not).
 //! See the head of the interface (`api`).
 
 pub use contacts_client_api as api;
@@ -69,6 +75,7 @@ pub struct Seen {
     pub display_name: String,
     pub avatar: String,
     pub read_at: u64,
+    pub bio: String,
 }
 table!(Seen as "Profile", transient, String, |row| row.account.clone());
 
@@ -119,6 +126,19 @@ pub struct Chosen {
 }
 table!(Chosen, persistent, String, |row| row.app.clone());
 
+/// What the user answered to an app's `suggest`, until that app takes it:
+/// one for an app, kept as `Chosen` is and for as long.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Suggested {
+    pub app: String,
+    pub account: String,
+    /// It is one of the user's contacts (added then, or there already).
+    pub added: bool,
+    /// When (ms).
+    pub answered_at: u64,
+}
+table!(Suggested, persistent, String, |row| row.app.clone());
+
 /// For how long a choice waits for the app that asked. After that it is
 /// nothing: an app does not get, tomorrow, what the user chose today.
 const CHOICE_GOOD_MS: u64 = 10 * 60_000;
@@ -145,6 +165,9 @@ struct State {
     /// Profiles did not let Contacts read (or could not be asked): it is
     /// not asked again until the user says so or the plugin starts again.
     profiles_refused: bool,
+    /// Profiles has answered Contacts since the plugin started: reading is
+    /// allowed, and one contact looked up alone may be asked about too.
+    profiles_answered: bool,
     /// The accounts whose profile is wanted; a task reads them while any are.
     wanted: BTreeSet<String>,
     reading: bool,
@@ -241,13 +264,20 @@ async fn load() -> Result<()> {
         }
         page = Page::after(pcp::page::MAX_PAGE, rows.page_info.end_cursor.clone());
     }
-    let on = Table::<Setting>::new().get(&SHOW_PROFILES.to_string()).await?.is_some_and(|s| s.on);
+    // PEOPLE ARE SHOWN THROUGH PROFILES unless the user turned that off
+    // here (2026-12-10; until then it was off until turned on). Whether
+    // Contacts may read is Profiles' to decide, and the user's there.
+    let on = Table::<Setting>::new().get(&SHOW_PROFILES.to_string()).await?.map_or(true, |s| s.on);
     state(|s| s.profiles_on = on);
     // A choice nobody came for is nothing.
     let now = pcp::now_ms();
     let chosen = Table::<Chosen>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
     for row in chosen.nodes().filter(|row| now.saturating_sub(row.chosen_at) > CHOICE_GOOD_MS) {
         Table::<Chosen>::new().erase_if(&row.app, row).await?;
+    }
+    let suggested = Table::<Suggested>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
+    for row in suggested.nodes().filter(|row| now.saturating_sub(row.answered_at) > CHOICE_GOOD_MS) {
+        Table::<Suggested>::new().erase_if(&row.app, row).await?;
     }
     Ok(())
 }
@@ -404,14 +434,15 @@ fn profiles() -> profiles_client_api::api::Proxy<Remote> {
     profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
 }
 
-/// A contact as a view shows it: with what is held of its profile, if the
-/// user asked for that. Nothing is awaited from anybody.
+/// A contact as a view shows it: with what is held of its profile, unless
+/// the user turned that off. Nothing is awaited from anybody.
 async fn shown(row: Kept) -> Result<Contact> {
     let mut contact = Contact { account: row.account, nickname: row.nickname, note: row.note, added_at: row.added_at, ..Contact::default() };
     if state(|s| s.profiles_on) {
         if let Some(seen) = Table::<Seen>::new().get(&contact.account).await? {
             contact.display_name = seen.display_name;
             contact.avatar = seen.avatar;
+            contact.bio = seen.bio;
         }
     }
     Ok(contact)
@@ -428,8 +459,8 @@ async fn shown_page(rows: Connection<Kept>) -> Result<Connection<Contact>> {
 
 /// The profiles of these accounts are wanted: they are read AFTER the
 /// caller has its answer, by a task of the plugin's own, and the views are
-/// told if something came. Nothing is read unless the user turned names
-/// and pictures on, and nothing more once Profiles said no.
+/// told if something came. Nothing is read once the user turned names
+/// and pictures off, and nothing more once Profiles said no.
 async fn want_profiles(accounts: Vec<String>) -> Result<()> {
     if !state(|s| s.profiles_on && !s.profiles_refused) {
         return Ok(());
@@ -451,23 +482,49 @@ async fn want_profiles(accounts: Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// What Profiles said of an account, into `Seen`. True: what is held of
+/// it changed.
+async fn keep_profile(profile: profiles_client_api::Profile) -> Result<bool> {
+    let table = Table::<Seen>::new();
+    let before = table.get(&profile.account).await?;
+    let changed = before.map_or(true, |b| b.display_name != profile.display_name || b.avatar != profile.avatar || b.bio != profile.bio);
+    table.put(&Seen { account: profile.account, display_name: profile.display_name, avatar: profile.avatar, bio: profile.bio, read_at: pcp::now_ms() }).await?;
+    Ok(changed)
+}
+
 /// One account's profile from Profiles' plugin, into `Seen`. True: what
 /// is held of it changed.
 async fn read_profile(account: &str) -> Result<bool> {
     let profile = profiles().profile(account.to_string()).await?;
-    let (display_name, avatar) = profile.map(|p| (p.display_name, p.avatar)).unwrap_or_default();
-    let table = Table::<Seen>::new();
-    let before = table.get(&account.to_string()).await?;
-    let changed = before.map_or(true, |b| b.display_name != display_name || b.avatar != avatar);
-    table.put(&Seen { account: account.to_string(), display_name, avatar, read_at: pcp::now_ms() }).await?;
-    Ok(changed)
+    keep_profile(profile.unwrap_or_else(|| profiles_client_api::Profile { account: account.to_string(), ..Default::default() })).await
 }
 
+/// The wanted profiles, read from Profiles' plugin A LIST AT A TIME
+/// (`profiles`: one call, and one decision of Profiles', for every account
+/// a page shows; never one call for each row).
 async fn read_profiles() -> Result<()> {
     let mut changed = false;
-    while let Some(account) = state(|s| s.wanted.pop_first()) {
-        match read_profile(&account).await {
-            Ok(different) => changed |= different,
+    loop {
+        let batch: Vec<String> = state(|s| {
+            let mut batch = Vec::new();
+            while batch.len() < profiles_client_api::MAX_PROFILES {
+                match s.wanted.pop_first() {
+                    Some(account) => batch.push(account),
+                    None => break,
+                }
+            }
+            batch
+        });
+        if batch.is_empty() {
+            break;
+        }
+        match profiles().profiles(batch).await {
+            Ok(read) => {
+                state(|s| s.profiles_answered = true);
+                for profile in read {
+                    changed |= keep_profile(profile).await?;
+                }
+            }
             Err(error) => {
                 // Profiles said no (the user decides that there), or it
                 // cannot be asked now: the list stays as it is, with
@@ -498,7 +555,13 @@ fn asking(row: Asked) -> Asking {
 /// answered with at once: the user has to decide first. Nothing waits here.
 async fn ask_user(app: &str, what: &str, text: &str, sentence: &str) -> Result<Error> {
     let waiting = Table::<Asked>::new().range(Page::first(pcp::page::MAX_PAGE)).await?;
-    let id = match waiting.nodes().find(|row| row.app == app && row.what == what) {
+    let before = waiting.nodes().find(|row| row.app == app && row.what == what);
+    // (A suggestion is of ONE account: an app that suggests another while
+    // the first waits has the first taken back. One waits for an app.)
+    if let Some(row) = before.filter(|row| what == what::ADD && row.text != text) {
+        Table::<Asked>::new().erase(&row.id).await?;
+    }
+    let id = match before.filter(|row| what != what::ADD || row.text == text) {
         Some(row) => row.id.clone(),
         None => {
             let id = format!("{app}-{what}-{}", pcp::now_ms());
@@ -591,6 +654,28 @@ impl ApiHandler for Contacts {
         resolve_text(&text).await
     }
 
+    async fn suggest(&self, account: String, nickname: String, back: String) -> Result<bool> {
+        let app = other_app()?;
+        let Some(name) = account_name(&account) else {
+            return Err(Error::new("that is not a name an account can have"));
+        };
+        // What the user answered for this app, if they did: taken once,
+        // and only as the answer about the account it was about.
+        let answered = Table::<Suggested>::new();
+        if let Some(answer) = answered.get(&app).await? {
+            if answered.erase_if(&app, &answer).await? && answer.account == name && pcp::now_ms().saturating_sub(answer.answered_at) <= CHOICE_GOOD_MS {
+                if answer.added {
+                    return Ok(true);
+                }
+                return Err(Error::of(kind::DECLINED, format!("you did not add {name} to your contacts")));
+            }
+        }
+        // The nickname is an offer: one line, cut to what a nickname may be.
+        let nickname: String = nickname.trim().chars().filter(|c| !c.is_control()).take(api::MAX_NICKNAME).collect();
+        let back = if suggestion_back(&back) { back } else { String::new() };
+        Err(ask_user(&app, what::ADD, &format!("{name}\n{nickname}\n{back}"), &format!("adding {name} to your contacts is yours to decide")).await?)
+    }
+
     async fn contacts(&self, page: Page) -> Result<Connection<Contact>> {
         mine()?;
         loaded().await?;
@@ -645,7 +730,13 @@ impl ApiHandler for Contacts {
         let Some(name) = account_name(&account) else { return Ok(None) };
         let Some(row) = Table::<Kept>::new().get(&name).await? else { return Ok(None) };
         let contact = shown(row).await?;
-        want_profiles(vec![contact.account.clone()]).await?;
+        // ONE CONTACT LOOKED UP ALONE RAISES NO QUESTION: Profiles is asked
+        // for it only once Profiles has answered a list (so a page that
+        // looks one account up, as the welcome's does, never has Profiles'
+        // question come up over it). The list's own read is what asks.
+        if state(|s| s.profiles_answered) {
+            want_profiles(vec![contact.account.clone()]).await?;
+        }
         Ok(Some(contact))
     }
 
@@ -801,6 +892,7 @@ impl ApiHandler for Contacts {
         // with its kind (`needs-user`: the user decides in Profiles).
         match read_profile(&user).await {
             Ok(_) => {
+                state(|s| s.profiles_answered = true);
                 emit().contacts_changed();
                 Ok(true)
             }
@@ -877,11 +969,63 @@ impl ApiHandler for Contacts {
         emit().requests_changed();
         host::dismiss(id).await
     }
+
+    async fn answer_suggestion(&self, id: String, add: bool, nickname: String) -> Result<Outcome> {
+        // As every decision: the user's, made in this app's own view.
+        mine()?;
+        loaded().await?;
+        let Some(row) = Table::<Asked>::new().get(&id).await?.filter(|row| row.what == what::ADD) else {
+            return Err(Error::new("that request is not waiting any more"));
+        };
+        let (account, _, back) = suggestion(&row.text);
+        let mut added = false;
+        if add {
+            // A contact already: it stays as the user has it, and the app
+            // is told what the user just saw and confirmed.
+            if Table::<Kept>::new().get(&account).await?.is_none() {
+                let kept = match clean(&account, &nickname, "") {
+                    Ok(kept) => kept,
+                    Err(outcome) => return Ok(outcome),
+                };
+                let mut names = BTreeSet::new();
+                to_ask(&kept, true, &mut names);
+                let exist = known(&names).await?;
+                let outcome = place(kept, true, &exist).await?;
+                // (A nickname that is taken, say: the request waits, and the user chooses another.)
+                if !outcome.done() {
+                    return Ok(outcome);
+                }
+                emit().contacts_changed();
+            }
+            added = true;
+        }
+        Batch::new().erase::<Asked>(&id).put(&Suggested { app: row.app.clone(), account, added, answered_at: pcp::now_ms() }).commit().await?;
+        emit().requests_changed();
+        host::dismiss(id.clone()).await?;
+        // (On a page of its own the host sends the person back to the app that asked; in the dock nobody navigates.)
+        if !back.is_empty() {
+            let asker = if row.origin.is_empty() { row.app } else { row.origin };
+            let _ = host::dismiss_to(id, asker, back).await;
+        }
+        Ok(Outcome::default())
+    }
+}
+
+/// A path of the asking app's site, and nothing that could name another.
+fn suggestion_back(back: &str) -> bool {
+    back.len() <= 512 && back.starts_with('/') && !back.starts_with("//") && !back.contains('\\') && !back.chars().any(char::is_control)
+}
+
+/// The account, the nickname offered and the way back of a `what::ADD` request's text.
+fn suggestion(text: &str) -> (String, String, String) {
+    let mut lines = text.splitn(3, '\n');
+    let mut next = || lines.next().unwrap_or_default().to_string();
+    (next(), next(), next())
 }
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [Kept, Listed, Nick, Seen, Setting, Permission, Asked, Chosen],
+    tables: [Kept, Listed, Nick, Seen, Setting, Permission, Asked, Chosen, Suggested],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Contacts, &m.method, &m.body).await
     },

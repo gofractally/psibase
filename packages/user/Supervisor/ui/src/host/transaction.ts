@@ -10,7 +10,7 @@
 import * as psio from "../../../../../../external/psio/js/src/index";
 
 const { record, field, list, optional, nested } = psio;
-const { bytes, utf8, u8, u16, u32, u64, i64 } = psio;
+const { bytes, utf8, u8, u16, u32, u64, i64, bool } = psio;
 
 /** An AccountNumber and a MethodNumber are their u64. */
 const account = u64;
@@ -217,6 +217,38 @@ export const transferOf = (data: Uint8Array): Transfer | undefined => {
     }
 };
 
+// ---- the user's auto-fill setting, as the resource app's client plugin keeps it on the device ----
+
+/**
+ * The plugin's `AutoFill` row (packages/system/VirtualServer/client-plugin/src/lib.rs): the ONE row of its
+ * persistent table `AutoFill`, under the key of the number 0. The plugin's own test pins these bytes
+ * (`the_devices_row_is_these_bytes_under_this_key`), and transaction.test.ts reads them from there.
+ */
+const AutoFillRow = record("AutoFill", { id: u8, on: bool, threshold_percent: u8, top_up: u64, at: u64 });
+export const AUTO_FILL_TABLE = "AutoFill";
+export const AUTO_FILL_KEY = "00";
+/** What the device keeps: whether auto-fill is on, below what percent, and the top-up level in the smallest unit (0: the account's first fuel). */
+export type AutoFillKept = { on: boolean; thresholdPercent: number; topUp: bigint };
+/**
+ * The row from its bytes as hex, as the host's tables hold a row: the plugin's runtime writes the digits A to F
+ * as capitals (seen on a chain, 2026-12-11: a reader that took small letters only refused every transaction
+ * that carried a fill), and hex is read in either case. Undefined: not exactly that row.
+ */
+export const autoFillRowOf = (hex: string): AutoFillKept | undefined => {
+    try {
+        if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) return undefined;
+        const data = Uint8Array.from(hex.match(/../g) ?? [], (pair) => parseInt(pair, 16));
+        if (!AutoFillRow.validate(data).ok) return undefined;
+        const row = AutoFillRow.decode(data);
+        const again = AutoFillRow.encodeChecked(row);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        if (row.id !== 0 || row.threshold_percent < 1 || row.threshold_percent > 100) return undefined;
+        return { on: row.on, thresholdPercent: row.threshold_percent, topUp: row.top_up };
+    } catch {
+        return undefined;
+    }
+};
+
 /** The arguments of an action that has none, as `psio::to_pssz(&())` packs them: one zero byte. */
 export const NO_ARGUMENTS = Uint8Array.of(0);
 
@@ -232,3 +264,25 @@ export const packTransfer = (t: Transfer): Uint8Array =>
         flags: t.flags,
         terms: t.terms,
     });
+
+/**
+ * The file store's `setAppPath(app, path, id)` (packages/user/Ipfs/service/src/lib.rs): a write into the folder
+ * `apps/<app>` of the sender's files, which the chain holds to the sender's grant for that app and its quota.
+ */
+const SetAppPathArgs = record("setAppPath", { app: account, path: utf8, id: utf8 });
+export type SetAppPath = { app: bigint; path: string; id: string };
+/** The file store's `setAppPath` arguments from their bytes; undefined: not exactly those. */
+export const setAppPathOf = (data: Uint8Array): SetAppPath | undefined => {
+    try {
+        if (!SetAppPathArgs.validate(data).ok) return undefined;
+        const a = SetAppPathArgs.decode(data);
+        // Canonical only, as for a transfer.
+        const again = SetAppPathArgs.encodeChecked(a);
+        if (again.length !== data.length || again.some((b: number, i: number) => b !== data[i])) return undefined;
+        return { app: a.app, path: a.path, id: a.id };
+    } catch {
+        return undefined;
+    }
+};
+/** The same arguments packed (what `setAppPathOf` reads). */
+export const packSetAppPath = (a: SetAppPath): Uint8Array => SetAppPathArgs.encodeChecked({ app: a.app, path: a.path, id: a.id });

@@ -47,6 +47,24 @@ export class FakePlugin implements ResourcesPlugin {
     paid = 0;
     basis = 0;
     fuel = 4812.4;
+    /** The first fuel the account was given (the chain's), the least a top-up level may be, and of the fuel what still waits in the escrow. */
+    initial = 5000;
+    least = 2.75;
+    fuelWaiting = 0;
+    /** The auto-fill setting THIS DEVICE keeps; null: nothing is kept, and the defaults stand. */
+    kept: { on: boolean; threshold_percent: number; top_up: string; at: number } | null = null;
+    /** What the top-up level is: the device's own, or the first fuel. */
+    get fuelCapacity() {
+        return this.kept?.top_up ? Number(this.kept.top_up) / 10_000 : this.initial;
+    }
+    get threshold() {
+        const setting = this.kept ?? { on: true, threshold_percent: 20 };
+        return setting.on ? setting.threshold_percent : 0;
+    }
+    /** The client does not say the id of an applied fill or setting (the browser's host, as installed 2026-12-10). */
+    silentIds = false;
+    /** The account's balance of the billing token, which only the wallet says: what a fill is bought with. */
+    wallet = 10_000;
     moves: Move[] = [];
     /** What a method fails with, if it is to fail. */
     failing: Partial<Record<keyof Methods, string>> = {};
@@ -351,8 +369,24 @@ export class FakePlugin implements ResourcesPlugin {
     }
 
     private fuelNow(): Fuel {
-        const units = String(Math.round(this.fuel * 10_000));
-        return { enabled: this.billing, token: 1, balance: units, balance_text: fixed(this.fuel), capacity: "50000000", capacity_text: "5000.0000", threshold_percent: 20, credit: units, credit_text: fixed(this.fuel), waiting: "0", waiting_text: "0.0000" };
+        const units = (value: number) => String(Math.round(value * 10_000));
+        return {
+            enabled: this.billing,
+            token: 1,
+            balance: units(this.fuel),
+            balance_text: fixed(this.fuel),
+            capacity: units(this.fuelCapacity),
+            capacity_text: fixed(this.fuelCapacity),
+            threshold_percent: this.threshold,
+            credit: units(this.fuel - this.fuelWaiting),
+            credit_text: fixed(this.fuel - this.fuelWaiting),
+            waiting: units(this.fuelWaiting),
+            waiting_text: fixed(this.fuelWaiting),
+            initial: units(this.initial),
+            initial_text: fixed(this.initial),
+            least: units(this.least),
+            least_text: fixed(this.least),
+        };
     }
 
     private own() {
@@ -398,6 +432,28 @@ export class FakePlugin implements ResourcesPlugin {
                 case "fuel":
                     this.own();
                     return this.fuelNow();
+                case "fill": {
+                    this.own();
+                    // At most what is missing, no more than the account has; empty: nothing was moved.
+                    const added = Math.min(Math.max(0, this.fuelCapacity - this.fuel), this.wallet);
+                    if (added <= 0) return "";
+                    this.wallet -= added;
+                    this.fuel += added;
+                    this.fuelWaiting = 0;
+                    return this.silentIds ? "" : "f111f111f111f111f111";
+                }
+                case "auto_fill":
+                    this.own();
+                    return this.kept ?? { on: true, threshold_percent: 20, top_up: "", at: 0 };
+                case "set_auto_fill": {
+                    this.own();
+                    // (Kept on the device: no transaction, so no id, and nothing of the wallet's moves.)
+                    const a = args as Methods["set_auto_fill"]["args"];
+                    if (!(a.threshold_percent >= 1 && a.threshold_percent <= 100)) throw new Error("fuel is filled when below 1 to 100 percent of the top-up level");
+                    if (a.top_up !== "" && Number(a.top_up) < Math.round(this.least * 10_000)) throw new Error(`a top-up level is at least ${fixed(this.least)}: what the network says an account needs to act`);
+                    this.kept = { ...a };
+                    return null;
+                }
                 case "reserve": {
                     this.own();
                     const { bytes } = args as Methods["reserve"]["args"];

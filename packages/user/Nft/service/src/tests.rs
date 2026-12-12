@@ -327,3 +327,161 @@ fn a_pending_nft_asked_for_by_its_number_is_answered_as_the_range_query_answers(
     assert_eq!(two["data"]["userPending"]["edges"][0]["node"]["nftId"], second);
     Ok(())
 }
+
+/// One request of the query service's pql doors, with `login` (empty: as
+/// nobody): the reply's bytes.
+fn pql_door(chain: &Chain, login: &str, post: psio::graphql::Post) -> Result<Vec<u8>, String> {
+    let reply = match post {
+        psio::graphql::Post::Schema => chain.get_auth(Wrapper::SERVICE, "/pql-schema", login),
+        psio::graphql::Post::Query(body) => chain.post_auth(Wrapper::SERVICE, "/pql", HttpBody { contentType: "application/octet-stream".into(), body: body.to_vec().into() }, login),
+    }
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("status {}: {}", reply.status, String::from_utf8_lossy(&reply.body)));
+    }
+    Ok(reply.body.to_vec())
+}
+
+/// A query as `user` (nobody, for `None`), sent as pql, the only form the
+/// query service takes (psio's client compiles the text against the schema
+/// the service publishes and reads the pssz answer); and the same text
+/// POSTed to `/graphql`, which the node's virtual door answers by asking
+/// `/pql`. The two replies must be the same, word for word.
+fn asked_both_ways(chain: &Chain, user: Option<AccountNumber>, query: &str) -> serde_json::Value {
+    let login = user.map(|user| chain.login(user, Wrapper::SERVICE).unwrap()).unwrap_or_default();
+    let handlers = psibase::schema_handlers();
+    let answer = psio::graphql::Client::plain_json()
+        .graphql::<String>(query, &psio::graphql::Variables::new(), Some(&handlers), |post| pql_door(chain, &login, post))
+        .unwrap_or_else(|error| panic!("{query}: {error}"));
+    let compiled: serde_json::Value = serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{query}: {error}: {answer}"));
+    let as_text: serde_json::Value = chain.graphql_auth(Wrapper::SERVICE, query, &login).unwrap_or_else(|error| panic!("{query}: {error}"));
+    assert_eq!(as_text, compiled, "{query}");
+    compiled
+}
+
+/// The query service answers pql and nothing else: every query its plugin
+/// and other tools ask is answered from `/pql`, and the same text sent to
+/// `/graphql` gets the same answer through the node's virtual door. The
+/// service has no GraphQL code of its own.
+#[psibase::test_case(packages("Nft"))]
+fn every_query_is_answered_as_pql_and_as_text_through_the_node(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = (account!("alice"), account!("bob"));
+    for account in [alice, bob] {
+        chain.new_account(account)?;
+    }
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    b.setAutoDebit(Some(false)).get()?;
+    let first = a.mint(None).get()?;
+    let second = a.mint(None).get()?;
+    let third = a.mint(None).get()?;
+    let gone = a.mint(None).get()?;
+    a.credit(first, bob, "for you".into()).get()?;
+    a.credit(second, bob, "".into()).get()?;
+    a.burn(gone).get()?;
+    chain.finish_block();
+    chain.start_block();
+
+    assert!(
+        chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]),
+        "this test needs an http package with the virtual /graphql (http+2)"
+    );
+    let data = |user: Option<AccountNumber>, query: &str| {
+        let reply = asked_both_ways(&chain, user, query);
+        assert!(reply.get("errors").is_none(), "{query}: {reply}");
+        reply["data"].clone()
+    };
+    let json = |value: serde_json::Value| value;
+
+    // The plugin's queries, as it writes them.
+    let next = data(None, "query { firstAvailableId(begin: 1) }");
+    assert!(next["firstAvailableId"].as_u64().is_some_and(|id| id > 0), "{next}");
+    let details = data(None, &format!("query {{ nftDetails(nftId: {third}) {{ issuer {{ account }} owner {{ account }} }} }}"));
+    assert_eq!(details["nftDetails"], json(serde_json::json!({ "issuer": { "account": "alice" }, "owner": { "account": "alice" } })));
+    let pending = data(Some(bob), r#"query { userPending(user: "bob", first: 100) { edges { node { nftId credit { creditor debitor } } cursor } pageInfo { hasNextPage hasPreviousPage } } }"#);
+    let edges = pending["userPending"]["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 2, "{pending}");
+    assert_eq!(edges[0]["node"], json(serde_json::json!({ "nftId": first, "credit": { "creditor": "alice", "debitor": "bob" } })));
+    assert_eq!(pending["userPending"]["pageInfo"], json(serde_json::json!({ "hasNextPage": false, "hasPreviousPage": false })));
+    let cursor = edges[0]["cursor"].as_str().unwrap();
+    assert!(!cursor.is_empty() && cursor.bytes().all(|b| b.is_ascii_hexdigit()), "{cursor}");
+
+    // Pages of a list: forward, after a cursor, back from the end, and one
+    // row by its number (the same edge, under the same cursor).
+    let page = data(Some(bob), r#"{ userPending(user: "bob", first: 1) { edges { cursor node { user nftId } } pageInfo { hasNextPage hasPreviousPage startCursor endCursor } } }"#)["userPending"].clone();
+    assert_eq!(page["pageInfo"], json(serde_json::json!({ "hasNextPage": true, "hasPreviousPage": false, "startCursor": cursor, "endCursor": cursor })));
+    let rest = data(Some(bob), &format!(r#"{{ userPending(user: "bob", after: "{cursor}") {{ edges {{ node {{ nftId }} }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"#))["userPending"].clone();
+    assert_eq!(rest, json(serde_json::json!({ "edges": [{ "node": { "nftId": second } }], "pageInfo": { "hasNextPage": false, "hasPreviousPage": true } })));
+    let last = data(Some(bob), r#"{ userPending(user: "bob", last: 1) { edges { node { nftId } } pageInfo { hasNextPage hasPreviousPage } } }"#)["userPending"].clone();
+    assert_eq!(last, rest);
+    let one = data(Some(bob), &format!(r#"{{ userPending(user: "bob", nftId: {first}) {{ edges {{ cursor node {{ user nftId }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }} }}"#))["userPending"].clone();
+    assert_eq!(one["edges"], page["edges"]);
+    assert_eq!(one["pageInfo"], json(serde_json::json!({ "hasNextPage": false, "hasPreviousPage": false, "startCursor": cursor, "endCursor": cursor })));
+    assert!(data(Some(bob), &format!(r#"{{ userPending(user: "bob", nftId: {first}, first: 0) {{ edges {{ cursor }} }} }}"#))["userPending"]["edges"].as_array().unwrap().is_empty());
+    for bad in [
+        r#"{ userPending(user: "bob", after: "nope") { edges { cursor } } }"#.to_string(),
+        r#"{ userPending(user: "bob", first: -1) { edges { cursor } } }"#.to_string(),
+        format!(r#"{{ userPending(user: "bob", nftId: {first}, first: -1) {{ edges {{ cursor }} }} }}"#),
+        r#"{ userPending(user: "alice") { edges { cursor } } }"#.to_string(),
+        r#"{ nfts(user: "alice") { edges { cursor } } }"#.to_string(),
+    ] {
+        let refused = asked_both_ways(&chain, Some(bob), &bad);
+        assert!(refused["errors"][0]["message"].is_string() && refused["data"].to_string().len() < 40, "{bad}: {refused}");
+    }
+
+    // The other lists: what an account owns, what an issuer minted, both.
+    let owned = data(Some(alice), r#"{ nfts(user: "alice") { edges { cursor node { id issuer owner } } pageInfo { hasNextPage hasPreviousPage } } }"#);
+    assert_eq!(owned["nfts"]["edges"].as_array().unwrap().len(), 3, "{owned}");
+    assert_eq!(owned["nfts"]["edges"][0]["node"], json(serde_json::json!({ "id": first, "issuer": "alice", "owner": "alice" })));
+    for args in [r#"issuer: "alice", first: 2"#, r#"issuer: "alice", user: "alice", last: 2"#] {
+        let listed = data(Some(alice), &format!("{{ nfts({args}) {{ edges {{ node {{ id }} }} pageInfo {{ hasNextPage hasPreviousPage }} }} }}"));
+        assert_eq!(listed["nfts"]["edges"].as_array().unwrap().len(), 2, "{listed}");
+    }
+    let credits = data(Some(alice), r#"{ userCredits(user: "alice") { edges { cursor node { nftId creditor debitor } } } userDebits(user: "alice") { edges { cursor } } }"#);
+    assert_eq!(credits["userCredits"]["edges"].as_array().unwrap().len(), 2, "{credits}");
+    assert_eq!(credits["userCredits"]["edges"][0]["node"], json(serde_json::json!({ "nftId": first, "creditor": "alice", "debitor": "bob" })));
+    assert!(credits["userDebits"]["edges"].as_array().unwrap().is_empty());
+    let debits = data(Some(bob), r#"{ userDebits(user: "bob", first: 1) { edges { node { nftId } } pageInfo { hasNextPage } } }"#);
+    assert_eq!(debits["userDebits"], json(serde_json::json!({ "edges": [{ "node": { "nftId": first } }], "pageInfo": { "hasNextPage": true } })));
+
+    // One account's whole view, its setting, and one NFT's state.
+    let view = data(Some(bob), r#"{ accountView(user: "bob") { owned offers { nftId creditor debitor } autoAccept } userConf(user: "bob") { account autodebit } }"#);
+    assert_eq!(view["accountView"]["owned"], json(serde_json::json!([])));
+    assert_eq!(view["accountView"]["offers"].as_array().unwrap().len(), 2, "{view}");
+    assert_eq!(view["accountView"]["autoAccept"], false, "{view}");
+    assert_eq!(view["userConf"], json(serde_json::json!({ "account": "bob", "autodebit": false })));
+    assert!(data(Some(alice), r#"{ accountView(user: "alice") { autoAccept owned } }"#)["accountView"]["autoAccept"].is_null());
+    let status = |id: u32| data(None, &format!("{{ nftStatus(nftId: {id}) {{ state nftDetail {{ id owner {{ account authService }} issuer {{ account authService }} }} }} }}"))["nftStatus"].clone();
+    assert_eq!(status(third)["state"], "active");
+    assert_eq!(status(third)["nftDetail"]["id"], third);
+    assert!(status(third)["nftDetail"]["owner"]["authService"].is_string());
+    assert_eq!(status(gone), json(serde_json::json!({ "state": "burned", "nftDetail": null })));
+    assert_eq!(status(4_000_000), json(serde_json::json!({ "state": "available", "nftDetail": null })));
+    assert!(data(None, &format!("{{ nftDetails(nftId: {gone}) {{ id }} }}"))["nftDetails"].is_null());
+
+    // The stored history of an account's NFTs: an event's own fields
+    // beside its block, a cursor that is the event's row number.
+    let history = data(Some(alice), r#"{ ownerChanges(account: "alice", last: 20) { edges { cursor node { block { blockNum blockTime } nftId action account counterParty memo } } pageInfo { hasPreviousPage hasNextPage } } }"#);
+    let rows = history["ownerChanges"]["edges"].as_array().unwrap();
+    assert!(rows.len() >= 4, "{history}");
+    assert!(rows.iter().all(|row| row["cursor"].as_str().is_some_and(|cursor| cursor.parse::<u64>().is_ok()) && row["node"]["block"]["blockTime"].is_string() && row["node"]["account"] == "alice"), "{history}");
+    assert!(rows.iter().any(|row| row["node"]["action"] == "minted") && rows.iter().any(|row| row["node"]["action"] == "burned"), "{history}");
+    let credited = data(Some(alice), r#"{ ownerChanges(account: "alice", counterParty: "bob", first: 1) { edges { node { nftId action counterParty memo } } pageInfo { hasNextPage } } }"#);
+    assert_eq!(credited["ownerChanges"]["edges"], json(serde_json::json!([{ "node": { "nftId": first, "action": "credited", "counterParty": "bob", "memo": "for you" } }])), "{credited}");
+    assert_eq!(credited["ownerChanges"]["pageInfo"]["hasNextPage"], true, "{credited}");
+    // (Narrowed by `nftId` the answer is the same through both doors; on
+    // this chain it is empty, as it was before this service answered pql:
+    // the filter is the events reader's, not looked at here.)
+    data(Some(alice), &format!(r#"{{ ownerChanges(account: "alice", nftId: {first}) {{ edges {{ node {{ nftId action }} }} }} }}"#));
+
+    // The doors: the schema and pql, and nothing of GraphQL of its own.
+    let schema = chain.get(Wrapper::SERVICE, "/pql-schema")?;
+    assert_eq!((schema.status, schema.contentType.as_str()), (200, "application/octet-stream"));
+    let sdl = String::from_utf8_lossy(&chain.get(Wrapper::SERVICE, "/graphql")?.body).to_string();
+    for field in ["ownerChanges(", "accountView(", "nfts(", "userConf(", "userPending(", "firstAvailableId(", "nftDetails(", "nftStatus(", "userCredits(", "userDebits(", "type NftConnection", "type UserPendingConnection", "type CreditRecordConnection", "type OwnerChangeEventWithBlockContextConnection"] {
+        assert!(sdl.contains(field), "{field}: {sdl}");
+    }
+    let graphiql = chain.get(Wrapper::SERVICE, "/graphiql.html")?;
+    assert!(graphiql.status != 200 || !String::from_utf8_lossy(&graphiql.body).contains("GraphiQL"), "no GraphiQL page is served");
+    Ok(())
+}

@@ -1,0 +1,8 @@
+{
+    "name": "App Store",
+    "summary": "The apps of this network: find one, read about it, add it.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/AppStore"
+    }
+}

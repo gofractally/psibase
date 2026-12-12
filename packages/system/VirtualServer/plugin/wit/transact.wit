@@ -3,13 +3,9 @@ package virtual-server:plugin;
 interface transact {
     use host:types/types.{error};
 
-    /// Fills the specified user's gas tank, if:
-    /// * the user is logged-in
-    /// * the user has a non-zero system-token balance
-    /// * the user is configured for auto-filling
-    /// * the user is low enough on resources to need it
-    ///
-    /// When the user has no system-token balance, this is a no-op so no refill
-    /// actions are injected into the transaction.
+    /// Adds nothing. Auto-fill is the user's own setting on the device,
+    /// kept and acted on by the resource app's client plugin (`top_up`).
+    /// Kept only because the legacy `transact` plugin calls it; the two are
+    /// removed together.
     auto-fill-gas-tank: func(account: string) -> result<_, error>;
 }

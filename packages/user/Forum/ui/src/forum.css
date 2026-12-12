@@ -1,0 +1,101 @@
+/* The shared theme (neutral, dark by default), and the few things of a forum it has no token for. */
+@import "../../../../shared-ui/styles/globals.css";
+
+:root {
+    --link: oklch(0.5 0.17 255);
+    --like: oklch(0.6 0.22 15);
+    --new: oklch(0.58 0.17 250);
+    --ok: oklch(0.55 0.14 150);
+    --warn: oklch(0.62 0.15 70);
+}
+.dark {
+    --link: oklch(0.75 0.13 250);
+    --like: oklch(0.7 0.19 15);
+    --new: oklch(0.7 0.14 250);
+    --ok: oklch(0.72 0.15 150);
+    --warn: oklch(0.78 0.14 80);
+}
+@theme inline {
+    --color-link: var(--link);
+    --color-like: var(--like);
+    --color-new: var(--new);
+    --color-ok: var(--ok);
+    --color-warn: var(--warn);
+}
+
+html {
+    font-size: 14px;
+}
+
+/* A phone: what is read is 17 pt (a post's text; a topic's title in the list says the same in its own class). */
+@media (max-width: 767px) {
+    .md {
+        font-size: 17px !important;
+    }
+}
+
+/* A post's text (components/markdown.tsx). */
+.md {
+    font-size: 15px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.md p {
+    margin: 0.55em 0;
+}
+.md ul,
+.md ol {
+    margin: 0.5em 0;
+    padding-left: 1.4em;
+}
+.md ul {
+    list-style: disc;
+}
+.md ol {
+    list-style: decimal;
+}
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+    margin: 0.9em 0 0.3em;
+    font-weight: 650;
+    line-height: 1.3;
+}
+.md h3[data-level="1"] {
+    font-size: 1.3em;
+}
+.md h3 {
+    font-size: 1.15em;
+}
+.md h4 {
+    font-size: 1.05em;
+}
+.md code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.88em;
+    background: var(--muted);
+    padding: 1px 5px;
+    border-radius: 5px;
+}
+.md pre {
+    background: var(--muted);
+    padding: 10px 12px;
+    border-radius: 8px;
+    overflow: auto;
+    margin: 0.6em 0;
+}
+.md pre code {
+    background: none;
+    padding: 0;
+}
+.md blockquote {
+    margin: 0.6em 0;
+    padding: 2px 12px;
+    border-left: 3px solid var(--ring);
+    color: var(--muted-foreground);
+}
+.md a {
+    color: var(--link);
+    text-decoration: underline;
+}

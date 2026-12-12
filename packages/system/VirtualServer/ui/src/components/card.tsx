@@ -1,8 +1,16 @@
 import type { ReactNode } from "react";
 
-/** A panel of the page: a title, what it is measured in, and its content. */
-export const Card = ({ id, title, sub, children }: { id: string; title: string; sub?: string; children: ReactNode }) => (
-    <section className="bg-card text-card-foreground min-w-0 rounded-lg border p-3" data-testid={id} aria-label={title}>
+/**
+ * A panel of the page: a title, what it is measured in, and its content. `anchor`: the panel has an address within
+ * the page (`#<anchor>`), and can take the focus when the page is opened at it.
+ */
+export const Card = ({ id, title, sub, anchor, children }: { id: string; title: string; sub?: string; anchor?: string; children: ReactNode }) => (
+    <section
+        className={`bg-card text-card-foreground min-w-0 rounded-lg border p-3${anchor ? " rs-anchor" : ""}`}
+        data-testid={id}
+        aria-label={title}
+        {...(anchor ? { id: anchor, tabIndex: -1 } : {})}
+    >
         <header className="mb-1 flex flex-wrap items-baseline gap-x-2">
             <h2 className="text-sm font-semibold">{title}</h2>
             {sub && <span className="text-muted-foreground text-xs">{sub}</span>}

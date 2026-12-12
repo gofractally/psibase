@@ -30,6 +30,7 @@ clpsi -a https://<network> ipfs        # your files, full screen (sign in first:
 | `x` | unpin; the storage released and the refund are shown first |
 | `l` | the link to the file or folder, by path and by content |
 | `g` | look at another account's files (`@name`): read-only |
+| `a` | the apps that keep files for you (their folder is `apps/<app>`): what each uses of its quota; `x` stops one (its files stay), `a` allows it again |
 | `Tab` | the uploads in progress: `Enter` continues one that failed, `x` cancels it |
 
 **Choosing files of this computer.** The app never sees a path: clpsi shows its own chooser
@@ -62,3 +63,59 @@ Against a live node: `live/boot.sh` boots one, and `live/terminal.py <build> <ch
 Built with the package: `/client/client-plugin.wasm` (`client-plugin/`) and `/cli/cli.wasm`
 (`cli-view/`). Tests with no chain: `cargo test -p ipfs-client-plugin -p ipfs-cli-view --target
 <host triple>` in `packages/user` (ctest: `Ipfs-client-tests`).
+
+## An app's folder in a user's files (2026-12-11)
+
+An app keeps files for a user in the user's own files, in a folder of its own:
+`@<user>/apps/<app>/…` (the design book's Files page, IP-R15 to R17). The user's own hand
+is not held by any of this: `/apps` is a folder of theirs like any other.
+
+**On chain** (`service/src/apps.rs`; three tables, all new, nothing older is touched):
+
+| Table | Row | Meaning |
+|---|---|---|
+| `AppGrant` | `{user, app, quota}` | the user lets `app` store up to `quota` bytes under `/apps/<app>` |
+| `AppDefault` | `{app, quota}` | what a BUNDLED app has for every user who has not said otherwise (at most 1 MiB; set by this service's own account only) |
+| `AppEnded` | `{user, app}` | the user ended an app's default |
+
+| Action | Sender | |
+|---|---|---|
+| `grant(app, quota)` | the user | gives or changes the quota (0 < quota ≤ 1 TiB) |
+| `revoke(app)` | the user | ends it (a default too); the files stay until the user removes them |
+| `setAppPath(app, path, id)` | the user | puts stored content `id` at `/apps/<app>/<path>`, making the folders above it; empty `id` removes. Refused without a grant, and where the folder would then hold more than the quota and more than before |
+| `setDefault(app, quota)` | `ipfs` | the network's default for a bundled app (0 removes it) |
+
+`setAppPath` is sent by the USER, like every write of their files; that it names the app is
+what lets a client's host sign it for THAT app's page with no question (below).
+
+**Queries** (`query-service/src/apps.rs`): the query service's first pql fields, published
+at `/pql-schema` beside the older GraphQL (not migrated yet; a client's host and the node's
+`/graphql` take a text the schema lacks to the older door): `appFolder(user, app)` and
+`appFolders(user)` → `{app, granted, quota, used, byDefault, ended}`. A grant is public,
+like the files.
+
+**The client plugin** (`ipfs.apps`, `client-plugin/src/apps.rs`). For ANOTHER APP'S PLUGIN
+(the caller is the app: the broker's stamp, never an argument): `app_request(tier, bytes)`,
+`app_usage(tier)`, `app_list(path)`, `app_read(path)`, `app_write(path, bytes)`,
+`app_remove(path)`, `app_read_of(account, path)`. A path is inside the app's folder (`.`
+and `..` are refused). With no grant, `app_request` and `app_write` put ONE question to the
+user in this app's own page (`/approve.html`: who asks, for how much, an amount the user can
+change) and answer `needs-user`; a refusal is kept and not asked again. With a grant a
+write is one transaction (`putChunks` if the bytes are new, `setAppPath`), sent under the
+grant: no question. For this app's OWN PAGE: `app_folders`, `app_set_quota`, `app_end(app,
+delete)`, and the two calls of the approval page.
+
+**The page**: "Apps" under the user's own files: each app, what it uses of its quota,
+"Change quota", "Stop", "Stop and delete its files", "Allow again".
+
+**Decided here, and open** (the book's IP-O22 to O26 are not settled by this):
+- A file of an app's folder is ONE chunk (at most 1,048,576 bytes), kept in the tier every
+  node has (a transaction can check it is stored), in ONE transaction. `tier` is in the
+  calls and only `files` (0) is taken; `x-files` is refused for now.
+- THE DEFAULT (IP-O26): no size below which an app need not ask. Instead a bundled app has
+  a small default the user can see and end: today the dock (`home`), 64 KiB, set by this
+  package's install. A PROPOSAL, not the owner's decision.
+- The book's `setAppPath` has no removal and does not make folders; here an empty id
+  removes and the folders above the file are made, so that an app's write is one action.
+- An ended app's files stay and still count as the user's storage; "Stop and delete" removes
+  the folder in the same transaction.

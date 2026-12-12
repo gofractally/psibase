@@ -1,0 +1,127 @@
+<!doctype html>
+<!--
+    Files' approval page:
+    https://ipfs.<root>/approve.html?request=<id>&user=<account>
+
+    Another app's plugin asked Files' plugin for a folder in the user's
+    files (`app_request`, ../client-plugin/api/src/apps.rs) and the user has
+    not said whether that app may keep files for them. In the dock
+    (home.<root>) the dock puts THIS page on top of the app that asked
+    (packages/user/Supervisor/DOCK-APPS.md, section 6); an app on a host of
+    its own sends the user here. The address carries the id of the request
+    and the account it was made as (a hint) and nothing else: who asks and
+    for how much are read from the record Files' own plugin kept
+    (`grant_request`).
+
+    ONE QUESTION, ONE AMOUNT, TWO BUTTONS, ONE PRESS. The amount starts as
+    what the app asked for and the person may give another. The page tells
+    the plugin the answer (`grant_answer`) and then does nothing: the
+    plugin tells the host the request is decided, the dock takes this
+    frame away, and the call that waited is answered. Either answer is
+    kept and is not asked for again.
+
+    It is a view of the client plugin and nothing else: no credential, no
+    request of its own. Everything for the first paint is in this file.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Allow · Files</title>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Cpath d='M7 11a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z' fill='%23fff'/%3E%3C/svg%3E" />
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+        <style>
+            :root {
+                --bg: #f5f6f8;
+                --panel: #ffffff;
+                --ink: #151922;
+                --muted: #5b6474;
+                --line: #e2e5eb;
+                --accent: #3b5bdb;
+                --accent-ink: #ffffff;
+                --bad: #b42318;
+            }
+            @media (prefers-color-scheme: dark) {
+                :root {
+                    --bg: #0f1115;
+                    --panel: #181b21;
+                    --ink: #eceef2;
+                    --muted: #9aa3b2;
+                    --line: #272b33;
+                    --accent: #7c93ff;
+                    --accent-ink: #0f1115;
+                    --bad: #ff8a7a;
+                }
+            }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+            main { max-width: 30rem; margin: 0 auto; padding: 1.25rem 1rem 2rem; }
+            section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 1.25rem 1.1rem 1.3rem; }
+            h1 { font-size: 1.05rem; font-weight: 500; color: var(--muted); margin: 0; }
+            /* Who is asking: the largest thing on the page. */
+            #asker { font-size: min(2.1rem, 7vw); line-height: 1.15; font-weight: 700; margin: 0.1rem 0 0; }
+            .account-name { color: var(--accent); font-weight: 650; white-space: nowrap; }
+            #asks { font-size: 1.1rem; margin: 1rem 0 0.2rem; }
+            .note { color: var(--muted); font-size: 0.92rem; margin: 0.3rem 0 0; }
+            .actions { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.2rem; }
+            button, a.button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0.7rem 1rem; cursor: pointer; text-align: center; text-decoration: none; display: block; width: 100%; }
+            button.primary, a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+            button:disabled { opacity: 0.55; cursor: default; }
+            #status { min-height: 1.4rem; margin-top: 0.6rem; font-size: 0.92rem; color: var(--muted); }
+            #status.bad { color: var(--bad); }
+            .amount { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 1rem; }
+            .amount label { flex-basis: 100%; font-size: 0.92rem; color: var(--muted); }
+            input, select { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 0.55rem 0.7rem; }
+            input { width: 8rem; font-variant-numeric: tabular-nums; }
+            .title { font-size: 1.3rem; font-weight: 650; margin: 0 0 0.4rem; }
+            [hidden] { display: none !important; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <!-- Before the plugin has answered. -->
+            <section id="wait" aria-live="polite">
+                <p class="title">One moment</p>
+                <p class="note">Reading what was asked.</p>
+            </section>
+
+            <!-- The question. -->
+            <section id="decide" hidden aria-labelledby="asker">
+                <h1>This app asks to keep files for you</h1>
+                <p id="asker" data-testid="approve-asker"></p>
+                <p id="asks" data-testid="approve-asks"></p>
+                <p class="note" id="meaning"></p>
+                <p class="note" id="also" hidden></p>
+                <div class="amount">
+                    <label for="amount">It may keep up to</label>
+                    <input id="amount" data-testid="approve-amount" type="number" inputmode="numeric" min="1" step="1" />
+                    <select id="unit" data-testid="approve-unit" aria-label="Unit">
+                        <option value="KB">KB</option>
+                        <option value="MB">MB</option>
+                    </select>
+                </div>
+                <div class="actions">
+                    <button class="primary" id="allow" data-testid="approve-yes"></button>
+                    <button id="decline" data-testid="approve-no">Don't allow</button>
+                </div>
+                <p class="note">You are asked once. Either answer is kept, and you can change it in Files at any time.</p>
+                <p id="status" role="status" aria-live="polite"></p>
+            </section>
+
+            <!-- Everything else: one title, a few words, at most one way on. -->
+            <section id="other" hidden aria-live="polite">
+                <p class="title" id="other-title" data-testid="approve-title"></p>
+                <p class="note" id="other-text"></p>
+                <div class="actions">
+                    <button class="primary" id="other-act" hidden></button>
+                    <a class="button" id="other-link" hidden></a>
+                </div>
+            </section>
+        </main>
+        <script type="module" src="/src/approve.ts"></script>
+    </body>
+</html>

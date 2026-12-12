@@ -4,7 +4,7 @@ import { scryptAsync } from "@noble/hashes/scrypt";
 import { bytesToHex, hexToBytes, utf8ToBytes } from "@noble/hashes/utils";
 
 import { ERASABLE, IMPORTED, Keys, cleanPhrase } from "./core";
-import { stateKey } from "./derive";
+import { portableWrapKey, serviceSecret, settingsKey, stateKey } from "./derive";
 import * as store from "./store";
 
 /** The host of the network: this page's host without its first label. */
@@ -132,6 +132,15 @@ export const openWith = async (
      * the account may have come to exist since (passkey/page.ts `create`).
      */
     startAgain = forNewAccount,
+    /**
+     * P: the vault secret from this passkey (account-keys.ts
+     * `vaultSecretOf`), made with the wrap key while the prompt was up.
+     * A vault made here has it as its V; a vault that has another V keeps
+     * it beside (the first one given, and no later one). The caller wipes
+     * it. None (a caller from before 2026-12-10, a test): as it was, a V
+     * made at random.
+     */
+    derived?: Uint8Array,
 ): Promise<"created" | "restored" | "unlocked"> => {
     const id = await idOf(account);
     let record = await store.load(id);
@@ -142,8 +151,10 @@ export const openWith = async (
     let v: Uint8Array | undefined;
     if (!record) {
         const restoring = forNewAccount ? undefined : await store.takeRestore(id);
-        v = restoring?.v ?? crypto.getRandomValues(new Uint8Array(32));
-        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount);
+        // V COMES FROM THE PASSKEY (2026-12-10): P. A backup file's V is the vault it was saved from, whatever
+        // made that one.
+        v = restoring?.v ?? (derived ? Uint8Array.from(derived) : crypto.getRandomValues(new Uint8Array(32)));
+        await store.create(id, await store.wrap(id, key, credentialId, v), restoring?.state, forNewAccount, !!derived && same(v, derived));
         outcome = restoring ? "restored" : "created";
     } else {
         for (const wrapper of record.wrappers) {
@@ -172,11 +183,103 @@ export const openWith = async (
             v = open;
         }
     }
+    // A VAULT WHOSE V IS NOT P (made before 2026-12-10, or from a backup file of one) keeps P beside its V, the
+    // first time the passkey is used here: everything that hung off V stays as it was, and what is to be the same
+    // on every device (the settings key) comes from P. Kept once: a later passkey's P does not take its place.
+    // (Keeping P never stops a vault from opening: if it cannot be kept now, it is at the passkey's next use.)
+    if (derived) {
+        try {
+            if (same(v, derived)) await store.markRooted(id);
+            else await store.keepPortable(id, portableWrapKey(v, { chainId: await chainId(), account }), derived);
+        } catch {
+            // Not kept this time.
+        }
+    }
     if (!forNewAccount) await store.confirm(id);
     await store.remember(id, v);
     v.fill(0);
     if (fresh) await store.markProved(id);
     return outcome;
+};
+
+const same = (a: Uint8Array, b: Uint8Array) => {
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+    return diff === 0;
+};
+
+/**
+ * THE SETTINGS KEY of `account` in `app`, given the vault's V (the caller's,
+ * and the caller wipes it): from P, the vault secret from the passkey, so
+ * that it is the same on every device that has the passkey. Undefined: this
+ * vault's V is not P and the passkey has not been used in this browser since
+ * 2026-12-10, so P is not here yet. NOTHING IS MADE FROM A V THAT IS NOT P:
+ * a key that would change the next time the passkey is used is worse than
+ * none.
+ */
+export const settingsKeyOf = async (account: string, app: string, v: Uint8Array): Promise<Uint8Array | undefined> => {
+    const scope = { chainId: await chainId(), account };
+    const id = await idOf(account);
+    const p = await store.portableOf(id, v, portableWrapKey(v, scope));
+    if (!p) return undefined;
+    const ps = serviceSecret(p, scope, app);
+    p.fill(0);
+    try {
+        return settingsKey(ps, scope, app);
+    } finally {
+        ps.fill(0);
+    }
+};
+
+// ------------------------------------------------- an app's data, sealed
+//
+// ALL ENCRYPTION AND DECRYPTION IS DONE HERE AND THE RESULT PASSED BACK (the
+// owner, 2026-12-10): an app sends bytes and is given the sealed bytes, sends
+// sealed bytes and is given the bytes; the key (the app's settings key, from
+// P) never leaves this origin. What is sealed is bound to the network, the
+// account, the app and a name of the app's own (the additional data), so a
+// file is good only where it was made for: another app's, another account's
+// or another name's does not open. The sealed bytes are pjson:
+// `{"v":1,"alg":"A256GCM","nonce":"<24 hex>","data":"<hex>"}`.
+
+/** The most that is sealed or opened in one call: settings, not files. */
+export const MAX_SEAL = 256 * 1024;
+const SEAL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const sealAad = (chainHex: string, account: string, app: string, name: string) => utf8ToBytes(`psibase/vault/app-data/v1\n${chainHex}:${account}\n${app}\n${name}`);
+const sealKey = (key: Uint8Array, use: KeyUsage) => crypto.subtle.importKey("raw", key as BufferSource, "AES-GCM", false, [use]);
+const checkSeal = (name: string, bytes: Uint8Array, most: number) => {
+    if (typeof name !== "string" || !SEAL_NAME.test(name)) throw new Error("That is not a name for sealed data.");
+    if (!(bytes instanceof Uint8Array) || bytes.length > most) throw new Error("That is more than is sealed at once.");
+};
+
+/** `plain`, sealed under `key` (the app's settings key: the caller's, and the caller wipes it) for this account, app and name. */
+export const sealBytes = async (key: Uint8Array, account: string, app: string, name: string, plain: Uint8Array): Promise<Uint8Array> => {
+    checkSeal(name, plain, MAX_SEAL);
+    const nonce = crypto.getRandomValues(new Uint8Array(12));
+    const aad = sealAad(bytesToHex(await chainId()), account, app, name);
+    const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData: aad as BufferSource }, await sealKey(key, "encrypt"), plain as BufferSource));
+    return utf8ToBytes(JSON.stringify({ v: 1, alg: "A256GCM", nonce: bytesToHex(nonce), data: bytesToHex(data) }));
+};
+
+/** What `sealBytes` sealed. Throws where it was not sealed under this key for this account, app and name, or was changed. */
+export const openBytes = async (key: Uint8Array, account: string, app: string, name: string, sealed: Uint8Array): Promise<Uint8Array> => {
+    // (Hex and the wrapping: a little over twice the bytes.)
+    checkSeal(name, sealed, 2 * MAX_SEAL + 256);
+    let file: { v?: unknown; alg?: unknown; nonce?: unknown; data?: unknown } | null;
+    try {
+        file = JSON.parse(new TextDecoder().decode(sealed));
+    } catch {
+        file = null;
+    }
+    if (!file || file.v !== 1 || file.alg !== "A256GCM" || typeof file.nonce !== "string" || !/^[0-9a-f]{24}$/.test(file.nonce) || typeof file.data !== "string" || !/^([0-9a-f]{2})+$/.test(file.data))
+        throw new Error("That is not sealed data of this vault's.");
+    const aad = sealAad(bytesToHex(await chainId()), account, app, name);
+    try {
+        return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: hexToBytes(file.nonce) as BufferSource, additionalData: aad as BufferSource }, await sealKey(key, "decrypt"), hexToBytes(file.data) as BufferSource));
+    } catch {
+        throw new Error("That was not sealed for this app and account, or it was changed.");
+    }
 };
 
 /** Whether the passkey was used just now for the vault's page. */

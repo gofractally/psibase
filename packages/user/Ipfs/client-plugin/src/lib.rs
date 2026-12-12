@@ -19,6 +19,7 @@
 
 pub use ipfs_client_api as api;
 
+pub mod apps;
 mod local;
 mod node;
 
@@ -828,12 +829,16 @@ impl ApiHandler for Files {
 }
 
 psibase_client_plugin::export! {
-    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag],
-    tables: [EntryRow, UploadRow, UploadChunks],
+    interfaces: [api::api::Tag, api::events::api::Tag, api::local::api::Tag, api::local::events::api::Tag, api::apps::api::Tag, api::apps::events::api::Tag],
+    tables: [EntryRow, UploadRow, UploadChunks, apps::GrantAsked, apps::GrantDeclined],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         match api::api_dispatch(&Files, &m.method, &m.body).await {
             // The files of the device, through the host; the commands.
-            Err(error) if error.is_unknown_method() => api::local::api_dispatch(&local::Local, &m.method, &m.body).await,
+            Err(error) if error.is_unknown_method() => match api::local::api_dispatch(&local::Local, &m.method, &m.body).await {
+                // An app's folder: what another app's plugin asks, and the Apps list.
+                Err(error) if error.is_unknown_method() => api::apps::api_dispatch(&apps::Apps, &m.method, &m.body).await,
+                answer => answer,
+            },
             answer => answer,
         }
     },

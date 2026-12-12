@@ -1,3 +1,5 @@
+// Amounts as Favor keeps them: exact, with eight decimal places, written as
+// decimal text. Nothing here is a floating-point number.
 export const SCALE = 100000000n;
 export const MAX = 9000000000000000n;
 export function readUnits(value) {
@@ -27,37 +29,19 @@ export function display(value, minimum = 2) {
 }
 export function ppm(value) {
     if (!/^\d+(?:\.\d{1,4})?$/.test(value))
-        throw new Error("Enter a fee with up to 4 decimal places.");
+        throw new Error("Enter a part with up to 4 decimal places, such as 1 or 0.25.");
     const result = units(value) / 10000n;
-    if (result > 1000000n) throw new Error("The fee must be between 0% and 100%.");
+    if (result > 1000000n) throw new Error("The part you keep is between 0% and 100%.");
     return Number(result);
 }
 export function percent(value) {
     return decimal(BigInt(value) * 10000n);
 }
 export function symbol(value) {
-    if (!/^[A-Z]{2,12}$/.test(value)) throw new Error("Use 2–12 uppercase letters for the symbol.");
+    if (!/^[A-Z]{2,12}$/.test(value)) throw new Error("A denomination is 2 to 12 upper-case letters, such as PSI or HOURS.");
     return value;
 }
 export function positive(value) {
     if (units(value) <= 0n) throw new Error("Enter an amount greater than zero.");
     return value;
-}
-export function paymentLink(origin, data) {
-    const params = new URLSearchParams(data);
-    const url = new URL(origin);
-    url.pathname = "/";
-    url.hash = `pay?${params}`;
-    return url.toString();
-}
-export function readPaymentLink(hash) {
-    if (!hash.startsWith("#pay?")) return null;
-    const params = new URLSearchParams(hash.slice(5));
-    return {
-        to: params.get("to") || "",
-        symbol: params.get("symbol") || "USD",
-        amount: params.get("amount") || "",
-        request: params.get("request") || "",
-        note: params.get("note") || "",
-    };
 }

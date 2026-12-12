@@ -8,8 +8,7 @@
 //! Nothing here can be sorted or filtered by anything else: that would be
 //! a read of the whole list.
 
-use async_graphql::connection::{Connection, Edge};
-use async_graphql::OutputType;
+use psio::graphql::Connection;
 use core::ops::Bound;
 use psibase::AccountNumber;
 use tokens_core::ledger::{RowKey, Rows, Slice};
@@ -76,21 +75,16 @@ pub fn slice<K: Ord + Copy>(
 /// A page as a connection. Rows are in the list's order whichever end
 /// they were taken from. "More" on the side the page was not read toward
 /// is told by whether a cursor was given on that side.
-pub fn connection<K, T, N: OutputType>(
+pub fn connection<K, T, N>(
     rows: Rows<K, T>,
     from_end: bool,
     had_after: bool,
     had_before: bool,
     cursor: impl Fn(&K) -> String,
     node: impl Fn(K, T) -> N,
-) -> Connection<String, N> {
+) -> Connection<N> {
     let (previous, next) = if from_end { (rows.more, had_before) } else { (had_after, rows.more) };
-    let mut connection = Connection::new(previous, next);
-    connection.edges.extend(rows.rows.into_iter().map(|(key, row)| {
-        let at = cursor(&key);
-        Edge::new(at, node(key, row))
-    }));
-    connection
+    Connection::new(rows.rows.into_iter().map(|(key, row)| (cursor(&key), node(key, row))), previous, next)
 }
 
 // ---- cursors: a row's key, as text ----

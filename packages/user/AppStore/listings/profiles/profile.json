@@ -1,0 +1,8 @@
+{
+    "name": "Profile",
+    "summary": "Your name and a few words about you, as other accounts see them.",
+    "category": "social",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Profiles"
+    }
+}

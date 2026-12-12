@@ -1401,6 +1401,34 @@ fn what_was_set_aside_is_taken_back_from_the_same_address() {
     assert_ne!(set_aside, escrow_to_set_aside("alice", "bob", 17, ticket, None).unwrap().0);
 }
 
+/// THE FIRST FUEL an account was given is the oldest movement of its fuel
+/// address: asked with `first: 1` of the address the billing service
+/// holds it at, and taken only where that row is a movement INTO it.
+#[test]
+fn the_first_fuel_is_the_oldest_movement_into_the_accounts_fuel() {
+    let query = first_fuel_query("bob", 1).unwrap();
+    assert!(query.contains(r#"history(trustee: "vserver", beneficiary: "bob", kind: 31, tag: "", user: "bob", first: 1, tokenId: 1)"#), "{query}");
+    assert!(!query.contains("last:"), "{query}");
+    assert!(first_fuel_query("bob", 0).is_err());
+    assert!(first_fuel_query("Not An Account", 1).is_err());
+    let row = |c: &str, d: &str, to_kind: u8, token: u32| {
+        format!(
+            r#"{{"data":{{"history":{{"edges":[{{"cursor":"7","node":{{"block":null,"tokenId":{token},"a":"invite","b":"alice","c":"{c}","d":"{d}","fromKind":16,"toKind":{to_kind},"fromTag":"","toTag":"","amount":"1000000","flags":0,"memo":"","by":"invite"}}}}],"pageInfo":{{"hasPreviousPage":false}}}},"headBlock":9}}}}"#
+        )
+    };
+    assert_eq!(first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 1), "bob", 1).unwrap(), Some(1_000_000));
+    // Not into the fuel, not this account's, not this token: nothing.
+    assert_eq!(first_fuel_from_json(&row("vserver", "bob", 0, 1), "bob", 1).unwrap(), None);
+    assert_eq!(first_fuel_from_json(&row("vserver", "carol", FUEL_KIND, 1), "bob", 1).unwrap(), None);
+    assert_eq!(first_fuel_from_json(&row("exchange", "bob", FUEL_KIND, 1), "bob", 1).unwrap(), None);
+    assert_eq!(first_fuel_from_json(&row("vserver", "bob", FUEL_KIND, 3), "bob", 1).unwrap(), None);
+    // No movement kept: nothing, and no error.
+    let none = r#"{"data":{"history":{"edges":[],"pageInfo":{"hasPreviousPage":false}},"headBlock":9}}"#;
+    assert_eq!(first_fuel_from_json(none, "bob", 1).unwrap(), None);
+    // A refusal is a refusal.
+    assert!(first_fuel_from_json(r#"{"errors":[{"message":"the index is being built"}]}"#, "bob", 1).is_err());
+}
+
 #[test]
 fn a_tokens_totals_are_written_from_their_digits_with_the_tokens_places() {
     assert!(token_stats_query(7).contains("tokenStats(tokenId: 7)") && token_stats_query(7).contains("token(tokenId: 7) { precision }"));

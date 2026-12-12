@@ -1,0 +1,379 @@
+//! The one module of query text and answer parsing: what is asked of
+//! `favor`'s query service, and what its answers are in the interface's
+//! types. Nothing else in the plugin, and nothing in a view, knows what an
+//! answer looks like. It needs no host (the service's chain tests compile
+//! this file and send exactly this text).
+//!
+//! Every list is the service's connection, passed through: its cursors and
+//! its page info are the service's own, never made here. The one list the
+//! service keeps oldest first and a view shows newest first (the history)
+//! is asked for from its end and turned over ([`newest_first`]).
+
+use crate::api;
+use psibase_client_plugin::{Connection, Edge, Error, Page, PageInfo, Result};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Value;
+
+/// A string as GraphQL text takes it.
+pub fn quoted(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// The page as a field's arguments, each preceded by a comma: exactly what
+/// the caller gave. With none given the service answers its first page.
+pub fn page_args(page: &Page) -> String {
+    let mut out = String::new();
+    if let Some(first) = page.first {
+        out.push_str(&format!(", first: {}", first.min(i32::MAX as u32)));
+    }
+    if let Some(after) = &page.after {
+        out.push_str(&format!(", after: {}", quoted(after)));
+    }
+    if let Some(last) = page.last {
+        out.push_str(&format!(", last: {}", last.min(i32::MAX as u32)));
+    }
+    if let Some(before) = &page.before {
+        out.push_str(&format!(", before: {}", quoted(before)));
+    }
+    out
+}
+
+/// The rows of a page when the list that is turned over is asked for with no size.
+pub const DEFAULT_ROWS: u32 = 25;
+
+/// The page to ask the service for, of a list it keeps OLDEST first, when
+/// the caller pages it NEWEST first: the caller's `first`/`after` (the
+/// newest, then older) are the service's `last`/`before`, and the other
+/// way round. The answer is then turned over with [`newest_first`].
+pub fn from_the_end(page: &Page) -> Page {
+    let mut asked = Page { first: page.last, after: page.before.clone(), last: page.first, before: page.after.clone() };
+    if asked.first.is_none() && asked.last.is_none() {
+        asked.last = Some(DEFAULT_ROWS);
+    }
+    asked
+}
+
+/// A page read with [`from_the_end`], in the caller's order: the rows
+/// reversed, each with the cursor the service gave it; "next" is older
+/// (the service's "previous"), and the page's start is the service's end.
+pub fn newest_first<T>(mut page: Connection<T>) -> Connection<T> {
+    page.edges.reverse();
+    let info = page.page_info;
+    page.page_info = PageInfo {
+        has_next_page: info.has_previous_page,
+        has_previous_page: info.has_next_page,
+        start_cursor: info.end_cursor,
+        end_cursor: info.start_cursor,
+    };
+    page
+}
+
+pub const TIE: &str = "peer symbol shownToYou shownByYou youExtend theyExtend canFlowToYou canFlowToThem yourFeePpm theirFeePpm yourForwarding theirForwarding";
+pub const ENTRY: &str = "id kind symbol peer amount from to received sent earned memo time";
+pub const REQUEST: &str = "hash symbol amount expiresAt from used revoked";
+pub const SETTINGS: &str = "requestOnly routingReady serverTime";
+pub const QUOTE: &str = "payee symbol amount fee total expiresAt reference encodedRoute";
+
+/// What is selected of a connection whose rows are `row`.
+pub fn connection(row: &str) -> String {
+    format!("{{ edges {{ cursor node {{ {row} }} }} pageInfo {{ hasNextPage hasPreviousPage startCursor endCursor }} }}")
+}
+
+/// A connection field as query text: `name(<page>) { ... }`.
+pub fn paged(name: &str, page: &Page, row: &str) -> String {
+    let args = page_args(page);
+    let args = args.trim_start_matches(", ");
+    if args.is_empty() {
+        format!("{name} {}", connection(row))
+    } else {
+        format!("{name}({args}) {}", connection(row))
+    }
+}
+
+// ---------------------------------------------------------------------
+// The fields, as query text
+
+pub fn people(page: &Page) -> String {
+    paged("people", page, TIE)
+}
+
+pub fn tie(peer: &str, symbol: &str) -> String {
+    format!("tie(peer: {}, symbol: {}) {{ {TIE} }}", quoted(peer), quoted(symbol))
+}
+
+pub fn settings() -> String {
+    format!("settings {{ {SETTINGS} }}")
+}
+
+/// The history, the caller's page turned to the service's order.
+pub fn history(page: &Page) -> String {
+    paged("history", &from_the_end(page), ENTRY)
+}
+
+pub fn requests(page: &Page) -> String {
+    paged("requests", page, REQUEST)
+}
+
+pub fn quote(payee: &str, symbol: &str, amount: &str, reference: &str, request_secret: &str) -> String {
+    let secret = if request_secret.is_empty() { String::new() } else { format!(", requestSecret: {}", quoted(request_secret)) };
+    format!("quote(payee: {}, symbol: {}, amount: {}, reference: {}{secret}) {{ {QUOTE} }}", quoted(payee), quoted(symbol), quoted(amount), quoted(reference))
+}
+
+/// A whole query of these fields.
+pub fn query(fields: &str) -> String {
+    format!("query {{ {fields} }}")
+}
+
+// ---------------------------------------------------------------------
+// The answers
+
+/// The data of a GraphQL answer (`{"data":…,"errors":[{"message":…}]}`).
+/// A field the service could not answer is the failure of the query, in
+/// the service's words.
+pub fn data(answer: &[u8]) -> Result<Value> {
+    let mut answer: Value = serde_json::from_slice(answer).map_err(|e| Error::new(format!("the favor service's answer: {e}")))?;
+    let refusal = answer
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        .map(|error| error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string));
+    let data = answer.get_mut("data").map_or(Value::Null, Value::take);
+    match refusal {
+        Some(message) => Err(Error::new(message)),
+        None if data.is_null() => Err(Error::new("the favor service gave no answer")),
+        None => Ok(data),
+    }
+}
+
+/// One field of the data, as `T`.
+pub fn field<T: DeserializeOwned>(data: &Value, name: &str) -> Result<T> {
+    let value = data.get(name).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(value).map_err(|e| Error::new(format!("the favor service's answer, {name}: {e}")))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoRow {
+    has_next_page: bool,
+    has_previous_page: bool,
+    start_cursor: Option<String>,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EdgeRow<T> {
+    cursor: String,
+    node: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionRow<T> {
+    edges: Vec<EdgeRow<T>>,
+    page_info: InfoRow,
+}
+
+/// One connection of the data: the service's rows, cursors and page info
+/// as they are, read at `block`.
+pub fn page<R: DeserializeOwned, T>(data: &Value, name: &str, block: u32, mut row: impl FnMut(R) -> T) -> Result<Connection<T>> {
+    let read: ConnectionRow<R> = field(data, name)?;
+    Ok(Connection {
+        edges: read.edges.into_iter().map(|edge| Edge { node: row(edge.node), cursor: edge.cursor }).collect(),
+        page_info: PageInfo {
+            has_next_page: read.page_info.has_next_page,
+            has_previous_page: read.page_info.has_previous_page,
+            start_cursor: read.page_info.start_cursor.unwrap_or_default(),
+            end_cursor: read.page_info.end_cursor.unwrap_or_default(),
+        },
+        block,
+    })
+}
+
+// ---------------------------------------------------------------------
+// The rows, as the service names their fields
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TieRow {
+    peer: String,
+    symbol: String,
+    shown_to_you: String,
+    shown_by_you: String,
+    you_extend: String,
+    they_extend: String,
+    can_flow_to_you: String,
+    can_flow_to_them: String,
+    your_fee_ppm: u32,
+    their_fee_ppm: u32,
+    your_forwarding: bool,
+    their_forwarding: bool,
+}
+
+pub fn tie_of(row: TieRow) -> api::Tie {
+    api::Tie {
+        peer: row.peer,
+        symbol: row.symbol,
+        shown_to_you: row.shown_to_you,
+        shown_by_you: row.shown_by_you,
+        you_extend: row.you_extend,
+        they_extend: row.they_extend,
+        can_flow_to_you: row.can_flow_to_you,
+        can_flow_to_them: row.can_flow_to_them,
+        your_fee_ppm: row.your_fee_ppm,
+        their_fee_ppm: row.their_fee_ppm,
+        your_forwarding: row.your_forwarding,
+        their_forwarding: row.their_forwarding,
+    }
+}
+
+#[derive(Deserialize)]
+pub struct EntryRow {
+    id: String,
+    kind: String,
+    symbol: String,
+    peer: Option<String>,
+    amount: String,
+    from: Option<String>,
+    to: Option<String>,
+    received: String,
+    sent: String,
+    earned: String,
+    memo: String,
+    time: u32,
+}
+
+pub fn entry_of(row: EntryRow) -> api::Entry {
+    api::Entry {
+        id: row.id,
+        kind: row.kind,
+        symbol: row.symbol,
+        peer: row.peer.unwrap_or_default(),
+        amount: row.amount,
+        from: row.from.unwrap_or_default(),
+        to: row.to.unwrap_or_default(),
+        received: row.received,
+        sent: row.sent,
+        earned: row.earned,
+        memo: row.memo,
+        time: row.time,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestRow {
+    hash: String,
+    symbol: String,
+    amount: String,
+    expires_at: u32,
+    from: Option<String>,
+    used: bool,
+    revoked: bool,
+}
+
+/// The request, without what only this device knows (its secret).
+pub fn request_of(row: RequestRow) -> api::Request {
+    api::Request { hash: row.hash, symbol: row.symbol, amount: row.amount, expires_at: row.expires_at, from: row.from.unwrap_or_default(), used: row.used, revoked: row.revoked, secret: String::new() }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsRow {
+    request_only: bool,
+    routing_ready: bool,
+    server_time: u32,
+}
+
+pub fn settings_of(row: SettingsRow) -> api::Settings {
+    api::Settings { request_only: row.request_only, routing_ready: row.routing_ready, server_time: row.server_time }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuoteRow {
+    payee: String,
+    symbol: String,
+    amount: String,
+    fee: String,
+    total: String,
+    expires_at: u32,
+    reference: String,
+    encoded_route: String,
+}
+
+pub fn quote_of(row: QuoteRow) -> api::Quote {
+    api::Quote { payee: row.payee, symbol: row.symbol, amount: row.amount, fee: row.fee, total: row.total, expires_at: row.expires_at, reference: row.reference, encoded_route: row.encoded_route }
+}
+
+// ---------------------------------------------------------------------
+// The fields of an answer, in the interface's types
+
+pub fn people_of(data: &Value, block: u32) -> Result<Connection<api::Tie>> {
+    page(data, "people", block, tie_of)
+}
+
+pub fn the_tie(data: &Value) -> Result<Option<api::Tie>> {
+    Ok(field::<Option<TieRow>>(data, "tie")?.map(tie_of))
+}
+
+pub fn the_settings(data: &Value) -> Result<api::Settings> {
+    Ok(settings_of(field(data, "settings")?))
+}
+
+/// The history, in the caller's order (the newest first).
+pub fn history_of(data: &Value, block: u32) -> Result<Connection<api::Entry>> {
+    Ok(newest_first(page(data, "history", block, entry_of)?))
+}
+
+pub fn requests_of(data: &Value, block: u32) -> Result<Connection<api::Request>> {
+    page(data, "requests", block, request_of)
+}
+
+pub fn the_quote(data: &Value) -> Result<api::Quote> {
+    Ok(quote_of(field(data, "quote")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_asked_for_as_it_was_given() {
+        assert_eq!(people(&Page::default()), format!("people {}", connection(TIE)));
+        assert!(people(&Page::after(5, "ab\"c")).starts_with("people(first: 5, after: \"ab\\\"c\") {"));
+        assert!(requests(&Page::before(3, "00")).starts_with("requests(last: 3, before: \"00\") {"));
+        assert_eq!(tie("bob", "PSI"), format!("tie(peer: \"bob\", symbol: \"PSI\") {{ {TIE} }}"));
+        assert!(quote("bob", "PSI", "1.5", "ref-00000001", "").starts_with("quote(payee: \"bob\", symbol: \"PSI\", amount: \"1.5\", reference: \"ref-00000001\") {"));
+        assert!(quote("bob", "PSI", "1", "ref-00000001", "ab").contains(", requestSecret: \"ab\")"));
+    }
+
+    #[test]
+    fn the_history_is_asked_for_from_its_end_and_turned_over() {
+        // The newest five: the service's last five.
+        assert!(history(&Page::first(5)).starts_with("history(last: 5) {"));
+        // Older ones: before the cursor the page ended with.
+        assert!(history(&Page::after(5, "0000000000000003")).starts_with("history(last: 5, before: \"0000000000000003\") {"));
+        assert!(history(&Page::default()).starts_with("history(last: 25) {"));
+
+        let entry = |id: u32| format!(r#"{{"cursor":"c{id}","node":{{"id":"{id}","kind":"SHOWN_TO_YOU","symbol":"PSI","peer":"bob","amount":"1","from":null,"to":"bob","received":"0","sent":"1","earned":"0","memo":"","time":7}}}}"#);
+        let answer = format!(r#"{{"data":{{"history":{{"edges":[{},{}],"pageInfo":{{"hasNextPage":false,"hasPreviousPage":true,"startCursor":"c4","endCursor":"c5"}}}}}}}}"#, entry(4), entry(5));
+        let page = history_of(&data(answer.as_bytes()).unwrap(), 9).unwrap();
+        assert_eq!(page.edges.iter().map(|edge| edge.node.id.as_str()).collect::<Vec<_>>(), ["5", "4"]);
+        assert_eq!(page.edges[0].node.from, "");
+        assert_eq!(page.edges[0].node.to, "bob");
+        assert_eq!(page.block, 9);
+        // "Next" is older: the service had rows before these.
+        assert_eq!(page.page_info, PageInfo { has_next_page: true, has_previous_page: false, start_cursor: "c5".into(), end_cursor: "c4".into() });
+    }
+
+    #[test]
+    fn a_refused_field_is_the_failure_in_the_services_words() {
+        let refused = br#"{"data":{"people":null},"errors":[{"message":"Sign in to Favor to see the favors you have given and been shown","path":["people"]}]}"#;
+        assert_eq!(data(refused).unwrap_err().text(), "Sign in to Favor to see the favors you have given and been shown");
+        assert!(data(br#"{"data":null}"#).is_err());
+        assert!(data(b"not json").is_err());
+        let none = data(br#"{"data":{"tie":null}}"#).unwrap();
+        assert_eq!(the_tie(&none).unwrap(), None);
+    }
+}

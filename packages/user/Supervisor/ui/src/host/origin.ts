@@ -76,9 +76,13 @@ export const ofThisNetwork = (origin: string, mine: string = window.origin): boo
 // WHAT THE ALLOWANCE IS, and all of it: the frame also answers its parent
 // when the browser lists this frame's ancestors as EXACTLY the app's page
 // and, above it, the dock's page at the top (`location.ancestorOrigins`,
-// the browser's word, not a message's). Nothing else differs: the app is
-// still read from the origin of the window that posted, the session is
-// still that app's own, and every other rule of the host stands. A browser
+// the browser's word, not a message's). The app is still read from the
+// origin of the window that posted, and every other rule of the host
+// stands. THE SESSION there is the dock's (2026-12-10): the legacy frame
+// under such a page enters the app as the account `home` is entered as,
+// itself, before it serves the page (supervisor.ts `seedFromDock`, which
+// says what that rests on), so that no app in the dock takes a round of
+// its own. A browser
 // that does not list ancestors (Firefox) admits nothing here: an app's
 // page in the dock is refused there, as before.
 

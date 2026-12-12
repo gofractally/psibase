@@ -3,11 +3,17 @@
 // chart. Under the pointer (or the arrow keys) each gives that bar's
 // figures; with nothing pointed at, the latest bar's. The same figures can
 // be opened as a table.
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useState } from "react";
+import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { axis, columnAt, columns, place } from "@/lib/scale";
 
-const W = 520;
+/**
+ * The drawing's width in its own units. On a wide card the drawing is 520 units scaled up to the card. ON A NARROW
+ * ONE (a phone) IT IS THE CARD'S OWN WIDTH, one unit to a point, so that the axis' text is the size the style
+ * says (11 pt, Apple's least) and not that size scaled down with the drawing.
+ */
+const WIDE = 520;
+const NARROW = 260;
 const H = 190;
 const LEFT = 68;
 const RIGHT = 10;
@@ -85,7 +91,22 @@ export const Chart = (props: Props) => {
     const { id, title, times, stamp, format, empty, fromZero = false, least = 0 } = props;
     const [pointed, setPointed] = useState<number | null>(null);
     const [table, setTable] = useState(false);
+    const [W, setW] = useState(WIDE);
+    const frame = useRef<HTMLDivElement>(null);
     const n = times.length;
+    const drawnAtAll = n > 0;
+    useEffect(() => {
+        const el = frame.current;
+        if (!el || typeof ResizeObserver === "undefined") return;
+        const fit = () => {
+            const width = Math.round(el.clientWidth);
+            if (width > 0) setW(Math.max(NARROW, Math.min(WIDE, width)));
+        };
+        fit();
+        const watch = new ResizeObserver(fit);
+        watch.observe(el);
+        return () => watch.disconnect();
+    }, [drawnAtAll]);
 
     if (n === 0) {
         return (
@@ -176,7 +197,7 @@ export const Chart = (props: Props) => {
     };
 
     return (
-        <div className="vz-root">
+        <div className="vz-root" ref={frame}>
             <p className="text-muted-foreground flex min-h-5 flex-wrap gap-x-3 text-xs tabular-nums" data-testid={`${id}-figures`}>
                 <span className="text-foreground font-medium">{stamp(times[shown])}</span>{" "}
                 {figures(props, shown).map(([label, value]) => (

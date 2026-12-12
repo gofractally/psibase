@@ -1,0 +1,96 @@
+<!doctype html>
+<!--
+    Profiles' welcome page:
+    https://profiles.<root>/welcome.html?inviter=<account>
+
+    ONE STEP OF A NEW ACCOUNT'S WELCOME. The dock (home.<root>) shows it in
+    its stage as the first step of the welcome it leads a new account
+    through (packages/user/Home/README.md, decision 21): say who you are, or
+    skip it. Save and Not now both end the step: the page asks the dock for
+    Home and the dock goes on. At this app's own address the same page
+    works, and then goes to the Profile page.
+
+    It is a view of the client plugin and nothing else: no credential, no
+    request of its own (src/welcome.ts). No header: in the dock the bar
+    says which app this is.
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <script src="/common/preferences.js"></script>
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Ccircle cx='16' cy='13' r='5' fill='%23fff'/%3E%3Cpath d='M7 27a9 9 0 0 1 18 0z' fill='%23fff'/%3E%3C/svg%3E" />
+        <title>Welcome · Profile</title>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+        <style>
+            /* A WELCOME PAGE: one question of this app's, asked of a new account. Shown by the dock in its stage as one step
+               of the welcome (packages/user/Home/README.md, decision 21), and usable at this app's own address. The same sheet
+               is in each app that has such a page (Profile, Contacts, Favor): an app shares no file with another. Apple's sizes
+               throughout, since a new account most often arrives on a phone: 17 pt text, every control at least 44 x 44 pt,
+               the safe areas left clear. Dark, as the dock is. No header: in the dock the bar says which app this is. */
+            :root { --bg: #0b0d12; --card: #151923; --line: #262c3a; --text: #e8eaf0; --dim: #8b93a7; --acc: #7c8cff; --on-acc: #0b0d12; --bad: #ff8a7a; }
+            /* The light palette: the person's choice (their Settings in the dock), or the device's where they chose none. */
+            @media (prefers-color-scheme: light) { :root { --bg: #f4f5f8; --card: #ffffff; --line: #d5d9e3; --text: #14171f; --dim: #566074; --acc: #3a4bd1; --on-acc: #ffffff; --bad: #b3261e; } }
+            * { box-sizing: border-box; }
+            html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+            body { font: 17px/1.35 system-ui, -apple-system, "Segoe UI", Inter, sans-serif; -webkit-text-size-adjust: 100%; }
+            [hidden] { display: none !important; }
+            .pane { max-width: 440px; margin: 0 auto; padding: calc(22px + env(safe-area-inset-top, 0px)) calc(16px + env(safe-area-inset-right, 0px)) calc(28px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }
+            h1 { margin: 0 0 6px; font-size: 24px; line-height: 1.2; font-weight: 700; }
+            .sub { margin: 0 0 18px; color: var(--dim); }
+            .acct { white-space: nowrap; }
+            .hero { display: grid; justify-items: center; gap: 10px; margin: 8px 0 18px; text-align: center; }
+            .hero h1 { margin: 6px 0 0; }
+            .hero p { margin: 0; color: var(--dim); max-width: 300px; }
+            .face { width: 88px; height: 88px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; border: 0; padding: 0; background: hsl(var(--h, 172) 50% 37%); color: #fff; font: 700 36px/1 system-ui, sans-serif; }
+            .face.square { width: 96px; height: 96px; border-radius: 22px; }
+            .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+            button, input, textarea { font: inherit; color: inherit; }
+            button { cursor: pointer; }
+            .field { display: block; width: 100%; min-height: 48px; margin: 0 0 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+            .field::placeholder { color: var(--dim); }
+            .field:focus-visible, .big:focus-visible, .link:focus-visible, .face:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+            textarea.field { min-height: 92px; resize: vertical; }
+            .big { display: block; width: 100%; min-height: 50px; margin: 14px 0 0; padding: 12px 16px; border: 0; border-radius: 12px; background: var(--acc); color: var(--on-acc); font-weight: 700; text-align: center; }
+            .big.ghost { min-height: 44px; margin-top: 6px; background: none; color: var(--acc); }
+            .big:disabled { opacity: .5; cursor: default; }
+            .link { display: inline-grid; place-items: center; min-height: 44px; min-width: 44px; padding: 0 10px; border: 0; background: none; color: var(--acc); cursor: pointer; }
+            .lines { border: 1px solid var(--line); border-radius: 14px; background: var(--card); margin: 0 0 10px; }
+            .lines > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 9px 14px; border-top: 1px solid var(--line); }
+            .lines > div:first-child { border-top: 0; }
+            .lines small { display: block; color: var(--dim); font-size: 13px; }
+            .amt { flex: none; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+            .fine { margin: 10px 2px 0; color: var(--dim); font-size: 14px; }
+            .fine.bad { color: var(--bad); }
+            .fine:empty { display: none; }
+        </style>
+    </head>
+    <body>
+        <main class="pane">
+            <h1 id="title">Welcome</h1>
+            <p class="sub">Add a name and a picture, or skip this.</p>
+            <form id="form">
+                <div class="hero">
+                    <button class="face" id="face" type="button" aria-label="Choose a picture"><span id="letter"></span></button>
+                    <button class="link" id="choose" type="button">Choose a picture</button>
+                    <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+                </div>
+                <input class="field" id="display-name" maxlength="50" autocomplete="off" placeholder="Display name" aria-label="Display name" />
+                <textarea class="field" id="bio" maxlength="300" placeholder="A few words about you" aria-label="A few words about you"></textarea>
+                <p class="fine" id="status" aria-live="polite"></p>
+                <button class="big" id="save" type="submit">Save</button>
+                <button class="big ghost" id="skip" type="button">Not now</button>
+            </form>
+            <!-- WHAT THE INVITER GAVE ("From @inviter: 100 PSI fuel · 100 PSI gift · a 200 PSI favor"): filled from the
+                 invite's own record (src/welcome.ts `readGift`), and not shown while that cannot be read. -->
+            <div class="lines" id="from" hidden>
+                <div>
+                    <div><span id="from-who"></span><small id="from-what"></small></div>
+                </div>
+            </div>
+        </main>
+        <script type="module" src="/src/welcome.ts"></script>
+    </body>
+</html>

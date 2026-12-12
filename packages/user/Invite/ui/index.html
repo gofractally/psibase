@@ -1,0 +1,205 @@
+<!doctype html>
+<!--
+    The Invite app's own page, served at invite.<root>: make a new account
+    for somebody you invite (or another one for yourself), with fuel and a
+    welcome gift, and see the invites you made.
+
+    It is a VIEW of the invite service's client plugin (/client/client-plugin.wasm,
+    under the supervisor): it draws what the plugin answers and tells it
+    what the person did. It makes no request of its own and names no
+    service (doc/src/specifications/app-architecture/client-plugins.md).
+    The one thing made here is the invite's key and its link (src/link.ts,
+    src/qr.ts): the link's secret is this device's, and goes nowhere but
+    into the plugin's table of this device.
+
+    In the dock (home.<root>) the page draws no header: the dock's bar is
+    the only bar (packages/user/Supervisor/DOCK-APPS.md, 3).
+
+    What a person who was sent a link sees is another document: the accept
+    page, which the invite service writes for each invite (/i/<id>,
+    src/accept.ts).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="color-scheme" content="dark light" />
+        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23c2417a'/%3E%3Cpath d='M7 11h18v12H7z' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3Cpath d='m7 12 9 7 9-7' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3C/svg%3E" />
+        <title>Invite</title>
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`). -->
+        <script src="/common/preferences.js"></script>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+        <style>
+            :root {
+                --bg: #0f1117;
+                --panel: #171a23;
+                --line: #262a36;
+                --ink: #f2f3f7;
+                --muted: #9aa1b2;
+                --accent: #7c8cff;
+                --accent-ink: #0f1117;
+                --favor: #f0b849;
+                --ok: #57d28a;
+                --bad: #ff8a7a;
+                --bad-bg: #3a1d1a;
+            }
+            @media (prefers-color-scheme: light) {
+                :root {
+                    --bg: #f5f6f8;
+                    --panel: #ffffff;
+                    --line: #e2e5eb;
+                    --ink: #151922;
+                    --muted: #5b6474;
+                    --accent: #3b5bdb;
+                    --accent-ink: #ffffff;
+                    --favor: #9a6700;
+                    --ok: #1a7f37;
+                    --bad: #b42318;
+                    --bad-bg: #fde8e4;
+                }
+            }
+            * { box-sizing: border-box; }
+            html { -webkit-text-size-adjust: 100%; }
+            body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+            main { max-width: 30rem; margin: 0 auto; padding: 1.25rem calc(env(safe-area-inset-right) + 1rem) calc(env(safe-area-inset-bottom) + 3rem) calc(env(safe-area-inset-left) + 1rem); }
+            header.own { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 44px; margin-bottom: 0.75rem; font-size: 0.95rem; color: var(--muted); }
+            header.own a { color: var(--accent); text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
+            /* In the dock the dock's bar is the only bar. */
+            html[data-dock] [data-dock-hide] { display: none !important; }
+            h1 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
+            h2 { margin: 2.25rem 0 0.6rem; font-size: 0.8rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+            .lede { margin: 0.35rem 0 1.1rem; color: var(--muted); }
+            .rows { background: var(--panel); border-radius: 14px; padding: 0 1rem; }
+            .row { display: flex; align-items: center; gap: 0.75rem; min-height: 56px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
+            .row:first-child { border-top: 0; }
+            .row .what { flex: 1; min-width: 0; }
+            .row .what small, .invite small { display: block; font-size: 0.8rem; color: var(--muted); }
+            .row .amount { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            .row .amount.favor { color: var(--favor); }
+            .row label.amount { display: flex; align-items: center; gap: 0.4rem; }
+            .row input { width: 5.5rem; min-height: 44px; padding: 0 0.6rem; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+            .row input:focus-visible { outline: 0; border-color: var(--accent); }
+            .row.total { font-weight: 700; }
+            /* Who the invite is for: the inviter's own note, a line of text under its question. */
+            .row.stack { flex-direction: column; align-items: stretch; gap: 0.5rem; padding: 0.75rem 0; }
+            .row input.text, .labelling input { width: 100%; min-height: 44px; padding: 0 0.75rem; border: 1.5px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-weight: 400; text-align: left; }
+            .row input.text::placeholder, .labelling input::placeholder { color: var(--muted); }
+            .labelling input:focus-visible { outline: 0; border-color: var(--accent); }
+            .buttons { display: flex; gap: 0.6rem; margin-top: 1rem; }
+            button, .button { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 50px; padding: 0 0.9rem; border: 0; border-radius: 12px; background: var(--panel); color: var(--ink); font: inherit; font-weight: 700; text-decoration: none; text-align: center; cursor: pointer; }
+            button.primary, .button.primary { background: var(--accent); color: var(--accent-ink); }
+            button:disabled { opacity: 0.45; cursor: default; }
+            button:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+            button.small { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.8rem; font-size: 0.9rem; background: none; color: var(--accent); }
+            .note { margin: 0.8rem 0.1rem 0; font-size: 0.8rem; color: var(--muted); }
+            .note b { color: var(--ink); }
+            .status { margin: 0.9rem 0 0; padding: 0.7rem 0.9rem; border-radius: 12px; font-size: 0.95rem; background: var(--panel); }
+            .status.bad { background: var(--bad-bg); color: var(--bad); }
+            .status.ok { color: var(--ok); }
+            .link { display: flex; align-items: center; gap: 0.5rem; background: var(--panel); border-radius: 12px; padding: 0 0.25rem 0 0.9rem; min-height: 50px; }
+            .link code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 0.85rem ui-monospace, SFMono-Regular, Menlo, monospace; }
+            .qr { display: block; width: min(15rem, 70%); margin: 1.1rem auto 0; padding: 0.4rem; background: #fff; border-radius: 14px; }
+            .qr svg { display: block; width: 100%; height: auto; }
+            .invite { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.5rem; min-height: 56px; padding: 0.55rem 0; border-top: 1px solid var(--line); }
+            .invite:first-child { border-top: 0; }
+            .invite .what { flex: 1 1 100%; min-width: 0; }
+            .invite .title { overflow-wrap: anywhere; }
+            /* What a row offers: under its words, at the right, each at least 44 x 44. */
+            .invite .acts { flex: 1 1 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 0.25rem; margin-right: -0.8rem; }
+            .invite .acts .button.small { flex: none; min-height: 44px; min-width: 44px; padding: 0 0.8rem; font-size: 0.9rem; background: none; color: var(--ok); }
+            .invite .need { flex: 1 1 100%; display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; color: var(--muted); }
+            .invite .need span { flex: 1; }
+            .labelling { flex: 1 1 100%; padding: 0.2rem 0 0.4rem; }
+            .labelling .line { display: flex; align-items: center; gap: 0.25rem; }
+            .labelling input { flex: 1; min-width: 0; }
+            .labelling small { margin-top: 0.35rem; }
+            .labelling small.bad { color: var(--bad); }
+            .badge { display: inline-block; margin-right: 0.4rem; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; background: var(--line); color: var(--muted); vertical-align: 0.1em; }
+            .badge.open { background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--accent); }
+            .badge.used { background: color-mix(in srgb, var(--ok) 22%, transparent); color: var(--ok); }
+            .empty { padding: 1rem 0; color: var(--muted); font-size: 0.95rem; }
+            [hidden] { display: none !important; }
+        </style>
+    </head>
+    <body>
+        <main>
+            <header class="own" data-dock-hide>
+                <a id="home-link" href="/">‹ Home</a>
+                <span id="who"></span>
+            </header>
+
+            <p class="status" id="banner" hidden></p>
+
+            <!-- Signed out. -->
+            <section id="signed-out" hidden>
+                <h1>Invite</h1>
+                <p class="lede">Make an account for someone you invite, with fuel and a welcome gift from you.</p>
+                <div class="buttons"><button class="primary" id="sign-in">Sign in</button></div>
+            </section>
+
+            <!-- Screen 1: a new account. -->
+            <section id="new" hidden>
+                <h1>New account</h1>
+                <p class="lede">For someone you invite, or another one for yourself.</p>
+                <div class="rows">
+                    <div class="row stack">
+                        <div class="what"><label for="whom">Who is this for?</label><small>Optional. Only you see it: kept on this device, never sent with the invite.</small></div>
+                        <input class="text" id="whom" type="text" maxlength="40" autocomplete="off" autocapitalize="words" enterkeyhint="done" placeholder="Mom, Sam from work…" />
+                    </div>
+                    <div class="row">
+                        <div class="what"><label for="fuel">Fuel starter</label><small>So they can act from the first minute</small></div>
+                        <label class="amount"><input id="fuel" inputmode="decimal" autocomplete="off" value="100" aria-describedby="problem" /><span class="label"></span></label>
+                    </div>
+                    <div class="row">
+                        <div class="what"><label for="gift">Welcome gift</label><small>Theirs to spend</small></div>
+                        <label class="amount"><input id="gift" inputmode="decimal" autocomplete="off" value="100" aria-describedby="problem" /><span class="label"></span></label>
+                    </div>
+                    <div class="row">
+                        <div class="what">Network fee<small>For creating the account. Not returned.</small></div>
+                        <span class="amount" id="cost"></span>
+                    </div>
+                    <div class="row">
+                        <div class="what">Favor by <span id="me"></span><small>Recorded as a favor you did them</small></div>
+                        <span class="amount favor" id="favor"></span>
+                    </div>
+                    <div class="row total">
+                        <div class="what">You pay now<small id="from"></small></div>
+                        <span class="amount" id="total"></span>
+                    </div>
+                </div>
+                <p class="status bad" id="problem" role="alert" hidden></p>
+                <div id="need" hidden>
+                    <p class="status" id="need-says"></p>
+                    <div class="buttons"><button class="primary" id="need-go">Continue</button></div>
+                </div>
+                <div class="buttons" id="make">
+                    <button id="create-invite">Create invite</button>
+                    <button class="primary" id="create-here">Create</button>
+                </div>
+                <p class="note"><b>Create invite</b> gives you a link to send. <b>Create</b> uses it here, now. An invite is good for 7 days; unused, its fuel and gift can be taken back.</p>
+
+                <h2>Your invites</h2>
+                <div class="rows" id="list"><div class="empty">Reading…</div></div>
+                <p class="note" id="deposit-note" hidden></p>
+            </section>
+
+            <!-- Screen 2: the invite is ready. -->
+            <section id="ready" hidden>
+                <h1>Invite ready</h1>
+                <p class="lede">Anyone with this link can use it, once.</p>
+                <div class="link"><code id="link"></code><button class="small" id="copy">Copy</button></div>
+                <div class="qr" id="qr"></div>
+                <div class="buttons">
+                    <button id="cancel">Cancel invite</button>
+                    <button class="primary" id="share">Share…</button>
+                </div>
+                <div class="buttons"><a class="button" id="open-here" target="_top" rel="noopener">Use it on this device</a></div>
+                <p class="note" id="until"></p>
+                <p class="status" id="ready-says" role="status" hidden></p>
+                <div class="buttons"><button class="small" id="back">‹ All invites</button></div>
+            </section>
+        </main>
+        <script type="module" src="/src/main.ts"></script>
+    </body>
+</html>

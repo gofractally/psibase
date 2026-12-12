@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAs } from "@/lib/save";
 import { FakePlugin } from "@/test/fake-plugin";
 
-import { App } from "./app";
+import { App, type Dock } from "./app";
 
 // The account menu is the host's, not this app's.
 vi.mock("@shared/components/account-menu", () => ({ AccountMenu: () => null }));
@@ -27,11 +27,11 @@ let root: Root;
 const settle = async () => {
     for (let i = 0; i < 20; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 };
-const show = async (plugin: FakePlugin) => {
+const show = async (plugin: FakePlugin, dock?: Dock) => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root.render(<App plugin={plugin} />));
+    await act(async () => root.render(<App plugin={plugin} dock={dock} />));
     await settle();
 };
 const text = () => (document.body.textContent ?? "").replace(/\s+/g, " ");
@@ -72,7 +72,7 @@ const choose = async (file: File) => {
 
 const alice = () =>
     new FakePlugin("alice")
-        .has("carol", "Aunt Carol", "lives in Lyon", { display_name: "Carol Jones", avatar: "/avatar/carol" })
+        .has("carol", "Aunt Carol", "lives in Lyon", { display_name: "Carol Jones", avatar: "/avatar/carol", bio: "Gardener." })
         .has("bob", "Buddy", "owes me lunch")
         .has("dave");
 
@@ -92,13 +92,14 @@ describe("the list", () => {
         expect(rows()).toEqual(["carol", "bob", "dave"]);
         expect(find("count")!.textContent).toBe("3 contacts · kept on this device only");
         expect(find("whoami")!.textContent).toBe("alice");
-        // Nickname; the account and what it says its name is; the note.
-        expect(row("carol")!.textContent).toBe("Aunt Carolcarol · Carol Joneslives in Lyon");
-        expect(row("carol")!.querySelector("img")!.src).toContain("//profiles.");
-        expect(row("carol")!.querySelector("img")!.src).toContain("/avatar/carol");
-        // No nickname: the account; no picture: the first letter.
-        expect(row("dave")!.textContent).toBe("ddavedave");
-        expect(row("bob")!.querySelector('[data-testid="letter"]')!.textContent).toBe("B");
+        // The user's nickname; the account and the name its profile gives; the profile's few words; the user's note.
+        expect(row("carol")!.textContent).toBe("Aunt Carol@carol · Carol JonesGardener.Your note: lives in Lyon");
+        // The picture: the path Profiles gave, asked for through this page's own host.
+        expect(row("carol")!.querySelector("img")!.getAttribute("src")).toBe("/proxy/profiles/avatar/carol");
+        // No nickname and no profile: the account; no picture: the account's identicon.
+        expect(row("dave")!.textContent).toBe("dave@dave");
+        expect(row("bob")!.querySelector('[data-testid="identicon"]')).not.toBeNull();
+        expect(row("bob")!.querySelector("img")).toBeNull();
     });
 
     it("shows more while there are more", async () => {
@@ -138,19 +139,44 @@ describe("the list", () => {
     it("says where names and pictures come from, and turns them on and off", async () => {
         const plugin = alice();
         await show(plugin);
-        expect(find("profiles-line")!.textContent).toContain("Show the name and picture each account gave itself?");
+        expect(find("profiles-line")!.textContent).toContain("Show each person's profile (name, picture, a few words)?");
         await press(button("Show them"));
         expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
-        expect(find("profiles-line")!.textContent).toContain("Names and pictures come from Profiles.");
+        expect(find("profiles-line")!.textContent).toContain("People are shown as their profiles say, from Profiles.");
         await press(button("Stop showing them"));
         expect(plugin.made("show_profiles")).toEqual([{ on: true }, { on: false }]);
         plugin.profilesOn = true;
         plugin.profilesRefused = true;
         await act(async () => plugin.emit("contacts_changed", {}));
         await settle();
-        expect(find("profiles-line")!.textContent).toContain("Profiles has not let Contacts read names and pictures yet.");
+        expect(find("profiles-line")!.textContent).toContain("Profiles has not let Contacts read people's profiles yet.");
         expect(find("profiles-line")!.querySelector("a")!.textContent).toBe("Go to Profiles");
         expect(find("profiles-line")!.querySelector("a")!.href).toContain("//profiles.");
+    });
+});
+
+describe("in the dock", () => {
+    it("draws no header of its own, and asks the dock for Profiles", async () => {
+        const opened: string[] = [];
+        const plugin = alice();
+        plugin.profilesOn = true;
+        plugin.profilesRefused = true;
+        await show(plugin, { framed: true, ready: Promise.resolve({}), open: (app, path) => void opened.push(`${app}${path}`) });
+        expect(document.querySelector("header")).toBeNull();
+        expect(find("whoami")).toBeNull();
+        expect(rows()).toEqual(["carol", "bob", "dave"]);
+        await press(find("profiles-line")!.querySelector("a"));
+        expect(opened).toEqual(["profiles/"]);
+        // Profiles had not let Contacts read: the page asked once by itself (so that Profiles' question can come up), and no more.
+        expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
+        await act(async () => plugin.emit("contacts_changed", {}));
+        await settle();
+        expect(plugin.made("show_profiles")).toEqual([{ on: true }]);
+    });
+
+    it("keeps its header at its own address", async () => {
+        await show(alice(), { framed: false, ready: Promise.resolve(null), open: () => {} });
+        expect(document.querySelector("header")).not.toBeNull();
     });
 });
 
@@ -224,6 +250,22 @@ describe("add, change, remove", () => {
         ]);
         expect(find("change-form")).toBeNull();
         expect(row("bob")!.textContent).toContain("Bobby");
+    });
+
+    it("opens the contact an address names (another app's \"In contacts\" link), and nothing for an account that is not one", async () => {
+        window.history.replaceState(null, "", "/?contact=bob");
+        const plugin = alice();
+        await show(plugin);
+        expect(plugin.made("contact")).toEqual([{ account: "bob" }]);
+        expect(text()).toContain("Change a contact");
+        expect(field("nickname")!.value).toBe("Buddy");
+        expect(window.location.search).toBe("");
+        await act(async () => root.unmount());
+        document.body.innerHTML = "";
+        window.history.replaceState(null, "", "/?contact=erin");
+        await show(alice());
+        expect(find("change-form")).toBeNull();
+        expect(window.location.search).toBe("");
     });
 
     it("removes a contact after asking", async () => {

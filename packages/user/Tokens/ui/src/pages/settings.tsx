@@ -10,7 +10,6 @@ import { tokenName } from "@/lib/wallet";
 
 import { ReadersCard } from "@/components/readers-card";
 
-import { PageContainer } from "@shared/components/page-container";
 import { Button } from "@shared/shadcn/ui/button";
 import {
     Card,
@@ -161,46 +160,50 @@ export const SettingsPage = () => {
     );
 
     return (
-        <PageContainer className="space-y-4 px-5 pt-1.5 lg:px-7 lg:pt-6">
+        // The cards side by side where the window is wide enough for two
+        // or three: the page fills its width, a card keeps a readable one.
+        <div className="w-full space-y-4 px-5 pb-8 pt-1.5 lg:px-7 lg:pt-6">
             <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
-            <Card>
-                <CardHeader>
-                    <CardTitle>Receiving</CardTitle>
-                    <CardDescription>
-                        What people send you waits until you accept or decline
-                        it. Accepting a token is agreeing to its terms, so you
-                        choose token by token which ones go straight into your
-                        balance, and which nobody may send you: on the token's
-                        page, or when you accept it for the first time.
-                    </CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4 text-sm">
-                    <div data-testid="automatic-tokens">
-                        {automatic.length === 0 ? (
-                            <p className="text-muted-foreground">
-                                You accept no token automatically.
-                            </p>
-                        ) : (
-                            <>
+            <div className="grid items-start gap-4 xl:grid-cols-2 min-[1800px]:grid-cols-3">
+                <Card>
+                    <CardHeader>
+                        <CardTitle>Receiving</CardTitle>
+                        <CardDescription>
+                            What people send you waits until you accept or decline
+                            it. Accepting a token is agreeing to its terms, so you
+                            choose token by token which ones go straight into your
+                            balance, and which nobody may send you: on the token's
+                            page, or when you accept it for the first time.
+                        </CardDescription>
+                    </CardHeader>
+                    <CardContent className="space-y-4 text-sm">
+                        <div data-testid="automatic-tokens">
+                            {automatic.length === 0 ? (
                                 <p className="text-muted-foreground">
-                                    You accept these automatically:
+                                    You accept no token automatically.
                                 </p>
-                                {list(automatic)}
-                            </>
-                        )}
-                    </div>
-                    {rejected.length > 0 && (
-                        <div data-testid="rejected-tokens">
-                            <p className="text-muted-foreground">
-                                Nobody can send you these:
-                            </p>
-                            {list(rejected)}
+                            ) : (
+                                <>
+                                    <p className="text-muted-foreground">
+                                        You accept these automatically:
+                                    </p>
+                                    {list(automatic)}
+                                </>
+                            )}
                         </div>
-                    )}
-                </CardContent>
-            </Card>
-            <StandingCard user={user} />
-            <ReadersCard user={user} />
-        </PageContainer>
+                        {rejected.length > 0 && (
+                            <div data-testid="rejected-tokens">
+                                <p className="text-muted-foreground">
+                                    Nobody can send you these:
+                                </p>
+                                {list(rejected)}
+                            </div>
+                        )}
+                    </CardContent>
+                </Card>
+                <StandingCard user={user} />
+                <ReadersCard user={user} />
+            </div>
+        </div>
     );
 };

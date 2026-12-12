@@ -4,11 +4,8 @@ pub mod events;
 
 #[psibase::service_tables]
 pub mod tables {
-    use async_graphql::SimpleObject;
     use psibase::{
         abort_message, get_sender, AccountNumber, Memo, ServiceWrapper, Table, };
-
-    use async_graphql::ComplexObject;
 
     pub type NID = u32;
 
@@ -99,7 +96,7 @@ pub mod tables {
     }
 
     #[table(name = "NftTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, PartialEq, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct Nft {
         #[primary_key]
         pub id: NID,
@@ -237,7 +234,7 @@ pub mod tables {
     }
 
     #[table(name = "NftHolderTable", index = 2)]
-    #[derive(SimpleObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(psio::GraphqlObject, Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     pub struct NftHolder {
         #[primary_key]
         pub account: AccountNumber,
@@ -245,7 +242,7 @@ pub mod tables {
     }
 
     #[table(name = "CreditTable", index = 3)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[allow(non_snake_case)]
     pub struct CreditRecord {
         #[primary_key]
@@ -376,7 +373,7 @@ pub mod tables {
     }
 
     #[table(name = "UserPendingTable", index = 4)]
-    #[derive(Debug, Clone, SimpleObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(Debug, Clone, psio::GraphqlObject, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
     #[allow(non_snake_case)]
     #[graphql(complex)]
     pub struct UserPending {
@@ -410,9 +407,11 @@ pub mod tables {
         }
     }
 
-    #[ComplexObject]
+    // What a query is told of a row beside its stored fields
+    // (`psio::graphql`, answered as pql by `nft+1`).
+    #[psio::graphql_object(complex)]
     impl UserPending {
-        pub async fn credit(&self) -> CreditRecord {
+        pub fn credit(&self) -> CreditRecord {
             CreditTable::with_service(crate::Wrapper::SERVICE)
                 .get_index_pk()
                 .get(&self.nft_id)

@@ -34,6 +34,7 @@ import { clearHostState } from "../host/storage-keys";
 import { ACCOUNT_NAME, readDestination, resolveAppOrigin, siblingOrigin } from "./destination";
 import { enterParams, enteringAgain, fromEnteringPage, lastStep, vaultPageAddress, viaEnteringPage } from "./enter";
 import { clearFast } from "./fast-switch";
+import { DOCK_ORIGIN, fromDock, helloDock, inDock, leave } from "./in-dock";
 import { takeKeyMissing, takeVaultLocked } from "../vault-locked";
 import { QUIET_KEY, isQuietRound } from "./quiet";
 import type { GuestSigner } from "./signup";
@@ -125,7 +126,8 @@ const go: PageContext["go"] = (next, extra = {}) => {
     // In place of this page: the sign-in page's steps are one entry in the tab's history, which
     // the app takes the place of at the end. A step that added an entry stayed behind the app,
     // and Back from the app landed on it, in the middle of a round that was over.
-    window.location.replace(`${window.location.pathname}?${params}`);
+    // (From the dock's frame: the tab goes there. No step but `manage` is shown in a frame: in-dock.ts.)
+    leave(`${window.location.pathname}?${params}`, true);
 };
 
 // ------------------------------------------------------------------ views
@@ -1526,6 +1528,13 @@ const verifyRemembered = async () => {
 };
 
 const start = async () => {
+    // IN THE DOCK'S FRAME, THIS PAGE IS ITS MANAGE STEP AND NOTHING ELSE (in-dock.ts): any other step is asked in a
+    // tab of its own, where the address bar says who asks. Nothing of it is shown or done here.
+    if (inDock && step !== "manage") return leave(window.location.href, true);
+    if (inDock) {
+        document.body.dataset.layout = "dock";
+        helloDock();
+    }
     // An account made on the vault's own page, which came by none of these pages: taken up, and the passkey's guest login exchanged here (arrived-list.ts).
     if (window.top === window) await settleArrivals(`${siblingOrigin("transact")}/guest-login`);
     // This load is the round's last step and has already left for the app (last-step.ts).
@@ -1659,7 +1668,8 @@ const start = async () => {
     const returning = takeReturn();
     await forgetOtherNetwork();
     // The manage step has more to show than a sign-in card holds.
-    if (step === "manage") document.body.dataset.layout = "wide";
+    // (On its way to the dock's frame and back, it looks as it does there.)
+    if (step === "manage" && !inDock) document.body.dataset.layout = fromDock() ? "dock" : "wide";
 
     if (!window.PublicKeyCredential || !navigator.credentials) {
         $("unsupported-detail").textContent =
@@ -1744,6 +1754,8 @@ const start = async () => {
         const unused = loadDevice().accounts.length === 0;
         const credentialId = window.localStorage.getItem(HAS_PASSKEY_KEY);
         await signOutEverywhere();
+        // (In the dock's frame: the dock's own page says what is so now. No sign-in is shown in a frame.)
+        if (inDock) return leave(`${DOCK_ORIGIN}/`, true);
         forget.hidden = true;
         $("foot-id").textContent = "";
         $<HTMLInputElement>("start-name").value = "";

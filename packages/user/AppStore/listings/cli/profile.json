@@ -1,0 +1,8 @@
+{
+    "name": "Terminal",
+    "summary": "Every app as a text screen, for people who like a keyboard.",
+    "category": "tools",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Cli"
+    }
+}

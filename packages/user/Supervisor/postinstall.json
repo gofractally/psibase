@@ -13,6 +13,15 @@
     "service": "sites",
     "method": "setcsp",
     "data": {
+      "path": "/sign-in.html",
+      "csp": "default-src 'self';script-src 'self' 'wasm-unsafe-eval' blob:;worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}};frame-src {{root}} *.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self' {{root}} *.{{root}};object-src 'none';"
+    }
+  },
+  {
+    "sender": "supervisor",
+    "service": "sites",
+    "method": "setcsp",
+    "data": {
       "path": "/index.html",
       "csp": "default-src 'self';script-src 'self' 'wasm-unsafe-eval' blob:;worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' blob: {{root}} *.{{root}} ws://x-events.{{root}} wss://x-events.{{root}};frame-src {{root}} *.{{root}};frame-ancestors {{root}} *.{{root}};base-uri 'none';form-action 'self' {{root}} *.{{root}};object-src 'none';"
     }

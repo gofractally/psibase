@@ -76,6 +76,45 @@ const held = async (app: string): Promise<unknown> => {
     return answer.ok ? answer.value : undefined;
 };
 
+/** The vault's frame beside this one seals or opens an app's data (host/seal.ts decided whose). Asked as Supervisor's own `host`; it asks the person nothing. */
+const seal = async (op: "ks/seal" | "ks/open", account: string, app: string, name: string, data: string) => {
+    const { vaultRequest } = await import("./vault-client");
+    return vaultRequest("host", "host", op === "ks/seal" ? { op, account, app, name, data } : { op, account, app, name, sealed: data });
+};
+
+/** The account's preferences from its own files (host/user-preferences.ts): the file fetched, opened by the vault's frame. */
+const preferencesOfAccount = async (account: string, token: () => Promise<string | undefined>) => {
+    const [{ readPreferences }, { filesDoor }] = await Promise.all([import("./host/user-preferences"), import("./host/files-door")]);
+    return readPreferences(account, {
+        // (The signed-in user's token goes with the read: a gated node asks who reads.)
+        file: async (of, path, most) => filesDoor(of, path, most, await token().catch(() => undefined)),
+        open: async (of, app, name, sealed) => {
+            const said = await seal("ks/open", of, app, name, sealed);
+            const data = said.ok ? (said.value as { data?: unknown } | undefined)?.data : undefined;
+            return typeof data === "string" ? data : undefined;
+        },
+    });
+};
+
+/**
+ * THE DEVICE LEARNS THE ACCOUNT'S PREFERENCES where it keeps nothing of them (a page at its own address, on a device
+ * whose dock never ran for the account): read once, kept in the network's cookie by the library's own writer, never
+ * over what the device already has. A locked vault, no file: nothing is learnt and the next page tries again.
+ */
+const learning = new Set<string>();
+const learn = (account: string, token: () => Promise<string | undefined>) => {
+    if (learning.has(account)) return;
+    learning.add(account);
+    void (async () => {
+        const { lacksPreferences, learnPreferences } = await import("@psibase/common-lib");
+        if (!lacksPreferences(account)) return;
+        const found = await preferencesOfAccount(account, token);
+        if (found) learnPreferences(account, found);
+    })()
+        .catch(() => undefined)
+        .finally(() => learning.delete(account));
+};
+
 const host = createClientPluginHost(
     {
         identity: async (origin, expected) => {
@@ -96,6 +135,9 @@ const host = createClientPluginHost(
             if (signedButApart()) await (await legacySupervisor()).seedFor(origin, again);
         },
         held,
+        seal,
+        preferences: preferencesOfAccount,
+        learn,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
     },

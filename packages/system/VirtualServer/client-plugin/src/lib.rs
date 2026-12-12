@@ -5,8 +5,8 @@
 //! (`vserver.<account>`, type 2 at the token service). This plugin says how
 //! much fuel the user has, and keeps it up: before a transaction is signed
 //! the client's broker asks it `top_up(tx)`, and if billing is on, the user
-//! has auto-fill (their own setting on the chain: a threshold that is not
-//! 0) and the fuel is below that part of its capacity, it adds a refill to
+//! has auto-fill on and the fuel is below the chosen part of the level it is
+//! topped up to, it adds a refill to
 //! the transaction: a transfer from the user's balance into their fuel,
 //! which is the WALLET's action and is added by the wallet's plugin
 //! (`tokens.refuel`: at most what is missing, no more than the user has),
@@ -30,10 +30,20 @@
 //! a complete record has the service keep one (`set_billing_events(1)`,
 //! which it pays for), read through the service's `billedHistory`.
 //!
-//! The rules are the legacy plugin's (`../plugin`: `auto_fill_gas_tank`,
-//! `refill_to_capacity`), which the browser's `transact` plugin calls the
-//! same way. Nothing here fails the transaction it travels with: whatever
-//! cannot be read or afforded adds nothing.
+//! AUTO-FILL IS THE USER'S OWN SETTING, KEPT ON THE DEVICE (`AutoFill`, a
+//! table the host keeps for this device): whether it is on, the percent
+//! below which the fuel is filled, and the level it is topped up to.
+//! Changing it is no transaction and costs nothing: an account whose fuel
+//! ran dry can still turn it on. The chain is asked one thing only, the
+//! level the top-up STARTS at: the first fuel the account was given (an
+//! invite's fuel, a sign-up's standard buffer), which the token service's
+//! history holds and the wallet's plugin reads (`tokens.first_fuel`). With
+//! nothing kept on a device: on, below 20 percent, up to that first fuel.
+//! The resource service's own `conf_buffer` row (a capacity and a
+//! threshold, written by a transaction) is read by nothing here.
+//!
+//! Nothing here fails the transaction it travels with: whatever cannot be
+//! read or afforded adds nothing.
 
 use psibase_client_plugin::{self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
@@ -60,11 +70,14 @@ pub struct Fuel {
     pub token: u32,
     pub balance: String,
     pub balance_text: String,
-    /// How much a full refill brings it to.
+    /// What a fill brings it to, and what the fuel is a share of: the
+    /// TOP-UP LEVEL on this device (the user's own choice here, or the
+    /// account's first fuel). 0: neither is known, and nothing is filled.
     pub capacity: String,
     pub capacity_text: String,
-    /// Refilled when below this many percent of the capacity; 0: the user
-    /// turned auto-fill off, and nothing is refilled for them.
+    /// Refilled when below this many percent of the top-up level; 0: the
+    /// user turned auto-fill off on this device, and nothing is refilled
+    /// for them.
     pub threshold_percent: u32,
     /// Of the balance, the credit with the resource service: what
     /// transactions are charged to.
@@ -74,6 +87,90 @@ pub struct Fuel {
     /// for the resource service to take into the credit.
     pub waiting: String,
     pub waiting_text: String,
+    /// The first fuel the account was given, as the chain's history has
+    /// it: what the top-up level starts at on every device. "0": the
+    /// chain keeps none.
+    pub initial: String,
+    pub initial_text: String,
+    /// The least a top-up level may be chosen as: what the network says
+    /// an account needs to act (the service's `newAccountFuel`).
+    pub least: String,
+    pub least_text: String,
+}
+
+/// THE USER'S AUTO-FILL SETTING ON THIS DEVICE: one row, the host's to
+/// keep for this user and app. No row: nothing was chosen here, and the
+/// defaults stand (`AutoFill::default_setting`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct AutoFill {
+    /// The row's key: always 0 (one row).
+    pub id: u8,
+    /// Whether the client fills the fuel for the user at all.
+    pub on: bool,
+    /// Filled when below this many percent of the top-up level: 1 to 100.
+    /// Kept while auto-fill is off: what "on" goes back to.
+    pub threshold_percent: u8,
+    /// What a fill brings the fuel to, in the billing token's smallest
+    /// unit; 0: the account's first fuel (nothing was chosen).
+    pub top_up: u64,
+    /// When it was last changed here (ms), as the view said it.
+    pub at: u64,
+}
+table!(AutoFill, persistent, u8, |row| row.id);
+
+/// The percent auto-fill starts at where nothing was chosen.
+pub const DEFAULT_THRESHOLD_PERCENT: u8 = 20;
+
+impl AutoFill {
+    /// With nothing kept on this device: on, below 20 percent, up to the
+    /// account's first fuel.
+    pub fn default_setting() -> AutoFill {
+        AutoFill { id: 0, on: true, threshold_percent: DEFAULT_THRESHOLD_PERCENT, top_up: 0, at: 0 }
+    }
+    /// What a fill brings the fuel to: the user's own level, or the first
+    /// fuel the account was given (`initial`; 0: not known).
+    pub fn level(&self, initial: u64) -> u64 {
+        if self.top_up > 0 {
+            self.top_up
+        } else {
+            initial
+        }
+    }
+    /// The percent a refill is decided with: 0 while auto-fill is off.
+    pub fn threshold(&self) -> u64 {
+        if self.on {
+            self.threshold_percent as u64
+        } else {
+            0
+        }
+    }
+}
+
+/// The setting as this app's own views read and write it. Amounts are in
+/// the billing token's smallest unit, as digits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Setting {
+    pub on: bool,
+    pub threshold_percent: u32,
+    /// The user's own top-up level; empty: the account's first fuel.
+    pub top_up: String,
+    /// When it was changed on this device (ms); 0: nothing is kept here,
+    /// and these are the defaults.
+    pub at: u64,
+}
+
+/// What is wrong with a setting, in words; none: it may be kept.
+/// `least`: the least a top-up level may be (the network's
+/// `newAccountFuel`), in the smallest unit.
+pub fn refused(threshold_percent: u32, top_up: Option<u64>, least: u64, least_text: &str) -> Option<String> {
+    if !(1..=100).contains(&threshold_percent) {
+        return Some("fuel is filled when below 1 to 100 percent of the top-up level".to_string());
+    }
+    match top_up {
+        Some(0) => Some("a top-up level is more than nothing".to_string()),
+        Some(level) if level < least => Some(format!("a top-up level is at least {least_text}: what the network says an account needs to act")),
+        _ => None,
+    }
 }
 
 /// What one transaction cost the user, as the service said it in its
@@ -263,17 +360,22 @@ interface! {
         /// What the network charges now for network use, CPU time and
         /// storage. Nobody's own: answered to anybody, signed in or not.
         fn prices() -> Prices;
-        /// Fills the user's fuel to its capacity now, from their balance
+        /// Fills the user's fuel to its top-up level now, from their balance
         /// of the billing token (as much as they have): one transaction of
         /// the wallet's transfer and this service's `refresh_res`. For
         /// this app's own view. Answers the transaction's id; empty:
         /// nothing was missing, or nothing to buy it with.
         fn fill() -> String;
-        /// Sets what the client keeps the fuel at: refilled when below
-        /// `threshold_percent` of `capacity` (0: never refilled for the
-        /// user), `capacity` in the billing token, as a decimal. The
-        /// service's `conf_buffer`. For this app's own view.
-        fn set_auto_fill(threshold_percent: u32, capacity: String) -> String;
+        /// The user's auto-fill setting on this device: for this app's own
+        /// views. `at` 0: nothing is kept here; these are the defaults.
+        fn auto_fill() -> Setting;
+        /// Keeps the user's auto-fill setting ON THIS DEVICE: whether the
+        /// client fills the fuel, below what percent (1 to 100) of the
+        /// top-up level, and that level in the billing token's smallest
+        /// unit as digits (empty: the account's first fuel). `at`: when
+        /// (ms). NO TRANSACTION: nothing is sent and nothing is paid.
+        /// For this app's own view.
+        fn set_auto_fill(on: bool, threshold_percent: u32, top_up: String, at: u64);
         /// What a transaction that adds `bytes` billed bytes of objective
         /// storage, net, is charged for them now: the amount as the
         /// service writes it, with the billing token's decimals, and the
@@ -444,6 +546,10 @@ struct Held {
     resources: Option<((u64, u64, u64), u64)>,
     /// Of the balance, what waits in the fuel escrow; the rest is credit.
     waiting: u64,
+    /// The least a top-up level may be (`newAccountFuel`), as last read.
+    least: u64,
+    /// The first fuel `user` was given, once read: it never changes.
+    initial: Option<(String, u64)>,
     /// The task that keeps the statement runs.
     listening: bool,
     /// The block what is held of the resources is as of.
@@ -566,18 +672,50 @@ async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
     Ok(priced(&amount, data["billingToken"]["symbol"].as_str().unwrap_or("")))
 }
 
-/// The user's fuel, capacity and threshold, with the amounts' texts.
-async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String, String))> {
+/// The first fuel the user was given, in the smallest unit; 0: the chain
+/// keeps none. Asked of the wallet's plugin once (the token service's
+/// history holds it, and a plugin queries only its own service), and held:
+/// it never changes.
+async fn initial(user: &str, token: u32) -> Result<u64> {
+    if let Some((_, held)) = HELD.with(|h| h.borrow().initial.clone()).filter(|(of, _)| of == user) {
+        return Ok(held);
+    }
+    let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
+    let said = wallet.first_fuel(token).await?;
+    let units: u64 = if said.is_empty() { 0 } else { said.parse().map_err(|_| Error::new("the wallet's answer is not an amount"))? };
+    HELD.with(|h| h.borrow_mut().initial = Some((user.to_string(), units)));
+    Ok(units)
+}
+
+/// The user's setting on this device, or the defaults.
+async fn setting() -> Result<AutoFill> {
+    Ok(Table::<AutoFill>::new().get(&0).await?.unwrap_or_else(AutoFill::default_setting))
+}
+
+/// The user's fuel, what it is topped up to and the percent below which
+/// it is (0: auto-fill is off), with the fuel's text. The fuel is the
+/// chain's; the other two are the device's setting, read each time (it is
+/// the host's own table: no query).
+async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u64), String)> {
     let now = pcp::now_ms();
+    // Where the first fuel cannot be read (a wallet that does not say it,
+    // a history still being indexed) the user's own level still stands;
+    // without one there is nothing to fill to.
+    let set = setting().await?;
+    let level = match set.top_up {
+        0 => initial(user, token).await.unwrap_or(0),
+        level => level,
+    };
+    let threshold = set.threshold();
     if !fresh {
-        if let Some((held, at)) = HELD.with(|h| h.borrow().resources) {
+        if let Some(((balance, _, _), at)) = HELD.with(|h| h.borrow().resources) {
             if now.saturating_sub(at) < RESOURCES_FRESH_MS {
-                return Ok((held, (String::new(), String::new())));
+                return Ok(((balance, level, threshold), String::new()));
             }
         }
     }
     // (The account's name is the host's word: letters, digits and dashes.)
-    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance bufferCapacity autoFillThresholdPercent escrow }} }}"#);
+    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance escrow }} newAccountFuel }}"#);
     // Read with the block the answer is of. (A client without that
     // service: the plain query, whose answer says no block.)
     let answer = match host::read(query.clone()).await {
@@ -587,19 +725,21 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
     let text = String::from_utf8(answer.body).map_err(|_| Error::new("the resource service's answer is not text"))?;
     let data = data(&text)?;
     let row = &data["userResources"];
-    let ((balance, balance_text), (capacity, capacity_text)) = (units(&row["balance"])?, units(&row["bufferCapacity"])?);
-    let read = (balance, capacity, row["autoFillThresholdPercent"].as_u64().unwrap_or(0));
+    let (balance, balance_text) = units(&row["balance"])?;
+    let read = (balance, level, threshold);
     let waiting = units(&row["escrow"]).map_or(0, |(waiting, _)| waiting);
+    let least = units(&data["newAccountFuel"]).map_or(0, |(least, _)| least);
     // An answer of an earlier block than what is held (the user's own
-    // fill or setting, applied since) is dropped: what is held stands.
+    // fill, applied since) is dropped: what is held stands.
     let kept = HELD.with(|h| {
         let mut h = h.borrow_mut();
+        h.least = least;
         // (Fuel is used by every transaction, so an answer is never
         // compared with what was written: one of the write's block or
         // later replaces what is held, one below it is dropped.)
         match (pcp::stamp::order(h.stamp.as_ref(), answer.block.as_ref()), h.resources) {
-            (pcp::stamp::Order::Older, Some((held, _))) => {
-                h.resources = Some((held, now));
+            (pcp::stamp::Order::Older, Some(((held, _, _), _))) => {
+                h.resources = Some(((held, level, threshold), now));
                 Some(held)
             }
             _ => {
@@ -611,15 +751,15 @@ async fn resources(user: &str, fresh: bool) -> Result<((u64, u64, u64), (String,
         }
     });
     if let Some(held) = kept {
-        let decimals = capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-        return Ok((held, (written(held.0, decimals), written(held.1, decimals))));
+        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        return Ok(((held, level, threshold), written(held, decimals)));
     }
-    Ok((read, (balance_text, capacity_text)))
+    Ok((read, balance_text))
 }
 
-/// How much to refill: nothing unless auto-fill is on and the fuel is
-/// below the threshold; then up to the capacity. (The legacy plugin's
-/// `refill_to_capacity`, not forced.)
+/// How much to refill: nothing unless auto-fill is on (`threshold_percent`
+/// not 0) and the fuel is below that percent of the top-up level
+/// (`capacity`); then what is missing to the level.
 pub fn refill(balance: u64, capacity: u64, threshold_percent: u64) -> u64 {
     if threshold_percent == 0 || (balance as u128) >= (capacity as u128) * (threshold_percent as u128) / 100 {
         return 0;
@@ -757,22 +897,28 @@ impl ApiHandler for Vserver {
         let (enabled, token) = billing().await?;
         let Some(token) = token.filter(|_| enabled) else { return Ok(Fuel::default()) };
         start();
-        let ((balance, capacity, threshold), (balance_text, capacity_text)) = resources(&user, true).await?;
-        let decimals = capacity_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-        let waiting = HELD.with(|h| h.borrow().waiting).min(balance);
+        let ((balance, capacity, threshold), balance_text) = resources(&user, token, true).await?;
+        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let (waiting, least) = HELD.with(|h| (h.borrow().waiting.min(balance), h.borrow().least));
         let credit = balance - waiting;
+        // (Asked once and held; where it cannot be read, it is not known.)
+        let first = initial(&user, token).await.unwrap_or(0);
         Ok(Fuel {
             enabled,
             token,
             balance: balance.to_string(),
             balance_text,
             capacity: capacity.to_string(),
-            capacity_text,
+            capacity_text: written(capacity, decimals),
             threshold_percent: threshold as u32,
             credit: credit.to_string(),
             credit_text: written(credit, decimals),
             waiting: waiting.to_string(),
             waiting_text: written(waiting, decimals),
+            initial: first.to_string(),
+            initial_text: written(first, decimals),
+            least: least.to_string(),
+            least_text: written(least, decimals),
         })
     }
 
@@ -788,13 +934,16 @@ impl ApiHandler for Vserver {
             return Ok(card);
         }
         let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
-        card.lines.push(format!("Fuel {} of {} ({}%)", fuel.balance_text, fuel.capacity_text, percent(balance, capacity)));
+        card.lines.push(match capacity {
+            0 => format!("Fuel {}", fuel.balance_text),
+            _ => format!("Fuel {} of {} ({}%)", fuel.balance_text, fuel.capacity_text, percent(balance, capacity)),
+        });
         if fuel.waiting != "0" {
             card.lines.push(format!("{} is credit, {} waits to be taken into it", fuel.credit_text, fuel.waiting_text));
         }
         match fuel.threshold_percent {
             0 => {
-                card.lines.push("not refilled for you".to_string());
+                card.lines.push("not refilled for you on this device".to_string());
                 if percent(balance, capacity) < 10 {
                     card.notice = "fuel is low".to_string();
                 }
@@ -893,7 +1042,7 @@ impl ApiHandler for Vserver {
         let (enabled, token) = billing().await?;
         let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: disk is not sold")) };
         let estimate: u64 = quote(bytes).await?.total.parse().unwrap_or(0);
-        let ((fuel, _, _), _) = resources(&user, true).await?;
+        let ((fuel, _, _), _) = resources(&user, token, true).await?;
         // What the fuel lacks for it, with a fiftieth of the estimate more:
         // the price is the curve's when the transaction is applied.
         let missing = (estimate.saturating_add(estimate / 50)).saturating_sub(fuel);
@@ -941,7 +1090,10 @@ impl ApiHandler for Vserver {
         let user = host::user();
         let (enabled, token) = billing().await?;
         let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: there is no fuel to buy")) };
-        let ((balance, capacity, _), _) = resources(&user, true).await?;
+        let ((balance, capacity, _), _) = resources(&user, token, true).await?;
+        if capacity == 0 {
+            return Err(Error::new("There is no level to fill to: the network keeps no first fuel for this account, and none is chosen on this device. Choose what to top up to."));
+        }
         let missing = capacity.saturating_sub(balance);
         if missing == 0 {
             return Ok(String::new());
@@ -966,30 +1118,38 @@ impl ApiHandler for Vserver {
         Ok(applied.id)
     }
 
-    async fn set_auto_fill(&self, threshold_percent: u32, capacity: String) -> Result<String> {
+    async fn auto_fill(&self) -> Result<Setting> {
         own_view()?;
-        if threshold_percent > 100 {
-            return Err(Error::new("a threshold is 0 (never) to 100 percent"));
+        let kept = setting().await?;
+        Ok(Setting {
+            on: kept.on,
+            threshold_percent: kept.threshold_percent as u32,
+            top_up: if kept.top_up == 0 { String::new() } else { kept.top_up.to_string() },
+            at: kept.at,
+        })
+    }
+
+    async fn set_auto_fill(&self, on: bool, threshold_percent: u32, top_up: String, at: u64) -> Result<()> {
+        own_view()?;
+        let user = host::user();
+        let (enabled, token) = billing().await?;
+        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: there is no fuel to keep filled")) };
+        let text = top_up.trim();
+        let level: Option<u64> = match text {
+            "" => None,
+            digits if digits.bytes().all(|b| b.is_ascii_digit()) => Some(digits.parse().map_err(|_| Error::new("that top-up level is too large"))?),
+            _ => return Err(Error::new("a top-up level is a whole number of the billing token's smallest unit")),
+        };
+        // The least a level may be, as the network says it now.
+        let (_, balance_text) = resources(&user, token, true).await?;
+        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let least = HELD.with(|h| h.borrow().least);
+        if let Some(why) = refused(threshold_percent, level, least, &written(least, decimals)) {
+            return Err(Error::new(why));
         }
-        // The amount with the billing token's decimals, which are those
-        // the service writes the present capacity with.
-        let ((_, _, _), (_, written)) = resources(&host::user(), true).await?;
-        let decimals = written.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-        let text = capacity.trim();
-        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-        if whole.is_empty() || fraction.len() > decimals || !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
-            return Err(Error::new(format!("a capacity is an amount of the billing token with at most {decimals} decimals")));
-        }
-        let capacity: u64 = format!("{whole}{fraction:0<decimals$}").parse().map_err(|_| Error::new("that capacity is too large"))?;
-        if capacity == 0 {
-            return Err(Error::new("a capacity is more than nothing"));
-        }
-        // The service's `conf_buffer(config: Option<BufferConfig { threshold_percent: u8, capacity: u64 }>)`.
-        let mut transaction = host::transaction();
-        transaction.add("conf_buffer", psio::to_pssz(&(Some((threshold_percent as u8, capacity)),)));
-        let applied = transaction.submit().await?;
-        wrote(&applied, |(balance, _, _)| (balance, capacity, threshold_percent as u64));
-        Ok(applied.id)
+        // ON THIS DEVICE: one row of the host's own table. Nothing is sent.
+        Table::<AutoFill>::new().put(&AutoFill { id: 0, on, threshold_percent: threshold_percent as u8, top_up: level.unwrap_or(0), at: at.max(1) }).await?;
+        Ok(())
     }
 
     async fn top_up(&self, tx: u64) -> Result<String> {
@@ -1004,7 +1164,7 @@ impl ApiHandler for Vserver {
         }
         let (enabled, token) = billing().await?;
         let Some(token) = token.filter(|_| enabled) else { return Ok(String::new()) };
-        let ((balance, capacity, threshold), _) = resources(&user, false).await?;
+        let ((balance, capacity, threshold), _) = resources(&user, token, false).await?;
         let missing = refill(balance, capacity, threshold);
         if missing == 0 {
             return Ok(String::new());
@@ -1027,7 +1187,7 @@ impl ApiHandler for Vserver {
 
 psibase_client_plugin::export! {
     interfaces: [api::Tag, events::api::Tag],
-    tables: [Charge],
+    tables: [Charge, AutoFill],
     dispatch: |m: psibase_client_plugin::Incoming| async move { api_dispatch(&Vserver, &m.method, &m.body).await },
 }
 
@@ -1046,6 +1206,64 @@ mod tests {
         // Over capacity (it was lowered): nothing, and no underflow.
         assert_eq!(refill(5000, 1000, 100), 0);
         assert_eq!(refill(u64::MAX - 1, u64::MAX, 100), 1);
+    }
+
+    #[test]
+    fn with_nothing_kept_auto_fill_is_on_below_twenty_percent_up_to_the_first_fuel() {
+        let nothing = AutoFill::default_setting();
+        assert_eq!((nothing.on, nothing.threshold_percent, nothing.top_up, nothing.at), (true, 20, 0, 0));
+        // An invited account's first fuel (100.0000) and a signed-up one's (13.7500): each is its own level.
+        assert_eq!(nothing.level(1_000_000), 1_000_000);
+        assert_eq!(nothing.level(137_500), 137_500);
+        assert_eq!(refill(199_999, nothing.level(1_000_000), nothing.threshold()), 800_001);
+        assert_eq!(refill(200_000, nothing.level(1_000_000), nothing.threshold()), 0);
+        assert_eq!(refill(27_499, nothing.level(137_500), nothing.threshold()), 110_001);
+        // The chain keeps no first fuel and nothing is chosen: there is no level, and nothing is filled.
+        assert_eq!(nothing.level(0), 0);
+        assert_eq!(refill(0, nothing.level(0), nothing.threshold()), 0);
+    }
+
+    #[test]
+    fn the_devices_setting_decides_a_refill() {
+        // The user's own level overrides the first fuel, and a fill is to exactly that level.
+        let chosen = AutoFill { id: 0, on: true, threshold_percent: 50, top_up: 400_000, at: 7 };
+        assert_eq!(chosen.level(1_000_000), 400_000);
+        assert_eq!(refill(199_999, chosen.level(1_000_000), chosen.threshold()), 200_001);
+        assert_eq!(199_999 + refill(199_999, chosen.level(1_000_000), chosen.threshold()), 400_000);
+        assert_eq!(refill(200_000, chosen.level(1_000_000), chosen.threshold()), 0);
+        // Off: never, however low the fuel; the percent is kept for when it is turned on again.
+        let off = AutoFill { on: false, ..chosen.clone() };
+        assert_eq!((off.threshold(), off.threshold_percent), (0, 50));
+        assert_eq!(refill(0, off.level(1_000_000), off.threshold()), 0);
+        // (What is added is at most what is missing and no more than the balance has: the wallet's `refuel`.)
+    }
+
+    #[test]
+    fn a_setting_is_refused_in_words() {
+        let least = 27_500;
+        assert_eq!(refused(20, None, least, "2.7500"), None);
+        assert_eq!(refused(1, Some(27_500), least, "2.7500"), None);
+        assert_eq!(refused(100, Some(u64::MAX), least, "2.7500"), None);
+        assert!(refused(0, None, least, "2.7500").unwrap().contains("1 to 100 percent"));
+        assert!(refused(101, None, least, "2.7500").unwrap().contains("1 to 100 percent"));
+        assert!(refused(20, Some(0), least, "2.7500").unwrap().contains("more than nothing"));
+        assert!(refused(20, Some(27_499), least, "2.7500").unwrap().contains("at least 2.7500"));
+    }
+
+    // THE ROW AS THE HOST KEEPS IT, which the browser's host reads to bound a
+    // refill before it is signed (packages/user/Supervisor/ui/src/host/
+    // transaction.ts `autoFillRowOf`; its test reads these two lines).
+    const AUTO_FILL_ROW: &str = "13000123082e0600000000007bf2ec40a2010000";
+    const AUTO_FILL_KEY: &str = "00";
+
+    #[test]
+    fn the_devices_row_is_these_bytes_under_this_key() {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let row = AutoFill { id: 0, on: true, threshold_percent: 35, top_up: 405_000, at: 1_796_385_600_123 };
+        assert_eq!(hex(&psio::to_pssz(&row)), AUTO_FILL_ROW);
+        assert_eq!(hex(&psio::to_key(&<AutoFill as pcp::Row>::key(&row))), AUTO_FILL_KEY);
+        assert_eq!(<AutoFill as pcp::Row>::NAME, "AutoFill");
+        assert_eq!(psio::from_pssz::<AutoFill>(&psio::to_pssz(&row)).unwrap(), row);
     }
 
     const BILLED_BYTES: &str = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000";

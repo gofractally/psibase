@@ -39,6 +39,7 @@ import {
 } from "../../../../Vault/ui/src/passkey/wire";
 import { shareVaultFrame, vaultRequest, warmVault } from "../vault-client";
 import { bytesToHex, hexToBytes } from "./key-format";
+import { leave, topAddress } from "./in-dock";
 
 export {
     type PasskeyLabel,
@@ -331,7 +332,8 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     // apart), what the passkey unlocks there is carried back sealed to the
     // frame: it gives a one-time request to pass on, unread (`to`).
     const state = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
-    const back = new URL(window.location.href);
+    // (From the dock's frame: the vault sends the visitor back to this page in a tab of its own. in-dock.ts.)
+    const back = topAddress();
     for (const name of ["pk", "pk_error", "pk_message"]) back.searchParams.delete(name);
     back.searchParams.set("pk_state", state);
     params = { ...params, return: back.href };
@@ -342,7 +344,7 @@ const toVaultPage = async (params: Record<string, string>, resume: Resume, grant
     if (typeof carry.request === "string") params = { ...params, to: carry.request };
     window.sessionStorage.setItem(HOP_KEY, JSON.stringify({ state, resume, ...(grantFor ? { grantFor } : {}) } satisfies Hop));
     // (In place of this page: the vault's page has its own way back, and Back from the app is not to land here.)
-    window.location.replace(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
+    leave(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`, true);
     return new Promise<never>(() => undefined);
 };
 
@@ -593,7 +595,7 @@ export const adoptInVault = (
 export const toExportKeyPage = async (name: string, ownerSeq: bigint | string, activeSeq: bigint | string, back: string): Promise<never> => {
     const params = { do: "export", account: name, owner: ownerSeq.toString(), active: activeSeq.toString(), return: back };
     await ask<unknown>({ op: "pk/intend", params });
-    window.location.assign(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
+    leave(`${siblingUrl(null, "vault", null)}${PASSKEY_PAGE}?${new URLSearchParams(params)}`);
     return new Promise<never>(() => undefined);
 };
 

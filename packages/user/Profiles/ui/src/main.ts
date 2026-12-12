@@ -18,6 +18,9 @@ type Methods = {
     requests: { args: { page: Page }; result: Connection<Asking> };
     pending_request: { args: { id: string }; result: Asking | null };
     answer_request: { args: { id: string; allow: boolean }; result: null };
+    grant: { args: { app: string }; result: null };
+    declined: { args: { page: Page }; result: Connection<Granted> };
+    ask_again: { args: { app: string }; result: null };
 };
 type Events = {
     permission_changed: { app: string };
@@ -116,24 +119,56 @@ const act = (button: HTMLButtonElement, run: () => Promise<unknown>, note: HTMLE
         note.textContent = why(e);
     });
 };
-const asks = (r: Asking) =>
-    `${r.app} asks to read profiles: the display name, the few words and the picture of any account` +
-    (r.origin && r.origin !== r.app ? `, while you were in ${r.origin}` : "") +
-    ".";
+/** An account name as the page shows one: the `@` mark and the one style, whole. Only for names the program writes. */
+const accountName = (name: string) => {
+    const made = el("span", `@${name}`, "account-name");
+    made.dataset.account = name;
+    return made;
+};
+/** What an app asks, in words, with its name as a name. */
+const asks = (r: Asking) => {
+    const text = el("div");
+    text.append(
+        accountName(r.app),
+        " asks to read profiles: the display name, the few words and the picture that every account shows." +
+            (r.origin && r.origin !== r.app ? " It asked while you were in " : ""),
+        ...(r.origin && r.origin !== r.app ? [accountName(r.origin), "."] : []),
+    );
+    return text;
+};
 
+// EACH REQUEST IS ANSWERED WHERE IT IS LISTED, IN ONE PRESS (the owner, 2026-12-10: no "Decide" and then
+// "Allow"). The plugin says `requests_changed` when it is decided, and the row is gone; the section with it when
+// nothing waits.
 const readRequests = async () => {
     const box = $("requests");
-    if (!state.user) return box.replaceChildren(el("p", "Sign in to see them.", "empty"));
+    const section = $("waiting");
+    if (!state.user) return void (section.hidden = true);
     const page = await plugin.call("requests", { page: PAGE });
-    if (!page.edges.length) return box.replaceChildren(el("p", "Nothing is waiting.", "empty"));
+    section.hidden = !page.edges.length;
     box.replaceChildren(
         ...page.edges.map(({ node }) => {
             const row = el("div", undefined, "row");
             const text = el("div");
-            text.append(el("div", asks(node)), el("small", `asked ${when(node.asked_at)}`));
-            const open = el("button", "Decide");
-            open.addEventListener("click", () => (window.location.hash = `#/request/${encodeURIComponent(node.id)}`));
-            row.append(text, open);
+            const note = el("small", `asked ${when(node.asked_at)}. Either answer is kept, and you can change it below.`);
+            text.append(asks(node), note);
+            const answers = el("div", undefined, "answers");
+            const allow = el("button", "Allow", "primary");
+            const decline = el("button", "Don't allow");
+            allow.dataset.testid = "request-allow";
+            decline.dataset.testid = "request-decline";
+            const answer = (yes: boolean) => {
+                allow.disabled = decline.disabled = true;
+                plugin.call("answer_request", { id: node.id, allow: yes }).catch((e) => {
+                    allow.disabled = decline.disabled = false;
+                    note.className = "note bad";
+                    note.textContent = why(e);
+                });
+            };
+            allow.addEventListener("click", () => answer(true));
+            decline.addEventListener("click", () => answer(false));
+            answers.append(allow, decline);
+            row.append(text, answers);
             return row;
         }),
         ...(page.pageInfo.hasNextPage ? [el("p", "100 and more.", "note")] : []),
@@ -150,7 +185,9 @@ const readGranted = async () => {
             const row = el("div", undefined, "row");
             const text = el("div");
             const note = el("small", `since ${when(node.since)}`);
-            text.append(el("div", node.app), note);
+            const name = el("div");
+            name.append(accountName(node.app));
+            text.append(name, note);
             const revoke = el("button", "Stop");
             revoke.addEventListener("click", () => act(revoke, () => plugin.call("revoke", { app: node.app }), note));
             row.append(text, revoke);
@@ -160,45 +197,32 @@ const readGranted = async () => {
     );
 };
 
-// ------------------------------------------ one request: #/request/<id>
-
-const requestId = () => {
-    const match = /^#\/request\/(.+)$/.exec(window.location.hash);
-    return match ? decodeURIComponent(match[1]) : undefined;
+/** The apps the user said no to: a no is kept as a yes is, and is changed here. */
+const readDeclined = async () => {
+    const box = $("declined");
+    const section = $("refused");
+    if (!state.user) return void (section.hidden = true);
+    const page = await plugin.call("declined", { page: PAGE });
+    section.hidden = !page.edges.length;
+    box.replaceChildren(
+        ...page.edges.map(({ node }) => {
+            const row = el("div", undefined, "row");
+            const text = el("div");
+            const note = el("small", `since ${when(node.since)}`);
+            const name = el("div");
+            name.append(accountName(node.app));
+            text.append(name, note);
+            const answers = el("div", undefined, "answers");
+            const allow = el("button", "Allow");
+            const again = el("button", "Ask me again");
+            allow.addEventListener("click", () => act(allow, () => plugin.call("grant", { app: node.app }), note));
+            again.addEventListener("click", () => act(again, () => plugin.call("ask_again", { app: node.app }), note));
+            answers.append(allow, again);
+            row.append(text, answers);
+            return row;
+        }),
+    );
 };
-const drawRequest = async () => {
-    const section = $("request");
-    const id = requestId();
-    if (!id || !state.user) return void (section.hidden = true);
-    const asked = await plugin.call("pending_request", { id });
-    section.hidden = false;
-    const status = $("request-status");
-    status.textContent = "";
-    const buttons = [$<HTMLButtonElement>("request-allow"), $<HTMLButtonElement>("request-decline")];
-    if (!asked) {
-        $("request-text").textContent = "This request is no longer waiting: it was decided, or it was made on another device.";
-        $("request-note").textContent = "";
-        buttons.forEach((b) => (b.hidden = true));
-        return;
-    }
-    $("request-text").textContent = asks(asked);
-    $("request-note").textContent =
-        "Allowed, it is not asked again, and you can stop it below at any time. Not allowed, nothing is kept and it may ask again another day.";
-    buttons.forEach((b, i) => {
-        b.hidden = false;
-        b.disabled = false;
-        b.onclick = () =>
-            act(
-                b,
-                async () => {
-                    await plugin.call("answer_request", { id, allow: i === 0 });
-                    window.location.hash = "";
-                },
-                status,
-            );
-    });
-};
-window.addEventListener("hashchange", () => void drawRequest().catch(() => undefined));
 
 // --------------------------------------------------------------- wiring
 
@@ -207,18 +231,18 @@ const readAll = () => {
     quietly(readProfile);
     quietly(readRequests);
     quietly(readGranted);
-    quietly(drawRequest);
+    quietly(readDeclined);
 };
 
 // Subscribe first, then read.
 plugin.on("profile_changed", () => quietly(readProfile));
-plugin.on("requests_changed", () => {
-    quietly(readRequests);
-    quietly(drawRequest);
+plugin.on("requests_changed", () => quietly(readRequests));
+plugin.on("permission_changed", () => {
+    quietly(readGranted);
+    quietly(readDeclined);
 });
-plugin.on("permission_changed", () => quietly(readGranted));
-// Another app's plugin needs a decision only this page can explain.
-plugin.onPresent(({ request }) => (window.location.hash = `#/request/${encodeURIComponent(request)}`));
+// Another app's plugin needs a decision only this page can explain: it is in the list, with its two answers.
+plugin.onPresent(() => void readRequests().then(() => $("waiting").scrollIntoView({ block: "start" }), () => undefined));
 // Another account, or the plugin was started again: everything read is void.
 plugin.onSession(() => {
     saved = undefined;

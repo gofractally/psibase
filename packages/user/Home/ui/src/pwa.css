@@ -1,0 +1,27 @@
+/* The dock as an installed app (pwa.ts). Everything here is the dock's own, under its bar. */
+
+/* NOTHING IS PULLED TO REFRESH. The dock's page does not scroll (the stage and each app's frame scroll inside
+   themselves), and a pull at the top of an app must not load the whole dock, and every open app, again. The
+   installed app has "Reload" in Settings instead. */
+html, body { overscroll-behavior: none; }
+
+/* THE ONE HINT, and how to install: drops down from under the bar, at the network's side. */
+#pwa-hint { position: fixed; z-index: 23; top: calc(var(--top) + 4px); left: calc(8px + env(safe-area-inset-left, 0px)); width: 320px; max-width: calc(100vw - 16px); padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text); box-shadow: var(--shadow); animation: pwa-drop .18s ease-out; }
+#pwa-hint b { display: block; }
+#pwa-hint p { margin: 4px 0 0; color: var(--dim); }
+#pwa-hint .row { display: flex; gap: 8px; margin-top: 12px; }
+.pwa-steps { margin: 6px 0 2px; padding: 0 9px 0 28px; color: var(--dim); }
+.pwa-steps li { margin: 3px 0; }
+@keyframes pwa-drop { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { #pwa-hint { animation: none; } }
+body[data-width="narrow"] #pwa-hint { top: var(--top); left: 0; right: 0; width: auto; max-width: none; padding: 14px calc(16px + env(safe-area-inset-right, 0px)) 14px calc(16px + env(safe-area-inset-left, 0px)); border-width: 0 0 1px; border-radius: 0 0 14px 14px; font-size: 17px; }
+body[data-width="narrow"] .pwa-steps { font-size: 15px; }
+body[data-width="narrow"] #pwa-hint .press { flex: 1; }
+
+/* NO NETWORK. As the dock starts: over the whole stage, in place of everything. Later: one line under the bar. */
+#pwa-offline[data-when="boot"] { position: fixed; z-index: 28; inset: var(--top) 0 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px calc(24px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px)); background: var(--bg); color: var(--text); text-align: center; }
+#pwa-offline[data-when="boot"] h1 { margin: 0; font-size: 22px; }
+#pwa-offline[data-when="boot"] p { margin: 0 0 8px; max-width: 34em; color: var(--dim); }
+#pwa-offline[data-when="later"] { position: fixed; z-index: 23; top: var(--top); left: 0; right: 0; padding: 6px calc(14px + env(safe-area-inset-right, 0px)) 6px calc(14px + env(safe-area-inset-left, 0px)); border-bottom: 1px solid var(--line); background: var(--bar); color: var(--dim); text-align: center; }
+body[data-width="narrow"] #pwa-offline { font-size: 17px; }
+body[data-width="narrow"] #pwa-offline[data-when="later"] { font-size: 15px; }

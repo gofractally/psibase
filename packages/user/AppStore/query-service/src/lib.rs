@@ -1,14 +1,25 @@
 //! `appstore+1`: what the store's pages read (gofractally/psibase#2485;
 //! `../../STORE.md`).
 //!
-//! - GraphQL: the listed apps (all, by category, by the start of a name),
-//!   one app's page, the apps of the account that asks.
+//! - The queries: the listed apps (all, by category, by the start of a
+//!   name), one app's page, the apps of the account that asks. ONE GraphQL
+//!   schema, SERVED AS pql AND NOTHING ELSE (as `forum+1`): a client
+//!   compiles its query text against the schema published at
+//!   `/pql-schema` and posts the compiled query to `/pql`; no query text
+//!   is parsed here. (The client plugin sends its text through the host,
+//!   which compiles it.)
+//! - REVIEWS are other people's words, and public: an app's rating (how
+//!   many reviews, the average, how many gave each number of stars), its
+//!   reviews newest first, at most 20 at a time, and the asker's own. A
+//!   review's text is given out as the text it is.
 //! - `GET /listing/<app>/icon`, `/banner` and `/shot/<n>`: a listing's
 //!   pictures, read from the app's deployed folder in the file store and
 //!   answered from THIS host, so that a visitor of the store needs no
 //!   session at each app's own host. Only the fixed names of the
 //!   convention are read, each within its bound, each sent as a picture
 //!   and sandboxed: never as a page.
+//! - Anything else is a file of the store's own site, which is kept in
+//!   Files (the folder `site` of this account's files).
 //!
 //! A LISTING IS SHOWN ONLY WHILE IT IS TRUE: the site it was listed with
 //! is the account's site now. Everything a developer wrote (name, line,
@@ -24,25 +35,35 @@ pub const MAX_PAGE: usize = 48;
 /// The most rows one request walks to fill a page (rows whose listing is
 /// no longer true are passed over).
 pub const MAX_SCAN: usize = 400;
+/// The most reviews one request is given.
+pub const MAX_REVIEWS: usize = 20;
 /// The most apps of an account one request is given.
 pub const MAX_MINE: usize = 200;
+
+/// An average in tenths of a star as it is shown: "4.6"; "" for none.
+pub fn average_says(tenths: u32) -> String {
+    if tenths == 0 {
+        String::new()
+    } else {
+        format!("{}.{}", tenths / 10, tenths % 10)
+    }
+}
 
 #[psibase::service(name = "appstore+1")]
 mod service {
     use crate::listing::{self, Control};
-    use crate::{MAX_MINE, MAX_PAGE, MAX_SCAN};
+    use crate::{MAX_MINE, MAX_PAGE, MAX_REVIEWS, MAX_SCAN};
     use appstore::tables::*;
     use appstore::{category_of, has_app, name_key, pre_added, CATEGORIES};
-    use async_graphql::*;
     use psibase::services::http_server;
     use psibase::*;
 
     const STORE: AccountNumber = appstore::Wrapper::SERVICE;
 
     /// An app as a card shows it.
-    #[derive(SimpleObject, Clone)]
+    #[derive(psio::GraphqlObject, Clone)]
     struct Card {
-        account: AccountNumber,
+        account: String,
         name: String,
         line: String,
         category: String,
@@ -60,31 +81,68 @@ mod service {
         pre_added: bool,
         published: u32,
         updated: u32,
+        /// How many reviews it has, and their average in tenths of a star
+        /// (46: 4.6). Both 0 where nobody reviewed it.
+        reviews: u64,
+        rating: u32,
     }
 
-    #[derive(SimpleObject)]
+    /// How an app is rated.
+    #[derive(psio::GraphqlObject, Clone, Default)]
+    struct RatingSummary {
+        reviews: u64,
+        /// The average in tenths of a star, to the nearest; 0 for none.
+        tenths: u32,
+        /// The average as it is shown, to one decimal ("4.6"); "" for none.
+        average: String,
+        /// How many reviews gave 5, 4, 3, 2 and 1 stars, in that order.
+        bars: Vec<u32>,
+    }
+
+    /// A review: somebody else's words, as text.
+    #[derive(psio::GraphqlObject, Clone)]
+    struct ReviewNode {
+        account: String,
+        /// The account's own name for itself (Profile), or "".
+        name: String,
+        stars: u32,
+        /// Seconds: when it was written, or last replaced.
+        time: u32,
+        text: String,
+    }
+
+    #[derive(psio::GraphqlObject, Default)]
+    struct ReviewPage {
+        /// Newest first.
+        reviews: Vec<ReviewNode>,
+        has_next_page: bool,
+        /// The account of the last review given: `after` of the next page.
+        end_cursor: String,
+    }
+
+    #[derive(psio::GraphqlObject)]
     struct CardEdge {
         node: Card,
         cursor: String,
     }
 
-    #[derive(SimpleObject, Default)]
+    #[derive(psio::GraphqlObject, Default)]
     struct CardPage {
         edges: Vec<CardEdge>,
         has_next_page: bool,
         end_cursor: String,
     }
 
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct Dependency {
-        account: AccountNumber,
+        account: String,
         /// The app's listed name, if it is listed.
         name: String,
         reason: String,
     }
 
     /// An app's page.
-    #[derive(SimpleObject)]
+    #[derive(psio::GraphqlObject)]
     struct AppPage {
         card: Card,
         /// The developer account's own name for itself (Profile), or "".
@@ -101,6 +159,9 @@ mod service {
         terms: String,
         /// Whether the account that asks has it. False for a visitor.
         mine: bool,
+        rating: RatingSummary,
+        /// The asker's own review of it, if it wrote one.
+        my_review: Option<ReviewNode>,
     }
 
     struct Query {
@@ -111,13 +172,33 @@ mod service {
         CountTable::with_service(STORE).get_index_pk().get(&app).map_or(0, |row| row.added)
     }
 
+    fn rating_row(app: AccountNumber) -> Rating {
+        RatingTable::with_service(STORE).get_index_pk().get(&app).unwrap_or_else(|| Rating::of(app))
+    }
+
+    fn rating(app: AccountNumber) -> RatingSummary {
+        let row = rating_row(app);
+        RatingSummary { reviews: row.reviews(), tenths: row.tenths(), average: crate::average_says(row.tenths()), bars: row.bars().into_iter().rev().collect() }
+    }
+
+    fn review_node(row: Review) -> ReviewNode {
+        ReviewNode { account: row.account.to_string(), name: listing::display_name(row.account), stars: row.stars as u32, time: row.time, text: row.text }
+    }
+
+    fn review_of(app: AccountNumber, account: AccountNumber) -> Option<ReviewNode> {
+        ReviewTable::with_service(STORE).get_index_pk().get(&(app, account)).map(review_node)
+    }
+
     /// The card of a row, or nothing where the row is no longer true.
     fn card(row: &Listing, pre: &[AccountNumber]) -> Option<Card> {
         if !listing::is_true(row) {
             return None;
         }
+        let rated = rating_row(row.app);
         Some(Card {
-            account: row.app,
+            reviews: rated.reviews(),
+            rating: rated.tenths(),
+            account: row.app.to_string(),
             name: row.name.clone(),
             line: row.line.clone(),
             category: CATEGORIES.get(row.category as usize).copied().unwrap_or("tools").to_string(),
@@ -132,17 +213,40 @@ mod service {
         })
     }
 
-    #[Object]
+    impl Query {
+        /// The apps of the account that asks: the pre-added ones it did
+        /// not remove, then the ones it added. At most 200.
+        fn mine(&self) -> Result<Vec<AccountNumber>, String> {
+            let Some(user) = self.user else { return Err("sign in to see your apps".to_string()) };
+            let hidden = HiddenTable::with_service(STORE);
+            let mut apps: Vec<AccountNumber> = pre_added(STORE).into_iter().filter(|app| hidden.get_index_pk().get(&(user, *app)).is_none()).collect();
+            let from_pre = apps.len();
+            for row in AddedTable::with_service(STORE).get_index_pk().range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX))).take(MAX_MINE) {
+                if !apps[..from_pre].contains(&row.app) {
+                    apps.push(row.app);
+                }
+            }
+            Ok(apps)
+        }
+    }
+
+    /// What a field that can refuse answers: the refusal is the field's
+    /// error, in these words.
+    type Answer<T> = Result<T, String>;
+
+    // The query root, on psio's engine alone: each method is a field, its
+    // parameters the field's arguments, an `Err` the field's error.
+    #[psio::graphql_object]
     impl Query {
         /// The store's categories, in its order.
-        async fn categories(&self) -> Vec<String> {
+        fn categories(&self) -> Vec<String> {
             CATEGORIES.iter().map(|c| c.to_string()).collect()
         }
 
         /// The listed apps in the order of their names: all, those of one
         /// `category`, those whose name starts with `search`. At most 48
         /// at a time; `after`: the cursor of the last one had.
-        async fn apps(&self, category: Option<String>, search: Option<String>, first: Option<u32>, after: Option<String>) -> async_graphql::Result<CardPage> {
+        fn apps(&self, category: Option<String>, search: Option<String>, first: Option<u32>, after: Option<String>) -> Answer<CardPage> {
             let first = (first.unwrap_or(24) as usize).clamp(1, MAX_PAGE);
             let prefix = name_key(search.as_deref().unwrap_or(""));
             if prefix.len() > appstore::MAX_NAME {
@@ -150,15 +254,15 @@ mod service {
             }
             let category = match category.as_deref() {
                 None | Some("") => None,
-                Some(name) => Some(category_of(name).ok_or_else(|| async_graphql::Error::new("not a category of the store"))?),
+                Some(name) => Some(category_of(name).ok_or_else(|| "not a category of the store".to_string())?),
             };
             // The cursor is the account of the last card: its row says where the walk goes on.
             let table = ListingTable::with_service(STORE);
             let from = match after.as_deref().filter(|c| !c.is_empty()) {
                 None => (prefix.clone(), AccountNumber::new(0)),
                 Some(cursor) => {
-                    let app = AccountNumber::from_exact(cursor).map_err(|_| async_graphql::Error::new("not a cursor of this list"))?;
-                    let row = table.get_index_pk().get(&app).ok_or_else(|| async_graphql::Error::new("that app is no longer listed: start again"))?;
+                    let app = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table.get_index_pk().get(&app).ok_or_else(|| "that app is no longer listed: start again".to_string())?;
                     (row.name_key, AccountNumber::new(app.value + 1))
                 }
             };
@@ -201,7 +305,8 @@ mod service {
 
         /// One app's page. None: it is not listed, or its listing is no
         /// longer true.
-        async fn app(&self, account: AccountNumber) -> Option<AppPage> {
+        fn app(&self, account: String) -> Option<AppPage> {
+            let account = AccountNumber::from_exact(&account).ok()?;
             let row = ListingTable::with_service(STORE).get_index_pk().get(&account)?;
             let pre = pre_added(STORE);
             let card = card(&row, &pre)?;
@@ -210,7 +315,7 @@ mod service {
                 .dependencies
                 .iter()
                 .map(|(account, reason)| Dependency {
-                    account: *account,
+                    account: account.to_string(),
                     name: ListingTable::with_service(STORE).get_index_pk().get(account).map(|row| row.name).unwrap_or_default(),
                     reason: reason.clone(),
                 })
@@ -224,6 +329,8 @@ mod service {
                 source: manifest.source,
                 terms: listing::terms(&row),
                 mine: self.user.is_some_and(|user| has_app(STORE, user, account)),
+                rating: rating(account),
+                my_review: self.user.and_then(|user| review_of(account, user)),
                 card,
             })
         }
@@ -231,30 +338,97 @@ mod service {
         /// The apps of the account that asks: the pre-added ones it did
         /// not remove, then the ones it added. At most 200. Only the
         /// account itself is answered here.
-        async fn my_apps(&self) -> async_graphql::Result<Vec<AccountNumber>> {
-            let Some(user) = self.user else { return Err(async_graphql::Error::new("sign in to see your apps")) };
-            let hidden = HiddenTable::with_service(STORE);
-            let mut apps: Vec<AccountNumber> = pre_added(STORE).into_iter().filter(|app| hidden.get_index_pk().get(&(user, *app)).is_none()).collect();
-            let from_pre = apps.len();
-            for row in AddedTable::with_service(STORE).get_index_pk().range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX))).take(MAX_MINE) {
-                if !apps[..from_pre].contains(&row.app) {
-                    apps.push(row.app);
-                }
-            }
-            Ok(apps)
+        fn myApps(&self) -> Answer<Vec<String>> {
+            Ok(self.mine()?.iter().map(|app| app.to_string()).collect())
+        }
+
+        /// The same apps as a dock shows them (`myApps`, in its order):
+        /// each with its card where it is listed now. An app that is not
+        /// in the store (a pre-added app of the network that has no
+        /// listing, or one whose listing is no longer true) has its
+        /// account and `preAdded` and nothing else: its name is "".
+        fn myCards(&self) -> Answer<Vec<Card>> {
+            let pre = pre_added(STORE);
+            let table = ListingTable::with_service(STORE);
+            Ok(self
+                .mine()?
+                .into_iter()
+                .map(|app| {
+                    table.get_index_pk().get(&app).and_then(|row| card(&row, &pre)).unwrap_or_else(|| Card {
+                        account: app.to_string(),
+                        name: String::new(),
+                        line: String::new(),
+                        category: String::new(),
+                        icon: false,
+                        banner: false,
+                        version: String::new(),
+                        control: String::new(),
+                        added: 0,
+                        pre_added: pre.contains(&app),
+                        published: 0,
+                        updated: 0,
+                        reviews: 0,
+                        rating: 0,
+                    })
+                })
+                .collect())
         }
 
         /// The apps featured at the top of the front page: those of the
         /// store's list (at most 4) that are listed now.
-        async fn featured(&self) -> Vec<Card> {
+        fn featured(&self) -> Vec<Card> {
             let pre = pre_added(STORE);
             let table = ListingTable::with_service(STORE);
             FeaturedTable::with_service(STORE).get_index_pk().get(&()).map(|row| row.apps).unwrap_or_default().iter().filter_map(|app| card(&table.get_index_pk().get(app)?, &pre)).collect()
         }
 
+        /// How `app` is rated: the count, the average, and how many
+        /// reviews gave each number of stars.
+        fn rating(&self, app: String) -> Answer<RatingSummary> {
+            Ok(rating(AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?))
+        }
+
+        /// The reviews of `app`, newest first, at most 20 at a time;
+        /// `after`: the `endCursor` of the page before. Public: every
+        /// review is shown to everybody, whether or not its author still
+        /// has the app.
+        fn reviews(&self, app: String, first: Option<u32>, after: Option<String>) -> Answer<ReviewPage> {
+            let app = AccountNumber::from_exact(&app).map_err(|_| "that is not an account".to_string())?;
+            let first = (first.unwrap_or(MAX_REVIEWS as u32) as usize).clamp(1, MAX_REVIEWS);
+            let table = ReviewTable::with_service(STORE);
+            // The cursor is the account of the last review given: its row says where the walk goes on.
+            use std::ops::Bound::{Excluded, Included};
+            let upper = match after.as_deref().filter(|c| !c.is_empty()) {
+                None => Included((app, u32::MAX, AccountNumber::new(u64::MAX))),
+                Some(cursor) => {
+                    let account = AccountNumber::from_exact(cursor).map_err(|_| "not a cursor of this list".to_string())?;
+                    let row = table.get_index_pk().get(&(app, account)).ok_or_else(|| "that review is no longer there: start again".to_string())?;
+                    Excluded((app, row.time, account))
+                }
+            };
+            let mut page = ReviewPage::default();
+            let index = table.get_index_by_time();
+            let range = index.range((Included((app, 0, AccountNumber::new(0))), upper));
+            for row in range.rev() {
+                if page.reviews.len() == first {
+                    page.has_next_page = true;
+                    break;
+                }
+                page.end_cursor = row.account.to_string();
+                page.reviews.push(review_node(row));
+            }
+            Ok(page)
+        }
+
+        /// The asker's own review of `app`. None: it wrote none, or
+        /// nobody is signed in.
+        fn myReview(&self, app: String) -> Option<ReviewNode> {
+            review_of(AccountNumber::from_exact(&app).ok()?, self.user?)
+        }
+
         /// The apps everybody has without adding them.
-        async fn pre_added(&self) -> Vec<AccountNumber> {
-            pre_added(STORE)
+        fn preAdded(&self) -> Vec<String> {
+            pre_added(STORE).iter().map(|app| app.to_string()).collect()
         }
     }
 
@@ -267,6 +441,8 @@ mod service {
         // visitor: it is answered as nobody.
         let passed_on = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
         let user = if passed_on { None } else { user };
-        listing::serve(&request).or_else(|| serve_graphql(&request, Query { user }))
+        // The pictures, then the queries (`POST /pql`, `GET /pql-schema`);
+        // anything else is a file of the store's own site, kept in Files.
+        listing::serve(&request).or_else(|| serve_pql(&request, &Query { user })).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

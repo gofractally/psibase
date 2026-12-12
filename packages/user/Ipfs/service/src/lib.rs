@@ -45,6 +45,7 @@
 
 #![allow(non_snake_case)]
 
+pub mod apps;
 pub mod store;
 pub use ipfs_core as core;
 
@@ -240,6 +241,48 @@ pub mod tables {
         pub hash: Checksum256,
         /// A node or a folder: how many of its children were let go already.
         pub at: u32,
+    }
+
+    /// What an app may store in a user's files (`apps.rs`; the design
+    /// book's `AppGrant`): written and removed by the user only.
+    #[table(name = "AppGrantTable", index = 7)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct AppGrant {
+        pub user: AccountNumber,
+        pub app: AccountNumber,
+        /// Bytes.
+        pub quota: u64,
+    }
+    impl AppGrant {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.user, self.app)
+        }
+    }
+
+    /// The network's default grant for an app: what holds for a user who
+    /// decided nothing about that app. Written by this service's own
+    /// account only.
+    #[table(name = "AppDefaultTable", index = 8)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct AppDefault {
+        #[primary_key]
+        pub app: AccountNumber,
+        pub quota: u64,
+    }
+
+    /// A user ended the network's default grant for an app.
+    #[table(name = "AppEndedTable", index = 9)]
+    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct AppEnded {
+        pub user: AccountNumber,
+        pub app: AccountNumber,
+    }
+    impl AppEnded {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.user, self.app)
+        }
     }
 
     // CONTENT: written once under its hash, never rewritten, removed when
@@ -439,6 +482,45 @@ pub mod service {
     #[action]
     fn collect(max: u32) -> bool {
         store::collect(max.min(crate::MAX_STEPS))
+    }
+
+    /// The sender lets `app` store up to `quota` bytes in the folder
+    /// `apps/<app>` of the sender's files, or changes the quota. A quota
+    /// below what the folder holds stops its growth and nothing else.
+    #[action]
+    fn grant(app: AccountNumber, quota: u64) {
+        crate::apps::grant(get_sender(), app, quota);
+    }
+
+    /// Ends `app`'s writes to the sender's files (also where the grant was
+    /// the network's default for that app). The files stay until the
+    /// sender unpins them.
+    #[action]
+    fn revoke(app: AccountNumber) {
+        crate::apps::revoke(get_sender(), app);
+    }
+
+    /// `setPath` at `apps/<app>/<path>` of the sender's files, for a write
+    /// the app asked for: refused where the sender has given `app` no
+    /// grant, and where it would leave the app's folder over its quota
+    /// (unless the folder is then no larger than it was). The folders
+    /// above the file are made where they are missing. `id` empty: what
+    /// is at that path is taken out. `path` is inside the app's folder;
+    /// there is no way to name anything outside it.
+    #[action]
+    fn setAppPath(app: AccountNumber, path: String, id: String) {
+        crate::apps::set_app_path(get_sender(), app, &path, &id);
+    }
+
+    /// The network's default grant for `app`: `quota` bytes for every
+    /// user who has neither granted nor ended it (0: no default). Only
+    /// this service's own account may say so.
+    #[action]
+    fn setDefault(app: AccountNumber, quota: u64) {
+        if get_sender() != get_service() {
+            abort_message("only the file store's own account sets a default grant");
+        }
+        crate::apps::set_default(app, quota);
     }
 
     /// Something in `account`'s files changed (`crate::op`). `root`: the

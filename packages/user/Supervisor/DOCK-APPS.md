@@ -28,28 +28,72 @@ await plugin.call("method", args);
 
 Unchanged. In the dock the library sends the call to the dock, which carries
 it to the network's one supervisor; on its own host it makes its own
-supervisor frame as today. A page that calls the legacy supervisor directly
-(`getSupervisor()`), or fetches with its own host's session, does not work in
-the dock.
+supervisor frame as today.
+
+**In the dock your own host has no session for the account** (2026-12-10: the
+dock's session serves every app in it, and nobody is "opened as" the account
+at your host any more; Home's README, decision 2). Your page's files are
+served to the dock's frame AS NOBODY, and so is everything your page fetches
+from its own host: `/common/whoami` there says `null`, and a query of your
+own service made with `fetch` is answered as to anybody. So what is the
+account's own comes through your plugin, which the supervisor calls as the
+dock's account. A page that fetches with its own host's session shows a
+signed-out page in the dock (or, if the person once entered your app at its
+own address as somebody else, that other account's data under the dock's
+name: do not do it).
+
+A page that still calls the legacy supervisor directly (`getSupervisor()`:
+Favor) does work in the dock, in browsers that list a frame's ancestors
+(Chromium, Safari): the legacy frame under your page enters your app as the
+dock's account itself, before it serves the page (Supervisor
+`ui/src/supervisor.ts`, `seedFromDock`). That record is the device's: your
+app at its own address is then entered as that account too. In Firefox such
+a page is not served in the dock at all. Move to `clientPlugin()`.
 
 ## 3. Ask the library who is signed in — there
 
 Use `account` from common-lib for the account, sign-in, switching and sign-out.
 In the dock there is ONE account for every app, the dock's; the library says
-so, and `signIn`, `switchTo`, `manage`, `signOut` ask the dock instead of
-leaving the page. Do not read `/common/whoami` yourself and do not keep an
-account in your own storage.
+so (`account.current` is the dock's account, as the dock said it from its own
+origin; your own host is not asked), and `signIn`, `switchTo`, `manage`,
+`signOut` ask the dock instead of leaving the page. Do not read
+`/common/whoami` yourself (in the dock it says nobody) and do not keep an
+account in your own storage. There is nothing to do to be "opened as" the
+account, and nothing to show for it: no "connect", no "sign in to this app".
 
 Mark the chrome the dock already draws with `data-dock-hide` (your account
 menu, your "home" link). It is hidden in the dock and untouched elsewhere.
 
+**Draw no header of your own in the dock** (2026-12-10: "one bar"). The dock's
+bar across the top is the only bar: the network, your app's icon and name, the
+account. It shows only what the dock knows, and there is no way for a page to
+put a title, a breadcrumb or its sections into it. So inside the dock your
+page has no strip across its top: put where the person is and your sections
+in the page itself (the top of a side list; on a phone the first line of the
+page, and a 49 pt tab bar at the bottom of your frame with an icon over a
+10 pt label, each tab at least 44 x 44 pt). At your own address keep your
+header. `ownsTab()` from common-lib says which it is; a style can use
+`html[data-dock]`, and marking the whole header `data-dock-hide` is enough
+when nothing in it is needed. Forum is the example
+(`packages/user/Forum/ui/src/lib/own-chrome.ts`, `components/community-shell.tsx`).
+
 ## 4. Never navigate to another app — there
 
-- A plain link to another app, or one with `target="_blank"`, needs nothing:
-  the library hands it to the dock, which shows that app or opens the tab.
+- A plain link to another app needs nothing: the library hands it to the
+  dock, which shows that app in its frame. Write links to apps this way.
+- A link with `target="_blank"` is for an address OUTSIDE the network's
+  apps (a developer's site, an account's own site): the dock opens the tab,
+  and an installed dock hands that to the person's browser. If such a link
+  names an app the dock shows, the dock shows it in the frame all the same
+  (2026-12-11: the store's "Open" sent an installed person to the browser;
+  Home's README, decision 37). Do not use it to open an app.
 - `dock.open(app, path)` asks for another app by code.
 - Do not build another app's address and do not call `location.assign` with
   one, framed or not.
+- A page of YOUR OWN that is shown at the top and never in a frame (an
+  invite's accept page): `dock.leave(href)`, or a link to it with
+  `target="_top"`. The frame cannot move the tab (its sandbox); the dock
+  does, for the app in front, to that app's own host only.
 
 ## 5. Asking another app for something (the asking side) — there
 
@@ -83,9 +127,18 @@ request the dock could show.
 ## 6. Being asked (the owning side) — there
 
 - Serve `/approve.html?request=<id>&user=<account>`. It reads the request
-  through your own plugin by its id and shows only the record.
+  through your own plugin by its id and shows only the record. (The Wallet
+  and Profiles have one; Contacts' answers an app's suggestion of a contact:
+  `Contacts/ui/approve.html`, the smallest example.)
 - It must work in a frame of the dock (sections 1 to 3). Keep it small: no app
   chrome, the question, the two buttons.
+- WHO IT IS FOR, in the dock, is the dock's account: ask the library
+  (`account.current`, `account.refresh()`) or go by your plugin's state. Do
+  NOT ask your own host (`/common/whoami`) there: the dock enters no app's
+  host (2026-12-10: no round per app), so it answers "nobody" and the page
+  has no way on. (The Wallet's approval page did, and "Create invite"
+  stalled: `Tokens/ui/src/approve/main.ts hostAccount`.) Show a request only
+  to the account it was made as.
 - After the person decides, the page calls its plugin's decision method and
   then does nothing: it does not navigate. The plugin tells the host the
   request is decided (`host::dismiss`), and
@@ -172,10 +225,228 @@ All of it is automatic once the page loads the library:
 | The page tells the dock | The dock tells the page |
 |---|---|
 | its route and title (the address bar follows) | a route to go to (Back, a link from another app) |
-| its height | who the dock is signed in as |
+| its height | who the dock is signed in as: the page's account |
+| a page of its own the tab should go to (`dock.leave`) | the user's preferences, in its hello and whenever they change (section 10) |
 
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
+
+## 9. A welcome page (an app with a question for a new account) — there
+
+The dock leads a new account through a short welcome: a list of apps, each
+shown once at the fixed path `/welcome.html?inviter=<account>&invite=<id>`
+(both are left out where the dock knows no inviter). Home's README, decision
+21, has the list and the reasons. For such a page:
+
+- It is an ordinary page of the app in the dock (sections 1 to 4): one
+  question, its buttons, no header, Apple's sizes on a phone. It acts
+  through its own plugin as the account.
+- WHEN IT IS DONE, whatever the person chose, it asks the dock for Home:
+  `dock.open(dock.app)`. The dock goes on to the next step, or shows its
+  landing page. It tells the dock no answer.
+- It works at the app's own address too: there `await dock.ready` is null,
+  and done goes to the app's own page.
+- It offers nothing twice (what was already done is said, with "Continue").
+- THE INVITER'S NAME IN THE ADDRESS IS A CLAIM. Before the page names an
+  inviter it reads the invite's record (`giftInvite(id)` of the invite
+  service, asked through the page's own host: `ui/src/invited.ts`, the same
+  few lines in each app) and holds to it only if that invite was used, made
+  the signed-in account, and was paid for by the account named. Otherwise
+  it names nobody. Nothing is done without a press, and no figure is shown
+  that was not read from the chain.
+
+Profile, Contacts and Favor are the examples (`<App>/ui/welcome.html`,
+`src/welcome.ts`).
+
+## 10. The user's preferences, and no header of your own — there
+
+**The user's preferences.** A person chooses how the network looks for them
+in the dock's Settings (the account panel, "Settings", "Appearance": Dark,
+Auto or Light; Auto is what the device prefers, live). It is THEIR
+preference, per account, and EVERY PAGE OF THE NETWORK IS EXPECTED TO HONOUR
+IT, in the dock and at its own address. `appearance` is the first key of
+`UserPreferences`; a later one (reduced motion, a language) is one more key,
+read and told the same way.
+
+*How a page honours it.* Mostly by doing nothing: write the page for the
+device, the ordinary way, and load the library. A page whose colours come
+from any of these follows the person's choice with no code:
+
+- `@media (prefers-color-scheme: dark|light)` rules in its own style sheets
+  (when the choice is Dark or Light the library answers those rules with the
+  choice; when it is Auto they are left to the device);
+- the shared theme's root class `dark` / `light` (shared-ui): held to the
+  scheme;
+- `light-dark()` and system colours: `color-scheme` is set on the root;
+- a rule of its own under `:root[data-scheme="dark"]` / `"light"`.
+
+So a page needs BOTH palettes. One palette is a fault, in either direction.
+
+*How to read it* (what a page draws itself: a canvas, a chart, a terminal):
+
+```ts
+import { preferences } from "@psibase/common-lib"; // or "/common/common-lib.js", or "…/account"
+preferences.current;   // { appearance: "dark" | "auto" | "light" }
+preferences.scheme;    // "dark" | "light": what the appearance comes to on this device
+const stop = preferences.subscribe((prefs, scheme) => redraw(scheme));
+```
+
+Do not ask `matchMedia("(prefers-color-scheme…)")` for colours: it answers
+for the device, not the person. `subscribe` tells of every change: the
+person chose (in this tab, in another, in the dock above the page), the
+device turned while the choice is Auto, another account came in front.
+
+*Before the answer arrives* there is nothing to do, because there is no
+wait: the preferences are read as the library is read. Put
+`<script src="/common/preferences.js"></script>` in the page's `<head>`,
+before its style sheet (a plain script, not a module, so that it is read
+before the first picture): the page's first frame is then already in the
+person's scheme at its own address too. In the dock a frame is not shown
+until its page has said hello, by which time the library has run. Declare
+`<meta name="color-scheme" content="dark light">`, never one scheme.
+
+*Whose, and where from.* The preferences of the account in front on this
+device; signed out, nobody's: Auto. The dock keeps them for every page of
+the network in a cookie of the network's own domain (`psibase-preferences`),
+which is how a page at its own address has them before it draws, and it
+says its account's to each page under the bar (its hello, and a
+`preferences` message), which is what a page in the dock goes by. An app
+does not set them (`keepPreferences` is the dock's): the one place a person
+chooses is the dock's Settings. Nothing is kept there that matters to
+anybody's safety, because any page of the network can write that cookie.
+`takeDockPreferences()` is for a page the dock frames that keeps its own
+words with the dock (the sign-in page).
+
+**No header.** The dock's bar already says which app this is and who is
+signed in. In a frame (`!ownsTab()`) a page draws no strip of its own across
+the top: no app name, no account, no sign-in button, no link home. Mark what
+goes with `data-dock-hide` (the library hides it in the dock), and move any
+control the strip held that a person needs into the page. A phone's section
+bar goes at the bottom (49 pt, above the safe area). Where a signed-out card
+would offer "Log in", it says where to sign in instead (the bar's top
+right). `demo/e2e/scheme-walk.mjs` checks all of this for every app.
+
+**The keyboard.** The dock gives the keyboard to the app in front; a page
+focuses its own field when `document.hasFocus()` and does not need (and
+does not get) `focus-without-user-activation`.
+
+## 11. An app's settings for a user — everywhere
+
+THE RULE (decided 2026-12-10): what an app keeps for a user is a file in the
+user's own Files, `files.<network>/@<user>/apps/<app>/<name>`, SEALED BY THE
+VAULT WITH A KEY OF THE APP'S OWN for that account. A user's files can be
+read by anybody, so the file is ciphertext. ALL ENCRYPTION AND DECRYPTION IS
+DONE IN THE VAULT AND THE RESULT PASSED BACK: an app sends bytes and gets the
+sealed bytes, sends sealed bytes and gets the bytes; it never holds a key.
+The vault takes the key from who asks (the app's origin, as the Supervisor's
+host reports it), so an app cannot name another app; and what it seals is
+bound to the account, the app and the file's name. The key comes from the
+passkey, so the settings follow the account to every device that has it. Not `localStorage` as the store of record, and
+not a new table on chain. Browser storage is the CACHE (the page's first
+picture); Files on the network is the store. (Two more stores a person will
+choose between later, `x-ipfs` at their provider and their own local app,
+fit the same interface.)
+
+The one way to do it is the library's helper (`settings.ts`):
+
+```ts
+import { openSettings } from "@psibase/common-lib";
+const settings = openSettings({ account, app, name: "preferences", defaults, clean, cache, seal, store });
+settings.get();                 // at once, from the cache
+settings.set({ … });            // shown and cached at once; ONE write after the last of a burst
+settings.subscribe((values) => …);
+await settings.load();          // reads the file and reconciles: the file is the truth,
+                                // unless this device has a change it never wrote.
+                                // false: no file to go by now (the vault is locked):
+                                // the cache stands, the page is never held up
+```
+
+The document is pjson (`{ v, at, values }`); the file is what the vault made
+of it (AES-256-GCM, bound to the account, the app and the name; pjson too).
+`seal` and `store` are two small interfaces (`SettingsSeal`: the vault's
+`seal` / `open` of bytes; `SettingsFile`: `read` / `write` of the file).
+Reading asks the person nothing, ever.
+
+HOW IT IS DONE (built 2026-12-11), and what an app writes:
+
+```ts
+import { clientPlugin, openSettings } from "@psibase/common-lib";
+const plugin = clientPlugin<Methods, Events>();
+const settings = openSettings({
+    account, app: "myapp", name: "settings", defaults, clean, cache,
+    // The vault's two calls for THIS app's data: bytes in, bytes out, no key.
+    seal: { seal: (plain) => plugin.seal("settings", plain, account), open: (sealed) => plugin.unseal("settings", sealed, account) },
+    // The file, through the app's own client plugin, which asks the Files app's plugin (`ipfs.apps`):
+    store: { read: () => plugin.call("settings_read", {}), write: (bytes) => plugin.call("settings_write", { bytes }) },
+});
+```
+
+1. THE KEY. The vault's secret comes from the passkey, so the settings key
+   is the same on every device that has the passkey (the Vault's README, "V
+   comes from the passkey"; an account with a second passkey is the case
+   left). EACH APP HAS ITS OWN KEY: two apps of one account have unrelated
+   keys, and an app can never be given another's, or its own.
+2. `seal` / `unseal` (`clientPlugin().seal(name, bytes, account)`): a host
+   call any app's page can make. The Supervisor's frame carries it to the
+   vault's frame (`ks/seal`, `ks/open`) and decides WHOSE DATA it is before
+   the vault is asked (`Supervisor/ui/src/host/seal.ts`): the app is the
+   ORIGIN of the page that posted (in the dock: the app the dock made that
+   frame for), there is no field that names one; the account is the one the
+   page's host runs as, and a request for another is refused
+   (`another-account`); a name is `[a-z0-9][a-z0-9._-]{0,63}`; at most
+   262,144 bytes. The terminal page is given nothing. NOBODY IS ASKED
+   ANYTHING: a locked vault is the code `locked`, and the helper keeps the
+   device's copy and tries again at the next load. Changed bytes, or bytes
+   sealed for another app, account or name: `refused`.
+3. THE FILE. An app reaches its folder `@<user>/apps/<app>/…` through the
+   Files app's client plugin (`ipfs.apps`: `app_read`, `app_write`,
+   `app_list`, `app_remove`, `app_usage`, `app_request`), called by the
+   app's OWN client plugin: Files sees which app calls (the broker's stamp)
+   and holds it to that app's folder and the quota the user gave it. The
+   user grants once (Files' own approval page, with the amount), sees every
+   app under "Apps" in Files, and can change the amount or end it. A write
+   is ONE transaction (the bytes and `setAppPath`), paid from the user's
+   fuel, with no question: the grant is on the chain and the chain checks
+   it, and the Supervisor signs exactly that shape for the page's own app
+   and nothing else of Files' (`host/consent.ts`, "AN APP'S FOLDER").
+   One chunk a file (1,048,576 bytes), the files tier only, for now.
+4. THE USER'S PREFERENCES (section 10) are in the dock's file
+   (`@<user>/apps/home/preferences`: the dock's Settings is the one place
+   they are chosen). Another app cannot read that file, by design; it asks
+   the library. On a device where the dock has not run for the account, a
+   page at its own address has no cookie: THE SUPERVISOR'S FRAME under that
+   page learns them itself, as soon as the page is the account's (it
+   fetches the dock's file, has the vault open it as the dock's data of the
+   account the page is signed in as, takes ONLY the preferences,
+   `appearance`, and keeps them in the network's cookie with the library's
+   own writer; never over what the device already has). So an app built
+   with ANY version of the library is right from its next page on. A page
+   built with this library also asks the frame (`user-preferences`) and
+   takes the answer at once. That first page's first picture may be the
+   device's own scheme; every page after it is right from its first frame.
+   The file is read by the Files service's two doors that another origin
+   may read (`resolve`, then the one block by its content id), with the
+   user's token where the node asks who reads.
+   (`Supervisor/ui/src/host/user-preferences.ts`, `files-door.ts`,
+   `host-entry.ts learn`.)
+5. THE DOCK has its folder by the network's default (Files `AppDefault`,
+   64 KiB, set by the Files package's install): its small file is written
+   with no question at all. A user sees it under Apps in Files and can end
+   it; the dock then keeps the device's copy and asks for nothing.
+
+THE HELPER, beyond the above: it reads the file before it writes anything
+(a device that has not seen what the account keeps would write over it);
+where this device's change is the later one it holds over the file KEY BY
+KEY; and it asks the vault only when the file's bytes changed since this
+device last made its copy equal to them (a digest of the stored bytes is
+kept with the copy), so an ordinary load opens nothing.
+
+Home's appearance and favourites are kept this way. Still on the device
+only, and belonging here: Contacts' list and nicknames, Profiles' "Not
+now", Forum's read positions (each needs a client-plugin method pair like
+the dock's `settings_read` / `settings_write`, or `app_list` for more than
+one file, and the `openSettings` lines above; none needs anything new of
+the platform).
 
 ## Rules that do not change
 

@@ -38,12 +38,15 @@
 import { Broker, type HostCall, type Outcome } from "./broker";
 import { type ConsentStores, type Evidence, FUEL_APP, WALLET_APP, checkSubmit, denied, readAutoFill } from "./consent";
 import { readVerifiers } from "./verifiers";
+import { PQL, door } from "./door";
+import type { Compiled, Pql } from "./pql";
 import { type EventSocket, type EventSocketDeps, PREPARED_MS, type SocketState, createEventSocket, failure } from "./events";
 import { FLOOR_STATED_MS } from "./floor-record";
 import { DOCK_APP } from "./origin";
 import { SHELL_APP } from "./shell";
 import { REREAD_EVERY_MS, askAgain, blockNumber, judge, wanted } from "./floor";
 import type { Page, TableStore, Write } from "./tables";
+import { AUTO_FILL_KEY, AUTO_FILL_TABLE } from "./transaction";
 import type { VouchStore } from "./vouches";
 import { ALLOWING_MEANS, NOT_ALLOWED, type OutsideRequest, type OutsideResponse, allowanceText, requestFault } from "./outside";
 import type { OutsideStore } from "./outside-store";
@@ -100,6 +103,11 @@ export type Payload =
     | { kind: "sign-out"; id: number; done: boolean }
     /** The frame's own answer (frame.ts, ../asked-list.ts): whether the page's switch was noted for the switching page. */
     | { kind: "switch-intent"; id: number; noted: boolean }
+    /** (The frame's own answers: the vault sealed or opened the app's data, ./seal.ts; the account's preferences, ./user-preferences.ts.) */
+    | { kind: "seal"; id: number; ok: true; data: string }
+    | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
+    | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }
+    | { kind: "user-preferences"; id: number; ok: false }
     | { kind: "session-changed" }
     /** The network's name as of `block` (0: the node did not say which). */
     | { kind: "network-name"; id: number; ok: true; name: string; block: number }
@@ -245,6 +253,11 @@ export type HostDeps = {
     /** The host's OWN question, stamped the same way; a refusal of it does not put the user's sign-in in doubt. */
     stamped(app: string, contentType: string, body: Uint8Array, atLeast?: number): Promise<Stamped>;
     /**
+     * The host's compiler of GraphQL text for services that take pql (pql.ts), for a subscription: the
+     * reads above go through it already. Without it a subscription's text goes to `/graphql` as it is.
+     */
+    pql?: Pick<Pql, "compile" | "forget">;
+    /**
      * The block the node's head is at now: the stamp of the cheapest answer there is. 0: it could not be learned.
      * `chain` is told the chain's id as that answer says it, where it says one.
      */
@@ -338,7 +351,7 @@ export const pageThatAsked = (open: ReadonlyMap<number, { channel: Channel }>, r
     return asked.channel;
 };
 
-type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number };
+type Sub = { call: number; app: string; answered: number | undefined; head: boolean; told: number; /** The query as this host compiled it for a service that takes pql (pql.ts): how its answer is read. */ compiled?: Compiled };
 
 /**
  * Whether a subscriber is sent an update of `block` that carries `events`
@@ -1385,7 +1398,30 @@ export class ClientHost {
      * come down to it; far below, every floor is dropped and it is given.
      * Whatever is given raises those pages' floors to its stamp.
      */
+    // AN APP WHOSE READS KEEP FAILING IS NOT ASKED FOR AS FAST AS ITS PLUGIN ASKS. A read that could not
+    // be made (the node did not answer, refused, or the query could not be made ready) fails the plugin's
+    // call at once, and a plugin may ask again at once. After two failures in a row, the app's next read
+    // waits before anything is sent: half a second, doubling, at most ten seconds, counted from the last
+    // failure. One read that is answered ends it.
+    private failedReads = new Map<string, { count: number; at: number }>();
+    private readWait(app: string) {
+        const failed = this.failedReads.get(app);
+        if (!failed || failed.count < 2) return 0;
+        return Math.max(0, Math.min(10_000, 500 * 2 ** Math.min(failed.count - 2, 5)) - (this.deps.now() - failed.at));
+    }
     private async readFor(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
+        const wait = this.readWait(call.app);
+        if (wait > 0) await new Promise<void>((resolve) => this.deps.setTimeout(resolve, wait));
+        try {
+            const answer = await this.readNow(call, request, explicit);
+            this.failedReads.delete(call.app);
+            return answer;
+        } catch (error) {
+            this.failedReads.set(call.app, { count: (this.failedReads.get(call.app)?.count ?? 0) + 1, at: this.deps.now() });
+            throw error;
+        }
+    }
+    private async readNow(call: { app: string; root: number }, request: { content_type: string; body: string }, explicit: number): Promise<Stamped> {
         const body = fromHex(request.body);
         const epoch = this.epoch;
         const pages = this.pagesFor(call.app, call.root);
@@ -1470,8 +1506,11 @@ export class ClientHost {
             enteredAs: (app) => (deps.enteredAs ? deps.enteredAs(app) : Promise.resolve(deps.user)),
             vouched: (chain, user, service, app) => deps.vouches.has(chain, user, service, app),
             autoFill: (user) =>
-                readAutoFill(user, async (service, query) =>
-                    new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+                readAutoFill(
+                    user,
+                    async (service, query) => new TextDecoder().decode(await deps.query(service, GRAPHQL, new TextEncoder().encode(query), this.anyFloor())),
+                    // The resource app's own row in this host's tables: where its plugin reads it.
+                    () => deps.tables.get(FUEL_APP, AUTO_FILL_TABLE, AUTO_FILL_KEY),
                 ),
         };
     }
@@ -1517,6 +1556,25 @@ export class ClientHost {
                         this.subFailed(sub.app);
                         const text = new TextDecoder().decode(body).slice(0, 200);
                         return this.fail(sub.call, failure("refused", `the node refused the query (${status}): ${text}`));
+                    }
+                    // The answer to a query this host compiled, as the GraphQL answer the plugin asked for.
+                    if (sub.compiled) {
+                        let read: Uint8Array | undefined;
+                        let why = "the service has other field definitions than the query was compiled for: subscribe again";
+                        try {
+                            read = sub.compiled.read(body);
+                        } catch (error) {
+                            why = `the service's answer cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+                        }
+                        if (!read) {
+                            // The schema held is not the service's (it was upgraded): forgotten, and the
+                            // plugin's next subscription fetches the one it publishes now.
+                            this.subs.delete(number);
+                            this.socket?.unsubscribe(number);
+                            this.deps.pql?.forget(sub.app);
+                            return this.fail(sub.call, failure("refused", why));
+                        }
+                        body = read;
                     }
                     sub.answered = block;
                     sub.told = block;
@@ -1582,9 +1640,51 @@ export class ClientHost {
                 Math.max(1000, this.retryAfter(call.app)),
             );
         }
-        if (request.content_type !== GRAPHQL)
-            return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type} yet`));
-        const query = new TextDecoder().decode(fromHex(request.body));
+        // GraphQL text for the service's `/graphql`; a pql request, as the bytes it is, for its `/pql`
+        // (door.ts). Nothing else is carried, and what is fetched (the pql schema) is not subscribed to.
+        const to = request.content_type === GRAPHQL ? undefined : door(request.content_type);
+        if (request.content_type !== GRAPHQL && to?.method !== "POST")
+            return this.fail(call.id, failure("host", `the event socket does not carry ${request.content_type}`));
+        let query: string | Uint8Array = to ? fromHex(request.body) : new TextDecoder().decode(fromHex(request.body));
+        let queryDoor = to ? { target: to.path, contentType: to.contentType ?? "application/octet-stream" } : undefined;
+        // GraphQL text for a service that takes pql is compiled here, as for a read (pql.ts): the
+        // compiled query goes to `/pql`, and its answer is read back into a GraphQL answer when it comes.
+        let compiled: Compiled | undefined;
+        const start = () => this.subscribeWith(call, sub, query, queryDoor, compiled);
+        if (!to && this.deps.pql) {
+            const text = query as string;
+            const pql = this.deps.pql;
+            // AN APP WHOSE SUBSCRIPTIONS KEEP FAILING WAITS HERE TOO, before anything is asked for it
+            // (`retryAfter`). A subscription that fails before it reaches the socket (the query could
+            // not be made ready) is failed at once, and a plugin that keeps its subscription up
+            // subscribes again at once: without this wait that was a loop with a request in it, as
+            // fast as the browser could turn (seen 2026-12-10: pql.ts, `ask`).
+            const ready = (run: () => void) => {
+                const wait = this.retryAfter(call.app);
+                if (wait) this.deps.setTimeout(() => !this.ended && run(), wait);
+                else run();
+            };
+            return void ready(() => void pql.compile(call.app, text).then(
+                (made) => {
+                    if (this.ended) return;
+                    if (made) {
+                        compiled = made;
+                        query = made.body;
+                        const pql = door(PQL)!;
+                        queryDoor = { target: pql.path, contentType: pql.contentType ?? "application/octet-stream" };
+                    }
+                    start();
+                },
+                (error) => {
+                    this.subFailed(call.app);
+                    this.fail(call.id, error instanceof Error ? error.message : String(error));
+                },
+            ));
+        }
+        start();
+    }
+
+    private subscribeWith(call: HostCall, sub: number, query: string | Uint8Array, queryDoor: { target: string; contentType: string } | undefined, compiled: Compiled | undefined) {
         // Remembered for the next time this app's plugin is started (see `plugin`).
         if (this.deps.user && !this.subscribers.has(call.app)) {
             this.subscribers.add(call.app);
@@ -1592,8 +1692,9 @@ export class ClientHost {
         }
         const send = () => {
             if (this.ended) return;
-            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0 });
-            this.events().subscribe(sub, call.app, query);
+            this.subs.set(sub, { call: call.id, app: call.app, answered: undefined, head: false, told: 0, ...(compiled ? { compiled } : {}) });
+            if (queryDoor) this.events().subscribe(sub, call.app, query, queryDoor);
+            else this.events().subscribe(sub, call.app, query as string);
         };
         const begin = () => {
             const wait = this.retryAfter(call.app);

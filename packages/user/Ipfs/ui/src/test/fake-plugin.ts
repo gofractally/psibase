@@ -3,7 +3,7 @@
 // every call it was given, so that a test can say what the page asked.
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { Cost, Entry, Events, FilesPlugin, Methods, Opened, Upload } from "@/lib/plugin";
+import type { AppFolder, Cost, Entry, Events, FilesPlugin, GrantRequest, Methods, Opened, Upload } from "@/lib/plugin";
 
 import { fromHex, toHex } from "@/lib/hex";
 import { join, nameOf, namesOf, parentOf } from "@/lib/words";
@@ -52,6 +52,12 @@ export class FakePlugin implements FilesPlugin {
      * bytes: the page sends none).
      */
     compresses = /^$/;
+    /** The "Apps" list: what each app may store for the user and does. */
+    apps: AppFolder[] = [];
+    /** The questions that wait, by id. */
+    asked = new Map<string, GrantRequest>();
+    /** The apps the user said no to. */
+    declined = new Set<string>();
 
     constructor(public user = "alice") {}
 
@@ -70,6 +76,20 @@ export class FakePlugin implements FilesPlugin {
             bytes: typeof bytes === "number" ? new Uint8Array(bytes) : bytes,
         });
         return this;
+    }
+    /** An app's folder: granted by the user unless said otherwise. */
+    app(app: string, with_: Partial<AppFolder> = {}) {
+        this.apps.push({ app, granted: true, quota: 65536, used: 0, by_default: false, ended: false, tier: 0, ...with_ });
+        return this;
+    }
+    /** A question that waits for the user. */
+    asks(request: Partial<GrantRequest> & { id: string; app: string }) {
+        this.asked.set(request.id, { origin: request.app, bytes: 65536, tier: 0, used: 0, ...request });
+        return this;
+    }
+    /** As the plugin: a grant or an app's folder changed. */
+    appsChanged() {
+        this.emit("apps_changed", {});
     }
     names(account: string, path: string) {
         return this.list(account, path).map((entry) => entry.name);
@@ -138,6 +158,12 @@ export class FakePlugin implements FilesPlugin {
             this.nodes.set(`${user}:${to}${path.slice(from.length)}`, node);
             if (!keep) this.nodes.delete(key);
         }
+    }
+    private grant(app: string, quota: number) {
+        const folder = this.apps.find((one) => one.app === app);
+        if (folder) Object.assign(folder, { granted: true, quota, ended: false, by_default: false });
+        else this.app(app, { quota });
+        this.declined.delete(app);
     }
     private remove(path: string) {
         for (const key of [...this.nodes.keys()])
@@ -342,6 +368,36 @@ export class FakePlugin implements FilesPlugin {
             case "download_close":
                 this.downloads.delete(a.id);
                 return answer(null);
+            case "app_folders":
+                return answer(this.apps.map((folder) => ({ ...folder })));
+            case "app_set_quota":
+                this.grant(a.app, Number(a.quota));
+                this.appsChanged();
+                return answer("tx");
+            case "app_end": {
+                const folder = this.apps.find((one) => one.app === a.app);
+                if (!folder) throw Object.assign(new Error(`${a.app as string} has no folder in your files`), { source: "plugin" });
+                // The network's default, ended, stays listed (to give back); a grant of the user's own stays while it holds files.
+                const used = a.delete ? 0 : folder.used;
+                if (folder.by_default || Number(used) > 0)
+                    Object.assign(folder, { granted: false, quota: 0, used, ended: folder.by_default });
+                else this.apps.splice(this.apps.indexOf(folder), 1);
+                this.appsChanged();
+                return answer("tx");
+            }
+            case "grant_request": {
+                const request = this.asked.get(a.id);
+                return answer(request ? { ...request } : null);
+            }
+            case "grant_answer": {
+                const request = this.asked.get(a.id);
+                if (!request) throw Object.assign(new Error("that request is not waiting any more"), { source: "plugin" });
+                if (a.allow) this.grant(request.app, Number(a.quota));
+                else this.declined.add(request.app);
+                this.asked.delete(a.id);
+                this.appsChanged();
+                return answer(null);
+            }
             default:
                 throw new Error(`the fake has no ${method}`);
         }

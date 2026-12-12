@@ -7,7 +7,8 @@
 //
 // WHAT IS KEPT, in this origin's local storage, PER ACCOUNT: which apps are
 // open, in the order they were opened, where each was (its last route), and
-// where the dock is. An account never sees another's.
+// the account's favourite apps once it has edited them, and the welcome it
+// is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
@@ -44,22 +45,27 @@ export const address = (app: string, path = "/") => `/@${app}${isRoute(path) ? p
 export const originOf = (app: string, where: { protocol: string; host: string }) =>
     `${where.protocol}//${app}.${where.host.slice(where.host.indexOf(".") + 1)}`;
 
-export type Side = "left" | "right" | "top" | "bottom";
-export const SIDES: readonly Side[] = ["left", "right", "top", "bottom"];
+/** The most favourites that are kept. */
+export const MAX_FAVS = 24;
 
 export interface Desk {
     /** The apps that are open, in the order they were opened. */
     open: string[];
     /** Where each was: its last route. */
     routes: Record<string, string>;
-    /** Where the dock is. */
-    side: Side;
+    /**
+     * The account's favourite apps, in the order it starred them, ONCE IT HAS EDITED THE LIST. Absent: it never has,
+     * and every app the network has is shown (`favouritesOf`). Kept on this device only, as the rest of the desk is.
+     */
+    favs?: string[];
+    /** The welcome this account is in the middle of, if any (`Welcome`, below). */
+    welcome?: Welcome;
 }
 
 export const STORE_KEY = "home.desk.v1";
 type Stored = { v: 1; desks: Record<string, Desk> };
 
-const fresh = (): Desk => ({ open: [], routes: {}, side: "left" });
+const fresh = (): Desk => ({ open: [], routes: {} });
 
 /** What is kept, as read: anything that is not what this file writes is left out. */
 export const read = (text: string | null): Stored => {
@@ -73,13 +79,82 @@ export const read = (text: string | null): Stored => {
             if (Array.isArray(kept.open)) desk.open = [...new Set(kept.open.filter(isApp))];
             if (kept.routes && typeof kept.routes === "object")
                 for (const [app, path] of Object.entries(kept.routes)) if (isApp(app) && isRoute(path)) desk.routes[app] = path;
-            if (SIDES.includes(kept.side as Side)) desk.side = kept.side as Side;
+            if (Array.isArray(kept.favs)) desk.favs = [...new Set(kept.favs.filter(isApp))].slice(0, MAX_FAVS);
+            const welcome = kept.welcome as Partial<Welcome> | undefined;
+            // (An inviter is kept only with the invite it was checked by: `welcomeAsked`.)
+            if (welcome && typeof welcome === "object" && (welcome.inviter === "" || (isApp(welcome.inviter) && isInviteId(welcome.invite))) && Number.isInteger(welcome.at) && welcome.at! >= 0 && welcome.at! <= WELCOME_APPS.length)
+                desk.welcome = welcome.inviter ? { inviter: welcome.inviter, at: welcome.at!, invite: welcome.invite } : { inviter: "", at: welcome.at! };
             stored.desks[account] = desk;
         }
     } catch {
         // Nothing kept.
     }
     return stored;
+};
+
+/**
+ * THE WELCOME OF A NEW ACCOUNT: an itinerary of the dock's own. A list of steps, each ONE APP'S OWN PAGE at a fixed
+ * path (`WELCOME_PATH`), shown one after the other in the stage, and after the last the dock's own landing page.
+ * Each page asks its one question as the account (Profile: a name and a picture; Contacts: the inviter as a contact;
+ * Favor: good will to the inviter) and, whatever was answered, asks the dock for Home (`dock.open("home")`, what a
+ * link to Home is): from the app the itinerary stands at, that is "this step is done" and the dock goes on.
+ *
+ * Kept with the account's desk, on this device: the first time an app is opened as an account the dock sends the
+ * tab through the sign-in page and back ("Open <App> as <you>"), and the itinerary goes on where it was.
+ *
+ * `inviter`: who invited the account; "": nobody the dock knows of (an account the person made for themselves), and
+ * then only the steps that need no inviter are shown. `at`: the step it stands at.
+ */
+export interface Welcome {
+    inviter: string;
+    at: number;
+    /** The invite that made the account (its id as its link writes it), when `inviter` is named: what the claim is checked by. */
+    invite?: string;
+}
+
+/** An invite's id as its link writes it (`invite.<network>/i/<id>`): a 32-bit number in base 36. */
+export const isInviteId = (text: unknown): text is string => typeof text === "string" && /^[0-9a-z]{1,7}$/.test(text) && parseInt(text, 36) <= 0xffffffff;
+
+/** The path every app of the itinerary serves its welcome page at. The dock makes the address; no app names it. */
+export const WELCOME_PATH = "/welcome.html";
+/** The apps of the itinerary, in its order, and whether each one's question is about the inviter. */
+const WELCOME_APPS: readonly { app: string; aboutInviter: boolean }[] = [
+    { app: "profiles", aboutInviter: false },
+    { app: "contacts", aboutInviter: true },
+    { app: "favor", aboutInviter: true },
+];
+
+/**
+ * The steps for an account that `inviter` invited ("": nobody known), of the apps this network has: an app that is
+ * not installed is left out, and so is a question about the inviter when there is none.
+ */
+export const welcomeSteps = (inviter: string, installed: readonly string[], invite?: string): Place[] => {
+    const named = isApp(inviter) && isInviteId(invite);
+    return WELCOME_APPS.filter((step) => installed.includes(step.app) && (!step.aboutInviter || named)).map((step) => ({
+        app: step.app,
+        path: named ? `${WELCOME_PATH}?inviter=${inviter}&invite=${invite}` : WELCOME_PATH,
+    }));
+};
+
+/** Whether `path` is an app's welcome page: not a place the dock opens that app at again afterwards. */
+export const isWelcomeRoute = (path: string | undefined): boolean => path === WELCOME_PATH || !!path?.startsWith(`${WELCOME_PATH}?`);
+
+/**
+ * HOW A WELCOME IS ASKED FOR: the dock's address. `/?welcome` alone: one that names nobody. `/?welcome=<inviter>&invite=<id>`
+ * (where the invite's accept page sends the account it made): one that names who invited the account, WHICH IS A
+ * CLAIM UNTIL THE INVITE'S RECORD ON THE CHAIN BEARS IT OUT (invited.ts; an address can name anybody). The itinerary
+ * asked for, or undefined: the address asks for none, names what is not an account, names the account itself, or
+ * names an inviter and no invite to check it by (nothing is said of an inviter on an address's word alone).
+ */
+export const welcomeAsked = (pathname: string, search: string, who: string): Welcome | undefined => {
+    if (pathname !== "/") return undefined;
+    const params = new URLSearchParams(search);
+    const asked = params.get("welcome");
+    if (asked === null) return undefined;
+    if (asked === "") return { inviter: "", at: 0 };
+    const invite = params.get("invite");
+    if (!isApp(asked) || asked === who || !isInviteId(invite)) return undefined;
+    return { inviter: asked, at: 0, invite };
 };
 
 /** The desk of `account`, made if there was none. */
@@ -95,6 +170,40 @@ export const closed = (desk: Desk, app: string) => {
     delete desk.routes[app];
 };
 
+/**
+ * THE FAVOURITES THE NETWORK'S PANEL SHOWS, of the apps this network has (`installed`, in the dock's order): the
+ * account's own list where it has edited one, less what is no longer installed; EVERY installed app until then, so
+ * that a new account finds each app once without looking for it.
+ */
+export const favouritesOf = (desk: Pick<Desk, "favs">, installed: readonly string[]): string[] =>
+    desk.favs === undefined ? [...installed] : desk.favs.filter((app) => installed.includes(app));
+
+/** Whether `app` is one of them. */
+export const isFavourite = (desk: Pick<Desk, "favs">, app: string): boolean => desk.favs === undefined || desk.favs.includes(app);
+
+/**
+ * The star beside `app` was pressed: it leaves the list or joins its end. The first edit writes the list down as it
+ * was shown (every installed app), so that taking one star away leaves the others.
+ */
+export const toggleFavourite = (desk: Desk, app: string, installed: readonly string[]) => {
+    if (!isApp(app) || !installed.includes(app)) return;
+    const list = desk.favs ?? [...installed];
+    desk.favs = (list.includes(app) ? list.filter((a) => a !== app) : [...list, app]).slice(0, MAX_FAVS);
+};
+
+/**
+ * FUEL AS ONE NUMBER: how full the account's fuel is, in whole percent of its capacity, rounded DOWN (a tank that is
+ * not full never reads 100) and held to 0..100. Both amounts are whole numbers of the billing token's smallest unit,
+ * in decimal digits, as the resource service's plugin says them (`fuel()`: `balance`, `capacity`). Undefined: the
+ * figures are not such numbers, or there is no capacity to be a share of; nothing is guessed.
+ */
+export const fuelPercent = (balance: unknown, capacity: unknown): number | undefined => {
+    if (typeof balance !== "string" || typeof capacity !== "string" || !/^\d{1,30}$/.test(balance) || !/^\d{1,30}$/.test(capacity)) return undefined;
+    const [have, full] = [BigInt(balance), BigInt(capacity)];
+    if (full === 0n) return undefined;
+    return Number(have >= full ? 100n : (have * 100n) / full);
+};
+
 /** What an app says of itself, as the dock shows it: its words, cut short, one line. */
 export const said = (title: unknown): string =>
     typeof title === "string"
@@ -108,22 +217,16 @@ export const said = (title: unknown): string =>
 /**
  * WHY AN APP'S PAGE IS NOT SHOWING in its frame, when its document loaded and said nothing:
  *
- * - "not-opened": the app's host has no session for this account yet. It answered the frame by sending it to the
- *   sign-in page, which no frame shows. One press opens the app as the account, at the top, and comes back.
  * - "no-referer": the app's host REFUSED the dock, because the browser does not say which page asks for a frame's
- *   document (a setting, an extension, a proxy), and the node lets only the dock ask. Opening the app as the
- *   account does not help; the app opens in a tab of its own.
+ *   document (a setting, an extension, a proxy), and the node lets only the dock ask. The sign: the browser did not
+ *   say who asked for the dock's own small frame (`saidWhoAsked` false: opener.ts). The person can change that.
+ * - "refused": anything else. Why is not known here: the app's own policy may not let the dock frame it, or its
+ *   host refused for a reason of its own. (The browser is not blamed for what may be the app's.)
  *
- * - "refused": the person already went through the round for this app in this tab and its page still does not show
- *   (`entered`), while the browser does say who asks. Why is not known here: the app's own policy may not let the
- *   dock frame it, or its host refused for a reason of its own. The press would lead back to the same thing; the app
- *   opens in a tab of its own. (The browser is not blamed for what may be the app's.)
- *
- * The sign of the second: the browser did not say who asked for the dock's own small frame (`saidWhoAsked` false:
- * opener.ts).
+ * Either way the app opens in a tab of its own. THERE IS NO "not opened as you yet" (until 2026-12-10 the third
+ * answer, with a round through the sign-in page): the dock's session serves every app in it (README, decision 2).
  */
-export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined; entered: boolean }): "not-opened" | "no-referer" | "refused" =>
-    signs.saidWhoAsked === false ? "no-referer" : signs.entered ? "refused" : "not-opened";
+export const whyNotShown = (signs: { saidWhoAsked: boolean | undefined }): "no-referer" | "refused" => (signs.saidWhoAsked === false ? "no-referer" : "refused");
 
 /**
  * AN APP'S OWN ICON, as its page told the dock: taken only if it is an image carried in the address itself (`data:`,
@@ -146,8 +249,11 @@ export const readIcons = (text: string | null): Record<string, string> => {
     return icons;
 };
 
-/** The width classes of the dock: narrow (a bottom bar and a drawer), medium (icons), wide (icons with names). */
-export const widthClass = (width: number): "narrow" | "medium" | "wide" => (width <= 700 ? "narrow" : width >= 1400 ? "wide" : "medium");
+/**
+ * The two layouts of the bar: narrow (a phone: the network's icon, the open app centred, the account's picture; a
+ * panel is as wide as the screen) and wide (names beside the icons; a panel is a menu under its button).
+ */
+export const widthClass = (width: number): "narrow" | "wide" => (width <= 700 ? "narrow" : "wide");
 
 /**
  * WHAT EACH APP IS CALLED, read from the one list every client reads (rust/psibase_client_plugin/apps.txt: an
@@ -165,4 +271,124 @@ export const appsOf = (text: string): Named[] => {
         apps.push({ app, name, about: rest.join("|").trim() });
     }
     return apps;
+};
+
+/**
+ * THE DOCK'S ACCOUNT, BY ITS TWO KEEPERS. The node says whose session this page's host has (a cookie: `who`). The
+ * supervisor's frame says who the dock is entered as ON THIS DEVICE (`device`: "" nobody, undefined not said yet):
+ * it is what an app's page in the dock acts through. THE RULE: while the dock shows an account, an app's page in it
+ * either acts as that account or the dock offers the one press that makes it so; a page is never left to show a
+ * "Sign in" of its own.
+ *
+ * - "agree" (and "unknown", until the frame has said anything): apps are shown.
+ * - "nobody": the node has a session as `who` and this device's supervisor holds nothing of `who` (the session was
+ *   made at another port of this network's host, or the browser cleared this site's storage and kept its cookie).
+ *   No app is shown; the dock offers "Continue as <who>".
+ * - "another": this device's supervisor is entered as somebody else (the account was changed in another tab, at
+ *   another port). The node is asked again first; if they still differ no app is shown, and the dock offers both.
+ */
+export type Parted = "agree" | "unknown" | "nobody" | "another";
+export const parted = (who: string | null, device: string | undefined): Parted => (!who || device === undefined ? "unknown" : device === who ? "agree" : device === "" ? "nobody" : "another");
+
+/**
+ * The dock's words for an account whose two keepers differ, and the presses it offers: each a round as that account
+ * at the network's sign-in page, at the top, which comes back to the dock's address as it is. Where this device's
+ * supervisor holds nobody, that page knows no account here and asks for the name and then the account's own
+ * confirmation (its passkey): it takes no account's name from an address, and the dock does not pretend otherwise.
+ */
+export const partedNote = (who: string, device: string): { said: string; hint: string; presses: { account: string; label: string }[] } =>
+    device === ""
+        ? {
+              said: `This browser cannot act as ${who} here yet.`,
+              hint: `You are signed in as ${who} on this network, but this browser has not signed in at this address (a sign-in is kept for each address, port included). Sign in here once: type ${who}, then confirm with your passkey. You come straight back.`,
+              presses: [{ account: who, label: `Sign in here as ${who}` }],
+          }
+        : {
+              said: `This browser is signed in as ${device}, and this page as ${who}.`,
+              hint: `Choose who to continue as. You come straight back here.`,
+              presses: [
+                  { account: who, label: `Continue as ${who}` },
+                  { account: device, label: `Continue as ${device}` },
+              ],
+          };
+
+/**
+ * WHAT THE DOCK KEEPS AS THE ACCOUNT'S SETTINGS (common-lib `settings.ts`: a sealed file of the user's own, with a
+ * copy on the device): how things look, and the favourite apps. `favourites` absent: the account never edited the
+ * list (`favouritesOf`).
+ */
+export interface HomeSettings {
+    appearance: "dark" | "auto" | "light";
+    favourites?: string[];
+}
+export const HOME_SETTINGS: HomeSettings = { appearance: "auto" };
+/** The device's copy of them, for one account. */
+export const settingsKeyOf = (account: string) => `home.settings.v1.${account}`;
+
+/** What is taken of settings read from anywhere: each key that is not well made is left to its default. */
+export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSettings> => ({
+    ...(values.appearance === "dark" || values.appearance === "auto" || values.appearance === "light" ? { appearance: values.appearance } : {}),
+    ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
+});
+
+/**
+ * "ACCOUNT & KEYS" IN THE DOCK'S FRAME (2026-12-10): the network's sign-in page at its manage step, at the
+ * supervisor's host. It is not one of the network's apps (nothing lists it, the dock's supervisor carries nothing for
+ * it) and it is the only page of that host the dock frames, at this one address whatever the dock's address says.
+ */
+export const KEYS_APP = "supervisor";
+export const KEYS_NAME = "Account & keys";
+export const keysPage = (who: string) => `/sign-in.html?${new URLSearchParams({ step: "manage", app: "home", path: address(KEYS_APP), account: who })}`;
+
+/**
+ * Where that page may ask the dock to take the tab (its frame may not navigate it): the sign-in page itself in a
+ * tab of its own, the vault's passkey page (where a passkey is always used), or the dock. Nowhere else, and never a
+ * page of another host.
+ */
+/**
+ * WHERE THE APP IN FRONT MAY ASK THE DOCK TO TAKE THE TAB (`leave`; its frame may not navigate it): a page of that
+ * app's OWN host, which is where a person who opened the app already is, under the address bar's own word for it.
+ * For a page an app shows at the top and never in a frame (an invite's accept page). Never another host.
+ */
+export const appMayLeave = (app: string, href: unknown, where: { protocol: string; host: string }): href is string => {
+    if (typeof href !== "string" || href.length > 4096) return false;
+    try {
+        return new URL(href).origin === originOf(app, where);
+    } catch {
+        return false;
+    }
+};
+
+/**
+ * The app of THIS network an address names, and the place in it: `https://forum.<network>/c/x` is Forum at `/c/x`.
+ * Undefined for anything else (another site, another scheme or port, a host below an app's, the network's own host).
+ * For a link a framed page hands to the dock: one that names an app the dock shows is shown IN THE DOCK, whatever
+ * window the link asked for (main.ts, "open-link").
+ */
+export const appAt = (href: unknown, where: { protocol: string; host: string }): { app: string; path: string } | undefined => {
+    if (typeof href !== "string" || href.length > MAX_ROUTE) return undefined;
+    let to: URL;
+    try {
+        to = new URL(href);
+    } catch {
+        return undefined;
+    }
+    const root = where.host.slice(where.host.indexOf(".") + 1);
+    if (to.protocol !== where.protocol || !to.host.endsWith(`.${root}`)) return undefined;
+    const app = to.host.slice(0, to.host.length - root.length - 1);
+    const path = `${to.pathname}${to.search}${to.hash}`;
+    return isApp(app) && isRoute(path) ? { app, path } : undefined;
+};
+
+export const keysMayGo = (href: unknown, where: { protocol: string; host: string }): href is string => {
+    if (typeof href !== "string" || href.length > 4096) return false;
+    let to: URL;
+    try {
+        to = new URL(href);
+    } catch {
+        return false;
+    }
+    if (to.origin === originOf(KEYS_APP, where)) return to.pathname === "/sign-in.html";
+    if (to.origin === originOf("vault", where)) return to.pathname === "/passkey.html";
+    return to.origin === originOf("home", where);
 };

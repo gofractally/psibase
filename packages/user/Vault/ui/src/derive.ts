@@ -4,12 +4,17 @@
 //   H(purpose, fields...) = SHA-256( u32le(2) || u8(purpose) || chainId[32] || fields... )     (#2275, suite 2)
 //   root      = H(1, passkey secret[32])
 //   wrap key  = H(7, root[32], account u64le)            unlocks V; changes with the passkey
+//   P         = H(8, root[32], account u64le)            THE VAULT SECRET FROM THE PASSKEY (2026-12-10):
+//                                                        the V of every vault made since; the same on
+//                                                        every device that has the passkey
 //
 //   K(key, kind, fields...) = HMAC-SHA-256( key,
 //                          u32le(1) || u8(kind) || chainId[32] || account u64le || fields... )
 //
 //   from V (which never leaves the vault's own page's storage):
 //   state key         = K(V, 1)                     encrypts what cannot be derived
+//   portable wrap key = K(V, 7)                     in a vault whose V is NOT P (made before
+//                       2026-12-10, or restored from a backup file of one): keeps P beside V
 //   V_S               = K(V, 4, service u64le)      one service's secret
 //   (kind 5 is kept free for a key per account that has no service in it: a
 //    host key, K(V, 5), if it is decided on. Nothing makes it today.)
@@ -17,9 +22,12 @@
 //   from V_S (which is what an app's partition is given, and all it is given):
 //   fixed sub-seed    = K(V_S, 2, service u64le, u8(len) || name)
 //   erasable sub-seed = K(V_S, 3, service u64le, u8(len) || name, e[32])
-//   settings key      = K(V_S, 6, service u64le)    32 bytes: encrypts that
+//   settings key      = K(P_S, 6, service u64le)    32 bytes: encrypts that
 //                       app's settings and records that the node stores, so
-//                       that the node keeps ciphertext it cannot read
+//                       that the node keeps ciphertext it cannot read. FROM P
+//                       (P_S = K(P, 4, service)), so that it is the same on
+//                       every device that has the passkey; in a vault made
+//                       since 2026-12-10 P is V and P_S is V_S
 //
 // The per-service step is what lets a browser that keeps a framed origin's
 // storage apart per top-level site (gofractally/psibase#2376) hold, under
@@ -163,6 +171,13 @@ const named = (name: string) => {
 
 export const stateKey = (v: Uint8Array, scope: Scope) => K(v, "vault secret", scope, 1);
 
+/** P, the vault secret from the passkey (account-keys.ts `vaultSecretOf` is the same function, where the passkey is used). */
+export const vaultSecretFrom = (chainId: Uint8Array, root: Uint8Array, account: string) =>
+    H(chainId, 8, need(root, 32, "root"), u64le(numberOf(account, "account")));
+
+/** The key P is kept under beside a V that is not P (a vault from before 2026-12-10). */
+export const portableWrapKey = (v: Uint8Array, scope: Scope) => K(v, "vault secret", scope, 7);
+
 /**
  * V_S: one service's secret, from V. Everything a service's keys are made
  * from is made from this, so a place that holds V_S can make that service's
@@ -187,7 +202,10 @@ export const erasableSubSeed = (
 /**
  * The settings key of one account in one app: 32 bytes for encrypting that
  * app's settings and records where the node stores them (through
- * Supervisor), so that the node keeps ciphertext it cannot read.
+ * Supervisor), so that the node keeps ciphertext it cannot read. `vs` IS
+ * THE APP'S SECRET UNDER P (`serviceSecret(P, …)`), not under a V that is
+ * not P: the key is then the same on every device that has the passkey
+ * (session.ts `settingsKeyOf` is the one place that chooses).
  */
 export const settingsKey = (vs: Uint8Array, scope: Scope, service: string) =>
     K(vs, "service secret", scope, 6, u64le(numberOf(service, "service")));

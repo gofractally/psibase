@@ -1,7 +1,9 @@
 #pragma once
 
 #include <psibase/Table.hpp>
+#include <psibase/time.hpp>
 #include <services/system/AuthSig.hpp>
+#include <services/user/tokenTypes.hpp>
 
 namespace UserService
 {
@@ -15,6 +17,7 @@ namespace UserService
          static constexpr std::string_view accepted       = "accepted";
          static constexpr std::string_view accountRedeemed = "accountRedeemed";
          static constexpr std::string_view deleted        = "deleted";
+         static constexpr std::string_view expired        = "expired";
       };
 
       /// An invite object
@@ -44,6 +47,60 @@ namespace UserService
       using InviteTable = psibase::
           Table<InviteRecord, &InviteRecord::id, InviteRecord::ByInviter{}, &InviteRecord::cid>;
       PSIO_REFLECT_TYPENAME(InviteTable)
+
+      /// What became of a gift invite
+      struct GiftState
+      {
+         /// Nobody has used it. (It may be past `expires`: then it can no
+         /// longer be used, and anybody may send `reclaim`.)
+         static constexpr std::uint8_t open = 0;
+         /// It created `account`
+         static constexpr std::uint8_t used = 1;
+         /// The inviter took it back (`delInvite`) before anybody used it
+         static constexpr std::uint8_t cancelled = 2;
+         /// It ran out unused and what it held went back to the inviter (`reclaim`)
+         static constexpr std::uint8_t expired = 3;
+      };
+
+      /// The terms of a gift invite (`giftInvite`): what the account it creates is
+      /// given, and the favor the inviter shows it by that. Kept after the invite
+      /// is used, cancelled or reclaimed, so that whoever follows an old link is
+      /// told what became of it. It holds no secret.
+      struct GiftRecord
+      {
+         /// The id of the invite
+         uint32_t id;
+
+         /// Who made the invite and paid for it
+         psibase::AccountNumber inviter;
+
+         /// The token `fuel` and `gift` are in: the one resources are billed in
+         uint32_t token;
+
+         /// What the new account is given as fuel, in the token's smallest unit
+         Quantity fuel;
+
+         /// What the new account is given to spend, in the token's smallest unit
+         Quantity gift;
+
+         /// The favor shown, as the `favor` service records it: `fuel + gift`
+         /// in favor's own unit (8 decimal places), in the denomination `PSI`
+         uint64_t favor;
+
+         /// From when on the invite cannot be used
+         psibase::TimePointSec expires;
+
+         /// A `GiftState`
+         uint8_t state;
+
+         /// The account it created; the null account while there is none
+         psibase::AccountNumber account;
+
+         using ByInviter = psibase::CompositeKey<&GiftRecord::inviter, &GiftRecord::id>;
+      };
+      PSIO_REFLECT(GiftRecord, id, inviter, token, fuel, gift, favor, expires, state, account);
+      using GiftTable = psibase::Table<GiftRecord, &GiftRecord::id, GiftRecord::ByInviter{}>;
+      PSIO_REFLECT_TYPENAME(GiftTable)
 
    }  // namespace InviteNs
 }  // namespace UserService

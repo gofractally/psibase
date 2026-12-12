@@ -11,6 +11,7 @@ import { Toaster } from "@shared/shadcn/ui/sonner";
 import "@shared/styles/globals.css";
 
 import { router } from "./router";
+import "./wallet.css";
 
 dayjs.extend(localizedFormat);
 

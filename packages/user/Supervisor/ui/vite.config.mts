@@ -2,6 +2,8 @@ import fs from "fs";
 import path from "path";
 import { type Plugin, defineConfig } from "vite";
 
+import { hostFrameHead, workerScriptOf } from "./src/host-frame-head";
+
 import {
     createPsibaseConfig,
     createSharedViteConfig,
@@ -172,17 +174,9 @@ export default defineConfig((config) => ({
                     // (gofractally/psibase#2404, the wallet e2e's step 4a).
                     if (ctx.path.endsWith("arrive.html") || ctx.path.endsWith("outside.html")) return html.replace(/\s*<link rel="stylesheet"[^>]*>/g, "");
                     if (!ctx.path.endsWith("host.html")) return html;
-                    // The shared worker's script is asked for WITH the frame's
-                    // script, not after the frame has run: the file is named
-                    // by its content (kept without asking again), so the
-                    // worker's own request for it is then answered from what
-                    // this one brought.
-                    const worker = Object.values(ctx.bundle ?? {})
-                        .map((chunk) => /\/assets\/worker-[\w-]{8}\.js/.exec("code" in chunk && typeof chunk.code === "string" ? chunk.code : "")?.[0])
-                        .find((name) => name);
-                    return html
-                        .replace(/\s*<link rel="stylesheet"[^>]*>/g, "")
-                        .replace("</head>", worker ? `  <link rel="preload" as="script" href="${worker}" />\n    </head>` : "</head>");
+                    // No stylesheet, and the shared worker's script asked for ahead, as a
+                    // prefetch and not a preload: src/host-frame-head.ts says why.
+                    return hostFrameHead(html, workerScriptOf(Object.values(ctx.bundle ?? {})));
                 },
             },
         },

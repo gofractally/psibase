@@ -31,6 +31,26 @@ const connect = serveHost(
         ),
     // Granted exactly when the frame that holds it is gone.
     (lock, run) => void navigator.locks.request(lock, async () => run()),
+    undefined,
+    // WHOSE THE TOKEN IS, as the node says of any request that carries it (`/common/whoami`, at this origin's own
+    // host, with the token alone: no cookie). A token given up is nobody's; the node refusing the request says the
+    // same. Anything else (no answer, a node from before `whoami`) is not known.
+    async (hello, token) => {
+        try {
+            const res = await fetch(hello.siblingTemplate.replace(APP_PLACEHOLDER, "supervisor").replace(/\/$/, "") + "/common/whoami", {
+                headers: { Authorization: `Bearer ${token}` },
+                credentials: "omit",
+                cache: "no-store",
+            });
+            if (res.status === 401 || res.status === 403) return false;
+            if (!res.ok) return undefined;
+            const said = (await res.json()) as { account?: unknown } | null;
+            if (!said || !("account" in said)) return undefined;
+            return said.account === hello.user;
+        } catch {
+            return undefined;
+        }
+    },
 );
 
 self.onconnect = (event) => {

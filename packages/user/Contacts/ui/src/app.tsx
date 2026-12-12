@@ -3,7 +3,7 @@
 // Every action is a method of the client plugin; what is shown is read
 // again when the plugin says it changed, never from a command's own return.
 import { MoreHorizontal } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Apps } from "@/components/apps";
 import { AddContact, ChangeContact } from "@/components/contact-form";
@@ -33,6 +33,9 @@ import {
 } from "@shared/shadcn/ui/dropdown-menu";
 import { Input } from "@shared/shadcn/ui/input";
 
+/** What the page needs of the dock (common-lib's `dock` is one; main.tsx gives it). None: the page stands alone. */
+export type Dock = { readonly framed: boolean; readonly ready: Promise<unknown | null>; open(app: string, path?: string): void };
+
 /** The one dialog that is open. */
 type Open =
     | { kind: "add" }
@@ -42,12 +45,24 @@ type Open =
     | { kind: "brought-in"; result: Imported }
     | { kind: "apps" };
 
-export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
+export const App = ({ plugin, dock }: { plugin: ContactsPlugin; dock?: Dock }) => {
     const { user, status, rows, prefix, find, more, failure, changes } = useContacts(plugin);
     const { mutate: signIn } = useConnectAccount();
     const [open, setOpen] = useState<Open | null>(null);
     const [apps, setApps] = useState<Granted[]>([]);
     const [fault, setFault] = useState<string | null>(null);
+    /** At Contacts' own address (not in the dock's frame): known once the dock answered, or did not. Until then, no header. */
+    const [standsAlone, setStandsAlone] = useState(!dock);
+    useEffect(() => {
+        if (!dock || dock.framed) return;
+        let gone = false;
+        void dock.ready.then((hello) => {
+            if (!gone) setStandsAlone(!hello);
+        });
+        return () => {
+            gone = true;
+        };
+    }, [dock]);
     const close = useCallback(() => setOpen(null), []);
 
     /** A command of a form: closes it when done, else gives the plugin's sentence. */
@@ -76,6 +91,18 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
         }
     };
 
+    // AN ADDRESS THAT NAMES A CONTACT, `/?contact=<account>` (another app's "In contacts" link, opened by the dock):
+    // that contact's sheet is opened, once the list is the account's, and the address is the list's again. An
+    // account that is not a contact opens nothing: the address tells nobody whether it is one.
+    const named = useRef(new URLSearchParams(window.location.search).get("contact"));
+    useEffect(() => {
+        const account = named.current;
+        if (!account || !user) return;
+        named.current = null;
+        window.history.replaceState(null, "", window.location.pathname);
+        if (/^[a-z][a-z0-9-]{0,17}$/.test(account)) void plugin.call("contact", { account }).then((contact) => contact && setOpen({ kind: "change", contact }), () => undefined);
+    }, [user, plugin]);
+
     const showProfiles = async (on: boolean) => {
         try {
             await plugin.call("show_profiles", { on });
@@ -84,6 +111,26 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
             // the plugin's event has the line below the list drawn again.
         }
     };
+
+    /** "Go to Profiles": in the dock, the dock opens it (a link would load Profiles inside Contacts' frame). */
+    const openProfiles = (event: { preventDefault: () => void }) => {
+        if (!dock?.framed) return;
+        event.preventDefault();
+        dock.open("profiles", "/");
+    };
+
+    // PROFILES' QUESTION IS RAISED FROM THIS PAGE, ONCE EACH TIME THE PAGE IS LOADED. The plugin reads profiles by
+    // itself after it answered a list, and a read it starts by itself cannot bring Profiles' question in front of
+    // the user (a question is shown only on a call a view made: the host's rule). So when the plugin says Profiles
+    // has not let Contacts read, the page asks once, as "Show them" does. Whether a question then comes up is
+    // Profiles' to decide: a no is kept there and answers at once, and a question that was put off waits a day.
+    const raised = useRef(false);
+    const refused = !!status && status.contacts > 0 && status.profiles_on && status.profiles_refused;
+    useEffect(() => {
+        if (!refused || raised.current) return;
+        raised.current = true;
+        void plugin.call("show_profiles", { on: true }).catch(() => {});
+    }, [plugin, refused]);
 
     const save = async (): Promise<string | null> => {
         try {
@@ -173,7 +220,7 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
                         </DropdownMenuContent>
                     </DropdownMenu>
                 </div>
-                <ContactList contacts={rows.contacts} location={window.location} onOpen={(account) => void change(account)} />
+                <ContactList contacts={rows.contacts} onOpen={(account) => void change(account)} />
                 {rows.more && (
                     <p className="text-center">
                         <Button variant="outline" onClick={() => void more()} data-testid="show-more">Show more</Button>
@@ -182,20 +229,23 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
                 <p className="flex flex-wrap items-center justify-between gap-3 text-sm" data-testid="profiles-line">
                     {!status.profiles_on ? (
                         <>
-                            Show the name and picture each account gave itself?
+                            People are shown by account name only. Show each person's profile (name, picture, a few words)?
                             <Button variant="outline" size="sm" onClick={() => void showProfiles(true)}>Show them</Button>
                         </>
                     ) : !status.profiles_refused ? (
                         <>
-                            Names and pictures come from Profiles.
+                            People are shown as their profiles say, from Profiles.
                             <Button variant="outline" size="sm" onClick={() => void showProfiles(false)}>Stop showing them</Button>
                         </>
                     ) : (
                         <>
-                            Profiles has not let Contacts read names and pictures yet.
-                            <Button variant="outline" size="sm" asChild>
-                                <a href={profilesUrl(window.location)}>Go to Profiles</a>
-                            </Button>
+                            Profiles has not let Contacts read people's profiles yet.
+                            <span className="flex gap-2">
+                                <Button variant="outline" size="sm" onClick={() => void showProfiles(true)} data-testid="ask-profiles">Ask again</Button>
+                                <Button variant="outline" size="sm" asChild>
+                                    <a href={profilesUrl(window.location)} onClick={openProfiles}>Go to Profiles</a>
+                                </Button>
+                            </span>
                         </>
                     )}
                 </p>
@@ -206,7 +256,11 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
     const said = fault ?? failure;
     return (
         <div className="bg-background text-foreground flex min-h-svh flex-col">
-            <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
+            {/* NO HEADER IN THE DOCK ("one bar": Supervisor/DOCK-APPS.md, 3). What this strip holds is the app's name,
+                the account and its menu, and the dock's bar shows all three. In the dock's frame the strip is NOT
+                DRAWN AT ALL (not drawn and hidden): it is made only once the page knows it is at Contacts' own
+                address. (`data-dock-hide`, the library's own rule, stays as the second guard.) */}
+            {standsAlone && <header data-dock-hide className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">Contacts</h1>
                 <span className="ml-auto" />
                 {user ? (
@@ -219,7 +273,7 @@ export const App = ({ plugin }: { plugin: ContactsPlugin }) => {
                         Sign in
                     </Button>
                 ) : null}
-            </header>
+            </header>}
             {said && user && <p role="alert" className="px-4 py-2 text-sm" data-testid="fault">{said}</p>}
             <main className="flex min-h-0 flex-1 flex-col">{body()}</main>
 

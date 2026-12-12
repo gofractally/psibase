@@ -12,9 +12,11 @@ bridge | Token Bridge | Send tokens to an account on another network.
 relay | Networks | The other networks this one is connected to.
 symbol | Symbols | Buy a short name for a token you made.
 ipfs | Files | Keep files and folders on the network, and share them by a link.
-favor | Favor | Pay people through credit you and they give each other.
+favor | Favor | Favors given and returned.
 exchange | Exchange | Trade tokens with other accounts, at prices you set.
 contacts | Contacts | Accounts you gave a name of your own, kept on this device.
 profiles | Profile | Your name and picture, as other accounts see them.
+forum | Forum | Communities: topics, replies, likes, and the people who keep them.
+invite | Invite | Bring someone in: a new account with fuel and a welcome gift from you.
 cli | Terminal | Every app as a text screen, for people who like a keyboard.
 vserver | Resources | Your fuel, and what the network charges for it.

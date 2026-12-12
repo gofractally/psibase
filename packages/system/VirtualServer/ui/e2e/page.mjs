@@ -79,7 +79,8 @@ const again = async () => {
     await at("again").click();
     await page.waitForTimeout(1500);
 };
-const fuel = async () => num((await said("whoami")).split("fuel ")[1] ?? "");
+// (The fuel is said in the page's "Get resources" section, "13.7500PSI"; it was in the header.)
+const fuel = async () => num((await said("fuel-balance")).replace(/[^0-9.,]+$/, ""));
 
 let symbol = "";
 

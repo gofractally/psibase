@@ -2,18 +2,25 @@
 
 `home.<network>` is one top-level page of the network's own. It shows who is
 signed in and the apps this network has, and runs each app's own page in a
-frame beside the list. gofractally/psibase#2444. What an app's page must do
+frame under its one bar. With no app in front it shows its own landing page
+(the network's name, a search field, the apps), and it leads a new account
+through its welcome (decisions 21 and 22). gofractally/psibase#2444. What an app's page must do
 to run here is in `../Supervisor/DOCK-APPS.md`.
 
 ## What it is
 
 | Part | Where |
 |---|---|
-| The page: header, the list of apps, the stage, the approval panel, the bar | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
-| Addresses (`/@<app>/<the app's own path>`) and what is kept per account | `ui/src/desk.ts` |
-| The one supervisor for every app, and what is carried to it | `ui/src/carry.ts` |
+| The page: the one bar, its two panels, the stage, the approval panel, the notes | `ui/index.html`, `ui/src/main.ts`, `ui/src/dock.css` |
+| Addresses (`/@<app>/<the app's own path>`), what is kept per account (open apps, places, favourites, a welcome in progress), fuel as one number, the welcome's steps | `ui/src/desk.ts` |
+| The landing page and the welcome's itinerary | `ui/src/main.ts` ("the landing page", "the welcome") |
+| The welcome's three pages, each its app's own | `Profiles/ui/welcome.html`, `Contacts/ui/welcome.html`, `Favor/ui/welcome.html` (and `src/welcome.ts` beside each) |
+| The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
 | A window of another network: which addresses, and the small frame that opens it | `ui/src/outside.ts`, `ui/src/opener.ts`, `ui/opener.html` |
 | What an app's page does differently in the dock | common-lib `src/dock.ts`, `src/client-plugin.ts`, `src/account.ts` |
+| The dock as an installed app: the install, no network, when a new build takes over, the one call that asks the browser to keep what is stored | `ui/src/pwa.ts`, `ui/src/pwa-core.ts`, `ui/src/pwa.css` |
+| The dock's service worker, and what it answers | `ui/src/sw.ts`, `ui/src/sw-core.ts`; built into `/sw.js` by `ui/vite.config.mts` (`homeWorker`); the way out of it, `ui/sw-kill.js` |
+| The manifest and the icons (made from the dock's own mark by `ui/make-icons.mjs`) | `ui/public/manifest.webmanifest`, `ui/public/icons/` |
 | The supervisor's side | Supervisor `ui/src/host/shell.ts`, `host.ts` (`dock-present`, `dock-dismiss`, `undecided`), `consent.ts` ("THE DOCK"); the broker's `show_others_for` |
 
 ## The rules it keeps
@@ -28,6 +35,20 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 - **The dock never asks about an app's action.** It draws a bar over the
   approval page with the owning app's name and who asked, and nothing inside
   the page.
+- **One bar, and it is the dock's alone.** It shows only what the dock and
+  the supervisor know: the network, which app is open, the account (with
+  its fuel as a thin line under the name). No app puts a title, a
+  breadcrumb, a section or anything else in it: nothing a frame says is
+  drawn there, and there is no message by which one could ask. An app in the
+  dock draws NO header of its own; where it is and its sections are in its
+  own page. The notifications bell is not built (its data is undecided) and
+  none is drawn.
+- **What the bar opens drops DOWN from under it**, on a phone too: the
+  network's panel, the account's panel, the dock's notes ("This browser
+  cannot act as <you> here yet", "<App> cannot open inside this page"),
+  another app's
+  approval page, the question before a window of another network. Nothing
+  comes up from the bottom.
 - **No app's origin holds a token or sets a session.** The dock's page holds
   neither; signing in, switching and signing out are the network's own pages,
   at the top.
@@ -40,20 +61,58 @@ Each with the alternative that was not taken.
    dock acts as whoever the dock is signed in as. Alternative: each app keeps
    its own account, as on its own host; then every switch of account is a
    round per app.
-2. **Each app is still opened once per account on a device** ("Open Wallet as
-   alice", one press, a round through the network's sign-in page and back).
-   The node serves an app's files only to a visitor with a session at that
-   app's host, so that every request is paid for by somebody. Alternative: the
-   node serves a frame of the dock without a session; that changes who pays
-   and was not done here.
-3. **The dock lists every app the network has installed, always**, with a
-   small dot beside the ones that are loaded, and no way to close one.
-   Alternative: only the open apps, each with a close button (the experiment);
-   it made the list change under the pointer and hid apps the person had not
-   found yet.
-4. **The dock is on the left; on a narrow screen it is a bar along the
-   bottom.** The experiment's setting for moving it to the other three sides
-   was removed.
+2. **Being signed in to the dock is enough for every app in it. No app is
+   "opened as" the account** (2026-12-10; the owner: "I shouldn't have to
+   sign in to every app with a redirect"). Opening an app from the bar shows
+   its page at once, as the dock's account: the first time, right after an
+   account is made or added, and after a switch. No note, no press, no
+   visit to the sign-in page. How it is built, what it rests on and the
+   threat model before and after are in "The dock's session serves every
+   app", below. Alternative not taken (what this was until that day): each
+   app opened once per account on a device ("Open Wallet as alice", then
+   "Continue as alice" on the sign-in page: two presses and seven or eight
+   addresses per app, again for every app after a switch), so that an app's
+   host had a session of its own for the account before its page ran. Also
+   not taken: a session cookie for all of the network's hosts; every
+   account's site, listed in the dock or not, would then be told who is
+   signed in whenever the person came by.
+3. **The apps are behind the network's button, at the left of the bar; there
+   is no column of apps.** The button (the network's name; on a phone its
+   icon alone) opens a panel: the account's FAVOURITE apps, then Home and
+   "All apps", then "About this network". The favourites are kept per
+   account on this device, with the rest of the account's desk (the dock's
+   own storage); an account that has never edited them sees every installed
+   app. "Edit" / "All apps" lists every app with a star to press. Nothing
+   marks which apps are loaded: with no list always in view the dot said
+   nothing a person could use, and it is gone. An app still cannot be
+   closed. Alternative not taken: the list of every installed app always
+   on screen, as a column at the left with a dot beside the loaded ones
+   (what this was until 2026-12-10); with each app's own header under the
+   dock's top strip it made two bars and a column around every page, and
+   on a phone a strip of the dock's at the bottom where an app's own tabs
+   belong. Also not taken: favourites kept on the chain, so that they
+   follow the account to another device; that needs a service to keep
+   them, and was left until somebody misses it.
+4. **The dock is ONE BAR across the top, 44 pt high, on every screen.** Left:
+   `Network ▾ / <the open app's icon and name>`. Right: the account's
+   button (picture, name, fuel under the name), which opens the account's
+   panel: who it is; the fuel section, which is one link to the Resources
+   app; the balance of the system token and of no other; the accounts of
+   this device to switch to; "Another account"; Profile, Account & keys,
+   Settings, Sign out. On a phone (up to 700 px wide): the network's icon at
+   the left, the open app's icon and name CENTRED ON THE SCREEN, the
+   account's picture at the right with the fuel under it; Apple's sizes
+   (17 pt text, every control at least 44 x 44 pt, rows at least 44 pt);
+   the device's safe areas are left clear (`viewport-fit=cover`,
+   `env(safe-area-inset-*)`), and the app's frame is everything between
+   the bar and the home indicator, so an app's own tab bar is the only bar
+   at the bottom. One palette, the dark one, whatever the device prefers:
+   the apps are dark by default. Alternative not taken: the dock on the
+   left, and on a narrow screen a bar of the dock's along the bottom with
+   the first three apps and "More" (what this was until 2026-12-10). Also
+   not taken: an API by which an app puts its title or its sections into
+   the bar; the bar would then say things the dock cannot vouch for, and
+   every app would look different in the one place that is the network's.
 5. **An app's frame is the size of the stage and scrolls inside itself**, as
    in a tab. Alternative: the frame as tall as its page with one scroll bar;
    it puts an app's dialogs off the screen.
@@ -61,7 +120,12 @@ Each with the alternative that was not taken.
    the supervisor's word, the fixed path `/approve.html`, the request's id,
    the dock's account. Alternative: the route the plugin names; then a plugin
    chooses what is loaded over another app.
-7. **One approval at a time.** A second request while one is up is answered
+7. **One approval at a time.** The same request said again while its page is
+   up (an app that made several calls at once, each held for the one decision)
+   is that page's: nothing more is shown and nothing is refused. An approval
+   page that never loads is said so in the panel ("<App> could not show its
+   question here"), and the dock sends nobody anywhere for it.
+   A second, different request while one is up is answered
    at once with the owning app's own refusal, as if the person had closed it.
    Alternative: a queue.
 8. **"Not now" on the dock's bar is not a decline.** It tells the supervisor
@@ -111,63 +175,896 @@ Each with the alternative that was not taken.
     approval page; then a text screen could have signed whatever an app's
     page can.
 
-## For decision: removing the one-time "Open <app> as <you>" press
+16. **The dock's account has two keepers, and the dock shows apps only while
+    they agree** (2026-12-10). The NODE says whose session the dock's host
+    has (a cookie: the name in the header). The SUPERVISOR'S FRAME says who
+    the dock is entered as on this device (its own origin's storage: the
+    account's records, token and key), and that is what every app's page in
+    the dock acts through. A cookie has no port and outlives what a browser
+    clears of a site's storage; the storage belongs to one scheme, host AND
+    port. So the two can part: a person signed in at one port of a network
+    and opened the same network at another (seen on the demo: 8080, then
+    8180), or a browser dropped the supervisor's storage and kept the
+    cookie. THE RULE: while the dock shows an account, an app's page in it
+    either acts as that account or the dock offers the one press that makes
+    it so; a page is never left to show a "Sign in" of its own. What is
+    built (`carry.ts` top, `main.ts onDevice`, `desk.ts parted`):
+    - the dock asks the supervisor's frame who it is entered as, on its own
+      channel, as it starts, and hears it again in every state the frame
+      sends;
+    - a page is never told a state of anybody but the dock's account (not
+      another account's, not nobody's);
+    - when they differ every app's frame is discarded and the node is asked
+      again (the usual case is a switch or a sign-out in another tab: the
+      dock then starts again as whoever the node says). If the node still
+      names the dock's account, the dock says "This browser cannot act as
+      <you> here yet" over the stage, with "Sign in here as <you>" (the
+      account module's own round as that account, back to the same address)
+      and "Sign out", and loads no app until the frame says the dock's
+      account.
+    Alternative not taken: show the dock as signed out whenever the
+    supervisor's frame holds nobody; the person would then not be told
+    which account the network still has a session for, nor how to end it.
+    NOT SEAMLESS: at the sign-in page the person types the account's name
+    and confirms with its passkey. That page takes no account's name from an
+    address ("an address is not the visitor's wish", Supervisor
+    `sign-in/account.ts`), so the dock cannot fill it in.
 
-Not built. Today the first time an app is opened in the dock as an account on
-a device, the dock says "<App> has not been opened as <you> on this device
-yet" and one press takes the person through the network's sign-in page and
-back. It is there because of one rule of the http service: an app's host
-serves its files only to a visitor who has a session AT THAT HOST, so that
-every request is paid for by somebody (gofractally/psibase#2328). The dock's
-session is at `home`'s host, not at the app's.
+17. **The bar's two figures are read from the apps that own them, on
+    channels the dock opens as those apps' views** (2026-12-10; the owner
+    confirmed it). The account's fuel and its balance of the system token
+    are the account's own: a service answers them only to the account
+    itself, and the dock's page holds no token and may ask no app's host as
+    the user (`/proxy/<service>/` asks as nobody). So the dock asks the
+    resource app's client plugin (`vserver`: `fuel()`) and the wallet's
+    (`tokens`: `token(id)`, `balances(page)`) through the one supervisor,
+    each on a channel of its own that it opens as that app's view
+    (`carry.ts ask`, channels `dock/<app>`, which no page's channel can be
+    named), and shows what they answer. WHY THIS IS RIGHT AND NOT A
+    STOPGAP: both are bundled apps of the network, and any app may act as a
+    view of another app where the query permission is granted, because it
+    only reports what the source app says. The dock is admitted by the
+    supervisor to name the app a channel is the view of (Supervisor
+    `host/shell.ts`). A NON-BUNDLED app that wanted to show another app's
+    figures this way would need that query permission granted by the user
+    first. What the dock works out itself is one number: FUEL IN PERCENT is
+    the fuel tank's balance over its capacity, both whole numbers of the
+    billing token's smallest unit, rounded down (`desk.ts fuelPercent`).
+    Fuel is one tank that CPU time, network use and disk writes are all
+    charged to at their prices, so there is a real single figure and no
+    "scarcest of several" is taken. THE SYSTEM TOKEN is the token the
+    network bills in, as the resource service says (`fuel().token`); its
+    amount is written by the wallet's plugin with the token's own decimals
+    and shown with the token's own label; no name is written in the dock.
+    On a network that does not bill there is no fuel line, no fuel section
+    and (the system token then being unknown to the dock) no balance row.
+    The figures are asked for when the dock starts as an account, each time
+    the account's panel is opened, and when either plugin says something
+    changed (`billed`, `balance_changed`); nothing polls. Alternative not
+    taken: a new request of the supervisor's own ("the account's summary")
+    answered by the host; it would put two apps' figures into the host's
+    code. Also not taken: the landing page's `card()` convention; a card is
+    lines of text for a person, and the bar needs a number.
+18. **When the dock's account changes, every app's frame is loaded anew, at
+    the same address.** Switching to another account of this device, or
+    adding one, is the network's own round at the top, and it comes back to
+    the address the dock was at (`/@forum/c/<community>`), not to `/`. The
+    dock starts as the new account, discards every frame, and opens the app
+    that was in front at that route; the app says itself what that place is
+    for the new account (a community it may not read shows its closed
+    door). Alternative not taken: telling the open app that the account
+    changed and letting it repaint; an app that kept anything of the last
+    account in memory would show it to the next.
+19. **"Settings" in the account's panel is the dock's own settings**: how
+    things look (decision 24), which apps are favourites, and forgetting
+    where each app was. The first two are the account's settings
+    (`desk.ts HomeSettings`, kept through common-lib `settings.ts`; the
+    favourites the desk kept before are moved into them once); the third is
+    an action on what the dock keeps on this device of where each app was,
+    not a setting. Alternative not taken: a link to an app of settings;
+    there is none.
+20. **The fuel link opens "Get resources" in the Resources app,
+    `/@vserver/#get`** (`main.ts GET_RESOURCES`; 2026-12-10). That section
+    is the first of the app's one page: the account's fuel, "Fill now" and
+    auto-fill on or off, with the figures its plugin reports and no other
+    (`packages/system/VirtualServer/ui/src/components/get.tsx`). A fragment
+    and not a path: the app's host has no routes, and `/get` answers 404.
+    The app's page focuses its button when it is the page that has the
+    keyboard, and THE DOCK GIVES THE KEYBOARD TO THE APP IN FRONT
+    (`main.ts keyboardTo`: the frame is focused when the app is shown and
+    when its page says hello; the same makes the Terminal typeable on
+    arrival). Alternative not taken: `allow="focus-without-user-activation"`
+    on the dock's frames. That would let every app's page, in front or not,
+    take the keyboard whenever it liked; here the dock decides, and only
+    for the app the person is looking at. (Until 12-10 the Terminal's page
+    asked for the focus itself and the browser logged a refusal each load.)
 
-**What would change.** The http service
-(`packages/system/HttpServer/src/HttpServer.cpp`) would serve an app's files
-to requests that come from a frame of the dock, on the strength of the DOCK's
-session, and bill them to the dock's account:
+21. **The welcome of a new account is an itinerary the dock holds; each
+    step is one app's own page; a page says "done" by asking for Home**
+    (2026-12-10). After an account is made, three apps each have one
+    question for it: Profile (a picture, a name, a few words), Contacts
+    ("Add @inviter as a contact?"), Favor ("Extend good will"). Only the
+    dock can go from one app to the next, so the dock keeps the list
+    (`desk.ts welcomeSteps`): the app and the fixed path `/welcome.html`,
+    with `?inviter=<account>`. It shows each in the stage like any app's
+    page, under the bar, which says only which app it is. Each page asks
+    its question AS THE ACCOUNT through its own plugin and draws no
+    header; the dock draws none of it and learns no answer. Save, Add,
+    Extend and every "Not now" end the step alike: the page asks the dock
+    for Home (`dock.open("home")`, the message a plain link to Home in any
+    app's page already sends). From the app the itinerary stands at, the
+    dock takes that as "this step is done" and shows the next; after the
+    last, its own landing page. From any other app it is what it says:
+    Home. So NOTHING WAS ADDED to what a frame may say, and common-lib is
+    unchanged.
+    - *Kept with the account's desk, on the device* (`desk.welcome`: the
+      inviter and the step). A reload comes back to the same step. (No
+      step takes a round of its own any more: decision 2.)
+    - *It is an offer.* It ends when its last step is done, and also when
+      the person goes anywhere by themselves (an app from the bar, Home,
+      Back). An app's welcome page is then taken away, so the app opens at
+      its own first page afterwards.
+    - *A welcome page is never in the dock's address.* The address during a
+      step is the app's alone (`/@profiles/`), and the dock, having an
+      itinerary that stands at that app, shows the step there. The node
+      answers an address of the dock's that ends like a file
+      (`/@profiles/welcome.html`) with "not found" (only a path without an
+      ending falls back to the dock's page), which broke the way back from
+      the sign-in round and every reload (seen on the experiment chain).
+    - *Where the inviter comes from:* THE INVITE'S RECORD ON THE CHAIN.
+      The dock's address names the inviter AND THE INVITE,
+      `home.<network>/?welcome=<inviter>&invite=<id>` (the id as the
+      invite's link writes it; the invite's accept page,
+      `invite.<network>/i/<id>`, sends the account it made there). An
+      address can name anybody, so it is a claim: the dock reads the
+      invite (`giftInvite(id)` of the invite service, through its own
+      host; `ui/src/invited.ts`) and starts the itinerary only if that
+      invite was USED, the account it made is THE DOCK'S ACCOUNT, and its
+      inviter is THE ONE NAMED. Anything else, an address that names an
+      inviter and no invite, and a record that cannot be read: the plain
+      landing page, and nothing is said of anybody. Each page is given
+      both (`/welcome.html?inviter=…&invite=…`) and checks the same
+      record for itself before it names the inviter (Profile's "From
+      @inviter: … fuel · … gift · a … favor" is that record's figures;
+      Contacts says "They invited you" only then; Favor's step is passed
+      over where no favor of the inviter's is on record). `/?welcome`
+      alone names nobody: only Profile's step is shown. (Until
+      2026-12-10 the address named the inviter alone and was believed;
+      that form now starts nothing.)
+      Alternative not taken: keep `/?welcome=<inviter>` and have the
+      pages speak of an "unverified" inviter. A sentence nobody can vouch
+      for is not worth showing, and the pages would each need a second
+      wording.
+    - *Each page also works at its app's own address*
+      (`profiles.<network>/welcome.html?inviter=…&invite=…`): done then
+      goes to the app's own page.
+    Alternatives not taken: a new message `done` from a page to the dock
+    (cleaner to read, but it changes common-lib, which every app on a
+    network shares, for something an existing message says); the dock
+    drawing the three questions itself (the dock never asks about an app's
+    action); each app sending the person on to the next (no app navigates
+    to another, and no app should know the order).
+22. **With no app in front the dock shows its own landing page**: "Welcome
+    to <the network's name as the bar has it>", a search field over the
+    apps, and every app this network has with its icon, its name, its one
+    line and Open. The list is the dock's own (`apps.txt`, held to what is
+    installed, decision 3), and the one line is that list's: an app whose
+    entry has none shows none; nothing else is said of an app. The search
+    looks at the name, the line and the account. This replaced the grid of
+    tiles headed "Your apps". The approved drawing grouped the apps under
+    "Start here" and "More apps"; the dock has nothing that says which apps
+    those are, so there is one list, in the list's order. Alternative not
+    taken: the account's favourites first; a new account's favourites are
+    every app (decision 3), so the page it is made for would not differ.
 
-- the frame's document (the request the dock's page already may make), and
-- what that document then loads from its own host: its scripts, styles and
-  images, and `/common/*`.
+23. **"Account & keys" opens in the dock's frame, and uses no passkey
+    there** (2026-12-10; the owner: "account and keys app needs to be
+    reworked to fit more naturally within the iframe layout"). It is the
+    network's sign-in page at its manage step, at the supervisor's host: the
+    one page of that host the dock frames, at the one address
+    `/@supervisor/` (`desk.ts KEYS_APP`, `keysPage`), with no round: it
+    lists this browser's accounts from the supervisor's own records and
+    needs no session at any host. In the frame it draws no mark, network
+    name or card of its own: the accounts down the left, the chosen account
+    beside them, on a phone one column with its two sections on a 49 pt bar
+    (`Supervisor/ui/sign-in.html`, `data-layout="dock"`).
+    WHAT IS NOT DONE IN THE FRAME: anything with a passkey. The vault's
+    frame answers the sign-in page about a passkey only while that page is
+    the top of the tab, and that rule is kept. An owner-key action (sign out
+    other devices, pause, freeze, change or approve the recovery partner)
+    or "Export signing key" pressed in the frame is kept for the tab (the
+    supervisor's own `sessionStorage`, good for two minutes under a
+    one-time value) and the dock is asked to take the tab to the same page
+    (`{type: "account", want: "go"}`: the dock goes only to
+    `supervisor/sign-in.html`, `vault/passkey.html` or itself,
+    `desk.ts keysMayGo`). There the page does exactly what it does without
+    a dock (the passkey on the vault's own page, the owner key, one
+    transaction) and returns to `/@supervisor/` with what it has to say,
+    again kept for the tab and never in an address
+    (`Supervisor/ui/src/sign-in/in-dock.ts`). "Choose an account" and
+    "Recover an account" are the sign-in page's own steps in the tab; no
+    step but `manage` shows anything in a frame.
+    WHO MAY FRAME IT: the node says (`Supervisor/postinstall.json`,
+    `/sign-in.html`: `frame-ancestors 'self' home.<root>`); every other
+    page of that policy and the switching page are as before.
+    WHAT THIS GIVES UP: the dock's page can now draw over, or make a person
+    press in, the list of accounts and its buttons. What a press there can
+    do without a passkey is "Remove from this browser", "Sign out of this
+    browser" and turning fast switching off for an app: all undone by
+    signing in again, none moves a key or funds. Everything else still
+    stops at the vault's own page, at the top, for the passkey.
+    WHAT IS LOST IN THE FRAME: the line "Terminal: key handed over …" is
+    read from the vault only by the page in a tab of its own (a passkey
+    question, which the vault's frame does not answer in a frame); the
+    frame shows the note of the last such visit.
+    While this device's supervisor is not entered as the dock's account
+    (decision 16) no page is framed and the entry opens the page in the
+    tab, as before. Alternatives not taken: letting the vault's frame
+    answer the sign-in page inside the dock (it cannot tell that page from
+    the dock's own supervisor frame, which passes on apps' calls); an app
+    of its own for keys (the accounts on this browser are the supervisor
+    origin's records, which no other origin reads). Run:
+    `demo/e2e/keys-walk.mjs`.
 
-The app's page already acts as the dock's account once it runs (the one
-supervisor), so nothing in the page or the dock would change except that the
-"not opened yet" note and its round go away, in every browser.
+24. **How things look is the person's choice: Settings, Appearance, Dark /
+    Auto / Light; every page of the network honours it** (2026-12-10, the
+    owner: "The user's settings should let them pick dark/auto/light and any
+    app should be able to query the user's preferences and be expected to
+    honor it"). Auto is the device's scheme, live; it is the default and
+    what holds signed out. The choice is per account. It is the first key
+    of THE USER'S PREFERENCES (common-lib `preferences.ts`;
+    Supervisor/DOCK-APPS.md section 10), which any page reads
+    (`preferences.current`, `.scheme`, `.subscribe`), in the dock and at its
+    own address. HOW IT REACHES A PAGE: the dock writes the account's
+    preferences into a cookie of the network's domain (`keepPreferences`),
+    which every page's first script reads before the page is drawn
+    (`/common/preferences.js`), and says them to each page under the bar
+    (its hello, and a `preferences` message when they change). The library
+    then holds the page to the scheme: `color-scheme` and `data-scheme` on
+    the root, the shared theme's root class, and, when the choice is Dark or
+    Light, every `@media (prefers-color-scheme: …)` rule of the page's own
+    sheets answered with the choice (given its own words back for Auto). So
+    a page written for the device, with both palettes, needs no code. The
+    dock's own page is written the same way (`dock.css`: the dark palette,
+    and the light one under the media rule) and loads the same script. A
+    frame is still not shown until its page has said hello. WHERE IT IS
+    KEPT: as the account's settings (`settings.ts`; DOCK-APPS.md section 11:
+    a sealed file of the user's own in Files, with a copy on the device),
+    read and written since 2026-12-11 (decision 35); the cookie is the
+    device's carrier to the other pages, not the store. ALTERNATIVES NOT TAKEN: (a) one look, the dock's, dark for
+    everything (this decision until the evening of 2026-12-10: it needed no
+    light palettes, and made the person's device setting mean nothing);
+    (b) the supervisor's storage as the carrier, asked through its frame:
+    the answer comes after the page has drawn, so every page flashes, and a
+    page at its own address would load a frame only to learn its colours;
+    (c) a table on chain: follows the account, and costs a transaction and a
+    service for a thing a file of the user's does. WHAT THE COOKIE COSTS:
+    any page of the network can write it (so it holds nothing but looks),
+    the node is sent it with every request, and it is this device's only.
+    Not covered: `matchMedia` asked from script for colours (use
+    `preferences`), `<picture>` sources, style sheets of another origin;
+    the vault's own pages load nothing shared and follow the device. Run:
+    `demo/e2e/scheme-walk.mjs`.
 
-**What it has to solve, and risks.**
+25. **The app in front may ask the dock to take the tab to a page of ITS OWN
+    host** (`leave`; `desk.ts appMayLeave`; 2026-12-10). An invite's accept
+    page is shown at the top and never in a frame, and the frame's sandbox
+    lets it move no tab: "Create" (on this device) and "Use it on this
+    device" in Invite did nothing in the dock until this (found by
+    `demo/e2e/invite-more.mjs`). The dock goes for the app in front, to an
+    address of that app's own origin, and nowhere else. Alternative not
+    taken: `allow-top-navigation-by-user-activation` on the frames, which
+    lets any framed page send the tab to any address on a press, and does
+    not serve "Create", whose press is spent by the time the wallet has
+    approved.
 
-- *Knowing a request is from a frame of the dock.* The document's request
-  says so (it is a navigation to a frame, asked by `home`'s page). The
-  requests that follow do not: they come from the app's own page, at the
-  app's own host, with no session cookie there. So the node has to give the
-  framed document something to carry: a session at the app's host that is
-  marked "by the dock, for <account>". That is a session at an app's host
-  made without the visitor's word for that app, which today is exactly what
-  the sign-in page's "Continue as" asks for.
-- *The meaning of entering an app.* "An app learns of an account only at the
-  visitor's word" becomes "opening an app in the dock is that word". The
-  dock should say so once.
-- *What that session can do.* It must be good for the app's FILES and
-  nothing else: not for the app's private queries at its own host as the
-  account, and not outside a frame of the dock. If the same cookie also
-  worked at the top of the app's own address, opening an app in the dock
-  would sign the person in there too, silently.
-- *Billing.* The dock's account pays for the files of every app it opens. An
-  app could serve large files to raise that; the limits on an account's
-  usage then have to hold.
-- *It changes a system service* (`http`), on both node implementations, and
-  the rule it loosens is the one that keeps one app's page from using what
-  the visitor has at another app's host.
+26. **After a switch of account everything reads as the account again,
+    with no reload** (2026-12-10; the owner, after making an account by an
+    invite and switching back: Resources said "permission denied:
+    '<account>' must authorize your app to make this query" and the bar
+    showed no fuel). THE CAUSE: an account switched away from gives up its
+    sign-in for the dock (`host:auth`), and the node answers a request that
+    carries a token given up AS NOBODY, not with a refusal. The supervisor's
+    host for that account (a SharedWorker, one per user) lives on while any
+    frame of that user does: the dock's tab stays through a switch made in
+    the supervisor's window, and a second tab of the dock keeps it too. On
+    the way back the key store has a new sign-in and the host the old one,
+    and nothing told it. THE FIX (Supervisor `host/remote.ts`, "A TOKEN
+    GIVEN UP ELSEWHERE"; `host/worker.ts`): when a frame joins a host that
+    already holds a token, or a page is attached to one, the host asks the
+    node whose the token is (`/common/whoami` with the token alone, at most
+    once in five seconds); if it is no longer the user's, the frames are
+    asked for the token from the key store, and what pages call meanwhile
+    waits for it. And the dock asks again for a figure it could not read
+    (`main.ts readFigures`: a few times, a little later each) and says why
+    on the console (`dock: the fuel of … was not read: …`). Alternatives not
+    taken: the node refusing a token given up with 401 (the host then
+    renews by itself; a change of the node's answer to every caller, and
+    the anonymous answer is deliberate for a page of another app);
+    ending the account's host at the switch (the sign-in pages do not know
+    the workers, and another tab may be using it). Runs:
+    `demo/e2e/switch-walk.mjs` (a second account added, back, a reload,
+    again, and three switches in place with every app read each time),
+    `demo/e2e/invite-more.mjs` (`VIA=link`: the invite's link in another
+    tab while the dock's tab stays), `demo/e2e/shell-walk.mjs` step 11.
 
-**Tests that would prove it.** In the http service's own tests: a frame's
-document asked by `home`'s page with the dock's session and none at the app
-is served and billed to the dock's account; the same request from any other
-host's page, with no Referer, or as a POST is refused as now; the session it
-hands the framed document is refused for a query and for a top-level page;
-usage is charged to the dock's account and stops at its limit. In the dock's
-walk: a new account opens the wallet from the dock with no note and no round,
-with frames' storage shared and kept apart; at the wallet's own address the
-same browser is still asked "Continue as".
+27. **The dock is what a person installs: one app per network, and it is
+    Home** (2026-12-10; the owner: "we want to encourage the app to be
+    installed as a PWA and to perform well in that capacity"). An installed
+    web app is one origin and a scope inside it. Every app of a network is
+    an origin of its own, and Home frames them all under its bar, so the
+    manifest is Home's (`/manifest.webmanifest`: `id`, `start_url` and
+    `scope` all `/`, `display: standalone`) and nothing else of the network
+    has one. Its icons are the dock's own mark (the house of the page's
+    `<link rel="icon">`), drawn at the sizes a launcher wants, one pair with
+    the ground to every edge for a launcher that cuts its own shape
+    (`maskable`), one for an iPhone. No shortcuts: the only places the dock
+    has on every network are its own page, which is where it starts, and
+    "Account & keys". No badge: there is no count the dock knows (no bell,
+    decision 3's rule). Alternatives not taken: a manifest for each app
+    (a person would install a dozen icons, each signed in apart, and none
+    could show another's approval); `scope_extensions`, by which Chromium
+    lets an app name other origins as its own (experimental, and every
+    app's host would have to carry a file that vouches for Home).
+28. **The manifest carries the network's own name, written in by the
+    dock's worker.** The file as built says "Home": a build does not know
+    which network it will be installed on. The dock tells its worker the
+    name the bar has (the supervisor's `network-name`, else the host) and
+    the scheme in use; the worker answers `/manifest.webmanifest` with the
+    file's own content and those two things changed (`sw-core.ts
+    personalise`), and the page has the browser read it again. So the icon
+    on a person's screen says "Fractally", in the bar's colour of their
+    scheme, and the address, type and content of the manifest stay a real
+    file's. An iPhone is also told by `apple-mobile-web-app-title`, which
+    the page keeps to the same name. Before the worker controls the page
+    (the very first visit) and where a browser reads a manifest past the
+    worker, the name is "Home". Alternatives not taken: a manifest made in
+    the page (`blob:`), which needs the page's policy opened for it and is
+    not a file an installed app can ask for again; a service that answers
+    the manifest (Branding knows the name; it is another team's service,
+    and Home has none of its own).
+29. **The dock's worker keeps the dock's shell and nothing else**
+    (`sw.ts`; `sw-core.ts routeOf` is the whole rule, and its test). KEPT,
+    each by the hash of its content, in a cache named for the build: the
+    page, its script and style, the opener frame, the manifest, the icons.
+    Every address of the dock (`/`, `/@<app>/…`) is answered with the kept
+    page. ASKED OF THE NETWORK FIRST, with the last answer used only when
+    there is no network: the network's shared scripts (`/common/*.js`),
+    exactly as without a worker. NEVER TOUCHED, never kept: who is signed
+    in (`/common/whoami`), the script of a person's preferences
+    (`/common/preferences.js`: it answers by the cookie; with no network
+    the page goes without it and takes the device's scheme) and anything
+    named for preferences or settings, a query, a transaction, anything under
+    `/proxy/`, anything that is not a GET, anything of another origin. So
+    nothing in a cache is an account's, and SIGNING OUT HAS NOTHING TO
+    CLEAR THERE (walked with the worker in control: sign out, a second
+    account, a switch back, a load after each; `pwa-walk.mjs` step 7b); what the dock keeps per account is what it kept before
+    (its desk, in its own storage), and the address the installed app was
+    put away at is forgotten at sign-out. A worker controls only its own
+    origin: an app's frame, the supervisor's frame and shared worker and
+    the vault's frame never pass through it, the dock still asks for each
+    frame's document itself (so the identity gate's rule for a frame of
+    the dock, decision 2 part 4, sees what it saw), and no round is added
+    anywhere. Home's site is public on a gated network, so the kept shell
+    is nothing a visitor could not load. Alternative not taken: keeping
+    answers (the list of apps, the fuel) to show something while offline;
+    they are an account's, they go stale, and offline the dock can do
+    nothing with them.
+30. **A new build takes over at once when nobody is in the way, and
+    otherwise waits for the person; the shell is never more than one
+    launch behind** (`pwa.ts`, "a new build"; `pwa-core.ts takesOverNow`).
+    The browser asks the node for `/sw.js` past every cache each time the
+    dock is opened (and the dock asks when it comes back into view after a
+    quarter of an hour). A changed build is fetched whole into its own
+    cache while the open page goes on with the build it started with. Then:
+    found within five seconds of the launch, with nothing pressed and no
+    question open, and not at an address that carries something to be read
+    once (`?welcome=…`): the page is loaded again on the new build, once.
+    Found later: "Update <network>" is the first row of the network's
+    panel, and the page is the new build's on that press, or at the next
+    load of the dock. THE DEPENDABLE PART does not rest on the browser's
+    timing: a browser lets a waiting worker take over only when the one in
+    place has nothing in hand, and Chromium was measured leaving it waiting
+    for minutes after being told (about one load in three on the demo's
+    gate chain). So the worker in place hands a NEW LOAD the page, script
+    and style of the build that was fetched last (`sw.ts newer`, the name
+    kept under `LATEST_KEY`), and tells that page it is ahead, so it is not
+    loaded again when the new worker does take over. And a worker told to
+    take over is waited for four seconds: after that the page offers
+    "Update" instead of being loaded again under somebody later. So "at
+    once on a young launch" is the usual case, not a promise; the promise
+    is the next load. What is never stale: the network's
+    shared library (the page loads it from the node every time), every
+    app's page, the supervisor. So the only thing a launch can have that
+    is older than the chain is the dock's own script, for that one launch.
+    Alternatives not taken: the page from the network first, as before
+    (every launch then waits on the node before the bar is drawn, and
+    there is no shell without a network); taking over under the person at
+    any time (every app's frame is loaded anew, and what was typed in one
+    is lost); a banner (the bar has a place for it already).
+    TAKING THE WORKER AWAY: a build made with `HOME_WORKER=off` registers
+    no worker and ships `sw-kill.js` as `/sw.js`. A browser that has the
+    worker fetches that file at the next opening of the dock. As soon as
+    it is fetched (not when the browser lets it take over) it deletes every
+    cache of the dock's; the worker in place makes no cache again
+    (`sw.ts kept`) and so asks the network for everything; the page it then
+    hands out is the build with no worker, which removes the registration
+    itself (`pwa.ts`). When the browser does let it take over, it
+    unregisters and loads the open pages again. So: gone within two loads
+    of the dock at most, nothing pressed. `sw-kill.js` is plain
+    script: it can be put in place by hand if the build is what broke.
+    (Unregistering inside `install` was tried: it never finishes.)
+    Walked: `demo/e2e/pwa-walk.mjs` step 8.
+31. **With no network the shell opens and says so.** The worker answers
+    the dock's address from what it kept; the node cannot say who is signed
+    in, so the dock starts nobody, and `pwa.ts` covers the stage with "You
+    are offline", the network's host, and "Try again" (it also tries by
+    itself, and starts the dock when the node answers). A connection lost
+    while the dock is open is one line under the bar; the open pages stay.
+    Alternative not taken: showing the last account's desk offline; every
+    app in it would be a browser's error page in a frame.
+32. **Installing is offered once, quietly, and then lives in Settings.**
+    Where the browser has its own question (Chromium's
+    `beforeinstallprompt`) the dock holds it back and asks it on a press;
+    where there is none (an iPhone) the dock tells the steps: Share, "Add
+    to Home Screen", and that the installed app is signed in to once more
+    with the same passkey. ONE HINT, dropped from under the bar at the
+    network's side, a moment after the dock's own page is in front of
+    somebody signed in whose welcome is over; it is marked as shown the
+    moment it appears and never comes again on that device, pressed or
+    not. The standing way is a row at the top of the account's Settings
+    ("Install <network>", "Add to Home Screen"). In the installed app
+    there is neither; Settings has "Reload" instead, since there is no
+    browser button and nothing is pulled to refresh (a pull at the top of
+    an app would load the dock and every open app again:
+    `overscroll-behavior: none`). Alternative not taken: the row in the
+    network's panel, which a person opens all day; it would be an
+    advertisement there.
+33. **The installed app starts where it was put away, and Back is the
+    dock's.** The dock's address is the open app and its place, so the
+    address at the moment the app goes out of view is kept (device, not
+    account; forgotten at sign-out), and a LAUNCH at the start address
+    (the installed app, the first load of its session, no query) goes
+    there before the dock reads its address (`pwa-core.ts resumeAt`). The
+    dock's own page is not kept: left there, it starts there. Back and
+    Forward move between the dock's places as in a tab (the history was
+    always the dock's); with a panel of the bar's open, Android's Back
+    closes the panel (`CloseWatcher`; nothing is added to the history the
+    frames share). A link an app opens "in its own tab" leaves the
+    installed app for the browser, as any address outside the scope does.
+    The colour around the window (`theme-color`) is the bar's in the
+    scheme in use, from the shared library's preference
+    (`preferences.scheme`, decision 24), and an iPhone's status bar is the
+    system's own (`default`): with `black-translucent` its text is always
+    white, unreadable over the light bar.
+34. **One place asks the browser to keep what is stored:
+    `pwa.ts keepStorage()`**, for Home's origin, after somebody signs in
+    and after an install. Chromium and Safari answer by themselves;
+    Firefox asks the person, so there it is only called from a row in
+    Settings. No other code of the dock or the library calls
+    `navigator.storage.persist()`. IT COVERS HOME'S ORIGIN ONLY: the
+    account's records, token and key are the supervisor's and the vault's
+    origins' storage, which a browser counts apart. In Chromium nothing is
+    cleared by time, only under pressure; in Safari a site's script-made
+    storage goes after seven days without a visit unless the site is on
+    the Home Screen, where the installed app has storage of its own that
+    is kept. That is why the installed iPhone app is the durable one.
+35. **The account's settings are a sealed file in the account's own Files,
+    and follow the account to every device** (2026-12-11; the owner's rule,
+    DOCK-APPS.md section 11). `@<user>/apps/home/preferences`: the
+    appearance and the favourites, as one pjson document, sealed by the
+    vault with the dock's own key for that account (`carry.ts seal`, on the
+    dock's own channel: the supervisor takes the app from the dock's
+    origin) and read and written through THE DOCK'S CLIENT PLUGIN
+    (`client-plugin/`: `settings_read`, `settings_write`), which asks the
+    Files app's plugin as one app asks another. The device's copy
+    (`localStorage`) is the first picture; the file is read when the
+    supervisor's frame says it runs as the dock's account, and again when
+    the person comes back to the page (not more than every 30 s once
+    read). A change is written once, 1.5 s after the last of a burst, from
+    the account's fuel, with no question. NOTHING HERE EVER STOPS OR ASKS:
+    a locked vault, no fuel, no folder: the device's copy stands, Settings
+    says "Kept on this device, for @you only" instead of "Kept in your
+    files, sealed with your passkey", and the next load tries again.
+    WHY A CLIENT PLUGIN (the dock had none): the design book has an app
+    reach its folder "through the files client plugin, as one app asks
+    another", and Files knows WHICH app asks by the broker's stamp on a
+    plugin's call. ALTERNATIVES NOT TAKEN: (a) the page calling Files'
+    plugin through the host with the supervisor stamping the app: a second
+    way to say who calls, in the broker, for one caller; (b) the dock
+    asking as Files' own view (it may open a channel as any app's view):
+    that is the user's own hand in Files, which no grant or quota holds.
+    THE DOCK'S FOLDER IS GIVEN BY THE NETWORK, 64 KiB, without a question
+    (Files `AppDefault`, set when Files is installed), because a question
+    about 200 bytes of settings before the first page is drawn is worse
+    than the risk; it shows under Apps in Files and can be ended there,
+    and the dock then keeps the device's copy and does not ask for it
+    back. THAT DEFAULT IS A PROPOSAL, not yet the owner's decision.
+    The same carrier serves every app in the dock: a page's `seal` /
+    `unseal` go to the one supervisor on that page's channel (the dock's
+    hello says `carries: ["seal"]`).
+
+36. **Which apps are in a dock is the app store's answer, and the landing
+    page is the store's front** (2026-12-11; the owner: "the app store is
+    what puts an app in a dock"). `ui/src/store.ts` (the rules, tested
+    apart) and the "store" part of `main.ts`. THE DOCK'S LIST is
+    `appstore`'s `my_apps` for the account: the apps the network pre-adds
+    plus the ones the account added, in the account's order, each with the
+    name and picture of its listing. It is asked on the store's own
+    channel (`carry.ask("appstore", "my_apps")`, decision 17: the dock
+    opens a channel as that app's view), so "signed in to Home" is enough
+    and no app is opened to learn it. The last answer is kept on the
+    device per account (`home.dock.v1`) and is the first picture of the
+    next load; the store's answer replaces it. FAVOURITES are chosen only
+    among those apps; a favourite that is no longer in the dock is not
+    drawn (and not forgotten: adding the app again brings it back).
+    THE LANDING PAGE under the account's own apps is discovery: the
+    store's categories, its featured apps and its list, each row with
+    "Add" (one call, `add`, on the same channel; the dock redraws on the
+    store's `changed`) or "Open". A row's name opens the store's page of
+    that app in the frame. "All apps" in the panel is the account's apps
+    and one row, "Get more apps", which opens the store. PICTURES are the
+    store's own door for a listing's picture, asked through the dock
+    (`/proxy/appstore/listing/<app>/icon`): the dock's session serves it,
+    so a gated network needs no exception. A picture that fails is the
+    app's letter. AN APP THAT IS PRE-ADDED BUT NOT LISTED (today: the apps
+    whose site is still in Sites) is in the dock by its account, named
+    from the network's `apps.txt`. WITH THE STORE ON A NETWORK THE STORE
+    ALONE DECIDES: `apps.txt` only names things, it puts nothing in a
+    dock. THE DOCK ASSUMES THE STORE: a network without the AppStore
+    package has an empty dock and a line saying the store is waited for.
+    AN ADDRESS THAT NAMES A LISTED APP OPENS IT whether or not the account
+    added it (the store is asked about that one account, once); it is in
+    no list until it is added. An account the store does not list gets
+    the line and the link to a tab of its own, as before. The search
+    field looks in both parts and says `No app matches "..."` once, when
+    neither has it.
+    The worker (decision 29) keeps none of this: `/proxy/...` and the
+    store's queries are never cached.
+    ALTERNATIVES NOT TAKEN: (a) the dock reading the store's query
+    service itself through `/proxy`: answered as nobody, so it cannot say
+    whose apps; (b) "All apps" opening the store's page instead of a list:
+    one more load to reach an app the person already has; (c) an
+    exception in the gate for the store's pictures: the dock's own session
+    already serves them.
+
+37. **An app's link to another app of the dock is shown IN THE DOCK,
+    whatever window the link asked for** (2026-12-11; the owner, in the
+    installed app: "App Store / Forum [Open] opened it in my browser at
+    forum.psibase, when it should have kept me in the PWA"). The store's
+    "Open" was a link with `target="_blank"`. The library hands such a link
+    to the dock as "a tab of its own, please" (`open-link`), and the dock
+    opened one: in a browser a second tab at the app's own host, outside
+    the dock; in an installed app, whose scope is the dock's host, the
+    system's browser. Two changes, one behaviour in a tab and installed:
+    - *The store's Open is a plain link* (`AppStore/ui`, `app-view.tsx`):
+      the library says `open-app` and the dock shows the app in its frame.
+    - *The dock decides by the address, not by the window asked for*
+      (`main.ts`, "open-link"; `desk.ts appAt`): a link that names another
+      app the dock shows (in the account's dock, or listed by the store)
+      is shown in the frame at that place, `target="_blank"` or not. Only
+      an address the dock cannot show (another site, an account that is no
+      app, the same app's own second tab) still gets a tab: leaving is the
+      point there, and an installed app hands that to the browser.
+    - *An app that is listed but not added opens all the same* (`openFor`:
+      `dock.open`, a plain link): "try before adding", as an address
+      already did (decision 36). It is in no list until it is added. An
+      app the dock has not heard of is asked of the store once; what the
+      store does not list gets its own tab while the press is fresh, and
+      the dock's line with a link where the press was spent asking.
+    WHAT STILL LEAVES THE DOCK'S HOST, on purpose: the sign-in round and
+    the passkey (the supervisor's and the vault's pages, at the top:
+    "The rules it keeps"); an invite's accept page (`leave`, decision 25:
+    "Create" and "Use it on this device" in Invite; the page comes back to
+    the dock by itself when the account is made); "Open <app> in its own
+    tab" on the dock's two notes (an app that cannot be framed, an account
+    that is no app); a window of another network (decision 10). Installed,
+    the first two stay inside the app's window under the system's thin bar
+    (the tab itself goes there); the last two are windows, so the browser
+    takes them. NOT RUN ON A DEVICE: `demo/README.md`, "By hand".
+    Alternatives not taken: (a) fixing the store's link alone: every other
+    `target="_blank"` link to an app of the network (a post in Forum, a
+    token's terms at its issuer, a site's banner in Files) would still
+    hand an installed person to the browser; (b) a branch for "installed"
+    (`display-mode: standalone`): two behaviours to keep right, and a
+    second tab outside the dock is no better in a browser; (c) letting
+    frames open windows (`allow-popups`): the escape itself.
+
+## Installed as an app: what a person meets
+
+- **Chromium (Android, desktop).** After the welcome, once: "Install
+  <network>". Or Settings, "Install <network>". The installed app shares
+  the browser's storage: it is signed in as the browser was.
+- **An iPhone or iPad.** Once: "Add <network> to your Home Screen", with
+  the steps. THE INSTALLED APP HAS STORAGE OF ITS OWN, apart from
+  Safari's, so its first run is the dock signed out: "Welcome", "Sign in".
+  That press is the network's sign-in page (the supervisor's host, shown
+  inside the app's window with the system's small bar, because it is
+  outside the scope); the person names the account and confirms with the
+  passkey, which the device's keychain has for every browser and app, and
+  is back in the dock. Signing in with the passkey is all there is to do.
+  (The owner has decided the vault's secret will come from the passkey, so
+  that the same keys, and later the same settings, are there too; that is
+  Vault work, not built here.) NOT RUN ON A DEVICE: see
+  `demo/README.md`, "By hand".
+- **An invite's link** (`invite.<network>/i/<id>#secret`) is another
+  origin: no installed app can claim it. Android and desktop Chromium: it
+  opens in the browser, the accept page makes the account there, and the
+  installed app, which shares that storage, is the new account the next
+  time it is opened (`launch_handler: navigate-existing` lets a Chromium
+  that captures links bring the existing window to the address instead of
+  opening a second). An iPhone: the link opens in Safari, and the account
+  is made THERE; the installed app does not learn of it. The person opens
+  the installed app, presses the account, "Another account", and signs in
+  as the new account with its passkey. Not built: a way to hand an
+  invite's link to the installed app ("Have an invite link?" on its
+  sign-in page, which would run the accept page inside the app). Until
+  then an iPhone's first account is best made in the installed app: an
+  invite opened from Invite's "Use it on this device" there stays in it.
+- **What installing does not change:** each app is still its own origin
+  in a frame; approvals, the vault's passkey rules and the gate are as
+  they were. WebAuthn in a Home Screen app works on iOS 16 and later as
+  in Safari; older systems were not considered.
+
+## What is cached, and what a launch costs
+
+Measured on a copy of the demo chain (`perf/pwa-measure.mjs`: a browser
+started on a profile on disk, Home and then Forum, the Wallet and Favor
+opened in the dock; every request counted at the wire, medians of three).
+
+| Warm launch (everything seen before) | requests before | after |
+|---|---|---|
+| Home (to the first quiet 30 s; includes the bar's figures) | 37 | 38 |
+| Forum opened | 14 | 11 |
+| Wallet opened | 11 | 7 |
+| Favor opened | 17 | 14 |
+
+- **What mattered: the apps whose sites are in Files were asked about
+  every script and style on every open** (a 304 each). Files now answers a
+  file whose address names its content (a bundler's hashed name under
+  `assets/`, or `?v=<its id>`) with `max-age=31536000, immutable`, as
+  `sites` always did (`Ipfs/query-service/src/site.rs`, the same rule in
+  the same words). The page that names them, and a plugin's
+  `client/client-plugin.wasm`, are still asked about each time (ETag, 304).
+- **Home itself gains little on the wire** (its scripts were already kept
+  forever by `sites`): the worker takes away the page's and the opener's
+  own requests and adds the check for a new build. What it gives is the
+  shell without waiting for the node, and the shell without a network.
+  Chromium still sends one conditional request for the page when it has
+  to start the worker (it races the network against a worker that is not
+  running); it is not waited for.
+- **Wasm plugins are compiled as they arrive** (`compileStreaming`, in
+  the supervisor's host) from the browser's HTTP cache after one 304, so
+  megabytes are neither sent nor, where the browser keeps compiled code,
+  compiled again. Not changed.
+- **No service worker for each app.** After the change above an app's
+  frame costs one conditional request for its page, one for the shared
+  library and its queries. A worker per app would save the first of
+  those and cost a worker's start in every frame of every origin, plus
+  an update story per app. Not warranted by these numbers.
+- **Not done:** the supervisor's frame is made when the node has said who
+  is signed in; making it earlier would save one round trip on a slow
+  line and is `carry.ts`'s to change. A browser start asks each app's
+  host for permission again before its plugin and its queries
+  (preflights: kept two hours, but only while the browser runs).
+
+## The dock's session serves every app (decision 2)
+
+Decided by the owner on 2026-12-10, overruling the round per app that this
+section used to argue for and against. Being signed in to Home is enough for
+every app in the dock.
+
+**Why the round existed, mechanically.** Three things are kept apart, by
+three keepers:
+
+- *The session cookie* (`__Host-SESSION`) is one host's alone: the `__Host-`
+  prefix forbids it a domain. Signing in at `home.<network>` gives `home`'s
+  host a session and no other host one. On a node that gates (its
+  `x-http/identity_gate` is on), the http service serves a PAGE LOAD of an
+  app's host only to a visitor with a session at that host, so that every
+  request is paid for by somebody (gofractally/psibase#2328), and sends
+  anybody else to the sign-in page, which no frame shows.
+- *The supervisor's records* (its own origin's storage: which account each
+  app is entered as on this device, the account's token and key) are what a
+  page can DO as an account. The older supervisor path serves an app's page
+  as whoever THAT APP is entered as, a record the sign-in page writes at
+  "Continue as".
+- *The dock's own check.* An app's page told the dock who its own host said
+  was signed in (`/common/whoami`), and the dock took the page away and
+  showed "Open <App> as <you>" when that was not its account.
+
+Measured before the change (`demo/e2e/dock-walk.mjs clean`, Chromium): two
+presses and seven top-level addresses per app (eight for the Wallet), again
+for each app after a switch.
+
+A CORRECTION to what stood here: the demo chains do not lift the gate "for a
+local client". Their nodes run with the gate OFF (`identity_gate` answers
+`{"required":false}`, the default; a local client skips a gate that is on
+only by sending `x-psibase-local`, which no browser does). So on the demo an
+app's files were served to anybody and the round was asked for by the dock
+alone; a network with the gate on also had the node's redirect behind it.
+
+**What is built** (four parts; each is needed, and none sets a session at an
+app's host):
+
+1. *The dock asks for no round* (`ui/src/main.ts`). An app's frame is loaded
+   at once. What a page says of its own host's session is not acted on, the
+   note and its button are gone, and nothing is held back for it. A page
+   that does not come up at all is said so ("<App> cannot open inside this
+   page", with its own tab as the way), with no button for a round.
+2. *In the dock a page's account is the dock's* (common-lib `account.ts`).
+   `account.current` is who the dock said it is signed in as, heard from the
+   dock's window at the dock's origin and from nowhere else; the app's own
+   host is not asked, and nothing is told to the dock. Every call names that
+   account and goes through the dock's one supervisor, which makes it only
+   as that account (`carry.ts`, Supervisor `host/shell.ts`). The library is
+   the node's own (`/common/common-lib.js`), so every app has this without
+   being built again.
+3. *Under the dock the older supervisor enters the app as the dock's account
+   itself* (Supervisor `ui/src/supervisor.ts`, `seedFromDock`). Favor's page
+   (and any page that calls `getSupervisor()`) is served by a supervisor
+   frame under its own page, as whoever the app is entered as. When the
+   browser lists that frame's ancestors as exactly the app's page and, at
+   the top, `home`'s, and the app is not entered as the account `home` is,
+   the frame tells the plugins so before it serves the page, as the sign-in
+   page does at "Continue as" (`login-for`, then the device's public
+   record). No press, no navigation. The record is the device's: the app at
+   ITS OWN ADDRESS is from then on entered as that account too.
+4. *The http service serves the document of a frame of the dock on the
+   browser's billing identity* (`packages/system/HttpServer/src/HttpServer.cpp`,
+   `dockFrameDocument`). Every host of the network already receives
+   `__Secure-VISITOR`: who to bill, never somebody an app may act for. A GET
+   navigation whose destination is a frame, asked by `home`'s page (the
+   browser's `Sec-Fetch-*` labels and the origin it reports), is served
+   when the request is billable, charged to that identity, with NO USER
+   told to the service behind the host: as what the framed page then loads
+   from its own host has always been served. Nothing is set. On the demo
+   chains (gate off) this part changes nothing; it is what makes the rest
+   work on a network that gates.
+
+*And an approval page takes the dock's account too* (a regression of part 1,
+found the same day by the invite's walk and put right). The Wallet's
+approval page drew nothing of a request unless ITS OWN HOST said
+(`/common/whoami`) that it was entered as the account the request was made
+as; with no round nothing enters that host, so it said "The wallet is open
+as nobody here" with no way on, and "Create invite" stalled. In a frame it
+now asks the library (`Tokens/ui/src/approve/main.ts hostAccount`,
+`account.refresh()`): in the dock that is the dock's account, as the dock
+said it from its own origin; the request is read, and the answer given,
+through the dock's one supervisor as that same account, so what is shown and
+what is approved are one account's. At the top of a tab of its own it asks
+its host, as before. Profile's approval page already went by the plugin's
+state (the dock's account in the dock) and needed nothing. The rule itself
+(`ask.ts mayDraw`: only for the account the request was made as) is
+unchanged. `demo/e2e/invite-walk.mjs` now signs in at the dock alone,
+asserts the wallet's host is entered as nobody before and after, and fails
+if the approval is not reached.
+
+**The threat model, before.** An app's page could act as an account only
+after the visitor chose that account for that app at the network's own
+sign-in page ("an app learns of an account only at the visitor's word"). Its
+host then held a session, so the app's own service could answer its page as
+the user. One app's page could not use what the visitor had at another app's
+host (requests between app hosts are refused). What a page could do as the
+account was held by the supervisor: its own app's actions signed unasked,
+anything else asked of the person (transaction approval, per-plugin
+permission prompts).
+
+**After.** What changed is one sentence: OPENING AN APP IN THE DOCK IS THE
+VISITOR'S WORD for that app, for the account the dock shows.
+
+- *Who can be opened this way:* only what the dock frames, which is the
+  network's own list held to what is installed (decision 3, and "What the
+  dock will and will not show"). An account's site that is not in the list
+  is never framed, never told who is signed in, and never entered.
+- *What an app gains:* nothing it did not have after the round. Its page
+  reaches ITS OWN plugin as the dock's account, under every check the
+  supervisor makes: its own actions unasked, a transaction other apps'
+  plugins joined only with the person's approval, a standing permission only
+  when granted, account-control services never. No token, no key and no
+  other app's data reaches a page. The approval page, the 1.2 s hold and
+  "Not now" are as they were.
+- *What an app loses:* a session at its own host. In the dock its host
+  answers its page as nobody, so a page that fetched as the user with its
+  host's cookie gets a signed-out answer; the account's own data comes
+  through the plugin (`DOCK-APPS.md`, 2). The node tells the app's service
+  LESS than before.
+- *What the node gives up:* a frame's document is served without a session
+  at that host. It is asked for by the dock's page only (any other app's
+  page, a request that does not say which page asks, a POST: refused, as
+  before), it is billed, the asking page cannot read it, and the same
+  address at the top of a tab still goes to the sign-in page. A browser
+  with a billing identity could already load everything else of an app's
+  site; the document adds nothing to that.
+- *The billing identity may be a guest's.* Measured: after a sign-up the
+  cookie still names the guest the passkey was before it had an account,
+  until the next sign-in. The gate has always read that as billable, and the
+  http service does not require an account's name there. It is the dock that
+  shows no app to somebody without an account.
+- *Framing.* The dock shows an app's page whole, in a frame it made for the
+  app's own origin, under a bar that names the app; an app's pages allow no
+  other page to frame them (`frame-ancestors 'self' home.<network>`); the
+  frame's sandbox lets it neither navigate the tab nor open a window.
+
+**What it gives up, said plainly.**
+
+- A person can no longer use one account in the dock and keep an app apart
+  from it there. (At the app's own address they still can, for a page that
+  uses `clientPlugin()`; for a page on the older supervisor, part 3 moves
+  the app's own address to the dock's account too.)
+- An app whose host is entered as ANOTHER account (the person once opened it
+  at its own address as somebody else) is no longer taken away: its page
+  runs as the dock's account. A page that broke the rule and fetched its own
+  host as the user would there show the other account's data under the
+  dock's name. None of the listed apps' pages was found doing so; the dock
+  cannot check it.
+- Compromise of the dock's page was already compromise of every app's view
+  through the one supervisor; nothing is added. Its page holds no token and
+  no key, as before.
+
+**What remains.**
+
+- *Firefox* (a browser that does not list a frame's ancestors): part 3 does
+  not apply, as the older supervisor answers no page in the dock there at
+  all. Favor in the dock needs `clientPlugin()`; so does the wallet's own
+  older part. Parts 1, 2 and 4 do not depend on it.
+- *Safari*: not run. Part 3 reads `location.ancestorOrigins`, which Safari
+  has; where Safari keeps a frame's storage apart, the supervisor frame
+  under an app's page does not see the dock's records, and Favor would show
+  its own "Connect". Not verified either way.
+- *A node from before part 4, with the gate on:* every app shows "<App>
+  cannot open inside this page" and its own tab as the way. Both node
+  implementations run the same http service (it is a chain service), so
+  there is one place to change, and it is changed.
+- *The node's bill.* The dock's account (or the guest's identity) pays for
+  the documents of the apps it opens. An account's usage limits are what
+  bound it, as for every other request.
+- *A sign-up leaves the billing cookie naming the guest* (above). That is
+  the sign-in pages' to put right; nothing here depends on it.
+- *An invite's accept page on a network that gates* (not built; no rule was
+  added for it). The person who opens an invite's link has no account, no
+  session and, in a browser new to the network, no billing identity. With
+  the gate on, the http service (a) serves the accept page's document and
+  the Invite service's own requests to such a visitor only if `invite` made
+  itself public (`setPublic`: its requests are then the app's to pay for),
+  and (b) NEVER serves what a signed-out page asks of another service
+  through its host: `servedSignedOut` refuses every `/proxy/…`, and the
+  accept page pushes its transaction, signed by the invite's key, through
+  `/proxy/transact/push_transaction`. On the demo that works only because
+  the gate is off. The SAME request at `transact`'s own host is already
+  served to anybody (`gateExempt`: `/login`, `/guest-login`,
+  `/push_transaction`, "which carry their own signature"), so what a gated
+  network needs is small, one of: the accept page posting to
+  `transact.<root>/push_transaction` itself (its page's policy and the
+  browser's cross-origin rules permitting); or the http service treating
+  `/proxy/transact/push_transaction` as it treats that address at
+  `transact`'s host, which exposes nothing that is not exposed already.
+  Neither was built: there is no gated chain with Invite on it to prove it
+  on (`demo/gate` has none), and the http service is every app's.
+  `transact` verifies the transaction's signatures either way.
+- *"Account & keys" and the approval pages on a network that gates*: by
+  design they need nothing more (the approval page's document is a frame of
+  the dock, part 4; the sign-in page is the supervisor's, which the gate
+  has always served). Not run with the gate on: `demo/gate` was not given
+  these builds.
+
+**The runs that prove it** (2026-12-10, Chromium; `demo/e2e`):
+
+- `shell-walk.mjs`, `welcome-walk.mjs`: a new account opens every app of
+  the dock, and each step of the welcome, with no note, no press and no
+  visit to another host; after adding an account and after switching back
+  too. Favor's own page says "Good to see you, <account>" with no "Connect".
+- `gate-walk.mjs`, on a chain whose identity gate was turned ON
+  (`demo/gate`, port 8197): with the http service of before, every app's
+  frame is sent to the sign-in page and the dock says it cannot open here;
+  with part 4, a new account opens Forum, the Wallet and Favor with no
+  round, each signed in. And the http service, asked with the browser's
+  cookies: the dock's frame served and no cookie set; the same address at
+  the top, a frame asked by another app's page, one that does not say who
+  asks, a POST, a browser with no billing identity: all refused or sent to
+  the sign-in page as before; the app's own host says nobody is signed in.
+- Unit tests: common-lib `test/account.test.mjs` ("in the dock the account
+  is the dock's…"), Home `desk.test.ts` (`whyNotShown`).
 
 ## A browser that sends no Referer
 
@@ -197,13 +1094,13 @@ second is a decision:
 1. BUILT: the dock tells this case apart and says it in words, with no button:
    "Your browser is set not to tell sites where a request comes from, so
    <App> cannot open here", and a link, "Open <App> in its own tab", which
-   still works. It knows by either of two signs (`desk.ts whyNotShown`): the
-   browser did not say who asked for the dock's own small frame
-   (`document.referrer` there is empty: a browser setting), or the person
-   already went through the "open as" round for this app in this tab and
-   its page still does not show (an extension or a proxy that takes the
-   header off on the way: the first time the ordinary note and its one round
-   are still shown).
+   still works. It knows by one sign (`desk.ts whyNotShown`): the browser
+   did not say who asked for the dock's own small frame
+   (`document.referrer` there is empty: a browser setting). Where the header
+   is taken off on the way (an extension, a proxy) the dock cannot tell, and
+   says "<App> cannot open inside this page" with the same link; the
+   browser is not blamed. There is no round to try first any more
+   (decision 2).
 2. Or the node lets any page of this network ask for a frame's document, and
    leaves who may frame a page to that page's own `frame-ancestors`, as for
    any site. The asking page cannot read the answer and a GET changes
@@ -217,7 +1114,10 @@ it, each with what it needs.
 
 | What they notice | Why | What it needs |
 |---|---|---|
-| The first time each app is opened, the dock says "<App> has not been opened as <you> on this device yet" and one press takes them through "Continue as" and back. Once per app, per account, per browser | The node serves an app's files only to a visitor with a session at that app's host | The owner's decision on the http service serving a frame of the dock on the dock's session ("For decision", above); then a change to that system service on both nodes |
+| A welcome is started only by the invite's accept page (`/?welcome=<inviter>&invite=<id>`, checked against the invite's record); an account made by the plain sign-up gets none by itself | Nothing but an invite says who invited an account | The sign-up page sending its new account to `/?welcome` (no inviter: Profile's step alone) |
+| Profile's welcome page has no line "From @inviter: 100 PSI fuel · 100 PSI gift · a 200 PSI favor" | Those are the invite's figures, which cannot be read yet | The invite's read; the place is marked in `Profiles/ui/src/welcome.ts` (`readGift`) |
+| Favor's welcome page shows no line "Favor @inviter showed you" and offers a fixed 200 PSI | The line is drawn only from the balance Favor has between the two accounts, and nothing records one yet; without it there is no "same" to return, so the page offers `DEFAULT_OFFER` (`Favor/ui/src/goodwill.mjs`) | The invite recording its favor in Favor (in work); the page then shows it and offers the same |
+| In Firefox, Favor shows its own "Connect your psibase account" in the dock | Favor's page uses the older supervisor, which answers no page in the dock where the browser does not list a frame's ancestors ("The dock's session serves every app", part 3) | Favor's page moving to `clientPlugin()` |
 | In Firefox, the Wallet's own page stays empty in the dock. (The wallet's approval page and everything that asks the wallet still work.) | The wallet's page still uses the older supervisor in a frame of its own, which has no session where the browser keeps a frame's storage apart | The wallet's builder moving its page to `clientPlugin()` only |
 | In Firefox, the dock shows "Welcome" and Sign in although they are signed in to the network, and they press Sign in once | The dock cannot see the network's sign-in where frames' storage is kept apart | Nothing planned: one press |
 | An app shows a coloured letter until it was opened once in this browser; some apps always do | The dock shows the icon an app's page carries in itself and asks no host for one. Wallet, Exchange, Symbols, Files, Contacts and Favor carry none | Each app's builder adding an icon to its page (`<link rel="icon" href="data:image/svg+xml,…">`) |
@@ -226,7 +1126,12 @@ it, each with what it needs.
 | In Firefox, that window could send the dock's tab to another address | Measured: Firefox lets a window navigate the top of the page that opened it, also when a frame opened it | Accepted (DOCK-APPS.md section 7); nothing planned |
 | The answer after a payment reads "paid" with no transaction id | The browser's key store hands back the block, not the id | The key store's side returning the id (Supervisor) |
 | Safari: nothing here is verified | The demo's `.localhost` names rule Safari out; no run on Safari itself | A run by hand on a network under a name Safari accepts |
-| An app in the list cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
+| An app cannot be closed or unloaded | Left out on purpose (decision 3) | A decision; small |
+| Files keeps one line of its own controls at the top of its page (search, upload); Exchange's sections are a line of tabs at the top on a wide screen and a 49 pt tab bar at the bottom on a phone | Their header strips are gone in the dock (12-10: Files, Contacts, Exchange; `data-dock-hide`, Exchange `html[data-dock]`); what a strip held that the person needs moved into the page | Nothing, unless the owner wants them elsewhere |
+| An account with MORE THAN ONE PASSKEY has settings that do not open under the second passkey | Each passkey makes its own vault secret; the bridge between them (a wrapper kept with the passkey list) is not built (Vault README) | The bridge; a decision |
+| The account's panel shows the account's name, not the name and picture of its profile | The dock does not read Profiles | A decision: one more read through a channel as Profile's view (decision 17) |
+| "Fill now" for a new account answers "nothing was added" | A new account's fuel is full, or it has no balance to buy fuel with: the plugin's own answer, said in words. A fill that moves tokens was not exercised on the demo chain | An account with a balance and fuel used up |
+| Favourites do not follow the account to another device | Kept in the dock's storage on the device (decision 3) | A service to keep them, if wanted |
 
 ## What the dock will and will not show (the tightening of 12-09)
 
@@ -237,10 +1142,11 @@ it, each with what it needs.
   not one of the apps here.", and a link that opens that site in a tab of its
   own. Alternative not taken: showing any account's site in a frame, as
   before; such a site was told who is signed in.
-- **An app whose own host is entered as another account is taken away**, not
-  covered: the dock's note says which account it is entered as, with the one
-  press that opens it as this one. Alternative: leaving its page under the
-  note, which showed one account's figures in another's dock.
+- **An app's page runs as the dock's account whoever its own host is entered
+  as, or nobody** (2026-12-10, decision 2). Until then an app whose host was
+  entered as another account was taken away, with a note and one press per
+  app; that round is gone. What is given up is said in "The dock's session
+  serves every app".
 - **Another app's approval page is put on top only for the app in front**,
   and takes no press for 1.2 s after it appears. A background app's request
   is answered "not now"; it is not brought forward. Alternative: bringing
@@ -248,11 +1154,12 @@ it, each with what it needs.
 - **A background app's calls are still carried** (a wallet stays current
   while another app is in front); nothing is raised for it.
 - **When the account changes, every app's frame is discarded.** After a
-  switch in the dock the page is loaded anew. If the account changes in
+  switch in the dock the page is loaded anew, at the same address
+  (decision 18). If the account changes in
   another tab, the dock notices from the supervisor, tells no app, drops
   every frame and starts again as the account signed in now.
-- **An app that cannot open here** after its round is said so without
-  blaming the browser, unless the browser really says nothing of who asks.
+- **An app that cannot open here** is said so without blaming the browser,
+  unless the browser really says nothing of who asks. No round is offered.
 
 ## Not done
 
@@ -265,6 +1172,18 @@ it, each with what it needs.
   (Safari, and Firefox), the dock is not entered by itself: the person presses
   Sign in, once. (A press is never taken for the dock's own quiet try:
   Supervisor `sign-in/quiet.ts`.)
+- `ui/e2e/home.mjs` still presses the old column (`#dock [data-open=…]`,
+  the account sheet): its selectors have to be moved to the bar's panels
+  (`#net`, `#panel-net [data-open=…]`, `#me`, `#panel-me`) before it runs
+  again. The walk of the bar itself is `demo/e2e/shell-walk.mjs` in the
+  Forum demo.
+- The safe areas (`env(safe-area-inset-*)`) are measured in Chromium with
+  a notch and a home indicator emulated, at 375, 393, 430 and 440 wide
+  (`demo/e2e/pwa-walk.mjs` step 7), and have not been seen on a device.
+- Nothing of "Installed as an app" has been run on an iPhone, an Android
+  phone or an installed desktop window: the walk runs a headless
+  Chromium, which is told it is the installed app. `demo/README.md`, "By
+  hand", is the list for a person.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium, and in Chromium with frames' storage kept apart per top-level
   page (the suites' Safari switch).

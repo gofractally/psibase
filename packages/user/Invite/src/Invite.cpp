@@ -35,6 +35,19 @@ namespace
 {
    constexpr seconds ONE_WEEK = duration_cast<Seconds>(weeks(1));
 
+   // What this service calls of `favor` (packages/user/Favor, written in Rust)
+   struct Favor
+   {
+      static constexpr auto service = AccountNumber{"favor"};
+      void invite_favor(AccountNumber newcomer, AccountNumber inviter, uint64_t amount);
+   };
+   PSIO_REFLECT(Favor, method(invite_favor, newcomer, inviter, amount))
+
+   TimePointSec currentTime()
+   {
+      return std::chrono::time_point_cast<Seconds>(getStatus().current.time);
+   }
+
    void hookOnInvAccept(const InviteRecord& invite, AccountNumber accepter)
    {
       if (invite.useHooks)
@@ -55,9 +68,10 @@ Invite::Invite(psio::shared_pssz<Action> action)
 
    if (getSender() != Credentials::CREDENTIAL_SENDER)
    {
-      if (m == "createAccount"_m)
+      if (m == "createAccount"_m || m == "newAccount"_m)
       {
-         string error = "Only " + Credentials::CREDENTIAL_SENDER.str() + " can call createAccount";
+         string error = "Only " + Credentials::CREDENTIAL_SENDER.str() + " can call " +
+                        (m == "createAccount"_m ? "createAccount" : "newAccount");
          abortMessage(error);
       }
    }
@@ -192,7 +206,7 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
 
    auto cid = to<Credentials>().issue(fingerprint_checksum,  //
                                       ONE_WEEK.count(),      //
-                                      std::vector<MethodNumber>{"createAccount"_m});
+                                      std::vector<MethodNumber>{"createAccount"_m, "newAccount"_m});
 
    if (isBilling)
    {
@@ -242,6 +256,8 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
        .secret      = invPayload.secret,
    };
    inviteTable.put(invite);
+   // The id may have been a gift invite's once: this one is not
+   open<GiftTable>(KvMode::readWrite).erase(inviteId);
 
    if (useHooks)
    {
@@ -254,7 +270,128 @@ uint32_t Invite::createInvite(uint32_t             inviteId,
    return invite.id;
 }
 
+namespace
+{
+   // `amount` of `token` in favor's unit
+   uint64_t toFavorUnits(std::uint32_t token, uint64_t amount)
+   {
+      auto row = to<Tokens>().getToken(token);
+      check(row.has_value(), billingTokenDNE.data());
+      // (A token has at most 8 decimal places, favor's own number: nothing is rounded.)
+      check(row->precision <= Invite::favorDecimals, giftTooLarge.data());
+      uint64_t factor = 1;
+      for (auto i = row->precision; i < Invite::favorDecimals; ++i)
+         factor *= 10;
+      check(amount <= Invite::favorMax / factor, giftTooLarge.data());
+      return amount * factor;
+   }
+}  // namespace
+
+Quantity Invite::getGiftCost()
+{
+   if (!to<VirtualServer>().is_billing_enabled())
+      return 0;
+   // The transaction that uses a gift invite (`newAccount`), measured in the
+   // tester (Favor/service/src/invite_tests.rs): 4296 billed bytes of disk (the
+   // account, its two keys, the fuel, the gift that waits, and favor's line with
+   // its indexes and two receipts), about 650 bytes of network, a few ms of CPU:
+   // 0.61 PSI at a new chain's prices, nearly all of it disk.
+   //                                        -> 4608 bytes, 1024 bytes, 20 ms
+   const uint64_t GIFT_NET_BYTES  = 1024;
+   const uint64_t GIFT_CPU_NS     = 20000000;
+   const uint64_t GIFT_DISK_BYTES = 4608;
+
+   auto virtualServer = to<VirtualServer>();
+   auto cost          = virtualServer.get_net_cost(GIFT_NET_BYTES) +
+                        virtualServer.get_cpu_cost(GIFT_CPU_NS) +
+                        virtualServer.get_disk_cost(GIFT_DISK_BYTES);
+   // Half as much again: the invite may be used a week from now, at other
+   // prices. What the transaction does not use is not given back (it is the
+   // credential's fuel, which the billing service keeps when the credential
+   // is consumed); if prices rose beyond this, anybody may add to the
+   // credential's fuel (`vserver.cred-sys.<reserve of the credential's id>`).
+   cost += cost / 2;
+   return cost;
+}
+
+uint32_t Invite::giftInvite(uint32_t             inviteId,
+                            std::vector<uint8_t> payload,
+                            Quantity             fuel,
+                            Quantity             gift)
+{
+   std::vector<char> payloadChars(payload.begin(), payload.end());
+   auto              invPayload  = psio::from_pssz<InvPayload>(payloadChars);
+   auto              fingerprint = invPayload.fingerprint;
+   auto              sender      = getSender();
+   auto              token       = billingToken();
+
+   check(fingerprint.size() == 32, fprintInvalid.data());
+   Checksum256 fingerprint_checksum;
+   std::memcpy(fingerprint_checksum.data(), fingerprint.data(), 32);
+
+   check(fuel.value > 0 || gift.value > 0, giftEmpty.data());
+   check(fuel.value <= favorMax && gift.value <= favorMax, giftTooLarge.data());
+   uint64_t total = fuel.value + gift.value;
+   // The favor as `favor` will record it: refused now, not when the invite is used
+   auto favor = toFavorUnits(token, total);
+   check(Native::tables(KvMode::read).open<CodeTable>().get(Favor::service).has_value(),
+         favorDNE.data());
+
+   auto inviteTable = open<InviteTable>(KvMode::readWrite);
+   check(!inviteTable.get(inviteId).has_value(), inviteIdTaken.data());
+
+   auto cid = to<Credentials>().issue(fingerprint_checksum,  //
+                                      ONE_WEEK.count(),      //
+                                      std::vector<MethodNumber>{"createAccount"_m, "newAccount"_m});
+   auto expires = to<Credentials>().get_expiry_date(cid);
+   check(expires.has_value(), inviteCorrupted.data());
+
+   // The escrows opened below take their settings from these offers
+   openDeposits();
+   auto reserve = getGiftCost();
+   auto deposit = depositOf(sender);
+   check(to<Tokens>().getEscrow(token, deposit).amount >= total + reserve.value,
+         notEnoughDeposited.data());
+   // The fuel and the gift are held for the new account; nothing else is.
+   moveFunds(token, deposit, heldFor(sender, inviteId), Quantity{total}, "");
+   // The credential's fuel pays for the transaction that creates the account.
+   moveFunds(token, deposit,
+             VirtualServer::fuelAddress(Credentials::CREDENTIAL_SENDER, std::to_string(cid)),
+             reserve, "");
+
+   inviteTable.put(InviteRecord{
+       .id          = inviteId,
+       .cid         = cid,
+       .inviter     = sender,
+       .numAccounts = 1,
+       .useHooks    = false,
+       .secret      = invPayload.secret,
+   });
+   open<GiftTable>(KvMode::readWrite)
+       .put(GiftRecord{
+           .id      = inviteId,
+           .inviter = sender,
+           .token   = token,
+           .fuel    = fuel,
+           .gift    = gift,
+           .favor   = favor,
+           .expires = *expires,
+           .state   = GiftState::open,
+           .account = AccountNumber{},
+       });
+
+   emit().history().updated(inviteId, sender, InviteEventType::created);
+   return inviteId;
+}
+
 void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
+{
+   // The invited user has one key: it is both the owner and the active key.
+   this->newAccount(newAccount, AuthSig::KeySpec::of(newAccountKey),
+                    AuthSig::KeySpec::of(newAccountKey));
+}
+
+void Invite::newAccount(AccountNumber newAccount, AuthSig::KeySpec owner, AuthSig::KeySpec active)
 {
    auto cid_opt = to<Credentials>().get_active();
    check(cid_opt.has_value(), noActiveCredential.data());
@@ -267,15 +404,43 @@ void Invite::createAccount(AccountNumber newAccount, Spki newAccountKey)
    invite->numAccounts -= 1;
    inviteTable.put(*invite);
 
-   auto credential_key  = to<Credentials>().getFingerprint(cid);
-   auto new_account_key = keyFingerprint(newAccountKey);
+   auto credential_key = to<Credentials>().getFingerprint(cid);
+   check(credential_key != keyFingerprint(owner.key) && credential_key != keyFingerprint(active.key),
+         needUniquePubkey.data());
+   // `auth-sig` refuses a name that exists: the account below is new, made here.
+   to<AuthSig::AuthSig>().newAccount(newAccount, owner, active);
+   // The new account's inviter, for the inviter's commission on the fees the
+   // account pays (`vserver`): told once, here, for a gift invite and a plain
+   // one alike, and whether or not billing is on. The inviter is the account
+   // that made the invite, so it exists and is never `vserver` itself.
+   to<VirtualServer>().set_inviter(newAccount, invite->inviter);
 
-   check(credential_key != new_account_key, needUniquePubkey.data());
-   // The invited user has one key: it is both the owner and the active key.
-   to<AuthSig::AuthSig>().newAccount(newAccount, AuthSig::KeySpec::of(newAccountKey),
-                                     AuthSig::KeySpec::of(newAccountKey));
-
-   if (to<VirtualServer>().is_billing_enabled())
+   auto giftTable = Tables().open<GiftTable>();
+   auto gift      = giftTable.get(invite->id);
+   if (gift.has_value() && gift->state == GiftState::open)
+   {
+      auto held = heldFor(invite->inviter, invite->id);
+      // All of the fuel is the new account's fuel: nothing is measured against
+      // a standard buffer and nothing goes back to the inviter.
+      moveFunds(gift->token, held, VirtualServer::fuelAddress(newAccount), gift->fuel, "");
+      // The gift WAITS for the account (`{invite, account, pending}`): it has
+      // not accepted the token, and nothing lands in a balance without its
+      // owner's act. It accepts the token and takes it.
+      if (gift->gift.value > 0)
+         to<Tokens>().transfer(gift->token, held, TokensAddress::own(newAccount), gift->gift,
+                               psibase::Memo{"Welcome gift from " + invite->inviter.str()},
+                               std::vector<std::uint8_t>{}, Tokens::Flag::wait, std::uint8_t{0});
+      // The favor shown is recorded: both, in the inviter's favor. ONLY HERE,
+      // and only for the account `auth-sig` has just made above: the inviter
+      // is the invite's own record of who paid, the newcomer never an account
+      // that existed.
+      Actor<Favor>{Invite::service, Favor::service}.invite_favor(newAccount, invite->inviter,
+                                                                gift->favor);
+      gift->state   = GiftState::used;
+      gift->account = newAccount;
+      giftTable.put(*gift);
+   }
+   else if (to<VirtualServer>().is_billing_enabled())
    {
       auto token   = billingToken();
       auto held    = heldFor(invite->inviter, invite->id);
@@ -319,28 +484,79 @@ void Invite::accept(uint32_t inviteId)
    hookOnInvAccept(*invite, accepter);
 }
 
+namespace
+{
+   // Returns what the invite still holds to the inviter's deposit and deletes
+   // it. A gift invite nobody used is marked `unusedState`.
+   Quantity closeInvite(Invite& self, const InviteRecord& invite, uint8_t unusedState,
+                        std::string_view event)
+   {
+      Quantity refund = 0;
+      if (auto token = to<VirtualServer>().get_billing_token())
+      {
+         // What the invite still holds goes back to the inviter's deposit
+         auto held = heldFor(invite.inviter, invite.id);
+         refund    = to<Tokens>().getEscrow(*token, held).amount;
+         moveFunds(*token, held, depositOf(invite.inviter), refund,
+                   "Unused invite resources returned");
+      }
+
+      auto giftTable = self.open<GiftTable>(KvMode::readWrite);
+      if (auto gift = giftTable.get(invite.id); gift.has_value() && gift->state == GiftState::open)
+      {
+         gift->state = unusedState;
+         giftTable.put(*gift);
+      }
+
+      self.open<InviteTable>(KvMode::readWrite).remove(invite);
+      to<Credentials>().consume(invite.cid);
+      self.emit().history().updated(invite.id, getSender(), event);
+      return refund;
+   }
+}  // namespace
+
 Quantity Invite::delInvite(uint32_t inviteId)
 {
-   auto sender      = getSender();
-   auto inviteTable = Tables().open<InviteTable>();
-   auto invite      = inviteTable.get(inviteId);
+   auto invite = Tables().open<InviteTable>().get(inviteId);
    check(invite.has_value(), inviteDNE.data());
-   check(invite->inviter == sender, unauthDelete.data());
+   check(invite->inviter == getSender(), unauthDelete.data());
+   return closeInvite(*this, *invite, GiftState::cancelled, InviteEventType::deleted);
+}
 
-   Quantity refund = 0;
-   if (auto token = to<VirtualServer>().get_billing_token())
-   {
-      // What the invite still holds goes back to the inviter's deposit
-      auto held = heldFor(invite->inviter, invite->id);
-      refund    = to<Tokens>().getEscrow(*token, held).amount;
-      moveFunds(*token, held, depositOf(invite->inviter), refund, "Unused invite resources returned");
-   }
+Quantity Invite::reclaim(uint32_t inviteId)
+{
+   auto invite = Tables().open<InviteTable>().get(inviteId);
+   check(invite.has_value(), inviteDNE.data());
+   auto expires = to<Credentials>().get_expiry_date(invite->cid);
+   check(expires.has_value() && *expires <= currentTime(), notExpired.data());
+   return closeInvite(*this, *invite, GiftState::expired, InviteEventType::expired);
+}
 
-   inviteTable.remove(*invite);
-   to<Credentials>().consume(invite->cid);
-   emit().history().updated(invite->id, getSender(), InviteEventType::deleted);
+optional<GiftRecord> Invite::getGift(uint32_t inviteId)
+{
+   return Tables(getReceiver(), KvMode::read).open<GiftTable>().get(inviteId);
+}
 
-   return refund;
+std::vector<GiftRecord> Invite::getGifts(AccountNumber inviter, optional<uint32_t> after, uint16_t limit)
+{
+   std::vector<GiftRecord> result;
+   auto index = Tables(getReceiver(), KvMode::read).open<GiftTable>().getIndex<1>().subindex<uint32_t>(inviter);
+   auto most  = std::min<std::size_t>(limit, 100);
+   for (auto it = after ? index.upper_bound(*after) : index.begin();
+        it != index.end() && result.size() < most; ++it)
+      result.push_back(*it);
+   return result;
+}
+
+Quantity Invite::getDeposit(AccountNumber inviter)
+{
+   // An inviter's deposit is theirs and this service's to read: only this
+   // service's own accounts (its query services) are told.
+   check(getSender().base() == Invite::service, "permission denied: a deposit is read by the invite service's own query service");
+   auto token = to<VirtualServer>().get_billing_token();
+   if (!token)
+      return 0;
+   return to<Tokens>().getEscrow(*token, depositOf(inviter)).amount;
 }
 
 optional<InviteRecord> Invite::getInvite(uint32_t inviteId)

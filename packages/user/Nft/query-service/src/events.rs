@@ -1,10 +1,9 @@
-use async_graphql::{ComplexObject, SimpleObject};
 use nft::service::{self, NID};
-use psibase::{AccountNumber, Memo};
+use psibase::AccountNumber;
 use serde::Deserialize;
 use serde_aux::field_attributes::deserialize_number_from_string;
 
-#[derive(Deserialize, SimpleObject)]
+#[derive(Deserialize, psio::GraphqlObject)]
 #[graphql(complex)]
 pub struct OwnerChangeEvent {
     #[serde(rename = "nftId", deserialize_with = "deserialize_number_from_string")]
@@ -14,12 +13,13 @@ pub struct OwnerChangeEvent {
     action: u8,
     account: AccountNumber,
     counter_party: AccountNumber,
-    memo: Memo,
+    /// The text of the memo.
+    memo: String,
 }
 
-#[ComplexObject]
+#[psio::graphql_object(complex)]
 impl OwnerChangeEvent {
-    pub async fn action(&self) -> String {
+    pub fn action(&self) -> String {
         match self.action {
             service::MINTED => "minted".to_string(),
             service::BURNED => "burned".to_string(),

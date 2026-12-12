@@ -1,0 +1,11 @@
+[package]
+name = "home-client-api"
+description = "The interface of the dock's client plugin: the dock's one settings file in the user's own files"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }

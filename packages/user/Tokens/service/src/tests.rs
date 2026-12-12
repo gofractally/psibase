@@ -1087,11 +1087,12 @@ fn a_transfers_data_is_well_formed_pjson(chain: psibase::Chain) -> Result<(), ps
     Ok(())
 }
 
-/// One root answers a query sent as text (`/graphql`) and the same query
-/// sent as pql (`/pql`): compiled by psio's client against the schema the
-/// service publishes, answered in PSSZ, and turned back into JSON by the
-/// client. The same data under the same names, and the same refusals:
-/// `/pql` is a second door to the same rooms, not a wider one.
+/// The query service answers pql and nothing else (`/pql`, `/pql-schema`):
+/// a query compiled by psio's client against the schema the service
+/// publishes, answered in PSSZ, and turned back into JSON by the client.
+/// The same query sent as TEXT to `/graphql` is answered by the node's
+/// virtual door (`http`, which compiles it and asks `/pql`): the same data
+/// under the same names, and the same refusals.
 #[psibase::test_case(packages("Tokens"))]
 fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let alice = account!("alice");
@@ -1194,12 +1195,110 @@ fn a_query_sent_as_pql_is_answered_as_the_same_query_sent_as_text(chain: psibase
     )?;
     assert!(matches!(junk.body.first().copied(), Some(1) | Some(2)), "{:?}", junk.body);
 
-    // Not yet answered as pql: the stored history, whose rows this service
-    // still reads as text from the events reader. The client is told the
-    // field is not there, and the text door has it as before.
-    let history = "{ history(user: \"bob\", last: 5) { edges { node { memo } } } }";
-    assert!(pql(bob, history).get("errors").is_some());
-    assert!(text(bob, history).get("errors").is_none());
+    // The stored history is answered as pql too, as the plugin and the
+    // page ask for it: an event's own fields beside its block, a cursor
+    // that is the event's row number, and the same answer to the text.
+    chain.finish_block();
+    chain.start_block();
+    const ACTIVITY: &str = "tokenId a b c d fromKind toKind fromTag toTag amount flags memo data by";
+    let mut asked = 0;
+    for (user, query) in [
+        (bob, format!("query {{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ block {{ blockNum blockTime }} {ACTIVITY} }} }} pageInfo {{ hasPreviousPage hasNextPage startCursor endCursor }} }} headBlock }}")),
+        (bob, format!("{{ history(user: \"bob\", tokenId: {token}, first: 1) {{ edges {{ cursor node {{ memo }} }} pageInfo {{ hasNextPage }} }} }}")),
+        (bob, format!("{{ m0: history(user: \"bob\", tokenId: {token}, trustee: \"bob\", beneficiary: \"bob\", kind: 0, tag: \"\", first: 1) {{ edges {{ node {{ toKind toTag memo }} }} }} }}")),
+        (alice, format!("{{ history(user: \"alice\", tokenId: {token}, withoutTrustee: \"bob\", withoutKind: 16, last: 3) {{ edges {{ node {{ amount memo }} }} }} }}")),
+        (bob, format!("{{ accepted(user: \"bob\", tokenId: {token}) {{ edges {{ cursor node {{ block {{ blockTime }} tokenId account }} }} }} }}")),
+    ] {
+        let (as_text, as_pql) = (text(user, &query), pql(user, &query));
+        assert!(as_pql.get("errors").is_none(), "{query}: {as_pql}");
+        assert_eq!(as_pql, as_text, "{query}");
+        asked += 1;
+    }
+    assert_eq!(asked, 5);
+    let seen = pql(bob, &format!("{{ history(user: \"bob\", last: 5) {{ edges {{ cursor node {{ block {{ blockNum blockTime }} {ACTIVITY} }} }} pageInfo {{ hasPreviousPage }} }} }}"));
+    let edges = seen["data"]["history"]["edges"].as_array().unwrap();
+    assert!(edges.len() >= 2, "{seen}");
+    let first = &edges[0];
+    assert!(first["cursor"].as_str().is_some_and(|cursor| cursor.parse::<u64>().is_ok()), "{seen}");
+    assert_eq!(first["node"]["memo"], "first", "{seen}");
+    assert_eq!((&first["node"]["a"], &first["node"]["d"], &first["node"]["amount"]), (&serde_json::json!("alice"), &serde_json::json!("bob"), &serde_json::json!("30")), "{seen}");
+    assert!(first["node"]["block"]["blockNum"].as_u64().is_some_and(|n| n > 0), "{seen}");
+    // A time is RFC 3339 text, as a page reads it.
+    let time = first["node"]["block"]["blockTime"].as_str().unwrap_or_else(|| panic!("{seen}"));
+    assert!(time.len() >= 20 && time.as_bytes()[10] == b'T' && time.ends_with('Z'), "{time}");
+    // A page back from a cursor: what comes before it.
+    let before = edges[1]["cursor"].as_str().unwrap();
+    let back = pql(bob, &format!("{{ history(user: \"bob\", last: 1, before: \"{before}\") {{ edges {{ cursor }} pageInfo {{ hasPreviousPage hasNextPage }} }} }}"));
+    assert_eq!(back["data"]["history"]["edges"][0]["cursor"], first["cursor"], "{back}");
+    // The same refusals there: another account's history, and a whole
+    // token's history for a token that was not created to show it.
+    for query in [
+        "{ history(user: \"alice\", last: 5) { edges { cursor } } }".to_string(),
+        format!("{{ tokenHistory(user: \"bob\", tokenId: {token}, last: 20) {{ edges {{ cursor }} }} }}"),
+        "{ history(user: \"bob\", first: 1, last: 1) { edges { cursor } } }".to_string(),
+    ] {
+        let (as_text, as_pql) = (text(bob, &query), pql(bob, &query));
+        assert!(as_pql["errors"][0]["message"].is_string() && as_pql["data"].to_string().len() < 40, "{query}: {as_pql}");
+        assert_eq!(as_pql, as_text, "{query}");
+    }
+
+    // The service has no GraphQL door of its own: it publishes its schema
+    // (every field, the history among them) and answers pql. Text posted
+    // to `/graphql` above was compiled by the node (`http`'s virtual door),
+    // which then asked `/pql`; without that door there is nothing there.
+    let schema = chain.get(Wrapper::SERVICE, "/pql-schema")?;
+    assert_eq!((schema.status, schema.contentType.as_str()), (200, "application/octet-stream"));
+    let has_virtual_graphql = chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]);
+    assert!(has_virtual_graphql, "these tests need an http package with the virtual /graphql (http+2)");
+    let sdl = String::from_utf8_lossy(&chain.get(Wrapper::SERVICE, "/graphql")?.body).to_string();
+    for field in ["mine(", "heldByMe(", "address(", "offer(", "token(", "tokens(", "issuedTokens(", "holder(", "holders(", "tokenHistory(", "accepted(", "headBlock", "history(", "type ActivityWithBlockContext", "type AcceptanceWithBlockContextConnection"] {
+        assert!(sdl.contains(field), "{field}: {sdl}");
+    }
+    let graphiql = chain.get(Wrapper::SERVICE, "/graphiql.html")?;
+    assert!(graphiql.status != 200 || !String::from_utf8_lossy(&graphiql.body).contains("GraphiQL"), "no GraphiQL page is served");
+    Ok(())
+}
+
+/// A PUBLISHED PQL SCHEMA IS NO PROMISE THAT IT HOLDS EVERY FIELD. A
+/// service on its way from text to pql answers both doors itself, and its
+/// own `/graphql` may have fields its schema lacks (this service's query
+/// service was one: `history`, `tokenHistory` and `accepted` were text
+/// only). The node's virtual `/graphql` (`http`), which compiles text for
+/// any service that publishes a schema, must not hide those: a text that
+/// does not compile against the schema is the service's own door's to
+/// answer, and only a service with no text door is answered with what the
+/// compiler said. Seen 2026-12-10 on a chain with such a Tokens: the
+/// Wallet's Activity said "Your history could not be loaded" for every
+/// account, because `{ history(...) }` was refused as "Cannot query field
+/// "history" on type "Query"" by the host and by this door alike.
+/// `ti-hold+1` (test-issuers/hold-query) is such a service in small.
+#[psibase::test_case(packages("Tokens", "TestIssuers"))]
+fn a_field_only_the_services_own_text_door_has_is_answered_by_it(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let hold = account!("ti-hold");
+    let has_virtual_graphql = chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]);
+    assert!(has_virtual_graphql, "this test needs an http package with the virtual /graphql (http+2)");
+    let text = |service: AccountNumber, query: &str| -> serde_json::Value { chain.graphql(service, query).unwrap() };
+
+    // It publishes a schema, and the schema does not have `textOnly`.
+    let schema = chain.get(hold, "/pql-schema")?;
+    assert_eq!((schema.status, schema.contentType.as_str()), (200, "application/octet-stream"));
+    let published = String::from_utf8_lossy(&schema.body).to_string();
+    assert!(published.contains("both") && !published.contains("textOnly"), "the schema is the one this test is about");
+
+    // A field of the schema, as text: answered (through `/pql`, by the node's door).
+    assert_eq!(text(hold, "{ both(n: 1) }"), serde_json::json!({ "data": { "both": 2 } }));
+    // The field only the service's own text door has: answered by it, alone and beside one the schema has.
+    assert_eq!(text(hold, "{ textOnly(n: 1) }"), serde_json::json!({ "data": { "textOnly": 3 } }));
+    assert_eq!(text(hold, "{ both(n: 5) textOnly(n: 5) }"), serde_json::json!({ "data": { "both": 6, "textOnly": 7 } }));
+    // A field neither has: refused, by the service's own door, as it always was.
+    let neither = text(hold, "{ nothing }");
+    assert!(neither["errors"][0]["message"].as_str().is_some_and(|m| m.contains("nothing")) && neither.get("data").is_none_or(|d| d.is_null()), "{neither}");
+
+    // A service with NO text door of its own (this one's query service answers pql only): a text its
+    // schema does not have is refused here, in the compiler's words, and what is not a GraphQL response
+    // (its site's "not found") is not passed on in its place.
+    let none = text(Wrapper::SERVICE, "{ nothing }");
+    assert!(none["errors"][0]["message"].as_str().is_some_and(|m| m.contains("Cannot query field \"nothing\"")), "{none}");
     Ok(())
 }
 

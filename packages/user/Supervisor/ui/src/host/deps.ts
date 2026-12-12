@@ -5,9 +5,11 @@
 // has (who is signed in, the key store) is passed in.
 import { accountNumber } from "../sign-in/account-keys";
 import { socketCodec } from "./codec";
+import { door } from "./door";
 import { failure } from "./events";
 import { AT_LEAST_BLOCK, WAITED, blockNumber } from "./floor";
 import type { HostDeps, SubmitRequest, Submitted } from "./host";
+import { createPql } from "./pql";
 import { createTableStore, indexedDbBackend, memoryBackend } from "./tables";
 import { idbSubscribed, memorySubscribed } from "./subscribed";
 import { idbVouches, memoryVouches } from "./vouches";
@@ -67,12 +69,23 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
     // preflight comes of it: these requests are preflighted already (their content type, the token), and
     // the node allows whatever header a preflight asks for.
     const floor = (atLeast: number | undefined): Record<string, string> => (blockNumber(atLeast) ? { [AT_LEAST_BLOCK]: String(atLeast) } : {});
-    const post = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
-        const res = await fetch(env.sibling(app, "/graphql"), {
-            method: "POST",
-            headers: { "Content-Type": contentType, ...authorized(), ...floor(atLeast) },
-            body: body as BodyInit,
-        });
+    // A query AS IT IS, to the door of its content type. (What a plugin or the host asks goes through
+    // `post` below, which compiles GraphQL text for a service that takes pql.)
+    const send = async (app: string, contentType: string, body: Uint8Array, tellRefused: boolean, atLeast?: number) => {
+        // GraphQL text to `/graphql`, as ever; a pql request to `/pql` and the pql schema from
+        // `/pql-schema` (door.ts): the same session, the same floor, the same stamp of the answer.
+        const to = door(contentType);
+        if (to?.method === "GET" && body.length > 0) throw new Error(failure("host", `a query for ${contentType} has no body`));
+        const res = await fetch(
+            env.sibling(app, to?.path ?? "/graphql"),
+            to?.method === "GET"
+                ? { method: "GET", headers: { ...authorized(), ...floor(atLeast) } }
+                : {
+                      method: "POST",
+                      headers: { "Content-Type": to?.contentType ?? contentType, ...authorized(), ...floor(atLeast) },
+                      body: body as BodyInit,
+                  },
+        );
         if (res.status === 401 || res.status === 403) {
             if (tellRefused) env.refused?.();
             throw new Error(failure("not-signed-in", "the network no longer takes this sign-in"));
@@ -93,9 +106,22 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
             id: /^[0-9a-fA-F]{64}$/.test(id) ? id.toLowerCase() : "",
         };
     };
+    // GraphQL text is compiled HERE for a service that publishes a pql schema, and goes to its `/pql`
+    // (pql.ts): one compiler and one set of schemas for every app. Whether a service has one is asked
+    // once: found, not found, or (a node that refuses this caller the path: a guest) not said.
+    const pql = createPql({
+        post: send,
+        schema: async (app) => {
+            const res = await fetch(env.sibling(app, "/pql-schema"), { headers: authorized() });
+            if (res.status === 401 || res.status === 403) return "unasked";
+            return res.ok ? new Uint8Array(await res.arrayBuffer()) : undefined;
+        },
+    });
+    const post = pql.post;
     return {
         user,
         chain,
+        pql,
         token: env.token,
         session: env.session,
         broker: () => loadBroker(env.sibling("supervisor", "/supervisor.wasm")),

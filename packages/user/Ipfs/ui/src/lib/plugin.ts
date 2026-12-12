@@ -81,6 +81,39 @@ export type Download = {
 
 export type TreeFile = { path: string; handle: string; encoding: string };
 
+/**
+ * A line of the "Apps" list (`AppFolder` of ../../client-plugin/api/src/apps.rs):
+ * an app that keeps files for the user under `apps/<app>/`, or may.
+ */
+export type AppFolder = {
+    app: string;
+    /** The app may write now. */
+    granted: boolean;
+    /** Bytes; 0 where not granted. */
+    quota: number | string;
+    /** The bytes of everything in the app's folder. */
+    used: number | string;
+    /** The quota is the network's default for a bundled app, not one the user gave. */
+    by_default: boolean;
+    /** The user ended the network's default for this app. */
+    ended: boolean;
+    tier: number;
+};
+
+/** An app's question, waiting for the user (`GrantRequest` of the same file). */
+export type GrantRequest = {
+    id: string;
+    /** Who asks. */
+    app: string;
+    /** The app whose page started it. */
+    origin: string;
+    /** What the app asked for. The user may give another number. */
+    bytes: number | string;
+    tier: number;
+    /** What the app's folder holds now. */
+    used: number | string;
+};
+
 /** Where a file's bytes are kept (`tier::*`). */
 export const TIER = {
     /** "for contracts": where a contract can read it. */
@@ -124,11 +157,19 @@ export type Methods = {
     download_open_id: { args: { handle: string }; result: Download | null };
     download_chunk: { args: { id: string; index: number }; result: Bytes };
     download_close: { args: { id: string }; result: null };
+    // ---- an app's folder in the user's files (interface `ipfs.apps`) ----
+    app_folders: { args: Record<string, never>; result: AppFolder[] };
+    app_set_quota: { args: { app: string; quota: number }; result: string };
+    app_end: { args: { app: string; delete: boolean }; result: string };
+    grant_request: { args: { id: string }; result: GrantRequest | null };
+    grant_answer: { args: { id: string; quota: number; allow: boolean }; result: null };
 };
 
 export type Events = {
     folder_changed: { account: string; path: string };
     upload_changed: { id: string };
+    /** A grant or an app's folder changed: list again. */
+    apps_changed: Record<string, never>;
 };
 
 /**

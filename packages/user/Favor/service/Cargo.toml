@@ -7,25 +7,39 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-favor"
-plugins = ["favor-plugin"]
-data = [{ src = "../ui/dist", dst = "/" }]
-postinstall = [
-    # The dock (`home`, gofractally/psibase#2444, an experiment) may frame this
-    # app's pages: the default policy (Sites) with `home.{{root}}` beside
-    # 'self' in `frame-ancestors`, and nothing else changed. A policy is set whole.
-    { sender = "favor", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+# The site (the page, ../ui; the client plugin, `/client/client-plugin.wasm`, and
+# the terminal view, `/cli/cli.wasm`, which the build puts in
+# ../client-plugin/dist) is kept in Files: the folder `site` of this
+# account's files in `ipfs`, which the query service serves (`serve_site`).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder: `_spa` (one
+    # document for every address that names no file) and `_csp` (the
+    # default policy with `home.{{root}}` in `frame-ancestors`, so the dock
+    # may frame the pages).
+    { src = "../site-settings", dst = "/" },
 ]
 
 [dependencies]
 psio.workspace = true
 psibase.workspace = true
 psibase_service.workspace = true
-async-graphql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
 hmac = "0.12"
 sha2 = "0.10"
 
+[dev-dependencies]
+# The client plugin's query text and answer reading are compiled into the
+# chain tests from its source (contract_tests.rs); the plugin itself
+# imports its host and cannot be linked here.
+favor-client-api = { path = "../client-plugin/api", version = "0.29.0" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }
+
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
+# invite_tests.rs: the keys of an invite and of the account it creates
+pem = "3"

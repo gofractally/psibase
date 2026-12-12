@@ -5,6 +5,18 @@ use crypto::{Context, Envelope, Hop, INVALID};
 use psibase::{AccountNumber, ServiceWrapper, Table};
 pub use tables::tables::*;
 
+/// The invite service: the one sender of `invite_favor`.
+pub const INVITE_SERVICE: AccountNumber = psibase::account!("invite");
+/// The denomination an invite's favor is recorded in: the network's token,
+/// by name. (A denomination here is a word two people agree on, tied to
+/// no token.)
+pub const INVITE_SYMBOL: &str = "PSI";
+/// The note on the two receipts of an invite's favor. RESERVED: `pay`
+/// refuses it, so a receipt that carries it (kind "sent" for the newcomer,
+/// "received" for the inviter) is an invite's and nothing else's. That is
+/// how a reader tells an invite's favor apart, with no state of its own.
+pub const INVITE_MEMO: &str = "Invite: fuel and welcome gift";
+
 pub fn pair_key(
     symbol: &str,
     a: AccountNumber,
@@ -452,6 +464,10 @@ pub mod service {
         memo: String,
     ) -> u64 {
         assert!(memo.len() <= 256, "Payment note is too long");
+        assert!(
+            memo != INVITE_MEMO,
+            "This note is reserved for an invite's favor: choose another"
+        );
         check_nonce(&reference);
         let e = Envelope::parse(&encoded_route).unwrap_or_else(|e| abort_message(e));
         let c = &e.context;
@@ -538,7 +554,111 @@ pub mod service {
             .unwrap();
         id
     }
-    /// A creditor acknowledges repayment outside the app. No routing or fee.
+    /// AN INVITE'S FAVOR. Only the invite service sends this, from the action
+    /// in which it has just created `newcomer` for an invite that `inviter`
+    /// made and paid for: `inviter` gave the new account `amount` of fuel and
+    /// tokens, a favor shown, which is accounted for here and nowhere
+    /// enforced.
+    ///
+    /// What is stored is what `inviter`'s own `set_line(newcomer, "PSI",
+    /// amount, 0, true)` followed by `newcomer` drawing all of it (paying
+    /// `inviter` `amount`) would store: an ordinary line in `PSI` with
+    /// `inviter`'s limit `amount` and the balance `amount` in `inviter`'s
+    /// favor, and the two receipts of a payment. Nothing else: `newcomer`'s
+    /// own limit stays 0 (what good will it extends `inviter` in return is
+    /// its own `set_line`, when it chooses), and no route, quote or
+    /// signature of `newcomer` is involved.
+    ///
+    /// `amount` is in this service's unit (8 decimal places).
+    ///
+    /// It applies to a NEW account only. The sender is checked; and whatever
+    /// the sender does, this refuses a `newcomer` that has any line here, in
+    /// any denomination, with anybody: nothing is ever put on the balance of
+    /// an account that already has a relationship in this app. (A line is
+    /// opened only with an account that exists, so a new account has none.)
+    /// That `newcomer` was created in the same action is the invite
+    /// service's own guarantee: it calls this once, right after `auth-sig`
+    /// made the account, and nowhere else.
+    #[action]
+    fn invite_favor(newcomer: AccountNumber, inviter: AccountNumber, amount: u64) {
+        assert_eq!(
+            get_sender(),
+            INVITE_SERVICE,
+            "Only the invite service records an invite's favor"
+        );
+        assert_ne!(newcomer, inviter, "Choose someone other than yourself");
+        let accounts = services::accounts::Wrapper::call();
+        assert!(
+            accounts.exists(newcomer) && accounts.exists(inviter),
+            "Account does not exist"
+        );
+        assert!(
+            amount > 0 && amount <= routing::MAX_AMOUNT,
+            "Amount too large"
+        );
+        let table = Lines::read();
+        let none = |index: bool| {
+            let min = (newcomer, String::new(), AccountNumber::MIN);
+            // (Above every symbol: a symbol is at most 12 upper-case letters.)
+            let max = (newcomer, "ZZZZZZZZZZZZZ".to_string(), AccountNumber::MAX);
+            if index {
+                table.get_index_by_low().range(min..=max).next().is_none()
+            } else {
+                table.get_index_by_high().range(min..=max).next().is_none()
+            }
+        };
+        assert!(
+            none(true) && none(false),
+            "An invite's favor is recorded for a new account only"
+        );
+        let symbol = INVITE_SYMBOL.to_string();
+        let key = pair_key(&symbol, inviter, newcomer);
+        let inviter_is_low = inviter == key.1;
+        Lines::read_write()
+            .put(&Line {
+                id: next_id(1),
+                symbol: symbol.clone(),
+                low: key.1,
+                high: key.2,
+                low_limit: if inviter_is_low { amount } else { 0 },
+                high_limit: if inviter_is_low { 0 } else { amount },
+                // (The sign of `Line::balance`: positive is in low's favor.)
+                balance: if inviter_is_low {
+                    amount as i64
+                } else {
+                    -(amount as i64)
+                },
+                low_fee: 0,
+                high_fee: 0,
+                low_forward: true,
+                high_forward: true,
+                revision: 1,
+            })
+            .unwrap();
+        let id = next_id(0);
+        let time = now();
+        for (owner, kind) in [(newcomer, "sent"), (inviter, "received")] {
+            Receipts::read_write()
+                .put(&Receipt {
+                    owner,
+                    id,
+                    kind: kind.into(),
+                    symbol: symbol.clone(),
+                    incoming: (owner == inviter).then_some(newcomer),
+                    outgoing: (owner == newcomer).then_some(inviter),
+                    received: if owner == inviter { amount } else { 0 },
+                    sent: if owner == newcomer { amount } else { 0 },
+                    memo: INVITE_MEMO.into(),
+                    time,
+                })
+                .unwrap();
+        }
+    }
+    /// A FAVOR RETURNED, recorded by the one it was returned to: the sender
+    /// says that `peer` returned `amount` of the favors the sender has shown
+    /// it (outside this app: a meal, a ride, a hand). The balance in the
+    /// sender's favor goes down by `amount`; it cannot go below zero. No
+    /// route and no fee.
     #[action]
     fn settle(peer: AccountNumber, symbol: String, amount: String, nonce: String) -> u64 {
         self::peer(peer);
@@ -550,14 +670,14 @@ pub mod service {
             .get(&pair_key(&symbol, sender, peer))
             .expect("No relationship with this person");
         let amount = quantity(&amount);
-        let owed = if sender == line.low {
+        let shown = if sender == line.low {
             line.balance as i128
         } else {
             -(line.balance as i128)
         };
         assert!(
-            amount > 0 && amount as i128 <= owed,
-            "Repayment cannot exceed what this person owes you"
+            amount > 0 && amount as i128 <= shown,
+            "A favor returned cannot be more than the favors you have shown this person"
         );
         if sender == line.low {
             line.balance -= amount as i64;
@@ -599,7 +719,23 @@ pub mod service {
 #[cfg(test)]
 mod tests;
 
+// The client plugin's query text and its reading of the answers, compiled
+// from its source, so that a chain test sends exactly what the plugin
+// sends and reads the answer as the plugin reads it.
+#[cfg(all(test, target_family = "wasm"))]
+use favor_client_api as api;
+#[cfg(all(test, target_family = "wasm"))]
+#[allow(dead_code)]
+#[path = "../../client-plugin/src/answers.rs"]
+mod answers;
+
 // These tests execute the deployed WASM, not the Rust action implementations.
 // test/contract.sh builds the artifacts before compiling this test module.
 #[cfg(all(test, target_family = "wasm"))]
 mod contract_tests;
+
+// A gift invite from end to end, with the invite service (C++), billing and
+// keys. It needs a psitest whose `InviteService` package is built from this
+// tree (`giftInvite`), and the pql service of `Invite/query-service`.
+#[cfg(all(test, target_family = "wasm"))]
+mod invite_tests;

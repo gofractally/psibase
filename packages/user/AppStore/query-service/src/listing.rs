@@ -50,10 +50,11 @@ fn resolve(app: AccountNumber, folder: &str, path: &str) -> Option<r_ipfs::Resol
     r_ipfs::Wrapper::call().resolve(app, folder.to_string(), path.to_string())
 }
 
-/// Whether the row is true: the site it was listed with is the account's
-/// site now.
+/// Whether the row is true (`appstore::listing_true`): the account has a
+/// site, and the folder it listed is still where it was and what it was.
 pub fn is_true(row: &Listing) -> bool {
-    resolve(row.app, "site", "").is_some_and(|site| site.kind == "folder" && site.handle == row.site_id)
+    let id = |folder: &str| resolve(row.app, folder, "").filter(|found| found.kind == "folder").map(|found| found.handle);
+    appstore::listing_true(row, id("site").as_deref(), id(&row.folder).as_deref())
 }
 
 /// Whether the listed folder is still where it was and what it was: only
@@ -212,7 +213,7 @@ pub fn display_name(account: AccountNumber) -> String {
 }
 
 /// How an app's account is controlled, as the chain has it.
-#[derive(async_graphql::SimpleObject, Clone, Debug, PartialEq, Eq)]
+#[derive(psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
 pub struct Control {
     /// "": an ordinary account, one key: nothing is shown.
     /// "robot": no key: nobody can act as the account.
@@ -220,9 +221,9 @@ pub struct Control {
     /// "other": anything else; `owner` and `service` say what is known.
     pub kind: String,
     /// "other": the account that controls it, where one does.
-    pub owner: Option<AccountNumber>,
+    pub owner: Option<String>,
     /// The auth service of the account.
-    pub service: AccountNumber,
+    pub service: String,
 }
 
 /// - `auth-none` (its check always fails): "robot".
@@ -244,11 +245,11 @@ pub fn control(account: AccountNumber) -> Control {
             None => ("other", None),
         }
     } else if service == auth_delegate::Wrapper::SERVICE {
-        ("other", auth_delegate::Wrapper::call().getOwner(account))
+        ("other", auth_delegate::Wrapper::call().getOwner(account).map(|owner| owner.to_string()))
     } else {
         ("other", None)
     };
-    Control { kind: kind.to_string(), owner, service }
+    Control { kind: kind.to_string(), owner, service: service.to_string() }
 }
 
 fn auth_none() -> AccountNumber {

@@ -10,9 +10,13 @@ use crate::Result;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 /// What a plugin asks its own service: opaque to the host and to the
-/// broker, which carry it. Today the body is GraphQL text and the answer
-/// JSON; a compiled query with a packed answer is another content type,
-/// and nothing between the plugin's one query module and the node changes.
+/// broker, which carry it. A plugin writes GraphQL text and reads the JSON
+/// of a GraphQL answer ([`GRAPHQL`]), whatever its service takes: for a
+/// service that answers pql (a compiled query, answered in pssz) the HOST
+/// compiles the text and writes the answer as that JSON, so that no plugin
+/// carries a compiler. A query compiled before it reaches the host (at
+/// build time, say) is [`PQL`]. The content type says which, and so which
+/// door of the plugin's own service the host knocks at ([`door`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Query {
     /// What `body` is: [`GRAPHQL`], or whatever the service's query
@@ -24,9 +28,51 @@ pub struct Query {
 /// GraphQL text, answered with JSON.
 pub const GRAPHQL: &str = "application/graphql";
 
+/// A pql request (a GraphQL query compiled against the schema the service
+/// publishes: `psio::graphql`), answered in pssz. The host posts the body
+/// to the service's `/pql` exactly as it posts GraphQL text to `/graphql`:
+/// as the signed-in user, and (for `read`) with the block of the answer.
+/// For a query that was compiled already: GraphQL text ([`GRAPHQL`]) is
+/// compiled by the host.
+pub const PQL: &str = "application/x-pql";
+
+/// The schema the service publishes for pql (its `GET /pql-schema`): the
+/// body of such a query is empty, and the answer is the schema's bytes.
+/// A content type and not a path: a plugin names what it wants of its own
+/// service, never where a host is to look for it.
+pub const PQL_SCHEMA: &str = "application/x-pql-schema";
+
 impl Query {
     pub fn graphql(text: impl Into<String>) -> Query {
         Query { content_type: GRAPHQL.to_string(), body: text.into().into_bytes() }
+    }
+    /// A compiled query: `body` as `psio::graphql::service::request` wrote it.
+    pub fn pql(body: Vec<u8>) -> Query {
+        Query { content_type: PQL.to_string(), body }
+    }
+    /// The service's pql schema.
+    pub fn pql_schema() -> Query {
+        Query { content_type: PQL_SCHEMA.to_string(), body: Vec::new() }
+    }
+}
+
+/// Where a query of a content type goes on the service's host: what every
+/// host does with a [`Query`], in one place. `None`: GraphQL text and
+/// whatever else, posted to `/graphql` with its content type as it is.
+pub struct Door {
+    /// `GET` or `POST`.
+    pub method: &'static str,
+    pub path: &'static str,
+    /// The request's `Content-Type`; none for a `GET`.
+    pub content_type: Option<&'static str>,
+}
+
+/// See [`Door`].
+pub fn door(content_type: &str) -> Option<Door> {
+    match content_type {
+        PQL => Some(Door { method: "POST", path: "/pql", content_type: Some("application/octet-stream") }),
+        PQL_SCHEMA => Some(Door { method: "GET", path: "/pql-schema", content_type: None }),
+        _ => None,
     }
 }
 
@@ -397,7 +443,6 @@ pub async fn query(text: impl Into<String>) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| crate::Error::new("the service's answer is not text"))
 }
 
-/// A query in another form (a compiled query, say): the answer's bytes.
 /// A GraphQL query of the plugin's own service, with the block its answer
 /// was read at: what a plugin that KEEPS the answer uses, so that it can
 /// tell an answer that is older than what it holds.
@@ -418,8 +463,23 @@ pub fn read_at(query: impl Into<String>, at_least: u32) -> Call<crate::stamp::St
     proxy().read_at(Query::graphql(query), at_least)
 }
 
+/// A query in another form (a compiled query, say): the answer's bytes.
 pub fn query_as(content_type: impl Into<String>, body: Vec<u8>) -> Call<Vec<u8>> {
     proxy().query(Query { content_type: content_type.into(), body })
+}
+
+/// The schema the plugin's own service publishes for pql: its bytes
+/// (`psio::graphql::service::Published::from_bytes` reads them). A plugin
+/// seldom calls this: its GraphQL text is compiled by the host.
+pub fn pql_schema() -> Call<Vec<u8>> {
+    proxy().query(Query::pql_schema())
+}
+
+/// A compiled query (see [`PQL`]), then the service's events after its
+/// answer, as [`subscribe`] does for text. The first update's answer is
+/// the pql answer's bytes, to be read with the query it was compiled as.
+pub fn subscribe_pql(body: Vec<u8>) -> Stream<Update> {
+    api::Proxy(Streaming::new(HOST)).subscribe(Query::pql(body))
 }
 
 /// The content type of a subscription that asks nothing of any service:

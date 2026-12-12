@@ -106,12 +106,17 @@ psibase files list   ./todo-1 -S todo -a <node>     # reads profile.json, sends 
   id, the site's id, when the app was first listed (`published`: kept for
   as long as the row is) and when the listed folder last changed
   (`updated`).
-- **A row is shown only while it is true**: while the site it was listed
-  with is the account's site. Every query checks that against the file
-  store when it answers, so an app whose site was removed, or replaced by
-  a deploy that was not listed, is not in the store from that block on.
-  `appstore.refresh(app)`, which anyone may send, deletes such a row;
-  `appstore.unlist()` is the app taking itself out.
+- **A row is shown only while it is true**: while the account has a site
+  AND the folder it listed is still where it was and what it was (one
+  rule, `appstore::listing_true`). Every query checks that against the
+  file store when it answers. A deployed app folder is listed as `/site`
+  itself, so an app whose site was removed, or replaced by a deploy that
+  was not listed, is not in the store from that block on. A listing kept
+  in a folder of its own (an app installed as a package, below) stays
+  true when the package is installed again and the site changes: nothing
+  of the listing changed.
+  `appstore.refresh(app)`, which anyone may send, deletes a row that is
+  not true; `appstore.unlist()` is the app taking itself out.
 - The name, summary and category are the developer's words, as the rest of
   the listing is. The chain reads no JSON and no file of the listing: the
   description, the pictures, the link and the terms are read from the
@@ -130,7 +135,8 @@ it is left to the deploy flow (#2482).
 **An app installed as a package** has no app folder: its listing is a
 folder that holds `profile.json` and `appstore/` only, uploaded to the
 account's files and listed from there (`listings/README.md`). The row is
-tied to the site the account has, like any other. This is a stopgap until
+true while that folder is unchanged and the account has a site, so an
+upgrade of the app's package does not take it out of the store. This is a stopgap until
 packages carry a listing, or the network's apps are deployed as folders.
 
 ## Adding an app
@@ -142,8 +148,8 @@ appstore.add(app)       appstore.remove(app)       sent by the account itself
 - The table of added apps is `(account, app)`, a row for each. An app must
   be listed to be added. Each app has a count in a small row of its own,
   rewritten by `add` and `remove` and deleted at zero.
-- Adding is public, as using an app is. It is what a dock is to be built
-  from, and what will say who may review an app.
+- Adding is public, as using an app is. It is what a dock is built
+  from, and what says who may review an app.
 
 ### Pre-added apps
 
@@ -158,7 +164,103 @@ approves (a staged transaction the producers accept).
 - `remove` of a pre-added app writes one row that hides it for that
   account; `add` deletes that row. Nothing else is written.
 - The package's list: `tokens`, `ipfs`, `appstore`, `profiles`, `vserver`,
-  `contacts`.
+  `contacts`. Installing the package sends `appstore.initPreAdded(apps)`,
+  which keeps that list ONLY where no list was ever set: installing the
+  package again (an upgrade) leaves the network's own list as it is.
+
+### Installing the store again
+
+An upgrade of the package replaces the code, the pages and nothing else:
+the listings, what accounts added, the hidden rows, the reviews, the
+pre-added list and the featured list are rows of the service and are not
+touched (`service/src/tests.rs`,
+`installing_the_store_again_keeps_…`). No table of the store has changed
+its layout since the first version: what is new is in tables of its own.
+
+## Ratings and reviews
+
+```
+appstore.review(app, stars, text)       appstore.removeReview(app)       sent by the account itself
+```
+
+A review is other people's words: a rating of 1 to 5 stars, and text if
+the person has something to say.
+
+- **Who.** Only an account that HAS the app now: it added it, or the app
+  is pre-added and the account did not remove it. Anyone else is told
+  "Add this app to review it".
+- **One for each (account, app).** `review` sent again REPLACES it (stars,
+  text and time), so a person can change their mind.
+- **Only the author removes it** (`removeReview`). There is no action by
+  which the app's account or the store's removes or changes a review.
+- **Removing the app from a dock leaves the review.** It is still shown.
+  Its author cannot change it until they add the app again; they can
+  still remove it.
+- **The text is plain text**, at most 1,000 characters
+  (`MAX_REVIEW_CHARS`), possibly empty, possibly of several lines. No
+  control character but the line break, and no character that overrides
+  or isolates the direction of text (`review_char_ok`). It is shown as
+  text only: no markdown, no link, and `@name` in it is the letters it
+  is.
+
+What is kept:
+
+| Table | Row | Written by |
+|---|---|---|
+| `RatingTable` | for each app: five counters, how many reviews gave 1, 2, 3, 4 and 5 stars. Deleted when no review is left | `review`, `removeReview` |
+| `ReviewTable` | for each (app, account): stars, time, text. Also found by (app, time), for "newest first" | `review`, `removeReview` |
+
+The count of reviews and the sum of their stars are COMPUTED from the five
+counters whenever they are asked (`Rating::reviews`, `sum`, `tenths`):
+nothing is kept beside them that could drift from them, and the average
+is exact integer arithmetic, rounded to the nearest tenth once, when it
+is shown. A replaced review takes one from its old counter and adds one
+to its new; a counter that would go below zero aborts the transaction as
+a fault of the store.
+
+`reviewed` and `reviewRemoved` are history events, public, with the
+stars, the stars replaced, and the app's count and sum after it; they do
+not carry the text.
+
+### Where the text is kept, and what it costs
+
+The text is in the review's row, in objective state, paid for by the
+reviewer. The alternative was to keep it only in a history event and have
+the query read it from history. It is in the row because history is
+prunable and each node's own: a review whose words are only there would
+lose them on a node that pruned, and two nodes would show different
+pages. A review's words are the thing shown, for as long as the review
+stands; they go when their author removes or replaces them.
+
+Measured on a test chain with billing on (2026-12-11, the boot's default
+prices; fuel units, 10,000 to a token; one fresh account for each line;
+`ui/e2e/reviews.mjs` is the walk, the figures are from pushing the
+actions and reading `vserver.get_resources` before and after):
+
+| Text | Post (a new review) | Replace (same length) | Remove |
+|---|---|---|---|
+| none | 1,044 | 81 | 73 |
+| 100 letters | 1,179 | 181 | 73 |
+| 500 letters | 2,080 | 581 | 73 |
+| 1,000 letters (1,000 bytes) | 3,206 | 1,081 | 73 |
+| 1,000 accented letters (2,000 bytes) | 5,459 | 2,081 | 73 |
+| 1,000 emoji (4,000 bytes) | 9,964 | 4,089 | 73 |
+
+So a rating with no words is about a tenth of a token, 1,000 letters
+about a third, and the most a review can cost (1,000 characters of four
+bytes each) about one token. About 1 unit a byte of that is the
+transaction carrying the text, which would be paid wherever the text were
+kept; about 1.2 units a byte is the row. The bound is in CHARACTERS, as
+people count, so the row is at most 4,000 bytes of text.
+
+- A pre-added app does not have to be listed: the dock draws it by its account (and a name of its
+  own, if it has one) until its listing is true.
+
+## The store's own site
+
+Kept in Files (`site-store = "files"`), not in Sites: `site-settings/_spa` and `_csp` (framed by the
+dock only; frames the supervisor and the vault). The page draws no header of its own, takes the
+account from the dock, and follows the person's appearance (`/common/preferences.js`).
 
 ### Featured apps
 
@@ -186,11 +288,19 @@ The (i) beside the mark on the app's page says it in a sentence.
 At `appstore.<network>`, to a session of that host or to a visitor where
 the network lets visitors in:
 
-- GraphQL: `categories`, `featured`, `apps(category, search, first, after)` (by name;
+- Queries, served as pql (`serve_pql`; the service holds no GraphQL server. GraphQL text POSTed to
+  `/graphql` is compiled to pql by the network's proxy, which is how the page and the plugin ask):
+  `categories`, `featured`, `apps(category, search, first, after)` (by name;
   `search` is the start of a name; at most 48 at a time), `app(account)`
   (the card, the developer's Profile name, control, the description, the
   screenshots there are, works-with, the source link, the terms' text, and whether the asker has the
-  app), `myApps` (the asker's own apps: only to the asker), `preAdded`.
+  app, the app's rating and the asker's own review), `rating(app)` (the count, the average in
+  tenths and as "4.6", the five bars), `reviews(app, first, after)` (newest first, at most 20 at a
+  time; each with its author's Profile name if it has one; public), `myReview(app)`; a card carries
+  `reviews` and `rating` (tenths), so a list shows "★ 4.6 (212)" with no further request.
+  `myApps` (the asker's own apps: only to the asker), `myCards` (the same apps as cards, in the
+  account's order, for a dock to draw; an app that is added but not listed is a card with an empty
+  name; the client plugin's `my_apps`), `preAdded`. An account is text in every answer.
 - `GET /listing/<app>/icon`, `/listing/<app>/banner` and `/listing/<app>/shot/<n>`: the pictures of
   a listing that is true, from the listed folder, by the fixed names above
   only. Sent as the picture the name says, with `nosniff` and a sandbox

@@ -39,8 +39,16 @@ enum Mode {
     Pick(api::Asking),
     /// Another app asks to look up names: allow or decline.
     Allow(api::Asking),
+    /// Another app suggests an account for the list: add it, or not.
+    Suggest(api::Asking),
     /// The apps that may look up names, and which is selected.
     Apps(usize),
+}
+
+/// The account and the nickname offered of a `what::ADD` request.
+fn suggested(ask: &api::Asking) -> (String, String) {
+    let mut lines = ask.text.split('\n');
+    (lines.next().unwrap_or_default().to_string(), lines.next().unwrap_or_default().to_string())
 }
 
 #[derive(Default)]
@@ -84,6 +92,7 @@ const IMPORT_HINT: &str = "type the file's path   Tab keep or change contacts yo
 const EXPORT_HINT: &str = "↑↓ scroll   Esc back";
 const PICK_HINT: &str = "↑↓ a contact   Enter choose   n nobody";
 const ALLOW_HINT: &str = "a allow   d decline";
+const SUGGEST_HINT: &str = "a add   d not now";
 const APPS_HINT: &str = "↑↓ an app   x take its permission back   Esc back";
 
 fn hint_of(mode: &Mode) -> &'static str {
@@ -96,6 +105,7 @@ fn hint_of(mode: &Mode) -> &'static str {
         Mode::Export { .. } => EXPORT_HINT,
         Mode::Pick(_) => PICK_HINT,
         Mode::Allow(_) => ALLOW_HINT,
+        Mode::Suggest(_) => SUGGEST_HINT,
         Mode::Apps(_) => APPS_HINT,
     }
 }
@@ -181,6 +191,20 @@ fn redraw() {
                     lines.push(Line::styled("  Select it, copy it, and save it where you keep such things. On another device: Contacts, i.", dim));
                     lines.push(Line::from(""));
                     lines.extend(text.lines().skip(*top).map(|line| Line::from(line.to_string())));
+                }
+                Mode::Suggest(ask) => {
+                    let app = ask.app.clone();
+                    let (account, nickname) = suggested(ask);
+                    lines.push(Line::styled(format!("Add {account} to your contacts?"), head));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(format!("  The app {app} suggests it{}.", if nickname.is_empty() { String::new() } else { format!(", called “{nickname}”") })));
+                    lines.push(Line::from(format!("  Your contacts stay on this device. {app} is told only whether {account} is one of them now.")));
+                    lines.push(Line::from("  You can change the nickname afterwards (e)."));
+                    lines.push(Line::from(""));
+                    hits.push((lines.len(), "a".to_string()));
+                    lines.push(Line::styled("  a   Add contact", bold));
+                    hits.push((lines.len(), "d".to_string()));
+                    lines.push(Line::styled("  d   Not now", bold));
                 }
                 Mode::Allow(ask) => {
                     let app = ask.app.clone();
@@ -271,6 +295,7 @@ fn redraw() {
                                     hits.push((lines.len(), "r".to_string()));
                                     lines.push(Line::from(match ask.what.as_str() {
                                         what::PICK => format!("  {} asks you to choose a contact   (r: choose)", ask.app),
+                                        what::ADD => format!("  {} suggests {} as a contact   (r: decide)", ask.app, suggested(ask).0),
                                         _ => format!("  {} asks to look up names in your contacts   (r: decide)", ask.app),
                                     }));
                                 }
@@ -393,7 +418,11 @@ fn decide(asking: api::Asking) {
         b.at = None;
         b.selected = 0;
     });
-    enter(if asking.what == what::PICK { Mode::Pick(asking) } else { Mode::Allow(asking) });
+    enter(match asking.what.as_str() {
+        what::PICK => Mode::Pick(asking),
+        what::ADD => Mode::Suggest(asking),
+        _ => Mode::Allow(asking),
+    });
 }
 
 /// A key typed into a line of text. False: it was not one for the text.
@@ -654,6 +683,25 @@ impl ViewHandler for View {
                         true => format!("{} gets no contact.", asking.app),
                         false => format!("{} gets {account}.", asking.app),
                     }));
+                    reload().await;
+                }
+            }
+            Mode::Suggest(asking) => {
+                let add = match code {
+                    "a" => Some(true),
+                    "d" | "Esc" => Some(false),
+                    _ => None,
+                };
+                if let Some(add) = add {
+                    let (account, nickname) = suggested(&asking);
+                    match plugin().answer_suggestion(asking.id.clone(), add, nickname).await {
+                        // (A nickname that cannot be: said in the plugin's words, and the request waits.)
+                        Ok(outcome) if !outcome.done() => say(Err(pcp::Error::new(outcome.text))),
+                        result => {
+                            enter(Mode::List);
+                            say(result.map(|_| if add { format!("{account} is one of your contacts.") } else { format!("{account} was not added.") }));
+                        }
+                    }
                     reload().await;
                 }
             }
