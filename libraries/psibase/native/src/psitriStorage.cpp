@@ -792,6 +792,26 @@ namespace psibase::storage
       };
       static_assert(adb::mergeable_cursor<EmptyCursor>);
 
+      // The last key before `bound`, searched for from the top: upper_bound
+      // is the last key at or before its argument, so one step back when
+      // that is the bound itself.
+      //
+      // Not lower_bound and a step back, as the search of a tree alone has
+      // it. The merged cursor steps over every removal that lies in its way,
+      // and its lower_bound goes forwards from the bound: over the removals
+      // at the start of whatever follows the keys that were asked for
+      // (another table's rows, another service's), and prev() after a
+      // forward move is a new search backwards from the key found, over the
+      // same removals once more. A search from the top has no business
+      // above its bound.
+      template <class Base>
+      bool seekBelow(psitri::merged_cursor<Base>& c, std::string_view bound)
+      {
+         if (!c.upper_bound(bound))
+            return false;
+         return c.key() != bound || c.prev();
+      }
+
       template <class Base>
       bool seekMerged(psitri::merged_cursor<Base> c,
                       std::span<const char>       key,
@@ -803,12 +823,12 @@ namespace psibase::storage
          if (kind == Seek::lower)
             found = c.lower_bound(bytes(key));
          else if (kind == Seek::less)
-            found = c.lower_bound(bytes(key)) ? c.prev() : c.seek_last();
+            found = seekBelow(c, bytes(key));
          else
          {
             const auto end = prefixEnd(bytes(key));
-            found = end.empty() ? c.seek_last() : (c.lower_bound(end) ? c.prev() : c.seek_last());
-            found = found && c.key().starts_with(bytes(key));
+            found          = end.empty() ? c.seek_last() : seekBelow(c, end);
+            found          = found && c.key().starts_with(bytes(key));
          }
          if (!found)
             return false;

@@ -1,5 +1,7 @@
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <unistd.h>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
@@ -762,6 +764,296 @@ TEST_CASE("psitri write sessions read their own pending changes in every directi
             check(again, ids[i], committed[i]);
       }
    }
+}
+
+TEST_CASE("ordered searches agree with a plain model through removals kept aside",
+          "[storage][psitri][pending][model]")
+{
+   // The search for the first row at or after a key, for the last row before
+   // one and for the last row of a prefix, with every length of matched
+   // prefix, against a std::map: a million operations and more of a seeded
+   // stream of puts, removals, takes from either end of a prefix (the search
+   // for the row there and its removal, over and over: a run of removals in
+   // front of the next search), whole prefixes removed, nested sessions that
+   // commit or are abandoned, folds while they are open, and blocks that are
+   // written or abandoned. Four databases at once, three of them in one tree:
+   // there the keys of `native` follow those of `service` and those of
+   // `blockLog` follow `native`'s, as a service's rows follow another's.
+   //
+   // A search may answer nothing but what the model answers. What it costs
+   // to step over removals is not this case's business
+   // (packages/psibase_tests/test/test_removed_rows.cpp prints that).
+   //
+   // PSIBASE_SEARCH_MODEL_SEED and PSIBASE_SEARCH_MODEL_OPERATIONS choose
+   // another stream and another length; a failure names the seed.
+   using Model          = std::map<std::string, std::string>;
+   std::uint64_t seed   = 20261212;
+   std::uint64_t wanted = 1'000'000;
+   if (const char* s = std::getenv("PSIBASE_SEARCH_MODEL_SEED"))
+      seed = std::strtoull(s, nullptr, 10);
+   if (const char* s = std::getenv("PSIBASE_SEARCH_MODEL_OPERATIONS"))
+      wanted = std::strtoull(s, nullptr, 10);
+   SharedDatabase  shared(directory("search-model"), config,
+                          psibase::storage::open_mode::create_new);
+   auto            writer = shared.createWriter();
+   std::mt19937_64 rng(seed);
+   auto            below = [&](std::uint64_t n) { return static_cast<unsigned>(rng() % n); };
+
+   // service, native and blockLog are one tree; writeOnly is a tree by itself
+   const DbId    ids[]   = {DbId::service, DbId::native, DbId::blockLog, DbId::writeOnly};
+   constexpr int numIds  = 4;
+   constexpr int native  = 1;
+   // Keys of no to four bytes out of five, 0x00 and 0xff among them: 781
+   // keys, so that every key has neighbours, is a prefix of others, is hit
+   // again and again, and prefixes end in 0xff. (The keys of `native` begin
+   // with a letter, clear of the rows the node keeps there.)
+   const char alphabet[] = {'\x00', '\x01', 'm', '\xfe', '\xff'};
+   auto       randomKey  = [&](int which, unsigned longest = 4)
+   {
+      std::string key(below(longest + 1), '\0');
+      for (auto& c : key)
+         c = alphabet[below(5)];
+      return which == native ? "k" + key : key;
+   };
+   // What a search starts from: a key as above, or one of the ends
+   auto searchKey = [&](int which)
+   {
+      switch (below(16))
+      {
+         case 0:  return std::string();
+         case 1:  return std::string(6, '\xff');
+         case 2:  return randomKey(which).substr(0, 1);
+         default: return randomKey(which);
+      }
+   };
+   auto hex = [](std::string_view s)
+   {
+      std::string result = "'";
+      for (unsigned char c : s)
+      {
+         result += "0123456789abcdef"[c >> 4];
+         result += "0123456789abcdef"[c & 15];
+      }
+      return result + "'";
+   };
+   // The first key after every key that begins with `prefix`; empty if there is none
+   auto prefixEnd = [](std::string prefix)
+   {
+      while (!prefix.empty() && static_cast<unsigned char>(prefix.back()) == 0xff)
+         prefix.pop_back();
+      if (!prefix.empty())
+         ++prefix.back();
+      return prefix;
+   };
+
+   std::uint64_t block = 0, step = 0;
+   std::uint64_t puts = 0, removes = 0, searches = 0, opened = 0, committed = 0, abandoned = 0,
+                 folds = 0, written = 0, dropped = 0;
+   // The key a search found, if the model has that and nothing else there
+   auto agree = [&](const char* what, int which, std::string_view key, std::size_t match,
+                    const std::optional<Database::KVResult>& found, const Model& model,
+                    Model::const_iterator it, bool expected) -> std::optional<std::string>
+   {
+      ++searches;
+      std::optional<std::string> result;
+      if (found)
+         result.emplace(found->key.begin(), found->key.end());
+      const bool same =
+          bool(found) == expected &&
+          (!found || (*result == it->first &&
+                      std::string_view(found->value.data(), found->value.size()) == it->second));
+      if (!same)
+         FAIL("seed " << seed << ", block " << block << ", step " << step << ": " << what
+                      << " of database " << which << " from " << hex(key) << " matching " << match
+                      << " bytes found " << (found ? hex(*result) : "nothing") << ", the model has "
+                      << (expected ? hex(it->first) : "nothing") << " (" << model.size()
+                      << " rows)");
+      return result;
+   };
+   auto matches = [](const std::string& found, std::string_view key, std::size_t match)
+   { return found.size() >= match && !std::memcmp(found.data(), key.data(), match); };
+   auto greaterEqual = [&](Database& db, int which, const Model& model, const std::string& key,
+                           std::size_t match)
+   {
+      auto found = db.kvGreaterEqualRaw(ids[which], span(key), match);
+      auto it    = model.lower_bound(key);
+      return agree("kvGreaterEqual", which, key, match, found, model, it,
+                   it != model.end() && matches(it->first, key, match));
+   };
+   auto lessThan = [&](Database& db, int which, const Model& model, const std::string& key,
+                       std::size_t match)
+   {
+      auto found = db.kvLessThanRaw(ids[which], span(key), match);
+      auto it    = model.lower_bound(key);
+      bool some  = it != model.begin();
+      if (some)
+         some = matches((--it)->first, key, match);
+      return agree("kvLessThan", which, key, match, found, model, it, some);
+   };
+   auto max = [&](Database& db, int which, const Model& model, const std::string& prefix)
+   {
+      auto       found = db.kvMaxRaw(ids[which], span(prefix));
+      const auto end   = prefixEnd(prefix);
+      auto       it    = end.empty() ? model.end() : model.lower_bound(end);
+      bool       some  = it != model.begin();
+      if (some)
+         some = (--it)->first.starts_with(prefix);
+      return agree("kvMax", which, prefix, prefix.size(), found, model, it, some);
+   };
+   auto search = [&](Database& db, int which, const Model& model)
+   {
+      const auto key = searchKey(which);
+      switch (below(3))
+      {
+         case 0:  greaterEqual(db, which, model, key, below(key.size() + 1)); break;
+         case 1:  lessThan(db, which, model, key, below(key.size() + 1)); break;
+         default: max(db, which, model, key.substr(0, below(4)));
+      }
+   };
+   auto remove = [&](Database& db, int which, Model& model, const std::string& key)
+   {
+      db.kvRemoveRaw(ids[which], span(key));
+      model.erase(key);
+      ++removes;
+   };
+
+   using Models          = std::array<Model, numIds>;
+   ConstRevisionPtr base = shared.emptyRevision();
+   Models           kept;
+   while (puts + removes + searches + opened + committed + abandoned + folds < wanted)
+   {
+      ++block;
+      Database                       db(shared, base);
+      std::vector<Database::Session> sessions;
+      std::vector<Models>            levels{kept};
+      sessions.push_back(db.startWrite(writer));
+      // Before anything is written a search reads the trees alone
+      for (int which = 0; which < numIds; ++which)
+         search(db, which, levels.back()[which]);
+      const unsigned steps = 500 + below(3000);
+      for (step = 1; step <= steps; ++step)
+      {
+         const int  which = below(numIds);
+         const auto roll  = below(1000);
+         auto&      model = levels.back()[which];
+         if (roll < 300)
+         {
+            const auto key   = randomKey(which);
+            const auto value = "v" + std::to_string(puts);
+            db.kvPutRaw(ids[which], span(key), span(value));
+            model[key] = value;
+            ++puts;
+         }
+         else if (roll < 480)
+            remove(db, which, model, randomKey(which));
+         else if (roll < 560)
+         {
+            // Takes from one end of a prefix, each the search for the row
+            // there and its removal
+            const bool front  = below(2);
+            const auto prefix = randomKey(which, 2);
+            for (unsigned n = 1 + below(40); n; --n)
+            {
+               const auto found = front ? greaterEqual(db, which, model, prefix, prefix.size())
+                                        : max(db, which, model, prefix);
+               if (!found)
+                  break;
+               remove(db, which, model, *found);
+            }
+         }
+         else if (roll < 580)
+         {
+            // Every row of a prefix, from either end
+            const auto               prefix = randomKey(which, 2);
+            std::vector<std::string> keys;
+            for (auto it = model.lower_bound(prefix);
+                 it != model.end() && it->first.starts_with(prefix); ++it)
+               keys.push_back(it->first);
+            if (below(2))
+               std::ranges::reverse(keys);
+            for (const auto& key : keys)
+               remove(db, which, model, key);
+         }
+         else if (roll < 630 && levels.size() < 5)
+         {
+            sessions.push_back(db.startWrite(writer));
+            levels.push_back(levels.back());
+            ++opened;
+         }
+         else if (roll < 670 && levels.size() > 1)
+         {
+            sessions.back().commit();
+            sessions.pop_back();
+            levels[levels.size() - 2] = std::move(levels.back());
+            levels.pop_back();
+            ++committed;
+         }
+         else if (roll < 710 && levels.size() > 1)
+         {
+            sessions.pop_back();
+            levels.pop_back();
+            ++abandoned;
+         }
+         else if (roll < 725)
+         {
+            // The changes become trees, under whatever sessions are open
+            db.getModifiedRevision();
+            ++folds;
+         }
+         // What was just changed, and the databases around it
+         search(db, which, levels.back()[which]);
+         for (int i = 0; i < 2; ++i)
+         {
+            const int other = below(numIds);
+            search(db, other, levels.back()[other]);
+         }
+      }
+      step = steps + 1;
+      while (levels.size() > 1)
+      {
+         if (below(2))
+         {
+            sessions.back().commit();
+            levels[levels.size() - 2] = std::move(levels.back());
+            ++committed;
+         }
+         else
+            ++abandoned;
+         sessions.pop_back();
+         levels.pop_back();
+         for (int which = 0; which < numIds; ++which)
+            search(db, which, levels.back()[which]);
+      }
+      if (below(4) == 0)
+      {
+         sessions.clear();  // an abandoned block leaves nothing behind
+         ++dropped;
+      }
+      else
+      {
+         base = sessions.back().writeRevision(blockId(static_cast<std::uint32_t>(block)));
+         kept = std::move(levels.back());
+         sessions.clear();
+         ++written;
+      }
+      Database again(shared, base);
+      auto     reading = again.startRead();
+      for (int which = 0; which < numIds; ++which)
+         for (int i = 0; i < 8; ++i)
+            search(again, which, kept[which]);
+   }
+   std::printf("search model: seed %llu: %llu searches, %llu puts, %llu removals, nested sessions"
+               " %llu opened %llu committed %llu abandoned, %llu folds, blocks %llu written %llu"
+               " abandoned\n",
+               static_cast<unsigned long long>(seed), static_cast<unsigned long long>(searches),
+               static_cast<unsigned long long>(puts), static_cast<unsigned long long>(removes),
+               static_cast<unsigned long long>(opened), static_cast<unsigned long long>(committed),
+               static_cast<unsigned long long>(abandoned), static_cast<unsigned long long>(folds),
+               static_cast<unsigned long long>(written), static_cast<unsigned long long>(dropped));
+   CHECK(searches >= wanted / 2);
+   CHECK(removes > 0);
+   CHECK(abandoned > 0);
+   CHECK(folds > 0);
 }
 
 TEST_CASE("a fold interrupted at any point leaves every nested session as it was",
