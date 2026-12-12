@@ -177,7 +177,12 @@ fn gather_notices(artifact: &cargo_metadata::Artifact) {
 /// Prints the notices gathered so far, once each. Called at the end of
 /// every run, however it ends.
 fn print_notices() {
-    let notices = std::mem::take(&mut *NOTICES.lock().unwrap());
+    let mut notices = std::mem::take(&mut *NOTICES.lock().unwrap());
+    // And of the crates a build script's own cargo compiled, which are in
+    // no artifact this program is told of: kept in the target directory.
+    if let Some(table) = PACKAGE_TABLE.get() {
+        notices.extend(rustc_wrapper::nested_notices(table));
+    }
     for notice in notices {
         println!("{}: {}", style("warning").bold().yellow(), notice);
     }

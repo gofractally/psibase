@@ -53,6 +53,17 @@
 //! not compile the crate again (cargo replays nothing the wrapper printed).
 //! With `STRICT` set (the reproducibility test sets it) the call fails.
 //!
+//! A build script that starts a cargo of its own for the service target
+//! is such a case: that cargo inherits this wrapper and this build's table
+//! from the environment (a build script is cargo's child, and nothing
+//! this program starts stands between them), its crates are not in the
+//! table, and what it builds is not among the artifacts of the build
+//! cargo-psibase watches. The wrapper knows it by just that: the cargo
+//! this table was written for compiles only packages that are in it, so a
+//! crate that is not is another cargo's. It then leaves the notice in the
+//! target directory the table is in as well (`psibase-not-reproducible/`),
+//! where cargo-psibase finds it at the end of every build there.
+//!
 //! What is left alone:
 //! - Every compiler call that is not for the service target: host tools,
 //!   build scripts and proc-macros have no `--target` (cargo gives it only
@@ -248,6 +259,29 @@ fn beside_output(args: &[OsString], extension: &str) -> Option<PathBuf> {
         .find_map(|(_, value)| value.strip_prefix("extra-filename="))
         .unwrap_or_default();
     Some(Path::new(out_dir).join(format!("lib{crate_name}{extra_filename}.{extension}")))
+}
+
+/// In the target directory a build's table is in: the notices of crates
+/// that a cargo started by a build script compiled (`nested_notices`).
+const NESTED_NOTICES: &str = "psibase-not-reproducible";
+
+/// The notices of nested builds kept in the target directory `table` is
+/// in. They stay until the files are removed (`cargo clean` does): a
+/// build that finds the build script up to date does not run it, and what
+/// the script built that time is still what the build uses.
+pub fn nested_notices(table: &Path) -> Vec<String> {
+    let Some(dir) = table.parent().map(|dir| dir.join(NESTED_NOTICES)) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut notices: Vec<String> = entries
+        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+        .map(|notice| notice.trim().to_string())
+        .collect();
+    notices.sort();
+    notices
 }
 
 /// The notices left beside the files of one artifact cargo reported (its
@@ -470,6 +504,10 @@ pub enum Rewrite {
     Unchanged,
     /// A crate of a service build that cannot be given a value, and why.
     Failed(String),
+    /// The same, because its package is not in the table: the crate is
+    /// compiled by another cargo than the one the table was written for
+    /// (that one compiles nothing else), which a build script started.
+    NotInTable(String),
     /// `args[index]` becomes `metadata=<value>` (after `-C` if the
     /// argument began with it); `remap` are the `--remap-path-prefix`
     /// values to add (`remap_list`); `sidecar`, if the call
@@ -537,7 +575,7 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
         match find_in_table(table, manifest_dir) {
             Some((root, identity)) => (Some(root), identity),
             None => {
-                return Rewrite::Failed(format!(
+                return Rewrite::NotInTable(format!(
                     "the package in {} is not in the table of packages {}",
                     manifest_dir.display(),
                     table.display()
@@ -689,6 +727,7 @@ pub fn wrapped_command(
         }
         None => Rewrite::Failed("an @file of arguments cannot be read".to_string()),
     };
+    let of_another_cargo = matches!(outcome, Rewrite::NotInTable(_));
     match outcome {
         Rewrite::Unchanged => rustc_args = given_args.to_vec(),
         Rewrite::Metadata {
@@ -723,14 +762,44 @@ pub fn wrapped_command(
                 rustc_args = vec![at];
             }
         }
-        Rewrite::Failed(why) => {
-            let message = format!(
-                "cargo-psibase: NOT REPRODUCIBLE: `{}` is compiled with cargo's own \
-                 `-C metadata`, which depends on the directory and the host: {why}",
-                crate_env.package_name.as_deref().unwrap_or("a crate")
+        Rewrite::Failed(why) | Rewrite::NotInTable(why) => {
+            let package = crate_env.package_name.as_deref().unwrap_or("a crate");
+            let mut message = format!(
+                "cargo-psibase: NOT REPRODUCIBLE: `{package}` is compiled with cargo's own \
+                 `-C metadata`, which depends on the directory and the host: {why}"
             );
+            let nested = crate_env.packages.as_ref().filter(|_| of_another_cargo);
+            let nested_record = nested.and_then(|table| {
+                let digest: String = Sha256::digest(
+                    crate_env
+                        .manifest_dir
+                        .as_ref()
+                        .map(|dir| dir.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .as_bytes(),
+                )[..8]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                Some(table.parent()?.join(NESTED_NOTICES).join(format!("{package}-{digest}.txt")))
+            });
+            if let Some(record) = &nested_record {
+                message.push_str(&format!(
+                    ". It is compiled by a cargo that a build script started, for the service \
+                     target: whatever of it reaches a service is outside what cargo-psibase \
+                     makes reproducible. (Kept in {}: remove the file when no build script \
+                     does this any more.)",
+                    record.display()
+                ));
+            }
             if strict {
                 return Err(std::io::Error::other(message));
+            }
+            if let Some(record) = &nested_record {
+                if let Some(dir) = record.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(record, format!("{message}\n"));
             }
             // For every later build that uses this crate without compiling
             // it: the same words, beside its output.
@@ -992,7 +1061,7 @@ mod tests {
         match rewrite {
             Rewrite::Metadata { value, .. } => value,
             Rewrite::Unchanged => panic!("not rewritten"),
-            Rewrite::Failed(why) => panic!("not rewritten: {why}"),
+            Rewrite::Failed(why) | Rewrite::NotInTable(why) => panic!("not rewritten: {why}"),
         }
     }
 
@@ -1421,7 +1490,10 @@ mod tests {
             CrateEnv { package_name: None, ..env.clone() },
         ];
         for failing in &failures {
-            assert!(matches!(rewrite(&call[1..], failing), Rewrite::Failed(_)), "{failing:?}");
+            assert!(
+                matches!(rewrite(&call[1..], failing), Rewrite::Failed(_) | Rewrite::NotInTable(_)),
+                "{failing:?}"
+            );
             // It is compiled as cargo asked, and said.
             let wrapped = wrapped_command(&call, failing, None, false).unwrap();
             assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), call[1..].iter().collect::<Vec<_>>());
@@ -1480,6 +1552,79 @@ mod tests {
         assert!(notices().is_empty());
         // And a crate with a value never had one.
         assert!(notices_beside([out.join("libserde-1.rmeta").as_path()].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_cargo_started_by_a_build_script_is_known_and_recorded() {
+        // The build cargo-psibase started: its table is in its target
+        // directory.
+        let (root, dir) = tree("rust/psibase");
+        let target = root.path().join("target");
+        let outer_out = target.join("wasm32-wasip1/release/build/psibase/0123/out");
+        // A build script of that build runs `cargo build --target
+        // wasm32-wasip1` on a crate of its own: same wrapper, same table.
+        // Its target directory is usually inside its OUT_DIR, so inside
+        // the outer one; it may be anywhere.
+        let inner_dir = root.path().join("rust/psibase/inner");
+        let inner_outs = [
+            outer_out.join("inner-target/wasm32-wasip1/release/deps"),
+            root.path().join("elsewhere/inner-target/wasm32-wasip1/release/deps"),
+        ];
+        for dir in [&outer_out, &inner_dir, &inner_outs[0], &inner_outs[1]] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let identity = package_identity(root.path(), &dir, None);
+        let table = write_package_table(&target, root.path(), &[(identity, dir.clone())]).unwrap();
+        let env = |manifest_dir: &Path, name: &str| CrateEnv {
+            packages: Some(table.clone()),
+            manifest_dir: Some(manifest_dir.to_path_buf()),
+            package_name: Some(name.into()),
+            ..crate_env(root.path(), &dir, name, "0.1.0")
+        };
+        let call = |name: &str, out: &Path| {
+            let mut call = os(&["rustc"]);
+            call.extend(lib_args(name, "1111111111111111", &[]));
+            call.extend([OsString::from("--out-dir"), out.into()]);
+            call
+        };
+        assert!(nested_notices(&table).is_empty());
+
+        // A crate of the outer build has nothing said of it; one that
+        // fails for another reason is not taken for another cargo's.
+        assert!(wrapped_command(&call("psibase", &outer_out), &env(&dir, "psibase"), None, true)
+            .unwrap()
+            .warning
+            .is_none());
+        let unnamed = CrateEnv { package_version: None, ..env(&dir, "psibase") };
+        let said = wrapped_command(&call("psibase", &outer_out), &unnamed, None, false)
+            .unwrap()
+            .warning
+            .unwrap();
+        assert!(!said.contains("build script"), "{said}");
+        assert!(nested_notices(&table).is_empty());
+
+        for inner_out in &inner_outs {
+            // The nested one: refused under the test's variable, with the
+            // reason; otherwise compiled as cargo asked, said, and kept
+            // where the outer build's cargo-psibase finds it every time.
+            let inner = call("inner", inner_out);
+            let refused = wrapped_command(&inner, &env(&inner_dir, "inner"), None, true)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(refused.contains("NOT REPRODUCIBLE") && refused.contains("a build script started"));
+            let wrapped = wrapped_command(&inner, &env(&inner_dir, "inner"), None, false).unwrap();
+            assert_eq!(
+                wrapped.command.get_args().collect::<Vec<_>>(),
+                inner[1..].iter().collect::<Vec<_>>()
+            );
+            let said = wrapped.warning.unwrap();
+            // Once, however often it is compiled and wherever to; and it
+            // is there for the builds that do not run the build script.
+            assert_eq!(nested_notices(&table), [said.clone()]);
+            wrapped_command(&inner, &env(&inner_dir, "inner"), None, false).unwrap();
+            assert_eq!(nested_notices(&table), [said]);
+        }
     }
 
     #[test]
