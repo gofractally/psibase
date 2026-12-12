@@ -61,13 +61,14 @@ fn b2_the_sign_condition_comes_first() {
     assert!(m.clone().apply(&Action::Borrow { acct: ALICE, debt: QUOTE, amount: 1_000_000, level: 600 }).is_err());
 }
 
-/// The note's section 5a: the batch is priced before the trade that
+/// The note's section 5a as first written (displacement off for trades,
+/// now a negative setting): the batch is priced before the trade that
 /// causes it. Alice owes 100,000; a taker sells base until the relay's
 /// quote is about half. Covered before the trade she pays 111,112 base;
 /// after it she would have paid several times that.
 #[test]
 fn the_batch_is_priced_before_the_trade() {
-    let mut m = market(free());
+    let mut m = market(Params { displacer_pays_trades: false, ..free() });
     let level = lowest(&m, ALICE, QUOTE, 100_000);
     ok(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level });
     ok(&mut m, Action::Trade { acct: BOB, sell: BASE, amount: 1_000_000, min_out: 0 });

@@ -119,6 +119,10 @@ pub struct Batch {
     pub fee: u64,
     pub displacer: Option<Acct>,
     pub displacer_paid: u64,
+    /// Zero for a whole cover; else the part of each level covered, in
+    /// parts per million, and where each level's remainder went (from, to).
+    pub partial_ppm: u32,
+    pub moved: Vec<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,7 +136,8 @@ pub enum Event {
     /// A loss nobody in the level can pay; `bearer` names who carries it.
     Loss { token: usize, amount: u64, side: usize, why: &'static str, bearer: &'static str },
     Redeemed { shares: u64, paid: [u64; 2], fallback: bool },
-    Trade { acct: Acct, sell: usize, amount: u64, fee: u64, out: u64, relay_in: u64, relay_out: u64, book_in: u64, book_out: u64 },
+    /// `stopped`: what the order left unfilled because it stopped at a liquidation level.
+    Trade { acct: Acct, sell: usize, amount: u64, fee: u64, out: u64, relay_in: u64, relay_out: u64, book_in: u64, book_out: u64, stopped: u64 },
     Posted { acct: Acct, hold: usize, tick: i32, amount: u64 },
     Cancelled { acct: Acct, hold: usize, tick: i32, size: u64, refund: u64 },
     Borrowed { acct: Acct, side: usize, amount: u64, level: i32 },
@@ -240,6 +245,8 @@ pub struct Market {
     pub dust_lost: [u128; 2],
     /// Taker fees: relay equity's, kept outside the curve.
     pub fees: [u128; 2],
+    /// Set only while a trade's covers are charged the spot of the trade's start.
+    pub charge_spot: Option<[u64; 2]>,
     pub events: Vec<Event>,
 }
 
@@ -286,6 +293,7 @@ impl Market {
             loss: [0, 0],
             dust_lost: [0, 0],
             fees: [0, 0],
+            charge_spot: None,
             events: vec![],
             p,
         };
@@ -580,16 +588,12 @@ impl Market {
         (paid, got, fr, fo, fills)
     }
 
-    fn do_trade(&mut self, acct: Acct, s: usize, amount: u64, min_out: u64) -> Res {
-        if amount == 0 || self.wallet[acct][s] < amount {
-            return no("trade: funds");
-        }
+    /// Route `net` of token `s` through relay and book, best price first.
+    /// Reserves and orders change; the taker's wallet is settled by the
+    /// caller. Returns (out, relay in, relay out, book in, book out).
+    fn route(&mut self, s: usize, net: u64) -> Result<[u64; 5], Refusal> {
         let o = 1 - s;
-        let fee = self.fee_on(amount);
-        if fee >= amount {
-            return no("trade: too small for the fee");
-        }
-        let (mut rem, mut out) = (amount - fee, 0u64);
+        let (mut rem, mut out) = (net, 0u64);
         let (mut ri, mut ro, mut bi, mut bo) = (0u64, 0u64, 0u64, 0u64);
         while rem > 0 {
             let best = self.best(o);
@@ -601,7 +605,7 @@ impl Market {
                     let take = (rem as u128).min(target - u as u128) as u64;
                     let nu = u + take;
                     if nu > MAX {
-                        return no("trade: amount limit");
+                        return Err(Refusal("trade: amount limit"));
                     }
                     let nv = (ceil_div(self.k, nu as u128) as u64).min(v);
                     self.res[s] = nu;
@@ -624,19 +628,166 @@ impl Market {
                     bi += i_amt;
                     bo += o_amt;
                 }
-                None => return no("trade: no liquidity"),
+                None => return Err(Refusal("trade: no liquidity")),
             }
         }
-        if out < min_out || out == 0 {
+        Ok([out, ri, ro, bi, bo])
+    }
+    /// The taker's side of a trade: `used` routed, the fee, `out` received.
+    fn settle_trade(&mut self, acct: Acct, s: usize, used: u64, fee: u64, r: [u64; 5], stopped: u64) -> Res {
+        if self.wallet[acct][s] < used + fee {
+            return no("trade: funds");
+        }
+        self.wallet[acct][s] -= used + fee;
+        self.cash[s] += (used + fee) as i128;
+        self.fees[s] += fp(fee);
+        self.wallet[acct][1 - s] += r[0];
+        self.cash[1 - s] -= r[0] as i128;
+        self.events.push(Event::Trade { acct, sell: s, amount: used + fee, fee, out: r[0], relay_in: r[1], relay_out: r[2], book_in: r[3], book_out: r[4], stopped });
+        Ok(())
+    }
+    /// A trade with no regard for liquidation levels (the planner covers
+    /// first whatever it would put under). Displacement off for trades.
+    fn do_trade(&mut self, acct: Acct, s: usize, amount: u64, min_out: u64) -> Res {
+        if amount == 0 || self.wallet[acct][s] < amount {
+            return no("trade: funds");
+        }
+        let fee = self.fee_on(amount);
+        if fee >= amount {
+            return no("trade: too small for the fee");
+        }
+        let r = self.route(s, amount - fee)?;
+        if r[0] < min_out || r[0] == 0 {
             return no("trade: output below the least asked");
         }
-        self.wallet[acct][s] -= amount;
-        self.cash[s] += amount as i128;
-        self.fees[s] += fp(fee);
-        self.wallet[acct][o] += out;
-        self.cash[o] -= out as i128;
-        self.events.push(Event::Trade { acct, sell: s, amount, fee, out, relay_in: ri, relay_out: ro, book_in: bi, book_out: bo });
-        Ok(())
+        self.settle_trade(acct, s, amount - fee, fee, r, 0)
+    }
+    /// A trade under the displacement rule (owner, note section 0a item 4):
+    /// the order fills up to a liquidation level and stops there; it
+    /// crosses the level only if its limit price covers the crossing, that
+    /// is the cover's cost above spot, which the taker then pays.
+    ///
+    /// The limit is `min_out` for the whole `amount`, held pro rata: the
+    /// order's output times `amount` must be at least `min_out` times all
+    /// it paid (routed amount, fee and crossings). An order with no limit
+    /// (`min_out` 0) has priced nothing in and stops at the first level
+    /// unless `market_order_crosses`. If, with every level crossed, the
+    /// limit turns out not to cover what was paid, the order is the part
+    /// that filled up to the FIRST level.
+    fn do_trade_with_levels(&mut self, acct: Acct, s: usize, amount: u64, min_out: u64) -> Res {
+        if amount == 0 || self.wallet[acct][s] < amount {
+            return no("trade: funds");
+        }
+        let fee_all = self.fee_on(amount);
+        if fee_all >= amount {
+            return no("trade: too small for the fee");
+        }
+        let net = amount - fee_all;
+        let start = self.res;
+        let add = |a: &mut [u64; 5], b: [u64; 5]| {
+            for i in 0..5 {
+                a[i] += b[i];
+            }
+        };
+        let (mut left, mut used, mut crossing) = (net, 0u64, 0u64);
+        let mut got = [0u64; 5];
+        // The state stopped at the first level, to fall back to.
+        let mut stop: Option<(Market, u64, [u64; 5])> = None;
+        loop {
+            let mut t = self.clone();
+            if let Ok(r) = t.route(s, left) {
+                if t.failing(false).is_empty() {
+                    *self = t;
+                    used += left;
+                    add(&mut got, r);
+                    break;
+                }
+            }
+            // The most that can still be traded with every position at or above its bound.
+            let safe = |m: &Market, a: u64| -> bool {
+                let mut t = m.clone();
+                a == 0 || (t.route(s, a).is_ok() && t.failing(false).is_empty())
+            };
+            let (mut lo, mut hi) = (0u64, left);
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if safe(self, mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            if lo > 0 {
+                let r = self.route(s, lo)?;
+                used += lo;
+                left -= lo;
+                add(&mut got, r);
+            }
+            if stop.is_none() {
+                stop = Some((self.clone(), used, got));
+            }
+            if min_out == 0 && !self.p.market_order_crosses {
+                break;
+            }
+            if self.p.partial_cover {
+                // Minimum cover: only what keeps the bound true at the price the trade ends at.
+                if let Some((m, paid, r)) = self.minimum_cover_for_trade(acct, s, left, amount) {
+                    *self = m;
+                    crossing += paid;
+                    used += left;
+                    add(&mut got, r);
+                }
+                break;
+            }
+            // The levels the next step of the trade would put under.
+            let mut t = self.clone();
+            if t.route(s, hi - lo).is_err() {
+                break;
+            }
+            let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
+            for (d, j) in t.failing(false) {
+                if self.debt[d].levels.contains_key(&j) {
+                    sets[d].push(j);
+                }
+            }
+            if sets[0].is_empty() && sets[1].is_empty() {
+                break;
+            }
+            let before = self.clone();
+            self.charge_spot = if self.p.trade_spot == TradeSpot::AtStart { Some(start) } else { None };
+            let r = self.cover(&sets, "trade", Some(acct));
+            self.charge_spot = None;
+            if r.is_err() {
+                *self = before;
+                break;
+            }
+            for e in self.events[before.events.len()..].iter() {
+                if let Event::Batch(b) = e {
+                    crossing += b.displacer_paid;
+                }
+            }
+        }
+        // Does the limit cover what was paid, crossings included? If not,
+        // the order is the part that filled up to the first level.
+        let fee_for = |u: u64| if u == net { fee_all } else { ceil_div(u as u128 * fee_all as u128, net as u128) as u64 };
+        let within = |out: u64, paid: u64| min_out == 0 || out as u128 * amount as u128 >= min_out as u128 * paid as u128;
+        if crossing > 0 && !within(got[0], used + fee_for(used) + crossing) {
+            let (m, u, g) = stop.take().unwrap();
+            *self = m;
+            used = u;
+            got = g;
+            crossing = 0;
+        }
+        if used == 0 || got[0] == 0 {
+            return no("trade: nothing fills before the first liquidation level, and the limit does not cover crossing it");
+        }
+        if !within(got[0], used + fee_for(used) + crossing) {
+            return no("trade: output below the least asked");
+        }
+        if !self.failing(false).is_empty() {
+            return no("trade: would leave a position below the maintenance bound");
+        }
+        self.settle_trade(acct, s, used, fee_for(used), got, net - used)
     }
 
     /// The taker fee on an amount paid, rounded up.
@@ -1002,6 +1153,7 @@ impl Market {
     /// liquidated there, and the rest go on from that moment.
     fn catch_up_gap(&mut self, dt: u64) {
         let mut left = dt;
+        let mut rounds = 0;
         let mut held = Detached::default();
         loop {
             let mut first: Option<(u64, usize, Vec<i32>)> = None;
@@ -1041,6 +1193,11 @@ impl Market {
             self.events.push(Event::VirtualLiquidation { side: d, levels: levels.clone(), at: dt - left, gap: dt });
             let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
             sets[d] = levels;
+            rounds += 1;
+            let part = self.p.partial_cover && self.p.catch_up_cover == CatchUpCover::Separate && rounds <= 4 * self.p.max_ratio_levels + 8;
+            if part && self.minimum_cover_for_gap(d, &sets[d], left) {
+                continue;
+            }
             match self.p.catch_up_cover {
                 CatchUpCover::Separate => self.cover(&sets, "interest", None).unwrap(),
                 CatchUpCover::Joined => self.detach(&sets, &mut held),
@@ -1191,7 +1348,7 @@ impl Market {
     /// Buy the detached levels' debt as one batch per side and settle them.
     fn settle(&mut self, det: Detached, cause: &'static str, displacer: Option<Acct>) -> Res {
         let Detached { sides, want } = det;
-        let spot = self.res;
+        let spot = self.charge_spot.unwrap_or(self.res);
         // Both sides at once: cross the two covers at the opening spot.
         let mut cross = [0u64; 2];
         if self.p.side_rule == SideRule::Crossed && want[0] > 0 && want[1] > 0 {
@@ -1235,7 +1392,8 @@ impl Market {
                 // Displaced: charged spot as it stood. Otherwise the batch's one price.
                 let charge = if displacer.is_some() {
                     let fee_part = if self.p.displacer_pays_cover_fee { 0 } else { muldiv_ceil(lv.debt as u128, fees[d] as u128, want[d] as u128) as u64 };
-                    muldiv_ceil(lv.debt as u128, spot[c] as u128, spot[d] as u128) as u64 + fee_part
+                    // Never more than the cover in fact cost (orders can be cheaper than the relay's spot).
+                    (muldiv_ceil(lv.debt as u128, spot[c] as u128, spot[d] as u128) as u64 + fee_part).min(muldiv_ceil(lv.debt as u128, sold[d] as u128, want[d] as u128) as u64)
                 } else {
                     muldiv_ceil(lv.debt as u128, sold[d] as u128, want[d] as u128) as u64
                 };
@@ -1292,9 +1450,284 @@ impl Market {
                 fee: fees[d],
                 displacer,
                 displacer_paid: owed,
+                partial_ppm: 0,
+                moved: vec![],
             }));
         }
         Ok(())
+    }
+
+    // ---------------------------------------------------------------- partial cover
+
+    /// Cover the fraction `num/den` of each named ratio level of side `d`,
+    /// pro rata over its members, as one batch at one price. What is left
+    /// of a level keeps the collateral not charged and is placed at the
+    /// highest grid level every member's part of it can lock (the ratio is
+    /// rounded DOWN to the grid; the difference goes back to the members);
+    /// it merges into whatever level it lands on. Refused, with the state
+    /// to be thrown away by the caller, when a level could not pay or the
+    /// cover would lower its ratio (such a level must be covered whole).
+    ///
+    /// `quiet` is for the planner only: the debt is taken out at spot with
+    /// no purchase, to ask what cover a price move calls for with the
+    /// cover's own price impact left out. A quiet state is never kept.
+    fn cover_part(&mut self, d: usize, ticks: &[i32], num: u64, den: u64, cause: &'static str, displacer: Option<Acct>, quiet: bool) -> Res {
+        if num >= den && !quiet {
+            let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
+            sets[d] = ticks.to_vec();
+            return self.cover(&sets, cause, displacer);
+        }
+        struct Part {
+            tick: i32,
+            units: u128,
+            locked: u64,
+            members: Vec<(Acct, u128, u128)>,
+            covered: u128,
+            debt: u64,
+        }
+        let c = 1 - d;
+        let spot = self.charge_spot.unwrap_or(self.res);
+        let (sd0, sh0) = (self.debt[d].sd, self.debt[d].shares);
+        let mut parts = vec![];
+        let mut want = 0u64;
+        for &t in ticks {
+            let Some(lvl) = self.debt[d].levels.remove(&t) else { return no("partial: no such level") };
+            let db = &mut self.debt[d];
+            let mut members = vec![];
+            let mut covered = 0u128;
+            for m in &lvl.members {
+                let u = db.pos[*m].take().unwrap().units;
+                let uc = muldiv(u, num.min(den) as u128, den as u128);
+                covered += uc;
+                members.push((*m, u, uc));
+            }
+            if covered == 0 {
+                return no("partial: nothing to cover");
+            }
+            let mut removed = muldiv_ceil(covered, sd0, sh0).min(db.sd);
+            db.shares -= covered;
+            if db.shares == 0 {
+                removed = db.sd;
+            }
+            db.sd -= removed;
+            let debt = ceil_atoms(removed);
+            self.residual[d] += fp(debt) - removed;
+            want += debt;
+            parts.push(Part { tick: t, units: lvl.units, locked: lvl.locked, members, covered, debt });
+        }
+        let at_spot = |debt: u64| muldiv_ceil(debt as u128, spot[c] as u128, spot[d] as u128) as u64;
+        let (mut fr, mut fo, mut fills, mut fee) = (0u64, 0u64, 0u64, 0u64);
+        let sold: u64;
+        if quiet {
+            sold = parts.iter().map(|p| at_spot(p.debt)).sum();
+        } else {
+            let (paid, got, r, o, n) = self.buy_exact(d, want);
+            if got < want {
+                return no("partial: the market cannot supply the cover");
+            }
+            fee = self.fee_on(paid);
+            self.fees[c] += fp(fee);
+            sold = paid + fee;
+            fr = r;
+            fo = o;
+            fills = n;
+        }
+        // Each level's charge and where its remainder lands.
+        let mut plan = vec![];
+        let mut collected = 0u64;
+        let st = self.p.ratio_stride;
+        for p in &parts {
+            let fair = muldiv_ceil(p.debt as u128, sold as u128, want as u128) as u64;
+            let charge = if displacer.is_some() {
+                let fee_part = if self.p.displacer_pays_cover_fee { 0 } else { muldiv_ceil(p.debt as u128, fee as u128, want as u128) as u64 };
+                (at_spot(p.debt) + fee_part).min(fair)
+            } else {
+                fair
+            };
+            if charge >= p.locked {
+                return no("partial: the level cannot pay for the cover");
+            }
+            let rest = p.locked - charge;
+            let fits = |j: i32| p.members.iter().all(|(_, u, uc)| self.locked_for(u - uc, j) as u128 <= muldiv(rest as u128, *u, p.units));
+            let (mut lo, mut hi) = (-(self.p.ticks / st), self.p.ticks / st);
+            if !fits(lo * st) {
+                return no("partial: no grid level holds what is left");
+            }
+            while lo < hi {
+                let mid = (lo + hi + 1).div_euclid(2);
+                if fits(mid * st) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            if lo * st < p.tick {
+                return no("partial: the cover would lower the level's ratio");
+            }
+            collected += charge;
+            plan.push((charge, rest, lo * st));
+        }
+        let mut levels = vec![];
+        let mut moved = vec![];
+        for (p, (charge, rest, to)) in parts.iter().zip(plan) {
+            let mut given = 0u64;
+            for (m, u, uc) in &p.members {
+                let keep = u - uc;
+                let share = muldiv(rest as u128, *u, p.units) as u64;
+                let lock = if keep == 0 { 0 } else { self.locked_for(keep, to) };
+                given += share;
+                self.wallet[*m][c] += share - lock;
+                self.cash[c] -= (share - lock) as i128;
+                if keep > 0 {
+                    let lvl = self.debt[d].levels.entry(to).or_default();
+                    lvl.units += keep;
+                    lvl.locked += lock;
+                    lvl.members.insert(*m);
+                    self.debt[d].pos[*m] = Some(Pos { level: to, units: keep });
+                }
+            }
+            self.surplus_dust[c] += fp(rest - given);
+            levels.push(BatchLevel { tick: p.tick, units: p.covered, debt: p.debt, collateral: p.locked, charge, surplus: rest, shortfall: 0 });
+            moved.push((p.tick, to));
+        }
+        let mut owed = 0;
+        if collected < sold {
+            owed = sold - collected;
+            let Some(a) = displacer else { return no("partial: charges below the cost") };
+            if !quiet {
+                if self.wallet[a][c] < owed {
+                    return no("displacer cannot pay for the covers its action causes");
+                }
+                self.wallet[a][c] -= owed;
+                self.cash[c] += owed as i128;
+            }
+        }
+        self.residual[c] += fp(collected + owed - sold);
+        let dust_allowance = (levels.len() as u64 + fills + 3) * (1 + ceil_div(sold as u128, want.max(1) as u128) as u64);
+        self.events.push(Event::Batch(Batch {
+            cause,
+            side: d,
+            levels,
+            sold,
+            bought: want,
+            from_relay: fr,
+            from_orders: fo,
+            crossed: 0,
+            written_off: 0,
+            charged: collected,
+            dust_allowance,
+            fee,
+            displacer,
+            displacer_paid: owed,
+            partial_ppm: (num.min(den) as u128 * PPM / den as u128) as u32,
+            moved,
+        }));
+        Ok(())
+    }
+
+    /// The least fraction (of `DEN`) for which `holds` is true, by
+    /// bisection: at most 21 evaluations. `holds(DEN)` must be true.
+    fn least_fraction(holds: &dyn Fn(u64) -> bool) -> u64 {
+        let (mut lo, mut hi) = (0u64, Self::DEN);
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2;
+            if holds(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        hi
+    }
+    const DEN: u64 = 1 << 20;
+
+    /// Minimum cover for a trade (the owner's direction, the author's
+    /// reading, note section 0a). The trade has reached a level; `left` of
+    /// it remains. Returns the market after "cover, then the rest of the
+    /// trade", what the taker paid for crossings, and the rest's fill. None:
+    /// the order stops at the level.
+    ///
+    /// The taker's side: the least fraction of the levels its price move
+    /// would put under that keeps the maintenance bound true at the price
+    /// the trade ends at, reckoned with the cover's own price impact left
+    /// out. Beyond that (the cascade: what the cover's own price impact
+    /// calls for) is on the margin: an ordinary batch at the covered's cost.
+    fn minimum_cover_for_trade(&self, acct: Acct, s: usize, left: u64, amount: u64) -> Option<(Market, u64, [u64; 5])> {
+        let d = 1 - s;
+        let mut t = self.clone();
+        t.route(s, left).ok()?;
+        let under = t.failing_levels(d, false);
+        if under.is_empty() || !t.failing_levels(s, false).is_empty() {
+            return None;
+        }
+        let quiet = |f: u64| {
+            let mut t = self.clone();
+            t.cover_part(d, &under, f, Self::DEN, "trade", None, true).is_ok() && t.route(s, left).is_ok() && t.failing(false).is_empty()
+        };
+        let f0 = if quiet(Self::DEN) { Self::least_fraction(&quiet) } else { Self::DEN };
+        let payer = if self.p.partial_pay == PartialPay::TriggerPrice { Some(acct) } else { None };
+        let mut m = self.clone();
+        let from = m.events.len();
+        m.cover_part(d, &under, f0, Self::DEN, "trade", payer, false).ok()?;
+        // No more than the volume of the order.
+        let sold: u64 = m.events[from..].iter().map(|e| if let Event::Batch(b) = e { b.sold } else { 0 }).sum();
+        if sold > amount {
+            return None;
+        }
+        for _ in 0..2 * self.p.max_ratio_levels + 4 {
+            let mut t = m.clone();
+            t.route(s, left).ok()?;
+            if t.failing(false).is_empty() {
+                break;
+            }
+            let bad: Vec<i32> = t.failing_levels(d, false).into_iter().filter(|j| m.debt[d].levels.contains_key(j)).collect();
+            if bad.is_empty() {
+                return None;
+            }
+            let works = |g: u64| {
+                let mut t = m.clone();
+                t.cover_part(d, &bad, g, Self::DEN, "cascade", None, false).is_ok() && t.route(s, left).is_ok() && t.failing(false).is_empty()
+            };
+            let g = if works(Self::DEN) { Self::least_fraction(&works) } else { Self::DEN };
+            let mut next = m.clone();
+            if next.cover_part(d, &bad, g, Self::DEN, "cascade", None, false).is_err() {
+                // A level that cannot be covered in part is covered whole.
+                next = m.clone();
+                next.cover_part(d, &bad, Self::DEN, Self::DEN, "cascade", None, false).ok()?;
+            }
+            m = next;
+        }
+        let r = m.route(s, left).ok()?;
+        if !m.failing(false).is_empty() {
+            return None;
+        }
+        let crossing = m.events[from..].iter().map(|e| if let Event::Batch(b) = e { b.displacer_paid } else { 0 }).sum();
+        Some((m, crossing, r))
+    }
+
+    /// Minimum cover inside the gap catch-up, where there is no taker (the
+    /// model's own construction): at the virtual time a level reaches the
+    /// maintenance bound, cover the least fraction of it that keeps the
+    /// bound true to the END of the gap, at the covered's cost. False: the
+    /// caller covers the level whole.
+    fn minimum_cover_for_gap(&mut self, d: usize, levels: &[i32], left: u64) -> bool {
+        let holds = |f: u64| {
+            let mut t = self.clone();
+            t.cover_part(d, levels, f, Self::DEN, "interest", None, false).is_ok() && {
+                t.accrue(d, left);
+                t.failing_levels(d, false).is_empty() && t.cannot_pay(d).is_empty()
+            }
+        };
+        if !holds(Self::DEN - 1) {
+            return false;
+        }
+        let f = Self::least_fraction(&|f| f == Self::DEN || holds(f));
+        let mut t = self.clone();
+        if f >= Self::DEN || t.cover_part(d, levels, f, Self::DEN, "interest", None, false).is_err() {
+            return false;
+        }
+        *self = t;
+        true
     }
 
     /// Run `after` with the covers it makes necessary done FIRST, from the
@@ -1420,6 +1853,13 @@ impl Market {
         };
         let displacer = if pays { Some(acct) } else { None };
         let a2 = a.clone();
+        if let (Action::Trade { acct, sell, amount, min_out }, true) = (a, pays) {
+            let r = self.do_trade_with_levels(*acct, *sell, *amount, *min_out);
+            if r.is_err() {
+                *self = snapshot;
+            }
+            return r;
+        }
         let r = self.plan(cause, displacer, false, &move |m: &mut Market| m.act(&a2, cancel_size));
         if r.is_err() {
             *self = snapshot;

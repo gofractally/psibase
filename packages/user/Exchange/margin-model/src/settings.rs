@@ -1,7 +1,7 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 19] = [
+pub const SETTINGS: [&str; 23] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
@@ -11,7 +11,11 @@ pub const SETTINGS: [&str; 19] = [
     "redemption-paid-after-covers",
     "rate-after-covers",
     "displacer-pays-off",
-    "displacer-pays-trades-on",
+    "displacer-pays-trades-off",
+    "trade-spot-at-start",
+    "market-order-crosses",
+    "partial",
+    "partial-curve-price",
     "displaced-bear-cover-fee",
     "fee-on-crossed",
     "catch-up-at-break-even",
@@ -39,7 +43,11 @@ pub fn setting(name: &str) -> Option<Params> {
         "redemption-paid-after-covers" => Params { redemption_pay: RedemptionPay::AfterCovers, ..d },
         "rate-after-covers" => Params { rate_after_covers: true, ..d },
         "displacer-pays-off" => Params { displacer_pays: false, ..d },
-        "displacer-pays-trades-on" => Params { displacer_pays_trades: true, ..d },
+        "displacer-pays-trades-off" => Params { displacer_pays_trades: false, ..d },
+        "trade-spot-at-start" => Params { trade_spot: TradeSpot::AtStart, ..d },
+        "market-order-crosses" => Params { market_order_crosses: true, ..d },
+        "partial" => Params { partial_cover: true, ..d },
+        "partial-curve-price" => Params { partial_cover: true, partial_pay: PartialPay::CurvePrice, ..d },
         "displaced-bear-cover-fee" => Params { displacer_pays_cover_fee: false, ..d },
         "fee-on-crossed" => Params { fee_on_crossed: true, ..d },
         "catch-up-at-break-even" => Params { catch_up_trigger: CatchUpTrigger::BreakEven, ..d },

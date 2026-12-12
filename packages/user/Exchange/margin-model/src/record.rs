@@ -157,7 +157,7 @@ impl Recorder {
                         match b.displacer {
                             Some(a) => format!(" The displaced were charged spot ({} {}); {} paid the other {}.", b.charged, tok(c), self.name(a), b.displacer_paid),
                             None => String::new(),
-                        }
+                        } + &if b.partial_ppm > 0 { format!(" PARTIAL: only {:.2}% of each level was covered; the rest keeps its collateral and moves from ratio level {} to {}.", b.partial_ppm as f64 / 10_000.0, b.moved[0].0, b.moved[0].1) } else { String::new() }
                     ))
                 )
             }
@@ -176,9 +176,9 @@ impl Recorder {
                 "{{\"k\":\"redeemed\",\"txt\":{}}}",
                 q(&format!("Redemption takes effect: {} shares paid {} base and {} quote{}.", shares, paid[0], paid[1], if *fallback { " (a share of the reserves AFTER the covers: the opening reserves could not be paid)" } else { "" }))
             ),
-            Event::Trade { acct, sell, amount, fee, out, relay_out, book_out, .. } => format!(
+            Event::Trade { acct, sell, amount, fee, out, relay_out, book_out, stopped, .. } => format!(
                 "{{\"k\":\"trade\",\"txt\":{}}}",
-                q(&format!("{} sold {} {} for {} {} ({} from the relay, {} from resting orders); taker fee {}.", self.name(*acct), amount, tok(*sell), out, tok(1 - sell), relay_out, book_out, fee))
+                q(&format!("{} sold {} {} for {} {} ({} from the relay, {} from resting orders); taker fee {}.{}", self.name(*acct), amount, tok(*sell), out, tok(1 - sell), relay_out, book_out, fee, if *stopped > 0 { format!(" The order STOPPED at a liquidation level: {} {} of it did not trade (it gave no limit that covers crossing the level).", stopped, tok(*sell)) } else { String::new() }))
             ),
             Event::Cancelled { acct, hold, size, refund, .. } => {
                 let filled = size - refund;
@@ -293,7 +293,7 @@ impl Recorder {
                 p.band_edge,
                 p.pay_rule,
                 if p.displacer_pays { "goes through only if its account can pay the displacement it causes, else it is refused" } else { "displaces at the batch price (displacement OFF)" },
-                if p.displacer_pays_trades { "ON" } else { "OFF" },
+                if p.displacer_pays_trades { "ON (a trade stops at a liquidation level unless its limit covers the crossing; an order with no limit stops)" } else { "OFF" },
                 p.catch_up_trigger
             )),
             self.frames.join(",\n")

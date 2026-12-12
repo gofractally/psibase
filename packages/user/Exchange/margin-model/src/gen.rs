@@ -117,7 +117,7 @@ fn next_actions_raw(m: &Market, r: &mut Rng) -> Vec<Action> {
         12..=31 => {
             let sell = r.n(2) as usize;
             let amount = if r.chance(8) { part(r, m.res[sell], 100_000, 600_000) } else { part(r, m.res[sell], 100, 50_000) };
-            vec![Action::Trade { acct, sell, amount: amount.max(2), min_out: 0 }]
+            vec![Action::Trade { acct, sell, amount: amount.max(2), min_out: r.n(2) }]
         }
         32..=45 => {
             let hold = r.n(2) as usize;
@@ -183,7 +183,7 @@ fn next_actions_raw(m: &Market, r: &mut Rng) -> Vec<Action> {
             // Push the price and trade back (review r3 C3).
             let sell = r.n(2) as usize;
             let amount = part(r, m.res[sell], 200_000, 900_000);
-            vec![Action::Trade { acct: MALLORY, sell, amount, min_out: 0 }, Action::Trade { acct: MALLORY, sell: 1 - sell, amount: part(r, m.res[1 - sell], 100_000, 500_000), min_out: 0 }]
+            vec![Action::Trade { acct: MALLORY, sell, amount, min_out: 1 }, Action::Trade { acct: MALLORY, sell: 1 - sell, amount: part(r, m.res[1 - sell], 100_000, 500_000), min_out: 1 }]
         }
         98 => {
             // Notice of redemption as a signal, withdrawn later.

@@ -1,0 +1,1 @@
+C3 with an order that gives no limit (or one that does not cover the crossing): of 850,000 base, 814496 trade and 35504 do not; the relay stops at 1814496 / 551118; alice keeps her position; nobody is covered.

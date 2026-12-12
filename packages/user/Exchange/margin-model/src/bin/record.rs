@@ -74,9 +74,10 @@ fn drift() -> String {
     ask(&mut r, DAVE, 5, 30_000);
     for _ in 0..90 {
         r.block(600);
-        r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 2_500, min_out: 0 });
+        // Each sale states a limit (any price), so it may cross a level and pay for it.
+        r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 2_500, min_out: 1 });
     }
-    r.finish("drift", "A slow drift down", "Watch the relay price sink towards the longs' maintenance line: each ratio level is covered, alone, in the block where the line reaches it, and the line then steps away because debt left.")
+    r.finish("drift", "A slow drift down", "Watch the relay price sink towards the longs' maintenance line: each ratio level is covered, alone, by the sale that reaches it; the covered are charged the spot price at that moment and the seller pays what the cover cost above it; the line then steps away because debt left.")
 }
 fn crash() -> String {
     let mut r = market(Params::default());
@@ -85,12 +86,17 @@ fn crash() -> String {
     bid(&mut r, LP, 12, 40_000);
     quiet(&mut r, 6, 600);
     r.block(600);
+    // No limit: the order has priced no crossing in and stops at the first level.
     r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 160_000, min_out: 0 });
+    quiet(&mut r, 3, 600);
+    r.block(600);
+    // The same sale with a limit that covers the crossings.
+    r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 160_000, min_out: 1 });
     quiet(&mut r, 6, 600);
     r.block(600);
-    r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 250_000, min_out: 0 });
+    r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 250_000, min_out: 1 });
     quiet(&mut r, 6, 600);
-    r.finish("crash", "A crash through several ratio levels", "One large sale puts several ratio levels under the line at once: they are covered together as ONE batch at ONE price, bought before the sale from the relay and the resting bids; the seller then trades against what the cover left.")
+    r.finish("crash", "A crash through several ratio levels", "The first large sale gives no limit and STOPS at the first liquidation level (most of it does not trade); the same sale with a limit crosses the levels one after another, each level covered as the sale reaches it at that moment's price, the seller paying each cover's cost above spot.")
 }
 fn band() -> String {
     let mut r = market(Params::default());
@@ -170,11 +176,11 @@ fn attack(id: &str, pays_trades: bool) -> String {
             r.act(Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
             r.block(60);
             let q0 = r.m.wallet[MALLORY][QUOTE];
-            r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
+            r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 1 });
             let got = r.m.wallet[MALLORY][QUOTE] - q0;
             r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: got, min_out: 0 });
             r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: 100_000, min_out: 0 });
-            r.finish(id, "Attack: push the price and trade back (review r3 C3)", "Alice holds five times her debt; mallory's huge sale would still put her under, so she is covered first at the batch price and mallory buys back the difference: with displacement OFF for trades (the default) this pays mallory about 11% of alice's debt.")
+            r.finish(id, "Attack: push the price and trade back (review r3 C3)", "Alice holds five times her debt. Mallory's huge sale (with a limit) reaches her level far below the opening price; alice is charged the spot price AT THAT MOMENT, which mallory's own sale has made, and mallory buys the base back cheaply: under this default (the author's proposal, not confirmed) the push pays mallory 229,000 on alice's 100,000 of debt; charged at the price before the trade began it pays nothing.")
         }
     }
 }

@@ -318,6 +318,7 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
                         "interest" => "S2-loss-at-virtual-time-liquidation",
                         "redemption" => "S2-loss-at-redemption",
                         "trade" => "S2-loss-in-trade-batch",
+                        "cascade" => "S2-loss-in-cascade",
                         _ => "S2-loss-in-displacement",
                     };
                     f.soft.push((name, format!("{} batch on {} debt {}: sold {}, collateral short {}, debt written off {}", b.cause, tok(b.side), b.bought + b.written_off, b.sold, short, b.written_off)));

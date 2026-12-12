@@ -55,6 +55,23 @@ pub enum PlanSearch {
     BestFirst,
 }
 
+/// Who pays for the part of a minimum cover that the taker's price move calls for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartialPay {
+    /// The covered pay the spot price when the trade reached their level;
+    /// the taker pays what the cover cost above it.
+    TriggerPrice,
+    /// The covered pay the curve price of their own cover; the taker pays nothing extra.
+    CurvePrice,
+}
+
+/// The spot price charged to the positions a trade displaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TradeSpot {
+    AtLevel,
+    AtStart,
+}
+
 /// The catch-up over a gap (section 8, owner): interest runs until the
 /// level that is worst off reaches "the cap"; that level is liquidated at
 /// that virtual time, and the rest go on accruing. What "the cap" is:
@@ -158,8 +175,23 @@ pub struct Params {
     /// In a displacement the fee on the cover is part of what the displacer
     /// pays (the author's reading). False: the displaced bear it.
     pub displacer_pays_cover_fee: bool,
-    /// The same for a trade that causes covers.
+    /// Displacement for trades (owner, note section 0a item 4): a taker
+    /// order fills up to a liquidation level and stops; it crosses only if
+    /// its limit price covers the crossing, which it then pays. False is
+    /// kept as a negative test (review r3 C3 then pays 11,112).
     pub displacer_pays_trades: bool,
+    /// Which spot the positions a trade displaces are charged: the price
+    /// when the trade reaches their level (the author's proposal, not
+    /// confirmed) or the price before the trade began.
+    pub trade_spot: TradeSpot,
+    /// Partial liquidation by MINIMUM COVER (the owner's direction, not
+    /// decided; note section 0a). Off: a level is always covered whole.
+    pub partial_cover: bool,
+    /// With minimum cover, who pays for the taker's side of a cover.
+    pub partial_pay: PartialPay,
+    /// Whether an order with no limit crosses liquidation levels as if its
+    /// limit were unbounded. False: it stops at the first level.
+    pub market_order_crosses: bool,
 }
 
 impl Default for Params {
@@ -198,7 +230,11 @@ impl Default for Params {
             fee_in_bounds: true,
             displacer_pays: true,
             displacer_pays_cover_fee: true,
-            displacer_pays_trades: false,
+            displacer_pays_trades: true,
+            trade_spot: TradeSpot::AtLevel,
+            market_order_crosses: false,
+            partial_cover: false,
+            partial_pay: PartialPay::TriggerPrice,
         }
     }
 }

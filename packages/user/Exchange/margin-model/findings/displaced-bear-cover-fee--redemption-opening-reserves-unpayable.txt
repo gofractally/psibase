@@ -1,0 +1,46 @@
+# setting: displaced-bear-cover-fee
+# property: redemption-opening-reserves-unpayable
+# found: the reserves after the covers could not pay a share of the opening reserves
+# start: gen::start(params, seed 0)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: false, displacer_pays_trades: true, trade_spot: AtLevel, market_order_crosses: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 0
+equity 2 3297748
+equity 2 5465859
+equity 3 7316486
+post 4 base 138 3505645
+post 2 base 141 4166420
+redeem 0 7605826
+equity 2 8383659
+trade 2 quote 72928396 1
+trade 3 base 1326345 1
+equity 2 16222625
+post 4 base 139 4513976
+trade 1 quote 2532284 0
+trade 4 quote 10100974 1
+redeem 2 9994651
+borrow 3 base 2555334 218
+redeem 2 11906163
+block 6827
+trade 2 base 1747355 1
+block 5208
+post 2 base 142 6278664
+block 68400
+block 7521
+borrow 4 base 3149224 196
+equity 3 7363983
+equity 2 16943240
+redeem 0 1696502
+trade 4 quote 13047635 0
+trade 2 quote 15676014 1
+trade 1 base 2087957 1
+trade 1 quote 18602410 0
+shares 3 2 9756284
+borrow 1 base 1377602 244
+equity 2 16406723
+borrow 1 base 2133351 222
+redeem 0 1589390
+redeem 2 54495457
+trade 4 quote 10364687 0
+block 864000
+trade 3 base 4093702 1

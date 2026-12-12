@@ -82,7 +82,7 @@ fn random_sequences_hold_every_property() {
             let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
             let refused = soft.get("cancel-refused-maker-cannot-pay-displacement").map_or(0, |e| e.0);
             verdict = format!(
-                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement; displacement for trades OFF): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
+                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             );

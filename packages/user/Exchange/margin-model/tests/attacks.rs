@@ -6,7 +6,7 @@
 //! so they compare with the reviews' own, and again at the default fee.
 use exchange_margin_model::check::invariants;
 use exchange_margin_model::model::*;
-use exchange_margin_model::params::{BandEdge, Params, PayRule};
+use exchange_margin_model::params::{BandEdge, Params, PayRule, TradeSpot};
 use std::fmt::Write;
 
 const LP: Acct = 0;
@@ -62,7 +62,8 @@ fn attack_c3(p: Params) -> ([i64; 2], [i64; 2], Batch) {
     let mut m = market(p);
     run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
     let q0 = m.wallet[MALLORY][QUOTE];
-    run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
+    // Her push states a limit (any price at all), so it may cross alice's level.
+    run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 1 });
     let b = batch(&m).expect("the push covers alice");
     let got = m.wallet[MALLORY][QUOTE] - q0;
     run(&mut m, Action::Trade { acct: MALLORY, sell: QUOTE, amount: got, min_out: 0 });
@@ -77,24 +78,25 @@ fn three_attacks_under_each_switch() {
         [("2d borrow raises the bound", attack_2d), ("B1 borrow then cancel own band order", attack_b1), ("C3 push the price and trade back", attack_c3)];
     for fee in [0u64, Params::default().taker_fee_ppm] {
         writeln!(out, "taker fee {} ppm; relay 1,000,000 / 1,000,000; alice owes 100,000 quote; she keeps the 100,000 she borrowed", fee).unwrap();
+        writeln!(out, "trades column: displacement for trades ON with the displaced charged the spot when the trade reaches their LEVEL (default), ON with the spot at the trade's START, or OFF").unwrap();
         writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8}", "attack", "withdraw/", "trades", "mallory", "mallory", "alice", "alice", "cover", "alice", "mallory").unwrap();
         writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8}", "", "cancel", "", "base", "quote", "base", "quote", "cost", "charged", "paid").unwrap();
         for (name, f) in attacks {
             for dp in [true, false] {
-                for dpt in [false, true] {
-                    let p = Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, displacer_pays: dp, displacer_pays_trades: dpt, ..Params::default() };
+                for (dpt, spot, trades) in [(true, TradeSpot::AtLevel, "level"), (true, TradeSpot::AtStart, "start"), (false, TradeSpot::AtLevel, "OFF")] {
+                    let p = Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, displacer_pays: dp, displacer_pays_trades: dpt, trade_spot: spot, ..Params::default() };
                     let (mal, alice, b) = f(p);
                     let on = |v: bool| if v { "ON" } else { "OFF" };
                     // S5: valued at the opening spot (1 quote per base), with no position or order left open.
                     let gain = mal[0] + mal[1];
-                    writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8} | mallory {:>+7} alice {:>+7} at opening spot{}", name, on(dp), on(dpt), mal[0], mal[1], alice[0], alice[1], b.sold, b.charged, b.displacer_paid, gain, alice[0] + alice[1], if gain > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }).unwrap();
+                    writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8} | mallory {:>+7} alice {:>+7} at opening spot{}", name, on(dp), trades, mal[0], mal[1], alice[0], alice[1], b.sold, b.charged, b.displacer_paid, gain, alice[0] + alice[1], if gain > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }).unwrap();
                     // Alice never pays more than the cover cost; under displacement, spot.
                     assert!(b.charged <= b.sold + 1);
                     // The negative tests: with displacement off the attack still pays.
                     if fee == 0 && ((name.starts_with("B1") && !dp) || (name.starts_with("C3") && !dpt)) {
                         assert_eq!(gain, 11_112, "{name} must still show its gain with displacement off");
                     }
-                    if b.displacer.is_some() && fee == 0 {
+                    if b.displacer.is_some() && fee == 0 && (spot == TradeSpot::AtStart || !name.starts_with("C3")) {
                         assert_eq!(b.charged, 100_000, "displaced: charged spot, one base per quote");
                         // Forcing the cover and trading back gains nothing.
                         assert!(mal[0] <= 0 || mal[1] < 0 && (mal[0] as i128) <= -(mal[1] as i128), "{name}: {mal:?}");
@@ -202,4 +204,29 @@ fn band_and_own_order_attacks() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("attacks-more.txt"), &out).unwrap();
+}
+
+/// An order with no limit has priced no crossing in: it fills up to the
+/// liquidation level and stops there. Mallory's push covers nobody.
+#[test]
+fn c3_a_push_with_no_limit_stops_at_the_level() {
+    let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::default() });
+    run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
+    run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
+    assert!(batch(&m).is_none() && m.debt[QUOTE].pos[ALICE].is_some());
+    let stopped = m.events.iter().find_map(|e| if let Event::Trade { stopped, amount, .. } = e { Some((*stopped, *amount)) } else { None }).unwrap();
+    assert!(stopped.0 > 0 && stopped.0 + stopped.1 == 850_000, "{stopped:?}");
+    // One more atom would put alice under: the order stopped exactly there.
+    let mut next = m.clone();
+    next.p.displacer_pays_trades = false;
+    next.apply(&Action::Trade { acct: MALLORY, sell: BASE, amount: 2_000, min_out: 0 }).unwrap();
+    assert!(batch(&next).is_some());
+    // A limit that does not cover the crossing stops at the same place.
+    let mut m2 = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::default() });
+    run(&mut m2, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
+    run(&mut m2, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 440_000 });
+    assert!(batch(&m2).is_none() && m2.res == m.res);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("attacks-no-limit.txt"), format!("C3 with an order that gives no limit (or one that does not cover the crossing): of 850,000 base, {} trade and {} do not; the relay stops at {} / {}; alice keeps her position; nobody is covered.\n", stopped.1, stopped.0, m.res[0], m.res[1])).unwrap();
 }
