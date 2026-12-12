@@ -46,6 +46,7 @@ import {
 } from "./device";
 import { derHex, parsePrivateKey, signWith } from "./imported-key";
 import { pushSignedToBlock } from "./owner-tx";
+import { OutOfTime, sendPrepared } from "./prepared";
 import {
     type AccountKeys,
     type Unlocked,
@@ -740,6 +741,16 @@ export const runAccountStep = async (ctx: PageContext) => {
         }
     };
 
+    // THE SPONSOR'S TRANSACTION IS SENT AT ONCE (prepared.ts): it is good
+    // for eight seconds from the node's head block, and a provider sign-in
+    // earns exactly one. Between the service's answer and the push there is
+    // nothing a person does and no other request. One that was too slow all
+    // the same is asked for again once; the service has no second to give
+    // for the same sign-in, so the visitor is then told this, and signs in
+    // with the provider again.
+    const lateRelease = (name: string) =>
+        `${name} was not released: the request took too long to reach the network. Nothing was changed. Sign in once more the way you did when you created the account.`;
+
     const describe = (record: ChainRecord) =>
         record.state === "frozen"
             ? "is frozen"
@@ -820,12 +831,18 @@ export const runAccountStep = async (ctx: PageContext) => {
                 // new even under the passkey it had before.
                 const keys = await accountKeys(unlocked, name, record.owner.seq + 1n, 0n);
                 ctx.working("Releasing " + name, "Installing your new keys");
-                const reply = await api<{ transaction: string }>("/partner/unfreeze", {
-                    account: name,
-                    owner: keys.owner,
-                    active: keys.active,
-                });
-                await pushPreparedToBlock(transact, reply.transaction);
+                await sendPrepared(
+                    async () =>
+                        (
+                            await api<{ transaction: string }>("/partner/unfreeze", {
+                                account: name,
+                                owner: keys.owner,
+                                active: keys.active,
+                            })
+                        ).transaction,
+                    (hex) => pushPreparedToBlock(transact, hex),
+                    lateRelease(name),
+                );
                 await untilVisible(name, keys.owner.key);
                 await settle(unlocked, name, keys);
                 return;
@@ -833,14 +850,31 @@ export const runAccountStep = async (ctx: PageContext) => {
 
             // Paused: confirm the change that is waiting, or just end the pause.
             ctx.working("Releasing " + name);
-            const reply = await api<{ transaction: string }>(
-                record.pending ? "/partner/confirm" : "/partner/end-pause",
-                { account: name },
+            await sendPrepared(
+                async () =>
+                    (
+                        await api<{ transaction: string }>(
+                            record.pending ? "/partner/confirm" : "/partner/end-pause",
+                            { account: name },
+                        )
+                    ).transaction,
+                (hex) => pushPreparedToBlock(transact, hex),
+                lateRelease(name),
             );
-            await pushPreparedToBlock(transact, reply.transaction);
             await new Promise((r) => setTimeout(r, 1500));
             await recover(name, false);
         } catch (e) {
+            if (e instanceof OutOfTime) {
+                // The sponsor's transaction did not reach a block inside its
+                // window, and the provider sign-in that earned it is used up:
+                // the account is as it was. The ways to sign in again are
+                // shown, with why.
+                unlocked?.wipe();
+                unlocked = undefined;
+                await recover(name, false);
+                notice(e.message);
+                return;
+            }
             showRecoverName();
             report(e);
         } finally {
