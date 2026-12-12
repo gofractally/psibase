@@ -3678,3 +3678,180 @@ TEST_CASE("storage billing vectors: the node counts a row of every size as the f
    // limits (up to 8 MiB)
    CHECK(counted == 312);
 }
+
+namespace
+{
+   // ConfigRow as it was under the rule before gofractally/psibase#2509:
+   // today's members, and after them the two optional numbers of
+   // gofractally/psibase#2437.
+   struct ConfigRowWithStorageNumbers
+   {
+      uint32_t                maxKeySize       = 128;
+      uint32_t                maxValueSize     = 8 << 20;
+      uint32_t                maxBlockSize     = 4 << 20;
+      uint32_t                maxUiEvents      = 8192;
+      uint32_t                maxHistoryEvents = 57344;
+      std::optional<uint32_t> maxCallDepth;
+      std::optional<uint32_t> maxServicesPerTransaction;
+      std::optional<uint32_t> storageRowOverhead;
+      std::optional<uint32_t> storageMinObject;
+      PSIO_REFLECT(ConfigRowWithStorageNumbers,
+                   maxKeySize,
+                   maxValueSize,
+                   maxBlockSize,
+                   maxUiEvents,
+                   maxHistoryEvents,
+                   maxCallDepth,
+                   maxServicesPerTransaction,
+                   storageRowOverhead,
+                   storageMinObject)
+   };
+   std::string hexOf(std::span<const char> bytes)
+   {
+      std::string result;
+      for (unsigned char c : bytes)
+      {
+         result += "0123456789abcdef"[c >> 4];
+         result += "0123456789abcdef"[c & 15];
+      }
+      return result;
+   }
+}  // namespace
+
+// gofractally/psibase#2509, doc/consensus/storage-billing.md "What is gone":
+// ConfigRow has no storageRowOverhead and no storageMinObject. A row that
+// still carries one of them is not converted by anything. It is refused
+// where a row is written, by the check of the row's form, and where it is
+// already in the store it is read with that member skipped and THE REST OF
+// THE ROW IS USED: an execution that starts on it has the stored limits.
+// The bytes are those the row of the rule before packed to (the same bytes
+// are in the Rust node's test).
+TEST_CASE("a config row with a storage number of the rule before: refused when written, "
+          "read without it",
+          "[storage-billing]")
+{
+   using psibase::ConfigRow;
+   struct Case
+   {
+      const char*                 name;
+      ConfigRowWithStorageNumbers before;
+      const char*                 pssz;
+   };
+   const Case cases[] = {
+       {"storageRowOverhead alone",
+        {.storageRowOverhead = 64},
+        "178000000000008000000040000020000000e0000017171740000000"},
+       {"storageMinObject alone",
+        {.storageMinObject = 256},
+        "188000000000008000000040000020000000e000001818181800010000"},
+       {"both, at what they were when not set",
+        {.storageRowOverhead = 128, .storageMinObject = 128},
+        "188000000000008000000040000020000000e000001818181c8000000080000000"},
+       {"every member set",
+        {1, 2, 3, 4, 5, 9, 17, 1000, 500},
+        "180100000002000000030000000400000005000000181c20240900000011000000e8030000f4010000"},
+   };
+   for (const auto& item : cases)
+   {
+      INFO(item.name);
+      const auto bytes = psio::to_pssz(item.before);
+      CHECK(hexOf(bytes) == item.pssz);
+      // What the row is without the two numbers
+      const ConfigRow without{item.before.maxKeySize,
+                              item.before.maxValueSize,
+                              item.before.maxBlockSize,
+                              item.before.maxUiEvents,
+                              item.before.maxHistoryEvents,
+                              item.before.maxCallDepth,
+                              item.before.maxServicesPerTransaction};
+      CHECK(psio::to_pssz(without) != bytes);
+      CHECK(psio::validate_strict<ConfigRow>(psio::pssz{}, psio::to_pssz(without)).ok());
+
+      // Its form: not a ConfigRow, by the check the node makes of a row
+      // that is written
+      CHECK(!psio::validate_strict<ConfigRow>(psio::pssz{}, bytes).ok());
+
+      TempDirectory artifacts;
+      NativeService fixture{artifacts.path / "modules"};
+      const auto    mode = psibase::DbMode::transaction();
+      const auto    key  = psio::encode(psio::key{}, ConfigRow::key());
+      {
+         psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
+                                                 fixture.trace, mode};
+         auto                        action = fixture.action();
+         psibase::ActionTrace        trace;
+         psibase::ActionContext      context{transaction, action, trace};
+         psibase::NativeFunctions    host{fixture.block.db,
+                                          transaction,
+                                          mode,
+                                          {.codeNum = fixture.service,
+                                           .flags   = psibase::CodeRow::isPrivileged},
+                                          &context};
+         auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
+                                   static_cast<uint32_t>(psibase::KvMode::write));
+         // Written by a service: refused, by the check of the row's form
+         CHECK_THROWS_WITH(host.kvPut(handle, key, bytes),
+                           Catch::Matchers::ContainsSubstring("ConfigRow has invalid format"));
+      }
+      // Written as a row of a state delta: the same check, the same text
+      CHECK_THROWS_WITH(psibase::verifyNativeRowOfDelta(key, bytes),
+                        Catch::Matchers::ContainsSubstring("ConfigRow has invalid format"));
+      // The row without the two numbers passes that check of its form.
+      // (The last case's other members are not ones a chain may have: its
+      // row is refused for its form although its maxBlockSize is refused
+      // too, and without the numbers it is refused for that.)
+      if (item.before.maxBlockSize >= 1024)
+         CHECK_NOTHROW(psibase::verifyNativeRowOfDelta(key, psio::to_pssz(without)));
+      else
+         CHECK_THROWS_WITH(psibase::verifyNativeRowOfDelta(key, psio::to_pssz(without)),
+                           Catch::Matchers::ContainsSubstring("maxBlockSize too small"));
+
+      // Already in the store: read as every execution reads its
+      // configuration, the two numbers skipped and the rest as it is
+      fixture.block.db.kvPutRaw(ConfigRow::db, key, bytes);
+      const auto read = fixture.block.db.kvGetOrDefault<ConfigRow>(ConfigRow::db, ConfigRow::key());
+      CHECK(psio::to_pssz(read) == psio::to_pssz(without));
+      CHECK(read.maxKeySize == item.before.maxKeySize);
+      CHECK(read.maxHistoryEvents == item.before.maxHistoryEvents);
+      CHECK(read.maxCallDepth == item.before.maxCallDepth);
+      CHECK(read.maxServicesPerTransaction == item.before.maxServicesPerTransaction);
+
+      // And the rest of the row is USED. An execution that starts on that
+      // store has the stored limits as its configuration (a stored
+      // maxCallDepth is its limit on calls), and a write in it is held to
+      // the stored maxKeySize.
+      psibase::TransactionContext later{fixture.block, fixture.signedTransaction, fixture.trace,
+                                        mode};
+      CHECK_NOTHROW(fixture.run(later));
+      CHECK(psio::to_pssz(later.config) == psio::to_pssz(without));
+      CHECK(later.config.callDepthLimit() ==
+            item.before.maxCallDepth.value_or(ConfigRow::callDepthCeiling));
+      CHECK(later.config.servicesLimit() == item.before.maxServicesPerTransaction.value_or(
+                                                ConfigRow::defaultServicesPerTransaction));
+      auto                     action = fixture.action();
+      psibase::ActionTrace     trace;
+      psibase::ActionContext   context{later, action, trace};
+      psibase::NativeFunctions host{fixture.block.db,
+                                    later,
+                                    mode,
+                                    {.codeNum = fixture.service,
+                                     .flags   = psibase::CodeRow::isPrivileged},
+                                    &context};
+      auto service = host.kvOpen(static_cast<uint32_t>(psibase::DbId::service), {},
+                                 static_cast<uint32_t>(psibase::KvMode::write));
+      // A key of two bytes: over the last case's stored maxKeySize (1),
+      // under the others' (128)
+      if (item.before.maxKeySize < 2)
+         CHECK_THROWS_WITH(host.kvPut(service, std::string_view{"ab"}, std::vector<char>{}),
+                           Catch::Matchers::ContainsSubstring("key is too big"));
+      else
+         CHECK_NOTHROW(host.kvPut(service, std::string_view{"ab"}, std::vector<char>{}));
+   }
+
+   // A row of the rule before that set neither is the row of today, byte
+   // for byte: nothing tells them apart, and it is taken.
+   CHECK(psio::to_pssz(ConfigRowWithStorageNumbers{}) == psio::to_pssz(ConfigRow{}));
+   CHECK(hexOf(psio::to_pssz(ConfigRow{})) == "148000000000008000000040000020000000e00000");
+   CHECK(psio::to_pssz(ConfigRowWithStorageNumbers{1, 2, 3, 4, 5, 9, 17}) ==
+         psio::to_pssz(ConfigRow{1, 2, 3, 4, 5, 9, 17}));
+}
