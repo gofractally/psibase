@@ -119,7 +119,7 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     flags.push_str("--cfg=");
     flags.push_str(rustc_wrapper::KEY_VERSION);
     command.env(variable, flags);
-    if let Err(e) = rustc_wrapper::wrap_service_build(command, PACKAGE_TABLE.get().map(|p| p.as_path())) {
+    if let Err(e) = rustc_wrapper::wrap_service_build(command, package_table()) {
         println!(
             "{:}: cannot set cargo-psibase as the rustc wrapper: {e}",
             style("error").bold().red()
@@ -128,9 +128,32 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     }
 }
 
-/// The table of the build's packages for the rustc wrapper
-/// (`rustc_wrapper::write_package_table`), from `cargo metadata`. Written
-/// once, when the workspace is known.
+/// What goes into the table of the build's packages for the rustc wrapper
+/// (`rustc_wrapper::write_package_table`), from `cargo metadata`. Noted
+/// once, when the workspace is known; nothing is written then.
+struct PackageTableInputs {
+    target_dir: PathBuf,
+    workspace_root: PathBuf,
+    packages: Vec<(String, PathBuf)>,
+}
+
+impl PackageTableInputs {
+    fn write(&self) -> Result<PathBuf, Error> {
+        rustc_wrapper::write_package_table(&self.target_dir, &self.workspace_root, &self.packages)
+            .with_context(|| {
+                format!(
+                    "Failed to write the table of packages in the target directory {}",
+                    self.target_dir.display()
+                )
+            })
+    }
+}
+
+static PACKAGE_TABLE_INPUTS: std::sync::OnceLock<PackageTableInputs> = std::sync::OnceLock::new();
+
+/// The table itself: written into the target directory by the first cargo
+/// call that builds services (`package_table`), and by nothing else, so
+/// that a command or a run that builds nothing writes nothing there.
 static PACKAGE_TABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// No directory above the workspace is looked at or named: the common
@@ -140,21 +163,36 @@ static PACKAGE_TABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// its name and version alone, a path package inside by its place in the
 /// workspace. So a checkout, an archive without a `.git`, and a service
 /// in a repository of its own beside the SDK all give the same names.
-fn note_build_packages(metadata: &Metadata, target_dir: &Path) -> Result<(), Error> {
+fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableInputs {
     let workspace_root = metadata.workspace_root.as_std_path();
-    let mut table = Vec::new();
+    let mut packages = Vec::new();
     for package in &metadata.packages {
         let Some(dir) = package.manifest_path.parent().map(|dir| dir.as_std_path()) else {
             continue;
         };
         let source = package.source.as_ref().map(|source| source.repr.as_str());
         let identity = rustc_wrapper::package_identity(workspace_root, dir, source);
-        table.push((identity, dir.to_path_buf()));
+        packages.push((identity, dir.to_path_buf()));
     }
-    let table = rustc_wrapper::write_package_table(target_dir, workspace_root, &table)
-        .with_context(|| format!("Failed to write the package table in {}", target_dir.display()))?;
-    let _ = PACKAGE_TABLE.set(table);
-    Ok(())
+    PackageTableInputs {
+        target_dir: target_dir.to_path_buf(),
+        workspace_root: workspace_root.to_path_buf(),
+        packages,
+    }
+}
+
+/// The table's file, written when it is first asked for. A target
+/// directory that cannot be written to ends the run here, with the reason:
+/// the build that asked could not have written its output either.
+fn package_table() -> Option<&'static Path> {
+    let inputs = PACKAGE_TABLE_INPUTS.get()?;
+    Some(PACKAGE_TABLE.get_or_init(|| match inputs.write() {
+        Ok(table) => table,
+        Err(e) => {
+            println!("{:}: {:?}", style("error").bold().red(), e);
+            exit_with_notices(1)
+        }
+    }))
 }
 
 /// What the rustc wrapper left beside the crates this run's builds used:
@@ -1501,12 +1539,12 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
-    note_build_packages(
+    let _ = PACKAGE_TABLE_INPUTS.set(package_table_inputs(
         &metadata,
         args.target_dir
             .as_deref()
             .unwrap_or(metadata.target_directory.as_std_path()),
-    )?;
+    ));
 
     match &args.command {
         Command::Build {} => {
@@ -1601,6 +1639,40 @@ mod tests {
             built[0].len(),
             SERVICE_POLYFILL.len()
         );
+    }
+
+    #[test]
+    fn the_table_of_packages_is_written_only_when_a_build_asks() {
+        // What every command does when it starts: read `cargo metadata`
+        // (this workspace's, here) and note what the table will hold. The
+        // target directory may be one that cannot be written to, or is
+        // not there at all.
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .manifest_path(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+            .other_options(vec!["--offline".to_string()])
+            .exec()
+            .unwrap();
+        let top = tempfile::tempdir().unwrap();
+        let target = top.path().join("no/such/target");
+        let inputs = package_table_inputs(&metadata, &target);
+        assert!(inputs.packages.len() > 1);
+        assert!(!top.path().join("no").exists(), "noting the packages wrote something");
+
+        // A build asks: the table is written, with this package in it.
+        let table = inputs.write().unwrap();
+        assert!(table.starts_with(target.canonicalize().unwrap()));
+        let text = fs::read_to_string(&table).unwrap();
+        assert!(text.contains(&format!(
+            "\t{}\n",
+            Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap().display()
+        )));
+
+        // Where it cannot be written the build that asked is told why.
+        let blocked = top.path().join("a-file");
+        fs::write(&blocked, "").unwrap();
+        let inputs = package_table_inputs(&metadata, &blocked.join("target"));
+        let error = format!("{:?}", inputs.write().unwrap_err());
+        assert!(error.contains("table of packages") && error.contains("a-file"), "{error}");
     }
 
     #[test]
