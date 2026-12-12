@@ -393,20 +393,28 @@ fn a_payer_is_told_what_each_transaction_cost(chain: Chain) -> Result<(), psibas
     let buffer = crate::tables::tables::BufferConfig { threshold_percent: 0, capacity: 0 };
     Wrapper::push_from(&chain, alice).conf_buffer(Some(buffer)).get()?;
     let wrote = billing_events(&chain).ui[0].1;
-    assert_eq!((wrote.disk_bytes, wrote.disk_added), (256, 256), "{wrote:?}");
+    // (Her row of settings: a key of 19 bytes and a value of 18, and so
+    // 37 + 12 + 5.)
+    let settings = super::helpers::table_row_bytes::<_, crate::tables::tables::UserSettingsTable>(
+        &chain,
+        &crate::tables::tables::UserSettings { user: alice, auto_fill_threshold_percent: 0, buffer_capacity: 0 },
+    );
+    assert_eq!(settings, 54);
+    let row = settings as u64;
+    assert_eq!((wrote.disk_bytes, wrote.disk_added), (settings, row), "{wrote:?}");
     assert!(wrote.disk_cost > 0);
     // WHAT IT DID TO HER DISK is in the same record, and her disk after
-    // it: 256 bytes from the market, at the curve's price (no surge on a
+    // it: the row's bytes from the market, at the curve's price (no surge on a
     // quiet chain), now bytes she has paid for.
-    assert_eq!((wrote.disk_from_market, wrote.disk_from_reserve, wrote.disk_freed), (256, 0, 0), "{wrote:?}");
+    assert_eq!((wrote.disk_from_market, wrote.disk_from_reserve, wrote.disk_freed), (row, 0, 0), "{wrote:?}");
     assert_eq!((wrote.disk_curve as i64, wrote.disk_surge), (wrote.disk_cost, 0));
-    assert_eq!((wrote.reserved, wrote.paid, wrote.cost_basis, wrote.cost_in_use), (0, 256, 0, wrote.disk_curve));
+    assert_eq!((wrote.reserved, wrote.paid, wrote.cost_basis, wrote.cost_in_use), (0, row, 0, wrote.disk_curve));
     Wrapper::push_from(&chain, alice).conf_buffer(None).get()?;
     let freed = billing_events(&chain).ui[0].1;
-    assert_eq!((freed.disk_bytes, freed.disk_removed), (-256, 256), "{freed:?}");
+    assert_eq!((freed.disk_bytes, freed.disk_removed), (-settings, row), "{freed:?}");
     assert_eq!(freed.disk_cost, 0);
-    assert_eq!((freed.disk_freed, freed.disk_from_market, freed.disk_pooled), (256, 0, 0), "{freed:?}");
-    assert_eq!((freed.reserved, freed.paid, freed.cost_basis, freed.cost_in_use), (256, 0, wrote.disk_curve, 0));
+    assert_eq!((freed.disk_freed, freed.disk_from_market, freed.disk_pooled), (row, 0, 0), "{freed:?}");
+    assert_eq!((freed.reserved, freed.paid, freed.cost_basis, freed.cost_in_use), (row, 0, wrote.disk_curve, 0));
     // She stores a large row, and then removes it: the removal costs her
     // its bytes and its time, and her credit falls by that.
     let stored = super::helpers::store(&chain, alice, 1, 4096);

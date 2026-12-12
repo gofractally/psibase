@@ -4,7 +4,9 @@
 //!
 //! The test service `t-storage` (the package TestStorage) writes and
 //! removes rows of sizes the tests name. A row with a stored key of 20
-//! bytes and a value of `v` is billed `148 + v` (256 at the least).
+//! bytes and a value of `v` is billed what the node counts it as
+//! (`psibase::storage_cost(20, v)`, gofractally/psibase#2509): `156 + v`
+//! from 159 bytes of value up, less below (a row of no value is 33).
 //!
 //! Every expectation is computed from the rows as they were read at the
 //! start of the transaction's block, with the service's own arithmetic
@@ -34,9 +36,8 @@ pub(super) const ALICE: AccountNumber = account!("alice");
 pub(super) const BOB: AccountNumber = account!("bob");
 
 /// Billed bytes of a row of the test service with a value of `value` bytes.
-pub(super) const fn row(value: u32) -> u64 {
-    let size = 148 + value as u64;
-    if size < 256 { 256 } else { size }
+pub(super) fn row(value: u32) -> u64 {
+    psibase::storage_cost(20, value as u64)
 }
 
 pub(super) fn put(who: AccountNumber, id: u8, value: u32) -> Action {
@@ -771,23 +772,26 @@ fn pool_division_rounds_against_the_accounts(chain: Chain) -> Result<(), psibase
     assert_eq!(divide(5, 10), FIGURE_ONE / 2);
     assert_eq!(divide(7, 0), 0);
 
-    // On a chain: three accounts with 256, 512 and 5148 bytes paid for; a
-    // fourth removes a row of 256.
+    // On a chain: three accounts with one small row, two of them and one
+    // of 5000 bytes of value paid for (33, 66 and 5156 bytes); a fourth
+    // removes a small row.
     let (c, d) = (account!("carol"), account!("dave"));
     let token = setup_with(&chain, &[ALICE, BOB, c, d], 20_000_0000);
     run(&chain, vec![put(ALICE, 1, 0)]);
     run(&chain, vec![put(BOB, 2, 0), put(BOB, 3, 0)]);
     run(&chain, vec![put(c, 4, 5000)]);
     run(&chain, vec![remove(d, 1)]);
-    let total = 256 + 512 + 5148u64;
+    let small = row(0);
+    assert_eq!((small, row(5000)), (33, 5156));
+    let total = small + 2 * small + row(5000);
     let shares = [per(&chain, ALICE).1, per(&chain, BOB).1, per(&chain, c).1];
-    let exact = [256.0 * 256.0 / total as f64, 256.0 * 512.0 / total as f64, 256.0 * 5148.0 / total as f64];
+    let exact = [small, 2 * small, row(5000)].map(|paid| (small * paid) as f64 / total as f64);
     let held = pool(&chain);
-    println!("POOL ROUNDING: 256 bytes among {total} paid for: accrued {shares:?} (exactly {exact:.3?}); {} of the pool's {} bytes are no account's", 256 - shares.iter().sum::<u64>(), held.bytes);
+    println!("POOL ROUNDING: {small} bytes among {total} paid for: accrued {shares:?} (exactly {exact:.3?}); {} of the pool's {} bytes are no account's", small - shares.iter().sum::<u64>(), held.bytes);
     for (share, exact) in shares.iter().zip(exact) {
         assert!((*share as f64) <= exact && exact - (*share as f64) < 1.0);
     }
-    assert!(shares.iter().sum::<u64>() <= 256);
+    assert!(shares.iter().sum::<u64>() <= small);
     assert_eq!(per(&chain, d), (0, 0, 0));
     sound("pool rounding", &chain, token);
     Ok(())

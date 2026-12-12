@@ -74,7 +74,8 @@ fn what_a_speculator_gets(chain: Chain) -> Result<(), psibase::Error> {
     let (carol, dave) = (account!("carol"), account!("dave"));
     let token = market(&chain, &[ALICE, BOB, carol, dave]);
     let n = 50_000u64;
-    let value = (n - 148) as u32;
+    let value = (n - 156) as u32;
+    assert_eq!(row(value), n);
 
     let p0 = pricing(&chain).spot();
     let mut reserve_in = Vec::new();

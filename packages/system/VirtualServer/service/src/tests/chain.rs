@@ -353,6 +353,7 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     setup_enable_billing(&chain, token)?;
 
     let disk_before = get_disk_state(&chain);
+    let records_before = super::helpers::transaction_record_rows(&chain);
 
     // finish_block triggers system writes (startBlock) with no payer.
     // Even while billing is enabled, these move the bytes left and the
@@ -361,19 +362,29 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
 
     let disk_after = get_disk_state(&chain);
 
-    // Exactly 256 bytes freed: one row of transact's records of applied
-    // transactions (the row of a second that has passed, gofractally/psibase#2475),
-    // small and so billed the least a row is (gofractally/psibase#2437).
+    // What is freed is transact's records of applied transactions: the
+    // row of each second that has passed is removed
+    // (gofractally/psibase#2475), and counted what the node counted it as
+    // when it was written, which is by how many transactions it lists
+    // (gofractally/psibase#2509: 59 for one, 67 for two; there is no one
+    // figure of a small row). Nothing else of the system's moved.
+    let records_after = super::helpers::transaction_record_rows(&chain);
+    let gone: Vec<_> = records_before.iter().filter(|row| !records_after.contains(row)).cloned().collect();
+    let new: Vec<_> = records_after.iter().filter(|row| !records_before.contains(row)).cloned().collect();
+    println!("startBlock: rows of transaction records removed {:?}, written {:?} (sizes of value)",
+        gone.iter().map(|row| row.1).collect::<Vec<_>>(), new.iter().map(|row| row.1).collect::<Vec<_>>());
+    assert!(!gone.is_empty(), "a second passed");
+    let records_freed = (super::helpers::rows_bytes(&records_before) - super::helpers::rows_bytes(&records_after)) as i128;
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
     assert_eq!(
-        freed_bytes, 256,
-        "Expected exactly 256 bytes freed by startBlock system writes, got {}",
+        freed_bytes, records_freed,
+        "Expected the rows of transaction records freed by startBlock system writes, got {}",
         freed_bytes,
     );
-    assert_eq!(disk_before.unpaid - disk_after.unpaid, 256, "such a byte freed again moves the count the other way");
+    assert_eq!((disk_before.unpaid - disk_after.unpaid) as i128, records_freed, "such a byte freed again moves the count the other way");
     assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
-    // (256 bytes of 499 GB: under a unit of the price per MB.)
+    // (A few hundred bytes of 499 GB: under a unit of the price per MB.)
     assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
 
     chain.finish_block();
@@ -428,7 +439,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     // the transaction's end, not as part of what the system stored while
     // it ran.)
     assert_eq!(enabling, Vec::<i64>::new());
-    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 257); // (one byte over the least row, since `inviter2`)
+    assert_eq!(row_bytes(PRODUCER_ACCOUNT), 206); // (a key of 19 bytes and a value of 110: 129 + 12 + 65)
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, alice, 1_000_0000).get()?;
     buy_fuel(&chain, token, PRODUCER_ACCOUNT, FEES, 1_000_0000).get()?;
 
@@ -545,7 +556,10 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         let vserver = Wrapper::push_from(&chain, PRODUCER_ACCOUNT);
         Ok(vserver.get_disk_cost(bytes).get()?.value + vserver.get_cpu_cost(1).get()?.value)
     };
-    let mut guess = quote(92)?;
+    // (What the token service's rows are billed as, in all: the escrow's
+    // row is the one that goes when a reserve's escrow is taken whole.)
+    let tokens_rows_bytes = || super::helpers::rows_bytes(&super::helpers::rows_under(&chain, &psio::to_key(&Tokens::SERVICE)));
+    let mut guess = quote(super::helpers::TRANSACTION_RECORD as u64)?;
     let mut emptied = None;
     for _ in 0..30 {
         Wrapper::push_from(&chain, alice)
@@ -553,6 +567,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
             .get()?;
         assert!(reserve_row(&chain, alice, "games").is_none());
         top_up(guess)?;
+        let tokens_rows = tokens_rows_bytes();
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
             assert_error(billed, "alice.games has insufficient resource balance");
@@ -565,21 +580,33 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
         let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
-            emptied = Some((system_writes(&billed.trace), super::helpers::stored_after(&billed.trace)));
+            emptied = Some((system_writes(&billed.trace), super::helpers::stored_after(&billed.trace), tokens_rows - tokens_rows_bytes()));
             break;
         }
         guess -= left;
     }
-    let (writes, after) = emptied.expect("no transaction took exactly what the reserve held");
-    println!("system writes, reserve used up: {writes:?}, after settlement {after}");
+    let (writes, after, escrow_row) = emptied.expect("no transaction took exactly what the reserve held");
+    // What the reserve's row of fuel is billed as (it is not there now).
+    let credit_row = super::helpers::table_row_bytes::<_, crate::tables::tables::CreditTable>(
+        &chain,
+        &crate::tables::tables::Credit {
+            account: alice,
+            reserve: psibase::services::virtual_server::res_sub_tag("games"),
+            credit: 0,
+        },
+    );
+    println!("system writes, reserve used up: {writes:?}, after settlement {after}; the reserve's row is {credit_row} billed bytes, its escrow's row in tokens {escrow_row}");
+    assert!(credit_row > 0 && escrow_row > 0);
     // Its credit row written and its escrow's row freed by the transfer
     // that took it, both on the system's account while the transaction
-    // ran: a row each of the least cost, no net. And the credit row freed
-    // again at settlement, which `Transact` tells for the capacity curve
-    // after it (gofractally/psibase#2437: it was three notices of a
-    // write, +, - and -).
-    assert_eq!(writes, Vec::<i64>::new());
-    assert_eq!(after, -256);
+    // ran: the net is the difference of the two rows' figures (they were
+    // a row each of one least cost, and no net, before
+    // gofractally/psibase#2509). And the credit row freed again at
+    // settlement, which `Transact` tells for the capacity curve after it
+    // (gofractally/psibase#2437: it was three notices of a write, +, -
+    // and -).
+    assert_eq!(writes, vec![credit_row - escrow_row]);
+    assert_eq!(after, -credit_row);
     assert!(reserve_row(&chain, alice, "games").is_none(), "an empty reserve kept its row");
 
     // The next deposit opens it again, paid for by whoever makes it.
@@ -803,11 +830,11 @@ fn disk_consumed(chain: &psibase::Chain) -> u64 {
     disk.max_capacity - disk.remaining_capacity - disk.reserved
 }
 
-fn status_row_bytes(chain: &psibase::Chain, config: &psibase::ConfigRow) -> u64 {
+fn status_row_bytes(chain: &psibase::Chain) -> u64 {
     let key = psio::to_key(&status_key());
     chain
         .kv_get_bytes(DbId::Native, &key)
-        .map(|value| config.storage_cost(key.len(), value.len()))
+        .map(|value| psibase::storage_cost(key.len() as u64, value.len() as u64))
         .unwrap_or(0)
 }
 
@@ -820,13 +847,11 @@ pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool 
 
 /// What is stored less what the curve says is consumed.
 fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
-    let config = chain
-        .kv_get::<psibase::ConfigRow, _>(DbId::Native, &psibase::ConfigRow::default().key())
-        .unwrap()
-        .unwrap_or_default();
-    let native = chain.database_storage_cost(DbId::Native, &config);
-    let service = chain.database_storage_cost(DbId::Service, &config);
-    let status = status_row_bytes(chain, &config);
+    // (Each row as the node counts it: `psibase::storage_cost`.)
+    let billed = |key: usize, value: usize| psibase::storage_cost(key as u64, value as u64);
+    let native = chain.database_usage_as(DbId::Native, billed);
+    let service = chain.database_usage_as(DbId::Service, billed);
+    let status = status_row_bytes(chain);
 
     let scanned_bytes = native + service - status;
 
@@ -1200,9 +1225,8 @@ fn a_payer_with_a_standing_order_on_its_fuel_is_settled(chain: psibase::Chain) -
     let taking = Wrapper::push_from(&chain, alice).refresh_res();
     taking.get()?;
     assert_eq!(token_calls(&taking.trace), vec!["transfer".to_string()]);
-    // The tree is stored after settlement. It is a small row: while its
-    // key and value are under the least a row is billed as, its growth
-    // is no billed byte at all (gofractally/psibase#2437).
+    // The tree is stored after settlement. It is a small row, and every
+    // byte it grows by is counted (gofractally/psibase#2509).
     let grown = super::helpers::stored_after(&taking.trace);
     assert!((0..=4096).contains(&grown), "the tree grew by {grown} billed bytes");
     assert_eq!(escrow_balance(&chain, token, fuel.clone()), 0);
@@ -1273,26 +1297,50 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
         use crate::tables::tables::FeesOwedTable;
         (&chain.open::<_, FeesOwedTable>().get_index_pk()).into_iter().map(|row| row.amount).sum()
     };
+    // (What a sweep frees is read from the token service's rows: those
+    // that are there before it and gone after, each as the node counts
+    // it. The capacity curve over the sweep and the block's end also has
+    // what the system stored and freed for the transaction and the
+    // block, which is not the same from one block to the next:
+    // gofractally/psibase#2509.)
+    let tokens_rows = || super::helpers::rows_under(&chain, &psio::to_key(&Tokens::SERVICE));
     let sweep = |rows: Vec<Address>| {
-        let (fuel, disk, owed) = (fuel_of(&chain, sweeper).value, disk_consumed(&chain), fees(&chain));
-        Tokens::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false).get().unwrap();
+        let (fuel, before, owed) = (fuel_of(&chain, sweeper).value, tokens_rows(), fees(&chain));
+        let swept = Tokens::push_from(&chain, sweeper).sweep(doomed, rows, vec![], vec![], false);
+        let user = swept.trace.storage_settled().expect("settled").user;
+        swept.get().unwrap();
         let owed = fees(&chain) - owed;
+        let after = tokens_rows();
+        let gone: Vec<_> = before.iter().filter(|row| !after.iter().any(|kept| kept.0 == row.0)).cloned().collect();
+        // What the node counted for the sweeper's transaction is those rows.
+        assert_eq!(user.objectiveRemoved as i64 - user.objectiveAdded as i64, super::helpers::rows_bytes(&before) - super::helpers::rows_bytes(&after));
         chain.finish_block();
-        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, disk as i64 - disk_consumed(&chain) as i64, owed as i64)
+        (fuel_of(&chain, sweeper).value as i64 - fuel as i64, gone, owed as i64)
     };
     // Nothing there to free (the kinds 48 up were never opened): the
     // transaction's own cost.
-    let (cost, freed_nothing, fee_nothing) = sweep((48..56u8).map(row).collect());
+    let (cost, gone_nothing, fee_nothing) = sweep((48..56u8).map(row).collect());
     // Eight rows, twice.
-    let (first, freed_first, fee_first) = sweep((16..24u8).map(row).collect());
-    let (second, freed_second, fee_second) = sweep((24..32u8).map(row).collect());
+    let (first, gone_first, fee_first) = sweep((16..24u8).map(row).collect());
+    let (second, gone_second, fee_second) = sweep((24..32u8).map(row).collect());
+    let (freed_nothing, freed_first, freed_second) =
+        (super::helpers::rows_bytes(&gone_nothing), super::helpers::rows_bytes(&gone_first), super::helpers::rows_bytes(&gone_second));
     println!(
         "sweeper: a sweep that frees nothing changes its fuel by {cost} (disk freed {freed_nothing}, fees {fee_nothing}); \
          eight rows: {first} (freed {freed_first} bytes, fees {fee_first}); eight more: {second} (freed {freed_second} bytes, fees {fee_second})"
     );
     assert!(cost < 0, "a transaction that frees nothing costs its sender: {cost}");
-    // Eight rows of 96 bytes are billed 256 each: 2048 bytes back to the market.
-    assert_eq!((freed_first - freed_nothing, freed_second - freed_nothing), (2048, 2048), "eight rows of 96 bytes, billed 256 each");
+    // Eight rows each time, all of one size: each is billed what the
+    // node counts a row of its key and value as (they were 256 each, the
+    // least cost of a row, before gofractally/psibase#2509).
+    let sizes = |gone: &[(Vec<u8>, usize)]| gone.iter().map(|(key, value)| key.len() + value).collect::<Vec<_>>();
+    println!("sweeper: rows freed, key and value: {:?} and {:?}", sizes(&gone_first), sizes(&gone_second));
+    assert_eq!((gone_nothing.len(), gone_first.len(), gone_second.len()), (0, 8, 8));
+    let each = sizes(&gone_first)[0];
+    assert_eq!((each, psibase::storage_cost(each as u64, 0)), (96, 144));
+    assert!(sizes(&gone_first).iter().chain(&sizes(&gone_second)).all(|size| *size == each), "rows of one size");
+    let eight = 8 * psibase::storage_cost(each as u64, 0) as i64;
+    assert_eq!((freed_nothing, freed_first, freed_second), (0, eight, eight), "eight rows of {each} bytes");
     // The sweeper's fuel fell by its transaction's cost, as when it freed
     // nothing (to the few units by which a transaction's size differs).
     assert!(first < 0 && second < 0, "the sweeper was credited tokens: {first}, {second}");
@@ -1305,6 +1353,6 @@ fn whoever_sweeps_a_cancelled_token_is_not_credited_rows_it_did_not_pay_for(chai
     assert!((fee_first - fee_nothing).abs() < 100 && (fee_second - fee_nothing).abs() < 100, "{fee_nothing}, {fee_first}, {fee_second}");
     let pool = super::disk::pool(&chain);
     println!("sweeper: the pool holds {} bytes", pool.bytes);
-    assert_eq!(pool.bytes, 4096);
+    assert_eq!(pool.bytes as i64, 2 * eight);
     Ok(())
 }
