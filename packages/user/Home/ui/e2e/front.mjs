@@ -13,6 +13,8 @@
 //   A again           A is told `true` and its work ran ONCE at once; B is told `false`
 //   the tab hidden    the app in front is told `false`; the one in the back hears nothing new and stays `false`
 //   the tab shown     the app in front is told `true`; the one in the back stays `false`
+//   the WHOLE tab hidden, then shown (every document of it, the frames' own too, in both orders of the two
+//                     words): the app in front is told once each way and its work runs once on return
 //   the dock's own page in front (Home)   both are `false`
 //
 //   node front.mjs <port> [appA appB]     (default: forum tokens)
@@ -139,12 +141,18 @@ const watch = async (app) => {
         const { dock } = await import("/common/common-lib.js");
         await dock.ready;
         const seen = (window.__front = { told: [], work: 0, bare: 0, first: dock.visible(), visible: () => dock.visible() });
-        dock.onVisibility((visible) => seen.told.push(visible));
+        // (`burst`: how often the work ran within the 60 ms after each time the page was told it is shown: less than a period.)
+        seen.burst = [];
+        dock.onVisibility((visible) => {
+            seen.told.push(visible);
+            const at = seen.work;
+            if (visible) setTimeout(() => seen.burst.push(seen.work - at), 60);
+        });
         dock.every(every, () => seen.work++);
         setInterval(() => seen.bare++, every);
     }, EVERY);
 };
-const read = (app) => appFrame(app).evaluate(() => ({ told: [...window.__front.told], work: window.__front.work, bare: window.__front.bare, first: window.__front.first, visible: window.__front.visible(), document: document.visibilityState }));
+const read = (app) => appFrame(app).evaluate(() => ({ burst: [...window.__front.burst], told: [...window.__front.told], work: window.__front.work, bare: window.__front.bare, first: window.__front.first, visible: window.__front.visible(), document: document.visibilityState }));
 /** How much each count of `app`'s page moved while the walk watched. */
 const moved = async (app) => {
     const before = await read(app);
@@ -211,6 +219,44 @@ try {
     b = await moved(B);
     hold(a.told.join() === "false,true,false,true" && a.visible === true && some(a.work), `the tab shown again: the app in front is told, and works`, JSON.stringify(a));
     hold(b.told.join() === "false" && b.visible === false && b.work === 0, `the tab shown again: the app in the back stays not shown`, JSON.stringify(b));
+
+    // --- THE WHOLE TAB hidden as a browser hides it: EVERY document of the tab changes, the frames' as well as the
+    // dock's, each with its own `visibilitychange`, and the page in front then hears of it twice over: from its own
+    // document and from the dock. The two race; both orders are made here, and either way the page is told once.
+    // (A hide by the browser itself is not to be had from this headless Chromium: a second page brought to the
+    // front, a second tab of the same profile activated, the window minimised, focus emulation off and
+    // Page.setWebLifecycleState all leave `document.visibilityState` "visible", in the old headless mode and the
+    // new. So each document is given the state a real hide gives it, in the order named.)
+    const say = (target, state) =>
+        target.evaluate((state) => {
+            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+            Object.defineProperty(document, "hidden", { configurable: true, get: () => state === "hidden" });
+            document.dispatchEvent(new Event("visibilitychange"));
+        }, state);
+    const whole = async (state, order) => {
+        const frames = [appFrame(A), appFrame(B)];
+        if (order === "frames first") for (const frame of frames) await say(frame, state);
+        await say(page, state);
+        if (order === "dock first") for (const frame of frames) await say(frame, state);
+    };
+    let told = "false,true,false,true";
+    for (const order of ["frames first", "dock first"]) {
+        await whole("hidden", order);
+        await sleep(300);
+        a = await moved(A);
+        b = await moved(B);
+        told += ",false";
+        hold(a.told.join() === told && a.visible === false && a.work === 0 && a.document === "hidden", `the whole tab hidden (${order}): the app in front (${A}) is told ONCE that it is not shown, and stops`, JSON.stringify(a));
+        hold(b.told.join() === "false" && b.visible === false && b.work === 0, `the whole tab hidden (${order}): the app in the back (${B}) is told nothing more`, JSON.stringify(b));
+        await whole("visible", order);
+        for (const end = Date.now() + 5000; Date.now() < end && (await read(A)).told.join() !== `${told},true`; ) await sleep(20);
+        a = await moved(A);
+        b = await moved(B);
+        told += ",true";
+        hold(a.told.join() === told && a.visible === true && some(a.work), `the whole tab shown again (${order}): the app in front is told ONCE, and works`, JSON.stringify(a));
+        hold(a.burst.at(-1) === 1, `the whole tab shown again (${order}): its work ran once as it was shown, not once for each of the two words`, `runs within 60 ms of each return: ${a.burst.join()}`);
+        hold(b.told.join() === "false" && b.visible === false && b.work === 0, `the whole tab shown again (${order}): the app in the back stays not shown, though its own document says visible again`, JSON.stringify(b));
+    }
 
     // --- The dock's own page in front.
     await page.click("#net");
