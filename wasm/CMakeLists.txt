@@ -379,13 +379,26 @@ build_dep(${GMP_EXTRACTED} ${GMP_ARCHIVE} ${GMP_SHA256} lib/libgmp.a "\
     && make -j<JOBS> install                                                        \
 ")
 
-set(OPENSSL_BUILD_FLAGS "--sysroot=${CMAKE_SYSROOT} --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -DNO_SYSLOG -DOPENSSL_NO_SECURE_MEMORY -Wno-error=implicit-function-declaration")
+# OpenSSL writes into libcrypto.a the place it is installed in (OPENSSLDIR and
+# the like), the command line of its compiler and the time of its build. So
+# that the library is the same bytes wherever and whenever it is built:
+# - it is configured for the place the SDK is installed in, and installed
+#   into <PREFIX> by DESTDIR;
+# - its build information (crypto/buildinf.h, which its makefile makes only
+#   when it is not there) is written here: the flags that name no path, and
+#   the day of the release for the time of the build.
+set(OPENSSL_FLAGS "--target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -DNO_SYSLOG -DOPENSSL_NO_SECURE_MEMORY -Wno-error=implicit-function-declaration")
+set(OPENSSL_BUILD_FLAGS "--sysroot=${CMAKE_SYSROOT} ${OPENSSL_FLAGS}")
+get_filename_component(OPENSSL_INSTALLED ${CMAKE_INSTALL_FULL_LIBDIR} DIRECTORY)
+# (2022-11-01, the day of 3.0.7)
+set(OPENSSL_DATE 1667260800)
 build_dep(${OPENSSL_EXTRACTED} ${OPENSSL_ARCHIVE} ${OPENSSL_SHA256} lib/libssl.a "\
        rm -rf ${OPENSSL_EXTRACTED}                                                  \
     && tar xf <ARCHIVE>                                                             \
     && cd ${OPENSSL_EXTRACTED}                                                      \
     && ./Configure linux-generic32                                                  \
-        --prefix=<PREFIX>                                                           \
+        --prefix=${OPENSSL_INSTALLED}                                               \
+        --openssldir=${OPENSSL_INSTALLED}/ssl                                       \
         no-afalgeng no-asm no-autoalginit no-autoerrinit no-autoload-config no-dso no-async no-shared no-sock no-tests no-threads no-ui       \
         CC=\"<CC>\"                                                                 \
         CXX=\"<CXX>\"                                                               \
@@ -393,7 +406,12 @@ build_dep(${OPENSSL_EXTRACTED} ${OPENSSL_ARCHIVE} ${OPENSSL_SHA256} lib/libssl.a
         RANLIB=${CMAKE_RANLIB}                                                      \
         CFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                           \
         CXXFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                         \
-    && make -j<JOBS> install_dev install_engines                                    \
+    && SOURCE_DATE_EPOCH=${OPENSSL_DATE} perl util/mkbuildinf.pl \"clang ${OPENSSL_FLAGS}\" linux-generic32 > crypto/buildinf.h \
+    && make -j<JOBS> DESTDIR=<PREFIX>/openssl-staged install_dev install_engines    \
+    && mkdir -p <PREFIX>/lib <PREFIX>/include                                       \
+    && cp -R <PREFIX>/openssl-staged${OPENSSL_INSTALLED}/lib/. <PREFIX>/lib/        \
+    && cp -R <PREFIX>/openssl-staged${OPENSSL_INSTALLED}/include/. <PREFIX>/include/ \
+    && rm -rf <PREFIX>/openssl-staged                                               \
 ")
 
 # For generating the schema
