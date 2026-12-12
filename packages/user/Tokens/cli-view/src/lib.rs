@@ -1,4 +1,4 @@
-//! The token wallet on a terminal: `tokens`'s `/cli.view.wasm`.
+//! The token wallet on a terminal: `tokens`'s `/cli/cli.wasm`.
 //!
 //! A view holds no logic AND NO WORDS OF ITS OWN for what the wallet says:
 //! rows, sentences, forms, refusals, receipts and the liveness line are the

@@ -1,0 +1,70 @@
+# Every app in this repository that deploys as a folder, and its state
+# (gofractally/psibase#2486). One entry per app; `tools/check-app <name>`
+# runs the four checks on one of them.
+#
+#   path     the app's directory. It holds build.sh (`./build.sh` makes
+#            <name>.app/, the folder to deploy; `./build.sh test` runs the
+#            tests that need no node) and tests/walk.sh (one browser walk
+#            as a first-time user, against a chain with the app deployed).
+#   account  the account it is deployed as
+#   tier     pre-added | optional | example
+#   state    live | needs work | frozen   (needs work says why in `reason`;
+#            frozen needs `since` and `reason`)
+#   owner    who answers for it
+#   needs    other apps of this list that must be deployed first
+#
+# Apps not converted to the shape yet (they are under packages/) are not
+# listed: the list says only what is true today.
+
+[btc-wallet]
+path = "apps/btc-wallet"
+account = "btcwallet"
+tier = "optional"
+state = "live"
+owner = "unassigned"
+
+[todo]
+path = "examples/todo"
+account = "todo"
+tier = "example"
+state = "live"
+owner = "unassigned"
+
+[signing]
+path = "apps/signing"
+account = "signhash"
+tier = "optional"
+state = "live"
+owner = "unassigned"
+
+[eth-relay]
+path = "apps/eth-relay"
+account = "ethrelay"
+tier = "optional"
+state = "live"
+owner = "unassigned"
+
+[eth-bridge]
+path = "apps/eth-bridge"
+account = "ethbridge"
+tier = "optional"
+state = "needs work"
+reason = "no browser walk: the session model is changing (one signed-in user for all hosts, apps framed by the home page), so the page's walk waits for it; the money flow is walked from the command line"
+owner = "unassigned"
+needs = ["signing", "eth-relay"]
+
+[btc-relay]
+path = "apps/btc-relay"
+account = "btcrelay"
+tier = "optional"
+state = "live"
+owner = "unassigned"
+
+[btc-bridge]
+path = "apps/btc-bridge"
+account = "btcbridge"
+tier = "optional"
+state = "needs work"
+reason = "stage A: the chain side only. No page, client plugin or terminal view (the legacy ones were not brought); the money flow is walked from the command line"
+owner = "unassigned"
+needs = ["signing", "btc-relay"]

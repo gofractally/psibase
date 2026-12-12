@@ -185,7 +185,32 @@ pub struct NameEvent {
     /// chain's own clock. SHOWN ("as of"), never used to decide anything.
     pub time: i64,
     pub name: String,
+    /// The content id of the chain's profile document, 36 bytes
+    /// ([`is_content_id`]); empty: it has none. The document is pjson in
+    /// that chain's content store (the Branding service's `PROFILE.md`);
+    /// whoever fetches it checks it against this.
+    pub profile: Vec<u8>,
 }
+
+/// The first four bytes of the content id of one raw chunk: CIDv1, codec
+/// `raw`, sha2-256, 32 bytes of digest. The SHA-256 of the content follows.
+pub const RAW_LEAF: [u8; 4] = [0x01, 0x55, 0x12, 0x20];
+
+/// Whether `id` is the content id of one raw chunk: 36 bytes that begin
+/// [`RAW_LEAF`]. The only form a profile or an icon is named by here, so
+/// that content is checked against its id by ONE hash.
+pub fn is_content_id(id: &[u8]) -> bool {
+    id.len() == 36 && id[..4] == RAW_LEAF
+}
+
+/// The content id of these bytes as one raw chunk.
+pub fn content_id(content: &[u8]) -> Vec<u8> {
+    [&RAW_LEAF[..], &psibase::sha256(content)[..]].concat()
+}
+
+/// The most bytes a profile document has, and an icon it names.
+pub const MAX_PROFILE: usize = 16 * 1024;
+pub const MAX_ICON: usize = 32 * 1024;
 
 /// The leaf hash a name event has under its block's event root: emitter
 /// `branding`, the key `name`, the pssz of the event.
@@ -353,6 +378,21 @@ impl ClaimProof {
 #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct MessageProof {
     pub record: Record,
+    /// `RelayClaim::Checkpoint` or `RelayClaim::Block`, with its proof.
+    pub root: ClaimProof,
+    /// `RelayClaim::Events` or `RelayClaim::BlockEvents`, with its proof.
+    pub events: ClaimProof,
+}
+
+/// WHAT A CHAIN CALLS ITSELF WITH ITS WHOLE PROOF, as bytes that may be
+/// handed from that chain's page to another chain's (the pssz of this):
+/// the name event of its Branding service, the claim of its leaf with
+/// its proof, and the claim of the root that leaf is under with its
+/// proof. As a [`MessageProof`]: nothing in it is trusted by whoever
+/// takes it, and it is at most [`MAX_MESSAGE_PROOF`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct NameProof {
+    pub event: NameEvent,
     /// `RelayClaim::Checkpoint` or `RelayClaim::Block`, with its proof.
     pub root: ClaimProof,
     /// `RelayClaim::Events` or `RelayClaim::BlockEvents`, with its proof.

@@ -11,13 +11,14 @@ import { type Bridge, useBridge } from "@/hooks/use-bridge";
 import { type NeedsUser, dock, needsUser } from "@psibase/common-lib";
 
 import { backToSend, backToTake, handedOver as handedOverForm, keepDraft, takeDraft } from "@/lib/ask";
+import * as P from "@/lib/portal-words";
+import { HISTORY as HISTORY_PATH, SEND as SEND_PATH, leaving, leftFor } from "@/lib/routes";
 import { type Other, type Windows, browserWindows, dockWindows, otherWindow } from "@/lib/other";
-import { type BridgePlugin, OWN_BALANCE, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
+import { type BridgePlugin, type Network, OWN_BALANCE, fromPlugin, type PaidFrom, type Progress, STATE, type UsedProvider, type Waiting } from "@/lib/plugin";
 import { type Ask, type Post, type Posted, newId, readMessage, receiverAt } from "@/lib/talk";
 import {
     CANNOT_ASK_YET,
     APPROVED_NOT_SIGNED,
-    CANNOT_SEE_BALANCES,
     DECIDE_IN_WALLET,
     DEFAULT_DAYS,
     CANCEL_TRANSFER,
@@ -25,7 +26,7 @@ import {
     FORGOTTEN,
     FROM,
     HOW_IT_COMES_BACK,
-    INTRO,
+    HOW_IT_GOES,
     KEEP_THE_LINK,
     LET_IT_SEE,
     type LinkParts,
@@ -158,14 +159,35 @@ const Note = ({ said, provider, decide, typed = false }: { said?: Said; provider
     );
 };
 
-const Section = ({ id, title, children }: { id: string; title: string; children: ReactNode }) => (
-    <section aria-labelledby={`${id}-title`} data-testid={id} className="bg-card space-y-3 rounded-xl border p-4 sm:p-5">
-        <h2 id={`${id}-title`} className="text-base font-semibold">
-            {title}
-        </h2>
-        {children}
-    </section>
-);
+/** A section: its title, and what takes explaining behind an (i) beside it (shown on a press, until pressed again). */
+const Section = ({ id, title, help, children }: { id: string; title: string; help?: string; children: ReactNode }) => {
+    const [open, setOpen] = useState(false);
+    return (
+        <section aria-labelledby={`${id}-title`} data-testid={id} className="bg-card space-y-3 rounded-xl border p-4 sm:p-5">
+            <h2 id={`${id}-title`} className="flex flex-wrap items-center gap-2 text-base font-semibold">
+                {title}
+                {help && (
+                    <button
+                        type="button"
+                        className="text-muted-foreground hover:text-foreground inline-flex size-5 items-center justify-center rounded-full border text-xs font-normal"
+                        aria-label={`About: ${title}`}
+                        aria-expanded={open}
+                        data-testid="section-help"
+                        onClick={() => setOpen((was) => !was)}
+                    >
+                        i
+                    </button>
+                )}
+            </h2>
+            {help && open && (
+                <p className="text-muted-foreground text-sm" role="note" data-testid="section-help-text">
+                    {help}
+                </p>
+            )}
+            {children}
+        </section>
+    );
+};
 
 const Quiet = ({ children }: { children: ReactNode }) => <p className="text-muted-foreground text-sm">{children}</p>;
 
@@ -204,6 +226,8 @@ export const App = ({
     plugin,
     framed = window.top !== window,
     windows = framed ? underTheDock : browserWindows,
+    view = "send",
+    leave = (path: string) => window.location.assign(path),
     openApp = (app: string, path: string) => dock.open(app, path),
     pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms)),
 }: {
@@ -214,6 +238,10 @@ export const App = ({
     plugin: BridgePlugin;
     /** The page is not the top window: it runs as a frame of the home page (the dock). */
     framed?: boolean;
+    /** Goes to another of the bridge's OWN pages (a path of this origin; under the dock the frame moves within its app). */
+    leave?: (path: string) => void;
+    /** WHICH PAGE: "send" (the form first, then everything of the person's transfers) or "history" (the transfers, without the form). */
+    view?: "send" | "history";
     /** Framed: asks the dock to show another app at a path of its own (the library's `dock.open`). */
     openApp?: (app: string, path: string) => void;
 }) => {
@@ -232,6 +260,52 @@ export const App = ({
         });
     }, []);
 
+    /** The networks relay knows here, with the tokens that crossed: for the line "You can send to" and the tokens' tiles. */
+    const [networks, setNetworks] = useState<Network[]>([]);
+    const readNetworks = useCallback(() => {
+        plugin.call("networks", {}).then(setNetworks, () => setNetworks([]));
+    }, [plugin]);
+    useEffect(() => {
+        if (user !== undefined) readNetworks();
+    }, [user, readNetworks]);
+    useEffect(() => plugin.on("transfers_changed", readNetworks), [plugin, readNetworks]);
+    /**
+     * THE NETWORKS' PICTURES: each asked of the plugin once (the relay app's plugin reads it from this network's own
+     * store where the profile is kept here, for anybody; else, for the person signed in only, it reaches the other
+     * network through that person's allowed outside hosts). No bytes or a refusal: the neutral mark, without a word.
+     */
+    const [pictures, setPictures] = useState<Record<string, string>>({});
+    const picturesAsked = useRef(new Set<string>());
+    useEffect(() => {
+        if (user === undefined) return;
+        for (const network of networks) {
+            // (Kept on this network, which its profile's name here says: read here, for anybody. Else only for the person signed in.)
+            if (!network.logo || !P.canSend(network) || (!user && !network.display_name) || picturesAsked.current.has(`${user}/${network.chain}`)) continue;
+            picturesAsked.current.add(`${user}/${network.chain}`);
+            plugin
+                .call("logo", { chain: network.chain })
+                .then((logo) => {
+                    const picture = P.pictureOf(logo);
+                    if (picture) setPictures((was) => ({ ...was, [network.chain]: picture }));
+                })
+                .catch(() => undefined);
+        }
+    }, [plugin, user, networks]);
+    const [copied, setCopied] = useState(false);
+    const myAddress = user ? P.addressOf(user, window.location.host.split(".").slice(1).join(".")) : "";
+    /** The relay app's page on this network (in the dock the dock shows it; on a host of its own, a link). */
+    const relaySite = `${window.location.protocol}//relay.${window.location.host.split(".").slice(1).join(".")}`;
+    const toRelay = (path: string) => (event: { preventDefault(): void }) => {
+        if (!framed) return;
+        event.preventDefault();
+        openApp("relay", path);
+    };
+    /** The typed address is of a network relay does not know (or cannot use yet): asked whether to create the relay. */
+    const [noRelay, setNoRelay] = useState<{ provider: string; ready: boolean; need?: NeedsUser } | null>(null);
+    /** This page's own address, without what it was opened with (never the front page's: a reload stays here). */
+    const home = view === "history" ? HISTORY_PATH : SEND_PATH;
+    // (Arrived on one of the two pages: whatever was kept for a way back is spent.)
+    useEffect(() => void leftFor(), []);
     /** The wallet answered no to the bridge reading the balances: it will not ask the person again by itself. */
     const [saidNo, setSaidNo] = useState(false);
     /** The wallet's own Settings, on its own host (in the dock the dock is asked instead). */
@@ -245,7 +319,14 @@ export const App = ({
      * back). In the dock no call ends this way: the dock shows that app's
      * page on top and the call waits.
      */
-    const decide = useCallback((need: NeedsUser) => plugin.proceed(need), [plugin]);
+    const decide = useCallback(
+        (need: NeedsUser) => {
+            // (Kept for the way back: where the wallet has no path of its own to return to, it links the front page.)
+            leaving(home);
+            plugin.proceed(need);
+        },
+        [plugin, home],
+    );
 
     /**
      * A press: one call of the plugin. What it answers is said in green
@@ -311,9 +392,9 @@ export const App = ({
         if (!parts) return;
         void open(parts).then((kept) => {
             // Kept: the address is the page's own again (a reload does not ask twice).
-            if (kept && plugin.state().user) window.history.replaceState(null, "", "/");
+            if (kept && plugin.state().user) window.history.replaceState(null, "", home);
         });
-    }, [user, open, plugin]);
+    }, [user, open, plugin, home]);
 
     // ---- the send form ----
 
@@ -392,7 +473,8 @@ export const App = ({
             exporting = true;
             for (let waited = 0; ; waited += RETRY_SECONDS) {
                 try {
-                    const proof = await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes });
+                    // (Bytes from here on: the proof crosses to the other network's window as it is.)
+                    const proof = fromPlugin(await plugin.call("export", { to_chain: chain, seq: parts.seq, changes: want.changes }));
                     const withProof: Post = { ...handed, proof };
                     if (!readMessage(withProof)) return say(key, { text: NOT_READABLE, bad: true });
                     if (!window_.isOpen(provider)) return say(key, { text: NO_WINDOW, bad: true });
@@ -460,19 +542,27 @@ export const App = ({
         // (The wallet asks twice for a token not held yet: to hold it, then to bring it home.)
         const taking = backToTake(window.location);
         if (taking !== null) {
-            window.history.replaceState(null, "", "/");
+            window.history.replaceState(null, "", home);
             void press("received", null, async () => (await plugin.call("take", { token: taking })).text);
             return;
         }
         // ANOTHER APP'S LINK (the wallet's "send it with the bridge"): the form is filled, and nothing more.
         const handed = handedOverForm(window.location);
         if (handed) {
-            window.history.replaceState(null, "", "/");
+            window.history.replaceState(null, "", home);
             setForm((was) => ({ ...was, to: handed.to || was.to, token: handed.token || was.token, amount: handed.amount || was.amount }));
+            // (A network's card hands over "@<its address>": the cursor waits in front of it, for the account's name.)
+            if (handed.to.startsWith("@")) {
+                window.setTimeout(() => {
+                    const to = document.querySelector<HTMLInputElement>('[data-testid="send-to"]');
+                    to?.focus();
+                    to?.setSelectionRange(0, 0);
+                }, 0);
+            }
             return;
         }
         if (!backToSend(window.location)) return;
-        window.history.replaceState(null, "", "/");
+        window.history.replaceState(null, "", home);
         const draft = takeDraft(user);
         if (!draft) return;
         setForm({ token: draft.token, amount: draft.amount, to: `${draft.receiver}@${draft.provider}`, days: draft.days || String(DEFAULT_DAYS), from: draft.from });
@@ -488,6 +578,7 @@ export const App = ({
     /** Send, pressed: nothing is sent yet. What would be sent is read, and where it goes is shown. */
     const send = async (event: FormEvent) => {
         event.preventDefault();
+        setNoRelay(null);
         setReceipt(null);
         setGoing(null);
         say("send-post", null);
@@ -541,12 +632,8 @@ export const App = ({
         if (!readMessage(question)) return say("send", { text: NOT_READABLE, bad: true });
         setGoing(asking);
         say("send", { text: framed ? `${openInBar(going.provider)} ${waitingAnswer(going.provider)}` : waitingAnswer(going.provider), bad: false });
-        window_.ask(question, (answer) => {
+        window_.ask(question, async (answer) => {
             // ADVICE, from the origin this page opened and no other.
-            if (!answer.ok) {
-                setGoing(null);
-                return say("send", { text: saysNo(asking.provider), bad: true });
-            }
             // A provider used before names the chain it was used for, or nothing is sent.
             if (asking.chain && asking.chain !== answer.chain) {
                 setGoing(null);
@@ -556,6 +643,30 @@ export const App = ({
             if (asking.home && asking.home !== answer.chain) {
                 setGoing(null);
                 return say("send", { text: notItsHome(asking.provider), bad: true });
+            }
+            // IS THERE A RELAY TO THAT NETWORK? The relay app's to answer (its plugin's `need`, asked through the
+            // bridge's plugin), now that the address's own window said which network it is: nothing on this network
+            // binds an address to a network. Where there is none the relay app has written the request down and
+            // its own page makes one: the person is asked whether to, and comes back to this form as it was typed.
+            const none = (found: { ready: boolean; need?: NeedsUser }) => {
+                setGoing(null);
+                say("send", null);
+                setNoRelay({ provider: asking.provider, ...found });
+            };
+            try {
+                const back = `/?${new URLSearchParams({ to: `${asking.receiver}@${asking.provider}`, token: asking.token, amount: asking.amount })}`;
+                const relay = await plugin.call("relay_to", { address: asking.provider, chain: answer.chain, back });
+                if (!relay.usable) return none({ ready: false });
+            } catch (error) {
+                const need = needsUser(error);
+                if (need) return none({ ready: true, need });
+                // (The relay app could not say: its own list of networks is read instead, and Create is a link to its page.)
+                const known = networks.find((network) => network.chain === answer.chain);
+                if (!known || !P.canSend(known)) return none({ ready: !known });
+            }
+            if (!answer.ok) {
+                setGoing(null);
+                return say("send", { text: saysNo(asking.provider), bad: true });
             }
             if (asking.chain) return void goOn({ ...asking, chain: answer.chain });
             // NOT USED BEFORE: the chain it names is shown, and sending takes one more press.
@@ -599,7 +710,19 @@ export const App = ({
     return (
         <div className="bg-background text-foreground min-h-dvh">
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-                <h1 className="text-base font-semibold">Bridge</h1>
+                <h1 className="text-base font-semibold">
+                    <a href="/" data-testid="to-front">
+                        {P.TITLE}
+                    </a>
+                </h1>
+                <nav className="flex gap-3 text-sm" aria-label={P.TITLE}>
+                    <a href="/" aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
+                        Send
+                    </a>
+                    <a href={HISTORY_PATH} aria-current={view === "history" ? "page" : undefined} className={view === "history" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-history">
+                        History
+                    </a>
+                </nav>
                 <span className="ml-auto" />
                 {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
                 {user ? (
@@ -620,7 +743,54 @@ export const App = ({
 
             {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
             <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>
-                <Quiet>{INTRO}</Quiet>
+                {view === "send" && user && (
+                    <div className="bg-card flex flex-wrap items-center gap-3 rounded-2xl border p-3 sm:px-5" data-testid="your-address">
+                        <span className="text-muted-foreground text-sm">{P.YOUR_ADDRESS}</span>
+                        <span className="bg-primary/10 text-primary rounded-full px-4 py-1.5 font-mono text-base font-semibold" data-testid="address">
+                            {myAddress}
+                        </span>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="copy-address"
+                            onClick={() =>
+                                void navigator.clipboard?.writeText(myAddress).then(() => {
+                                    setCopied(true);
+                                    window.setTimeout(() => setCopied(false), 2000);
+                                })
+                            }
+                        >
+                            {copied ? P.COPIED : P.COPY}
+                        </Button>
+                    </div>
+                )}
+                {view === "send" && (
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid="send-to-line">
+                        {networks.filter(P.canSend).length > 0 ? (
+                            <>
+                                <span className="text-muted-foreground">{P.SEND_TO}</span>
+                                {networks.filter(P.canSend).map((network) => (
+                                    <span key={network.chain} className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5" data-testid="send-to-network">
+                                        {pictures[network.chain] ? (
+                                            <img src={pictures[network.chain]} alt="" className="size-5 rounded-full object-cover" data-testid="send-to-picture" />
+                                        ) : (
+                                            <span className={`${P.hueOf(network.chain)} flex size-5 items-center justify-center rounded-full text-xs font-semibold text-white`} aria-hidden="true">
+                                                {P.markOf(network)}
+                                            </span>
+                                        )}
+                                        {P.cardName(network)}
+                                    </span>
+                                ))}
+                            </>
+                        ) : (
+                            <span className="text-muted-foreground">{P.NO_NETWORKS_LINE}</span>
+                        )}
+                        <a href={`${relaySite}/`} onClick={toRelay("/")} className="underline underline-offset-2" data-testid="manage-networks">
+                            {P.MANAGE} ›
+                        </a>
+                    </p>
+                )}
                 {user === "" && (
                     <p className="flex flex-wrap items-center gap-3 text-sm" data-testid="signed-out">
                         <Button onClick={() => signIn()} data-testid="sign-in">Sign in</Button>
@@ -630,51 +800,25 @@ export const App = ({
                 {bridge.failure && <p role="alert" className="text-destructive text-sm" data-testid="failure">{bridge.failure}</p>}
 
                 {/* 3. Send. */}
-                {user && (
-                    <Section id="send" title={TITLES.send}>
+                {user && view === "send" && (
+                    <Section id="send" title={TITLES.send} help={SEND_HINTS.join(" ")}>
                         <form className="space-y-3" onSubmit={send}>
-                            {bridge.tokensNotGranted && (
-                                <div className="flex flex-wrap items-center gap-3 text-sm" data-testid="balances-not-seen">
-                                    <span>{CANNOT_SEE_BALANCES}</span>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        disabled={busy.balances}
-                                        data-testid="ask-balances"
-                                        onClick={() =>
-                                            // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
-                                            void press("balances", null, async () => {
-                                                const answer = await plugin.call("ask_balances", {});
-                                                setSaidNo(answer !== "granted");
-                                                return answer === "granted" ? "" : NOT_LET;
-                                            })
-                                        }
-                                    >
-                                        {saidNo ? ASK_AGAIN : LET_IT_SEE}
-                                    </Button>
-                                    {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
-                                    {saidNo && (
-                                        <p className="basis-full" data-testid="said-no">
-                                            {SAID_NO}{" "}
-                                            <a
-                                                className="underline underline-offset-2"
-                                                data-testid="wallet-settings"
-                                                href={walletSettings}
-                                                onClick={(event) => {
-                                                    // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
-                                                    if (!framed) return;
-                                                    event.preventDefault();
-                                                    openApp("tokens", WALLET_SETTINGS_PATH);
-                                                }}
-                                            >
-                                                {OPEN_WALLET_SETTINGS}
-                                            </a>
-                                        </p>
+                            <Note said={said.balances} decide={decide} />
+                            {/* TO FIRST: who receives it, as name@network. */}
+                                <div className="space-y-1">
+                                    <Label htmlFor="send-to">To</Label>
+                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="name@network" autoComplete="off" />
+                                    {/* Providers used before: chosen in place of typing one. */}
+                                    {used.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                            {used.map((row) => (
+                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
+                                                    {row.provider}
+                                                </Button>
+                                            ))}
+                                        </div>
                                     )}
                                 </div>
-                            )}
-                            <Note said={said.balances} decide={decide} />
                             {tokens && tokens.length > 0 && (
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-medium">Token</legend>
@@ -714,27 +858,52 @@ export const App = ({
                                     <div className="space-y-1">
                                         <Label htmlFor="send-token">Token</Label>
                                         <Input id="send-token" data-testid="send-token" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} placeholder="its symbol or its number" autoComplete="off" />
+                                        {/* THE TOKEN FIELD'S OWN WAY TO A LIST: the wallet is asked, once, to let the bridge list what the person holds. */}
+                                    {bridge.tokensNotGranted && (
+                                        <div className="flex flex-wrap items-center gap-3 pt-1 text-sm" data-testid="balances-not-seen">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                disabled={busy.balances}
+                                                data-testid="ask-balances"
+                                                onClick={() =>
+                                                    // (Where the wallet has to ask the person, the press ends with its need: the same button as for a send.)
+                                                    void press("balances", null, async () => {
+                                                        const answer = await plugin.call("ask_balances", {});
+                                                        setSaidNo(answer !== "granted");
+                                                        return answer === "granted" ? "" : NOT_LET;
+                                                    })
+                                                }
+                                            >
+                                                {saidNo ? ASK_AGAIN : LET_IT_SEE}
+                                            </Button>
+                                            {/* AFTER A NO the wallet does not ask again until it is told to forget it: where that is done, and the way there. */}
+                                            {saidNo && (
+                                                <p className="basis-full" data-testid="said-no">
+                                                    {SAID_NO}{" "}
+                                                    <a
+                                                        className="underline underline-offset-2"
+                                                        data-testid="wallet-settings"
+                                                        href={walletSettings}
+                                                        onClick={(event) => {
+                                                            // (In the dock nothing navigates: the dock is asked for the wallet's screen.)
+                                                            if (!framed) return;
+                                                            event.preventDefault();
+                                                            openApp("tokens", WALLET_SETTINGS_PATH);
+                                                        }}
+                                                    >
+                                                        {OPEN_WALLET_SETTINGS}
+                                                    </a>
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
                                     </div>
                                 )}
                                 <div className="space-y-1">
                                     <Label htmlFor="send-amount">Amount</Label>
                                     <Input id="send-amount" ref={amountField} data-testid="send-amount" value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} inputMode="decimal" autoComplete="off" />
-                                </div>
-                            </div>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                                <div className="space-y-1">
-                                    <Label htmlFor="send-to">To</Label>
-                                    <Input id="send-to" data-testid="send-to" value={form.to} onChange={(event) => setForm({ ...form, to: event.target.value })} placeholder="account@provider" autoComplete="off" />
-                                    {/* Providers used before: chosen in place of typing one. */}
-                                    {used.length > 0 && (
-                                        <div className="flex flex-wrap gap-2">
-                                            {used.map((row) => (
-                                                <Button key={row.provider} type="button" size="sm" variant="outline" data-testid="used-provider" data-provider={row.provider} onClick={() => setForm({ ...form, to: `${form.to.split("@")[0].trim()}@${row.provider}` })}>
-                                                    {row.provider}
-                                                </Button>
-                                            ))}
-                                        </div>
-                                    )}
                                 </div>
                                 <div className="space-y-1">
                                     <Label htmlFor="send-days">{VALID_DAYS}</Label>
@@ -742,11 +911,28 @@ export const App = ({
                                 </div>
                             </div>
                             <p className="text-sm" data-testid="take-back-after">{takeBackAfter(form.days)}</p>
-                            {SEND_HINTS.map((hint) => (
-                                <Quiet key={hint}>{hint}</Quiet>
-                            ))}
-                            <Button type="submit" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
+                            <Button type="submit" size="lg" disabled={busy.send || going?.stage === "asking"} data-testid="send-button">{SEND}</Button>
                         </form>
+                        {/* NO RELAY TO THE NETWORK TYPED: the relay app makes one, on its own page; the form is kept for the way back. */}
+                        {noRelay && (
+                            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-900 dark:bg-amber-950" role="status" data-testid="no-relay">
+                                <span>{noRelay.ready ? P.NO_RELAY : P.RELAY_NOT_READY}</span>
+                                {noRelay.ready && (
+                                    noRelay.need ? (
+                                        // THE RELAY APP ASKED FOR ITS OWN PAGE: the library goes there (in the dock it comes up on top) and brings the person back.
+                                        <Button type="button" size="sm" data-testid="create-relay" onClick={() => decide(noRelay.need!)}>
+                                            {P.CREATE}
+                                        </Button>
+                                    ) : (
+                                        <Button asChild size="sm">
+                                            <a href={`${relaySite}${P.relayAdd(noRelay.provider)}`} onClick={toRelay(P.relayAdd(noRelay.provider))} data-testid="create-relay">
+                                                {P.CREATE}
+                                            </a>
+                                        </Button>
+                                    )
+                                )}
+                            </div>
+                        )}
                         {/* WHERE THIS GOES: shown before anything is opened or sent. */}
                         {going && (
                             <div className="space-y-2 rounded-md border p-3" data-testid="where" data-stage={going.stage}>
@@ -763,10 +949,16 @@ export const App = ({
                                 )}
                                 {going.stage === "confirm" && (
                                     <>
-                                        <p className="text-sm" data-testid="need-account">{needAccount(going.provider)}</p>
-                                        <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
                                         <Button type="button" data-testid="check-button" onClick={() => void check(going)}>{VALIDATE}</Button>
-                                        <p className="text-muted-foreground text-sm" data-testid="no-account">{noAccount(going.provider)}</p>
+                                        {/* WHAT THE PRESS DOES, for who wants to read it: not in the way of the press. */}
+                                        <details className="text-sm" data-testid="where-more">
+                                            <summary className="text-muted-foreground cursor-pointer">{HOW_IT_GOES}</summary>
+                                            <div className="space-y-1 pt-2">
+                                                <p data-testid="need-account">{needAccount(going.provider)}</p>
+                                                <Quiet>{whatOpens(going.provider, going.receiver)}</Quiet>
+                                                <p className="text-muted-foreground" data-testid="no-account">{noAccount(going.provider)}</p>
+                                            </div>
+                                        </details>
                                     </>
                                 )}
                                 {going.stage === "named" && (
@@ -820,9 +1012,41 @@ export const App = ({
                 )}
 
                 {/* 4. What the person sent from this device. */}
+                {view === "send" && (
+                    <Section id="tokens" title={P.TOKENS_TITLE}>
+                        {networks.every((network) => network.tokens.length === 0) ? (
+                            <p className="rounded-xl border border-dashed p-6 text-center text-sm" data-testid="no-tokens">{P.NO_TOKENS}</p>
+                        ) : (
+                            <ul className="grid gap-3 sm:grid-cols-2">
+                                {networks.flatMap((network) =>
+                                    network.tokens.map((token) => (
+                                        <li key={`${network.chain}:${token.token}`} className="space-y-3 rounded-lg border p-3" data-testid="token-tile" data-token={String(token.token)}>
+                                            <div className="flex items-center gap-2">
+                                                <span className={`${P.hueOfName(token.token_name.replace(/^.*\./, ""))} flex size-9 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white`} aria-hidden="true" data-testid="token-mark">
+                                                    {token.token_name.replace(/^.*\./, "").slice(0, 1).toUpperCase()}
+                                                </span>
+                                                <div className="min-w-0">
+                                                    <p className="font-semibold" data-testid="tile-name">{token.token_name}</p>
+                                                    <p className="text-muted-foreground text-xs" data-testid="tile-where">{P.tokenWhere(token, P.cardName(network))}</p>
+                                                </div>
+                                            </div>
+                                            <dl className="grid grid-cols-3 gap-2 text-center">
+                                                {P.tokenTiles(token).map(([label, figure]) => (
+                                                    <div key={label} className="bg-muted/50 rounded-md px-1 py-2">
+                                                        <dd className="text-sm font-semibold tabular-nums">{figure}</dd>
+                                                        <dt className="text-muted-foreground text-xs">{label}</dt>
+                                                    </div>
+                                                ))}
+                                            </dl>
+                                        </li>
+                                    )),
+                                )}
+                            </ul>
+                        )}
+                    </Section>
+                )}
                 {user && (
-                    <Section id="sent" title={TITLES.sent}>
-                        <Quiet>{HOW_IT_COMES_BACK}</Quiet>
+                    <Section id="sent" title={TITLES.sent} help={HOW_IT_COMES_BACK}>
                         {sent.length === 0 ? (
                             <Quiet>{bridge.loaded ? NOTHING_SENT : "…"}</Quiet>
                         ) : (
@@ -1042,6 +1266,12 @@ export const App = ({
                                                 variant="outline"
                                                 data-testid="send-back"
                                                 onClick={() => {
+                                                    // (On History there is no form: Send's own page takes it, with the token and where it goes filled in.)
+                                                    if (view !== "send") {
+                                                        const to = providerOfChain(wrapped.home_chain);
+                                                        leave(`${SEND_PATH}?${new URLSearchParams({ token: String(wrapped.token), ...(to ? { to: `@${to}` } : {}) })}`);
+                                                        return;
+                                                    }
                                                     // A wrapped token goes only home: the form says where.
                                                     setForm({ ...form, token: String(wrapped.token), from: OWN_BALANCE, to: providerOfChain(wrapped.home_chain) ? `@${providerOfChain(wrapped.home_chain)}` : form.to, amount: "" });
                                                     setReceipt(null);

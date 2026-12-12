@@ -159,6 +159,11 @@ pub mod service {
         }
     }
 
+    /// `run`, of an action that creates a token: the token's number.
+    fn run_create(action: Action) -> u32 {
+        run(action).unwrap()
+    }
+
     /// This service's tables, to read: for the actions that only answer.
     fn reading() -> Chain {
         Chain::reader(get_service())
@@ -219,6 +224,8 @@ pub mod service {
             add_index("transferred", 0);
             add_index("accepted", 0);
             add_index("accepted", 1);
+            // A token's days, for its series.
+            add_index("dayclosed", 0);
         }
     }
 
@@ -231,7 +238,7 @@ pub mod service {
     /// reads nothing of it but what it is a party of.
     #[action]
     fn create(precision: Precision, max_issued: Quantity) -> u32 {
-        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0, may_proxy: 0 }).unwrap()
+        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0, may_proxy: 0 })
     }
 
     /// `create`, with what the token starts with. `settings` (the bits
@@ -245,8 +252,7 @@ pub mod service {
     /// and let its issuer see all.
     #[action]
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
-        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
-            .unwrap()
+        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
     }
 
     /// `createWith` and `setName` as one action: a token that has its
@@ -257,14 +263,13 @@ pub mod service {
         let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
             abort_message(Error::BadName.message());
         };
-        run(Action::CreateNamed {
+        run_create(Action::CreateNamed {
             precision: precision.value(),
             max_issued: max_issued.value,
             flags: settings,
             may_proxy,
             name,
         })
-        .unwrap()
     }
 
     /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
@@ -680,6 +685,19 @@ pub mod service {
         reading().offer(account.value, token_id, kind)
     }
 
+    /// WHAT A TRANSFER OF THE TOKEN FROM `from` TO `to` WOULD DO ON
+    /// ARRIVING, as sent by the trustee of `from`: 0 fail, 1 land, 2
+    /// wait. It says nothing of whether the funds may leave `from`. It
+    /// changes nothing and never fails; anyone may ask. The built-in
+    /// rule's answer: a token that proxies transfers is not asked.
+    #[action]
+    fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
+        match (from.addr(), to.addr()) {
+            (Some(from), Some(to)) => tokens_core::actions::can_receive(&mut reading(), token_id, &from, &to),
+            _ => 0,
+        }
+    }
+
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
@@ -721,6 +739,27 @@ pub mod service {
     #[event(history)]
     pub fn accepted(token_id: u32, account: AccountNumber) {}
 
+    /// THE HISTORY EVENT OF A DAY ON WHICH THE TOKEN MOVED: its totals as
+    /// they stood at the close of `day` (days since 1970), emitted once,
+    /// at the first movement of a later day. Cumulative: a day's own
+    /// figures are the difference from the event before. The volumes
+    /// (`volume`, `moved`) are whole numbers of the token's smallest
+    /// unit, written as digits: they outgrow 64 bits.
+    #[event(history)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn dayclosed(
+        token_id: u32,
+        day: u32,
+        transfers: u64,
+        volume: String,
+        moves: u64,
+        moved: String,
+        holders: u32,
+        issued: u64,
+        retired: u64,
+    ) {
+    }
+
     /// THE MERKLE EVENT OF A MOVEMENT (`proven`: a service's events
     /// share one namespace), emitted when the transfer asked
     /// for it or a standing order on the address it left does.
@@ -749,6 +788,25 @@ pub(crate) mod stored {
     use psibase::AccountNumber;
     use tokens_core::events::Event;
 
+    /// A 128-bit number as its digits. (Written out here: the standard
+    /// library's formatting of one brought its own data into the
+    /// service's one page.)
+    fn digits(mut v: u128) -> String {
+        // (Filled from the end, with no place indexed: an index is a
+        // check, and a check's place is more data.)
+        let mut out = [0u8; 39];
+        let mut used = 0;
+        for digit in out.iter_mut().rev() {
+            *digit = b'0' + (v % 10) as u8;
+            used += 1;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        out.iter().rev().take(used).rev().map(|b| *b as char).collect()
+    }
+
     pub fn record(event: &Event) {
         let kind = event.index();
         let n = AccountNumber::new;
@@ -768,6 +826,9 @@ pub(crate) mod stored {
             }
             Event::Cancelled { token, deadline } => {
                 log.tokenLog(token, kind, deadline as u64, n(0));
+            }
+            Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
+                log.dayclosed(token, day as u32, transfers, digits(volume), moves, digits(moved), holders, issued, retired);
             }
             Event::Transferred { token, from, to, amount, flags, memo, data, by, .. } => {
                 log.transferred(

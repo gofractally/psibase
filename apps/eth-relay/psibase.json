@@ -1,0 +1,18 @@
+{
+    "account": "ethrelay",
+    "code": {
+        "server/service.wasm": "",
+        "server/validate.wasm": "+255"
+    },
+    "dependencies": {
+        "transact": {
+            "reason": "the claims of the transaction an action runs in, and the chain's clock"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed; the validator's isVerify flag is set there by the network's producers"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves its listing"
+        }
+    }
+}

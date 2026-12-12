@@ -7,7 +7,7 @@ view, with keys (the headless terminal), clpsi's own chooser of files included.
 
     terminal.py <build-dir> <chain-dir> <port> <clpsi> <modules-dir>    (PSIBASE_HOST, PSIBASE_CA as for boot.sh)
 
-<modules-dir> holds `client-plugin.wasm` and `cli.view.wasm` of ipfs (`clpsi --dev ipfs=<dir>`),
+<modules-dir> holds `client/client-plugin.wasm` and `cli/cli.wasm` of ipfs (`clpsi --dev ipfs=<dir>`),
 so that the modules of THIS tree are the ones run, whatever the chain's package has.
 Everything it writes is beside the chain: <chain-dir>-home (clpsi's home), <chain-dir>-files.
 Prints one line for each check and ends with the count; exit status 1 if any failed.

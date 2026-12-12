@@ -651,7 +651,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
     let cid = store_in(&chain, bob, &wasm, core::REPLICATED);
     assert_eq!(cid, core::handle_of(&wasm), "the handle does not depend on where the bytes are");
     b.mkdir("/site".into()).get()?;
-    b.setPath("/site/client-plugin.wasm".into(), cid.to_string()).get()?;
+    b.setPath("/site/module.wasm".into(), cid.to_string()).get()?;
     let row = chain.open::<_, ChunkTable>().get_index_pk().get(&first).unwrap();
     assert_eq!((row.tier, row.size, row.refs), (core::REPLICATED, CHUNK as u32, 1));
     // Its bytes are in the write-only database and nowhere a transaction can read.
@@ -678,7 +678,7 @@ fn a_replicated_file_is_named_counted_and_released_like_any_other_and_only_queri
 
     // Shared like any other: alice names the same file; bob unpins; it is whole.
     a.setPath("/plugin.wasm".into(), cid.to_string()).get()?;
-    b.unpin("/site/client-plugin.wasm".into()).get()?;
+    b.unpin("/site/module.wasm".into()).get()?;
     every_count_is_exact(&chain, "one of two names unpinned");
     assert!(bytes_in(&chain, DbId::WriteOnly, &first).is_some());
 
@@ -1286,5 +1286,6 @@ fn the_query_service_answers_by_id_by_name_and_says_what_is_missing(chain: psiba
 
 /// An account's website served from a folder of its files (SITES.md).
 mod compressed;
+mod deploy;
 mod install;
 mod site;

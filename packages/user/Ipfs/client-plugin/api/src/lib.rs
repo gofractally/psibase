@@ -1,5 +1,5 @@
 //! The interface of the file store's client plugin (`ipfs`'s
-//! `/client-plugin.wasm`): everything a view of an account's files shows
+//! `/client/client-plugin.wasm`): everything a view of an account's files shows
 //! and does.
 //!
 //! - THE OPEN FOLDER: `open_folder` reads one folder of one account's

@@ -1,0 +1,8 @@
+{
+    "name": "Exchange",
+    "summary": "Trade tokens with other accounts, at prices you set.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase"
+    }
+}

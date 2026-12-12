@@ -43,7 +43,7 @@ TEST_CASE("a site kept in Files is installed at boot")
    // A client that does not take Brotli is told so
    CHECK(static_cast<int>(get("/", false).status) == 406);
    // The client plugin, the largest file of the site
-   auto plugin = get("/client-plugin.wasm", true);
+   auto plugin = get("/client/client-plugin.wasm", true);
    CHECK(static_cast<int>(plugin.status) == 200);
    CHECK(plugin.contentType == "application/wasm");
    CHECK(header(plugin, "Content-Encoding") == "br");

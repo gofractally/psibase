@@ -2,7 +2,7 @@
 
 The interactive terminal client for psibase: the second host of an app's
 client side (the first is a browser). It loads an app's **client plugin**
-(`/client-plugin.wasm`) and its **terminal view** (`/cli.view.wasm`), both
+(`/client/client-plugin.wasm`) and its **terminal view** (`/cli/cli.wasm`), both
 plain wasm modules, and is the broker between them: it carries every
 message, enforces who may talk to whom, owns the one event socket, the
 network, the user's keys and the terminal.
@@ -26,8 +26,8 @@ The first network a home is used with is remembered (`clpsi -a https://<node>` o
 alone); a node whose certificate the system's trust store accepts needs no `--cacert`.
 
 Options, before or after the command: `-a <node>`, `--proxy unix:<socket>`,
-`--cacert <pem>`, `--dev <service>=<dir>` (load `client-plugin.wasm` and
-`cli.view.wasm` from a directory instead of the app's site), `--local`.
+`--cacert <pem>`, `--dev <service>=<dir>` (load `client/client-plugin.wasm` and
+`cli/cli.wasm` from a directory instead of the app's site), `--local`.
 State is under `~/.clpsi` (`$CLPSI_HOME`): `session.json`, `keys/` (each key
 encrypted under the passphrase, 0600), `cache/`, and a plugin's persistent
 tables under `<chain id>/<user>/<service>/`. `$CLPSI_PASSPHRASE` answers the
@@ -429,7 +429,7 @@ broker per user that other clpsi attach to; not built.)
 
 A module is fetched when an app is first opened in a run; what arrived
 must be a wasm module (a site that is a single-page app answers a missing
-`/client-plugin.wasm` with its index page: "this app's site has no ..."),
+`/client/client-plugin.wasm` with its index page: "this app's site has no ..."),
 and is kept by its hash. A running instance does not learn that its file
 changed on the chain: the next start of clpsi has the new one. (Asking the
 node for the hash at a notice, and starting the instance again, which

@@ -595,6 +595,7 @@ namespace
       f.builder.insert_interface<twins::AuthDelegate>();
       CALL(SetCode, "setcode", init);
       CALL(SetCode, "setcode", setCode, alice, 1, 1, bytes);
+      CALL(SetCode, "setcode", authCode, alice, digest);
       CALL(SetCode, "setcode", stageCode, alice, 7, 1, 1, bytes);
       CALL(SetCode, "setcode", unstageCode, alice, 7);
       CALL(SetCode, "setcode", setCodeStaged, alice, 7, 1, 1, digest);

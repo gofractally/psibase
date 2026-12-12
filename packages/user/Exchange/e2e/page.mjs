@@ -4,7 +4,7 @@
 //
 // The chain is the one `rust/clpsi/tests/exchange_test.py --keep` leaves (a
 // market of two tokens, the insecure fixture accounts `maker` and `taker`
-// with trading balances). The exchange's page and `/client-plugin.wasm` are
+// with trading balances). The exchange's page and `/client/client-plugin.wasm` are
 // in the Exchange package (the build puts them there); the Supervisor's
 // pages with the host-only frame and `supervisor.wasm`, common-lib and the
 // wallet's client plugin are in their packages on head. On a chain booted

@@ -1,5 +1,5 @@
 //! The interface of the token wallet's client plugin (`tokens`'s
-//! `/client-plugin.wasm`): everything a view can ask of it and everything it
+//! `/client/client-plugin.wasm`): everything a view can ask of it and everything it
 //! tells a view. A view links this crate and nothing else of the plugin.
 //!
 //! - Amounts are decimal text with the token's places ("12.5000"): a view
@@ -115,6 +115,27 @@ pub struct TokenInfo {
     /// 0, or the issuance is cancelled and this is the time (seconds
     /// since 1970) from which anyone may remove what is left of it.
     pub cancelled: u32,
+}
+
+/// A token's public totals (gofractally/psibase#2470). Counts as
+/// digits; amounts as decimals with the token's places.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct TokenStats {
+    /// Movements after which the tokens were another account's, and how
+    /// much they moved.
+    pub transfers: String,
+    pub volume: String,
+    /// Movements after which the same account's tokens were in another's
+    /// keeping (into an app's, or out of it), and how much.
+    pub custody_moves: String,
+    pub custody_volume: String,
+    /// The accounts whose own balance of the token is not zero.
+    pub holders: u32,
+    /// What has been issued and what has been retired.
+    pub issued: String,
+    pub retired: String,
+    /// The day these are the totals of: days since 1 January 1970.
+    pub day: u32,
 }
 
 impl TokenInfo {
@@ -1663,6 +1684,10 @@ interface! {
         fn waiting(page: Page) -> Connection<PendingTransfer>;
         fn held_for_me(page: Page) -> Connection<Held>;
         fn token(id: u32) -> Option<TokenInfo>;
+        /// A token's PUBLIC TOTALS, read now (they change with every
+        /// transfer, and no event says each change): how much it is
+        /// used. Nothing for a token that is not there.
+        fn token_stats(id: u32) -> Option<TokenStats>;
         /// By what a person types: "3", "#3" or "psi".
         fn find_token(name: String) -> Option<TokenInfo>;
         /// The tokens the user issues: those it created (a token's issuer

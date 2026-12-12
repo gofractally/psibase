@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="Ethereum Bridge">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9aa3c9"/><stop offset="1" stop-color="#434a7a"/></linearGradient></defs>
+<rect width="120" height="120" fill="url(#g)"/>
+<path d="M60 14l13 17-13 17-13-17z" fill="#fff"/><g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round"><path d="M16 88Q30 84 40 58Q60 98 80 58Q90 84 104 88" stroke-width="5"/><path d="M40 58V98M80 58V98" stroke-width="7"/><path d="M14 98h92" stroke-width="8"/></g>
+</svg>

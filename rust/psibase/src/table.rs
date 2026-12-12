@@ -234,16 +234,23 @@ pub trait Table<Record: TableRecord>: Sized {
         let old_raw_keys = old_record.get_secondary_keys();
         let old_keys = self.make_secondary_keys_bytes_list(&old_raw_keys);
 
-        let non_existing_new_keys: Vec<&Vec<u8>> = new_keys
-            .iter()
-            .enumerate()
-            .filter(|(i, new_key)| *i >= old_keys.len() || old_keys[*i] != **new_key)
-            .map(|(_, k)| k)
-            .collect();
+        // A SECONDARY KEY THAT DID NOT CHANGE IS NOT WRITTEN AGAIN. (It was
+        // removed and put back with every put of the record: two writes,
+        // and a row told to the payer as removed and added, for a record
+        // whose indexed members were not touched.)
+        let changed = |i: usize| i >= old_keys.len() || i >= new_keys.len() || old_keys[i] != new_keys[i];
+        let non_existing_new_keys: Vec<&Vec<u8>> =
+            new_keys.iter().enumerate().filter(|(i, _)| changed(*i)).map(|(_, k)| k).collect();
 
         self.check_unique_keys(&non_existing_new_keys[..])?;
-        self.remove_keys_bytes(&old_keys);
-        self.put_keys_bytes(&new_keys, pk);
+        for (i, key) in old_keys.iter().enumerate() {
+            if changed(i) {
+                kv_remove_bytes(self.handle(), key);
+            }
+        }
+        for key in non_existing_new_keys {
+            kv_put_bytes(self.handle(), key, pk);
+        }
 
         Ok(())
     }

@@ -41,13 +41,13 @@ while read -r app package marker; do
     # The file as the app's package put it on the app's site (a site's files are given to who is signed in).
     # (Under `site/` for an app whose site is kept in Files, `data/` for one in `sites`.)
     psi="$BUILD/share/psibase/packages/$package.psi"
-    name="data/$app/cli.view.wasm"
+    name="data/$app/cli/cli.wasm"
     names=$(unzip -Z1 "$psi")
-    if grep -qx "site/$app/cli.view.wasm" <<< "$names"; then name="site/$app/cli.view.wasm"; fi
+    if grep -qx "site/$app/cli/cli.wasm" <<< "$names"; then name="site/$app/cli/cli.wasm"; fi
     # A site kept in Files carries a file that compresses as `<name>.br` (its Brotli stream) and serves it so;
     # the file clpsi runs, and keeps by its hash, is what that decodes to.
-    if grep -qx "site/$app/cli.view.wasm.br" <<< "$names"; then
-        site=$(unzip -p "$psi" "site/$app/cli.view.wasm.br" | node -e 'const c=[];process.stdin.on("data",d=>c.push(d)).on("end",()=>process.stdout.write(require("zlib").brotliDecompressSync(Buffer.concat(c))))' | shasum -a 256 | cut -d' ' -f1)
+    if grep -qx "site/$app/cli/cli.wasm.br" <<< "$names"; then
+        site=$(unzip -p "$psi" "site/$app/cli/cli.wasm.br" | node -e 'const c=[];process.stdin.on("data",d=>c.push(d)).on("end",()=>process.stdout.write(require("zlib").brotliDecompressSync(Buffer.concat(c))))' | shasum -a 256 | cut -d' ' -f1)
     else
         site=$(unzip -p "$psi" "$name" | shasum -a 256 | cut -d' ' -f1)
     fi

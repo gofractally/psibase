@@ -55,14 +55,14 @@ Usage:
 Environment (defaults in brackets):
   CLPSI        the clpsi binary (dev-build.sh says where it is)        [none: must be given]
   CLPSI_NODE   psinode, rust/release/psibase, share/psibase/packages   [none: must be given]
-  CLPSI_DEV    a directory with client-plugin.wasm and cli.view.wasm of tokens   [/tmp/clpsi-dev/tokens]
-  CLPSI_ECHO   a directory with the echo test plugin's client-plugin.wasm        [/tmp/clpsi-dev/echo]
-  CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
+  CLPSI_DEV    a directory with client/client-plugin.wasm and cli/cli.wasm of tokens   [/tmp/clpsi-dev/tokens]
+  CLPSI_ECHO   a directory with the echo test plugin's client/client-plugin.wasm        [/tmp/clpsi-dev/echo]
+  CLPSI_APPS   a directory with symbol/, nft/, sites/, profiles/, shop/ (each a client/client-plugin.wasm; shop/ also the echo view)   [/tmp/clpsi-dev]
   CLPSI_PORT   [8693]      CLPSI_CHAIN  [/tmp/clpsi-test-chain]
   CLPSI_HOST   the chain's host name; with another than the default, set PSIBASE_HOST (and
                PSIBASE_CA) to match for the boot script                 [psibase.localhost]
   CLPSI_OLD          a clpsi built before hit regions existed            [none]
-  CLPSI_OLD_MODULES  a directory with tokens/cli.view.wasm built then   [none]
+  CLPSI_OLD_MODULES  a directory with tokens/cli/cli.wasm built then   [none]
 
 Nothing under a home directory is used unless it is named: without
 CLPSI_OLD / CLPSI_OLD_MODULES the two checks of C14 that an older client
@@ -1468,7 +1468,7 @@ def c7_refused(alice):
 def c8_module_changed(alice):
     print('C8: a running instance learns that its module changed, and is started again')
     work = tempfile.mkdtemp(prefix='clpsi-module-')
-    for name in ('client-plugin.wasm', 'cli.view.wasm'):
+    for name in ('client/client-plugin.wasm', 'cli/cli.wasm'):
         shutil.copy(DEV + '/' + name, work)
     env, dev = alice.env, alice.dev
     alice.env = dict(env, CLPSI_MODULE_CHECK_MS='1000')
@@ -1477,7 +1477,7 @@ def c8_module_changed(alice):
     def change(tag):
         # The same module with a custom section more: other bytes, another hash.
         payload = b'\x05clpsi' + tag
-        with open(work + '/client-plugin.wasm', 'ab') as out:
+        with open(work + '/client/client-plugin.wasm', 'ab') as out:
             out.write(b'\x00' + bytes([len(payload)]) + payload)
 
     def later():
@@ -1820,9 +1820,9 @@ def asker_dev(user):
     """The user's `--dev` words with the app `nft` served by the echo test
     plugin and its view (made once, beside the chain)."""
     asker = CHAIN + '-asker/nft'
-    if not os.path.exists(asker + '/cli.view.wasm'):
+    if not os.path.exists(asker + '/cli/cli.wasm'):
         os.makedirs(asker, exist_ok=True)
-        for module in ('client-plugin.wasm', 'cli.view.wasm'):
+        for module in ('client/client-plugin.wasm', 'cli/cli.wasm'):
             shutil.copy(APPS + '/shop/' + module, asker)
     return ['nft=' + asker if word.startswith('nft=') else word for word in user.dev]
 
@@ -2009,8 +2009,8 @@ def c14_contract(alice):
     else:
         missing.append(('a clpsi built before hit regions shows the wallet\'s view of now', 'CLPSI_OLD=<that clpsi>'))
     if before:
-        if not os.path.exists(before + '/tokens/cli.view.wasm'):
-            raise AssertionError('CLPSI_OLD_MODULES has no tokens/cli.view.wasm: %s' % before)
+        if not os.path.exists(before + '/tokens/cli/cli.wasm'):
+            raise AssertionError('CLPSI_OLD_MODULES has no tokens/cli/cli.wasm: %s' % before)
         dev = alice.dev
         alice.dev = dev + ['--dev', 'tokens=' + before + '/tokens']
         try:
@@ -2019,7 +2019,7 @@ def c14_contract(alice):
         finally:
             alice.dev = dev
     else:
-        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens/cli.view.wasm built then>'))
+        missing.append(('the clpsi of now shows a view built before hit regions', 'CLPSI_OLD_MODULES=<a directory with tokens/cli/cli.wasm built then>'))
     if missing:
         skip(len(missing), 'C14, ' + '; '.join(what for what, _ in missing), 'set ' + ' and '.join(how for _, how in missing))
 
@@ -2417,7 +2417,7 @@ def served(alice):
            'data': {'token_id': 1, 'from': {'trustee': 'prod', 'beneficiary': 'prod', 'kind': 0, 'tag': ''},
                     'to': {'trustee': 'vserver', 'beneficiary': 'tokens', 'kind': 31, 'tag': ''},
                     'amount': {'value': 100000000}, 'memo': 'fuel', 'data': '', 'flags': 0, 'terms': 0}}])
-    for name in ['client-plugin.wasm', 'cli.view.wasm']:
+    for name in ['client/client-plugin.wasm', 'cli/cli.wasm']:
         psibase('upload', '-S', 'tokens', '-t', 'application/wasm', DEV + '/' + name, '/' + name)
     alice.dev = [arg for i, arg in enumerate(alice.dev) if 'tokens=' not in arg and
                  not (arg == '--dev' and 'tokens=' in alice.dev[i + 1])]
@@ -2430,7 +2430,7 @@ def served(alice):
     # site too.)
     import hashlib
     cached = [name for name in os.listdir(alice.home + '/cache') if name.endswith('.wasm')]
-    mine = hashlib.sha256(open(DEV + '/client-plugin.wasm', 'rb').read()).hexdigest() + '.wasm'
+    mine = hashlib.sha256(open(DEV + '/client/client-plugin.wasm', 'rb').read()).hexdigest() + '.wasm'
     check(mine in cached, 'and kept by its hash: %s… (%d module%s from the chain kept)' % (mine[:16], len(cached), '' if len(cached) == 1 else 's'))
     check('PSI' in alice.headless('until:PSI'), 'the view too')
     nobody = User('nobody')
@@ -2609,11 +2609,11 @@ def c18_two_terminals(bob):
 
 
 def main():
-    for path in [CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm'), PSIBASE, DEV + '/client-plugin.wasm', DEV + '/cli.view.wasm', ECHO + '/client-plugin.wasm',
-                 APPS + '/symbol/client-plugin.wasm', APPS + '/nft/client-plugin.wasm', APPS + '/sites/client-plugin.wasm',
-                 APPS + '/profiles/client-plugin.wasm', APPS + '/profiles/cli.view.wasm',
-                 APPS + '/shop/client-plugin.wasm', APPS + '/shop/cli.view.wasm', APPS + '/vserver/client-plugin.wasm',
-                 APPS + '/www/client-plugin.wasm', APPS + '/www/cli.view.wasm']:
+    for path in [CLPSI, os.path.join(os.path.dirname(CLPSI), 'vault.wasm'), PSIBASE, DEV + '/client/client-plugin.wasm', DEV + '/cli/cli.wasm', ECHO + '/client/client-plugin.wasm',
+                 APPS + '/symbol/client/client-plugin.wasm', APPS + '/nft/client/client-plugin.wasm', APPS + '/sites/client/client-plugin.wasm',
+                 APPS + '/profiles/client/client-plugin.wasm', APPS + '/profiles/cli/cli.wasm',
+                 APPS + '/shop/client/client-plugin.wasm', APPS + '/shop/cli/cli.wasm', APPS + '/vserver/client/client-plugin.wasm',
+                 APPS + '/www/client/client-plugin.wasm', APPS + '/www/cli/cli.wasm']:
         if not os.path.exists(path):
             sys.exit('missing: %s (see rust/clpsi/README.md for the build)' % path)
     if '--from' in sys.argv:

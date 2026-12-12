@@ -179,3 +179,56 @@ What was chosen where the rule left room, one line each, with what was not chose
     frame holds it now; the plugin's own tests hold its subscription), and it SKIPS, and
     says so, the five steps that act as the symbol service from the command line on a
     chain that refuses that.
+
+## A token's public totals (built 10 December, gofractally/psibase#2470; say if any is wrong)
+
+Decided by the owner: the totals are in the token's own record; a transfer is a movement
+after which the tokens are ANOTHER ACCOUNT'S (the beneficiary changed), whoever keeps them;
+the same account's tokens going into another's keeping or out of it (the trustee changed)
+are a custody move, counted apart; one sub-address to another of the same two accounts is
+counted nowhere; issuing and retiring are movements like any other, with no rule of their
+own; the day's event also carries what had been issued and retired. The one place all of it
+is decided is `core/src/stats.rs` (`counted`). What was chosen where that left room:
+
+1. **A transfer that waits is counted once, when it is sent** (`A_CLAIM_IS_CUSTODY` =
+   false): the receiver taking it into their balance is by the letter a custody move (the
+   same account's, out of the sender's keeping) and is not counted as one. Sent back or
+   taken back it is the sender's again: a second transfer. Not chosen: counting the claim
+   as a custody move; not counting what comes back.
+2. **Holders are the accounts whose OWN BALANCE of the token is not zero.** What an app
+   keeps for an account does not make it a holder; an account that only accepted the token
+   is not one. Kept exact with each movement, at no read or write more. Not chosen: every
+   account something is held for (a counter per account and token to know when the last
+   of it leaves); the accounts that accepted the token (never goes down).
+3. **Issue and retire in practice**, by the common rule: the unissued and the retired
+   address are the issuer's own (`{issuer, issuer, kind}`). A mint into the issuer's own
+   balance is the issuer's tokens staying the issuer's: in no total. An issue straight to
+   another account is a transfer. A holder retiring tokens is a transfer (to the issuer's
+   retired address). The issuer retiring its own is in no total.
+4. **The day's event carries the totals AT THE CLOSE of the last day on which the token
+   moved**, and is emitted by the first movement of a later day (`dayclosed`: token, day,
+   transfers, volume, moves, moved, holders, issued, retired; cumulative). The day that
+   is not over has no event: its totals are the record's (`tokenStats`). Not chosen: an
+   event at the first movement of a day carrying totals that already include it.
+5. **A movement that only issues or retires is of its day too**: it closes the day
+   before, though it may be in no other total, so that what was issued on a day is not
+   put on an earlier one.
+6. **The day is read from the chain's status row** (one read, nothing unpacked), by each
+   movement that counts or changes the supply. Not chosen: asking `transact` for the
+   block's header, a call to another service on every transfer.
+7. **Movements a token's issuer's contract keeps in its own books** (`issuerEvent`, and a
+   transfer the issuer's contract handled itself) are not in the totals: this service
+   moved nothing. Not chosen: counting what an issuer says moved.
+8. **A cancelled token's holders are not counted down as it is swept.**
+9. **A volume is a 128-bit number**, kept as two 64-bit halves in the record (as an
+   address's tag is), and written as digits in the stored event and by the query. The
+   service has NO action that answers the totals (another service reads the record's
+   table); one was written and taken out to keep the service's data within its limit.
+   What was issued and retired is where it was (the totals row); the token's page already
+   shows both ("Ever minted", "Destroyed").
+10. **The totals are not part of a page's live wallet**: they change with every transfer
+    and no event says each change. A page reads them when it shows them
+    (`token_stats`), and again when the window is looked at.
+11. **History is the least there is**: `tokenDays` gives the last days' events (at most
+    100). A series by week or month, kept for good, is the later step with its own
+    indexer.

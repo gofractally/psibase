@@ -173,9 +173,11 @@ afterEach(async () => {
 describe("the page", () => {
     it("shows the sections in the order a person needs them", async () => {
         await show(full());
-        expect(Array.from(document.querySelectorAll("h2"), (h) => words(h))).toEqual([
+        // (A title may carry an (i): what takes explaining is behind it.)
+        expect(Array.from(document.querySelectorAll("h2"), (h) => words(h).replace(/ i$/, ""))).toEqual([
             "Send to another network",
             "Arrived for you",
+            "Tokens",
             "Sent",
             "Open a transfer by its link",
             "Other networks",
@@ -376,7 +378,7 @@ describe("a link", () => {
         await show(plugin, `/receive?from=${THERE}&n=9&body=${SAID}`);
         expect(plugin.acts()).toEqual([{ method: "add_link", args: { from_chain: THERE, seq: 9, body: SAID } }]);
         expect(all("waiting-row").map((row) => row.dataset.seq)).toEqual(["9"]);
-        expect(window.location.pathname + window.location.search).toBe("/");
+        expect(window.location.pathname + window.location.search).toBe("/send");
     });
     it("that opens the page, signed out, is shown and not kept", async () => {
         const plugin = new FakePlugin("");
@@ -428,7 +430,7 @@ describe("after a no to seeing the balances", () => {
         plugin.granted = false;
         await show(plugin);
         expect(one("said-no")).toBeNull();
-        expect(words(one("ask-balances"))).toBe("Let the bridge see your balances");
+        expect(words(one("ask-balances"))).toBe("Choose from my tokens");
     });
 });
 
@@ -443,6 +445,185 @@ describe("another app's link names the token by its name", () => {
         const chosenOnes = all("token-choice", section("send")).filter((row) => (row.querySelector("input") as HTMLInputElement).checked);
         expect(chosenOnes.map((row) => row.dataset.token)).toEqual(["7"]);
         expect((one("send-amount") as HTMLInputElement).value).toBe("2");
+    });
+});
+
+describe("the Token Bridge's front page", () => {
+    const fill = async () => {
+        await type(one("send-token"), "cfe");
+        await type(one("send-amount"), "10");
+        await type(one("send-to"), `bob@${PROVIDER}`);
+    };
+    const withNetworks = () => {
+        const plugin = new FakePlugin("alice");
+        const token = { token: 7, token_name: "CFE", received_here: false, home_name: "", home_issuer: "", standing: "60.00", sent: "3", sent_amount: "155.00", received: "1", received_amount: "40.00", returned: "0", returned_amount: "0.00", sent_today: "0", sent_amount_today: "0.00", received_today: "0", received_amount_today: "0.00" };
+        plugin.networkRows = [
+            { chain: THERE, name: "closed-net", name_time: 1, same_name: false, provider: PROVIDER, status: "connected", logo: "ab".repeat(20), display_name: "", changes: 0, last_update: 0, tokens: [token, { ...token, token: 12, token_name: "bridge.closed.TEA", received_here: true, standing: "2.50", sent: "0", received: "2", received_amount: "2.50" }], sent: "3", received: "3" },
+            { chain: THIRD, name: "", name_time: 0, same_name: false, provider: "", status: "proposed", logo: "", display_name: "", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" },
+        ];
+        return plugin;
+    };
+    it("is called Token Bridge; the person's address is a chip with Copy; the networks are ONE line, read from the relay app, with the way to manage them there", async () => {
+        const copied: string[] = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text: string) => (copied.push(text), Promise.resolve()) } });
+        await show(withNetworks());
+        expect(words(one("to-front"))).toBe("Token Bridge");
+        expect(words(one("address"))).toBe("alice@chain-a.example");
+        await press(one("copy-address"));
+        expect(copied).toEqual(["alice@chain-a.example"]);
+        // Only a network that can be used is offered; nothing is said of one that cannot yet.
+        expect(all("send-to-network").map(words)).toEqual(["C closed-net"]);
+        expect(words(one("send-to-line"))).toBe("You can send to C closed-net Manage networks ›");
+        const manage = one("manage-networks") as HTMLAnchorElement;
+        expect(manage.getAttribute("href")).toBe("https://relay.chain-a.example/");
+        // No card of a network, no word of how a network is secured: that is the relay app's page.
+        expect(one("network-card")).toBeNull();
+        expect(words(document.body)).not.toMatch(/block producers|Proposed|secured/i);
+    });
+    it("the tokens it bridges are tiles: the token, where it is from or goes to, and three figures", async () => {
+        await show(withNetworks());
+        const tiles = all("token-tile");
+        expect(tiles.map((tile) => [words(one("tile-name", tile)), words(one("tile-where", tile))])).toEqual([["CFE", "to closed-net"], ["bridge.closed.TEA", "from closed-net"]]);
+        expect(Array.from(tiles[0].querySelectorAll("dl > div"), words)).toEqual(["60.00 Held here", "4 Transfers", "155.00 Moved"]);
+        expect(Array.from(tiles[1].querySelectorAll("dl > div"), words)).toEqual(["2.50 Issued here", "2 Transfers", "2.50 Moved"]);
+        // Nothing crossed yet: one inviting line.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        await show(new FakePlugin("alice"));
+        expect(words(section("tokens"))).toBe("Tokens No token has crossed yet. Yours can be the first.");
+    });
+    it("A NETWORK'S PICTURE in the line is what the plugin answers for it (the relay app fetched and checked it); a refusal or no bytes: its letter, without a word; nobody signed in: nothing is asked", async () => {
+        const plugin = withNetworks();
+        await show(plugin);
+        expect(plugin.made("logo")).toEqual([{ chain: THERE }]);
+        expect(one("send-to-picture")).toBeNull();
+        expect(all("send-to-network").map(words)).toEqual(["C closed-net"]);
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const allowed = withNetworks();
+        allowed.logos[THERE] = { image: "89504E470102", content_type: "image/png" };
+        await show(allowed);
+        expect(one("send-to-picture")!.getAttribute("src")).toBe(`data:image/png;base64,${btoa("\x89PNG\x01\x02")}`);
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const out = withNetworks();
+        out.user = "";
+        await show(out);
+        expect(out.made("logo")).toEqual([]);
+        // KEPT ON THIS NETWORK (its profile's name is read here): its picture is read here too, for anybody.
+        await act(async () => root?.unmount());
+        document.body.innerHTML = "";
+        const kept = withNetworks();
+        kept.user = "";
+        kept.networkRows[0].display_name = "Closed Network";
+        kept.logos[THERE] = { image: "89504E470102", content_type: "image/png" };
+        await show(kept);
+        expect(kept.made("logo")).toEqual([{ chain: THERE }]);
+        expect(one("send-to-picture")).not.toBeNull();
+    });
+    it("a network whose profile this network holds is called by its profile's name, as text", async () => {
+        const plugin = withNetworks();
+        plugin.networkRows[0].display_name = "Closed <b>Network</b>";
+        await show(plugin);
+        expect(all("send-to-network").map(words)).toEqual(["C Closed <b>Network</b>"]);
+        expect(one("send-to-line")!.querySelector("b")).toBeNull();
+    });
+    it("NO RELAY to the network typed: asked whether to create one; Create goes to the relay app's own page with the address and the way back to this form; nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.networkRows = [];
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        const asked = win.last("ask")!;
+        await win.say({ bridge: 1, type: "answer", id: asked[0].id, ok: true, chain: THERE });
+        expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
+        const create = one("create-relay") as HTMLAnchorElement;
+        const href = new URL(create.getAttribute("href")!);
+        expect(`${href.origin}${href.pathname}`).toBe("https://relay.chain-a.example/add");
+        expect(href.searchParams.get("address")).toBe(PROVIDER);
+        expect(plugin.made("send")).toEqual([]);
+        expect(plugin.made("use_provider")).toEqual([]);
+        expect(opened).toEqual([]);
+        // A new try clears the question.
+        await submit(section("send"));
+        expect(one("no-relay")).toBeNull();
+    });
+    it("NO RELAY, AS THE RELAY APP SAYS IT once the address's own window said which network it is (relay's `needs-user`): the question, and Create hands the need to the library, which goes to relay's own page and brings the person back to this form; nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.refuse.relay_to = "needs-user: relay r1: There is no connection to chain-b.example yet. Relay can make one: it will ask you.";
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        // (Even where that network's bridge says it cannot take it: without a relay it cannot, and that is what is said.)
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: false, chain: THERE });
+        // Asked with the network the window named and the way back: this form as it was typed, a path of the bridge's own site.
+        const [asked] = plugin.made("relay_to") as { address: string; chain: string; back: string }[];
+        expect([asked.address, asked.chain, asked.back.startsWith("/?")]).toEqual([PROVIDER, THERE, true]);
+        expect(new URLSearchParams(asked.back.slice(2)).get("to")).toBe(`bob@${PROVIDER}`);
+        expect(words(one("no-relay"))).toBe("No relay exists to this network. Would you like to create one? Create");
+        await press(one("create-relay"));
+        expect(left).toHaveLength(1);
+        expect(plugin.made("send")).toEqual([]);
+        // BACK, the relay made: the same presses go on as for any network.
+        delete plugin.refuse.relay_to;
+        plugin.relayTo[PROVIDER] = { chain: THERE, name: "closed-net", usable: true };
+        await submit(section("send"));
+        expect(one("no-relay")).toBeNull();
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        expect(one("no-relay")).toBeNull();
+        expect(one("where")!.dataset.stage).toBe("named");
+    });
+    it("a relay that is there but that the relay app says cannot be used yet: one plain line, no Create", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.relayTo[PROVIDER] = { chain: THERE, name: "", usable: false };
+        await show(plugin);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        expect(words(one("no-relay"))).toBe("The relay to this network is not in use.");
+        expect(one("create-relay")).toBeNull();
+    });
+    it("IN THE DOCK, Create and “Manage networks” ask the dock for the relay app, and nothing navigates; a relay that is there but cannot be used yet is said so, with no Create", async () => {
+        const plugin = withNetworks();
+        plugin.networkRows = [plugin.networkRows[1]];
+        await show(plugin, "/", true);
+        await press(one("manage-networks"));
+        expect(opened).toEqual([["relay", "/"]]);
+        await fill();
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THIRD });
+        expect(words(one("no-relay"))).toBe("The relay to this network is not in use.");
+        expect(one("create-relay")).toBeNull();
+        // Unknown to relay: Create asks the dock.
+        await submit(section("send"));
+        await press(one("check-button"));
+        await win.say({ bridge: 1, type: "answer", id: win.last("ask")![0].id, ok: true, chain: THERE });
+        await press(one("create-relay"));
+        expect(opened).toEqual([["relay", "/"], ["relay", `/add?address=${encodeURIComponent(PROVIDER)}`]]);
+    });
+});
+
+describe("History has no form", () => {
+    it("“Send back” there goes to Send's own page with the token and where it goes filled in; nothing is sent", async () => {
+        const plugin = new FakePlugin("alice");
+        plugin.held = { wrapped: [{ token: 12, token_name: "bridge.chainb.TEA", home_chain: THERE, home_token: 3 }], locked: [] };
+        plugin.providers[THERE] = "chain-b.example";
+        const went: string[] = [];
+        const host = document.createElement("div");
+        document.body.append(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<App plugin={plugin} view="history" framed={false} windows={win.windows} pause={() => Promise.resolve()} leave={(path) => went.push(path)} />));
+        for (let i = 0; i < 10; i++) await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+        expect(section("send")).toBeNull();
+        expect(section("received")).toBeTruthy();
+        await press(one("send-back"));
+        expect(went).toEqual(["/send?token=12&to=%40chain-b.example"]);
+        expect(plugin.made("send")).toEqual([]);
     });
 });
 
@@ -555,7 +736,7 @@ describe("a link from another app", () => {
     it("fills the form with who receives it, the token and the amount, sends nothing, and leaves the page's own address", async () => {
         const plugin = new FakePlugin("alice");
         await show(plugin, `/?to=bob%40${PROVIDER}&token=cfe&amount=2.5`);
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(["send-token", "send-amount", "send-to"].map((id) => (one(id) as HTMLInputElement).value)).toEqual(["cfe", "2.5", `bob@${PROVIDER}`]);
         expect(plugin.acts()).toEqual([]);
         expect(notes(section("send"))).toEqual([]);
@@ -787,7 +968,7 @@ describe("where a transfer goes: the other chain's window", () => {
         const post = win.last("post")!;
         await win.say({ bridge: 1, type: "want", id: post[0].id, changes: 0 });
         expect(plugin.made("export")).toHaveLength(3);
-        expect(win.last("post")![0].proof).toBe(PROOF);
+        expect(win.last("post")![0].proof).toEqual(PROOF);
         expect(notes(section("send"))[1]).toEqual(["Waiting for chain-b.example.", false]);
         // It never can: said, with what to press; nothing more is posted.
         plugin.notReady = 1000;
@@ -945,7 +1126,9 @@ describe("the token to send", () => {
         plugin.tokens = TOKENS;
         plugin.granted = false;
         await show(plugin);
-        expect(words(one("balances-not-seen"))).toBe("The bridge cannot see your balances yet. Let the bridge see your balances");
+        // (No sentence about it: the Token field's own button.)
+        expect(words(one("balances-not-seen"))).toBe("Choose from my tokens");
+        expect(one("balances-not-seen")!.closest("div.space-y-1")!.querySelector("#send-token")).not.toBeNull();
         // Until then the token is named as text.
         expect(one("send-token")).toBeTruthy();
         expect(all("token-choice")).toHaveLength(0);
@@ -1060,7 +1243,10 @@ describe("on its way", () => {
     });
     it("says plainly how a transfer that was not received comes back", async () => {
         await show(states());
-        expect(words(section("sent"))).toContain(
+        // BEHIND THE (i) beside the title: not a paragraph everybody reads every time.
+        expect(words(section("sent"))).not.toContain("A transfer that does not arrive in time");
+        await press(one("section-help", section("sent")));
+        expect(words(one("section-help-text", section("sent")))).toBe(
             "A transfer that does not arrive in time is cancelled on the other network, and you can then take it back here.",
         );
     });
@@ -1419,7 +1605,7 @@ describe("a narrow screen", () => {
                 expect(classes, words(button)).not.toMatch(/\bmin-w-\[|\bw-\[\d/);
             }
             // Its row lets it go below what it belongs to.
-            const row = button.closest("li, form, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt']");
+            const row = button.closest("li, form, h2, [data-testid='chain-name'], [data-testid='signed-out'], [data-testid='send-receipt'], [data-testid='your-address']");
             expect(row, words(button)).toBeTruthy();
             const wraps = (button.parentElement?.getAttribute("class") ?? "").includes("flex-wrap") || button.getAttribute("type") === "submit" && !!button.closest("form");
             expect(wraps, words(button)).toBe(true);
@@ -1500,7 +1686,7 @@ describe("a send the wallet has to ask the person about", () => {
         // The wallet returned the person to the path it had on record (it may add a hint, which is not read).
         const plugin = new FakePlugin("alice");
         await show(plugin, "/?back=send&status=approved");
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(form()).toEqual(["cfe", "10", `bob@${PROVIDER}`, "3"]);
         // ASKED AGAIN, THE SAME, with no press; and it went through.
         expect(plugin.acts()).toEqual([SEND]);
@@ -1573,7 +1759,7 @@ describe("a send the wallet has to ask the person about", () => {
         const plugin = new FakePlugin("alice");
         await show(plugin, "/?back=send");
         expect(plugin.acts()).toEqual([]);
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(notes(section("send"))).toEqual([]);
         // Another account's draft is not read, and not removed.
         expect(window.sessionStorage.getItem("bridge:send-draft:bob")).toBeTruthy();
@@ -1624,7 +1810,7 @@ describe("out of what the bridge holds into the balance: the wallet is asked", (
     it("BACK FROM THE WALLET the take is asked again ONCE by itself, the address is the page's own, and a reload takes nothing", async () => {
         const plugin = full("alice");
         await show(plugin, "/?back=take-12&status=approved");
-        expect(`${window.location.pathname}${window.location.search}`).toBe("/");
+        expect(`${window.location.pathname}${window.location.search}`).toBe("/send");
         expect(plugin.acts()).toEqual([{ method: "take", args: { token: 12 } }]);
         expect(notes(section("received"))).toEqual([["2.00 CFE is in your balance.", false]]);
         await again();

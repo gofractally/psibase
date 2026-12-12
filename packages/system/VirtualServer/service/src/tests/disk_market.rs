@@ -306,6 +306,19 @@ fn random_sequence(chain: &Chain, moving: bool, steps: usize, seed: u64) {
         );
         token
     };
+    // THREE OF THE FOUR HAVE AN INVITER, and are refilled now and then,
+    // which pays what they owe: Bob's inviter is Alice, whose balance
+    // takes the payment; Carol's is an account that has not
+    // accepted the token, paid into its escrow. (No random number is
+    // drawn for any of this: the sequences are the ones they were.)
+    let erin = account!("erin");
+    super::commission::new_account(chain, token, erin);
+    // (Dave's is Bob, whose own is Alice: his payments are divided.)
+    for (account, inviter) in [(BOB, ALICE), (who[2], erin), (who[3], BOB)] {
+        super::commission::invited(chain, token, account, inviter);
+    }
+    let alice_before = super::helpers::own_balance(chain, token, ALICE);
+    let (mut accrued_most, mut paid_out) = (0u64, 0u64);
     let mut rng = StdRng::seed_from_u64(seed);
     let (mut deposited, mut redeemed) = (0u64, 0u64);
     let mut kinds = [0u32; 8];
@@ -347,9 +360,20 @@ fn random_sequence(chain: &Chain, moving: bool, steps: usize, seed: u64) {
                 }
             });
         }
+        // Every fifth step fuel is bought for the payer and its
+        // transaction asks for a refill, which pays its inviter.
+        if step % 5 == 2 {
+            buy_fuel(chain, token, ISSUER, payer, 1_0000).get().unwrap();
+            actions.push(Wrapper::pack_from(payer).refresh_res());
+        }
+        let owed_before = super::commission::due(chain, payer);
+        accrued_most = accrued_most.max(owed_before);
         let before_pool = pool(chain);
         let collateral = pricing(chain).collateral;
         let ran = try_run(chain, actions);
+        if step % 5 == 2 && ran.trace.error.is_none() {
+            paid_out += owed_before;
+        }
         if let Some(error) = ran.trace.error_text() {
             // (A give-back of more than is reserved after an earlier
             // action of the same transaction used it: refused whole.)
@@ -393,6 +417,15 @@ fn random_sequence(chain: &Chain, moving: bool, steps: usize, seed: u64) {
         assert!(net_in[index] >= 0, "{account} has taken {} more out than it put in", -net_in[index]);
     }
     sound("the end", chain, token);
+    // What was paid to inviters went where it was sent: the half in
+    // tokens to Alice's balance (she sends none of her balance away in
+    // the sequence), or to the escrow held for Erin; nothing waits.
+    let erin_holds = super::helpers::escrow_balance(chain, token, psibase::services::virtual_server::commission_address(erin));
+    let alice_got = super::helpers::own_balance(chain, token, ALICE) - alice_before;
+    println!(
+        "  commission: {paid_out} paid at refills (the most due from one account at a time: {accrued_most}); the halves in tokens: {alice_got} to an inviter's balance, {erin_holds} to an inviter's escrow"
+    );
+    assert!(accrued_most > 0 && alice_got > 0 && erin_holds > 0, "the sequence paid commission both ways");
     let the_pool = pool(chain);
     let p = pricing(chain);
     // (All accounts: the producer, who set the parameters with a proposal

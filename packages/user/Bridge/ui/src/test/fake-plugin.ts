@@ -13,6 +13,7 @@ import {
     type Events,
     type Holdings,
     type Methods,
+    type Network,
     OWN_BALANCE,
     type Progress,
     STATE,
@@ -31,8 +32,9 @@ export const THIRD = "cc".repeat(32);
 /** What a link says of a transfer, as the plugin carries it. */
 export const SAID = "AD6qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqcAAAACAMqaOwAAAADoAwAAAAAAAAAAAAAAOkA-AFjMNI4AAAAAA";
 
-/** A transfer's proof as `export` hands it over. */
-export const PROOF = "UFJPT0Y";
+/** A transfer's proof: the bytes, and as `export`'s answer is carried to the page (the host's text step: hex, upper case). */
+export const PROOF = Uint8Array.from([0x50, 0x52, 0x4f, 0x4f, 0x46]);
+export const PROOF_CARRIED = "50524F4F46";
 
 export const linkOf = (from: string, seq: number) => `/receive?from=${from}&n=${seq}&body=${SAID}`;
 
@@ -100,6 +102,8 @@ export class FakePlugin implements BridgePlugin {
     chainId = HERE;
     /** What a test adds to what the bridge says of token 12. */
     aboutMore: Partial<About> = {};
+    /** The networks this one knows, as their cards show them; and what an offer says beyond the played default. */
+    networkRows: Network[] = [THERE, THIRD].map((chain) => ({ chain, name: "", name_time: 0, same_name: false, provider: "", status: "connected", logo: "", display_name: "", changes: 0, last_update: 0, tokens: [], sent: "0", received: "0" }));
     /** How many times `export` still answers that the transfer cannot be proven yet. */
     notReady = 0;
     /** What each chain has proven of its name, and what the relay app could not say of one. */
@@ -119,6 +123,10 @@ export class FakePlugin implements BridgePlugin {
     found: Waiting | null = null;
     /** A method that is refused with this text, until a test takes it away. */
     refuse: Partial<Record<keyof Methods, string>> = {};
+    /** What the relay app answers when asked for a relay to the network at an address. */
+    /** A network's picture as the plugin answers it, by its id; none: refused. */
+    logos: Record<string, { image: string; content_type: string }> = {};
+    relayTo: Record<string, { chain: string; name: string; usable: boolean }> = {};
     /** The hops the page handed back on the person's press (`proceed`), in order. */
     proceeded: string[] = [];
     proceed(need: { hop: string }) {
@@ -133,7 +141,7 @@ export class FakePlugin implements BridgePlugin {
     }
     /** The calls that are not the reads of a load. */
     acts() {
-        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain"];
+        const reads = ["holdings", "sent", "waiting", "deposits", "provider", "chain", "chains", "sendable", "used_providers", "this_chain", "networks", "relay_to", "logo"];
         return this.calls.filter((call) => !reads.includes(call.method));
     }
 
@@ -284,6 +292,17 @@ export class FakePlugin implements BridgePlugin {
                 const ids = [...new Set([...this.sentRows.map((row) => row.to_chain), ...this.waitingRows.map((row) => row.from_chain)])];
                 return done(ids.map((id) => this.seen(id)));
             }
+            case "logo":
+                if (!this.logos[String(a.chain)]) throw new Error("not-allowed: the host is not on your list of outside hosts");
+                return done(this.logos[String(a.chain)]);
+            case "relay_to": {
+                // (Played: the relay app answers for an address a test names; any other it cannot say, and the page reads relay's list later.)
+                const reached = this.relayTo[String(a.address)];
+                if (!reached) throw new Error("not-allowed: relay." + String(a.address) + " is not on your list of outside hosts");
+                return done(reached);
+            }
+            case "networks":
+                return done(this.networkRows);
             case "about": {
                 // Token 12 is the wrapped token of the tests; 7 a token of this chain; no other exists.
                 const named = String(a.token).toLowerCase();
@@ -305,7 +324,7 @@ export class FakePlugin implements BridgePlugin {
                     this.notReady--;
                     throw new Error("not-ready: that message's block 12 is not proven final yet");
                 }
-                return done(PROOF);
+                return done(PROOF_CARRIED);
             case "preview":
                 this.own();
                 return done(SAID);

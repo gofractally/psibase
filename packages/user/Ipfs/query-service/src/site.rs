@@ -142,6 +142,17 @@ fn names_tag(request: &HttpRequest, id: &str) -> bool {
     })
 }
 
+/// What lets a page of any origin read a reply of a site: on a file that
+/// is there, and on the site's own "not found".
+fn cross_origin() -> Vec<HttpHeader> {
+    vec![
+        HttpHeader::new("Access-Control-Allow-Origin", "*"),
+        HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
+        HttpHeader::new("Access-Control-Allow-Headers", "*"),
+        HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
+    ]
+}
+
 fn has_extension(name: &str) -> bool {
     name.contains('.')
 }
@@ -171,9 +182,30 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         at = Folder::open(&at).get(name).filter(|entry| entry.kind == FOLDER)?.cid.digest;
     }
     let version = Cid::node(at).to_string();
-    let site = Folder::open(&at);
+    let top = Folder::open(&at);
+    // AN APP FOLDER (it holds `psibase.json`; ../../APP.md): the whole
+    // folder is the site. Its pages are under `site/`; the names of
+    // `core::APP_RESERVED` (`/client/…`, `/cli/…`, `/server/…`,
+    // `/appstore/…`, `/psibase.json`, `/profile.json`,
+    // `/terms-of-service.md`) are served from the
+    // folder's own top, so no page can answer for one of them. The site's
+    // index page and its settings (`_spa`, `_csp`) are those of `site/`.
+    let app = top.file(core::APP_MANIFEST).is_some();
+    let reserved = app && names.first().is_some_and(|name| core::APP_RESERVED.contains(name));
+    let pages = if app {
+        match top.get(core::APP_PAGES).filter(|entry| entry.kind == FOLDER) {
+            Some(entry) => Folder::open(&entry.cid.digest),
+            // (No pages: an app of code alone. Nothing is under `site/`.)
+            None => Folder(Vec::new()),
+        }
+    } else {
+        Folder(Vec::new())
+    };
+    let site = if app { &pages } else { &top };
     let index = site.file(INDEX);
     let spa = site.get(SPA_FILE).is_some();
+    // Where the path's first name is looked up.
+    let start = if reserved { &top } else { site };
 
     // The path: the first name is in the site's row, read already.
     let mut found: Option<Entry> = None;
@@ -182,7 +214,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
     for (i, name) in names.iter().enumerate() {
         let entry = match &inside {
             Some(folder) => folder.get(name),
-            None => site.get(name),
+            None => start.get(name),
         };
         let last = i + 1 == names.len();
         match entry {
@@ -195,12 +227,12 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         }
     }
     // The settings are not pages of the site.
-    if names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE) {
+    if !reserved && names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE) {
         found = None;
         missing = true;
     }
 
-    let policy = || own_policy(&site).unwrap_or_else(|| DEFAULT_CSP.to_string()).replace("{{root}}", &root_domain(request));
+    let policy = || own_policy(site).unwrap_or_else(|| DEFAULT_CSP.to_string()).replace("{{root}}", &root_domain(request));
     let common = |headers: &mut Vec<HttpHeader>| {
         headers.push(HttpHeader::new("Content-Security-Policy", &policy()));
         headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
@@ -224,6 +256,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
                 }
                 let page = match folder_entry {
                     Some(entry) => Folder::open(&entry.cid.digest).file(INDEX),
+                    // (Reached only with no names: the site itself.)
                     None => index.clone(),
                 };
                 file = page.map(|entry| (entry, INDEX));
@@ -231,15 +264,24 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         }
     }
     // Single-page mode: a path that is not a file's name is the app's to route.
-    if file.is_none() && spa && names.last().map_or(true, |name| !has_extension(name)) {
+    if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name)) {
         file = index.clone().map(|entry| (entry, INDEX));
     }
 
     let Some((entry, name)) = file else {
         // Not a site (no index page): the caller says what it says where
         // there is nothing. A site: its own not-found.
-        index.as_ref()?;
+        if !app {
+            index.as_ref()?;
+        }
+        // "Not there" is an answer a page of another origin must be able
+        // to READ, as it may read a file that is there (the supervisor
+        // asks an app's site for its client plugin from its own origin: a
+        // 404 it cannot read is a failed fetch, not "it has none"). The
+        // same headers as a found file's, so whoever may read the one may
+        // read the other, and nobody else.
         let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
+        headers.extend(cross_origin());
         common(&mut headers);
         return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers });
     };
@@ -250,11 +292,8 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // The id changes when the content does: a browser keeps the file
         // and asks each time whether it is still that one (304).
         HttpHeader::new("Cache-Control", "no-cache"),
-        HttpHeader::new("Access-Control-Allow-Origin", "*"),
-        HttpHeader::new("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD"),
-        HttpHeader::new("Access-Control-Allow-Headers", "*"),
-        HttpHeader::new("Access-Control-Expose-Headers", &format!("ETag, {VERSION_HEADER}")),
     ];
+    headers.extend(cross_origin());
     common(&mut headers);
     // A file stored compressed is sent as it is stored, and says so; a
     // request that does not take Brotli is told so (406), with the site's

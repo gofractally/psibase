@@ -1,0 +1,148 @@
+//! TESTS, on a simulated chain (`cargo psibase test -p signing`).
+//!
+//! What is tested is what the service PROMISES an app that keeps a key
+//! here: only the provider it chose publishes the key, and once; only the
+//! owner asks for a signature; a signature is stored only if it is the
+//! right one for the digest and the key; and a provider's daemon is shown
+//! exactly what is waiting for it.
+
+use crate::Wrapper;
+use psibase::*;
+
+const APP: AccountNumber = Wrapper::SERVICE;
+/// A provider's secret, as its daemon would hold it (never on the chain).
+const SEED: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+const DIGEST: &str = "abababababababababababababababababababababababababababababababab";
+
+/// Why a call failed, in the service's own words.
+fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
+    format!("{:#}", result.expect_err("the call was not refused"))
+}
+
+/// A chain with the service initialised for two providers, and an app
+/// account (`bridge`) that will own a key.
+fn chain_with_providers(chain: &Chain) -> Result<(AccountNumber, AccountNumber, AccountNumber), psibase::Error> {
+    let (alice, bob, bridge) = (account!("alice"), account!("bob"), account!("bridge"));
+    for account in [alice, bob, bridge] {
+        chain.new_account(account)?;
+    }
+    Wrapper::push_from(chain, APP).init("11".repeat(32), vec![alice, bob]).get()?;
+    Ok((alice, bob, bridge))
+}
+
+/// What the daemon's query answers for `provider`.
+fn snapshot(chain: &Chain, provider: AccountNumber) -> serde_json::Value {
+    let reply = chain.get(APP, &format!("/snapshot?provider={provider}")).unwrap();
+    assert_eq!(reply.status, 200);
+    serde_json::from_slice(&reply.body).unwrap()
+}
+
+/// Two more blocks: a request is acted on only once its block is final.
+fn made_final(chain: &Chain) {
+    chain.start_block();
+    chain.start_block();
+}
+
+#[psibase::test_case(packages("Signing"))]
+fn only_the_services_own_account_initialises_it_and_only_once(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, _) = (account!("alice"), account!("bob"), ());
+    chain.new_account(alice)?;
+    chain.new_account(bob)?;
+    assert!(refused(Wrapper::push_from(&chain, alice).init("11".repeat(32), vec![alice]).get()).contains("Signing initialization authority"));
+    assert!(refused(Wrapper::push_from(&chain, APP).init("11".repeat(32), vec![alice, alice]).get()).contains("Duplicate signing provider"));
+    assert!(refused(Wrapper::push_from(&chain, APP).init("xyz".to_string(), vec![alice]).get()).contains("Deployment identity must be 32-byte hex"));
+    Wrapper::push_from(&chain, APP).init("11".repeat(32), vec![alice, bob]).get()?;
+    assert!(refused(Wrapper::push_from(&chain, APP).init("22".repeat(32), vec![alice]).get()).contains("already initialized"));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Signing"))]
+fn a_key_is_published_once_by_the_provider_its_owner_chose(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    chain.new_account(account!("carol"))?;
+
+    assert!(refused(Wrapper::push_from(&chain, bridge).newKey(account!("carol")).get()).contains("Unknown signing provider"));
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    assert_eq!(key, 1);
+    made_final(&chain);
+
+    let root = signing_core::public_key(SEED, key).unwrap();
+    assert!(refused(Wrapper::push_from(&chain, bob).publishKey(key, root.clone()).get()).contains("requires designated provider"));
+    assert!(refused(Wrapper::push_from(&chain, alice).publishKey(key, "not a key".to_string()).get()).len() > 0);
+    Wrapper::push_from(&chain, alice).publishKey(key, root.clone()).get()?;
+    let other = signing_core::public_key(&"08".repeat(32), key).unwrap();
+    assert!(refused(Wrapper::push_from(&chain, alice).publishKey(key, other).get()).contains("Public key is immutable"));
+
+    let stored = Wrapper::push_from(&chain, bridge).getKey(key).get()?;
+    assert_eq!((stored.owner, stored.provider, stored.public_root), (bridge, alice, root));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Signing"))]
+fn only_the_owner_asks_and_only_the_right_signature_is_stored(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+
+    // Before the provider has published the key there is nothing to sign with.
+    assert!(refused(Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], DIGEST.to_string()).get()).contains("Public key is not ready"));
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice).publishKey(key, signing_core::public_key(SEED, key).unwrap()).get()?;
+
+    assert!(refused(Wrapper::push_from(&chain, bob).requestHash(key, vec![0, 9], DIGEST.to_string()).get()).contains("Only key owner may request signatures"));
+    assert!(refused(Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], "abab".to_string()).get()).contains("Expected a 32-byte digest"));
+    let request = Wrapper::push_from(&chain, bridge).requestHash(key, vec![0, 9], DIGEST.to_string()).get()?;
+    assert_eq!(request, 1);
+    made_final(&chain);
+
+    // A signature of another digest, and one by another key, are refused.
+    let of_another_digest = signing_core::sign(SEED, key, &[0, 9], &"ac".repeat(32)).unwrap();
+    assert!(Wrapper::push_from(&chain, alice).publishSig(request, of_another_digest).get().is_err());
+    let by_another_key = signing_core::sign(&"08".repeat(32), key, &[0, 9], DIGEST).unwrap();
+    assert!(Wrapper::push_from(&chain, alice).publishSig(request, by_another_key).get().is_err());
+    assert!(!Wrapper::push_from(&chain, bridge).getRequest(request).get()?.complete);
+
+    // The right one is stored, by whoever relays it, and only once.
+    let signature = signing_core::sign(SEED, key, &[0, 9], DIGEST).unwrap();
+    Wrapper::push_from(&chain, bob).publishSig(request, signature.clone()).get()?;
+    let stored = Wrapper::push_from(&chain, bridge).getRequest(request).get()?;
+    assert!(stored.complete);
+    assert_eq!(stored.signature, signature);
+    signing_core::verify(&stored.public_key, DIGEST, &stored.signature).unwrap();
+    assert!(refused(Wrapper::push_from(&chain, alice).publishSig(request, signature).get()).contains("Signature already published"));
+    Ok(())
+}
+
+#[psibase::test_case(packages("Signing"))]
+fn a_providers_daemon_is_shown_what_waits_for_it_and_nothing_else(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob, bridge) = chain_with_providers(&chain)?;
+    let key = Wrapper::push_from(&chain, bridge).newKey(alice).get()?;
+    chain.start_block();
+
+    // A key waits for alice, nothing for bob. (The query service reads
+    // signhash's tables as its sub-account, with no flag of its own.)
+    let for_alice = snapshot(&chain, alice);
+    assert_eq!(for_alice["keys"].as_array().unwrap().len(), 1);
+    assert_eq!(for_alice["keys"][0]["id"], key);
+    assert_eq!(for_alice["requests"].as_array().unwrap().len(), 0);
+    assert_eq!(for_alice["config"]["deployment"], "11".repeat(32));
+    assert_eq!(snapshot(&chain, bob)["keys"].as_array().unwrap().len(), 0);
+
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice).publishKey(key, signing_core::public_key(SEED, key).unwrap()).get()?;
+    let request = Wrapper::push_from(&chain, bridge).requestHash(key, vec![], DIGEST.to_string()).get()?;
+    chain.start_block();
+
+    // Now a request waits, with the key it is for.
+    let for_alice = snapshot(&chain, alice);
+    assert_eq!(for_alice["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(for_alice["requests"][0]["hash"], DIGEST);
+    assert_eq!(for_alice["keys"][0]["id"], key);
+
+    made_final(&chain);
+    Wrapper::push_from(&chain, alice).publishSig(request, signing_core::sign(SEED, key, &[], DIGEST).unwrap()).get()?;
+    chain.start_block();
+    let for_alice = snapshot(&chain, alice);
+    assert_eq!(for_alice["requests"].as_array().unwrap().len(), 0);
+    assert_eq!(for_alice["keys"].as_array().unwrap().len(), 0);
+    Ok(())
+}

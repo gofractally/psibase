@@ -625,6 +625,34 @@ mod service {
         unimplemented!()
     }
 
+    /// The commission rate: the part of the fees a payer pays that is for
+    /// the payer's inviter, in parts per million (100,000 until set). The
+    /// service itself sends this.
+    #[action]
+    fn set_commission(rate_ppm: u32) {
+        unimplemented!()
+    }
+
+    /// Records the inviter of a new account. From `invite` alone, and
+    /// only for an account that has no inviter: it is set once. A tenth
+    /// (the commission rate) of the fees `account` pays from then on is
+    /// commission, paid each time `account`'s fuel is refilled: a tenth
+    /// of it (the same rate) to the inviter's own inviter, if it has
+    /// one, and the rest to `inviter`. Each share is paid half as fuel,
+    /// into the receiver's fuel escrow, and half as billing tokens, into
+    /// its balance where that lands and otherwise into
+    /// [`super::commission_address`].
+    #[action]
+    fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// The inviter of `account`, if it has one. For anyone.
+    #[action]
+    fn get_inviter(account: AccountNumber) -> Option<AccountNumber> {
+        unimplemented!()
+    }
+
     /// The sender's choice of billing events: 0, a UI event for each
     /// transaction and nothing kept (the default); [`super::BILLING_HISTORY`],
     /// a history event as well, which the sender pays for; or
@@ -1431,6 +1459,13 @@ pub const KIND_RESERVE: u8 = crate::services::tokens::KIND_FIRST_FREE + 16;
 /// receiver withdraws from it to its own balance when it likes.
 pub const KIND_FEES: u8 = crate::services::tokens::KIND_FIRST_FREE + 17;
 
+/// The escrow type, of this service's own, in which it holds the half of
+/// an inviter's commission that is paid in tokens the inviter can spend,
+/// where the inviter's balance would not take the payment at once
+/// (`vserver.<inviter>.<KIND_COMMISSION>`). Only this service pays in; the
+/// inviter withdraws, any part, when it likes.
+pub const KIND_COMMISSION: u8 = crate::services::tokens::KIND_FIRST_FREE + 18;
+
 /// The tag of the named reserve `sub_account`: the 32 hex digits of the
 /// first 16 bytes of the sha-256 of the name.
 pub fn res_sub_tag(sub_account: &str) -> String {
@@ -1472,6 +1507,13 @@ pub fn fuel_address(
 /// balance, of any part.
 pub fn fees_address(fee_receiver: crate::AccountNumber) -> crate::services::tokens::Address {
     crate::services::tokens::Address::held(SERVICE, fee_receiver, KIND_FEES)
+}
+
+/// Where the spendable half of the commission of `inviter` is held when
+/// its balance would not take it at once: the inviter withdraws with a
+/// `tokens` transfer from this address to its own balance, of any part.
+pub fn commission_address(inviter: crate::AccountNumber) -> crate::services::tokens::Address {
+    crate::services::tokens::Address::held(SERVICE, inviter, KIND_COMMISSION)
 }
 
 #[test]

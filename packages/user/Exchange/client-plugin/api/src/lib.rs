@@ -1,5 +1,5 @@
 //! The interface of the exchange's client plugin (`exchange`'s
-//! `/client-plugin.wasm`): what a view links.
+//! `/client/client-plugin.wasm`): what a view links.
 //!
 //! A view draws what these methods answer and holds no arithmetic of its
 //! own: an amount comes with its text, a price with its text, a level

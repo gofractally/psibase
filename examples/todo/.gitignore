@@ -1,0 +1,9 @@
+# Everything a build makes.
+/target/
+/todo.app/
+/site/dist/
+/site/node_modules/
+# Written by tools/configure.mjs: it holds a path of this computer.
+/.cargo/config.toml
+# Copies of todo.app/ kept as releases (README, "Deploy").
+/todo-[0-9]*/

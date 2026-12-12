@@ -230,6 +230,13 @@ impl MemLedger {
     /// - the display index holds exactly the rows whose trustee is not
     ///   their beneficiary.
     pub fn check(&self, token: Tid) {
+        // HOLDERS (`crate::stats`): the accounts whose own balance of the
+        // token is not zero, kept in the record with each movement. (A
+        // cancelled token's rows are swept with no count kept.)
+        if let Some(t) = self.state.tokens.get(&token).filter(|t| t.live()) {
+            let holding = self.rows_of(token).iter().filter(|(addr, row)| addr.is_own() && row.amount > 0).count();
+            assert_eq!(t.stats.holders as usize, holding, "token {token}: the holders counted and the own balances that hold something");
+        }
         let Some(t) = self.state.tokens.get(&token) else {
             // A cancelled token whose record was swept: no funds are left.
             assert!(!self.state.totals.contains_key(&token), "token {token}: totals without a record");
@@ -412,6 +419,9 @@ impl Ledger for MemLedger {
     }
     fn now(&self) -> u32 {
         self.time
+    }
+    fn day(&self) -> u16 {
+        crate::stats::day_of(self.time)
     }
     fn ask(&mut self, issuer: Account, token: Tid, question: &Ask) -> Result<Reply> {
         // THE INVARIANT: the action that asks has written nothing.

@@ -1,0 +1,21 @@
+{
+    "account": "signhash",
+    "code": {
+        "server/service.wasm": "",
+        "server/query.wasm": "+1"
+    },
+    "dependencies": {
+        "transact": {
+            "reason": "the current block and the last irreversible one: a provider publishes only for a request that is final"
+        },
+        "http": {
+            "reason": "passes a provider's daemon's requests to the query service"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder"
+        },
+        "setcode": {
+            "reason": "sets the account's code when the folder is deployed"
+        }
+    }
+}

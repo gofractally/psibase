@@ -1,0 +1,21 @@
+<!doctype html>
+<!--
+    App Store: the pages of the `appstore` app, at appstore.<network>/ and
+    /app/<account>. A VIEW of the app's client plugin (/client-plugin.wasm,
+    under the supervisor). The only requests the page makes itself are for
+    pictures of its own host (/listing/<account>/icon, /shot/<n>).
+-->
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="referrer" content="no-referrer" />
+        <meta name="psibase-plugins" content="host-only" />
+        <title>App Store</title>
+        <link rel="modulepreload" href="/common/common-lib.js" />
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/main.tsx"></script>
+    </body>
+</html>

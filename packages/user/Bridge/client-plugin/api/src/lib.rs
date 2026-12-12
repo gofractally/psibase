@@ -1,5 +1,5 @@
 //! The interface of the bridge app's client plugin (`bridge`'s
-//! `/client-plugin.wasm`); gofractally/psibase#2449, the design book's
+//! `/client/client-plugin.wasm`); gofractally/psibase#2449, the design book's
 //! `services/bridge.md`, and `../../MOCK.md` for the words.
 //!
 //! A token lives on its home chain. Sent to another chain it is LOCKED
@@ -316,6 +316,111 @@ pub struct ChainSeen {
     pub problem: String,
 }
 
+/// ONE TOKEN THAT CROSSED between this network and another, for a
+/// network's card. Counts are decimal text; amounts are written as a
+/// person writes them, in the token's own places.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct NetworkToken {
+    pub token: u32,
+    /// As this network's wallet calls it.
+    pub token_name: String,
+    /// It stands for a token of that network (it was received here);
+    /// false: a token of this network, sent there.
+    pub received_here: bool,
+    /// For a token received here: what that network calls it and who
+    /// issues it there, as the last transfer of it said; empty: not said.
+    pub home_name: String,
+    pub home_issuer: String,
+    /// What stands behind it now: held here for that network (a token of
+    /// this network), or issued here (one received here).
+    pub standing: String,
+    /// Since the first transfer: how many left for that network and how
+    /// much, how many were received from it and how much, and how many
+    /// of those sent came back (not received there in time).
+    pub sent: String,
+    pub sent_amount: String,
+    pub received: String,
+    pub received_amount: String,
+    pub returned: String,
+    pub returned_amount: String,
+    /// TODAY, by this device's clock against the network's day: the same
+    /// two ways. "0" where the last transfer was on another day.
+    pub sent_today: String,
+    pub sent_amount_today: String,
+    pub received_today: String,
+    pub received_amount_today: String,
+}
+
+/// Whether a connection to another network can be used, as the relay
+/// app's row says.
+pub mod link {
+    /// Tokens move, and its block producers stand behind what it says.
+    pub const CONNECTED: &str = "connected";
+    /// Tokens move; what it says rests on any ONE of its producers.
+    pub const ONE_PRODUCER: &str = "one-producer";
+    /// Relay knows it and says the connection is not usable yet:
+    /// nothing moves.
+    pub const PROPOSED: &str = "proposed";
+}
+
+/// ANOTHER NETWORK THIS ONE KNOWS, as a card shows it. Never by its id as
+/// the label: the name it confirmed here, and the address this device
+/// reaches it at where it has one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Network {
+    /// Its id, hex: for details and for calls, not for a label.
+    pub chain: String,
+    /// The name it confirmed here; empty: none yet. And when (seconds
+    /// since 1970 by ITS clock; 0 with no name).
+    pub name: String,
+    pub name_time: i64,
+    /// Another network here holds the same name.
+    pub same_name: bool,
+    /// The address this device reaches it at (a DNS name, with a port
+    /// where it has one); empty: this device has none for it.
+    pub provider: String,
+    /// One of [`link`].
+    pub status: String,
+    /// The id of its profile document, which names its picture (the
+    /// relay app's id, hex; its form is relay's matter); empty: it has none.
+    pub logo: String,
+    /// The name its profile document gives it, where this network's own
+    /// store holds the document (so that everybody reads it here); empty
+    /// otherwise: the page shows the confirmed name.
+    pub display_name: String,
+    /// How many changes of its block producers this network has followed.
+    pub changes: u32,
+    /// When this network last took in something new from it (seconds
+    /// since 1970 by THIS network's clock); 0: nothing held (it is kept
+    /// 30 days).
+    pub last_update: i64,
+    pub tokens: Vec<NetworkToken>,
+    /// All its tokens together: transfers sent there and received from
+    /// it, since the first (decimal text).
+    pub sent: String,
+    pub received: String,
+}
+
+/// A network's picture as the relay app's plugin fetched and checked it
+/// (`logo`): the image and its kind (`image/png`, `image/jpeg`,
+/// `image/webp`); no bytes: nothing to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Logo {
+    pub image: Vec<u8>,
+    pub content_type: String,
+}
+
+/// A RELAY TO THE NETWORK AT AN ADDRESS (`relay_to`): the network, and
+/// whether the relay app says the connection can be used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RelayTo {
+    /// Its id, hex.
+    pub chain: String,
+    /// The name it confirmed here; empty: none yet.
+    pub name: String,
+    pub usable: bool,
+}
+
 /// What became of `take` or of `take_back`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Receipt {
@@ -456,7 +561,7 @@ interface! {
         /// window (base64 as a body's). Nobody outside is asked: the
         /// relay app's plugin attaches what it was given, and this chain
         /// checks all of it.
-        fn receive_given(from_chain: String, seq: u64, body: String, proof: String) -> Received;
+        fn receive_given(from_chain: String, seq: u64, body: String, proof: Vec<u8>) -> Received;
         /// ON THE RECEIVING CHAIN: how many changes of `from_chain`'s
         /// producers this chain has followed on the channel the bridge
         /// receives on: what the sending page's `export` is given, so
@@ -467,7 +572,7 @@ interface! {
         /// body's). `changes`: the other chain's `follows`. Kind
         /// `not-ready`: this chain cannot prove it yet (a few seconds
         /// after the send).
-        fn export(to_chain: String, seq: u64, changes: u32) -> String;
+        fn export(to_chain: String, seq: u64, changes: u32) -> Vec<u8>;
         /// Asks the relay app to VOID a transfer from `from_chain` that
         /// expired here unreceived: the relay app's own transaction. The
         /// chain then sends its sender a notice.
@@ -571,6 +676,33 @@ interface! {
         /// [`back_to_take`]'s path and the view calls `take` again, the
         /// same. Declined in the wallet: the kind `declined`.
         fn take(token: u32) -> Receipt;
+
+        // ---- the front page: the networks ----
+        /// THE OTHER NETWORKS THE RELAY APP KNOWS, each with the tokens that
+        /// crossed and their totals (public: for anybody, signed in or
+        /// not), and the address this device reaches it at.
+        fn networks() -> Vec<Network>;
+        /// IS THERE A RELAY TO THE NETWORK AT `address`? Asked of the
+        /// relay app's plugin (its `need`), through the host. Where there
+        /// is one, it is answered. WHERE THERE IS NONE the relay app
+        /// writes the request down, asks for its own page, and this call
+        /// ends with its `needs-user`: making the relay is the relay
+        /// app's own transaction on its own page, and the bridge adds
+        /// nothing. `back`: the path on the bridge's site the person is
+        /// returned to; the page asks again there. `chain`: the network
+        /// that address's own window said it is (hex), kept first as
+        /// where that network is reached, so that the relay app need ask
+        /// nobody outside which network the address is; empty: not known.
+        fn relay_to(address: String, chain: String, back: String) -> RelayTo;
+        /// THE PICTURE OF THE NETWORK `chain` (hex), for the line of
+        /// networks that can be sent to: asked of the relay app's plugin
+        /// (its `logo`), which reads it from this network's own store, else
+        /// fetches it from that network's content host
+        /// host through the host's `outside` call (only where the person
+        /// has that host on their list of outside hosts) and answers it
+        /// only if it hashes to what the network's name proof says. No
+        /// bytes: the page shows the neutral mark.
+        fn logo(chain: String) -> Logo;
 
         // ---- everywhere ----
         fn holdings() -> Holdings;

@@ -498,7 +498,7 @@ DECOMPRESSES. The chain does neither.
   534,510). The service and the query service did not grow: they
   decompress nothing and compress nothing.
 - **Readers that are not browsers** ask for Brotli and decode: `clpsi`
-  for an app's `/client-plugin.wasm` and `/cli.view.wasm` (and it keeps
+  for an app's `/client/client-plugin.wasm` and `/cli/cli.wasm` (and it keeps
   and compares what it runs by the hash of the DECODED file, which is
   what a browser's `fetch` hands the web terminal: both hosts run, and
   compare, the same bytes); the client plugin for a download (`clpsi ipfs

@@ -466,42 +466,42 @@ ExternalProject_Add(SupervisorWasm
     INSTALL_COMMAND     ""
 )
 
-# Each app's `/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
+# Each app's `/client/client-plugin.wasm`: built for wasm32-wasip1 (the `psibase`
 # crate needs it) and put where the app's package takes its site's files
-# from, `<App>/client-plugin/dist/client-plugin.wasm`.
-set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs Contacts:contacts Relay:relay Bridge:bridge)
+# from, `<App>/client-plugin/dist/client/client-plugin.wasm`.
+set(CLIENT_PLUGIN_APPS Tokens:tokens Symbol:symbol Nft:nft Sites:sites Profiles:profiles Ipfs:ipfs AppStore:appstore Contacts:contacts Relay:relay Bridge:bridge)
 set(CLIENT_PLUGIN_BUILD cargo build -r --target wasm32-wasip1 --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Cargo.toml --target-dir ${USER_WORKSPACE_TARGET})
 set(CLIENT_PLUGIN_COPIES "")
 set(CLIENT_PLUGIN_FILES "")
 foreach(APP_TUPLE ${CLIENT_PLUGIN_APPS})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 APP_DIR ${APP_TUPLE})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 APP_CRATE ${APP_TUPLE})
-    set(CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/client-plugin.wasm)
+    set(CLIENT_PLUGIN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/client/client-plugin.wasm)
     list(APPEND CLIENT_PLUGIN_BUILD -p ${APP_CRATE}-client-plugin)
     list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist)
     list(APPEND CLIENT_PLUGIN_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-wasip1/release/${APP_CRATE}_client_plugin.wasm ${CLIENT_PLUGIN_FILE})
     list(APPEND CLIENT_PLUGIN_FILES ${CLIENT_PLUGIN_FILE})
     set(ClientPlugin_FILE_${APP_CRATE} ${CLIENT_PLUGIN_FILE})
 endforeach()
-# The contacts app's terminal view, `/cli.view.wasm`: a view has no chain
+# The contacts app's terminal view, `/cli/cli.wasm`: a view has no chain
 # crate in it, so it is a plain wasm32-unknown-unknown module. It is put
 # beside the app's client plugin, where the Contacts package takes its
 # site's files from.
-set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli.view.wasm)
+set(CONTACTS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Contacts/client-plugin/dist/cli/cli.wasm)
 # The landing page's client plugin and terminal view (`www`'s
-# `/client-plugin.wasm` and `/cli.view.wasm`): neither has a chain crate in
+# `/client/client-plugin.wasm` and `/cli/cli.wasm`): neither has a chain crate in
 # it, so both are plain wasm32-unknown-unknown modules. The Www package
 # takes them from Www/client-plugin/dist (gofractally/psibase#2438: the
 # page's apps section is a view of the plugin).
 set(WWW_CLIENT_DIST ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Www/client-plugin/dist)
-set(WWW_CLIENT_PLUGIN_FILE ${WWW_CLIENT_DIST}/client-plugin.wasm)
-set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli.view.wasm)
-# The file store's terminal view (`/cli.view.wasm`, packages/user/Ipfs/cli-view):
+set(WWW_CLIENT_PLUGIN_FILE ${WWW_CLIENT_DIST}/client/client-plugin.wasm)
+set(WWW_CLI_VIEW_FILE ${WWW_CLIENT_DIST}/cli/cli.wasm)
+# The file store's terminal view (`/cli/cli.wasm`, packages/user/Ipfs/cli-view):
 # no chain crate in it, so no WASI. It goes beside the app's client plugin,
 # in the directory its package takes its site's files from.
-set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli.view.wasm)
+set(IPFS_CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Ipfs/client-plugin/dist/cli/cli.wasm)
 # The terminal views of the wallet, the symbols and the profile
-# (`/cli.view.wasm` of tokens, symbol and profiles): what clpsi runs from
+# (`/cli/cli.wasm` of tokens, symbol and profiles): what clpsi runs from
 # each app's site, and what the web terminal (`cli`, below) runs, the same
 # file. Each goes beside its app's client plugin
 # (gofractally/psibase#2439).
@@ -512,7 +512,7 @@ set(CLI_VIEW_FILES "")
 foreach(APP_TUPLE ${CLI_VIEW_APPS})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\1 APP_DIR ${APP_TUPLE})
     string(REGEX REPLACE "^([^:]+):([^:]+)$" \\2 APP_CRATE ${APP_TUPLE})
-    set(CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/cli.view.wasm)
+    set(CLI_VIEW_FILE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/${APP_DIR}/client-plugin/dist/cli/cli.wasm)
     list(APPEND CLI_VIEW_BUILD -p ${APP_CRATE}-cli-view)
     list(APPEND CLI_VIEW_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different ${USER_WORKSPACE_TARGET}/wasm32-unknown-unknown/release/${APP_CRATE}_cli_view.wasm ${CLI_VIEW_FILE})
     list(APPEND CLI_VIEW_FILES ${CLI_VIEW_FILE})
@@ -542,35 +542,35 @@ ExternalProject_Add(ClientPlugins
     INSTALL_COMMAND     ""
 )
 
-# vserver's `/client-plugin.wasm` (fuel: every client keeps the payer's fuel up
+# vserver's `/client/client-plugin.wasm` (fuel: every client keeps the payer's fuel up
 # through it). Its crate is a workspace of its own and packs no service's
 # actions itself, so it is a plain wasm32-unknown-unknown module.
 set(VSERVER_CLIENT_PLUGIN_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/system/VirtualServer/client-plugin)
-set(VSERVER_CLIENT_PLUGIN_FILE ${VSERVER_CLIENT_PLUGIN_DIR}/dist/client-plugin.wasm)
+set(VSERVER_CLIENT_PLUGIN_FILE ${VSERVER_CLIENT_PLUGIN_DIR}/dist/client/client-plugin.wasm)
 ExternalProject_Add(VServerClientPlugin
     SOURCE_DIR          ${VSERVER_CLIENT_PLUGIN_DIR}
     CONFIGURE_COMMAND   ""
     BUILD_COMMAND       cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
     COMMAND             ${CMAKE_COMMAND} -E make_directory ${VSERVER_CLIENT_PLUGIN_DIR}/dist
     COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_client_plugin.wasm ${VSERVER_CLIENT_PLUGIN_FILE}
-    # Its terminal view (`/cli.view.wasm`, ../cli-view: a workspace of its own), beside the plugin.
+    # Its terminal view (`/cli/cli.wasm`, ../cli-view: a workspace of its own), beside the plugin.
     COMMAND             cargo build -r --target wasm32-unknown-unknown --manifest-path ${VSERVER_CLIENT_PLUGIN_DIR}/../cli-view/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin
-    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_cli_view.wasm ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli.view.wasm
-    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE} ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli.view.wasm
+    COMMAND             ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_BINARY_DIR}/vserver-client-plugin/wasm32-unknown-unknown/release/vserver_cli_view.wasm ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
+    BUILD_BYPRODUCTS    ${VSERVER_CLIENT_PLUGIN_FILE} ${VSERVER_CLIENT_PLUGIN_DIR}/dist/cli/cli.wasm
     BUILD_ALWAYS        1
     INSTALL_COMMAND     ""
 )
 
-# The exchange's `/client-plugin.wasm` and its terminal view,
-# `/cli.view.wasm`. Each crate is a workspace of its own (the plugin with its
+# The exchange's `/client/client-plugin.wasm` and its terminal view,
+# `/cli/cli.wasm`. Each crate is a workspace of its own (the plugin with its
 # interface crate) and depends on none of the chain's crates, so both are
 # plain wasm32-unknown-unknown modules, built into one target directory and
 # put where the Exchange package takes its site's files from,
 # `Exchange/client-plugin/dist`.
 set(EXCHANGE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Exchange)
 set(EXCHANGE_MODULES_TARGET ${CMAKE_CURRENT_BINARY_DIR}/exchange-client-plugin)
-set(EXCHANGE_CLIENT_PLUGIN_FILE ${EXCHANGE_DIR}/client-plugin/dist/client-plugin.wasm)
-set(EXCHANGE_CLI_VIEW_FILE ${EXCHANGE_DIR}/client-plugin/dist/cli.view.wasm)
+set(EXCHANGE_CLIENT_PLUGIN_FILE ${EXCHANGE_DIR}/client-plugin/dist/client/client-plugin.wasm)
+set(EXCHANGE_CLI_VIEW_FILE ${EXCHANGE_DIR}/client-plugin/dist/cli/cli.wasm)
 ExternalProject_Add(ExchangeClientPlugin
     SOURCE_DIR          ${EXCHANGE_DIR}/client-plugin
     CONFIGURE_COMMAND   ""
@@ -904,8 +904,12 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Relay.psi
     PATH packages/user/Relay
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ${Relay_js_DEP}
 )
+# Its site holds its page (packages/user/Relay/ui: the networks this one is
+# connected to) and its client plugin. cargo_psibase_package takes ONE value
+# after DEPENDS, as for the Bridge below.
+add_dependencies(Relay_ext ClientPlugins)
 
 # A test service that sends and receives relay messages: in the package
 # index, so that a test chain can install it; in no default set.
@@ -923,13 +927,22 @@ cargo_psibase_package(
 )
 
 # The file store on chain (gofractally/psibase#2431): the `ipfs` service, its
-# query service, its client plugin and its terminal view (`/cli.view.wasm`,
+# query service, its client plugin and its terminal view (`/cli/cli.wasm`,
 # gofractally/psibase#2430). In no default package set yet.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Ipfs.psi
     PATH packages/user/Ipfs
     TARGET_DIR ${USER_WORKSPACE_TARGET}
     DEPENDS ${Ipfs_js_DEP} ClientPlugins
+)
+
+# The app store (gofractally/psibase#2485): the `appstore` service, its query
+# service, its client plugin and its pages. In no default package set yet.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/AppStore.psi
+    PATH packages/user/AppStore
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${AppStore_js_DEP} ClientPlugins
 )
 
 # The escrow demo over tokens (gofractally/psibase#2410).
@@ -951,8 +964,8 @@ cargo_psibase_package(
     DEPENDS ${Bridge_js_DEP}
 )
 # cargo_psibase_package takes ONE value after DEPENDS (the page's target);
-# the rest is dropped. The package takes `/client-plugin.wasm` and
-# `/cli.view.wasm` from Bridge/client-plugin/dist, so without this line
+# the rest is dropped. The package takes `/client/client-plugin.wasm` and
+# `/cli/cli.wasm` from Bridge/client-plugin/dist, so without this line
 # `ninja Bridge` packed whatever plugin an earlier build had left there.
 add_dependencies(Bridge_ext ClientPlugins)
 
@@ -974,8 +987,8 @@ cargo_psibase_package(
     DEPENDS ${Exchange_js_DEP} ExchangeClientPlugin
 )
 # cargo_psibase_package takes ONE value after DEPENDS (the page's target);
-# the rest is dropped. The package takes `/client-plugin.wasm` and
-# `/cli.view.wasm` from Exchange/client-plugin/dist, so without this line it
+# the rest is dropped. The package takes `/client/client-plugin.wasm` and
+# `/cli/cli.wasm` from Exchange/client-plugin/dist, so without this line it
 # was packed with whatever was there from an earlier build.
 add_dependencies(Exchange_ext ExchangeClientPlugin)
 
@@ -1346,8 +1359,8 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "Bitcoin wallet: your keys stay in the vault"
     SERVICE btcwallet
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/ui/dist/*  /
-        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/BtcWallet/postinstall.json
+        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/site/dist/*  /
+        POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/apps/btc-wallet/postinstall.json
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "Accounts(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Vault(^${PSIBASE_VERSION}.0)"
     DEPENDS ${BtcWallet_js_DEP}
 )
@@ -1380,7 +1393,7 @@ psibase_package(
         SCHEMA ${CMAKE_CURRENT_BINARY_DIR}/Sites-schema.json
         SERVER sites
         DATA ${Plugins_OUTPUT_FILE_sites} /plugin.wasm
-        DATA ${ClientPlugin_FILE_sites} /client-plugin.wasm
+        DATA ${ClientPlugin_FILE_sites} /client/client-plugin.wasm
     DEPENDS wasm
     DEPENDS ${Plugins_DEP}
     PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "BrotliSvc(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Permissions(^${PSIBASE_VERSION}.0)" "Transact(^${PSIBASE_VERSION}.0)"
@@ -1981,7 +1994,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2020,6 +2033,7 @@ install(
           ${SERVICE_DIR}/Explorer.psi
           ${SERVICE_DIR}/Tokens.psi
           ${SERVICE_DIR}/Ipfs.psi
+          ${SERVICE_DIR}/AppStore.psi
           ${SERVICE_DIR}/Escrow.psi
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi

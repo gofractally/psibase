@@ -78,6 +78,44 @@ pub mod op {
 /// the account (u64, little-endian). It goes to that account only.
 pub const UI_FILES_CHANGED: u8 = 0;
 
+/// The index of the UI event "this account's site changed": its data is
+/// the account (u64, little-endian) and then the 32 bytes of the new site
+/// folder's hash (`SiteSet::folder`). It goes to that account only.
+pub const UI_SITE_CHANGED: u8 = 1;
+
+/// THE MERKLE EVENT OF A CHANGE OF AN ACCOUNT'S SITE
+/// (gofractally/psibase#2482): its value, packed. Emitted through the
+/// `merkle` service whenever the folder `/site` of an account's files
+/// becomes another folder, whichever action did it (`deploy`, `setPath`,
+/// `mkdir`, `mv`, `cp`, `unpin`: of `/site` itself, of anything under it,
+/// or of the account's whole files).
+///
+/// The leaf is (emitter `ipfs`, key, value): the key is the account, 8
+/// bytes, little-endian, so an account's latest event is asked of
+/// `merkle+1` by that key; its proof is kept `SITE_PROOF_DAYS` days.
+///
+/// A folder is content-addressed: `folder` is the sha-256 of the folder's
+/// one IPFS directory node (dag-pb), which is the digest of its content id
+/// (CIDv1, dag-pb, sha2-256) and names, through its links, every file and
+/// folder under it. All zeros: the account has no `/site` folder now.
+///
+/// THE VALUE'S BYTES are 40 and fixed, as `setcode`'s `CodeSet` is: the
+/// account (u64, little-endian), then the 32 bytes of `folder`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteSet {
+    pub account: psibase::AccountNumber,
+    pub folder: psibase::Checksum256,
+}
+impl SiteSet {
+    pub fn packed(&self) -> Vec<u8> {
+        let mut out = self.account.value.to_le_bytes().to_vec();
+        out.extend_from_slice(&self.folder);
+        out
+    }
+}
+/// How long the proof of a `SiteSet` event is kept: the most `merkle` keeps one.
+pub const SITE_PROOF_DAYS: u16 = 30;
+
 #[psibase::service_tables]
 pub mod tables {
     use psibase::{AccountNumber, Checksum256};
@@ -235,10 +273,21 @@ pub struct EntryIn {
     pub id: String,
 }
 
+/// One code file of an app folder, as `deploy` takes it: the file at
+/// `name` in the folder (a path within it: `server/service.wasm`) is the
+/// code of the sender's account (`sub` 0) or of its numbered sub-account
+/// `sub` (1: the query service `<account>+1`; 2 and up: index services;
+/// 255: a validator).
+#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct CodeFile {
+    pub sub: u8,
+    pub name: String,
+}
+
 #[psibase::service(name = "ipfs", tables = "tables")]
 pub mod service {
     use crate::store;
-    use crate::{ChunkIn, EntryIn};
+    use crate::{ChunkIn, CodeFile, EntryIn};
     use psibase::*;
 
     /// Stores chunks: at most 2 in one action, each at most 1,048,576 bytes
@@ -310,6 +359,38 @@ pub mod service {
     #[action]
     fn setPath(path: String, id: String) {
         store::set_path(get_sender(), &path, &id);
+    }
+
+    /// Deploys the folder at `folder` of the sender's files as the
+    /// sender's app (gofractally/psibase#2482; `../APP.md`), in this one
+    /// action:
+    ///
+    /// 1. For each of `code`: the file at `name` in that folder is the code
+    ///    of the sender (`sub` 0) or of its sub-account `sub`. Where the
+    ///    account already runs that code, nothing is done for it: nothing
+    ///    is read, copied or billed. Otherwise the file's bytes are read
+    ///    and `setcode.setCode` is called for the account, which the
+    ///    sender must have consented to in this transaction, for exactly
+    ///    that code: `setcode.authCode(account, sha-256 of the file)`.
+    /// 2. With `site`: THE FOLDER ITSELF becomes the folder `/site` of the
+    ///    sender's files, as `setPath("/site", id)` does: the whole folder
+    ///    is the site, its pages are its sub-folder `site`, and its other
+    ///    parts are served from their own places (`../APP.md`). Without:
+    ///    `/site` is left as it is.
+    ///
+    /// A release that changes only pages sets no code. Deploying an
+    /// earlier folder again is the roll-back.
+    ///
+    /// A CODE FILE'S BYTES MUST BE WHERE A TRANSACTION CAN READ THEM: the
+    /// objective tier (`putChunks(chunks, 0)`). It is stored as it is (not
+    /// compressed: #2480), and is one chunk or one node of chunks. Refused
+    /// otherwise, in words that say which file.
+    ///
+    /// The client reads the folder's `app.json` and passes what it says:
+    /// no JSON is read here. Answers the `sub`s whose code was set.
+    #[action]
+    fn deploy(folder: String, code: Vec<CodeFile>, site: bool) -> Vec<u8> {
+        store::deploy(get_sender(), &folder, code, site)
     }
 
     /// Makes an empty folder at `path` in the sender's files. The folder

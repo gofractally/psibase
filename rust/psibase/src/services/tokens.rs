@@ -223,6 +223,12 @@ pub const HOLDER_REJECTED: u8 = 2;
 
 /// What happens to strangers' deposits of a token into an account's
 /// balance (`setState`).
+/// What `canReceive` answers: the transfer would fail on arriving, land,
+/// or wait for the receiver to take it.
+pub const RECEIVE_FAILS: u8 = 0;
+pub const RECEIVE_LANDS: u8 = 1;
+pub const RECEIVE_WAITS: u8 = 2;
+
 pub const STATE_ASK: u8 = 0;
 pub const STATE_ACCEPT: u8 = 1;
 pub const STATE_REJECT: u8 = 2;
@@ -536,6 +542,17 @@ pub mod Service {
         unimplemented!()
     }
 
+    /// What a transfer of the token from `from` to `to` would do on
+    /// arriving, as sent by the trustee of `from`: [`super::RECEIVE_FAILS`],
+    /// [`super::RECEIVE_LANDS`] or [`super::RECEIVE_WAITS`]. It says
+    /// nothing of whether the funds may leave `from`. It changes nothing
+    /// and never fails; anyone may ask. The built-in rule's answer: a
+    /// token that proxies transfers is not asked.
+    #[action]
+    fn canReceive(token_id: u32, from: Address, to: Address) -> u8 {
+        unimplemented!()
+    }
+
     // The stored history, until the node's own history index is fed from
     // the events it is given.
 
@@ -572,6 +589,24 @@ pub mod Service {
     /// `account` accepted the token.
     #[event(history)]
     pub fn accepted(token_id: u32, account: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// A token's totals at the close of a day on which it moved
+    /// (cumulative; the volumes as digits).
+    #[event(history)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn dayclosed(
+        token_id: u32,
+        day: u32,
+        transfers: u64,
+        volume: String,
+        moves: u64,
+        moved: String,
+        holders: u32,
+        issued: u64,
+        retired: u64,
+    ) {
         unimplemented!()
     }
 

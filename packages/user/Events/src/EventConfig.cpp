@@ -268,6 +268,11 @@ std::uint32_t Events::merkleLeaf(Checksum256 leaf)
    return index;
 }
 
+bool Events::merkleOpen()
+{
+   return open<EventMerkleTable>(KvMode::read).get({}).has_value();
+}
+
 void Events::deliver(std::uint32_t blockNum, std::uint32_t first, std::vector<IndexedEvent> batch)
 {
    // The node's indexer (a node-local service: no account of the chain can
@@ -300,7 +305,17 @@ Checksum256 Events::saveMerkle()
 void Events::startBlock()
 {
    check(getSender() == Transact::service, "wrong sender");
-   open<EventMerkleTable>().put({});
+   // The block's tree of merkle events starts empty. It is written only
+   // where the block before left something in it: a block in which no
+   // merkle event was emitted (nearly every block) leaves the row as it
+   // is, and an unchanged row is not written again
+   // (gofractally/psibase#2476).
+   {
+      auto table = open<EventMerkleTable>();
+      auto row   = table.get({});
+      if (!row || psio::to_pssz(*row) != psio::to_pssz(EventMerkleRecord{}))
+         table.put({});
+   }
    // THE RANGE ROOT (the design book's services/relay.md, "One proof of
    // finality for a range of blocks"; gofractally/psibase#2448). The
    // merkle service takes the event root of the block before into its

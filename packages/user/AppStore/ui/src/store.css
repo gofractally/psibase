@@ -1,0 +1,41 @@
+/* The store's own few rules; everything else is the shared UI's. */
+
+/* Every icon is cut to ONE shape by the store: a rounded square with
+   continuous corners (a superellipse). The app supplies a full square. */
+.store-icon {
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 0C86 0 100 14 100 50S86 100 50 100 0 86 0 50 14 0 50 0Z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 0C86 0 100 14 100 50S86 100 50 100 0 86 0 50 14 0 50 0Z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+/* The hairline and the soft shadow that hold a light icon on a light page
+   and a dark one on a dark page. (On the wrapper: a mask would cut them.) */
+.store-icon-wrap {
+    display: inline-block;
+    flex-shrink: 0;
+    filter: drop-shadow(0 0 0.5px rgb(0 0 0 / 0.35)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.1));
+}
+.dark .store-icon-wrap {
+    filter: drop-shadow(0 0 0.5px rgb(255 255 255 / 0.4));
+}
+
+/* Slight motion only, and none where the system asks for less. */
+.store-lift {
+    transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
+}
+@media (hover: hover) {
+    .store-lift:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .store-lift,
+    .store-lift:hover {
+        transition: none;
+        transform: none;
+    }
+}
+
+/* A banner with no drawing of its own: a calm field in the store's blue. */
+.store-banner-plain {
+    background: linear-gradient(135deg, #1565e6 0%, #4aa8ff 60%, #8fd0ff 100%);
+}

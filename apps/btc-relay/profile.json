@@ -1,0 +1,8 @@
+{
+    "name": "Bitcoin relay",
+    "summary": "Bitcoin's block headers on this chain: which block is confirmed, by proof of work.",
+    "category": "network",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/apps/btc-relay"
+    }
+}

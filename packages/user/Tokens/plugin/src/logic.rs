@@ -444,6 +444,88 @@ pub fn token_query(id: u32) -> String {
     format!("query {{ token(tokenId: {id}) {{ {TOKEN_FIELDS} }} }}")
 }
 
+/// A token's public totals (gofractally/psibase#2470), with its decimal
+/// places to write the amounts by.
+pub fn token_stats_query(id: u32) -> String {
+    format!(
+        "query {{ tokenStats(tokenId: {id}) {{ transfers volume custodyMoves custodyVolume holders issued retired day }} \
+         token(tokenId: {id}) {{ precision }} }}"
+    )
+}
+
+/// A token's totals as a view shows them: counts as digits, amounts as
+/// decimals with the token's places (a volume outgrows 64 bits: it is
+/// written from its digits).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenStatsData {
+    pub transfers: String,
+    pub volume: String,
+    pub custody_moves: String,
+    pub custody_volume: String,
+    pub holders: u32,
+    pub issued: String,
+    pub retired: String,
+    pub day: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatsJson {
+    transfers: String,
+    volume: String,
+    custody_moves: String,
+    custody_volume: String,
+    holders: u32,
+    issued: String,
+    retired: String,
+    day: u32,
+}
+
+#[derive(Deserialize)]
+struct PrecisionJson {
+    precision: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatsData {
+    token_stats: Option<StatsJson>,
+    token: Option<PrecisionJson>,
+}
+
+/// A whole number of a token's smallest unit, as digits of any length,
+/// written as a decimal with `places` decimal places. `None`: not digits.
+pub fn units_text(digits: &str, places: u8) -> Option<String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let places = places as usize;
+    let digits = digits.trim_start_matches('0');
+    let padded = format!("{digits:0>width$}", width = places + 1);
+    let (whole, part) = padded.split_at(padded.len() - places);
+    Some(if places == 0 { whole.to_string() } else { format!("{whole}.{part}") })
+}
+
+/// `None`: there is no such token.
+pub fn token_stats_from_json(json: &str) -> Result<Option<TokenStatsData>> {
+    let data: StatsData = data(json)?;
+    let (Some(s), Some(token)) = (data.token_stats, data.token) else {
+        return Ok(None);
+    };
+    let amount = |digits: &str| units_text(digits, token.precision).ok_or_else(|| query_error("not an amount"));
+    let count = |digits: &str| units_text(digits, 0).ok_or_else(|| query_error("not a count"));
+    Ok(Some(TokenStatsData {
+        transfers: count(&s.transfers)?,
+        volume: amount(&s.volume)?,
+        custody_moves: count(&s.custody_moves)?,
+        custody_volume: amount(&s.custody_volume)?,
+        holders: s.holders,
+        issued: amount(&s.issued)?,
+        retired: amount(&s.retired)?,
+        day: s.day,
+    }))
+}
+
 pub fn tokens_query(ids: &[u32]) -> String {
     format!("query {{ tokens(ids: {}) {{ {TOKEN_FIELDS} }} }}", id_list(ids))
 }

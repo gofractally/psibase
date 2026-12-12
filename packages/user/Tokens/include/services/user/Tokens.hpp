@@ -330,6 +330,17 @@ namespace UserService
       std::optional<std::uint8_t> getOffer(std::uint32_t          token_id,
                                            psibase::AccountNumber account,
                                            std::uint8_t           kind);
+      /// What a transfer of the token from `from` to `to` would do on
+      /// arriving, as sent by the trustee of `from`: 0 fail, 1 land, 2 wait
+      /// (`Receive`). It says nothing of whether the funds may leave `from`.
+      /// It changes nothing and never fails; anyone may ask.
+      std::uint8_t canReceive(std::uint32_t token_id, TokensAddress from, TokensAddress to);
+      struct Receive
+      {
+         static constexpr std::uint8_t fails = 0;
+         static constexpr std::uint8_t lands = 1;
+         static constexpr std::uint8_t waits = 2;
+      };
 
       // clang-format off
       struct Events
@@ -347,6 +358,13 @@ namespace UserService
             void tokenLog(std::uint32_t token_id, std::uint8_t kind,
                           std::uint64_t value, Account account) {}
             void accepted(std::uint32_t token_id, Account account) {}
+            /// A token's totals at the close of a day on which it moved
+            /// (cumulative; the volumes as digits).
+            void dayclosed(std::uint32_t token_id, std::uint32_t day,
+                           std::uint64_t transfers, std::string volume,
+                           std::uint64_t moves, std::string moved,
+                           std::uint32_t holders,
+                           std::uint64_t issued, std::uint64_t retired) {}
          };
          struct Merkle
          {
@@ -397,11 +415,13 @@ namespace UserService
       method(getEscrow, token_id, address),
       method(readAs, token_id, asker, address),
       method(getOffer, token_id, account, kind),
+      method(canReceive, token_id, from, to),
    );
    PSIBASE_REFLECT_HISTORY_EVENTS(Tokens,
       method(transferred, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, flags, attr(memo, utf8), data, by),
       method(tokenLog, token_id, kind, value, account),
       method(accepted, token_id, account),
+      method(dayclosed, token_id, day, transfers, attr(volume, utf8), moves, attr(moved, utf8), holders, issued, retired),
    );
    PSIBASE_REFLECT_MERKLE_EVENTS(Tokens,
       method(proven, token_id, a, b, c, d, from_kind, to_kind, attr(from_tag, utf8), attr(to_tag, utf8), amount, attr(memo, utf8), data),

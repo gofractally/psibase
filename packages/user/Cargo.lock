@@ -179,6 +179,56 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
 
 [[package]]
+name = "appstore"
+version = "0.29.0"
+dependencies = [
+ "appstore-pkg",
+ "async-graphql",
+ "ipfs",
+ "ipfs-core",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "r-appstore",
+ "r-ipfs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "appstore-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "appstore-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "appstore-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "appstore-pkg"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "psibase-user-workspace-hack",
+ "r-appstore",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -395,23 +445,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55248b47b0caf0546f7988906588779981c43bb1bc9d0c44087278f80cdb44ba"
 
 [[package]]
-name = "bip32"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db40d3dfbeab4e031d78c844642fa0caa0b0db11ce1607ac9d2986dff1405c69"
-dependencies = [
- "bs58",
- "hmac",
- "k256",
- "rand_core 0.6.4",
- "ripemd",
- "secp256k1",
- "sha2",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "bitcoin-private"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -460,23 +493,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "blst"
-version = "0.3.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c20659f9bbee16cbbd2f7393e40ab6309f5a98f76a2eb57a995ec508b72387fe"
-dependencies = [
- "cc",
- "glob",
- "threadpool",
- "zeroize",
-]
-
-[[package]]
 name = "branding"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
  "branding-pkg",
+ "ipfs",
+ "ipfs-core",
+ "ipfs-pkg",
  "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
@@ -654,15 +678,6 @@ version = "0.29.0"
 dependencies = [
  "brotli-svc",
  "psibase-user-workspace-hack",
-]
-
-[[package]]
-name = "bs58"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4"
-dependencies = [
- "sha2",
 ]
 
 [[package]]
@@ -1478,30 +1493,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ethrelay"
-version = "0.29.0"
-dependencies = [
- "ethrelay-core",
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ethrelay-core"
-version = "0.29.0"
-dependencies = [
- "blst",
- "hex",
- "serde",
- "serde_json",
- "sha2",
- "sha3",
-]
-
-[[package]]
 name = "evaluations"
 version = "0.29.0"
 dependencies = [
@@ -1887,12 +1878,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
 
 [[package]]
-name = "glob"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
 name = "graphql-introspection-query"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2006,18 +1991,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
-name = "hex"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hkdf"
@@ -2410,6 +2383,7 @@ dependencies = [
  "ipfs-core",
  "ipfs-pkg",
  "ipfs-site-test-pkg",
+ "merkle-pkg",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -2599,18 +2573,7 @@ dependencies = [
  "cfg-if",
  "ecdsa",
  "elliptic-curve",
- "once_cell",
  "sha2",
- "signature",
-]
-
-[[package]]
-name = "keccak"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb26cec98cce3a3d96cbb7bced3c4b16e3d13f27ec56dbd62cbc8f39cfb9d653"
-dependencies = [
- "cpufeatures",
 ]
 
 [[package]]
@@ -2919,16 +2882,6 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
-]
-
-[[package]]
-name = "num_cpus"
-version = "1.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
-dependencies = [
- "hermit-abi",
- "libc",
 ]
 
 [[package]]
@@ -3589,6 +3542,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-appstore"
+version = "0.29.0"
+dependencies = [
+ "appstore",
+ "async-graphql",
+ "ipfs-core",
+ "profiles",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "r-ipfs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "r-bridge"
 version = "0.29.0"
 dependencies = [
@@ -3779,6 +3749,7 @@ name = "r-relay"
 version = "0.29.0"
 dependencies = [
  "async-graphql",
+ "ipfs-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
@@ -3787,18 +3758,6 @@ dependencies = [
  "relay-core",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "r-signing"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "signing",
 ]
 
 [[package]]
@@ -3996,6 +3955,9 @@ dependencies = [
 name = "relay"
 version = "0.29.0"
 dependencies = [
+ "async-graphql",
+ "ipfs",
+ "ipfs-core",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_macros",
@@ -4017,6 +3979,7 @@ dependencies = [
 name = "relay-client-plugin"
 version = "0.29.0"
 dependencies = [
+ "ipfs-core",
  "psibase",
  "psibase_client_plugin",
  "psio",
@@ -4150,6 +4113,8 @@ version = "0.29.0"
 dependencies = [
  "async-graphql",
  "branding-pkg",
+ "ipfs-core",
+ "ipfs-pkg",
  "merkle-core",
  "merkle-pkg",
  "psibase",
@@ -4516,16 +4481,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha3"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
-dependencies = [
- "digest 0.10.7",
- "keccak",
-]
-
-[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4554,35 +4509,6 @@ checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
  "digest 0.10.7",
  "rand_core 0.6.4",
-]
-
-[[package]]
-name = "signing"
-version = "0.29.0"
-dependencies = [
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
- "signing-core",
-]
-
-[[package]]
-name = "signing-core"
-version = "0.29.0"
-dependencies = [
- "bip32",
- "hex",
- "k256",
-]
-
-[[package]]
-name = "signing-pkg"
-version = "0.29.0"
-dependencies = [
- "r-signing",
- "signing",
 ]
 
 [[package]]
@@ -4995,15 +4921,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.106",
-]
-
-[[package]]
-name = "threadpool"
-version = "1.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d050e60b33d41c19108b32cea32164033a9013fe3b46cbd4457559bfbf77afaa"
-dependencies = [
- "num_cpus",
 ]
 
 [[package]]
@@ -5588,18 +5505,6 @@ name = "vec_mut_scan"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ed610a8d5e63d9c0e31300e8fdb55104c5f21e422743a9dc74848fa8317fd2"
-
-[[package]]
-name = "verify-eth"
-version = "0.29.0"
-dependencies = [
- "ethrelay-core",
- "psibase",
- "psibase_service",
- "psio",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "verify-relay"
@@ -6372,20 +6277,6 @@ name = "zeroize"
 version = "1.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
-dependencies = [
- "zeroize_derive",
-]
-
-[[package]]
-name = "zeroize_derive"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.106",
-]
 
 [[package]]
 name = "zerotrie"

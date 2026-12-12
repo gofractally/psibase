@@ -1,0 +1,36 @@
+[package]
+name = "ethbridge-client-plugin"
+description = "The ETH bridge's client plugin (ethbridge's /client-plugin.wasm): the bridge's state, the user's deposits and withdrawals, and the commands a user gives"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../rust/psibase_client_plugin" }
+ethbridge-client-api = { path = "api" }
+# The wallet's client plugin adds the user's deposit into what the bridge
+# holds for them: a plugin adds only its own service's actions.
+tokens-client-api = { path = "../../../packages/user/Tokens/client-plugin/api" }
+# The facts and witnesses of Ethereum evidence, as the bridge's service and
+# `verify-eth` read them: the claim of a proof is the commitment of its
+# fact, computed by the same code. Plain Rust (no BLS: a witness is checked
+# on the chain, by `verify-eth`, not here).
+ethrelay-core = { path = "../../eth-relay/core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# A workspace of its own (as packages/system/VirtualServer/client-plugin):
+# a plain wasm module for wasm32-unknown-unknown, with no dependency on the
+# chain's crates: actions are packed by hand.
+[workspace]
+members = ["api"]

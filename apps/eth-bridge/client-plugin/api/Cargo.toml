@@ -1,0 +1,13 @@
+[package]
+name = "ethbridge-client-api"
+description = "The interface of the ETH bridge's client plugin: methods, events and their records. What a view links"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+psio = { path = "../../../../external/psio/rust/psio" }
+psibase_client_plugin = { path = "../../../../rust/psibase_client_plugin" }

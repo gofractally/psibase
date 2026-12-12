@@ -1,0 +1,22 @@
+[package]
+name = "btcrelay"
+description = "btcrelay: Bitcoin block headers from a trusted checkpoint, and which block is confirmed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_macros.workspace = true
+psibase_service.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+btcbridge-core = { path = "../core" }
+
+[dev-dependencies]
+# The tests install the whole package on a simulated chain, and mine
+# regtest headers with the same library the service checks them with.
+btcrelay-pkg = { path = ".." }
+bitcoin = { version = "0.32", features = ["serde"] }

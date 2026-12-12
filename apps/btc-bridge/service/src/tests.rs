@@ -1,0 +1,315 @@
+//! TESTS, on a simulated chain (`cargo psibase test -p btcbridge`), with
+//! the relay's and the signing app's packages installed beside the bridge.
+//!
+//! The Bitcoin network is regtest and everything on it is MADE HERE, with
+//! the library the service checks it with: the blocks are mined, the
+//! deposit is a transaction paying the bridge's own deposit address, its
+//! Merkle proof is computed, and the three providers' keys and signatures
+//! are derived as their daemons derive them. Nothing is mocked on the
+//! chain's side: the relay, the signing service and the ledger are the
+//! real ones.
+//!
+//! What is tested is the money: bitcoin proven into the bridge's wallet
+//! becomes tokens the bridge holds for the depositor, once; a withdrawal
+//! locks them; the bridge fixes the Bitcoin transaction, two providers
+//! sign it, and when it is proven in a block the paid tokens are retired
+//! and what is left of the fee allowance is given back.
+
+use crate::{held_for, BatchTable, Config, ConfigTable, RevisionTable, SigningLinkTable, Wrapper};
+use btc::bitcoin::absolute::LockTime;
+use btc::bitcoin::bip32::Xpub;
+use btc::bitcoin::block::{Header, Version};
+use btc::bitcoin::hashes::{sha256d, Hash};
+use btc::bitcoin::transaction::Version as TxVersion;
+use btc::bitcoin::{Amount, BlockHash, CompactTarget, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness};
+use btcbridge_core as btc;
+use psibase::services::tokens::Wrapper as Tokens;
+use psibase::*;
+use std::str::FromStr;
+
+const APP: AccountNumber = Wrapper::SERVICE;
+const NOW: i64 = 1_700_000_000;
+const FIRST: u32 = 1_699_990_000;
+
+fn refused<T: std::fmt::Debug>(result: Result<T, psibase::Error>) -> String {
+    format!("{:#}", result.expect_err("the call was not refused"))
+}
+/// A provider's secret, as its daemon holds it: never on the chain.
+fn seed(provider: usize) -> String {
+    format!("{:02x}", provider + 1).repeat(32)
+}
+
+// ---- Bitcoin, made here ----------------------------------------------------
+
+/// A regtest header on `parent` at `time` committing to `root`, mined.
+fn mine(parent: BlockHash, time: u32, root: [u8; 32]) -> Header {
+    let mut header = Header {
+        version: Version::from_consensus(0x2000_0000),
+        prev_blockhash: parent,
+        merkle_root: TxMerkleNode::from_byte_array(root),
+        time,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    while header.validate_pow(header.target()).is_err() {
+        header.nonce += 1;
+    }
+    header
+}
+fn raw(header: &Header) -> String {
+    btc::bitcoin::consensus::encode::serialize_hex(header)
+}
+/// The chain as the test has mined it: its tip and the next block's time.
+struct Bitcoin {
+    tip: BlockHash,
+    time: u32,
+}
+impl Bitcoin {
+    /// A block with nothing of interest in it; answers its header.
+    fn block(&mut self) -> Header {
+        self.block_with([self.time as u8; 32])
+    }
+    fn block_with(&mut self, root: [u8; 32]) -> Header {
+        let header = mine(self.tip, self.time, root);
+        self.tip = header.block_hash();
+        self.time += 600;
+        header
+    }
+    /// A block of two transactions, some other one and `tx`: its header,
+    /// and `tx`'s Merkle proof (its one sibling; `tx` is at position 1).
+    fn block_holding(&mut self, tx: &Transaction) -> (Header, Vec<String>) {
+        let other = Txid::from_byte_array([0xab; 32]);
+        let mut pair = [0u8; 64];
+        pair[..32].copy_from_slice(&other.to_byte_array());
+        pair[32..].copy_from_slice(&tx.compute_txid().to_byte_array());
+        let header = self.block_with(sha256d::Hash::hash(&pair).to_byte_array());
+        (header, vec![other.to_string()])
+    }
+}
+/// A transaction that pays `value` satoshis to `script`, spending some
+/// coin that is nothing of the bridge's.
+fn paying(script: &str, value: u64) -> Transaction {
+    Transaction {
+        version: TxVersion::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint { txid: Txid::from_byte_array([9; 32]), vout: 0 },
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        }],
+        output: vec![TxOut { value: Amount::from_sat(value), script_pubkey: ScriptBuf::from_hex(script).unwrap() }],
+    }
+}
+
+// ---- the chain, set up -----------------------------------------------------
+
+struct World {
+    bitcoin: Bitcoin,
+    alice: AccountNumber,
+    treasury: AccountNumber,
+    publisher: AccountNumber,
+    providers: Vec<AccountNumber>,
+    policy: btc::Policy,
+}
+fn config(chain: &Chain) -> Config {
+    chain.open::<_, ConfigTable>().get_index_pk().get(&()).unwrap()
+}
+fn held(chain: &Chain, token: u32, who: AccountNumber) -> u64 {
+    Tokens::push_from(chain, who).getEscrow(token, held_for(who)).get().unwrap().amount.value
+}
+fn headers(chain: &Chain, world: &World, headers: &[Header]) -> Result<(), psibase::Error> {
+    btcrelay::Wrapper::push_from(chain, world.publisher).headers(headers.iter().map(raw).collect()).get()
+}
+/// A relay on a regtest chain mined here (two confirmations), the signing
+/// service with three providers whose keys the bridge owns, and the bridge
+/// set up on a policy made of those keys.
+fn world(chain: &Chain) -> Result<World, psibase::Error> {
+    chain.start_block_at(TimePointSec::from_ticks(NOW).to_unit::<psibase::psio::time::Micros>().unwrap());
+    let (alice, treasury, publisher) = (account!("alice"), account!("treasury"), account!("publisher"));
+    let providers = vec![account!("sigone"), account!("sigtwo"), account!("sigtri")];
+    for account in [alice, treasury, publisher, providers[0], providers[1], providers[2]] {
+        chain.new_account(account)?;
+    }
+
+    let mut bitcoin = Bitcoin { tip: BlockHash::all_zeros(), time: FIRST };
+    let context: Vec<String> = (0..12).map(|_| raw(&bitcoin.block())).collect();
+    btcrelay::Wrapper::push_from(chain, btcrelay::SERVICE).init("regtest".to_string(), 11, context, 2).get()?;
+
+    signing::Wrapper::push_from(chain, signing::SERVICE).init("11".repeat(32), providers.clone()).get()?;
+    // Before its keys exist the bridge cannot be set up.
+    let keys = Wrapper::push_from(chain, APP).createKeys(providers.clone()).get()?;
+    assert_eq!(keys, vec![1, 2, 3]);
+    chain.start_block();
+    chain.start_block();
+    let mut xpubs = Vec::new();
+    for (n, key) in keys.iter().enumerate() {
+        let root = signing_core::public_key(&seed(n), *key).unwrap();
+        signing::Wrapper::push_from(chain, providers[n]).publishKey(*key, root.clone()).get()?;
+        // The policy names each key as Bitcoin's regtest writes it.
+        let mut public = Xpub::from_str(&root).unwrap();
+        public.network = btc::bitcoin::Network::Regtest.into();
+        xpubs.push(public.to_string());
+    }
+    let policy = btc::Policy {
+        network: "regtest".into(),
+        xpubs,
+        fee_rate: 2,
+        max_fee_rate: 100,
+        service_fee: 100,
+        min_withdrawal: 10_000,
+        min_deposit: 1_000,
+        dust: 1_000,
+        batch_seconds: 300,
+        batch_size: 1,
+        max_inputs: 64,
+        report_blocks: 1_000,
+    };
+    Ok(World { bitcoin, alice, treasury, publisher, providers, policy })
+}
+fn set_up(chain: &Chain, world: &World) -> Result<u32, psibase::Error> {
+    Wrapper::push_from(chain, APP).init(serde_json::to_string(&world.policy).unwrap(), world.treasury).get()
+}
+/// Alice's deposit of `value` satoshis: a transaction paying her deposit
+/// address, in a block with one more on top (two confirmations), both
+/// brought to the relay. Answers the proof's arguments.
+fn deposit_made(chain: &Chain, world: &mut World, value: u64) -> Result<(String, String, Vec<String>), psibase::Error> {
+    let address = Wrapper::push_from(chain, world.alice).newAddress().get()?;
+    assert_eq!(address.owner, world.alice);
+    let tx = paying(&address.script, value);
+    let (block, siblings) = world.bitcoin.block_holding(&tx);
+    let on_top = world.bitcoin.block();
+    headers(chain, world, &[block, on_top])?;
+    Ok((btc::bitcoin::consensus::encode::serialize_hex(&tx), block.block_hash().to_string(), siblings))
+}
+
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn the_bridge_is_set_up_once_by_its_own_account_on_the_keys_the_providers_published(chain: Chain) -> Result<(), Error> {
+    let world = world(&chain)?;
+    let policy = serde_json::to_string(&world.policy).unwrap();
+
+    assert!(refused(Wrapper::push_from(&chain, world.alice).init(policy.clone(), world.treasury).get()).contains("Bridge initialization authority"));
+    // A policy that names another key than a provider published.
+    let mut other = world.policy.clone();
+    other.xpubs.swap(0, 1);
+    assert!(refused(Wrapper::push_from(&chain, APP).init(serde_json::to_string(&other).unwrap(), world.treasury).get()).contains("Policy differs from signing-service public key"));
+    assert!(chain.open::<_, ConfigTable>().get_index_pk().get(&()).is_none());
+
+    let token = set_up(&chain, &world)?;
+    let c = config(&chain);
+    assert_eq!((c.token, c.treasury, c.reserve, c.liability, c.escrow, c.paused), (token, world.treasury, 0, 0, 0, false));
+    assert!(refused(Wrapper::push_from(&chain, APP).init(policy, world.treasury).get()).contains("Bridge already initialized"));
+    assert!(refused(Wrapper::push_from(&chain, APP).createKeys(world.providers.clone()).get()).contains("Custody keys already requested"));
+    Ok(())
+}
+
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_proven_deposit_is_held_for_its_owner_once(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    let token = set_up(&chain, &world)?;
+    let (raw_tx, block, siblings) = deposit_made(&chain, &mut world, 1_000_000)?;
+    let publisher = || Wrapper::push_from(&chain, world.publisher);
+
+    // A proof that does not lead to the block's root is no proof.
+    assert!(refused(publisher().deposit(raw_tx.clone(), block.clone(), vec!["cd".repeat(32)], 1, 0).get()).contains("Merkle proof does not match header"));
+    assert!(refused(publisher().deposit(raw_tx.clone(), block.clone(), siblings.clone(), 0, 0).get()).contains("Merkle proof does not match header"));
+    assert_eq!(config(&chain).reserve, 0);
+
+    // Proven by anyone, it is the OWNER OF THE ADDRESS who is credited.
+    publisher().deposit(raw_tx.clone(), block.clone(), siblings.clone(), 1, 0).get()?;
+    let c = config(&chain);
+    assert_eq!((c.reserve, c.liability, c.escrow), (1_000_000, 1_000_000, 0));
+    let (alice, treasury, publisher_gets) = (held(&chain, token, world.alice), held(&chain, token, world.treasury), held(&chain, token, world.publisher));
+    assert_eq!(alice + treasury + publisher_gets, 1_000_000, "every satoshi proven is held for somebody");
+    assert!(alice >= 990_000, "alice is credited the deposit less the fee: {alice}");
+    // Nothing is in anybody's own balance: it is all held by the bridge.
+    assert_eq!(Tokens::push_from(&chain, world.alice).getBalance(token, world.alice).get()?.value, 0);
+    assert_eq!(Tokens::push_from(&chain, APP).getBalance(token, APP).get()?.value, 0, "what was minted left in the same action");
+
+    // The same output again is not a new deposit.
+    assert!(refused(publisher().deposit(raw_tx, block, siblings, 1, 0).get()).contains("Bitcoin output already processed"));
+    assert_eq!(config(&chain).reserve, 1_000_000);
+    Ok(())
+}
+
+#[psibase::test_case(packages("BtcBridge", "BtcRelay", "Signing"))]
+fn a_withdrawal_is_locked_signed_by_two_providers_proven_and_retired(chain: Chain) -> Result<(), Error> {
+    let mut world = world(&chain)?;
+    let token = set_up(&chain, &world)?;
+    let (raw_tx, block, siblings) = deposit_made(&chain, &mut world, 1_000_000)?;
+    Wrapper::push_from(&chain, world.publisher).deposit(raw_tx, block, siblings, 1, 0).get()?;
+    let alice_held = held(&chain, token, world.alice);
+    let alice = || Wrapper::push_from(&chain, world.alice);
+    // Where the bitcoin goes: an address that is nothing of the bridge's.
+    let to = {
+        let key = btc::bitcoin::CompressedPublicKey(Xpub::from_str(&world.policy.xpubs[2]).unwrap().derive_pub(&btc::bitcoin::secp256k1::Secp256k1::new(), &[btc::bitcoin::bip32::ChildNumber::from_normal_idx(77).unwrap()]).unwrap().public_key);
+        btc::bitcoin::Address::p2wpkh(&key, btc::bitcoin::Network::Regtest).to_string()
+    };
+
+    // More than is held for her: refused, and nothing is locked.
+    assert!(alice().withdraw(to.clone(), 2_000_000, 10_000).get().is_err());
+    assert_eq!(config(&chain).escrow, 0);
+    // Somebody the bridge holds nothing for cannot withdraw alice's.
+    assert!(Wrapper::push_from(&chain, world.treasury).withdraw(to.clone(), 500_000, 10_000).get().is_err());
+
+    let request = alice().withdraw(to.clone(), 500_000, 10_000).get()?;
+    let locked = 500_000 + 10_000 + world.policy.service_fee;
+    assert_eq!(config(&chain).escrow, locked);
+    assert_eq!(held(&chain, token, world.alice), alice_held - locked);
+    assert_eq!(Tokens::push_from(&chain, APP).getBalance(token, APP).get()?.value, locked, "the bridge's own balance is exactly what is locked");
+
+    // The batch: the bridge itself fixes the Bitcoin transaction.
+    let batch = Wrapper::push_from(&chain, world.publisher).makeBatch().get()?;
+    let row = chain.open::<_, BatchTable>().get_index_pk().get(&batch).unwrap();
+    assert_eq!(row.requests, vec![request]);
+    let rev = row.current_revision;
+    // Once it is in a batch a withdrawal cannot be cancelled.
+    assert!(refused(alice().cancel(request).get()).contains("Committed withdrawals cannot be cancelled"));
+
+    // Two of the three providers sign each input's digest, as their daemons do.
+    for signer in 0..2u8 {
+        Wrapper::push_from(&chain, world.publisher).requestSigs(batch, rev, signer, 16).get()?;
+    }
+    chain.start_block();
+    chain.start_block();
+    for signer in 0..2u8 {
+        // Before the provider has signed there is nothing to gather.
+        assert!(Wrapper::push_from(&chain, world.publisher).gather(batch, rev, signer).get().is_err());
+        let links: Vec<_> = chain.open::<_, SigningLinkTable>().get_index_pk().range((batch, rev, signer, 0)..=(batch, rev, signer, u32::MAX)).collect();
+        assert!(!links.is_empty());
+        for link in links {
+            let asked = signing::Wrapper::push_from(&chain, world.publisher).getRequest(link.request).get()?;
+            let signature = signing_core::sign(&seed(signer as usize), asked.key, &asked.path, &asked.hash).unwrap();
+            signing::Wrapper::push_from(&chain, world.providers[signer as usize]).publishSig(link.request, signature).get()?;
+        }
+        Wrapper::push_from(&chain, world.publisher).gather(batch, rev, signer).get()?;
+    }
+    // With two signers gathered the transaction is complete, for anyone to broadcast.
+    let revision = chain.open::<_, RevisionTable>().get_index_pk().get(&(batch, rev)).unwrap();
+    assert!(!revision.raw.is_empty(), "two signatures finalize the transaction");
+    let signed: Transaction = btc::decode(&revision.raw, 400_000).unwrap();
+    let paid = signed.output.iter().find(|o| o.script_pubkey == btc::destination(&world.policy, &to).unwrap()).expect("the transaction pays the address asked for");
+    assert_eq!(paid.value.to_sat(), 500_000);
+
+    // Bitcoin confirms it; the proof settles the batch.
+    let (block, siblings) = world.bitcoin.block_holding(&signed);
+    let on_top = world.bitcoin.block();
+    headers(&chain, &world, &[block, on_top])?;
+    let complete = || Wrapper::push_from(&chain, world.publisher).complete(revision.raw.clone(), block.block_hash().to_string(), siblings.clone(), 1);
+    complete().get()?;
+
+    let c = config(&chain);
+    let fee: u64 = 1_000_000 - signed.output.iter().map(|o| o.value.to_sat()).sum::<u64>();
+    assert!(fee > 0 && fee <= 10_000, "the miner's fee is within alice's allowance: {fee}");
+    assert_eq!((c.reserve, c.liability, c.escrow), (1_000_000 - 500_000 - fee, 1_000_000 - 500_000 - fee, 0));
+    // The paid bitcoin and the miner's fee are retired; the unused allowance is alice's again; the service fee is the treasury's.
+    assert_eq!(held(&chain, token, world.alice), alice_held - 500_000 - fee - world.policy.service_fee);
+    assert_eq!(Tokens::push_from(&chain, APP).getBalance(token, APP).get()?.value, 0);
+    let row = Tokens::push_from(&chain, APP).getToken(token).get()?.unwrap();
+    assert_eq!(row.issued - row.retired, c.liability, "what is in circulation is what the wallet holds");
+
+    // Proven again, it settles nothing more.
+    assert!(complete().get().is_err());
+    assert_eq!(config(&chain).reserve, c.reserve);
+    Ok(())
+}

@@ -213,32 +213,39 @@ impl Carrier<'_> {
         self.to.push(&signed).await
     }
 
-    /// REGISTERS THE SENDING CHAIN on the receiving chain, with the proof
-    /// of descent its node gives, AND PROVES WHAT IT CALLS ITSELF in the
-    /// same transaction: the name event of its Branding service, if one
-    /// can be proven on the new channel. A channel is never named by
-    /// whoever registers it.
+    /// REGISTERS THE SENDING CHAIN on the receiving chain AND PROVES WHAT
+    /// IT CALLS ITSELF in the same transaction, from the two things the
+    /// sending chain's own relay exports (what a page is handed): its
+    /// claim of descent with the proof (`ownClaim`), and its name with
+    /// the proof (`exportName`), if one can be proven. A channel is never
+    /// named by whoever registers it.
     async fn register(&self) -> anyhow::Result<()> {
-        let descent = self.from.query("merkle", "descent { claim proof }").await.context("the sending chain's node does not give the proof that its producers descend from its chain id")?;
-        let (claim, proof) = claim_and_proof(&descent["descent"])?;
-        let RelayClaim::Descent(descent) = claim.clone() else {
-            bail!("the sending chain's node gave something that is not a descent claim");
+        use relay_core::{ClaimProof, NameProof};
+        let exported = self.from.query("relay", "ownClaim").await.context("the sending chain's relay does not give the proof that its producers descend from its chain id")?;
+        let own: ClaimProof = psio::from_pssz(&bytes(&exported["ownClaim"], "claim of descent")?).map_err(|_| anyhow!("the sending chain's relay gave a claim of descent that cannot be read"))?;
+        let RelayClaim::Descent(descent) = own.claim.clone() else {
+            bail!("the sending chain's relay gave something that is not a descent claim");
         };
         let channel = relay_core::channel_id(&descent.chain, &descent.consensus);
-        let mut carried = vec![(claim, proof)];
+        let mut carried = vec![(own.claim, own.proof)];
         let mut actions = vec![relay::Wrapper::pack_from(self.account).register(descent.chain, descent.clone())];
-        let named = match self.name(channel, descent.changes).await {
-            Ok(Some((name, pieces, action))) => {
-                carried.extend(pieces);
-                actions.push(action);
-                Some(name)
+        // The name, from the producers the channel will hold: all of the
+        // sending chain's changes, which is what `exportName` assumes
+        // when no count is given.
+        let mut named = None;
+        match self.from.query("relay", "exportName { proof }").await {
+            Ok(exported) => {
+                let name: NameProof = psio::from_pssz(&bytes(&exported["exportName"]["proof"], "name")?).map_err(|_| anyhow!("the sending chain's relay gave a name that cannot be read"))?;
+                let (RelayClaim::Checkpoint(root) | RelayClaim::Block(root), RelayClaim::Events(events) | RelayClaim::BlockEvents(events)) = (name.root.claim.clone(), name.events.claim.clone()) else {
+                    bail!("the sending chain's relay gave a name whose claims are not of a root and of events");
+                };
+                carried.push((name.root.claim, name.root.proof));
+                carried.push((name.events.claim, name.events.proof));
+                actions.push(relay::Wrapper::pack_from(self.account).setName(channel, Some(root), events, name.event.serial, name.event.time, name.event.name.clone(), name.event.profile.clone()));
+                named = Some(name.event.name);
             }
-            Ok(None) => None,
-            Err(why) => {
-                println!("the name of chain {}: {why:#}", hex(&descent.chain));
-                None
-            }
-        };
+            Err(why) => println!("the name of chain {}: {why:#}", hex(&descent.chain)),
+        }
         self.post(carried, actions).await?;
         match named {
             Some(name) => println!("registered chain {} as channel {}; it calls itself {name}", hex(&descent.chain), hex(&channel)),
@@ -249,38 +256,6 @@ impl Carrier<'_> {
             ),
         }
         Ok(())
-    }
-
-    /// What the sending chain calls itself, as `relay.setName` takes it on
-    /// `channel`: the name, the claims with their proofs, the action.
-    /// Nothing: its Branding service has emitted no name that is proven
-    /// and final yet. `changes`: the changes of producers the channel has
-    /// followed.
-    async fn name(&self, channel: [u8; 32], changes: u32) -> anyhow::Result<Option<(String, Vec<(RelayClaim, RelayProof)>, Action)>> {
-        let key = hex(relay_core::NAME_KEY);
-        let reply = self
-            .from
-            .query("merkle", &format!("identity {{ irreversible }} proofs(relay: \"branding\", keys: [\"{key}\"], changesKnown: {changes}, checkpointsHeld: []) {{ found {{ key value }} proven {{ checkpoint keys claim proof }} }}"))
-            .await?;
-        let irreversible = reply["identity"]["irreversible"].as_u64().unwrap_or(0) as u32;
-        let (Some(found), Some(proven)) = (reply["proofs"]["found"].get(0), reply["proofs"]["proven"].get(0)) else {
-            return Ok(None);
-        };
-        let event = psio::from_pssz::<relay_core::NameEvent>(&bytes(&found["value"], "value")?).map_err(|_| anyhow!("the sending chain's node gave bytes that are not a name event"))?;
-        let (claim, proof) = claim_and_proof(proven)?;
-        let RelayClaim::Events(events) = claim.clone() else {
-            bail!("the sending chain's node gave something that is not an events claim");
-        };
-        if irreversible < events.checkpoint || !events.leaves.contains(&relay_core::name_leaf(&event)) {
-            return Ok(None);
-        }
-        let fetched = self.from.query("merkle", &format!("checkpoint(number: {}, changesKnown: {changes}) {{ claim proof }}", events.checkpoint)).await?;
-        let (checkpoint_claim, checkpoint_proof) = claim_and_proof(&fetched["checkpoint"])?;
-        let RelayClaim::Checkpoint(of) = checkpoint_claim.clone() else {
-            bail!("the sending chain's node gave something that is not a checkpoint claim");
-        };
-        let action = relay::Wrapper::pack_from(self.account).setName(channel, Some(of), events, event.serial, event.time, event.name.clone());
-        Ok(Some((event.name, vec![(checkpoint_claim, checkpoint_proof), (claim, proof)], action)))
     }
 
     /// THE BODY OF A MESSAGE. From the service that sent it, by the

@@ -1,0 +1,200 @@
+#!/bin/bash
+# The four checks every app has to pass (gofractally/psibase#2486), on one
+# app of APPS.toml:
+#
+#   tools/check-app <name> [--build <build-dir>] [--port <port>] [--keep]
+#
+#   builds    <path>/build.sh makes <name>.app/, the folder to deploy
+#   tests     <path>/build.sh test
+#   deploys   a FRESH chain is booted (tools/apps-demo/demo-chain.sh), the
+#             app's account is made and given fuel, the folder is uploaded
+#             and deployed in one transaction, and the app's host answers
+#             (200, or 401 where the node asks who is asking)
+#   walk      <path>/tests/walk.sh: one walk as a first-time user, on the
+#             app's own host: in a browser for an app with a page, from
+#             the command line for a service other apps use
+#
+# It prints one line per check and ends with 0 only if all four passed. A
+# check that could not be run because an earlier one failed says "not run".
+#
+#   --build   a psibase build tree (default: $PSIBASE_BUILD, or
+#             <repository>-build beside the repository)
+#   --port    the fresh chain's port (default 8951)
+#   --keep    leave the chain running (its directory and PID are printed)
+#
+# Everything it writes is under /tmp/apps-check/<name>-<time>/ (CHECK_TMP
+# names another place): the logs, the chain, the screenshots. It starts one
+# node of its own on a new host name and stops only that node. It needs
+# Node.js 22 first on PATH and the developer certificate authority
+# (PSIBASE_CA, default ~/.psibase-dev-ca; examples/todo/README.md, step 1).
+#
+# What an app may add:
+#   <path>/tests/chain-setup.sh   run after the chain is up and before the
+#        deploy, with the same environment as walk.sh: what the app needs
+#        of the chain that a deploy cannot do (for instance what only a
+#        network's producers may set).
+#
+# walk.sh and chain-setup.sh are given: APP_NAME, APP_ACCOUNT, APP_DIR,
+# REPO, BUILD, CHAIN (the chain's directory; its socket is $CHAIN/socket),
+# PSIBASE_HOST, PORT (https), HTTP_PORT (plain HTTP, this machine only: the
+# port after PORT), PSIBASE_CA, NODE_EXTRA_CA_CERTS, WALK_MODULES (a
+# directory whose node_modules holds playwright-core), SHOTS, LOGS.
+set -uo pipefail
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+NAME=""; BUILD=${PSIBASE_BUILD:-$REPO-build}; PORT=8951; KEEP=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --build) BUILD=$2; shift 2 ;;
+        --port) PORT=$2; shift 2 ;;
+        --keep) KEEP=1; shift ;;
+        -*) echo "check-app: unknown option $1" >&2; exit 2 ;;
+        *) NAME=$1; shift ;;
+    esac
+done
+[ -n "$NAME" ] || { echo "usage: tools/check-app <name> [--build <build-dir>] [--port <port>] [--keep]" >&2; exit 2; }
+
+# The app's entry in APPS.toml.
+ENTRY=$(python3 - "$REPO/APPS.toml" "$NAME" <<'PY'
+import sys, tomllib, shlex
+apps = tomllib.load(open(sys.argv[1], "rb"))
+app = apps.get(sys.argv[2])
+if app is None:
+    sys.exit(f"check-app: APPS.toml has no app '{sys.argv[2]}' (it has: {', '.join(apps)})")
+for key in ("path", "account", "state"):
+    print(f"APP_{key.upper()}={shlex.quote(str(app[key]))}")
+print(f"APP_NEEDS={shlex.quote(' '.join(app.get('needs', [])))}")
+PY
+) || exit 2
+eval "$ENTRY"
+APP_DIR=$REPO/$APP_PATH
+FOLDER=$APP_DIR/$NAME.app
+
+STAMP=$(date +%m%d-%H%M%S)
+RUN=${CHECK_TMP:-/tmp/apps-check}/$NAME-$STAMP
+LOGS=$RUN/logs; SHOTS=$RUN/shots; CHAIN=$RUN/chain
+mkdir -p "$LOGS" "$SHOTS"
+# A host name of this run's own: a browser keeps passkeys by name.
+export PSIBASE_HOST=${PSIBASE_HOST:-c$(echo "$NAME" | tr -cd 'a-z0-9' | cut -c1-12)$(date +%d%H%M%S).localhost}
+export PSIBASE_CA=${PSIBASE_CA:-$HOME/.psibase-dev-ca}
+export NODE_EXTRA_CA_CERTS=$PSIBASE_CA/ca.pem
+HTTP_PORT=$((PORT + 1))
+export APP_NAME=$NAME APP_ACCOUNT APP_DIR REPO BUILD CHAIN PORT HTTP_PORT SHOTS LOGS
+export WALK_MODULES=${WALK_MODULES:-${CHECK_TMP:-/tmp/apps-check}/walk-modules}
+
+FAILED=0
+say() { printf '%-8s %s\n' "$1" "$2"; }
+P() { "$BUILD/rust/release/psibase" "$@" -a "http://$PSIBASE_HOST/" --proxy "unix:$CHAIN/socket"; }
+stop_node() {
+    [ -f "$CHAIN/psinode.pid" ] || return 0
+    if [ -n "$KEEP" ]; then
+        echo "the chain is left running: $CHAIN, https://$APP_ACCOUNT.$PSIBASE_HOST:$PORT/, stop it with: kill $(cat "$CHAIN/psinode.pid")"
+    else
+        kill "$(cat "$CHAIN/psinode.pid")" 2>/dev/null || true
+    fi
+}
+trap stop_node EXIT
+
+echo "check-app $NAME ($APP_PATH, account $APP_ACCOUNT, state: $APP_STATE); logs in $LOGS"
+
+# 1. BUILDS
+BUILT=""
+if [ ! -x "$APP_DIR/build.sh" ]; then
+    say builds "FAIL: $APP_PATH/build.sh is missing"; FAILED=1
+elif (cd "$APP_DIR" && PSIBASE_SRC=$REPO PSIBASE_BUILD=$BUILD ./build.sh) > "$LOGS/build.log" 2>&1 && [ -d "$FOLDER" ]; then
+    say builds "ok: $APP_PATH/$NAME.app ($(find "$FOLDER" -type f | wc -l | tr -d ' ') files)"; BUILT=1
+else
+    say builds "FAIL: see $LOGS/build.log"; FAILED=1
+fi
+
+# 2. TESTS
+if [ -z "$BUILT" ]; then
+    say tests "not run"
+elif (cd "$APP_DIR" && PSIBASE_SRC=$REPO PSIBASE_BUILD=$BUILD ./build.sh test) > "$LOGS/test.log" 2>&1; then
+    say tests "ok: $(python3 - "$LOGS/test.log" <<'PY'
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+passed = sum(int(n) for n in re.findall(r"test result: ok\. (\d+) passed", text)) + sum(int(n) for n in re.findall(r"^ +Tests +(\d+) passed", text, re.M))
+print(f"{passed} passed")
+PY
+)"
+else
+    say tests "FAIL: see $LOGS/test.log"; FAILED=1
+fi
+
+# 3. DEPLOYS, onto a fresh chain
+DEPLOYED=""
+deploy() {
+    [ -x "$BUILD/rust/release/psibase" ] || { echo "no psibase command in $BUILD/rust/release: name a build tree with --build"; return 1; }
+    # A second listener, plain HTTP on this machine only, for programs that
+    # are not browsers (a daemon, a relayer): HTTP_PORT.
+    PSINODE_ARGS="${PSINODE_ARGS:-} --listen http://127.0.0.1:$HTTP_PORT" \
+        bash "$REPO/tools/apps-demo/demo-chain.sh" "$BUILD" "$PORT" "$CHAIN" || return 1
+    local needed
+    for needed in $APP_NEEDS; do
+        echo "== needed first: $needed"
+        deploy_one "$needed" || return 1
+    done
+    if [ -x "$APP_DIR/tests/chain-setup.sh" ]; then
+        echo "== $APP_PATH/tests/chain-setup.sh"
+        "$APP_DIR/tests/chain-setup.sh" || return 1
+    fi
+    echo "== $NAME"
+    deploy_folder "$APP_ACCOUNT" "$FOLDER" || return 1
+    # What the account's files say is its site now.
+    P files ls -S "$APP_ACCOUNT" || return 1
+    # The app's host answers. A node that asks who is asking (the fresh
+    # chain does) answers 401 to a fetch with no session: that the page is
+    # the app's is what the walk shows, signed in.
+    local status
+    status=$(curl -s -o "$LOGS/index.html" -w '%{http_code}' --cacert "$NODE_EXTRA_CA_CERTS" \
+        --resolve "$APP_ACCOUNT.$PSIBASE_HOST:$PORT:127.0.0.1" "https://$APP_ACCOUNT.$PSIBASE_HOST:$PORT/")
+    echo "GET https://$APP_ACCOUNT.$PSIBASE_HOST:$PORT/ -> $status"
+    [ "$status" = 200 ] || [ "$status" = 401 ]
+}
+deploy_folder() { # <account> <folder>
+    P create -i "$1" || return 1
+    bash "$REPO/tools/apps-demo/fuel.sh" "$BUILD" "$CHAIN" "$1" || return 1
+    P files upload "$2" -S "$1" || return 1
+    P files deploy "$2" -S "$1" || return 1
+}
+deploy_one() { # <name of another app of APPS.toml>: built and deployed, not checked
+    local entry path account
+    entry=$(python3 - "$REPO/APPS.toml" "$1" <<'PY'
+import sys, tomllib
+app = tomllib.load(open(sys.argv[1], "rb")).get(sys.argv[2])
+if app is None:
+    sys.exit(f"APPS.toml has no app '{sys.argv[2]}'")
+print(app["path"], app["account"])
+PY
+    ) || return 1
+    read -r path account <<< "$entry"
+    (cd "$REPO/$path" && PSIBASE_SRC=$REPO PSIBASE_BUILD=$BUILD ./build.sh) || return 1
+    if [ -x "$REPO/$path/tests/chain-setup.sh" ]; then
+        APP_NAME=$1 APP_ACCOUNT=$account APP_DIR=$REPO/$path "$REPO/$path/tests/chain-setup.sh" || return 1
+    fi
+    deploy_folder "$account" "$REPO/$path/$1.app"
+}
+if [ -z "$BUILT" ]; then
+    say deploys "not run"
+elif deploy > "$LOGS/deploy.log" 2>&1; then
+    say deploys "ok: $(grep -E 'deployed from' "$LOGS/deploy.log" | tail -1 | sed 's/^ *//' | cut -c1-110); $(grep -E '^GET ' "$LOGS/deploy.log" | tail -1 | sed 's/.*-> /its host answers /')"; DEPLOYED=1
+else
+    say deploys "FAIL: see $LOGS/deploy.log"; FAILED=1
+fi
+
+# 4. WALK: a first-time user, in a browser, on the app's own host
+if [ -z "$DEPLOYED" ]; then
+    say walk "not run"
+elif [ ! -x "$APP_DIR/tests/walk.sh" ]; then
+    say walk "FAIL: $APP_PATH/tests/walk.sh is missing"; FAILED=1
+else
+    if [ ! -d "$WALK_MODULES/node_modules/playwright-core" ]; then
+        mkdir -p "$WALK_MODULES" && (cd "$WALK_MODULES" && { [ -f package.json ] || npm init -y > /dev/null; } && npm install --no-audit --no-fund playwright-core) > "$LOGS/walk-modules.log" 2>&1
+    fi
+    if "$APP_DIR/tests/walk.sh" > "$LOGS/walk.log" 2>&1; then
+        say walk "ok: $(grep -c '^ok' "$LOGS/walk.log") steps$([ -n "$(ls -A "$SHOTS")" ] && echo "; screenshots in $SHOTS")"
+    else
+        say walk "FAIL: $(grep -m1 -E '^FAIL' "$LOGS/walk.log" | cut -c1-120) (see $LOGS/walk.log)"; FAILED=1
+    fi
+fi
+exit $FAILED

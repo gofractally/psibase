@@ -167,7 +167,9 @@ pub fn account_system_storage(net: i128) {
 /// each payer's unspent credit (its `Credit` row), how much is the disk
 /// curve's collateral (a number in its pricing row) and how
 /// much is owed to the fee receiver (a number in its `FeesOwed` row, paid
-/// out by `pay_fees`). The three always add up to the balance.
+/// out by `pay_fees`), and how much is commission due to payers' inviters
+/// (a number in each payer's own row, paid at the payer's next refill).
+/// They always add up to the balance.
 ///
 /// Each payer is then told what the transaction cost it: a UI event,
 /// which is stored nowhere, and, for an account that asked for it, a
@@ -203,6 +205,11 @@ pub fn reconcile() {
     //    is the surge fees and what the curve released beyond what
     //    accounts were paid.
     to_fee_receiver += disk_fees;
+
+    // 3a. Less the commission: what payers with an inviter now owe their
+    //     inviters, a figure in each payer's own row (`settle`). It is
+    //     never more than the fees it is a part of.
+    to_fee_receiver -= settled.commissions;
 
     // 4. What is owed to the fee receiver grows; `pay_fees` pays it out.
     FeesOwed::add(config.fee_receiver, to_fee_receiver);

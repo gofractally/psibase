@@ -694,6 +694,20 @@ pub fn name_fault(name: &str) -> Option<&'static str> {
     None
 }
 
+// ---- an app folder (gofractally/psibase#2482; ../../APP.md) ----
+
+/// The file of a folder that says it is an app folder: its manifest.
+pub const APP_MANIFEST: &str = "psibase.json";
+/// The sub-folder of an app folder that holds its pages.
+pub const APP_PAGES: &str = "site";
+/// The names at the top of an app folder that are served from there, as
+/// they are: the code by where it runs, the store's listing, the manifest,
+/// the profile and the terms of service. Any other path of the app's site is a page, found
+/// under `APP_PAGES`; so no page can answer for one of these.
+pub const APP_RESERVED: &[&str] = &["server", "client", "cli", "appstore", APP_MANIFEST, "profile.json", APP_TERMS];
+/// The app's terms of service, at the top of its folder.
+pub const APP_TERMS: &str = "terms-of-service.md";
+
 /// A path's names. `""` and `"/"` are the top folder: no names.
 pub fn split_path(path: &str) -> Result<Vec<&str>, &'static str> {
     let names: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -892,7 +906,7 @@ pub mod compress {
                 assert!(!candidate(&format!("site/media/A.{}", ending.to_uppercase())), "{ending}");
             }
             assert_eq!(NOT_COMPRESSED.len(), 22);
-            for name in ["index.html", "app.js", "site.css", "client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
+            for name in ["index.html", "app.js", "site.css", "client/client-plugin.wasm", "data.json", "draw.svg", "notes.txt", "README", "font.ttf", "a.tar", "icon.ico", "song.wav"] {
                 assert!(candidate(name), "{name}");
             }
             // The settings of a site are read by the service, which does not decompress.
@@ -1395,7 +1409,7 @@ mod tests {
     fn a_files_type_is_read_from_the_end_of_its_name() {
         assert_eq!(content_type_of("index.html"), "text/html");
         assert_eq!(content_type_of("APP.JS"), "text/javascript");
-        assert_eq!(content_type_of("client-plugin.wasm"), "application/wasm");
+        assert_eq!(content_type_of("client/client-plugin.wasm"), "application/wasm");
         assert_eq!(content_type_of("a.tar.unknown"), "application/octet-stream");
         assert_eq!(content_type_of("README"), "application/octet-stream");
     }

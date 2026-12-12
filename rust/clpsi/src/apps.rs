@@ -1,5 +1,5 @@
 //! Where an app's modules come from: its site on the node
-//! (`https://<service>.<root>/client-plugin.wasm`, `/cli.view.wasm`), or a
+//! (`https://<service>.<root>/client/client-plugin.wasm`, `/cli/cli.wasm`), or a
 //! directory on disk named with `--dev <service>=<dir>`.
 //!
 //! A module is fetched at every start (so a start always runs what the
@@ -28,8 +28,8 @@ pub struct Running {
     pub etag: Option<String>,
 }
 
-pub const PLUGIN_FILE: &str = "client-plugin.wasm";
-pub const VIEW_FILE: &str = "cli.view.wasm";
+pub const PLUGIN_FILE: &str = "client/client-plugin.wasm";
+pub const VIEW_FILE: &str = "cli/cli.wasm";
 
 /// What a node is reached with, to make another connection to it from
 /// another thread.

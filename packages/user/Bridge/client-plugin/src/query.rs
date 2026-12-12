@@ -263,3 +263,112 @@ pub async fn voided(channel: &[u8; 32], first: u64) -> Result<Vec<VoidRow>> {
 pub async fn void_of(channel: &[u8; 32], seq: u64) -> Result<Option<VoidRow>> {
     Ok(voided(channel, seq).await?.into_iter().find(|row| row.seq == seq))
 }
+
+/// One token of a network's card, as the service counts it (amounts in
+/// the token's smallest unit, which may be wider than 64 bits).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CardToken {
+    pub token: u32,
+    pub wrapped: bool,
+    pub home_name: String,
+    pub home_issuer: String,
+    pub standing: u128,
+    pub sent: (u64, u128),
+    pub received: (u64, u128),
+    pub returned: (u64, u128),
+    pub day: u32,
+    pub sent_that_day: (u64, u128),
+    pub received_that_day: (u64, u128),
+}
+
+/// Another network this one knows, as the service says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NetworkRow {
+    pub chain: String,
+    pub channel: String,
+    pub name: String,
+    pub name_time: i64,
+    /// (The two below are the relay app's to say: its plugin's `networks`.)
+    pub same_name: bool,
+    pub checkpoint_time: i64,
+    pub endorsed: bool,
+    pub any_one_producer: bool,
+    pub changes: u32,
+    /// The id of its profile document, which names its picture (relay's id, hex); empty: it has none.
+    pub logo: String,
+    /// The name its profile document gives it, where this network's store holds the document; empty otherwise.
+    pub display_name: String,
+    pub tokens: Vec<CardToken>,
+}
+
+/// The chains something has crossed to or from (hex), as the bridge counted.
+pub async fn crossed() -> Result<Vec<String>> {
+    let data = data("query { crossed }".to_string()).await?;
+    Ok(data["crossed"].as_array().map(|rows| rows.iter().filter_map(|row| row.as_str().map(str::to_lowercase)).collect()).unwrap_or_default())
+}
+
+/// Each asked network as this one holds it (none: relay holds no such
+/// channel), in the order asked: (chain, a channel to look on where the
+/// producers accepted none).
+pub async fn networks(asked: &[(String, Option<String>)]) -> Result<Vec<Option<NetworkRow>>> {
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    const FIELDS: &str = "{ chain channel name nameTime endorsed anyOneProducer changes tokens { token wrapped homeName homeIssuer standing totals { sent sentUnits received receivedUnits returned returnedUnits day sentThatDay sentUnitsThatDay receivedThatDay receivedUnitsThatDay } } }";
+    let fields: String = asked
+        .iter()
+        .enumerate()
+        .map(|(i, (chain, channel))| match channel {
+            Some(channel) => format!(r#" n{i}: network(chain: "{chain}", channel: "{channel}") {FIELDS}"#),
+            None => format!(r#" n{i}: network(chain: "{chain}") {FIELDS}"#),
+        })
+        .collect();
+    let data = data(format!("query {{{fields} }}")).await?;
+    let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u128>().ok()).unwrap_or(0);
+    let pair = |totals: &Value, count: &str, units: &str| (number(&totals[count]) as u64, number(&totals[units]));
+    Ok((0..asked.len())
+        .map(|i| {
+            let row = &data[format!("n{i}")];
+            if row.is_null() {
+                return None;
+            }
+            Some(NetworkRow {
+                chain: row["chain"].as_str().unwrap_or_default().to_lowercase(),
+                channel: row["channel"].as_str().unwrap_or_default().to_lowercase(),
+                name: row["name"].as_str().unwrap_or_default().to_string(),
+                name_time: row["nameTime"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
+                same_name: false,
+                checkpoint_time: 0,
+                endorsed: row["endorsed"].as_bool().unwrap_or(false),
+                any_one_producer: row["anyOneProducer"].as_bool().unwrap_or(false),
+                changes: row["changes"].as_u64().unwrap_or(0) as u32,
+                logo: String::new(),
+                display_name: String::new(),
+                tokens: row["tokens"]
+                    .as_array()
+                    .map(|tokens| {
+                        tokens
+                            .iter()
+                            .map(|token| {
+                                let totals = &token["totals"];
+                                CardToken {
+                                    token: token["token"].as_u64().unwrap_or(0) as u32,
+                                    wrapped: token["wrapped"].as_bool().unwrap_or(false),
+                                    home_name: token["homeName"].as_str().unwrap_or_default().to_string(),
+                                    home_issuer: token["homeIssuer"].as_str().unwrap_or_default().to_string(),
+                                    standing: number(&token["standing"]),
+                                    sent: pair(totals, "sent", "sentUnits"),
+                                    received: pair(totals, "received", "receivedUnits"),
+                                    returned: pair(totals, "returned", "returnedUnits"),
+                                    day: totals["day"].as_u64().unwrap_or(0) as u32,
+                                    sent_that_day: pair(totals, "sentThatDay", "sentUnitsThatDay"),
+                                    received_that_day: pair(totals, "receivedThatDay", "receivedUnitsThatDay"),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+        })
+        .collect())
+}

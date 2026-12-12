@@ -1,6 +1,6 @@
 [package]
 name = "contacts-client-plugin"
-description = "The contacts app's client plugin (/client-plugin.wasm): the user's contacts, kept on this device; another app gets one contact the user picks, or a name resolved, and never the list"
+description = "The contacts app's client plugin (/client/client-plugin.wasm): the user's contacts, kept on this device; another app gets one contact the user picks, or a name resolved, and never the list"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true

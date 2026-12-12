@@ -1,0 +1,27 @@
+{
+    "account": "btcwallet",
+    "site": {
+        "single-page": true,
+        "content-policy": "default-src 'self';script-src 'self' 'wasm-unsafe-eval';style-src 'self' 'unsafe-inline';img-src 'self' data:;font-src 'self';connect-src 'self' https://mempool.space https://blockstream.info;frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'none';base-uri 'none';form-action 'none';object-src 'none';"
+    },
+    "dependencies": {
+        "vault": {
+            "reason": "holds the keys and signs each payment; the wallet never has a private key"
+        },
+        "supervisor": {
+            "reason": "the frame through which the page reaches the vault"
+        },
+        "host": {
+            "reason": "serves the vault's client code (host:vault)"
+        },
+        "accounts": {
+            "reason": "the signed-in account whose vault it is"
+        },
+        "ipfs": {
+            "reason": "keeps the app's folder, and serves the site from it"
+        },
+        "http": {
+            "reason": "answers requests to the app's host"
+        }
+    }
+}

@@ -22,6 +22,7 @@ pub mod decimal;
 pub mod events;
 pub mod ledger;
 pub mod name;
+pub mod stats;
 #[cfg(any(test, feature = "model"))]
 pub mod model;
 pub mod view;
@@ -269,126 +270,119 @@ impl Holder {
     }
 }
 
-/// Why an action was refused. The chain aborts the transaction with the
-/// message; nothing the action did is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    TokenNotFound,
-    NotOwner,
-    ZeroAmount,
-    Insufficient,
-    SupplyExceeded,
-    Overflow,
-    SameAddress,
-    NoSuchAccount,
-    Unfreezable,
-    Frozen,
-    BadFlags,
-    TermsDiffer,
-    NotAccepted,
-    HolderRejected,
-    NotApproved,
-    OpenToAll,
-    Cancelled,
-    NotCancelled,
-    Uncancellable,
-    BadDays,
-    NotYet,
-    TooManyRows,
-    FundsLeft,
-    NotProxied,
-    BadProxy,
-    ProxyNeedsRights,
-    GiveUpProxyFirst,
-    Refused,
-    FixedAtCreation,
-    BadPrecision,
-    BadFlag,
-    OneWayFlag,
-    MemoTooLong,
-    BadMemo,
-    DataTooLong,
-    BadData,
-    IconMissing,
-    IconTooLarge,
-    NoIcon,
-    Unauthorized,
-    TooManyTokens,
-    BadAddress,
-    ReservedType,
-    MayNotWithdraw,
-    WholeOnly,
-    Rejected,
-    NotOpen,
-    NoDeposits,
-    NoAckHere,
-    BadSettings,
-    BadState,
-    BadName,
-    NameTaken,
-    Named,
+/// Declares `Error` and the message of each. The messages are stored end
+/// to end as one text with one byte of length each, and not as a table
+/// of strings (which is an address and a length for each message more):
+/// they are in the service's data, which is limited (`footprint` in the
+/// service's tests).
+macro_rules! errors {
+    ($($variant:ident => $message:literal,)*) => {
+        /// Why an action was refused. The chain aborts the transaction with the
+        /// message; nothing the action did is kept.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Error {
+            $($variant,)*
+        }
+
+        /// Every message, in the order of the variants.
+        const MESSAGES: &str = concat!($($message),*);
+        /// The length of each.
+        const LENGTHS: &[u8] = &[$($message.len() as u8),*];
+        const _: () = {
+            $(assert!($message.len() <= u8::MAX as usize);)*
+        };
+        /// Each variant with its message as written here, for the test.
+        #[cfg(test)]
+        const WRITTEN: &[(Error, &str)] = &[$((Error::$variant, $message)),*];
+    };
+}
+
+errors! {
+    TokenNotFound => "token not found",
+    NotOwner => "only the token's owner may do this",
+    ZeroAmount => "amount must be more than zero",
+    Insufficient => "insufficient balance",
+    SupplyExceeded => "max issued supply exceeded",
+    Overflow => "amount too large",
+    SameAddress => "from and to are the same",
+    NoSuchAccount => "account does not exist",
+    Unfreezable => "token is unfreezable",
+    Frozen => "this address is frozen",
+    BadFlags => "no such transfer flags",
+    TermsDiffer => "the address's terms are not the terms the depositor expects",
+    NotAccepted => "the account has not accepted this token",
+    HolderRejected => "the issuer has rejected this account",
+    NotApproved => "the issuer has not approved this account",
+    OpenToAll => "the token is open to all",
+    Cancelled => "this token is cancelled",
+    NotCancelled => "this token is not cancelled",
+    Uncancellable => "token is uncancellable",
+    BadDays => "at most 30 days",
+    NotYet => "only the issuer sweeps before the deadline",
+    TooManyRows => "too many rows in one sweep",
+    FundsLeft => "funds of this token are left",
+    NotProxied => "this action of the token is not proxied",
+    BadProxy => "the token may not proxy this",
+    ProxyNeedsRights => "a proxied token keeps take, freeze, cancel and issuer-sees-all",
+    GiveUpProxyFirst => "give up every proxy right first",
+    Refused => "the issuer's service refused",
+    FixedAtCreation => "this setting is fixed when the token is created",
+    BadPrecision => "precision too large",
+    BadFlag => "no such setting",
+    OneWayFlag => "this setting cannot be turned off",
+    MemoTooLong => "memo longer than 80 bytes",
+    BadMemo => "memo is not text",
+    DataTooLong => "data longer than 256 bytes",
+    BadData => "data is not valid pjson",
+    IconMissing => "icon file not found",
+    IconTooLarge => "icon too large",
+    NoIcon => "token has no icon",
+    Unauthorized => "not authorized",
+    TooManyTokens => "no token numbers left",
+    BadAddress => "not an address",
+    ReservedType => "this kind of address cannot be named here",
+    MayNotWithdraw => "the sender may not take from this address",
+    WholeOnly => "these funds leave only in full",
+    Rejected => "the receiver rejects this token",
+    NotOpen => "no such escrow, and the trustee does not offer one",
+    NoDeposits => "the trustee has not opened this escrow to deposits",
+    NoAckHere => "an escrow cannot acknowledge a transfer",
+    BadSettings => "no such escrow terms",
+    BadState => "no such state",
+    BadName => "not a token name",
+    NameTaken => "the issuer has a token of this name",
+    Named => "the token is named already",
 }
 
 impl Error {
     /// Short and fixed: these are stored in the service's one page.
     pub const fn message(self) -> &'static str {
-        match self {
-            Error::TokenNotFound => "token not found",
-            Error::NotOwner => "only the token's owner may do this",
-            Error::ZeroAmount => "amount must be more than zero",
-            Error::Insufficient => "insufficient balance",
-            Error::SupplyExceeded => "max issued supply exceeded",
-            Error::Overflow => "amount too large",
-            Error::SameAddress => "from and to are the same",
-            Error::NoSuchAccount => "account does not exist",
-            Error::Unfreezable => "token is unfreezable",
-            Error::Frozen => "this address is frozen",
-            Error::BadFlags => "no such transfer flags",
-            Error::NotAccepted => "the account has not accepted this token",
-            Error::HolderRejected => "the issuer has rejected this account",
-            Error::NotApproved => "the issuer has not approved this account",
-            Error::OpenToAll => "the token is open to all",
-            Error::Cancelled => "this token is cancelled",
-            Error::NotCancelled => "this token is not cancelled",
-            Error::Uncancellable => "token is uncancellable",
-            Error::BadDays => "at most 30 days",
-            Error::NotYet => "only the issuer sweeps before the deadline",
-            Error::TooManyRows => "too many rows in one sweep",
-            Error::FundsLeft => "funds of this token are left",
-            Error::NotProxied => "this action of the token is not proxied",
-            Error::BadProxy => "the token may not proxy this",
-            Error::ProxyNeedsRights => "a proxied token keeps take, freeze, cancel and issuer-sees-all",
-            Error::GiveUpProxyFirst => "give up every proxy right first",
-            Error::Refused => "the issuer's service refused",
-            Error::FixedAtCreation => "this setting is fixed when the token is created",
-            Error::TermsDiffer => "the address's terms are not the terms the depositor expects",
-            Error::BadPrecision => "precision too large",
-            Error::BadFlag => "no such setting",
-            Error::OneWayFlag => "this setting cannot be turned off",
-            Error::MemoTooLong => "memo longer than 80 bytes",
-            Error::BadMemo => "memo is not text",
-            Error::DataTooLong => "data longer than 256 bytes",
-            Error::BadData => "data is not valid pjson",
-            Error::IconMissing => "icon file not found",
-            Error::IconTooLarge => "icon too large",
-            Error::NoIcon => "token has no icon",
-            Error::Unauthorized => "not authorized",
-            Error::TooManyTokens => "no token numbers left",
-            Error::BadAddress => "not an address",
-            Error::ReservedType => "this kind of address cannot be named here",
-            Error::MayNotWithdraw => "the sender may not take from this address",
-            Error::WholeOnly => "these funds leave only in full",
-            Error::Rejected => "the receiver rejects this token",
-            Error::NotOpen => "no such escrow, and the trustee does not offer one",
-            Error::NoDeposits => "the trustee has not opened this escrow to deposits",
-            Error::NoAckHere => "an escrow cannot acknowledge a transfer",
-            Error::BadSettings => "no such escrow terms",
-            Error::BadState => "no such state",
-            Error::BadName => "not a token name",
-            Error::NameTaken => "the issuer has a token of this name",
-            Error::Named => "the token is named already",
+        let (mut rest, mut i) = (MESSAGES, 0);
+        while i < LENGTHS.len() {
+            let Some((message, after)) = rest.split_at_checked(LENGTHS[i] as usize) else {
+                break;
+            };
+            if i == self as usize {
+                return message;
+            }
+            rest = after;
+            i += 1;
         }
+        // (Not reached: there is a length for every variant.)
+        ""
     }
+}
+
+#[cfg(test)]
+#[test]
+fn every_refusal_reads_as_the_message_written_for_it() {
+    assert_eq!(WRITTEN.len(), LENGTHS.len());
+    for (error, message) in WRITTEN {
+        assert!(!message.is_empty());
+        assert_eq!(error.message(), *message, "{error:?}");
+    }
+    assert_eq!(Error::TokenNotFound.message(), "token not found");
+    assert_eq!(Error::Named.message(), "the token is named already");
 }
 
 pub type Result<T> = core::result::Result<T, Error>;

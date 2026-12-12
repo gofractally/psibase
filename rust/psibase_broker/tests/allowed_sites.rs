@@ -34,6 +34,13 @@ const SAYS_THE_USER_ALLOWED: &[(&str, &str, usize)] = &[
     // token), approved by the user on the wallet's own page. Nothing is added where the user holds the token
     // already, and a rejected token is refused before anything.
     ("packages/user/Tokens/client-plugin/src/plugin.rs", "accept_into", 1),
+    // relay. `Allowed::Once`, said on RELAY'S OWN RULE and no approval of the user's: `needs_no_person` (same
+    // file) is consulted first and allows only `register` and `setName`, for any calling app, because they move
+    // nothing of the signer's, anyone may send them, the chain checks the proof, and what they cost is bounded
+    // (32 KiB handed over; at most 256 signatures a claim). The host has no word of its own for "the owning
+    // app's rule allows it": `once` is used until it has.
+    ("packages/user/Relay/client-plugin/src/lib.rs", "register_from", 1),
+    ("packages/user/Relay/client-plugin/src/lib.rs", "set_name_from", 1),
 ];
 
 /// (file, function): adds to a joined transaction WITHOUT the word. What

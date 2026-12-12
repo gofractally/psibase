@@ -191,3 +191,80 @@ pub struct Acceptance {
     pub token_id: u32,
     pub account: AccountNumber,
 }
+
+/// A TOKEN'S PUBLIC TOTALS (gofractally/psibase#2470): how much it is
+/// used. Counts and amounts are the stored integers as digits (a volume
+/// outgrows 64 bits); amounts are in the token's smallest unit.
+#[derive(SimpleObject, psio::GraphqlObject, Clone, Debug, PartialEq, Eq)]
+pub struct TokenStats {
+    /// Movements after which the funds were another account's, and how
+    /// much they moved.
+    pub transfers: String,
+    pub volume: String,
+    /// Movements after which the same account's funds were in another's
+    /// keeping (into an app's, or out of it), and how much.
+    pub custody_moves: String,
+    pub custody_volume: String,
+    /// The accounts whose own balance of the token is not zero.
+    pub holders: u32,
+    /// What has been issued and what has been retired.
+    pub issued: String,
+    pub retired: String,
+    /// The day these are the totals of: days since 1 January 1970.
+    pub day: u32,
+}
+
+/// One point of a token's series: its totals at the close of `day`
+/// (cumulative, as [`TokenStats`]). A period's own figures are the
+/// difference between two consecutive points.
+pub type TokenDay = TokenStats;
+
+/// The points of a series from the rows the stored history answered
+/// (each a day's event, newest first), oldest first. A row that is not
+/// a day's event is left out.
+pub fn days_from_rows(json: &str) -> Vec<TokenDay> {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+    let text = |row: &serde_json::Value, name: &str| match &row[name] {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let digits = |row: &serde_json::Value, name: &str| text(row, name).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+    let mut points: Vec<TokenDay> = rows
+        .iter()
+        .filter_map(|row| {
+            Some(TokenStats {
+                transfers: digits(row, "transfers")?,
+                volume: digits(row, "volume")?,
+                custody_moves: digits(row, "moves")?,
+                custody_volume: digits(row, "moved")?,
+                holders: digits(row, "holders")?.parse().ok()?,
+                issued: digits(row, "issued")?,
+                retired: digits(row, "retired")?,
+                day: digits(row, "day")?.parse().ok()?,
+            })
+        })
+        .collect();
+    points.sort_by_key(|p| p.day);
+    points
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::*;
+
+    #[test]
+    fn a_series_is_read_from_the_stored_rows_oldest_first_and_only_what_is_a_days_event() {
+        let rows = r#"[
+            {"token_id":"3","day":"20002","transfers":"5","volume":"340282366920938463463374607431768211455","moves":1,"moved":"40","holders":2,"issued":"1000","retired":"5"},
+            {"token_id":"3","day":20000,"transfers":"3","volume":"170","moves":"1","moved":"40","holders":"2","issued":"1000","retired":"0"},
+            {"token_id":"3","day":"x"},
+            {"something":"else"}
+        ]"#;
+        let points = days_from_rows(rows);
+        assert_eq!(points.iter().map(|p| p.day).collect::<Vec<_>>(), [20000, 20002]);
+        assert_eq!(points[1].volume, "340282366920938463463374607431768211455");
+        assert_eq!((points[0].transfers.as_str(), points[0].custody_moves.as_str(), points[0].holders, points[0].retired.as_str()), ("3", "1", 2, "0"));
+        assert!(days_from_rows("not json").is_empty());
+    }
+}

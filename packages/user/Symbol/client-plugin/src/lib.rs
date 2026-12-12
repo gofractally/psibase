@@ -1,4 +1,4 @@
-//! The symbol service's client plugin: `symbol`'s `/client-plugin.wasm`.
+//! The symbol service's client plugin: `symbol`'s `/client/client-plugin.wasm`.
 //!
 //! It keeps nothing: a price and who holds a symbol are asked of the node
 //! when they are wanted. What it adds to a transaction are actions of the

@@ -735,3 +735,78 @@ fn an_issuer_names_its_token_once_and_no_two_of_its_tokens_alike() {
     assert_eq!(l.named(BOB, &psi), Some(fifth));
     l.check(t);
 }
+
+#[test]
+fn a_tokens_totals_count_what_changes_hands_and_what_changes_keeper_and_a_day_closes_once() {
+    use crate::stats::Stats;
+    const DAY: u32 = 86_400;
+    let mut l = ledger();
+    l.time = 20_000 * DAY + 5;
+    // Alice issues 1000 into her own balance: the issuer's funds staying
+    // the issuer's, in no total; she is the token's one holder.
+    let t = token(&mut l, ALICE, 1000);
+    let stats = |l: &MemLedger| l.token(t).unwrap().stats;
+    assert_eq!(stats(&l), Stats { holders: 1, day: 20_000, ..Stats::default() });
+    for account in [BOB, CAROL, EXCHANGE] {
+        l.push(account, &Action::Accept { token: t }).unwrap();
+        l.push(account, &Action::SetState { token: t, state: State::Accept }).unwrap();
+    }
+    l.push(EXCHANGE, &Action::SetOffer { token: t, kind: TRADING, terms: Some(EXCHANGE_TERMS) }).unwrap();
+    assert_eq!(stats(&l).holders, 1, "accepting a token is not holding it");
+    l.take_events();
+
+    // A transfer: another account's now. Bob holds some: two holders.
+    send(&mut l, ALICE, t, Addr::own(ALICE), Addr::own(BOB), 100).unwrap();
+    assert_eq!(stats(&l), Stats { transfers: 1, volume: 100, holders: 2, day: 20_000, ..Stats::default() });
+    // Bob puts 40 into the exchange's keeping: his still, a custody move.
+    let bobs = Addr::escrow(EXCHANGE, BOB, TRADING);
+    send(&mut l, BOB, t, Addr::own(BOB), bobs, 40).unwrap();
+    assert_eq!(stats(&l), Stats { transfers: 1, volume: 100, moves: 1, moved: 40, holders: 2, day: 20_000 });
+    // The exchange fills a trade: Bob's 10 are Carol's, in its keeping: a transfer.
+    let carols = Addr::escrow(EXCHANGE, CAROL, TRADING);
+    send(&mut l, EXCHANGE, t, bobs, carols, 10).unwrap();
+    assert_eq!((stats(&l).transfers, stats(&l).volume, stats(&l).holders), (2, 110, 2), "what an app keeps for an account does not make it a holder");
+    // Bob sends all he has in his balance: one holder fewer, one more (Carol).
+    send(&mut l, BOB, t, Addr::own(BOB), Addr::own(CAROL), 60).unwrap();
+    assert_eq!((stats(&l).transfers, stats(&l).volume, stats(&l).holders), (3, 170, 2));
+    assert!(l.take_events().iter().all(|(_, e)| !matches!(e, Event::DayClosed { .. })), "no day closed within the day");
+    let first_day = stats(&l);
+
+    // TWO DAYS LATER (nothing moved in between) Carol retires 5: a
+    // transfer to the issuer's retired address, and the first movement of
+    // a new day: the totals as they stood at the close of the last
+    // active day, in ONE public event, with what had been issued and
+    // retired by then.
+    l.time += 2 * DAY;
+    l.push(CAROL, &Action::Burn { token: t, amount: 5, memo: String::new() }).unwrap();
+    let closed: Vec<_> = l.take_events().into_iter().filter(|(_, e)| matches!(e, Event::DayClosed { .. })).collect();
+    assert_eq!(
+        closed,
+        vec![(
+            Audience::Public,
+            Event::DayClosed { token: t, day: 20_000, transfers: 3, volume: 170, moves: 1, moved: 40, holders: 2, issued: 1000, retired: 0 }
+        )]
+    );
+    assert_eq!(stats(&l), Stats { transfers: 4, volume: 175, day: 20_002, ..first_day });
+    // The same day again: no event.
+    send(&mut l, ALICE, t, Addr::own(ALICE), Addr::own(BOB), 1).unwrap();
+    assert!(l.take_events().iter().all(|(_, e)| !matches!(e, Event::DayClosed { .. })));
+
+    // A day on which the token is only issued is a day of it too: the
+    // mint is in no total, and closes the day before with its own
+    // amount left out of what had been issued by then.
+    l.time += DAY;
+    let before = stats(&l);
+    l.push(ALICE, &Action::Mint { token: t, amount: 7, memo: String::new() }).unwrap();
+    let closed: Vec<_> = l.take_events().into_iter().filter_map(|(_, e)| match e {
+        Event::DayClosed { day, issued, retired, transfers, .. } => Some((day, issued, retired, transfers)),
+        _ => None,
+    }).collect();
+    assert_eq!(closed, vec![(20_002, 1000, 5, 5)]);
+    assert_eq!(stats(&l), Stats { day: 20_003, ..before });
+    // The event's bytes are its own.
+    let event = Event::DayClosed { token: t, day: 20_002, transfers: 5, volume: u128::from(u64::MAX) * 3, moves: 1, moved: 40, holders: 2, issued: 1000, retired: 5 };
+    assert_eq!(Event::from_data(event.index(), &event.data()), Some(event.clone()));
+    assert_eq!(event.kind(), Kind::History);
+    l.check(t);
+}

@@ -102,7 +102,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadPlugin: async (app) => {
             // A network that lets nobody in unidentified asks who this is
             // for an app's files too.
-            const res = await fetch(env.sibling(app, "/client-plugin.wasm"), { headers: authorized() });
+            const res = await fetch(env.sibling(app, "/client/client-plugin.wasm"), { headers: authorized() });
             if (res.ok) return res;
             // ONLY "not there" says the app has no client plugin (the host keeps that answer for as
             // long as it lives). A token the node no longer takes (the user signed out of an app a
@@ -120,7 +120,7 @@ export const makeDeps = async (env: Environment): Promise<HostDeps> => {
         loadView: async (app) => {
             // The app's terminal view, for the network's terminal page: the app's own site's file, asked
             // for as the user, as its client plugin is above. "Not there" is the only "it has none".
-            const res = await fetch(env.sibling(app, "/cli.view.wasm"), { headers: authorized() });
+            const res = await fetch(env.sibling(app, "/cli/cli.wasm"), { headers: authorized() });
             if (res.ok) return new Uint8Array(await res.arrayBuffer());
             if (res.status === 404) return undefined;
             throw new Error(failure("refused", `the node did not give ${app}'s terminal view (${res.status})`));

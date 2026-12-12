@@ -2,7 +2,7 @@
 <!--
     Bridge: the page of the `bridge` app, at bridge.<network>/ (and
     /receive?from=…&n=…&body=…, which is what a transfer's link opens).
-    A VIEW of the app's client plugin (/client-plugin.wasm, under the
+    A VIEW of the app's client plugin (/client/client-plugin.wasm, under the
     supervisor): it draws what the plugin answers and tells it what the
     person did (MOCK.md names the screens). It makes no request of its own
     and holds no credential
@@ -15,7 +15,7 @@
         <meta name="referrer" content="no-referrer" />
         <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
         <meta name="psibase-plugins" content="host-only" />
-        <title>Bridge</title>
+        <title>Token Bridge</title>
         <!-- The page's own icon, in the document: a browser asks for /favicon.ico otherwise, which the site does not have. -->
         <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%233b5bdb'/%3E%3Cpath d='M5 22v-3a11 11 0 0 1 22 0v3' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M4 23h24' stroke='%23fff' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
         <!-- Asked for with the page's script, not after it has been read: the script's one import from outside the build. -->

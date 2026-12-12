@@ -7,6 +7,8 @@
 // (pure, tested); this file draws and calls this chain's own plugin.
 import { type ClientPluginState, account, clientPlugin } from "@psibase/common-lib";
 
+import { type Carried, toPlugin } from "@/lib/plugin";
+
 import { type Answer, type Fresh, type Heard, type Here, type Post, type Posted, type Want, askerOfSite, dockFrom, newId, providerOfSite, readMessage } from "@/lib/talk";
 
 import {
@@ -29,6 +31,7 @@ import {
     posted,
     type Held,
     readHeld,
+    writeHeld,
     tooManyByItself,
     whoDelivers,
 } from "./words";
@@ -38,7 +41,7 @@ type Methods = {
     known_site: { args: { site: string }; result: boolean };
     know_site: { args: { site: string }; result: null };
     follows: { args: { from_chain: string }; result: number };
-    receive_given: { args: { from_chain: string; seq: number; body: string; proof: string }; result: { text: string; taken: boolean } };
+    receive_given: { args: { from_chain: string; seq: number; body: string; proof: Carried }; result: { text: string; taken: boolean } };
 };
 type Events = { transfers_changed: Record<string, never> };
 
@@ -59,7 +62,7 @@ const window_id = newId();
 /** This window held nothing from before: it is a new one, not an earlier one brought forward. Said to its opener once. */
 let isNew = sessionStorage.getItem(KEY) === null;
 const held = kept();
-const keep = () => sessionStorage.setItem(KEY, JSON.stringify(held));
+const keep = () => sessionStorage.setItem(KEY, writeHeld(held));
 
 let state: ClientPluginState = plugin.state();
 let seen: Asked | null = null;
@@ -198,7 +201,7 @@ const answer = async () => {
  *
  * THE ONE PLACE THAT DECIDES HOW THE PROOF IS HAD.
  */
-const receiveIt = async (post: Post) => plugin.call("receive_given", { from_chain: post.fromChain, seq: Number(post.seq), body: post.body, proof: post.proof ?? "" });
+const receiveIt = async (post: Post) => plugin.call("receive_given", { from_chain: post.fromChain, seq: Number(post.seq), body: post.body, proof: toPlugin(post.proof ?? new Uint8Array()) });
 
 /** Tells the sending page where this chain is, so that the proof it exports starts there. */
 const wantProof = async (post: Post) => {

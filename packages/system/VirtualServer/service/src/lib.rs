@@ -295,7 +295,8 @@ mod service {
     /// no token of the network's, so the one this service takes is named here.
     /// This publishes the service's offers for it: fuel (`vserver.<account>.fuel`)
     /// and named reserves of fuel, which anybody may then open and pay into for
-    /// anybody, and the escrow fees are paid into.
+    /// anybody, the escrow fees are paid into, and the escrow an inviter's
+    /// commission is paid into where its balance would not take it.
     ///
     /// The fees collected for `fee_receiver` are counted as owed to it, and paid
     /// by `pay_fees` into an escrow this service holds for it
@@ -1090,6 +1091,58 @@ mod service {
     fn set_billing_params(history_price: Quantity, quiet_discount_ppm: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         BillingConfig::set_params(history_price.value, quiet_discount_ppm);
+    }
+
+    /// THE COMMISSION RATE: the part of the fees a payer pays that is for
+    /// the payer's inviter, in parts per million; 100,000 until set, 0
+    /// for no commission. What is already due is not changed. The service
+    /// itself sends this.
+    #[action]
+    fn set_commission(rate_ppm: u32) {
+        assert_eq!(get_sender(), get_service(), "Unauthorized");
+        BillingConfig::set_commission(rate_ppm);
+    }
+
+    /// RECORDS THE INVITER OF A NEW ACCOUNT: the account that made the
+    /// invite `account` was created through. From `invite` alone, in its
+    /// `createAccount`, and only for an account that has no inviter: it
+    /// is set once and never changed. The account's row is made here, as
+    /// the system's own, if it has none.
+    ///
+    /// From then on a tenth (the commission rate) of the fees `account`
+    /// pays is commission: counted in `account`'s own row as it is
+    /// charged, and paid each time `account`'s fuel is refilled. Of what
+    /// is paid, a tenth (the same rate) is for the inviter's own inviter,
+    /// if it has one (copied here from the inviter's row, and never
+    /// changed after), and the rest for `inviter`; each share half as
+    /// fuel and half as tokens.
+    #[action]
+    fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
+        assert_eq!(get_sender(), psibase::services::invite::SERVICE, "Unauthorized");
+        // (A payment to the inviter must never fail: it is an account
+        // that exists, and not this service, whose balance pays.)
+        assert!(
+            inviter != get_service() && Accounts::call().exists(inviter),
+            "the inviter is not an account",
+        );
+        assert!(
+            tx_cache::account::get(account).inviter.value == 0,
+            "the account has an inviter",
+        );
+        // The inviter's own inviter, as the inviter's row has it now: one
+        // row read, here and at no other time.
+        let inviter2 = tx_cache::account::get(inviter).inviter;
+        tx_cache::account::update(account, |row| {
+            row.inviter = inviter;
+            row.inviter2 = inviter2;
+        });
+        tx_cache::account::write(account, true);
+    }
+
+    /// The inviter of `account`, if it has one. For anyone.
+    #[action]
+    fn get_inviter(account: AccountNumber) -> Option<AccountNumber> {
+        Some(tx_cache::account::get(account).inviter).filter(|inviter| inviter.value != 0)
     }
 
     /// The sender's choice of billing events:

@@ -36,7 +36,9 @@ fn fill<const N: usize>(text: &str, letter: fn(u8) -> bool, may_be_empty: bool) 
         }
     }
     let mut out = [0u8; N];
-    out[..bytes.len()].copy_from_slice(bytes);
+    for (to, from) in out.iter_mut().zip(bytes) {
+        *to = *from;
+    }
     Some(out)
 }
 
@@ -57,10 +59,13 @@ impl TokenName {
     /// As two numbers (the group, the name), for an event's bytes; a
     /// name is never 0, so `(0, 0)` is free to mean none.
     pub fn numbers(&self) -> (u128, u64) {
-        let mut g = [0u8; 16];
-        g[..MAX_GROUP].copy_from_slice(&self.group);
-        let mut n = [0u8; 8];
-        n[..MAX_NAME].copy_from_slice(&self.name);
+        let (mut g, mut n) = ([0u8; 16], [0u8; 8]);
+        for (to, from) in g.iter_mut().zip(&self.group) {
+            *to = *from;
+        }
+        for (to, from) in n.iter_mut().zip(&self.name) {
+            *to = *from;
+        }
         (u128::from_le_bytes(g), u64::from_le_bytes(n))
     }
     /// `None`: not the numbers of a name.

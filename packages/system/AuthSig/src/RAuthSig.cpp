@@ -82,17 +82,6 @@ namespace SystemService
                 range, page);
          }
 
-         /// The accounts whose owner key is this key
-         auto accWithOwnerKey(string                                  pubkeyPem,
-                              psio::graphql::key_range<AccountNumber> range,
-                              psio::graphql::page_args                page) const
-         {
-            return accounts(
-                authTable().getIndex<2>().subindex<AccountNumber>(
-                    keyFingerprint(SubjectPublicKeyInfo{parseSubjectPublicKeyInfo(pubkeyPem)})),
-                range, page);
-         }
-
          /// The account as of the current block
          //
          // READ WITHOUT A SESSION by the vault's terminal hand-off
@@ -115,7 +104,7 @@ namespace SystemService
                                 psio::graphql::key_range<AccountNumber> range,
                                 psio::graphql::page_args                page) const
          {
-            return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
+            return accounts(authTable().getIndex<2>().subindex<AccountNumber>(partner), range,
                             page);
          }
 
@@ -133,13 +122,12 @@ namespace SystemService
          {
             // The null account is where the accounts that wait for nobody are indexed.
             check(partner != AccountNumber{}, "partner required");
-            return accounts(authTable().getIndex<4>().subindex<AccountNumber>(partner), range,
+            return accounts(authTable().getIndex<3>().subindex<AccountNumber>(partner), range,
                             page);
          }
       };
       PSIO_REFLECT(AuthQuery,
                    method(accWithKey, pubkeyPem, range, page),
-                   method(accWithOwnerKey, pubkeyPem, range, page),
                    method(account, name),
                    method(accountsByPartner, partner, range, page),
                    method(requestsForPartner, partner, range, page)

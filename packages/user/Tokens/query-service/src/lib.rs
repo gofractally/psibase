@@ -422,6 +422,42 @@ mod service {
             read_token(&ledger(), row.id)
         }
 
+        /// A TOKEN'S PUBLIC TOTALS, as of now: transfers and their
+        /// volume, custody moves and theirs, the accounts holding some,
+        /// what was issued and retired. Public. One read of the
+        /// token's record and one of its totals.
+        async fn tokenStats(&self, tokenId: u32) -> Option<crate::types::TokenStats> {
+            let chain = ledger();
+            let t = chain.token(tokenId)?;
+            let totals = chain.totals(tokenId);
+            Some(crate::types::TokenStats {
+                transfers: t.stats.transfers.to_string(),
+                volume: t.stats.volume.to_string(),
+                custody_moves: t.stats.moves.to_string(),
+                custody_volume: t.stats.moved.to_string(),
+                holders: t.stats.holders,
+                issued: totals.issued.to_string(),
+                retired: totals.retired.to_string(),
+                day: u32::from(t.stats.day),
+            })
+        }
+
+        /// A TOKEN'S LAST DAYS: its totals at the close of each of the
+        /// last days on which it moved (the stored `dayclosed` events),
+        /// oldest first, at most 100. Cumulative: a day's own figures
+        /// are the difference between two consecutive points; the
+        /// totals of the day that is not closed yet are `tokenStats`.
+        /// Public. (A series by week or month, kept for good, is a later
+        /// step with an indexer of its own: gofractally/psibase#2470.)
+        #[pql(skip)]
+        async fn tokenDays(&self, tokenId: u32, last: Option<i32>) -> Vec<crate::types::TokenDay> {
+            let limit = last.unwrap_or(MAX_IDS as i32).clamp(1, MAX_IDS as i32);
+            // (Numbers only are written into the text: nothing a caller typed.)
+            let query = format!("SELECT * FROM \"history.tokens.dayclosed\" WHERE token_id = {tokenId} ORDER BY day DESC LIMIT {limit}");
+            let json = psibase::services::r_events::Wrapper::call().sqlQuery(query, Vec::new());
+            crate::types::days_from_rows(&String::from_utf8(json).unwrap_or_default())
+        }
+
         /// The token an issuer gave this name to (`setName`), if there
         /// is one; `group` empty for a name with none. Public. One read
         /// by key.

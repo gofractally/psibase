@@ -1,4 +1,4 @@
-//! The symbol market on a terminal: `symbol`'s `/cli.view.wasm`.
+//! The symbol market on a terminal: `symbol`'s `/cli/cli.wasm`.
 //!
 //! One screen: a name, what it costs now, and buying it for a token the
 //! user issued (or to keep for later). It asks its own app's plugin and

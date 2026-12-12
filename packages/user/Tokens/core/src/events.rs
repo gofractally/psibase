@@ -105,12 +105,29 @@ pub enum Event {
     // UI, public
     /// The token's issuer named it: its name from now on, for good.
     NameSet { token: Tid, name: TokenName },
+    // History, public
+    /// THE TOKEN'S TOTALS AT THE CLOSE OF A DAY on which it moved
+    /// (`crate::stats`): emitted once, at the first counted movement of
+    /// a later day. Cumulative: a day's own figures are the difference
+    /// from the event before.
+    DayClosed {
+        token: Tid,
+        day: u16,
+        transfers: u64,
+        volume: u128,
+        moves: u64,
+        moved: u128,
+        holders: u32,
+        /// What had been issued and what had been retired by then.
+        issued: Amount,
+        retired: Amount,
+    },
 }
 
 /// How many kinds of event there are. A service may have at most 56.
-pub const EVENT_COUNT: u8 = 17;
+pub const EVENT_COUNT: u8 = 18;
 /// The numbers of the events that are history; the rest are UI.
-pub const HISTORY: [u8; 6] = [0, 1, 2, 11, 12, 13];
+pub const HISTORY: [u8; 7] = [0, 1, 2, 11, 12, 13, 17];
 
 fn put_addr(w: &mut Writer, a: &Addr) {
     w.u64(a.trustee).u64(a.beneficiary).u8(a.kind).u128(a.tag);
@@ -142,6 +159,7 @@ impl Event {
             Event::Swept { .. } => 14,
             Event::TokenRemoved { .. } => 15,
             Event::NameSet { .. } => 16,
+            Event::DayClosed { .. } => 17,
         }
     }
 
@@ -220,6 +238,10 @@ impl Event {
                 let (group, name) = name.numbers();
                 w.u32(*token).u128(group).u64(name);
             }
+            Event::DayClosed { token, day, transfers, volume, moves, moved, holders, issued, retired } => {
+                w.u32(*token).u16(*day).u64(*transfers).u128(*volume).u64(*moves).u128(*moved).u32(*holders);
+                w.u64(*issued).u64(*retired);
+            }
         }
         w.0
     }
@@ -281,6 +303,17 @@ impl Event {
             14 => Event::Swept { token: r.u32()?, addr: get_addr(&mut r)? },
             15 => Event::TokenRemoved { token: r.u32()? },
             16 => Event::NameSet { token: r.u32()?, name: TokenName::from_numbers(r.u128()?, r.u64()?)? },
+            17 => Event::DayClosed {
+                token: r.u32()?,
+                day: r.u16()?,
+                transfers: r.u64()?,
+                volume: r.u128()?,
+                moves: r.u64()?,
+                moved: r.u128()?,
+                holders: r.u32()?,
+                issued: r.u64()?,
+                retired: r.u64()?,
+            },
             _ => return None,
         };
         r.end()?;
