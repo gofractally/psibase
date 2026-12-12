@@ -24,6 +24,107 @@
 #include <limits>
 #include <random>
 
+// PROBE, not for landing (mail 0272 item 7): with PSIBASE_CALL_SPLIT set,
+// where the time of the `call` host function goes. Summed over the calls made
+// by the action that Transact runs (depth 2) and printed to stderr when that
+// action returns, if it made 1000 calls or more.
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+namespace
+{
+   struct CallSplitSums
+   {
+      std::uint64_t calls = 0, before = 0, run = 0, after = 0, argBytes = 0;
+      std::uint64_t nAction = 0, action = 0, nRetval = 0, retval = 0, nResult = 0, result = 0;
+      std::uint64_t nFetch = 0, fetch = 0;
+      // made by the action itself: the key-value calls of a walk or a read
+      std::uint64_t nGet = 0, get = 0, nSeek = 0, seek = 0, nKey = 0, key = 0;
+   };
+   struct CallSplit
+   {
+      static bool on()
+      {
+         static const bool value = std::getenv("PSIBASE_CALL_SPLIT") != nullptr;
+         return value;
+      }
+      static std::uint64_t now()
+      {
+         return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+             .count();
+      }
+      using Sums = CallSplitSums;
+      static inline thread_local Sums sums;
+      static inline thread_local int  depth = 0;
+      // One host function made at `level`: how often and how long
+      struct Host
+      {
+         std::uint64_t* n     = nullptr;
+         std::uint64_t* t     = nullptr;
+         std::uint64_t  start = 0;
+         Host(int level, std::uint64_t& n_, std::uint64_t& t_)
+         {
+            if (on() && depth == level)
+            {
+               n     = &n_;
+               t     = &t_;
+               start = now();
+            }
+         }
+         ~Host()
+         {
+            if (n)
+            {
+               *t += now() - start;
+               ++*n;
+            }
+         }
+      };
+      static void printKv(double clock)
+      {
+         auto& s = sums;
+         auto  each = [](std::uint64_t t, std::uint64_t n) { return n ? double(t) / n : 0.0; };
+         std::fprintf(stderr,
+                      "KVSPLIT kvGet_ns=%.1f n=%llu kvGreaterEqual_ns=%.1f n=%llu getKey_ns=%.1f n=%llu "
+                      "getResult_ns=%.1f n=%llu clock_read_ns=%.1f\n",
+                      each(s.get, s.nGet), (unsigned long long)s.nGet, each(s.seek, s.nSeek),
+                      (unsigned long long)s.nSeek, each(s.key, s.nKey), (unsigned long long)s.nKey,
+                      each(s.result, s.nResult), (unsigned long long)s.nResult, clock);
+      }
+      static void print()
+      {
+         // what reading the clock costs here, for the reader of the numbers
+         static const double clock = []
+         {
+            auto          a = now();
+            std::uint64_t x = 0;
+            for (int i = 0; i < 100000; ++i)
+               x += now();
+            return (now() - a + (x & 0)) / 100000.0;
+         }();
+         auto&  s = sums;
+         if (s.calls < 1000)
+         {
+            if (s.nGet + s.nSeek >= 1000)
+               printKv(clock);
+            return;
+         }
+         double c = static_cast<double>(s.calls);
+         std::fprintf(stderr,
+                      "CALLSPLIT calls=%llu action_bytes=%.0f before_ns=%.1f run_ns=%.1f after_ns=%.1f "
+                      "callee:getCurrentAction_ns=%.1f n=%llu callee:getResult_ns=%.1f n=%llu "
+                      "callee:setRetval_ns=%.1f n=%llu caller:getResult_ns=%.1f n=%llu "
+                      "clock_read_ns=%.1f\n",
+                      (unsigned long long)s.calls, s.argBytes / c, s.before / c, s.run / c, s.after / c,
+                      s.nAction ? double(s.action) / s.nAction : 0.0, (unsigned long long)s.nAction,
+                      s.nFetch ? double(s.fetch) / s.nFetch : 0.0, (unsigned long long)s.nFetch,
+                      s.nRetval ? double(s.retval) / s.nRetval : 0.0, (unsigned long long)s.nRetval,
+                      s.nResult ? double(s.result) / s.nResult : 0.0, (unsigned long long)s.nResult, clock);
+      }
+   };
+}  // namespace
+
 namespace psibase
 {
    // (declared in ExecutionContext.hpp; the comment is where it is used)
@@ -1027,6 +1128,8 @@ namespace psibase
    uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
    {
       INDEX_SERVICE_ENTERS(getResult);
+      CallSplit::Host splitHost{1, CallSplit::sums.nResult, CallSplit::sums.result};
+      CallSplit::Host splitFetch{2, CallSplit::sums.nFetch, CallSplit::sums.fetch};
       chargeBytes(std::min(result_value.size(), dest.size()));
       if (offset < result_value.size() && dest.size())
          memcpy(dest.data(), result_value.data() + offset,
@@ -1037,6 +1140,7 @@ namespace psibase
    uint32_t NativeFunctions::getKey(std::span<char> dest)
    {
       INDEX_SERVICE_ENTERS(getKey);
+      CallSplit::Host splitHost{1, CallSplit::sums.nKey, CallSplit::sums.key};
       chargeBytes(std::min(result_key.size(), dest.size()));
       if (!result_key.empty())
          memcpy(dest.data(), result_key.data(), std::min(result_key.size(), dest.size()));
@@ -1222,6 +1326,7 @@ namespace psibase
    uint32_t NativeFunctions::getCurrentAction()
    {
       INDEX_SERVICE_ENTERS(getCurrentAction);
+      CallSplit::Host splitHost{2, CallSplit::sums.nAction, CallSplit::sums.action};
       auto packed = psio::to_pssz(currentActContext->action);
       chargeBytes(packed.size());
       return setResult(*this, std::move(packed));
@@ -1290,6 +1395,31 @@ namespace psibase
       // its own instance, and what it stores depends on nothing else.
       if (dbMode.indexThread)
          return standardOpen(*this, data, flagsRaw, *dbMode.indexThread);
+      const bool    split         = CallSplit::on();
+      const auto    splitStart    = split ? CallSplit::now() : 0;
+      std::uint64_t splitRunStart = 0, splitRunEnd = 0;
+      if (split)
+         ++CallSplit::depth;
+      auto splitDone = psibase::finally{[&]
+      {
+         if (!split)
+            return;
+         auto& s = CallSplit::sums;
+         if (CallSplit::depth == 2 && splitRunEnd)
+         {
+            ++s.calls;
+            s.before += splitRunStart - splitStart;
+            s.run += splitRunEnd - splitRunStart;
+            s.argBytes += data.size();
+            s.after += CallSplit::now() - splitRunEnd;
+         }
+         if (--CallSplit::depth == 0)
+         {
+            if (s.calls >= 1000 || s.nGet + s.nSeek >= 1000)
+               CallSplit::print();
+            s = {};
+         }
+      }};
       auto& transactionStack = currentActContext->transactionContext.remainingStack;
       auto  saved            = transactionStack;
       auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
@@ -1329,6 +1459,13 @@ namespace psibase
       // the service passed to abortMessage (nothing, if it only returned).
       auto run = [&](ActionTrace& trace)
       {
+         if (split)
+            splitRunStart = CallSplit::now();
+         auto splitRunDone = psibase::finally{[&]
+         {
+            if (split)
+               splitRunEnd = CallSplit::now();
+         }};
          if (!tc.returnAborts)
          {
             tc.execCalledAction(callerFlags, act, trace, flags);
@@ -1393,6 +1530,7 @@ namespace psibase
    void NativeFunctions::setRetval(std::span<const char> data)
    {
       INDEX_SERVICE_ENTERS(setRetval);
+      CallSplit::Host splitHost{2, CallSplit::sums.nRetval, CallSplit::sums.retval};
       chargeBytes(data.size());
       currentActContext->actionTrace.rawRetval.assign(data.begin(), data.end());
       clearResult(*this);
@@ -1601,6 +1739,7 @@ namespace psibase
    uint32_t NativeFunctions::kvGet(uint32_t handle, std::span<const char> key)
    {
       INDEX_SERVICE_ENTERS(kvGet);
+      CallSplit::Host splitHost{1, CallSplit::sums.nGet, CallSplit::sums.get};
       return timeDb(  //
           *this,
           [&]
@@ -1625,6 +1764,7 @@ namespace psibase
                                             uint32_t              matchKeySize)
    {
       INDEX_SERVICE_ENTERS(kvGreaterEqual);
+      CallSplit::Host splitHost{1, CallSplit::sums.nSeek, CallSplit::sums.seek};
       return timeDb(  //
           *this,
           [&]
