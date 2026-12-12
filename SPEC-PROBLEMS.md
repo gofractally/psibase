@@ -191,3 +191,32 @@ order). `orderChanged` on `claim` that pays and keeps the order: sent with the n
   activity, 20,000 to 22,500 for a take that traded.
 - The Db of `108f622d11` (L1) was not built here (C++); my own runs install the query
   service privileged (L2). The one wasm asks `db` first when it is not privileged.
+
+## Amendment 11 (candles)
+
+C5, RESOLVED by Note 2 to Amendment 11 (the same answer: the last argument of `index`; nothing is carried in the request; `Candle.start` is `u32`). What was found: THE INDEX SERVICE IS GIVEN THE BLOCK'S TIME WITH EVERY REQUEST.
+The action `index` has it as its last argument: `index(emitter, key, value, eventNum, gas,
+blockNum, blockTime: BlockTime)` (`rust/psibase/src/index_event.rs:54-79`, "The block the
+request was made in. / That block's time"; `rust/node/psinode-native/INDEX-THREADS.md:232`
+and `:946`). Both nodes fill it from the block's header: Rust
+`rust/node/psinode-native/src/index_threads.rs:1039` (`blockTime: shared.time`), C++
+`libraries/psibase/native/src/IndexThreads.cpp:339` (`.blockTime = shared.time`). `BlockTime`
+is microseconds since 1970 (`TimePointUSec`). So nothing is added to the request: its value
+stays 57 / 70 bytes, the action service is not touched, and `start` =
+`floor(blockTime / 1,000,000)` rounded down to the interval. No clock is invented and no
+time field of a record is used.
+
+Choices where Amendment 11 and its notes did not decide (the Rust build's):
+- `candles` cursor: opaque, the hex of the four bytes of `!start` (as the other lists: the row's
+  key within its list).
+- `first: 0` answers an empty page; `first` above 100 answers 100 (as the other lists).
+- Integers of a candle are written as the other answers write them: `u64` and `u32` as JSON
+  numbers in GraphQL JSON, fixed-width integers in a pql answer.
+- "Trades of one block are in emission order": the order of the index requests of the block
+  (their `eventNum`), which is the order the takes ran.
+- A block time before 1970 cannot occur; the seconds are the floor of microseconds / 1,000,000.
+- Storage (not compared): one row per (market, interval, start) as C2 has it, plus ONE helper
+  row per market holding a copy of its four newest candles, so a trade costs the index thread
+  one read and five writes instead of four reads and four writes.
+- The gas a take that traded states for its index request rises (Note 2 (c)); the figure and
+  how it was measured are in PROGRESS.md.
