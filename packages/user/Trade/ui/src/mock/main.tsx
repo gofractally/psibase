@@ -5,13 +5,16 @@
 import type { Root } from "react-dom/client";
 
 import { App } from "../app";
-import { measure } from "./perf";
+import { frames } from "../lib/chart";
+import { measure, measureCharts } from "./perf";
 import { type MockPlugin, bot, seeded } from "./plugin";
 
 declare global {
     interface Window {
         mock: MockPlugin;
         perf: typeof measure;
+        perfCharts: typeof measureCharts;
+        chartFrames: typeof frames;
     }
 }
 
@@ -25,6 +28,8 @@ export const start = (root: Root) => {
     if (params.has("bot")) bot(plugin);
     window.mock = plugin;
     window.perf = measure;
+    window.perfCharts = measureCharts;
+    window.chartFrames = frames;
     const Chrome = () =>
         plugin.user ? (
             <button type="button" className="trade-link" id="mock-user" onClick={() => plugin.signIn("")}>

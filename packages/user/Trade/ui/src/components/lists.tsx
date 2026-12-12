@@ -74,7 +74,15 @@ export const BookSideList = ({ store, side, onPick }: { store: Store; side: 0 | 
     return <div ref={host} id={side === 0 ? "bids" : "asks"} className="trade-list" role="list" aria-label={side === 0 ? "Buyers" : "Sellers"} />;
 };
 
-/** The newest trades: bought or sold, the price paid, the size. */
+/** When a trade's event arrived, by this device's clock; a trade read from the list has no time. */
+export const timeWords = (at: number | undefined): string => {
+    if (at === undefined) return "earlier";
+    const d = new Date(at);
+    const two = (n: number) => (n < 10 ? `0${n}` : String(n));
+    return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+};
+
+/** The newest trades: bought or sold, the price paid, the size, the time. */
 export const TradesList = ({ store }: { store: Store }) => {
     const host = useRef<HTMLDivElement>(null);
     useEffect(() => {
@@ -84,12 +92,13 @@ export const TradesList = ({ store }: { store: Store }) => {
             if (!t) return;
             const [pb, pq] = precisions(store);
             const price = Number(t.base) > 0 ? (Number(t.quote) / Number(t.base)) * 10 ** (pb - pq) : 0;
-            row.className = `trade-row trade-row-3 ${t.side === 0 ? "trade-bid" : "trade-ask"}`;
+            row.className = `trade-row trade-row-4 ${t.side === 0 ? "trade-bid" : "trade-ask"}`;
             put(row.children[0] as HTMLElement, t.side === 0 ? "Bought" : "Sold");
             put(row.children[1] as HTMLElement, priceWords(price));
             put(row.children[2] as HTMLElement, amountWords(t.base, pb));
+            put(row.children[3] as HTMLElement, timeWords(t.at));
         };
-        const list = new VList(el, ROW, cells("trade-row trade-row-3", 3, ["", "trade-price", "trade-num"]), fill);
+        const list = new VList(el, ROW, cells("trade-row trade-row-4", 4, ["", "trade-price", "trade-num", "trade-time"]), fill);
         list.setCount(store.trades.length);
         const off = store.onFlush((dirty) => {
             if (dirty.trades || dirty.pool) list.setCount(store.trades.length);

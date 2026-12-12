@@ -9,8 +9,8 @@ export type TokenInfo = { id: number; precision: number; label: string; known: b
 export type Market = { id: number; base: number; quote: number; pool_base: string; pool_quote: string; shares: string; fee_base: string; fee_quote: string };
 /** side: 0 bid, 1 ask. `remaining` is of the asset the side offers. */
 export type Level = { market: number; side: number; m: number; x: number; generation: number; remaining: string; gone: boolean };
-/** side: 0 buy, 1 sell (the taker's). */
-export type Trade = { market: number; side: number; base: string; quote: string; fee: string; pool_base: string; legs: number; block: number };
+/** side: 0 buy, 1 sell (the taker's). `at`: the PAGE's own note of when its event arrived (ms of this device's clock); absent for a trade read from the list (the standard gives a trade no time: SPEC-PROBLEMS P18). */
+export type Trade = { market: number; side: number; base: string; quote: string; fee: string; pool_base: string; legs: number; block: number; at?: number };
 export type Balance = { token: number; amount: string };
 export type Share = { market: number; shares: string };
 export type Order = { id: number; market: number; side: number; m: number; x: number; generation: number; taken: string; remaining: string; claimable: string; closed: boolean; gone: boolean };

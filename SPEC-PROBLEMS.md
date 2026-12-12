@@ -192,3 +192,57 @@ the service refuses `nothing done` is said as "Nothing to do: nothing would be t
 placed", not as an error of the page. If the standard wants the ticket to say the exact filled
 amount, the `activity` event of kind take already carries it (base, quote, fee, order) and the
 page can show that line under the ticket: say so and it is a small change.
+
+## P18. A trade has no time, and the page is not told a block's time (Amendment 11, C3 and C4c)
+
+C4(c) asks the trades list for "side, price, amount, time"; C3 asks the page to fold each `traded`
+event into the newest candle "by the same rule", and C1's rule is `start` = the trade's BLOCK TIME
+rounded down. Neither is given to the page:
+- the `traded` record and the query's Trade have no time and no block (W3, V2, G7);
+- what a client plugin gets with an event is the block's NUMBER only (the host's `Update { block:
+  u32, answer, events }`, `rust/psibase_client_plugin/src/host.rs`; a read's stamp is number and id).
+  No block time reaches the plugin or the page by any path.
+So a page cannot place a trade in the right candle at an interval boundary, and cannot say when a
+listed trade happened.
+
+BUILT TO, meanwhile:
+- the trades list shows, for a trade that came by its event, the time it ARRIVED by this device's
+  clock (HH:MM:SS, local); for a trade read from `trades` it says "earlier";
+- the candle fold uses this device's clock in whole seconds as the block time. It is right except
+  for a trade whose block and whose arrival fall on two sides of an interval boundary (a second or
+  so around each boundary), or with a device clock that is off. To mend that, the page asks the
+  newest TWO candles of the shown interval again once shortly after each boundary of that interval
+  passes (one small public request per interval, never per event; none while the chart is not on
+  screen) and puts the answer over what it folded.
+
+PROPOSED (one of): (a) the Trade of `trades` gains `time` (u32 seconds, the block's; the index
+service has it for the candles already) and the platform's event message carries its block's time
+(a host change, not a service change: `Update.time`); or (b) nothing changes in the services and the
+host alone adds the block time to an update. Either way the action service's events stay as they are
+(C2).
+
+## P19. Amendment 11: points the text leaves open (the nearest reading is built; say if wrong)
+
+1. `after` for candles: taken as V1 has it for every list: the opaque cursor the last page handed
+   out (`pageInfo.endCursor`), giving the candles OLDER than that page (the list is newest first).
+   The page never makes a cursor.
+2. A trade at exactly an interval boundary (block time `t` with `t mod interval = 0`) belongs to the
+   candle that STARTS at `t` (rounded down is `t` itself): the new candle, not the one that ends.
+3. The `(quote, base)` pair of a trade with many legs: the whole record's totals (`traded.quote`,
+   `traded.base`), one price for the take; no leg has a price of its own in a candle. `quote` is
+   WITHOUT the fee (A8), so a candle's prices and `volumeQuote` are without fees.
+4. Zero base: a `traded` record always has `base > 0` (a take that traded), so the price is defined.
+   The page skips a record with `base = 0` rather than divide.
+5. Day candles: `start` is a multiple of 86400 seconds since 1970, so a day is a UTC day. The page
+   labels the time axis in the device's local time and a day candle by its UTC date.
+6. The index's candles trail the `traded` events by a block (C3), and an answer and the events can
+   overlap. BUILT TO: the page keeps, for each candle it folded into, how many trades it has added
+   since the last answer; an answer for a candle replaces it WHOLE (the service's figures), and the
+   trades that arrived in the last blocks before the answer (the plugin's count of `traded` events
+   of blocks later than the answer's block minus 2, as P14 does for `trades`) are folded onto it
+   again only if the answer's `trades` count shows they are not in it yet. Without a key on a trade
+   (G7) this is by count: exact unless the index is more than two blocks behind.
+7. `trades` (the count) and the volumes hold at their maximum (note 1): the page's fold saturates
+   the same way.
+8. Which candle is "the newest" when the chart shows an older page: the fold always goes to the
+   candle of the trade's own interval start, whether or not it is on screen.

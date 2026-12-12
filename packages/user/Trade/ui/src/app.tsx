@@ -8,6 +8,7 @@
 // queries are made for them.
 import { type ReactNode, useCallback, useState } from "react";
 
+import { DepthView } from "@/components/depth-chart";
 import { BookSideList, TradesList } from "@/components/lists";
 import { ActivityPanel, FundsPanel, NewMarket, OrderTicket, OrdersPanel, PoolPanel } from "@/components/tickets";
 import { type Trade, useStorePart, useTrade } from "@/hooks/use-trade";
@@ -117,9 +118,25 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
             )}
 
             {store.marketId !== 0 && (
+                <>
+                    <PoolCard trade={trade} />
+                    {/* The charts, and the newest trades beside them (under them on a phone). */}
+                    <div className="trade-top">
+                        <section className="trade-card trade-chart-card" aria-label="Charts">
+                            <DepthView store={store} />
+                        </section>
+                        <section className="trade-card" aria-label="Recent trades">
+                            <div className="trade-row trade-row-4 trade-head">
+                                <span>Trades</span>
+                                <span className="trade-price">Price</span>
+                                <span className="trade-num">Size</span>
+                                <span className="trade-time">Time</span>
+                            </div>
+                            <TradesList store={store} />
+                        </section>
+                    </div>
                 <div className="trade-grid">
                     <div className="trade-col">
-                        <PoolCard trade={trade} />
                         <section className="trade-card" aria-label="The book">
                             <div className="trade-book">
                                 <div>
@@ -147,14 +164,6 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
                                     )}
                                 </div>
                             </div>
-                        </section>
-                        <section className="trade-card" aria-label="Recent trades">
-                            <div className="trade-row trade-row-3 trade-head">
-                                <span>Recent trades</span>
-                                <span className="trade-price">Price</span>
-                                <span className="trade-num">Size</span>
-                            </div>
-                            <TradesList store={store} />
                         </section>
                     </div>
 
@@ -187,6 +196,7 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
                         )}
                     </div>
                 </div>
+                </>
             )}
         </div>
     );
