@@ -633,12 +633,16 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
     line("Frees a row its payer did not pay for", "start: account. Settlement: capacity pricing", &t_other);
 
     // What must hold whatever the machine: which rows are written. EVERY
-    // billed transaction writes three rows of this service, as it did
-    // before disk reservations: the curve's (the system's own bytes: the
-    // record of the transaction), the fees owed, and the payer's one row,
-    // which holds its fuel and its disk. DISK ADDS NO ROW: the pool and
-    // the surge figures are in the curve's row.
+    // billed transaction writes the fees owed and the payer's one row,
+    // which holds its fuel and its disk, as it did before disk
+    // reservations; and the curve's, for the system's own bytes (the
+    // record of the transaction), unless those net to nothing: a
+    // transaction adds its row to transact's table and removes up to two
+    // expired ones, and with exactly one removed the curve does not move
+    // (gofractally/psibase#2512). DISK ADDS NO ROW: the pool and the surge
+    // figures are in the curve's row.
     const EVERY: [&str; 3] = ["capacity pricing", "fees owed", "account"];
+    const NO_NET: [&str; 2] = ["fees owed", "account"];
     for (name, measured) in [
         ("plain", &t_plain),
         ("holder", &t_holder),
@@ -649,7 +653,13 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
         ("free", &t_free),
         ("other", &t_other),
     ] {
-        assert_eq!(measured.written, EVERY, "{name}");
+        // (The three with no net of their own can be without the curve's.)
+        let no_net_of_its_own = ["plain", "holder", "in place", "accrued", "reserved"].contains(&name);
+        assert!(
+            measured.written == EVERY || (no_net_of_its_own && measured.written == NO_NET),
+            "{name}: {:?}",
+            measured.written
+        );
     }
     assert_eq!((t_plain.disk_cost, t_holder.disk_cost, t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost), (0, 0, 0, 0, 0));
     assert!(t_market.disk_cost > 0);

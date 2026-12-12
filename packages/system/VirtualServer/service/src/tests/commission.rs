@@ -454,10 +454,10 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         // The rows the payment made (the inviter's commission escrow) are
         // the system's own: the payer is charged for none.
         assert_eq!((refill.billed.disk_added, refill.billed.disk_cost), (0, 0), "{why}");
-        // (The system's net: the escrow row, and the transaction's record
-        // where this transaction opened its second's row,
-        // gofractally/psibase#2475.)
-        assert!(system_writes(&refill.trace).0 >= 256, "{why}: {:?}", system_writes(&refill.trace));
+        // (The system's net: the escrow row, a row of the least cost or
+        // more, and the transaction's record: its own row less the
+        // expired ones it removed, up to two, gofractally/psibase#2512.)
+        assert!(system_writes(&refill.trace).0 >= 256 - 256, "{why}: {:?}", system_writes(&refill.trace));
         assert!(holds_what_it_owes(&chain, token), "{why}");
 
         // A second payment makes no row more.

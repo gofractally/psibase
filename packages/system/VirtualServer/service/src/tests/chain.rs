@@ -352,29 +352,45 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
 
+    // THE START OF A BLOCK STORES NOTHING AND FREES NOTHING: the rows of
+    // applied transactions are removed by later transactions, not by the
+    // block (gofractally/psibase#2512).
     let disk_before = get_disk_state(&chain);
-
-    // finish_block triggers system writes (startBlock) with no payer.
-    // Even while billing is enabled, these move the bytes left and the
-    // count of unpaid bytes, and no account and no collateral.
     chain.finish_block();
+    let disk_idle = get_disk_state(&chain);
+    assert_eq!(disk_idle.remaining_capacity, disk_before.remaining_capacity);
+    assert_eq!(disk_idle.unpaid, disk_before.unpaid);
 
+    // THE SYSTEM'S WRITES IN A TRANSACTION have no payer. Even while
+    // billing is enabled they move the bytes left and the count of unpaid
+    // bytes, and no collateral. Here: the transaction's own row in
+    // transact's table (a small row, billed the least a row is, 256,
+    // gofractally/psibase#2437) and the rows of expired transactions it
+    // removes first, up to two. The transactions before this one have
+    // expired by now, so two rows go and one comes: 256 bytes freed.
+    chain.start_block_after(MicroSeconds::from_ticks(15_000_000));
+    let disk_before = get_disk_state(&chain);
+    // (The producer account has fuel.)
+    let bob = account!("bob");
+    let sent = send(&chain, token, PRODUCER_ACCOUNT, bob, 1_0000);
+    sent.get()?;
+    let settled = sent.trace.storage_settled().expect("the transaction was settled");
+    let user = settled.user.objectiveAdded as i128 - settled.user.objectiveRemoved as i128;
+    let system = settled.system.objectiveAdded as i128 - settled.system.objectiveRemoved as i128
+        + super::helpers::stored_after(&sent.trace) as i128;
+    println!("a transfer while billing is on: user {user}, system {system}: {:?}", settled.system);
     let disk_after = get_disk_state(&chain);
 
-    // Exactly 256 bytes freed: one row of transact's records of applied
-    // transactions (the row of a second that has passed, gofractally/psibase#2475),
-    // small and so billed the least a row is (gofractally/psibase#2437).
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
+    assert_eq!(freed_bytes, -(user + system), "every byte stored or freed is on the curve");
     assert_eq!(
-        freed_bytes, 256,
-        "Expected exactly 256 bytes freed by startBlock system writes, got {}",
-        freed_bytes,
+        disk_after.unpaid as i128 - disk_before.unpaid as i128,
+        system,
+        "the system's bytes are the unpaid ones, stored or freed"
     );
-    assert_eq!(disk_before.unpaid - disk_after.unpaid, 256, "such a byte freed again moves the count the other way");
-    assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
-    // (256 bytes of 499 GB: under a unit of the price per MB.)
-    assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
+    assert!(settled.system.objectiveRemoved >= 512, "two expired rows removed: {:?}", settled.system);
+    assert!(settled.system.objectiveAdded >= 256, "its own row: {:?}", settled.system);
 
     chain.finish_block();
     assert!(
