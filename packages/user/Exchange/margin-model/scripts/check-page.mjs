@@ -1,6 +1,6 @@
 // Opens page/market.html from the file system in Chromium, steps through
 // every scenario and takes screenshots in light and dark.
-//   PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/check-page.mjs [dir for the shots]
+//   PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/check-page.mjs [dir for the shots] [prefix of the file names]
 // Uses the Playwright install the other apps' e2e scripts use
 // (PLAYWRIGHT_CORE, CHROME as in packages/user/Bridge/ui/e2e/bridge.mjs).
 // It fails if the page logs an error, makes any network request, or a
@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const page_file = path.join(here, "../page/market.html");
 const shots = process.argv[2] ?? "/tmp/exchange-model/shots";
+const prefix = process.argv[3] ?? "";
 fs.mkdirSync(shots, { recursive: true });
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -40,8 +41,14 @@ for (const scheme of ["light", "dark"]) {
         const at = await page.evaluate(() => { let b = -1; run.frames.forEach((f, i) => { if (f.ev.some(e => e.k === "batch")) b = i; }); return b >= 0 ? b : Math.floor(run.frames.length * 2 / 3); });
         await page.evaluate(k => go(k), at);
         for (const sel of ["#main path", "#ladder line", "#small svg path", "#events li"]) if (!(await page.locator(sel).count())) fail(`${id}: nothing drawn for ${sel}`);
+        // Every run carries the fee as a bid and an ask; the fee scenarios also an outside price.
+        const fee = await page.evaluate(() => ({ band: document.querySelectorAll('#main path[opacity=".22"]').length, ask: run.frames.every(f => f.ask > f.price * 0.999999 && f.bid < f.price * 1.000001), out: run.frames.some(f => f.out != null), widest: Math.max(...run.frames.map(f => f.ask / f.bid - 1)) }));
+        if (!fee.band || !fee.ask) fail(`${id}: the bid and ask band is missing or not around the price`);
+        if (id.startsWith("fee-") && !fee.out) fail(`${id}: no outside price`);
+        if (id === "fee-2-a" && fee.widest < 0.02) fail(`${id}: the spread never widens (widest ${fee.widest})`);
+        if (!(await page.locator("#switches").textContent()).includes("fee setting:")) fail(`${id}: the settings line does not state the fee setting`);
         const where = await page.locator("#where").textContent();
-        await page.screenshot({ path: path.join(shots, `${id}-${scheme}.png`), fullPage: true });
+        await page.screenshot({ path: path.join(shots, `${prefix}${id}-${scheme}.png`), fullPage: true });
         console.log(`${scheme} ${id}: ${frames} steps, shot at ${where}`);
     }
     // The controls.
@@ -58,7 +65,7 @@ for (const scheme of ["light", "dark"]) {
     await page.goto(pathToFileURL(page_file).href);
     await page.selectOption("#pick", "1");
     await page.evaluate(() => go(Math.floor(run.frames.length / 2)));
-    await page.screenshot({ path: path.join(shots, `narrow-crash-light.png`), fullPage: true });
+    await page.screenshot({ path: path.join(shots, `${prefix}narrow-crash-light.png`), fullPage: true });
     const over = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
     if (over) fail("the page scrolls sideways at 1180 px");
     await ctx.close();

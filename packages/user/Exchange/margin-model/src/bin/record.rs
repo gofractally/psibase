@@ -3,7 +3,8 @@
 //! then scripts/inline-runs.py puts them into page/market.html.
 use exchange_margin_model::gen;
 use exchange_margin_model::model::*;
-use exchange_margin_model::params::Params;
+use exchange_margin_model::params::{DirFee, FeeMode, Params};
+use exchange_margin_model::sim;
 use exchange_margin_model::record::Recorder;
 
 const LP: Acct = 0;
@@ -146,7 +147,7 @@ fn redemption() -> String {
     let half = r.m.eq[LP] / 2;
     r.act(Action::RequestRedeem { acct: LP, shares: half });
     quiet(&mut r, 27, 3600);
-    r.finish("redemption", "An equity redemption taking effect", "From the notice on, the panel at the bottom right shows the lines the smaller relay will bring 24 hours later; nothing happens to the positions above them until the hour comes, when they are covered first and the shares are then paid from the reserves as they stood before the cover, which is why the relay price steps down at that moment.")
+    r.finish("redemption", "An equity redemption taking effect", "From the notice on, the panel at the bottom right shows the lines the smaller relay will bring 24 hours later; nothing happens to the positions above them until the hour comes, when they are covered first and the shares are then paid their part of the reserves as they stand AFTER that cover (the owner's decision), so the payout does not move the relay price.")
 }
 fn quiet_market() -> String {
     let mut r = market(Params::default());
@@ -208,6 +209,47 @@ fn attack(id: &str, pays_trades: bool) -> String {
     }
 }
 
+/// The same outside price path and the same takers under each fee
+/// setting: a jump of 10% that reverts. Blocks of 30 seconds.
+fn fee_jump(mode: FeeMode, id: &str) -> String {
+    const ARB: Acct = 1;
+    const TAKER: Acct = 2;
+    let p = Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::default() };
+    let mut r = Recorder::new(Market::genesis(p, &["lp", "arbitrageur", "taker"], &[[1 << 39; 2]; 3], LP, 100_000_000, 100_000_000));
+    let n = 300u64;
+    let path = sim::Path::JumpRevert { size: 10, hold: 100 };
+    let offs = path.offsets(n);
+    let open = ((r.m.res[1] as u128) << 32) / r.m.res[0] as u128;
+    let mut rng = gen::Rng::new(11);
+    for t in 0..n {
+        let pq = sim::price_q32(open, offs[t as usize]);
+        r.outside = Some(pq as f64 / 4294967296.0);
+        r.block(30);
+        let mut acted = false;
+        if let Some((sell, amount, _, _)) = sim::best_arbitrage(&r.m, ARB, pq, 0) {
+            acted |= r.act(Action::Trade { acct: ARB, sell, amount, min_out: 1 });
+        }
+        if rng.chance(50) {
+            let sell = rng.n(2) as usize;
+            let amount = (r.m.res[sell] as u128 * (100 + rng.n(901)) as u128 / 1_000_000) as u64;
+            acted |= r.act(Action::Trade { acct: TAKER, sell, amount, min_out: 0 });
+        }
+        if !acted {
+            r.act(Action::Poke { acct: LP });
+        }
+    }
+    let (eq, _, fees, sur) = sim::equity(&r.m, open);
+    let held = sim::value(100_000_000, 100_000_000, open);
+    let line = format!("relay equity ends {:+} against holding (fees {}, of which surcharge {})", eq - held, fees + sur, sur);
+    println!("{id}: {line}");
+    let (title, look) = match mode {
+        FeeMode::Flat => ("The fee as a spread: a 10% jump that reverts, FLAT fee (today's)", format!("The outside price (thin black line) jumps 10% at step 100 or so and comes back 50 minutes later. With the flat fee the band from bid to ask is 0.1% each side of the relay price and never changes; the arbitrageur brings the relay price to the outside price in the block of the jump, and again on the way back, paying 0.1% each time. Compare the next two scenarios: the same path and the same takers. Here {line}.")),
+        FeeMode::A => ("The fee as a spread: the same jump, setting A (free towards the slow average, surcharged away)", format!("The band is one-sided: the side that moves the price towards the slow average (dashed) is free, the other pays 0.2% and more. At the jump the ask is 3% above the relay price (the cap), so the relay price stops 3% short of the outside price and stays there until the next 300-second sample makes the jump itself one deviation; then the ask falls back and the arbitrageur closes the gap. On the way back the fall is towards the average and free. Here {line}.")),
+        FeeMode::B => ("The fee as a spread: the same jump, setting B (the trend's side surcharged, decaying)", format!("In the block of the jump nothing is different from the flat fee: the averages have not moved yet. Over the next blocks the fast average (dashed, grey) runs ahead of the slow one and the ask widens, whatever the relay price does; it narrows again as the slow average catches up, and the same happens to the bid after the fall. The surcharge is paid by the takers who buy in those minutes, not by the arbitrageur who took the jump. Here {line}.")),
+    };
+    r.finish(id, title, &look)
+}
+
 fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
     std::fs::create_dir_all(&dir).unwrap();
@@ -226,6 +268,9 @@ fn main() {
         ("attack-2d", attack("attack-2d", false)),
         ("attack-b1", attack("attack-b1", false)),
         ("attack-c3", attack("attack-c3", false)),
+        ("fee-1-flat", fee_jump(FeeMode::Flat, "fee-1-flat")),
+        ("fee-2-a", fee_jump(FeeMode::A, "fee-2-a")),
+        ("fee-3-b", fee_jump(FeeMode::B, "fee-3-b")),
     ];
     let fdir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&fdir).unwrap();

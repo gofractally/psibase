@@ -65,13 +65,15 @@ fn bounds(m: &Market, d: usize, keep: f64) -> (Option<f64>, Option<f64>) {
 
 pub struct Recorder {
     pub m: Market,
+    /// The outside price of a driven scenario, drawn beside the relay's.
+    pub outside: Option<f64>,
     frames: Vec<String>,
     n: usize,
 }
 
 impl Recorder {
     pub fn new(m: Market) -> Recorder {
-        let mut r = Recorder { m, frames: vec![], n: 0 };
+        let mut r = Recorder { m, outside: None, frames: vec![], n: 0 };
         r.snap("start", None, None);
         r
     }
@@ -176,9 +178,9 @@ impl Recorder {
                 "{{\"k\":\"redeemed\",\"txt\":{}}}",
                 q(&format!("Redemption takes effect: {} shares paid {} base and {} quote{}.", shares, paid[0], paid[1], if *fallback { " (a share of the reserves AFTER the covers: the opening reserves could not be paid)" } else if m.p.redemption_pay == RedemptionPay::AfterCovers { " (a share of the reserves as they stand after the covers of this step)" } else { "" }))
             ),
-            Event::Trade { acct, sell, amount, fee, out, relay_out, book_out, stopped, .. } => format!(
+            Event::Trade { acct, sell, amount, fee, surcharge, out, relay_out, book_out, stopped, .. } => format!(
                 "{{\"k\":\"trade\",\"txt\":{}}}",
-                q(&format!("{} sold {} {} for {} {} ({} from the relay, {} from resting orders); taker fee {}.{}", self.name(*acct), amount, tok(*sell), out, tok(1 - sell), relay_out, book_out, fee, if *stopped > 0 { format!(" The order STOPPED at a liquidation level: {} {} of it did not trade (it gave no limit that covers crossing the level).", stopped, tok(*sell)) } else { String::new() }))
+                q(&format!("{} sold {} {} for {} {} ({} from the relay, {} from resting orders); taker fee {}{}.{}", self.name(*acct), amount, tok(*sell), out, tok(1 - sell), relay_out, book_out, fee, if m.dir_on() { format!(", of which {} surcharge", surcharge) } else { String::new() }, if *stopped > 0 { format!(" The order STOPPED at a liquidation level: {} {} of it did not trade (it gave no limit that covers crossing the level).", stopped, tok(*sell)) } else { String::new() }))
             ),
             Event::Cancelled { acct, hold, size, refund, .. } => {
                 let filled = size - refund;
@@ -207,7 +209,26 @@ impl Recorder {
         let m = &self.m;
         let mut s = String::new();
         write!(s, "{{\"i\":{},\"block\":{},\"t\":{},\"act\":{},\"by\":{},\"refused\":{},", self.n, m.block, m.now, q(text), by.map_or("null".into(), q), refused.map_or("null".into(), q)).unwrap();
-        write!(s, "\"x\":{},\"y\":{},\"price\":{},", m.res[0], m.res[1], f(m.res[1] as f64 / m.res[0] as f64)).unwrap();
+        let price = m.res[1] as f64 / m.res[0] as f64;
+        write!(s, "\"x\":{},\"y\":{},\"price\":{},", m.res[0], m.res[1], f(price)).unwrap();
+        // The fee as a spread: what a small trade gets on each side.
+        let (fee_buy, fee_sell) = (m.marginal_fee_ppm(QUOTE), m.marginal_fee_ppm(BASE));
+        let avg = |v: i64| if m.dir_on() { Some(2f64.powf(v as f64 / 281474976710656.0)) } else { None };
+        write!(
+            s,
+            "\"ask\":{},\"bid\":{},\"feeBuy\":{},\"feeSell\":{},\"slow\":{},\"fast\":{},\"dev\":{},\"out\":{},\"sur\":[{},{}],",
+            f(price / (1.0 - fee_buy as f64 / 1e6)),
+            f(price * (1.0 - fee_sell as f64 / 1e6)),
+            fee_buy,
+            fee_sell,
+            opt(avg(m.avg.slow)),
+            opt(if m.p.dir.mode == FeeMode::B { avg(m.avg.fast) } else { None }),
+            opt(if m.dir_on() { Some(m.sigma_q32() as f64 / 61_655_541.0) } else { None }),
+            opt(self.outside),
+            f(atoms(m.surcharge[0])),
+            f(atoms(m.surcharge[1]))
+        )
+        .unwrap();
         // The book: [holds, price, size, in band, makers]
         let mut rows = vec![];
         for h in 0..2 {
@@ -282,7 +303,12 @@ impl Recorder {
             f(p.util_target_ppm as f64 / 10_000.0),
             self.m.names.iter().map(|n| q(n)).collect::<Vec<_>>().join(","),
             q(&format!(
-                "grid base {}; ratio step {} ticks; taker fee {}%, {} both bounds; relay equity's cut of interest {}%; redemption notice {} h; rate period {} s; band edge {:?}; pay {:?}; a borrow always pays for the covers it causes; a cancel or withdrawal {}; displacement on trades {}; catch-up in a gap liquidates at {:?}",
+                "fee setting: {}; grid base {}; ratio step {} ticks; taker fee {}%, {} both bounds; relay equity's cut of interest {}%; redemption notice {} h; rate period {} s; band edge {:?}; pay {:?}; a borrow always pays for the covers it causes; a cancel or withdrawal {}; displacement on trades {}; catch-up in a gap liquidates at {:?}",
+                match p.dir.mode {
+                    FeeMode::Flat => "FLAT (today's: the base fee on every trade, both ways)".to_string(),
+                    FeeMode::A => format!("DIRECTIONAL, setting A (towards the slow average free; away twice the base fee, plus a surcharge beyond {} deviation(s) that grows x{:.2} per deviation, capped at {}%; on the relay's part only; resting orders' fills and covers pay the base fee); slow average {} s, deviation from price changes sampled every {} s over {} s, floor {}%", p.dir.start_steps as f64 / p.dir.steps_per_dev as f64, 2f64.powf(p.dir.growth_milli as f64 / 1000.0), p.dir.cap_ppm as f64 / 1e4, p.dir.slow_window, p.dir.vol_sample, p.dir.vol_window, p.dir.vol_floor_ppm as f64 / 1e4),
+                    FeeMode::B => format!("DIRECTIONAL, setting B (the base fee both ways; the side the fast average has run to against the slow pays a surcharge beyond {} deviation(s) of gap, x{:.2} per deviation, capped at {}%; on the relay's part only; resting orders' fills and covers pay the base fee); fast average {} s, slow {} s, deviation sampled every {} s over {} s, floor {}%", p.dir.start_steps as f64 / p.dir.steps_per_dev as f64, 2f64.powf(p.dir.growth_milli as f64 / 1000.0), p.dir.cap_ppm as f64 / 1e4, p.dir.fast_window, p.dir.slow_window, p.dir.vol_sample, p.dir.vol_window, p.dir.vol_floor_ppm as f64 / 1e4),
+                },
                 1.0 + p.tick_num as f64 / p.tick_den as f64,
                 p.ratio_stride,
                 p.taker_fee_ppm as f64 / 10_000.0,

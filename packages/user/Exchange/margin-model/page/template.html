@@ -93,10 +93,14 @@ ul.ev li.hot::marker { color: var(--event); }
 <main>
   <div class="top">
     <div class="card">
-      <h2>Relay price and the liquidation lines, over the run</h2>
+      <h2>Relay price, the fee as a bid and an ask, and the liquidation lines, over the run</h2>
       <div class="note">A long is covered when its level (a dot: the price at which its collateral equals its debt) is above the longs' maintenance line; a short when its level is below the shorts' line. The lines move with total debt, relay depth and the band; a level has no fixed liquidation price.</div>
       <div class="legend">
         <span><i style="border-color:var(--price)"></i>relay price</span>
+        <span><i class="box" style="background:var(--price);opacity:.25"></i>bid to ask: what a small trade gets on each side (the pool price with the fee applied)</span>
+        <span><i class="dash" style="border-color:var(--ink2)"></i>slow average</span>
+        <span><i class="dash" style="border-color:var(--ink3)"></i>fast average (setting B)</span>
+        <span><i style="border-color:var(--ink)"></i>outside price (where a scenario has one)</span>
         <span><i style="border-color:var(--long)"></i>longs: maintenance line</span>
         <span><i class="dash" style="border-color:var(--long)"></i>longs: creation line</span>
         <span><i style="border-color:var(--short)"></i>shorts: maintenance line</span>
@@ -158,7 +162,7 @@ const M = { l: 52, r: 112, t: 10, b: 30, w: 760, h: 380 };
 function yScale(frames) {
   // A log price axis that holds the relay price and whatever lines and levels are near it.
   let lo = Infinity, hi = 0;
-  for (const f of frames) { lo = Math.min(lo, f.price); hi = Math.max(hi, f.price); }
+  for (const f of frames) for (const v of [f.price, f.bid, f.ask, f.slow, f.fast, f.out]) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   const near = v => v != null && v > lo / 4 && v < hi * 4;
   let a = lo, b = hi;
   for (const f of frames) {
@@ -215,6 +219,20 @@ function drawMain() {
     s += `<path d="${p.d}" fill="none" stroke="var(--${color})" stroke-width="${w || 1.5}" ${dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
     if (p.last && p.last[0] > M.w - M.r - 2) labels.push({ y: p.last[1], name, color });
   };
+  // the fee as a spread: the band from bid to ask around the relay price
+  {
+    let up = "", down = "";
+    F.forEach((f, i) => {
+      if (f.ask == null || f.bid == null || !ok(f.ask) || !ok(f.bid)) return;
+      const X = x(i).toFixed(1), X2 = x(Math.min(n - 1, i + 1)).toFixed(1);
+      up += `${up ? "L" : "M"}${X} ${y(f.ask).toFixed(1)}L${X2} ${y(f.ask).toFixed(1)}`;
+      down = `L${X2} ${y(f.bid).toFixed(1)}L${X} ${y(f.bid).toFixed(1)}` + down;
+    });
+    if (up) s += `<path d="${up}${down}Z" fill="var(--price)" opacity=".22" stroke="none"/>`;
+  }
+  line(f => f.out, "ink", false, "outside price", 1);
+  line(f => f.slow, "ink2", true, "slow average", 1.2);
+  line(f => f.fast, "ink3", true, "fast average", 1.2);
   line(f => f.sides[1].creation, "long", true, "longs: creation");
   line(f => capL(f), "long", false, "longs: maintenance");
   line(f => f.sides[0].creation, "short", true, "shorts: creation");
@@ -235,7 +253,7 @@ function drawMain() {
   $("main").innerHTML = s;
   const hit = $("hit");
   const at = ev => { const r = $("main").getBoundingClientRect(); const X = (ev.clientX - r.left) / r.width * M.w; return Math.max(0, Math.min(n - 1, Math.round((X - M.l) / (M.w - M.l - M.r) * (n - 1)))); };
-  hit.onmousemove = ev => { const i = at(ev), f = F[i]; tip(ev, `<b>step ${i}</b>, block ${f.block}, ${dur(f.t - F[0].t)}<br>${esc(f.act)}<br>relay price ${px(f.price)}<br>longs: maintenance ${px(capL(f))}, creation ${px(f.sides[1].creation)}<br>shorts: maintenance ${px(capS(f))}, creation ${px(f.sides[0].creation)}${f.ev.some(e => e.k === "batch") ? "<br><b>liquidation batch here</b>" : ""}`); };
+  hit.onmousemove = ev => { const i = at(ev), f = F[i]; tip(ev, `<b>step ${i}</b>, block ${f.block}, ${dur(f.t - F[0].t)}<br>${esc(f.act)}<br>relay price ${px(f.price)}${f.ask == null ? "" : `<br>ask ${f.ask.toFixed(5)} (buying base pays ${(f.feeBuy / 1e4).toFixed(2)}%), bid ${f.bid.toFixed(5)} (selling base pays ${(f.feeSell / 1e4).toFixed(2)}%)`}${f.slow == null ? "" : `<br>slow average ${f.slow.toFixed(5)}, fast ${f.fast.toFixed(5)}, one deviation ${f.dev.toFixed(2)}%`}${f.out == null ? "" : `<br>outside price ${f.out.toFixed(5)}`}<br>longs: maintenance ${px(capL(f))}, creation ${px(f.sides[1].creation)}<br>shorts: maintenance ${px(capS(f))}, creation ${px(f.sides[0].creation)}${f.ev.some(e => e.k === "batch") ? "<br><b>liquidation batch here</b>" : ""}`); };
   hit.onmouseleave = () => tip();
   hit.onclick = ev => go(at(ev));
 }
@@ -301,6 +319,10 @@ function drawLadder() {
 
 // ---- small time series: one measure each, its own axis ----
 const SMALL = [
+  ["The ask above the relay price", "% of the price: the fee a small buyer of base pays on the relay", f => f.feeBuy == null ? 0 : f.feeBuy / 1e4, "price", pct],
+  ["The bid below the relay price", "% of the price: the fee a small seller of base pays on the relay", f => f.feeSell == null ? 0 : f.feeSell / 1e4, "price", pct],
+  ["The relay price's distance from the outside price", "% of the price, either way (scenarios with an outside price)", f => f.out == null ? 0 : Math.abs(f.price / f.out - 1) * 100, "price", pct],
+  ["Relay equity's fees, cumulative", "atoms of both tokens, one for one", f => f.fees[0] + f.fees[1] + (f.sur ? f.sur[0] + f.sur[1] : 0), "price", num, false, f => f.sur ? f.sur[0] + f.sur[1] : 0, ["all taker fees", "of which surcharge"]],
   ["Longs: total quote debt", "quote atoms, interest included", f => f.sides[1].sd, "long", num],
   ["Longs: utilisation of the relay", "% of the relay's quote reserve; the rule is the target", f => f.sides[1].util, "long", pct, true],
   ["Longs: borrowing rate", "% a year", f => f.sides[1].rate, "long", pct],
@@ -328,7 +350,8 @@ function drawSmall() {
     s += `<path d="${path(a)}" fill="none" stroke="var(--${c[3]})" stroke-width="2"/>`;
     s += `<line class="cur" x1="0" x2="0" y1="${t}" y2="${H - b}" stroke="var(--ink)"/><circle class="dot" r="3.5" fill="var(--${c[3]})" stroke="var(--surface)" stroke-width="2"/>`;
     if (a2) s += `<circle class="dot2" r="3.5" fill="var(--ink3)" stroke="var(--surface)" stroke-width="2"/>`;
-    const legend = a2 ? `<div class="legend"><span><i style="border-color:var(--price)"></i>to orders in the band</span><span><i style="border-color:var(--ink3)"></i>to relay equity</span></div>` : "";
+    const names = c[7] || ["to orders in the band", "to relay equity"];
+    const legend = a2 ? `<div class="legend"><span><i style="border-color:var(--price)"></i>${names[0]}</span><span><i style="border-color:var(--ink3)"></i>${names[1]}</span></div>` : "";
     return `<div class="card" data-k="${k}"><h2>${c[0]}</h2><div class="note">${c[1]}: <b class="val"></b></div>${legend}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${c[0]}">${s}</svg></div>`;
   }).join("");
   $("small").querySelectorAll(".card").forEach(card => {
@@ -347,7 +370,7 @@ function drawSmall() {
       const ln = card.querySelector(".cur"); ln.setAttribute("x1", X); ln.setAttribute("x2", X);
       const d = card.querySelector(".dot"); d.setAttribute("cx", X); d.setAttribute("cy", y(c[2](f)));
       const d2 = card.querySelector(".dot2"); if (d2) { d2.setAttribute("cx", X); d2.setAttribute("cy", y(c[6](f))); }
-      card.querySelector(".val").textContent = c[6] ? `${c[4](c[2](f))} to the band, ${c[4](c[6](f))} to relay equity` : c[4](c[2](f));
+      card.querySelector(".val").textContent = c[7] ? `${c[4](c[2](f))} in all, ${c[4](c[6](f))} surcharge` : c[6] ? `${c[4](c[2](f))} to the band, ${c[4](c[6](f))} to relay equity` : c[4](c[2](f));
     });
   };
 }
