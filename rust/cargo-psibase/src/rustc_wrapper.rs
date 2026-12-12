@@ -614,6 +614,14 @@ pub fn wrapped_command(
     for variable in [WRAPPER_MODE, PACKAGES, NEXT_WRAPPER, GENERATED_CRATE] {
         command.env_remove(variable);
     }
+    // What the compiler starts (a proc-macro or a build step that runs
+    // cargo) must not find this program as its wrapper without the
+    // variables that make it one: RUSTC_WRAPPER is again what it was
+    // before cargo-psibase set its own.
+    match next_wrapper {
+        Some(next) if !next.is_empty() => command.env("RUSTC_WRAPPER", next),
+        _ => command.env_remove("RUSTC_WRAPPER"),
+    };
     Ok(Wrapped {
         command,
         argfile,
@@ -1281,12 +1289,22 @@ mod tests {
         assert_eq!(chained_args[0], "/path/to/rustc");
         assert_eq!(chained_args[1..], direct_args[..]);
 
-        // The wrapper's own variables do not reach what it starts.
+        // The wrapper's own variables do not reach what it starts, and
+        // RUSTC_WRAPPER is what it was before cargo-psibase: the previous
+        // wrapper, or not set.
         for variable in [WRAPPER_MODE, PACKAGES, NEXT_WRAPPER, GENERATED_CRATE] {
             assert!(chained
                 .get_envs()
                 .any(|(name, value)| name == variable && value.is_none()));
         }
+        let wrapper_of = |command: &Command| {
+            command
+                .get_envs()
+                .find(|(name, _)| *name == "RUSTC_WRAPPER")
+                .map(|(_, value)| value.map(OsStr::to_owned))
+        };
+        assert_eq!(wrapper_of(&chained), Some(Some("sccache".into())));
+        assert_eq!(wrapper_of(&direct), Some(None));
     }
 
     #[cfg(unix)]
@@ -1302,7 +1320,15 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
-        let rustc = script("rustc", &format!("echo \"rustc $*\" >> {}", log.display()));
+        // (a cargo started from inside the compiler would see this)
+        let rustc = script(
+            "rustc",
+            &format!(
+                "echo \"rustc $*\" >> {0}\necho \"RUSTC_WRAPPER=$RUSTC_WRAPPER mode=${{{1}-unset}}\" >> {0}",
+                log.display(),
+                WRAPPER_MODE
+            ),
+        );
         let previous = script(
             "previous-wrapper",
             &format!("echo \"wrapper $1\" >> {}\nexec \"$@\"", log.display()),
@@ -1310,15 +1336,19 @@ mod tests {
         let mut call = vec![rustc.clone().into_os_string()];
         call.extend(lib_args("psibase", "1111111111111111", &[]));
         let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
-        let status = wrapped_command(&call, &env, Some(previous.as_os_str()), true)
-            .unwrap()
-            .command
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let log = std::fs::read_to_string(log).unwrap();
-        let lines: Vec<&str> = log.lines().collect();
-        assert_eq!(lines.len(), 2, "{log}");
+        // (What the command sets and removes goes over whatever this
+        // process has, as it goes over what cargo gave the wrapper.)
+        let in_cargo = |mut command: Command| assert!(command.status().unwrap().success());
+        in_cargo(wrapped_command(&call, &env, Some(previous.as_os_str()), true).unwrap().command);
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert_eq!(lines[2], format!("RUSTC_WRAPPER={} mode=unset", previous.display()));
+        // With no previous wrapper there is none for the compiler's children.
+        in_cargo(wrapped_command(&call, &env, None, true).unwrap().command);
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().last().unwrap(), "RUSTC_WRAPPER= mode=unset");
+        let log = text.clone();
         assert_eq!(lines[0], format!("wrapper {}", rustc.display()));
         let expected = value_of(rewrite(&call[1..], &env));
         assert!(lines[1].starts_with("rustc --crate-name psibase "), "{log}");
