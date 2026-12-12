@@ -9,8 +9,9 @@ BUILD, from a clean checkout of the branch (needs the tree's Rust toolchain with
     # psio at the revision cmake/PsibaseDependencies.cmake pins (cmake does this in a full build)
     git clone https://github.com/gofractally/psio.git external/psio && git -C external/psio checkout fe1b43a67f98ee958fff1d03c440a5a3a264c570
     cargo-psibase package --manifest-path packages/user/Trade/Cargo.toml --target-dir <T>
-    # -> <T>/wasm32-wasip1/release/trade.wasm      (the action service)
-    #    <T>/wasm32-wasip1/release/r-trade.wasm    (the query service)
+    # -> <T>/wasm32-wasip1/release/trade.wasm        (the action service, account trade)
+    #    <T>/wasm32-wasip1/release/trade-index.wasm  (the index service, account trade+2, no flag)
+    #    <T>/wasm32-wasip1/release/r-trade.wasm      (the query service, account trade+1)
     #    <T>/wasm32-wasip1/release/packages/Trade.psi
     # tests (what the ctest target rs-test-Trade runs), PSIBASE_DATADIR naming a directory with packages/ (Tokens.psi and the system packages):
     PSIBASE_DATADIR=<share/psibase> cargo-psibase test --manifest-path packages/user/Trade/service/Cargo.toml --target-dir <T> --psitest=<psitest>
@@ -18,3 +19,4 @@ BUILD, from a clean checkout of the branch (needs the tree's Rust toolchain with
 | time | commit | what works |
 |---|---|---|
 | 12-12 02:26 | f09f1c854 | service (all nine actions), query service (public / me roots, pql), UI + history events; one smoke chain test green (deposit, create, the pinned pool leg, place, withdraw). Tests, audit and measurements not yet. |
+| 12-12 02:47 | 6df726d01 | Amendments 1-6 in (incl. notes 1-3, K1). THREE wasm files now: `trade.wasm` (account `trade`), `r-trade.wasm` (account `trade+1`, trade's server), `trade-index.wasm` (INDEX SERVICE, account `trade+2`, NO code flag, ordinary service with the action `index`). Index requests: thread 2 (gas counted; thread 1 is for cannot-fail services), gas stated 60,000, no key, value 57 bytes (70 for a take that traded). Nothing else had to be set: no IndexConfigRow written, no install order beyond one block between install and first use. Query service reads the index through `db.open(18, prefix trade+2, read)`; if (and only if) its own code row is privileged it opens database 18 itself (L2). MY TEST RUNS USE L2 (`flags = ["isPrivileged"]` in query-service/Cargo.toml: the Db of 108f622d11 is C++ and I do not build it). 6 chain tests green on the tools copy's `psitest`: pinned numbers, every refusal, 3 seeded sequences of 400 actions with the full audit after each. Not yet: directed tests, measurements. Contest-ready for throughput: no (untuned, unmeasured); for queries: no. |
