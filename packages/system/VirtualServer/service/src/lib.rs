@@ -162,6 +162,57 @@ mod tx_cache;
 /// are its own state) and `tables/disk.rs` (the movements, the surge fee, the
 /// index). `INTERFACE.md` beside this crate lists what is offered.
 ///
+/// THE NODE'S OWN ROWS: rows the node writes on its own in the objective
+/// native database, by their native table.
+///
+/// The rule: "consumed" (the prealloc measured at init, then what `Transact`
+/// says each transaction stored) covers the rows that transactions write and
+/// the node reports. A row the node writes by itself, outside every
+/// transaction's count, is outside it: it is left out of the prealloc here and
+/// of every scan that is compared with "consumed" (the tests' invariant), by
+/// this one list. Under the curve every byte of a row counts
+/// (gofractally/psibase#2509), so a row of the node's that is left in would
+/// move the scan by what the node changes it by, billed to nobody.
+///
+/// Each member is a table the node writes with its own `kvPut` and not through
+/// a service's counted write (libraries/psibase/native and rust/node, both):
+///
+/// - `STATUS_TABLE` (1): rewritten at the start and at the end of every block
+///   (BlockContext.cpp `start`, `callStartBlock`'s caller and `writeRevision`;
+///   block_context.rs the same three).
+/// - `DELTA_COMMIT_TABLE` (25): a commit to a delta set that a block carries
+///   is put when the block is applied and removed by the block that reveals
+///   the set (deltaAttest.cpp `DatabaseRows::put`/`remove`; delta_attest.rs
+///   `impl Rows for Database`).
+/// - `DELTA_ATTEST_TABLE` (26): the one row of what is revealed and attested
+///   and of the blocks within a change of the producers, rewritten by
+///   `noteBlock` at the start of a block (the same two places).
+///
+/// Every other table of the native database stays in: the code rows (2, 3),
+/// the configuration rows (5, 6, 7), the notify rows (8), the scheduled
+/// snapshot rows (12) and the index configuration (24) are written by a
+/// service's action through the counted write (after genesis, whose rows are
+/// in the prealloc), and the node counts them like any other row.
+///
+/// One exception is known and is not put right here (gofractally/psibase#2437):
+/// the producers' service writes the status row too, with the pending
+/// producers, through the counted write, so what the row grows by in that
+/// write is in "consumed" though the row is one of these.
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 3] =
+    [psibase::STATUS_TABLE, psibase::DELTA_COMMIT_TABLE, psibase::DELTA_ATTEST_TABLE];
+
+/// The native table of a key of the native database (its first two bytes,
+/// big-endian as keys are), if it has one.
+pub fn native_table_of(key: &[u8]) -> Option<psibase::NativeTable> {
+    (key.len() >= 2).then(|| u16::from_be_bytes([key[0], key[1]]))
+}
+
+/// Whether a row of the native database is one of the node's own
+/// ([`NODE_OWN_NATIVE_TABLES`]).
+pub fn is_node_own_row(key: &[u8]) -> bool {
+    native_table_of(key).is_some_and(|table| NODE_OWN_NATIVE_TABLES.contains(&table))
+}
+
 #[psibase::service(name = "vserver", recursive = "true", tables = "tables::tables")]
 mod service {
     use crate::billing;
@@ -189,34 +240,30 @@ mod service {
     use crate::resource_type::ResourceType;
     use ResourceType::{Cpu, Disk, Net};
 
-    /// What every row of a database is billed as, in all: the sum of
+    /// What the rows of a database are billed as, in all: the sum of
     /// `storage_cost(key, value)`, which is what the node counts a row as
-    /// when it is written.
-    fn db_used_bytes(db: DbId) -> u64 {
+    /// when it is written, over the rows `counted` takes.
+    fn db_used_bytes(db: DbId, counted: impl Fn(&[u8]) -> bool) -> u64 {
         let handle = KvHandle::open_direct(db, &[], KvMode::Read);
         let mut total: u64 = 0;
         let mut key: Vec<u8> = Vec::new();
         while let Some(value_size) = kv_greater_equal_value_size(&handle, &key, 0) {
             key = get_key_bytes();
-            total += storage_cost(key.len() as u64, value_size as u64);
+            if counted(&key) {
+                total += storage_cost(key.len() as u64, value_size as u64);
+            }
             key.push(0); // advance the cursor past the matched key
         }
         total
     }
 
-    fn status_row_bytes() -> u64 {
-        let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
-        let key = psio::to_key(&status_key());
-        kv_get_bytes(&native, &key)
-            .map(|value| storage_cost(key.len() as u64, value.len() as u64))
-            .unwrap_or(0)
-    }
-
+    /// What is stored already when billing starts: every row of the two
+    /// objective databases but the node's own rows, which are outside
+    /// "consumed" (`NODE_OWN_NATIVE_TABLES` has the rule).
     fn get_prealloc() -> u64 {
-        let native = db_used_bytes(DbId::Native);
-        let service = db_used_bytes(DbId::Service);
-        let status = status_row_bytes();
-        native + service - status
+        let native = db_used_bytes(DbId::Native, |key| !crate::is_node_own_row(key));
+        let service = db_used_bytes(DbId::Service, |_| true);
+        native + service
     }
 
     /// What a single fixed-width table row is billed as. (Fixed width

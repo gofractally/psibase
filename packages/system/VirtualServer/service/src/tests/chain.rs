@@ -352,12 +352,18 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
 
+    // Both readings are of one state, the head's, with no block being
+    // made: a query answers from the head and a scan of the rows reads
+    // the block being made, so with a block open the scan has the removals
+    // of that block's start already and the query does not have them yet.
+    chain.finish_block();
     let disk_before = get_disk_state(&chain);
     let records_before = super::helpers::transaction_record_rows(&chain);
 
-    // finish_block triggers system writes (startBlock) with no payer.
+    // A block triggers system writes (startBlock) with no payer.
     // Even while billing is enabled, these move the bytes left and the
     // count of unpaid bytes, and no account and no collateral.
+    chain.start_block();
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
@@ -830,44 +836,95 @@ fn disk_consumed(chain: &psibase::Chain) -> u64 {
     disk.max_capacity - disk.remaining_capacity - disk.reserved
 }
 
-fn status_row_bytes(chain: &psibase::Chain) -> u64 {
-    let key = psio::to_key(&status_key());
-    chain
-        .kv_get_bytes(DbId::Native, &key)
-        .map(|value| psibase::storage_cost(key.len() as u64, value.len() as u64))
-        .unwrap_or(0)
-}
-
 /// EVERY BYTE THERE IS IS COUNTED: what every row of the objective
-/// databases is billed as (the status row apart, which the node writes
-/// itself) is the capacity less what is left and what is reserved.
+/// databases is billed as (the node's own rows apart,
+/// `crate::NODE_OWN_NATIVE_TABLES`: the node writes them itself, outside
+/// every transaction's count) is the capacity less what is left and what
+/// is reserved.
 pub(super) fn check_disk_invariant(label: &str, chain: &psibase::Chain) -> bool {
     disk_invariant_delta(label, chain) == 0
+}
+
+thread_local! {
+    /// The native rows at the invariant's previous look (key -> size of
+    /// the value) and that look's label: what a failure is told against.
+    static NATIVE_ROWS_BEFORE: std::cell::RefCell<Option<(String, std::collections::BTreeMap<Vec<u8>, usize>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// For a failure of the invariant: every row of the native database whose
+/// cost is not what it was at the previous look, by its table, so a row
+/// the node writes on its own that `NODE_OWN_NATIVE_TABLES` does not name
+/// shows itself by name and not as a bare delta. (A row of a counted table
+/// that a transaction wrote is listed too: the scan cannot tell who wrote.
+/// The previous look is another test's chain when this is a test's first.)
+fn print_native_changes(label: &str, before: &Option<(String, std::collections::BTreeMap<Vec<u8>, usize>)>, now: &std::collections::BTreeMap<Vec<u8>, usize>) {
+    let cost = |key: &[u8], value: usize| psibase::storage_cost(key.len() as u64, value as u64) as i128;
+    let hex = |key: &[u8]| key.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let whose = |key: &[u8]| if crate::is_node_own_row(key) { "the node's own, left out" } else { "counted" };
+    let table = |key: &[u8]| crate::native_table_of(key).map_or("?".to_string(), |t| t.to_string());
+    println!("[{label}] the node's own rows now:");
+    for (key, value) in now.iter().filter(|(key, _)| crate::is_node_own_row(key)) {
+        println!("    native table {} key {} value {} bytes, cost {}", table(key), hex(key), value, cost(key, *value));
+    }
+    let Some((then, before)) = before else {
+        println!("[{label}] no earlier look to tell the native rows' changes against");
+        return;
+    };
+    println!("[{label}] native rows whose cost changed since [{then}]:");
+    let mut counted = 0i128;
+    let mut own = 0i128;
+    let mut line = |key: &[u8], old: Option<usize>, new: Option<usize>| {
+        let (was, is) = (old.map_or(0, |v| cost(key, v)), new.map_or(0, |v| cost(key, v)));
+        if was == is {
+            return;
+        }
+        if crate::is_node_own_row(key) { own += is - was } else { counted += is - was }
+        // (a code-by-hash row's key is long: its start is enough)
+        let shown = if key.len() > 24 { format!("{}..({} bytes)", hex(&key[..24]), key.len()) } else { hex(key) };
+        println!(
+            "    native table {} key {shown} value {:?} -> {:?} bytes, cost {was} -> {is} ({:+}) [{}]",
+            table(key), old, new, is - was, whose(key),
+        );
+    };
+    for (key, old) in before {
+        line(key, Some(*old), now.get(key).copied());
+    }
+    for (key, new) in now.iter().filter(|(key, _)| !before.contains_key(*key)) {
+        line(key, None, Some(*new));
+    }
+    println!("    in all: counted tables {counted:+}, the node's own tables {own:+}");
 }
 
 /// What is stored less what the curve says is consumed.
 fn disk_invariant_delta(label: &str, chain: &psibase::Chain) -> i128 {
     // (Each row as the node counts it: `psibase::storage_cost`.)
     let billed = |key: usize, value: usize| psibase::storage_cost(key as u64, value as u64);
-    let native = chain.database_usage_as(DbId::Native, billed);
+    let rows: std::collections::BTreeMap<Vec<u8>, usize> = chain.database_rows(DbId::Native).into_iter().collect();
+    let all_native: u64 = rows.iter().map(|(key, value)| billed(key.len(), *value)).sum();
+    // The node's own rows are outside "consumed": the one list of them is
+    // the service's, which leaves them out of its prealloc the same way.
+    let node_own: u64 =
+        rows.iter().filter(|(key, _)| crate::is_node_own_row(key)).map(|(key, value)| billed(key.len(), *value)).sum();
     let service = chain.database_usage_as(DbId::Service, billed);
-    let status = status_row_bytes(chain);
 
-    let scanned_bytes = native + service - status;
+    let scanned_bytes = all_native - node_own + service;
 
     let svc_consumed = disk_consumed(chain);
 
     let delta = scanned_bytes as i128 - svc_consumed as i128;
+    let before = NATIVE_ROWS_BEFORE.with(|b| b.replace(Some((label.to_string(), rows.clone()))));
     if delta != 0 {
         println!(
-            "[{label}] scanned={} (native={} + service={} - status={}) == consumed={}, delta={}",
+            "[{label}] scanned={} (native={} + service={} - the node's own rows={}) == consumed={}, delta={}",
             fmt_num(scanned_bytes),
-            fmt_num(native),
+            fmt_num(all_native),
             fmt_num(service),
-            fmt_num(status),
+            fmt_num(node_own),
             fmt_num(svc_consumed),
             delta,
         );
+        print_native_changes(label, &before, &rows);
     }
     delta
 }
@@ -921,19 +978,34 @@ fn disk_accounting_invariant(chain: psibase::Chain) -> Result<(), psibase::Error
             },
         ])
         .get()?;
+    // What the producers' write grew the status row by, as the node
+    // counted it: the row as the service left it (the node has not
+    // written it since) against the same row without the pending
+    // producers, which is all the service adds to it.
+    let status_grew = {
+        let key = psio::to_key(&psibase::status_key());
+        let cost = |value: usize| psibase::storage_cost(key.len() as u64, value as u64) as i128;
+        let written = chain.kv_get_bytes(DbId::Native, &key).expect("the status row");
+        let mut row: psibase::StatusRow = psio::from_pssz(&written).expect("a status row");
+        assert!(row.consensus.next.is_some(), "the producers' service left a change pending");
+        row.consensus.next = None;
+        cost(written.len()) - cost(psio::to_pssz(&row).len())
+    };
     chain.finish_block();
     // THE ONE PLACE THE CURVE AND THE STORE COME APART
-    // (gofractally/psibase#2437). The status row is written by the node
-    // itself, uncounted, and is left out of both sides here; but the
-    // producers' service writes it too, with the pending producer set,
-    // and the node counts that write like any other: what the row grew
-    // by is charged to the transaction and is on the curve, and the node
-    // shrinks the row again later without a count. (`skipBilling`, which
-    // hid that one write, is gone with the notices it skipped.) A few
-    // hundred bytes for each change of the producers.
+    // (gofractally/psibase#2437). The status row is the node's own and
+    // is outside "consumed" on both sides (`NODE_OWN_NATIVE_TABLES`);
+    // but the producers' service writes it too, with the pending
+    // producer set, and the node counts that write like any other: what
+    // the row grew by in that write, as `storage_cost` has it, is
+    // charged to the transaction and is on the curve, and nothing takes
+    // it off when the node shrinks the row again without a count.
+    // (`skipBilling`, which hid that one write, is gone with the notices
+    // it skipped.) So "consumed" is over the scan by exactly that
+    // growth, for each change of the producers.
     let producers_delta = disk_invariant_delta("after producer change", &chain);
-    println!("the curve holds {} bytes of the status row's growth", -producers_delta);
-    let after_producers = (-1024..=0).contains(&producers_delta);
+    println!("the curve holds {} bytes of the status row's growth (the producers' write grew it by {status_grew})", -producers_delta);
+    let after_producers = status_grew > 0 && producers_delta == -status_grew;
 
     // Verify invariant holds
     if !after_boot {
