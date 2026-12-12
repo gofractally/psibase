@@ -54,5 +54,8 @@ export const start = (root: Root) => {
                 <AccountName name={plugin.user} />
             </button>
         ) : null;
+    // (`?session-early`: the supervisor tells of the session while the page's first read is still on its way, as
+    // it does after a sign-in's round: the market the address names must still be the one opened.)
+    if (params.has("session-early")) setTimeout(() => plugin.signIn(plugin.user), 0);
     root.render(<App plugin={plugin} ownTab={!params.has("dock")} chrome={<Chrome />} signIn={() => plugin.signIn("alice")} />);
 };

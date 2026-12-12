@@ -31,7 +31,8 @@ const VIEW_WORDS: Record<View, string> = { trade: "Trade", markets: "Markets", a
 
 /** The section the address names (`#markets`, `#account`): a reload or a link opens it again. Nothing is kept on the device for it. */
 const viewOfAddress = (): View => {
-    const named = location.hash.replace(/^#/, "");
+    // (`?view=`: where the wallet leads back to after its question; a path it is given carries no `#`.)
+    const named = location.hash.replace(/^#/, "") || (new URLSearchParams(location.search).get("view") ?? "");
     return (VIEWS as readonly string[]).includes(named) ? (named as View) : "trade";
 };
 
@@ -67,7 +68,11 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
     const onPick = useCallback((m: number, x: number) => setPicked((p) => ({ m, x, n: (p?.n ?? 0) + 1 })), []);
     const setView = useCallback((next: View) => {
         setViewState(next);
-        history.replaceState(null, "", `${location.pathname}${location.search}${next === "trade" ? "" : `#${next}`}`);
+        // (What led back from the wallet is used up by the first move: the address then names the section alone.)
+        const query = new URLSearchParams(location.search);
+        for (const used of ["view", "new", "pool", "funds"]) query.delete(used);
+        const rest = query.toString();
+        history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}${next === "trade" ? "" : `#${next}`}`);
     }, []);
     useEffect(() => {
         const changed = () => setViewState(viewOfAddress());

@@ -96,6 +96,8 @@ export class Store {
     static last: Store | undefined;
     constructor() {
         Store.last = this;
+        // (For the walks and the measurements of the page as it is served: what it holds, read only.)
+        (globalThis as { __tradeStore?: Store }).__tradeStore = this;
     }
     block = 0;
     marketId = 0;

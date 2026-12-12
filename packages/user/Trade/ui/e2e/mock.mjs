@@ -1052,6 +1052,20 @@ for (const [build, whole] of [["", true], ["&no-16", true], ["&no-collect", true
     await page.context().close();
 }
 
+// ---- the address names the market: also when the session is told while the first read is on its way ----
+{
+    const page = await open("user=alice&market=3&session-early");
+    await page.waitForFunction(() => window.store().ownLoaded);
+    await page.waitForTimeout(200);
+    const got = await page.evaluate(() => ({ market: window.store().marketId, address: new URLSearchParams(location.search).get("market") }));
+    check("the market the address names is the one opened, though the session was told during the first read (found on a real chain: the first market was opened instead)", got.market === 3 && got.address === "3" && (await marketShown(page)) === "GOLD / PSI", JSON.stringify(got));
+    await page.click("#section-markets");
+    await page.locator('#markets-table tr[data-market="2"] [data-what="trade"]').click();
+    await page.waitForFunction(() => window.store().marketId === 2);
+    check("opening another market puts it in the address: a reload opens it again", (await page.evaluate(() => new URLSearchParams(location.search).get("market"))) === "2");
+    await page.context().close();
+}
+
 // ---- the wallet asks first (a deposit's needs-user) -------------------------
 {
     const page = await open("user=alice&wallet-asks");

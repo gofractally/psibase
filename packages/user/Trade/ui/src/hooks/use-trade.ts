@@ -34,10 +34,15 @@ export const useTrade = (plugin: TradePlugin): Trade => {
     const [loading, setLoading] = useState(true);
     const [failure, setFailure] = useState("");
     const turn = useRef(0);
+    // The market that was asked for last (by the address, or by the person): what is read again when the
+    // session changes or the stream is opened again WHILE the first read is still on its way. (Reading "the
+    // market held" then would be none yet, and the page would open the first market instead of the one named.)
+    const wanted = useRef(Number(new URLSearchParams(location.search).get("market")) || 0);
 
     const load = useCallback(
         async (market: number, who: string) => {
             const mine = ++turn.current;
+            wanted.current = market;
             setLoading(true);
             setFailure("");
             try {
@@ -46,6 +51,15 @@ export const useTrade = (plugin: TradePlugin): Trade => {
                 if (mine !== turn.current) return;
                 store.timing.enter ??= performance.now() - t0;
                 store.setEntered({ ...entered, tokens: withKept(entered.tokens) });
+                wanted.current = entered.market;
+                // The address names the market shown: a reload, or a link, opens it again.
+                if (entered.market) {
+                    const query = new URLSearchParams(location.search);
+                    if (query.get("market") !== String(entered.market)) {
+                        query.set("market", String(entered.market));
+                        history.replaceState(null, "", `${location.pathname}?${query}${location.hash}`);
+                    }
+                }
                 // (An account with no market yet has balances all the same: its own rows are read with market 0.)
                 if (who) {
                     const t1 = performance.now();
@@ -119,23 +133,23 @@ export const useTrade = (plugin: TradePlugin): Trade => {
                 if (ids.some((id) => !store.tokens.get(id)?.known)) void learn(ids);
             }
         });
-        const offReset = plugin.on("reset", () => void load(store.marketId, plugin.state().user ?? ""));
+        const offReset = plugin.on("reset", () => void load(wanted.current, plugin.state().user ?? ""));
         let known = plugin.state().user ?? "";
         const offState = plugin.onState((s) => {
             setStatus(s.status);
             if ((s.user ?? "") !== known) {
                 known = s.user ?? "";
                 setUser(known);
-                void load(store.marketId, known);
+                void load(wanted.current, known);
             }
         });
         const offSession = plugin.onSession((s) => {
             known = s.user ?? "";
             setUser(known);
-            void load(store.marketId, known);
+            void load(wanted.current, known);
         });
         // (`/?market=N` opens that market; otherwise the first there is.)
-        void load(Number(new URLSearchParams(location.search).get("market")) || 0, known);
+        void load(wanted.current, known);
         return () => {
             offBlock();
             offReset();

@@ -1048,3 +1048,11 @@ dialog.trade-dialog::backdrop {
         padding: 8px 7px;
     }
 }
+.trade-page h2,
+.trade-page h3,
+.trade-dialog h2 {
+    font-weight: 650;
+}
+.trade-area-yours {
+    align-self: start;
+}

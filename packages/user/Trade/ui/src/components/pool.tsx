@@ -26,8 +26,8 @@ import { marketName } from "./strip";
 import { useCommand } from "./tickets";
 
 /** Where the wallet leads back to after its question about a new market's or a pool's transfers. */
-const BACK_NEW = "/?new=back#markets";
-const backPool = (market: number) => `/?pool=${market}#markets`;
+const BACK_NEW = "/?new=back&view=markets";
+const backPool = (market: number) => `/?pool=${market}&view=markets`;
 
 const NEW_DRAFT = "trade:new-market-draft";
 type NewDraft = { base: number; quote: number; x0: string; y0: string };
@@ -45,6 +45,27 @@ const keepNew = (draft: NewDraft | null) => {
         else sessionStorage.removeItem(NEW_DRAFT);
     } catch {
         // (Where a tab keeps nothing the form is simply empty after the wallet's question.)
+    }
+};
+
+const POOL_DRAFT = "trade:pool-draft";
+type PoolDraft = { market: number; of: "base" | "quote"; text: string; part: number };
+/** What was typed in the pool dialog when the wallet asked, if the page was just entered from there (`/?pool=N`). */
+const readPool = (): PoolDraft | null => {
+    try {
+        const market = Number(new URLSearchParams(location.search).get("pool")) || 0;
+        const kept = JSON.parse(sessionStorage.getItem(POOL_DRAFT) ?? "null");
+        return market && kept && kept.market === market && typeof kept.text === "string" ? kept : null;
+    } catch {
+        return null;
+    }
+};
+const keepPool = (draft: PoolDraft | null) => {
+    try {
+        if (draft) sessionStorage.setItem(POOL_DRAFT, JSON.stringify(draft));
+        else sessionStorage.removeItem(POOL_DRAFT);
+    } catch {
+        // (Where a tab keeps nothing the dialog is simply empty after the wallet's question.)
     }
 };
 
@@ -195,6 +216,11 @@ export const NewMarketForm = ({ trade, onCreated, onPool }: { trade: Trade; onCr
                     </p>
                 )}
                 {grant.said}
+                {holdings?.state === "granted" && ids.length < 2 && (
+                    <p className="trade-line" id="new-few">
+                        A market needs two tokens, and you hold {ids.length === 0 ? "none" : "one"}. A token that was sent to you is listed once you have accepted it in your wallet.
+                    </p>
+                )}
                 <div className="trade-two">
                     <label className="trade-field" htmlFor="new-base">
                         <span>Token traded</span>
@@ -281,6 +307,7 @@ export const NewMarketForm = ({ trade, onCreated, onPool }: { trade: Trade; onCr
                 {said}
                 <details className="trade-more" id="new-other">
                     <summary>A token that is not in the list</summary>
+                    <p className="trade-line">Listed are the tokens in your wallet and those you have here. A token that was sent to you and still waits in your wallet is listed once you have accepted it there.</p>
                     <div className="trade-inline">
                         <TokenField id="new-number" label="Its number" value={byNumber} onChange={(v) => setByNumber(v.replace(/\D/g, ""))} />
                         <button type="button" className="trade-link" id="new-number-base" disabled={!(numbered > 0)} onClick={() => setBase(numbered)}>
@@ -330,10 +357,13 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
     const ref = useRef<HTMLDialogElement>(null);
     const { holdings, info, here, wallet, read } = useHoldings(trade, market !== 0);
     const grant = useCommand(trade);
+    // (What was typed is kept across the visit to the wallet, which asks on a page of its own.)
+    const kept = useRef(readPool());
     const [which, setWhich] = useState<"add" | "out">(tab);
-    const [of, setOf] = useState<"base" | "quote">("base");
-    const [text, setText] = useState("");
-    const [part, setPart] = useState(0);
+    const [of, setOf] = useState<"base" | "quote">(kept.current?.of ?? "base");
+    const [text, setText] = useState(kept.current?.text ?? "");
+    const [part, setPart] = useState(kept.current?.part ?? 0);
+    const [back, setBack] = useState(!!kept.current);
     const { busy, run, said, clear } = useCommand(trade);
     const [taken, setTaken] = useState(false);
     const open = market !== 0;
@@ -345,8 +375,13 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
     }, [open]);
     useEffect(() => {
         setWhich(tab);
-        setText("");
-        setPart(0);
+        // (Opened on the way back from the wallet: what was typed is there. Opened otherwise: empty.)
+        const draft = kept.current && kept.current.market === market ? kept.current : null;
+        kept.current = null;
+        setText(draft?.text ?? "");
+        setPart(draft?.part ?? 0);
+        if (draft) setOf(draft.of);
+        setBack(!!draft);
         setTaken(false);
         clear();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -388,6 +423,8 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
         const ready = shares > 0n && !problem && !busy && !!trade.user;
         const send = async () => {
             setTaken(false);
+            setBack(false);
+            if (which === "add") keepPool({ market: m.id, of, text, part });
             const ok =
                 which === "add"
                     ? await run(async () => {
@@ -400,6 +437,7 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
                       }, `Added to the pool: ${both(adding)}.`)
                     : await run(() => plugin.call("leave", { market: m.id, shares: `${leaving.shares}` }), `Taken out of the pool: ${both(gets)}. It is in your trade balance; Withdraw moves it to your wallet.`);
             if (!ok) return;
+            keepPool(null);
             setText("");
             setPart(0);
             setTaken(which === "out");
@@ -465,6 +503,7 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
                         </button>
                     </p>
                 )}
+                {which === "add" && grant.said}
                 {shares > 0n && !problem && (
                     <dl className="trade-estimate" id="pool-figures" data-shares={`${shares}`} data-base={`${shown.base}`} data-quote={`${shown.quote}`} data-deposit-base={which === "add" ? `${moves.base}` : "0"} data-deposit-quote={which === "add" ? `${moves.quote}` : "0"}>
                         <div data-row="amounts">
@@ -490,6 +529,11 @@ export const PoolDialog = ({ trade, market, tab, onClose, onFunds }: { trade: Tr
                 {problem && (
                     <p className="trade-line trade-warn" id="pool-problem">
                         {problem}
+                    </p>
+                )}
+                {back && !problem && (
+                    <p className="trade-line" id="pool-back">
+                        Back from your wallet. Press the button again to finish.
                     </p>
                 )}
                 <button type="button" id="pool-send" className={`trade-button${which === "out" ? " trade-button-quiet" : ""}`} disabled={!ready} onClick={() => void send()}>
