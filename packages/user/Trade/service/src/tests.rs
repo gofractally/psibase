@@ -97,6 +97,8 @@ pub struct World {
     pub page: Page,
     /// The candles the model's trades make at their blocks' times (Amendment 11).
     pub candles: model::Candles,
+    /// The events of the action last checked, in the order they were sent.
+    pub last: Vec<String>,
 }
 
 pub const CANDLE_FIELDS: &str = "start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades";
@@ -106,6 +108,8 @@ pub fn candle_json(start: u64, c: &model::Candle) -> Value {
     json!({ "start": start, "openQuote": c.open.0, "openBase": c.open.1, "highQuote": c.high.0, "highBase": c.high.1, "lowQuote": c.low.0, "lowBase": c.low.1,
         "closeQuote": c.close.0, "closeBase": c.close.1, "volumeBase": c.volume_base, "volumeQuote": c.volume_quote, "trades": c.trades })
 }
+
+pub const ORDER_FIELDS: &str = "id market side m x generation shares acc0 taken remaining claimable open page";
 
 pub const NAMES: [&str; 5] = ["alice", "bob", "carol", "dave", "erin"];
 
@@ -130,7 +134,7 @@ impl World {
             }
             ids.push(id);
         }
-        World { chain, tokens: ids, accounts, issuer, model: Model::default(), dust: Default::default(), logins: Default::default(), page: Page::default(), candles: Default::default() }
+        World { chain, tokens: ids, accounts, issuer, model: Model::default(), dust: Default::default(), logins: Default::default(), page: Page::default(), candles: Default::default(), last: Vec::new() }
     }
 
     pub fn set_aside(&self, a: AccountNumber, token: u32, amount: u64) {
@@ -191,6 +195,12 @@ impl World {
         same(&got, &self.model.claim(a.value, order), "claim");
         got
     }
+    pub fn cancel_all(&mut self, a: AccountNumber, market: u32) -> Result<(), String> {
+        self.stamp();
+        let got = text(Wrapper::push_from(&self.chain, a).cancelAll(market).get());
+        same(&got, &self.model.cancel_all(a.value, market), "cancelAll");
+        got
+    }
     pub fn take(&mut self, a: AccountNumber, market: u32, side: u8, amount: u64, limit: Option<Px>, rest: bool) -> Result<TakeResult, String> {
         // (The block the action goes into: a block is started after every action.)
         let now = self.stamp();
@@ -207,6 +217,19 @@ impl World {
             }
         }
         got
+    }
+
+    /// What the account's orders would pay in a token if all were
+    /// collected now: what each has earned, and what is left of those on
+    /// closed generations (from the model).
+    pub fn owed(&self, a: AccountNumber, token: u32) -> u64 {
+        let m = &self.model;
+        m.orders.iter().filter(|(_, o)| o.owner == a.value).map(|(id, o)| {
+            let k = &m.markets[o.market as usize - 1];
+            let (remaining, claimable) = m.figures(*id);
+            let (offered, other) = if o.side == 0 { (k.quote, k.base) } else { (k.base, k.quote) };
+            (if other == token { claimable } else { 0 }) + (if offered == token && !m.is_open(*id) { remaining } else { 0 })
+        }).sum()
     }
 
     /// Gives the model the time of the block being built, which the next
@@ -291,10 +314,16 @@ impl World {
         events
     }
 
-    /// The events of the action just run are the model's, as a set.
+    /// The events of the action just run are the model's: the collects'
+    /// `orderChanged` first and in the model's order (P8, Note 3 (68):
+    /// the order the pages were collected in, within a page by id); all
+    /// of them as a set.
     pub fn check_events(&mut self, what: &str) {
         let mut got = self.events();
         let mut want = self.model.events.clone();
+        self.last = got.clone();
+        let first = self.model.from_collects;
+        assert_eq!(got[..first.min(got.len())], want[..first], "the collects' events, first and in order, of {what}");
         got.sort();
         want.sort();
         assert_eq!(got, want, "the events of {what}");
@@ -341,10 +370,9 @@ impl World {
                 .filter(|(_, o)| o.owner == a.value && o.market == id)
                 .map(|(oid, o)| {
                     let (remaining, claimable) = m.figures(*oid);
-                    json!({ "id": oid, "market": id, "side": o.side, "m": o.p.0, "x": o.p.1, "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken, "remaining": remaining, "claimable": claimable, "open": m.is_open(*oid) })
+                    json!({ "id": oid, "market": id, "side": o.side, "m": o.p.0, "x": o.p.1, "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken, "remaining": remaining, "claimable": claimable, "open": m.is_open(*oid), "page": m.page_of(*oid) })
                 })
                 .collect();
-            assert!(nodes.len() <= 100, "the audit reads one page of orders");
             want[format!("o{id}")] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": nodes });
         }
         want
@@ -375,13 +403,28 @@ impl World {
         for a in self.accounts.clone() {
             let mut q = format!("query {{ me(user: \"{a}\") {{ balances {{ pageInfo {{ hasNextPage }} nodes {{ token amount }} }} poolShares {{ pageInfo {{ hasNextPage }} nodes {{ market shares }} }}");
             for id in 1..=markets {
-                q += &format!(" o{id}: orders(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ id market side m x generation shares acc0 taken remaining claimable open }} }}");
+                q += &format!(" o{id}: orders(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ {ORDER_FIELDS} }} }}");
             }
             q += " } }";
             let login = self.login(a);
             let reply = ask_as(&self.chain, &login, &q);
             assert!(reply.get("errors").is_none(), "{q}: {reply}");
-            let got = reply["data"]["me"].clone();
+            let mut got = reply["data"]["me"].clone();
+            // An account may have more orders in a market than a page of
+            // the query holds (up to 256): the rest is read by the cursors.
+            for id in 1..=markets {
+                let list = format!("o{id}");
+                while got[&list]["pageInfo"]["hasNextPage"] == json!(true) {
+                    let after = got[&list]["nodes"].as_array().unwrap().last().unwrap()["id"].as_u64().unwrap();
+                    let q = format!("query {{ me(user: \"{a}\") {{ orders(market: {id}, after: \"{after:016x}\") {{ pageInfo {{ hasNextPage }} nodes {{ {ORDER_FIELDS} }} }} }} }}");
+                    let reply = ask_as(&self.chain, &login, &q);
+                    assert!(reply.get("errors").is_none(), "{q}: {reply}");
+                    let more = reply["data"]["me"]["orders"].clone();
+                    assert_eq!(got[&list]["nodes"].as_array().unwrap().len() % 100, 0, "a page before the last is full");
+                    got[&list]["nodes"].as_array_mut().unwrap().extend(more["nodes"].as_array().unwrap().iter().cloned());
+                    got[&list]["pageInfo"] = more["pageInfo"].clone();
+                }
+            }
             let want = self.personal_wanted(a);
             assert_eq!(got, want, "the personal queries of {a} after {what}");
             assert_eq!(self.page.personal(a.value, markets), want, "the page of {a} that applied the events, after {what}");
@@ -448,6 +491,9 @@ pub struct Page {
     orders: std::collections::BTreeMap<u64, (u64, u32, u8, u16, i8, u32, u128, u128, u64)>,
     trades: Vec<(u32, Value)>,
     history: Vec<(u64, u32, Value)>,
+    /// An account's pages, by P1's rule from the events alone: a new
+    /// order is in the lowest page with room.
+    pages: std::collections::BTreeMap<u64, [Vec<u64>; model::PAGES]>,
 }
 
 impl Page {
@@ -474,10 +520,16 @@ impl Page {
                 self.shares.insert((n(2), n(3) as u32), n(4));
             }
             "orderChanged" => {
+                let pages = self.pages.entry(n(2)).or_default();
                 if w[12] == "true" {
-                    self.orders.insert(n(3), (n(2), n(4) as u32, n(5) as u8, n(6) as u16, w[7].parse().unwrap(), n(8) as u32, wide(9), wide(10), n(11)));
+                    if self.orders.insert(n(3), (n(2), n(4) as u32, n(5) as u8, n(6) as u16, w[7].parse().unwrap(), n(8) as u32, wide(9), wide(10), n(11))).is_none() {
+                        pages.iter_mut().find(|p| p.len() < model::PAGE_ORDERS).expect("a 257th order").push(n(3));
+                    }
                 } else {
                     self.orders.remove(&n(3));
+                    for p in pages.iter_mut() {
+                        p.retain(|id| *id != n(3));
+                    }
                 }
             }
             "traded" => {
@@ -533,7 +585,7 @@ impl Page {
                     let (r, s, acc, open) = self.levels[&(o.1, o.2, o.3, o.4)][&o.5];
                     let remaining = if s == 0 { 0 } else { Big::of(o.6).mul(Big::of(r as u128)).floor_div(Big::of(s)).u64().unwrap() };
                     let claimable = Big::of(o.6).mul(Big::of(acc - o.7)).floor_div(Big::of(1 << 64)).u64().unwrap() - o.8;
-                    json!({ "id": oid, "market": id, "side": o.2, "m": o.3, "x": o.4, "generation": o.5, "shares": o.6.to_string(), "acc0": o.7.to_string(), "taken": o.8, "remaining": remaining, "claimable": claimable, "open": open })
+                    json!({ "id": oid, "market": id, "side": o.2, "m": o.3, "x": o.4, "generation": o.5, "shares": o.6.to_string(), "acc0": o.7.to_string(), "taken": o.8, "remaining": remaining, "claimable": claimable, "open": open, "page": self.pages[&a].iter().position(|p| p.contains(oid)).unwrap() })
                 })
                 .collect();
             out[format!("o{id}")] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": nodes });
@@ -814,7 +866,11 @@ fn every_refusal_and_nothing_changes(chain: psibase::Chain) -> Result<(), psibas
     no!(w.leave(alice, 1, 999_500_000), "pool too small");
     // place
     no!(w.place(alice, 9, 0, (799, -3), 20_000), "no market");
-    no!(w.place(alice, 9, 7, (1, 1), 1), "no market");
+    // Note 3 (65): the checks that need no state come before `no market`.
+    no!(w.place(alice, 9, 7, (1, 1), 1), "bad side");
+    no!(w.place(alice, 9, 1, (1, 1), 1), "bad price");
+    no!(w.place(alice, 9, 1, (799, -3), 1), "order too small");
+    no!(w.join(alice, 9, 0), "zero amount");
     no!(w.place(alice, 1, 2, (1, 1), 1), "bad side");
     no!(w.place(alice, 1, 0, (511, -3), 1), "bad price");
     no!(w.place(alice, 1, 0, (1024, -3), 1), "bad price");
@@ -836,12 +892,21 @@ fn every_refusal_and_nothing_changes(chain: psibase::Chain) -> Result<(), psibas
     // cancel, claim
     no!(w.cancel(alice, 999), "no order");
     no!(w.cancel(alice, 0), "no order");
-    no!(w.cancel(carol, bid), "not owner");
+    // P5: an order is looked for among the sender's own; `not owner` is withdrawn.
+    no!(w.cancel(carol, bid), "no order");
     no!(w.claim(alice, 999), "no order");
-    no!(w.claim(bob, bid), "not owner");
-    no!(w.claim(alice, bid), "nothing done");
+    no!(w.claim(bob, bid), "no order");
+    // cancelAll
+    no!(w.cancel_all(alice, 9), "no market");
+    no!(w.cancel_all(carol, 9), "no market");
+    no!(w.cancel_all(carol, 1), "nothing done");
+    no!(w.cancel_all(carol, 0), "nothing done");
+    no!(w.cancel_all(alice, 2), "nothing done");
     // take
     no!(w.take(carol, 9, 0, 1, None, false), "no market");
+    no!(w.take(carol, 9, 2, 0, Some((1, 1)), false), "bad side");
+    no!(w.take(carol, 9, 0, 0, Some((1, 1)), false), "zero amount");
+    no!(w.take(carol, 9, 0, 5, Some((1, 1)), false), "bad price");
     no!(w.take(carol, 1, 2, 0, Some((1, 1)), false), "bad side");
     no!(w.take(carol, 1, 0, 0, Some((1, 1)), false), "zero amount");
     no!(w.take(carol, 1, 0, 5, Some((1, 1)), false), "bad price");
@@ -883,7 +948,16 @@ fn random_action(w: &mut World, rng: &mut Rng) -> String {
     } else if roll < 8 {
         let t = w.tokens[rng.below(w.tokens.len() as u64) as usize];
         let all = rng.chance(10);
-        let v = if all { BIG } else { rng.below(50_000_000) };
+        // Sometimes about what the balance and the orders together would give (P3).
+        let v = if all {
+            BIG
+        } else if rng.chance(30) {
+            let has = w.model.bal(a.value, t);
+            let owed = w.owed(a, t);
+            has + owed.saturating_sub(rng.below(3)) + rng.below(2)
+        } else {
+            rng.below(50_000_000)
+        };
         format!("withdraw {a} {t} {v}: {:?}", w.withdraw(a, t, v))
     } else if roll < 11 {
         let v = rng.below(30_000_000);
@@ -910,7 +984,10 @@ fn random_action(w: &mut World, rng: &mut Rng) -> String {
         let own: Vec<u64> = w.model.orders.iter().filter(|(_, o)| o.owner == a.value).map(|(id, _)| *id).collect();
         let any = own.is_empty() || rng.chance(6);
         let id = if any { rng.below(w.model.last_order + 3) } else { own[rng.below(own.len() as u64) as usize] };
-        if roll < 56 {
+        if roll == 55 {
+            let which = if rng.chance(50) { 0 } else { rng.below(markets as u64 + 2) as u32 };
+            format!("cancelAll {a} {which}: {:?}", w.cancel_all(a, which))
+        } else if roll < 56 {
             format!("cancel {a} {id}: {:?}", w.cancel(a, id))
         } else {
             format!("claim {a} {id}: {:?}", w.claim(a, id))
@@ -1072,7 +1149,8 @@ fn fills_in_proportion_claims_and_cancels(chain: psibase::Chain) -> Result<(), p
     assert_eq!((w.model.orders[&d].s, w.model.figures(d)), (149_999, (99_999, 0)));
     // A claim after a partial fill pays what was earned and keeps the order.
     step!(w, "alice claims", w.claim(alice, a).unwrap());
-    step!(w, "alice claims again", refused(w.claim(alice, a), "nothing done"));
+    // P5: a claim with nothing to pay is done all the same.
+    step!(w, "alice claims again", w.claim(alice, a).unwrap());
     step!(w, "the second fill", w.take(dave, 1, 0, 250_000, None, false).unwrap());
     // A cancel between fills: what is left of the order and what it earned since.
     step!(w, "bob cancels during the fills", w.cancel(bob, b).unwrap());
@@ -1183,7 +1261,8 @@ fn bid_levels_that_cannot_buy_one_atom(chain: psibase::Chain) -> Result<(), psib
     // Their makers get the 10,000 back by claim.
     let before = w.model.bal(alice.value, w.tokens[1]);
     step!(w, "the maker's claim", w.claim(alice, 1).unwrap());
-    assert_eq!(w.model.bal(alice.value, w.tokens[1]), before + 10_000);
+    // (The action's minimum collect settles the whole page: all five.)
+    assert_eq!(w.model.bal(alice.value, w.tokens[1]), before + 50_000);
     // 33 such levels: the passes use up the 32, nothing trades, the take is refused and nothing is closed.
     let pool = w.model.markets[0].clone();
     let prices: Vec<Px> = (1..=33).map(|i| near(pool.x, pool.y, -i)).collect();

@@ -13,6 +13,9 @@ pub const FEE_PPM: u64 = 1000;
 pub const MIN_ORDER: u64 = 10_000;
 pub const MIN_POOL: u64 = 1_000_000;
 pub const MAX_LEGS: u32 = 32;
+/// Amendment 15, P1.
+pub const PAGES: usize = 8;
+pub const PAGE_ORDERS: usize = 32;
 
 /// An unsigned number of 320 bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -290,6 +293,20 @@ pub struct Model {
     pub trade_times: Vec<(u32, u64)>,
     /// Every `activity` record so far, oldest first: (account, market, its block's time).
     pub history_times: Vec<(u64, u32, u64)>,
+    /// Amendment 15, P1: an account's pages 0 to 7, the ids of each in order.
+    pub pages: BTreeMap<u64, [Vec<u64>; PAGES]>,
+    /// M1: an account's turn; always kept (Note 3 (69)); 0 when never set.
+    pub turn: BTreeMap<u64, usize>,
+    /// Of the action being run: the pages it has collected, in order;
+    /// what its collects paid for each order (base, quote); the orders
+    /// its collects removed, with their markets; the collects' events.
+    pub collected: Vec<usize>,
+    pub paid: BTreeMap<u64, (u64, u64)>,
+    pub gone: BTreeMap<u64, u32>,
+    pub collect_events: Vec<String>,
+    /// How many of `events`, from the first, are the collects' (P8: they
+    /// come before the action's own, in the order the pages were collected).
+    pub from_collects: usize,
 }
 
 pub mod kind {
@@ -332,8 +349,17 @@ impl Model {
     fn action<T>(&mut self, sender: u64, run: impl FnOnce(&mut Model, &mut Vec<String>) -> Res<T>) -> Res<T> {
         let before = self.clone();
         let mut events = Vec::new();
+        self.collected.clear();
+        self.paid.clear();
+        self.gone.clear();
+        self.collect_events.clear();
         match run(self, &mut events) {
             Ok(out) => {
+                // P8: the collects' events first.
+                self.from_collects = self.collect_events.len();
+                let mut all = std::mem::take(&mut self.collect_events);
+                all.append(&mut events);
+                let mut events = all;
                 // balanceChanged: only a balance that differs at the end.
                 let mut tokens: Vec<u32> = self.balance.keys().filter(|(a, _)| *a == sender).map(|(_, t)| *t).collect();
                 tokens.dedup();
@@ -358,6 +384,7 @@ impl Model {
             Err(why) => {
                 *self = before;
                 self.events.clear();
+                self.from_collects = 0;
                 Err(why)
             }
         }
@@ -382,11 +409,111 @@ impl Model {
         events.push(format!("poolShareChanged to={account} {account} {id} {shares}"));
     }
 
+    // AMENDMENT 15 with its Notes 1 to 3, from the text.
+
+    /// M1: the first existing page at or after the turn, going on from 7
+    /// to 0, that this action has not collected.
+    fn next_page(&self, a: u64) -> Option<usize> {
+        let turn = self.turn.get(&a).copied().unwrap_or(0);
+        let pages = self.pages.get(&a)?;
+        (0..PAGES).map(|i| (turn + i) % PAGES).find(|p| !pages[*p].is_empty() && !self.collected.contains(p))
+    }
+    /// The page an order is in.
+    pub fn page_of(&self, id: u64) -> usize {
+        let pages = &self.pages[&self.orders[&id].owner];
+        pages.iter().position(|p| p.contains(&id)).expect("an order is in a page of its owner")
+    }
+    /// P1: a new order goes into the lowest page with room.
+    fn into_page(&mut self, a: u64, id: u64) {
+        let pages = self.pages.entry(a).or_default();
+        let p = pages.iter().position(|p| p.len() < PAGE_ORDERS).expect("room was looked for");
+        pages[p].push(id);
+        assert!(pages[p].windows(2).all(|w| w[0] < w[1]));
+    }
+    fn out_of_page(&mut self, a: u64, id: u64) {
+        for p in self.pages.get_mut(&a).unwrap().iter_mut() {
+            p.retain(|have| *have != id);
+        }
+    }
+    /// P2: every order of the page is settled as `claim` settles one.
+    /// Whenever a page is collected the turn becomes its number plus one.
+    fn collect(&mut self, a: u64, p: usize) -> Res<()> {
+        self.collected.push(p);
+        self.turn.insert(a, (p + 1) % PAGES);
+        for id in self.pages[&a][p].clone() {
+            let mut o = self.orders[&id].clone();
+            let gen = self.mkt(o.market).levels.get_mut(&(o.side, o.p)).unwrap().get_mut(o.g as usize).unwrap();
+            let earned = Self::claimable(&o, gen)?;
+            let closed = !gen.open;
+            if !closed && earned == 0 {
+                // Nothing to pay, not removed: unchanged, and no event.
+                continue;
+            }
+            let left = if closed { Self::remaining(&o, gen) } else { 0 };
+            gen.pot = gen.pot.checked_sub(earned).expect("a level pays out more than it took in");
+            if closed {
+                gen.orders -= 1;
+                gen.returned += left;
+            }
+            o.taken += earned;
+            let (base, quote) = self.pay(&o, left, earned)?;
+            if closed {
+                self.orders.remove(&id);
+                self.out_of_page(a, id);
+                self.gone.insert(id, o.market);
+            } else {
+                self.orders.insert(id, o.clone());
+            }
+            let paid = self.paid.entry(id).or_default();
+            *paid = (paid.0 + base, paid.1 + quote);
+            let mut ev = std::mem::take(&mut self.collect_events);
+            Self::order_changed(&mut ev, id, &o, !closed);
+            self.collect_events = ev;
+        }
+        Ok(())
+    }
+    /// Collects the next page; whether there was one.
+    fn collect_next(&mut self, a: u64) -> Res<bool> {
+        match self.next_page(a) {
+            Some(p) => self.collect(a, p).map(|_| true),
+            None => Ok(false),
+        }
+    }
+    /// P3: whether the balance covers the amount, after collecting the
+    /// next page, and the next, for as long as it does not.
+    fn covers(&mut self, a: u64, token: u32, amount: u64) -> Res<bool> {
+        while self.bal(a, token) < amount {
+            if !self.collect_next(a)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    /// P3 for an action: paid, or refused.
+    fn charge(&mut self, a: u64, token: u32, amount: u64) -> Res<()> {
+        if !self.covers(a, token, amount)? {
+            return Err("insufficient balance");
+        }
+        self.debit(a, token, amount)
+    }
+    /// P4: whether a page has room, after collecting while none has.
+    fn room(&mut self, a: u64) -> Res<bool> {
+        loop {
+            if self.pages.get(&a).is_none_or(|pages| pages.iter().any(|p| p.len() < PAGE_ORDERS)) {
+                return Ok(true);
+            }
+            if !self.collect_next(a)? {
+                return Ok(false);
+            }
+        }
+    }
+
     pub fn deposit(&mut self, sender: u64, token: u32, amount: u64) -> Res<()> {
         self.action(sender, |m, ev| {
             if amount == 0 {
                 return Err("zero amount");
             }
+            m.collect_next(sender)?;
             m.credit(sender, token, amount)?;
             *m.holding.entry(token).or_default() += amount;
             Self::activity(ev, sender, 0, kind::DEPOSIT, token, amount, 0, 0, 0, 0);
@@ -399,7 +526,8 @@ impl Model {
             if amount == 0 {
                 return Err("zero amount");
             }
-            m.debit(sender, token, amount)?;
+            m.collect_next(sender)?;
+            m.charge(sender, token, amount)?;
             *m.holding.entry(token).or_default() -= amount;
             Self::activity(ev, sender, 0, kind::WITHDRAW, token, amount, 0, 0, 0, 0);
             Ok(())
@@ -414,8 +542,9 @@ impl Model {
             if x0 < MIN_POOL || y0 < MIN_POOL {
                 return Err("pool too small");
             }
-            m.debit(sender, base, x0)?;
-            m.debit(sender, quote, y0)?;
+            m.collect_next(sender)?;
+            m.charge(sender, base, x0)?;
+            m.charge(sender, quote, y0)?;
             let mut market = Market { base, quote, x: x0, y: y0, t: x0, ..Default::default() };
             market.shares.insert(sender, x0);
             m.markets.push(market);
@@ -430,19 +559,17 @@ impl Model {
 
     pub fn join(&mut self, sender: u64, market: u32, shares: u64) -> Res<()> {
         self.action(sender, |m, ev| {
-            let k = m.market(market)?.clone();
             if shares == 0 {
                 return Err("zero amount");
             }
+            m.collect_next(sender)?;
+            let k = m.market(market)?.clone();
             let part = |v: u64| big(v).mul(big(shares)).ceil_div(big(k.t)).u64().ok_or("overflow");
             let (dx, dy, dfx, dfy) = (part(k.x)?, part(k.y)?, part(k.fx)?, part(k.fy)?);
             let pay_base = dx.checked_add(dfx).ok_or("overflow")?;
             let pay_quote = dy.checked_add(dfy).ok_or("overflow")?;
-            if m.bal(sender, k.base) < pay_base || m.bal(sender, k.quote) < pay_quote {
-                return Err("insufficient balance");
-            }
-            m.debit(sender, k.base, pay_base)?;
-            m.debit(sender, k.quote, pay_quote)?;
+            m.charge(sender, k.base, pay_base)?;
+            m.charge(sender, k.quote, pay_quote)?;
             let mk = m.mkt(market);
             mk.x = mk.x.checked_add(dx).ok_or("overflow")?;
             mk.y = mk.y.checked_add(dy).ok_or("overflow")?;
@@ -460,6 +587,7 @@ impl Model {
 
     pub fn leave(&mut self, sender: u64, market: u32, shares: u64) -> Res<()> {
         self.action(sender, |m, ev| {
+            m.collect_next(sender)?;
             let k = m.market(market)?.clone();
             let mine = k.shares.get(&sender).copied().unwrap_or(0);
             if shares == 0 || mine < shares {
@@ -490,46 +618,56 @@ impl Model {
         })
     }
 
-    /// Rule 6 with A2, A4, A7, W6. Changes nothing unless it succeeds.
-    fn rest(&mut self, ev: &mut Vec<String>, sender: u64, market: u32, side: u8, p: Px, amount: u64) -> Res<u64> {
+    /// Rule 6 with A2, A4, A7, W6, and P3, P4. The outer result is the
+    /// action's (a collect can refuse it); the inner one is the order's
+    /// id or why it is not placed. But for the collects its checks of
+    /// funds and of room make, it changes nothing unless it succeeds.
+    fn rest(&mut self, ev: &mut Vec<String>, sender: u64, market: u32, side: u8, p: Px, amount: u64) -> Res<Res<u64>> {
         let k = self.market(market)?.clone();
         if amount < MIN_ORDER {
-            return Err("order too small");
+            return Ok(Err("order too small"));
         }
         let token = if side == 0 { k.quote } else { k.base };
-        if self.bal(sender, token) < amount {
-            return Err("insufficient balance");
+        if !self.covers(sender, token, amount)? {
+            return Ok(Err("insufficient balance"));
         }
         // The pool (A2), then the book.
         if side == 0 {
             if k.x - 1 >= MIN_POOL && k.buy_fits(1, p) {
-                return Err("would cross");
+                return Ok(Err("would cross"));
             }
             if k.best(1).is_some_and(|ask| value(p) >= value(ask)) {
-                return Err("would cross");
+                return Ok(Err("would cross"));
             }
         } else {
             if k.sell_fits(1, Some(p)) {
-                return Err("would cross");
+                return Ok(Err("would cross"));
             }
             if k.best(0).is_some_and(|bid| value(p) <= value(bid)) {
-                return Err("would cross");
+                return Ok(Err("would cross"));
             }
         }
         let open = k.open_gen(side, p).cloned();
         let stale = open.as_ref().is_some_and(|g| g.s > g.r as u128 * 65536);
         let joined = open.filter(|_| !stale);
         let s = match &joined {
-            Some(g) if g.s != 0 => Big::of(amount as u128).mul(Big::of(g.s)).floor_div(big(g.r)).u128().ok_or("overflow")?,
+            Some(g) if g.s != 0 => match Big::of(amount as u128).mul(Big::of(g.s)).floor_div(big(g.r)).u128() {
+                Some(s) => s,
+                None => return Ok(Err("overflow")),
+            },
             _ => amount as u128,
         };
         if s == 0 {
-            return Err("order too small");
+            return Ok(Err("order too small"));
         }
         let (r0, s0) = joined.as_ref().map_or((0, 0), |g| (g.r, g.s));
-        let r = r0.checked_add(amount).ok_or("overflow")?;
+        let Some(r) = r0.checked_add(amount) else { return Ok(Err("overflow")) };
         if s0 + s >= 1 << 127 {
-            return Err("overflow");
+            return Ok(Err("overflow"));
+        }
+        // P4, the last check: room, after collecting while there is none.
+        if !self.room(sender)? {
+            return Ok(Err("too many orders"));
         }
         // Every check has passed.
         self.debit(sender, token, amount)?;
@@ -554,19 +692,25 @@ impl Model {
         let order = Order { owner: sender, market, side, p, g: g as u32, s, acc0, taken: 0 };
         Self::order_changed(ev, self.last_order, &order, true);
         self.orders.insert(self.last_order, order);
-        Ok(self.last_order)
+        self.into_page(sender, self.last_order);
+        Ok(Ok(self.last_order))
     }
 
     pub fn place(&mut self, sender: u64, market: u32, side: u8, p: Px, amount: u64) -> Res<u64> {
         self.action(sender, |m, ev| {
-            m.market(market)?;
+            // Note 3 (65): the checks that need no state, the minimum collect, the rest.
             if side > 1 {
                 return Err("bad side");
             }
             if !price_ok(p) {
                 return Err("bad price");
             }
-            let id = m.rest(ev, sender, market, side, p, amount)?;
+            if amount < MIN_ORDER {
+                return Err("order too small");
+            }
+            m.collect_next(sender)?;
+            m.market(market)?;
+            let id = m.rest(ev, sender, market, side, p, amount)??;
             let (base, quote) = if side == 0 { (0, amount) } else { (amount, 0) };
             Self::activity(ev, sender, market, kind::PLACE, 0, 0, base, quote, 0, id);
             Ok(id)
@@ -596,10 +740,8 @@ impl Model {
     }
 
     fn owned(&self, sender: u64, id: u64) -> Res<Order> {
-        let o = self.orders.get(&id).ok_or("no order")?;
-        if o.owner != sender {
-            return Err("not owner");
-        }
+        // P5: the id is looked for among the sender's own orders.
+        let o = self.orders.get(&id).filter(|o| o.owner == sender).ok_or("no order")?;
         Ok(o.clone())
     }
 
@@ -612,74 +754,120 @@ impl Model {
         Ok((base, quote))
     }
 
+    /// `cancel` of one order of the sender, without its events: the
+    /// order as it went, (base, quote) paid, and its level if the
+    /// generation was open (it changed).
+    fn cancel_one(&mut self, sender: u64, id: u64) -> Res<(Order, u64, u64, Option<(u32, u8, Px, usize)>)> {
+        let mut o = self.owned(sender, id)?;
+        let gen = self.mkt(o.market).levels.get_mut(&(o.side, o.p)).unwrap().get_mut(o.g as usize).unwrap();
+        let left = Self::remaining(&o, gen);
+        let earned = Self::claimable(&o, gen)?;
+        let was_open = gen.open;
+        gen.pot = gen.pot.checked_sub(earned).expect("a level pays out more than it took in");
+        gen.orders -= 1;
+        if gen.orders == 0 {
+            // What its orders left unclaimable is nobody's from now on,
+            // also if the generation is joined again (an order that
+            // joins earns from its own `acc0` on).
+            gen.pot = 0;
+        }
+        if was_open {
+            gen.r -= left;
+            gen.s -= o.s;
+            if gen.s == 0 && gen.r > 0 {
+                gen.open = false;
+            }
+        } else {
+            // Frozen (A5): its figures stay; what it gave back is counted apart.
+            gen.returned += left;
+        }
+        o.taken += earned;
+        let (base, quote) = self.pay(&o, left, earned)?;
+        self.orders.remove(&id);
+        self.out_of_page(sender, id);
+        let level = was_open.then_some((o.market, o.side, o.p, o.g as usize));
+        Ok((o, base, quote, level))
+    }
+
     pub fn cancel(&mut self, sender: u64, id: u64) -> Res<()> {
         self.action(sender, |m, ev| {
-            let mut o = m.owned(sender, id)?;
-            let gen = m.mkt(o.market).levels.get_mut(&(o.side, o.p)).unwrap().get_mut(o.g as usize).unwrap();
-            let left = Self::remaining(&o, gen);
-            let earned = Self::claimable(&o, gen)?;
-            let was_open = gen.open;
-            gen.pot = gen.pot.checked_sub(earned).expect("a level pays out more than it took in");
-            gen.orders -= 1;
-            if gen.orders == 0 {
-                // What its orders left unclaimable is nobody's from now on,
-                // also if the generation is joined again (an order that
-                // joins earns from its own `acc0` on).
-                gen.pot = 0;
+            m.collect_next(sender)?;
+            // What the minimum collect paid for the order (Note 3 (67)).
+            let (base0, quote0) = m.paid.get(&id).copied().unwrap_or((0, 0));
+            if let Some(market) = m.gone.get(&id).copied() {
+                // M4: the collect of this very action removed it.
+                Self::activity(ev, sender, market, kind::CANCEL, 0, 0, base0, quote0, 0, id);
+                return Ok(());
             }
-            if was_open {
-                gen.r -= left;
-                gen.s -= o.s;
-                if gen.s == 0 && gen.r > 0 {
-                    gen.open = false;
-                }
-            } else {
-                // Frozen (A5): its figures stay; what it gave back is counted apart.
-                gen.returned += left;
+            let (o, base, quote, level) = m.cancel_one(sender, id)?;
+            if let Some((market, side, p, g)) = level {
+                m.level_changed(ev, market, side, p, g);
             }
-            if was_open {
-                m.level_changed(ev, o.market, o.side, o.p, o.g as usize);
-            }
-            o.taken += earned;
-            let (base, quote) = m.pay(&o, left, earned)?;
-            m.orders.remove(&id);
             Self::order_changed(ev, id, &o, false);
-            Self::activity(ev, sender, o.market, kind::CANCEL, 0, 0, base, quote, 0, id);
+            Self::activity(ev, sender, o.market, kind::CANCEL, 0, 0, base0 + base, quote0 + quote, 0, id);
             Ok(())
         })
     }
 
+    /// P5, M4: collects the page that holds the order unless this action
+    /// has; done whether or not anything was paid.
     pub fn claim(&mut self, sender: u64, id: u64) -> Res<()> {
         self.action(sender, |m, ev| {
-            let mut o = m.owned(sender, id)?;
-            let gen = m.mkt(o.market).levels.get_mut(&(o.side, o.p)).unwrap().get_mut(o.g as usize).unwrap();
-            let earned = Self::claimable(&o, gen)?;
-            let closed = !gen.open;
-            let left = if closed { Self::remaining(&o, gen) } else { 0 };
-            if !closed && earned == 0 {
+            m.collect_next(sender)?;
+            let market = match m.gone.get(&id).copied() {
+                Some(market) => market,
+                None => {
+                    let o = m.owned(sender, id)?;
+                    let p = m.page_of(id);
+                    if !m.collected.contains(&p) {
+                        m.collect(sender, p)?;
+                    }
+                    o.market
+                }
+            };
+            let (base, quote) = m.paid.get(&id).copied().unwrap_or((0, 0));
+            Self::activity(ev, sender, market, kind::CLAIM, 0, 0, base, quote, 0, id);
+            Ok(())
+        })
+    }
+
+    /// P6: every order of the sender in the market (0: in all), page by
+    /// page, in order of id, each as `cancel` does. No page is collected.
+    pub fn cancel_all(&mut self, sender: u64, market: u32) -> Res<()> {
+        self.action(sender, |m, ev| {
+            if market != 0 {
+                m.market(market)?;
+            }
+            let mut ids = Vec::new();
+            if let Some(pages) = m.pages.get(&sender) {
+                for page in pages {
+                    ids.extend(page.iter().copied().filter(|id| market == 0 || m.orders[id].market == market));
+                }
+            }
+            if ids.is_empty() {
                 return Err("nothing done");
             }
-            gen.pot = gen.pot.checked_sub(earned).expect("a level pays out more than it took in");
-            if closed {
-                gen.orders -= 1;
-                gen.returned += left;
+            let mut levels = Vec::new();
+            for id in ids {
+                let (o, base, quote, level) = m.cancel_one(sender, id)?;
+                if let Some(level) = level {
+                    if !levels.contains(&level) {
+                        levels.push(level);
+                    }
+                }
+                Self::order_changed(ev, id, &o, false);
+                Self::activity(ev, sender, o.market, kind::CANCEL, 0, 0, base, quote, 0, id);
             }
-            o.taken += earned;
-            let (base, quote) = m.pay(&o, left, earned)?;
-            if closed {
-                m.orders.remove(&id);
-            } else {
-                m.orders.insert(id, o.clone());
+            // One `levelChanged` for a level, with its final figures (A10).
+            for (market, side, p, g) in levels {
+                m.level_changed(ev, market, side, p, g);
             }
-            Self::order_changed(ev, id, &o, !closed);
-            Self::activity(ev, sender, o.market, kind::CLAIM, 0, 0, base, quote, 0, id);
             Ok(())
         })
     }
 
     pub fn take(&mut self, sender: u64, market: u32, side: u8, amount: u64, limit: Option<Px>, rest: bool) -> Res<(u64, u64, u64, u64)> {
         self.action(sender, |m, ev| {
-            let k = m.market(market)?.clone();
             if side > 1 {
                 return Err("bad side");
             }
@@ -689,6 +877,8 @@ impl Model {
             if limit.is_some_and(|l| !price_ok(l)) {
                 return Err("bad price");
             }
+            m.collect_next(sender)?;
+            let k = m.market(market)?.clone();
             let buy = side == 0;
             let (mut left, mut legs, mut fees, mut pool_base, mut quote) = (amount, 0u32, 0u64, 0u64, 0u64);
             // X2: a bid level passed over counts toward MAX_LEGS and is not a leg.
@@ -720,7 +910,7 @@ impl Model {
                         if dx > 0 {
                             let dy = big(now.y).mul(big(dx)).ceil_div(big(now.x - dx)).u64().ok_or("overflow")?;
                             let f = fee(dy);
-                            m.debit(sender, k.quote, dy.checked_add(f).ok_or("overflow")?)?;
+                            m.charge(sender, k.quote, dy.checked_add(f).ok_or("overflow")?)?;
                             m.credit(sender, k.base, dx)?;
                             let mk = m.mkt(market);
                             mk.x -= dx;
@@ -743,7 +933,7 @@ impl Model {
                     let d = left.min(gen.r);
                     let q = quote_ceil(d, a).u64().ok_or("overflow")?;
                     let f = fee(q);
-                    m.debit(sender, k.quote, q.checked_add(f).ok_or("overflow")?)?;
+                    m.charge(sender, k.quote, q.checked_add(f).ok_or("overflow")?)?;
                     m.credit(sender, k.base, d)?;
                     let mk = m.mkt(market);
                     mk.fy = mk.fy.checked_add(f).ok_or("overflow")?;
@@ -788,7 +978,7 @@ impl Model {
                         // N1: a pool leg that pays nothing is not made; the take goes on with the level
                         if dx > 0 && dy > 0 {
                             let f = fee(dx);
-                            m.debit(sender, k.base, dx.checked_add(f).ok_or("overflow")?)?;
+                            m.charge(sender, k.base, dx.checked_add(f).ok_or("overflow")?)?;
                             m.credit(sender, k.quote, dy)?;
                             let mk = m.mkt(market);
                             mk.x = mk.x.checked_add(dx).ok_or("overflow")?;
@@ -814,7 +1004,7 @@ impl Model {
                         break; // H2: a level leg that pays nothing is not made; the take ends
                     }
                     let f = fee(d);
-                    m.debit(sender, k.base, d.checked_add(f).ok_or("overflow")?)?;
+                    m.charge(sender, k.base, d.checked_add(f).ok_or("overflow")?)?;
                     m.credit(sender, k.quote, q)?;
                     let mk = m.mkt(market);
                     mk.fx = mk.fx.checked_add(f).ok_or("overflow")?;
@@ -846,7 +1036,8 @@ impl Model {
             if let (true, Some(l), true, true) = (rest, limit, left > 0, legs + passed < MAX_LEGS) {
                 let offered = if buy { quote_ceil(left, l).u64() } else { Some(left) };
                 if let Some(offered) = offered {
-                    order = m.rest(ev, sender, market, if buy { 0 } else { 1 }, l, offered).unwrap_or(0);
+                    // (66): a rest that is not placed leaves its collects made.
+                    order = m.rest(ev, sender, market, if buy { 0 } else { 1 }, l, offered)?.unwrap_or(0);
                 }
             }
             if legs == 0 && order == 0 {

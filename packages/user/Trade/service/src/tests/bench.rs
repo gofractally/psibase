@@ -906,3 +906,61 @@ fn bench_candle_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
     println!("BENCH candle gas {}: of {takes} takes that traded, {in_trades} are in trades; in the candles of each interval {in_candles:?}: {}", crate::index::GAS_TRADED, if fits { "FITS" } else { "TOO LITTLE" });
     Ok(())
 }
+
+/// THE HOT PATH (Amendment 15, P10 (a)): place, take of the pool and
+/// withdraw by an account that has `n` open orders and funds enough in its
+/// stored balance; and the cancel of the order just placed. The same test
+/// runs on the build before pages and after.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_hot(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 1_000);
+    let carol = w.accounts[2];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let mut have = 0usize;
+    for n in [0usize, 1, 31, 32, 255, 256] {
+        while have < n {
+            let p = near(POOL_X, POOL_Y, 300 + (have % 100) as i32);
+            trade(carol).place(1, 1, p.0, p.1, 50_000 + have as u64).get().unwrap();
+            have += 1;
+            if have % 50 == 0 {
+                finish(&w);
+            }
+        }
+        finish(&w);
+        let mut sides = [Stat::default(), Stat::default()];
+        for i in 0..2200 {
+            let _ = timed!(sides[i % 2], i >= 200, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
+            if i % 100 == 99 {
+                finish(&w);
+            }
+        }
+        sides[0].report(n, "HOT take BUY pool alone");
+        sides[1].report(n, "HOT take SELL pool alone");
+        let mut out = Stat::default();
+        for i in 0..1100 {
+            let _ = timed!(out, i >= 100, trade(carol).withdraw(w.tokens[0], 1));
+            if i % 100 == 99 {
+                finish(&w);
+            }
+        }
+        out.report(n, "HOT withdraw");
+        if n < 256 {
+            let (mut place, mut cancel) = (Stat::default(), Stat::default());
+            for i in 0..1100u64 {
+                let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+                let id = timed!(place, i >= 100, trade(carol).place(1, 1, p.0, p.1, 50_000)).get().unwrap();
+                let _ = timed!(cancel, i >= 100, trade(carol).cancel(id));
+                if i % 50 == 49 {
+                    finish(&w);
+                }
+            }
+            place.report(n, "HOT place (joins a level)");
+            cancel.report(n, "HOT cancel (the newest)");
+        }
+    }
+    println!("BENCH (the first column of the HOT lines is the account's open orders, not the book's)");
+    Ok(())
+}

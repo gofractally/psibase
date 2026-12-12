@@ -314,3 +314,75 @@ the order in the SENDER's page, so an id that is not there cannot be told `no or
 id carries the account. And an action's time is host calls, not bytes (measured earlier:
 arithmetic and copying are negligible beside a call), so a page of 1 to 2 KB read and written
 once should cost the chain thread no more than today's two small writes; not measured.
+
+## Amendment 15 (pages of 32, the turn, need-driven collect, cancelAll) with Notes 1 to 3
+
+Built to P1-P11, M1-M6, Note 2 (1)-(4), Note 3 (65)-(69). Points where two builds could still
+differ under the text, each with the Rust build's reading (the oracle in `tests/model.rs`
+has the same reading, written apart from the service):
+
+1. AN ORDER THE COLLECT LEAVES UNCHANGED SENDS NO `orderChanged` (P2 "is unchanged", P8 "as a
+   claim of it does": a claim that pays nothing sends nothing). Only an order paid (`open`
+   true, the new `taken`) or removed (`open` false) sends one.
+2. `create` AND `join` TEST BASE FIRST, THEN QUOTE (A7): pages are collected until the base
+   suffices, and only then is the quote tested and collected for. So an action short of both
+   that the pages cannot make whole in base has collected every page before it refuses (all
+   undone), and one that succeeds may have collected fewer pages than "until both suffice in
+   any order" would.
+3. A TAKE'S REST COLLECTS IN THE ORDER OF PLACE'S CHECKS: for funds only once `order too small`
+   has passed; for room (P4) only once EVERY other check of place has passed (`would cross`,
+   `order too small` of the shares, `overflow`). So a rest that would cross collects nothing
+   for room. These collects stay (66); a `place` that is refused shows none of this.
+4. EACH PAGE AT MOST ONCE PER ACTION, OVER ALL THREE REASONS (M2, P3, P4): a place that has
+   collected every page for funds and then finds no room is `too many orders` with no further
+   collect; one that collected some pages for funds goes on, for room, with the next page not
+   yet collected. Room is looked for again after each collect: in ANY page (the order then goes
+   into the LOWEST page with room, which need not be the page just collected: a page the
+   collect emptied does not exist and so has room under its number).
+5. `claim(order)`'S OWN COLLECT OF THE ORDER'S PAGE IS A COLLECT LIKE ANY OTHER: the turn
+   becomes that page's number plus one and the page counts as collected in this action.
+6. `cancel(order)` IS NOT A COLLECT: it settles and removes the one order; the other orders of
+   its page are not settled, the turn does not move by it, and the page does not count as
+   collected. (The action's minimum collect before it is M2's.)
+7. `cancel` OF AN ORDER THE MINIMUM COLLECT PAID AND KEPT sends two `orderChanged` for it: the
+   collect's (`open` true, the new `taken`) and then the cancel's (`open` false). M4's "no
+   `orderChanged` of its own" is of an order the collect REMOVED; for `claim` of an order the
+   minimum collect already paid there is nothing more to send. The cancel's `activity` carries
+   everything this action paid for the order, the collect's part included (67).
+8. `cancelAll`: (a) the turn is neither read nor moved; (b) per order, in page order then id
+   order: its `orderChanged` (`open` false) and its `activity` (kind 6, the order's market,
+   what was paid, the id), and one index request per entry; (c) `levelChanged` ONCE PER LEVEL
+   for the whole action with the level's final figures (A10), although several of its orders
+   went; (d) `balanceChanged` once per token; (e) a page its cancels empty is deleted; a page
+   with orders left is written once; (f) an order on a closed generation is cancelled as
+   `cancel` does (A5); (g) `no market` is tested before `nothing done`.
+9. METHOD NUMBER: this platform's actions are called by NAME; there are no method numbers. The
+   action is `cancelAll(market: u32)` with no result.
+10. A COLLECT INSIDE A TAKE SEES THE LEGS ALREADY MADE: a taker that has its own order on a
+    level this take filled (or closed) is paid for those legs by a collect later in the same
+    take (the state changes in the order the legs are made). The `orderChanged` of such a
+    collect is still sent before the take's own events (`levelChanged`, `poolChanged`,
+    `traded`, the rest's `orderChanged`): the Rust build holds the take's own events back to
+    the end.
+11. AN `overflow` INSIDE A COLLECT REFUSES THE WHOLE ACTION, also a collect made for a take's
+    rest (a page is collected whole or the action fails; the rest is "simply not placed" only
+    for place's own refusals).
+12. THE CAP IS TESTED AFTER THE COLLECTS: an order the minimum collect (or a collect for funds)
+    removed has freed its place, so a `place` by an account that had 256 orders when the action
+    began can succeed without any collect for room.
+13. `deposit`'S MINIMUM COLLECT COMES BEFORE THE TOKEN SERVICE IS CALLED (M2 "before anything
+    else"); a deposit the token service then refuses undoes it.
+14. A need-driven collect takes THE NEXT PAGE WHATEVER IT PAYS: a `withdraw` of token A short
+    by 1 collects the next page also when its orders can only pay token B, and goes on until A
+    suffices or no page is left.
+15. (65) CHANGES A7 FOR ACTIONS WRONG IN TWO WAYS, without a collect being involved: `place` in
+    a market that does not exist with a bad side is now `bad side` (was `no market`); likewise
+    `bad price`, `order too small` (amount under MIN_ORDER), take's `bad side`, `zero amount`,
+    `bad price`, join's `zero amount` now come before `no market`. Built so.
+16. STORAGE ONLY (not behaviour): the Rust build keeps the turn in a row only while the account
+    has two or more pages. With one page the next page is that page whatever the turn; with
+    none there is none; and a second page can only be made by a `place` or a take's rest, whose
+    action began by collecting the one page P, so the turn is P + 1 when it is first needed
+    (Note 3 (69)'s case: page 0 full and collected, a place makes page 1, the turn written is
+    1). No sequence of actions tells this from a turn kept always; the oracle keeps it always
+    and is compared after every action.
