@@ -1189,7 +1189,7 @@ async fn build_service(
         rustc_args.push(libpath);
     }
     let files = build_service_impl(&manifest, "--lib", &rustc_args).await?;
-    assert!(files.len() == 1);
+    the_one_module(&files, "the service")?;
     let output_file_copy = output_file.to_owned();
     spawn_blocking(move || {
         process(
@@ -1201,7 +1201,7 @@ async fn build_service(
     })
     .await??;
     let schema_gen = build_service_impl(&manifest, "--bins", &rustc_args).await?;
-    assert!(schema_gen.len() == 1);
+    the_one_module(&schema_gen, "its schema generator")?;
     let schema_gen_file = schema_gen[0].clone();
     spawn_blocking(move || process(&schema_gen_file, None, TESTER_EXPORTS, &schema_gen_file))
         .await??;
@@ -1233,6 +1233,19 @@ async fn build_service(
             let _ = std::fs::remove_file(&partial);
             Err(e).with_context(|| format!("Failed to run {}", args.psitest.to_string_lossy()))
         }
+    }
+}
+
+/// The build of the crate generated around a service gives one module.
+/// Anything else is an error of the run (which ends as every failed run
+/// does, with the notices), not a panic (which ends with nothing).
+fn the_one_module<'a>(files: &'a [PathBuf], what: &str) -> Result<&'a Path, Error> {
+    match files {
+        [file] => Ok(file),
+        _ => Err(anyhow!(
+            "cargo reported {} modules for {what} where one was expected: {files:?}",
+            files.len()
+        )),
     }
 }
 
@@ -1950,6 +1963,16 @@ checksum = "abcdef01"
     }
 
     #[test]
+    fn a_wrong_number_of_modules_is_an_error_not_a_panic() {
+        let one = [PathBuf::from("/t/service.wasm")];
+        assert_eq!(the_one_module(&one, "the service").unwrap(), Path::new("/t/service.wasm"));
+        let none = the_one_module(&[], "the service").unwrap_err().to_string();
+        assert!(none.contains("0 modules for the service"), "{none}");
+        let two = [PathBuf::from("/t/a.wasm"), PathBuf::from("/t/b.wasm")];
+        assert!(the_one_module(&two, "its schema generator").is_err());
+    }
+
+    #[test]
     fn the_linked_binaryen_is_the_version_of_record() {
         // If this fails the `wasm-opt` dependency moved: decide whether
         // the version of record moves with it.
@@ -1972,6 +1995,18 @@ fn main() -> ExitCode {
     if rustc_wrapper::is_wrapper_call(&args) {
         rustc_wrapper::run(&args[1..]);
     }
+    // A panic anywhere below ends the run too: what there is to say of the
+    // crates it used is said after the panic's own message.
+    let panic_message = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        panic_message(info);
+        // (not while the notices are held by whoever panicked)
+        if let Ok(mut notices) = NOTICES.try_lock() {
+            for notice in std::mem::take(&mut *notices) {
+                eprintln!("warning: {notice}");
+            }
+        }
+    }));
     let result = main2(unsafe { jobserver::Client::from_env_ext(false) });
     let refused = settle_notices().is_err();
     if let Err(e) = result {
