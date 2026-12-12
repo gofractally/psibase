@@ -255,6 +255,8 @@ pub struct Market {
     /// Scratch while one trade is routed: its fees so far (base part,
     /// surcharge). Zero between actions.
     pub tf: [u64; 2],
+    /// Fuel paid, quote atoms: outside the market, counted in conservation.
+    pub fuel_sink: u64,
     /// Set only while a trade's covers are charged the spot of the trade's start.
     pub charge_spot: Option<[u64; 2]>,
     pub events: Vec<Event>,
@@ -306,6 +308,7 @@ impl Market {
             surcharge: [0, 0],
             avg: Averages::default(),
             tf: [0, 0],
+            fuel_sink: 0,
             charge_spot: None,
             events: vec![],
             p,
@@ -335,7 +338,7 @@ impl Market {
             salt.hash(&mut h);
             (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending).hash(&mut h);
             (&self.wallet, self.cash, &self.book, &self.debt, &self.claims, self.claims_paid).hash(&mut h);
-            (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees, self.surcharge, self.avg).hash(&mut h);
+            (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees, self.surcharge, self.avg, self.fuel_sink).hash(&mut h);
             out = (out << 64) | h.finish() as u128;
         }
         out
@@ -2039,7 +2042,15 @@ impl Market {
         if !holds(Self::DEN - 1) {
             return false;
         }
-        let f = Self::least_fraction(&|f| f == Self::DEN || holds(f));
+        let mut f = Self::least_fraction(&|f| f == Self::DEN || holds(f));
+        // A cover is at least the least order (else it is the whole level).
+        if self.p.min_trade > 0 {
+            let db = &self.debt[d];
+            let debt: u128 = levels.iter().filter_map(|j| db.levels.get(j)).map(|l| ceil_atoms(muldiv_ceil(l.units, db.sd, db.shares)) as u128).sum();
+            if debt > 0 {
+                f = f.max(ceil_div(self.p.min_trade as u128 * Self::DEN as u128, debt).min(Self::DEN as u128) as u64);
+            }
+        }
         let mut t = self.clone();
         if f >= Self::DEN || t.cover_part(d, levels, f, Self::DEN, "interest", None, false).is_err() {
             return false;
@@ -2150,6 +2161,19 @@ impl Market {
             return no("no such account");
         }
         let snapshot = self.clone();
+        if self.p.fuel > 0 {
+            if self.wallet[acct][QUOTE] < self.p.fuel {
+                return no("fuel: the sender cannot pay the action's fixed cost");
+            }
+            self.wallet[acct][QUOTE] -= self.p.fuel;
+            self.fuel_sink += self.p.fuel;
+        }
+        if let Action::Trade { amount, .. } = *a {
+            if amount < self.p.min_trade {
+                *self = snapshot;
+                return no("trade: below the least order");
+            }
+        }
         self.step();
         let mut cancel_size = 0;
         let (cause, pays) = match *a {

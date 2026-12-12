@@ -227,6 +227,18 @@ pub struct Params {
     pub ref_price: RefPrice,
     pub ref_window: u64,
     pub ref_reach_ppm: u64,
+    /// The least trade, in atoms of the token sold (the owner: "there needs
+    /// to be a minimum order amount"; the amount is not set). With
+    /// `min_order` (resting orders) and `min_borrow` it is the minimum
+    /// order size; the sweeps set all three to one number. 0 by default:
+    /// trades have had no minimum, and the default must not move. It is
+    /// also the least debt a partial cover in a gap takes.
+    pub min_trade: u64,
+    /// A fixed cost of every action, standing for fuel: quote atoms taken
+    /// from the sender's wallet to a sink outside the market, whether or
+    /// not the action then does anything. A refused action pays nothing
+    /// here (the model's refusals leave no trace). 0 by default.
+    pub fuel: u64,
 }
 
 impl Params {
@@ -282,6 +294,8 @@ impl Default for Params {
             ref_price: RefPrice::Spot,
             ref_window: 600,
             ref_reach_ppm: 10_000,
+            min_trade: 0,
+            fuel: 0,
         }
     }
 }

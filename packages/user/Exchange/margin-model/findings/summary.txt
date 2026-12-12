@@ -7,7 +7,7 @@ VERDICT, dir-fee-b (the defaults with the directional fee ON, setting B: the bas
 VERDICT, partial-small-fills (the defaults with partial liquidation by minimum cover ON, the covered pay the trigger price, and an order too small for its minimum cover is not refused: the cover is cut to the order's own volume and the order fills as far as the bound allows): no violation of S1-S4 beyond stated rounding dust found in 160000 random steps over 40 seeds, S1 to S4 after every action; 4557 partial covers were made. Not asserted: this switch is not decided.
 VERDICT, ref-average-pays (the defaults with the reference price a moving average of 600 s: the displaced are charged the average, never more than the cover cost, the taker pays the rest): no violation of S1-S4 beyond stated rounding dust found in 160000 random steps over 40 seeds, S1 to S4 after every action. Not asserted: this switch is the author's proposal.
 VERDICT, ref-average-stops (the defaults with the reference price a moving average of 600 s: a taker order stops at a liquidation level until the average is within 1% of the price there): no violation of S1-S4 beyond stated rounding dust found in 160000 random steps over 40 seeds, S1 to S4 after every action. Not asserted: this switch is the author's proposal.
-2296063 actions (1934990 applied, 53972 batches) in 464.498519833s
+2296063 actions (1934990 applied, 53972 batches) in 472.150129292s
 default                        all-at-once-differs-from-one-at-a-time          3 times; smallest  22 actions (seed 74)
 default                        cancel-refused-maker-cannot-pay-displacement     78 times; smallest 293 actions (seed 92)
 default                        dust-shortfall                                  4 times; smallest  69 actions (seed 89)

@@ -1,0 +1,46 @@
+D9: A POSITION AT THE BOUND HALVES THE BAND (default switches; the gain is the extra interest mallory's bid earns because carol's far bid falls outside the band, less the interest on mallory's own position and the fuel of her one extra action).
+  pool 1000000 a side (bob owes 100000, carol's far bid 200000, mallory's near bid 200000); mallory's gain over 30 days from adding the least position the minimum allows, at the lowest admissible level:
+    fuel     0:  min 1: +153 PAYS  min 100: +153 PAYS  min 10000: +143 PAYS  min 100000: +51 PAYS  min 1000000: (bob's own 100,000 is below it)
+    fuel    10:  min 1: +143 PAYS  min 100: +143 PAYS  min 10000: +133 PAYS  min 100000: +41 PAYS  min 1000000: (bob's own 100,000 is below it)
+    fuel  1000:  min 1: -847  min 100: -847  min 10000: -857  min 100000: -949  min 1000000: (bob's own 100,000 is below it)
+  pool 1000000000 a side (bob owes 100000000, carol's far bid 200000000, mallory's near bid 200000000); mallory's gain over 30 days from adding the least position the minimum allows, at the lowest admissible level:
+    fuel     0:  min 1: +154109 PAYS  min 100: +154109 PAYS  min 10000: +154098 PAYS  min 100000: +154007 PAYS  min 1000000: +153082 PAYS
+    fuel    10:  min 1: +154099 PAYS  min 100: +154099 PAYS  min 10000: +154088 PAYS  min 100000: +153997 PAYS  min 1000000: +153072 PAYS
+    fuel  1000:  min 1: +153109 PAYS  min 100: +153109 PAYS  min 10000: +153098 PAYS  min 100000: +153007 PAYS  min 1000000: +152082 PAYS
+
+THE $1 ORDER AT THE EDGE (partial liquidation ON; a level at the lowest admissible ratio, the price walked to its very edge; ratio levels every 2%):
+  pool 1000000, the level owes 10000 (1% of the pool): the smallest order that goes through is 4984 base (49.84% of the level's debt, 0.498% of the pool); it covers 4864 (48.6% of the level). Every smaller order is refused.
+  pool 1000000, the level owes 50000 (5% of the pool): the smallest order that goes through is 8638 base (17.28% of the level's debt, 0.864% of the pool); it covers 8428 (16.9% of the level). Every smaller order is refused.
+  pool 1000000, the level owes 100000 (10% of the pool): the smallest order that goes through is 9668 base (9.67% of the level's debt, 0.967% of the pool); it covers 18430 (18.4% of the level). Every smaller order is refused.
+  pool 1000000000, the level owes 10000000 (1% of the pool): the smallest order that goes through is 4143673 base (41.44% of the level's debt, 0.414% of the pool); it covers 8350938 (83.5% of the level). Every smaller order is refused.
+  pool 1000000000, the level owes 50000000 (5% of the pool): the smallest order that goes through is 8639600 base (17.28% of the level's debt, 0.864% of the pool); it covers 8430052 (16.9% of the level). Every smaller order is refused.
+  pool 1000000000, the level owes 100000000 (10% of the pool): the smallest order that goes through is 9667338 base (9.67% of the level's debt, 0.967% of the pool); it covers 18424554 (18.4% of the level). Every smaller order is refused.
+  A minimum order does not make a small order go through; it only names the size below which nobody may send one. It removes the refusal when it is at least the size above, which is a share of the LEVEL, not a number of atoms.
+REPEATED COVERS BY INTEREST (partial liquidation ON; pool 1,000,000; alice owes 100,000 at the lowest level; the rate held at 500% a year; a block every 600 s for 30 days; nothing trades). The time step's covers have no sender, so fuel does not touch them; the minimum is applied as the least debt a partial cover takes:
+  least cover 0: 15 covers in 30 days (1 of them of the whole level), 110589 of debt covered, the smallest 259; alice still owes 0; her worth changed by -24472
+  least cover 100: 15 covers in 30 days (1 of them of the whole level), 110589 of debt covered, the smallest 259; alice still owes 0; her worth changed by -24472
+  least cover 10000: 11 covers in 30 days (1 of them of the whole level), 109525 of debt covered, the smallest 9524; alice still owes 0; her worth changed by -23125
+  least cover 100000: 1 covers in 30 days (0 of them of the whole level), 100000 of debt covered, the smallest 100000; alice still owes 885; her worth changed by -12109
+  least cover 1000000: 1 covers in 30 days (1 of them of the whole level), 100590 of debt covered, the smallest 100590; alice still owes 0; her worth changed by -11952
+
+ROUNDING DUST (6 seeds of 3000 random actions, pools of 10^6 to 5*10^7; S1 to S4 after every action; fuel does not enter: it goes to a sink outside the market, not to relay equity):
+  minimum 1, usual sizes: 15263 actions applied, 416 covers; a cover short by rounding dust 1 times, at worst 0.00003% of the cover; relay equity short by dust alone 0 times
+  minimum 1, orders of 1 to 300 atoms mixed in: 15674 actions applied, 359 covers; a cover short by rounding dust 48 times, at worst 200.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 100, usual sizes: 15263 actions applied, 416 covers; a cover short by rounding dust 1 times, at worst 0.00003% of the cover; relay equity short by dust alone 0 times
+  minimum 100, orders of 1 to 300 atoms mixed in: 13886 actions applied, 326 covers; a cover short by rounding dust 30 times, at worst 1.96078% of the cover; relay equity short by dust alone 0 times
+  minimum 10000, usual sizes: 15198 actions applied, 377 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 10000, orders of 1 to 300 atoms mixed in: 10175 actions applied, 229 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1000000, usual sizes: 12074 actions applied, 243 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1000000, orders of 1 to 300 atoms mixed in: 8860 actions applied, 128 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  The dust is a few atoms a cover whatever the size, so no minimum removes it; a minimum bounds it relative to the smallest cover.
+ORDER SPLITTING UNDER THE DIRECTIONAL FEE (setting A, pool 10^9; a buy of 83333333 quote, 8.3% of the pool; bob's worth at 1:1, fuel included):
+  fuel     0, minimum        1: one order -8410425; 10 pieces in one block -1 against it; 100 pieces in one block -4 against it; 16 pieces 300 s apart (nobody else trading) +1716874 against it PAYS
+  fuel     0, minimum  1000000: one order -8410425; 10 pieces in one block -1 against it; 100 pieces: refused (below the minimum); 16 pieces 300 s apart (nobody else trading) +1716874 against it PAYS
+  fuel     0, minimum 10000000: one order -8410425; 10 pieces: refused (below the minimum); 100 pieces: refused (below the minimum); 16 pieces over time: refused
+  fuel    10, minimum        1: one order -8410435; 10 pieces in one block -91 against it; 100 pieces in one block -994 against it; 16 pieces 300 s apart (nobody else trading) +1716724 against it PAYS
+  fuel    10, minimum  1000000: one order -8410435; 10 pieces in one block -91 against it; 100 pieces: refused (below the minimum); 16 pieces 300 s apart (nobody else trading) +1716724 against it PAYS
+  fuel    10, minimum 10000000: one order -8410435; 10 pieces: refused (below the minimum); 100 pieces: refused (below the minimum); 16 pieces over time: refused
+  fuel  1000, minimum        1: one order -8411425; 10 pieces in one block -9001 against it; 100 pieces in one block -99004 against it; 16 pieces 300 s apart (nobody else trading) +1701874 against it PAYS
+  fuel  1000, minimum  1000000: one order -8411425; 10 pieces in one block -9001 against it; 100 pieces: refused (below the minimum); 16 pieces 300 s apart (nobody else trading) +1701874 against it PAYS
+  fuel  1000, minimum 10000000: one order -8411425; 10 pieces: refused (below the minimum); 100 pieces: refused (below the minimum); 16 pieces over time: refused
+  In one block splitting never gains (the named test) and each piece pays fuel. Spread over time it is not splitting but patience: the averages and the deviation follow, and the surcharge is what the fee asks of those who will not wait.

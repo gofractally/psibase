@@ -17,8 +17,9 @@ pub fn invariants(m: &Market) -> Result<(), String> {
             return Err(format!("cash-not-negative: the contract holds {} {}", m.cash[t], tok(t)));
         }
         let wallets: u128 = m.wallet.iter().map(|w| w[t] as u128).sum();
-        if wallets + m.cash[t] as u128 != m.supply[t] as u128 {
-            return Err(format!("conservation: {} wallets {} + contract {} != supply {}", tok(t), wallets, m.cash[t], m.supply[t]));
+        let fuel = if t == QUOTE { m.fuel_sink as u128 } else { 0 };
+        if wallets + m.cash[t] as u128 + fuel != m.supply[t] as u128 {
+            return Err(format!("conservation: {} wallets {} + contract {} + fuel paid {} != supply {}", tok(t), wallets, m.cash[t], fuel, m.supply[t]));
         }
         // The balance sheet: what the contract holds plus what it is owed
         // equals every claim on it, each in a named account.
