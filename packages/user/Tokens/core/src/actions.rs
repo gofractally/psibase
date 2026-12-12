@@ -281,6 +281,13 @@ struct Slot {
     now: Option<Row>,
 }
 
+/// The slot at an index `Work::slot` gave. (The one place the rows are
+/// indexed: each place that can stop the service has a record in its
+/// data, which is limited: `footprint` in the service's tests.)
+fn slot_at(rows: &mut [Slot], i: usize) -> &mut Slot {
+    &mut rows[i]
+}
+
 /// READ ONCE, WRITTEN ONCE. The rows and the token row one action
 /// touches. An address can be met several times in one transfer (the
 /// row funds leave, the beneficiary's own balance asked whether it
@@ -316,13 +323,10 @@ impl<'a, L: Ledger> Work<'a, L> {
     }
     fn row(&mut self, addr: &Addr) -> Option<Row> {
         let i = self.slot(addr);
-        self.rows[i].now
+        slot_at(&mut self.rows, i).now
     }
     fn peek_token(&mut self) -> Option<Token> {
-        if self.t.is_none() {
-            self.t = Some(self.l.token(self.token));
-        }
-        self.t.unwrap()
+        *self.t.get_or_insert_with(|| self.l.token(self.token))
     }
     fn tok(&mut self) -> Result<Token> {
         self.peek_token().ok_or(Error::TokenNotFound)
@@ -543,7 +547,7 @@ fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amoun
         require(w.right(sender), Error::Unauthorized)?;
     }
     let i = w.slot(from);
-    let row = w.rows[i].now.ok_or(Error::Insufficient)?;
+    let row = slot_at(&mut w.rows, i).now.ok_or(Error::Insufficient)?;
     let frozen = row.orders & orders::FROZEN != 0;
     let may = (sender == from.trustee && row.terms & terms::TRUSTEE_WITHDRAWS != 0)
         || (sender == from.beneficiary && row.terms & terms::BENEFICIARY_WITHDRAWS != 0);
@@ -599,7 +603,7 @@ fn arrive<L: Ledger>(
     let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
     let j = w.slot(&waiting);
     // (One alike in everything in this transaction, frozen since.)
-    if w.rows[j].now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+    if slot_at(&mut w.rows, j).now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
         require(!w.freeze_binds(sender), Error::Frozen)?;
     }
     Ok(Dest::Row(j, waiting, terms::WAITING))
@@ -654,7 +658,7 @@ fn arrive_at<L: Ledger>(
         return Ok(Some(Dest::Retired));
     }
     let i = w.slot(to);
-    let row = w.rows[i].now;
+    let row = slot_at(&mut w.rows, i).now;
     // A frozen address takes nothing in, from anybody but the issuer:
     // refused, never left waiting.
     if row.is_some_and(|r| r.orders & orders::FROZEN != 0) {
@@ -827,7 +831,7 @@ fn transfer<L: Ledger>(
             (0, 0)
         }
         Source::Row(i) => {
-            let row = w.rows[i].now.as_mut().ok_or(Error::Insufficient)?;
+            let row = slot_at(&mut w.rows, i).now.as_mut().ok_or(Error::Insufficient)?;
             row.amount -= amount; // (`leave` checked it)
             (if from.is_own() { 0 } else { row.terms }, row.orders)
         }
@@ -840,7 +844,7 @@ fn transfer<L: Ledger>(
             (*to, 0)
         }
         Dest::Row(i, at, opens_with) => {
-            let row = w.rows[i].now.get_or_insert(Row { amount: 0, terms: opens_with, orders: 0 });
+            let row = slot_at(&mut w.rows, i).now.get_or_insert(Row { amount: 0, terms: opens_with, orders: 0 });
             row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
             (at, if at.is_own() { 0 } else { row.terms })
         }
@@ -979,7 +983,7 @@ fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) ->
     if State::of(row.terms) != state {
         row.terms = row.terms & !terms::ARRIVAL | state.bits();
         let i = w.slot(&own);
-        w.rows[i].now = Some(row);
+        slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
         l.emit(Audience::of(&[sender]), Event::StateSet { account: sender, token, state });
     }
@@ -1064,7 +1068,7 @@ fn set_order<L: Ledger>(
         | if addr.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
     let mut w = Work::new(l, token, Some(t));
     let i = w.slot(addr);
-    let mut row = match w.rows[i].now {
+    let mut row = match slot_at(&mut w.rows, i).now {
         Some(row) => {
             require(given.is_none_or(|given| given == row.terms), Error::BadSettings)?;
             row
@@ -1104,7 +1108,7 @@ fn set_order<L: Ledger>(
     let orders = if on { row.orders | mine } else { row.orders & !mine };
     if orders != row.orders {
         row.orders = orders;
-        w.rows[i].now = Some(row);
+        slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
         l.emit(
             readers(&[addr]),
@@ -1127,7 +1131,7 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
     require(!frozen || t.flags & token_flag::UNFREEZABLE == 0, Error::Unfreezable)?;
     let mut w = Work::new(l, token, Some(t));
     let i = w.slot(addr);
-    let mut row = match w.rows[i].now {
+    let mut row = match slot_at(&mut w.rows, i).now {
         Some(row) => row,
         None if !frozen => return Ok(None),
         // Nothing is frozen where there is no row: an escrow that is not
@@ -1138,7 +1142,7 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
     };
     if (row.orders & orders::FROZEN != 0) != frozen {
         row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };
-        w.rows[i].now = Some(row);
+        slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
         l.emit(
             readers(&[addr]),
