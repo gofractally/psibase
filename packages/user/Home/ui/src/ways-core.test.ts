@@ -30,6 +30,15 @@ describe("ways to use the network", () => {
         expect(all("installed")).toMatch(/still trust the provider for everything, and the service worker/);
         // Protected storage is the browser's to grant: never promised.
         expect(all("installed")).toMatch(/when the browser grants/);
+        // The owner's order: what it remembers and keeps comes first, the window last.
+        expect(way("installed").gets[0]).toMatch(/remembers your settings/);
+        expect(way("installed").gets.at(-1)).toMatch(/window of its own/);
+        // Offline is said as it is built (README decision 31): the shell opens, the apps do not work.
+        expect(all("installed")).toMatch(/Today the apps inside it still need the network/);
+    });
+
+    it("does not count sending a transaction to the network against a node of your own", () => {
+        expect(way("full").costs.join(" ")).not.toMatch(/transaction/);
     });
 
     it("says light mode checks content without a service worker, and that queries are a provider's word", () => {

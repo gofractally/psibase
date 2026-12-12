@@ -45,9 +45,14 @@ export const WAYS: readonly Way[] = [
     {
         id: "installed",
         title: "Installed web app",
-        what: "The same pages, in a window of their own (a PWA).",
-        goodFor: "Everyday use on a phone or a computer.",
-        gets: ["A window of its own: apps stay inside it.", "Faster starts: the shell is kept on the device.", "What it keeps is protected from the browser's automatic clean-up, when the browser grants that."],
+        what: "The same pages, kept on your device so they remember you (a PWA).",
+        goodFor: "Everyday use on a phone or a computer: your settings and what the apps keep stay put.",
+        gets: [
+            "It remembers your settings: what is kept on the device for you is protected from the browser's automatic clean-up, when the browser grants that.",
+            "More can be kept on the device: storage the browser will not take back to make room, when the browser grants that.",
+            "It opens with no network: the app itself is kept on the device. Today the apps inside it still need the network.",
+            "Faster starts, and a window of its own: apps stay inside it.",
+        ],
         costs: ["You still trust the provider for everything, and the service worker it sent."],
     },
     {
@@ -69,7 +74,7 @@ export const WAYS: readonly Way[] = [
         what: "A node of your own, with a window.",
         goodFor: "Privacy, fast queries and the most responsive apps.",
         gets: ["Private: it asks nobody. Every page and every answer comes from its own copy of the network.", "Fast queries: they are answered on your machine."],
-        costs: ["It needs the bandwidth and the disk to keep up with every change of the network's state.", "A transaction you send still goes to the network."],
+        costs: ["It needs the bandwidth and the disk to keep up with every change of the network's state."],
     },
 ];
 
