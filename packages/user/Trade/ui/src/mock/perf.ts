@@ -10,6 +10,7 @@
 // orders), given to `Store.applyDelta` (the handler: marked with the
 // Performance API as `trade:apply`) and then drawn by ONE `flush` (what
 // the animation frame runs: `trade:flush`).
+import type { DepthChart } from "../components/depth-chart";
 import type { Delta, Entered, Level, Mine, Order } from "../lib/plugin";
 import { Store } from "../lib/store";
 import { writes } from "../lib/vlist";
@@ -149,6 +150,43 @@ export const measure = (sizes = [10, 1000, 100000], blocks = [1, 10, 100, 1000])
                 movingTextWrites: Math.round(moving.text * 10) / 10,
             });
         }
+    }
+    store.frame = frame;
+    return out;
+};
+
+// ---- the charts ----
+// One drawing of a chart is what a frame costs when something it shows
+// changed. Timed here by calling the chart's own `paint` (what the frame
+// calls) many times over; the mean is given (the clock's step is coarser
+// than one drawing).
+export type ChartMeasured = { chart: string; held: number; window: string; drawUs: number; note: string };
+
+const timed = (runs: number, once: () => void): number => {
+    for (let i = 0; i < Math.min(20, runs); i++) once();
+    const a = performance.now();
+    for (let i = 0; i < runs; i++) once();
+    return Math.round(((performance.now() - a) / runs) * 1000 * 10) / 10;
+};
+
+export const measureCharts = (levels = [100, 5000]): ChartMeasured[] => {
+    const store = Store.last!;
+    const frame = store.frame;
+    store.frame = () => undefined;
+    const out: ChartMeasured[] = [];
+    const depth = (document.querySelector("#depth-chart") as (HTMLCanvasElement & { chart?: DepthChart }) | null)?.chart;
+    if (depth) {
+        const was = depth.percent;
+        for (const held of levels) {
+            fill(held);
+            for (const percent of [0, 25]) {
+                depth.percent = percent;
+                const window = percent === 0 ? "all held" : `±${percent}%`;
+                out.push({ chart: "depth", held, window, note: "every level changed: both sides added up again, then drawn", drawUs: timed(200, () => (depth.invalidate(), depth.paint())) });
+                out.push({ chart: "depth", held, window, note: "drawn again only (the pointer moved, or the pool changed)", drawUs: timed(200, () => ((depth.dirty = true), depth.paint())) });
+            }
+        }
+        depth.percent = was;
     }
     store.frame = frame;
     return out;

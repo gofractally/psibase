@@ -54,7 +54,104 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     const requests = await page.evaluate(() => ({ ...window.mock.service.requests }));
     check("nothing personal is asked for a visitor", requests.personal === 0, JSON.stringify(requests));
     await page.screenshot({ path: `${shots}/mock-visitor-light.png`, fullPage: true });
+
+    // ---- the depth chart and the trades beside it ----
+    const shown = () => page.evaluate(() => document.querySelector("#depth-chart").chart.shown);
+    const colours = () =>
+        page.evaluate(() => {
+            const c = document.querySelector("#depth-chart");
+            const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+            let [green, red, blue] = [0, 0, 0];
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i + 3] < 200) continue;
+                const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+                if (g > r + 40 && g > b) green += 1;
+                else if (r > g + 60 && r > b + 40) red += 1;
+                else if (b > r + 60 && b > g + 30) blue += 1;
+            }
+            return { green, red, blue };
+        });
+    await frame(page);
+    const d0 = await shown();
+    check("the depth chart draws both sides of the book", d0 && d0.bids > 3 && d0.asks > 3 && d0.bestBid < d0.price && d0.price < d0.bestAsk, JSON.stringify(d0));
+    const seen = await colours();
+    check("on the canvas: buyers green, sellers red, the pool's band in its own colour", seen.green > 100 && seen.red > 100 && seen.blue > 100, JSON.stringify(seen));
+    const rows0 = await page.locator("#trades .trade-row:visible").allInnerTexts();
+    check("the trades list has side, price, size and time", rows0.length > 0 && rows0.every((r) => r.split("\n").length === 4) && /^(Bought|Sold)/.test(rows0[0]), rows0[0]?.replace(/\n/g, " | "));
+    // Somebody trades: the pool moves, a trade is listed with its time, the chart is drawn again ONCE.
+    const drawn0 = await page.evaluate(() => window.chartFrames.drawn);
+    await page.evaluate(() => window.mock.service.take("carol", 1, 0, 150_000n, null, false));
+    await frame(page);
+    const d1 = await shown();
+    const rows1 = await page.locator("#trades .trade-row:visible").allInnerTexts();
+    const drawn1 = await page.evaluate(() => window.chartFrames.drawn);
+    check("a trade moves the chart's pool price by its event", d1.price > d0.price, `${d0.price} -> ${d1.price}`);
+    check("and is first in the list, with the time it arrived", rows1.length === rows0.length + 1 && /^Bought\n.*\n15\n\d\d:\d\d:\d\d$/.test(rows1[0]), rows1[0]?.replace(/\n/g, " | "));
+    check("one drawing for the block", drawn1 === drawn0 + 1, `${drawn0} -> ${drawn1}`);
+    // A new level: the chart has one more, by levelChanged alone. Ten blocks in one frame: still one drawing.
+    await page.evaluate(() => {
+        const s = window.mock.service;
+        for (let i = 0; i < 10; i++) s.place("bob", 1, 1, 830 + i, -3, 500_000n);
+    });
+    await frame(page);
+    const d2 = await shown();
+    const drawn2 = await page.evaluate(() => window.chartFrames.drawn);
+    check("ten new levels in one frame are on the chart after one drawing", d2.asks === d1.asks + 10 && drawn2 === drawn1 + 1, `${d1.asks} -> ${d2.asks} levels, drawings ${drawn1} -> ${drawn2}`);
+    // The pointer: the price under it and what would trade to it.
+    const box = await page.locator("#depth-chart").boundingBox();
+    await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+    await frame(page);
+    const d3 = await shown();
+    check("under the pointer: the price, and orders and pool apart", /^Up to [\d.,]+ USD: [\d.,]+ PSI offered \(orders [\d.,]+ · pool [\d.,]+\)$/.test(d3.readout), d3.readout);
+    await page.mouse.move(2, 2);
+    // A wider window.
+    await page.selectOption("#depth-range", "5");
+    await frame(page);
+    const d4 = await shown();
+    check("the range control widens the window", d4.high - d4.low > (d3.high - d3.low) * 2, `${d3.low}..${d3.high} -> ${d4.low}..${d4.high}`);
+    await page.screenshot({ path: `${shots}/mock-depth-light.png` });
+    // Off screen nothing is drawn; back on screen it is drawn once, with what came meanwhile.
+    await page.evaluate(() => (document.querySelector(".trade-top").style.display = "none"));
+    await frame(page);
+    const drawn3 = await page.evaluate(() => window.chartFrames.drawn);
+    await page.evaluate(() => {
+        for (let i = 0; i < 5; i++) window.mock.service.take("carol", 1, i % 2, 30_000n, null, false);
+    });
+    await frame(page);
+    const drawn4 = await page.evaluate(() => window.chartFrames.drawn);
+    await page.evaluate(() => (document.querySelector(".trade-top").style.display = ""));
+    await frame(page);
+    await frame(page);
+    const drawn5 = await page.evaluate(() => window.chartFrames.drawn);
+    check("a chart that is not on screen is not drawn; it is drawn once when it is back", drawn4 === drawn3 && drawn5 === drawn4 + 1, `${drawn3} ${drawn4} ${drawn5}`);
     await page.close();
+}
+
+// ---- a book deeper than what is held: the chart marks the edge -------------
+{
+    const page = await open("levels=70");
+    await page.selectOption("#depth-range", "0");
+    await frame(page);
+    const d = await page.evaluate(() => document.querySelector("#depth-chart").chart.shown);
+    check("with more levels on the node than are held, the chart draws the held ones and marks where they end", d.bids === 50 && d.asks === 50 && d.edges === 2, JSON.stringify(d));
+    await page.screenshot({ path: `${shots}/mock-depth-edge.png` });
+    await page.close();
+}
+
+// ---- in the dock: no header, no sign-in of its own ---------------------------
+{
+    const visitor = await open("dock");
+    check("in the dock a visitor's page has no header and no sign-in control; it says where to sign in", (await visitor.locator("#own-header").count()) === 0 && (await visitor.locator("#sign-in").count()) === 0 && /top right/.test(await text(visitor, "#sign-in-where")));
+    check("its first line is which market is shown", /PSI \/ USD/.test(await text(visitor, "#first-line")) && (await visitor.locator("h1").count()) === 0);
+    await visitor.close();
+    const page = await open("dock&user=alice", { width: 390, height: 844 });
+    await page.waitForSelector("#ticket");
+    check("in the dock, signed in: the ticket and the charts, no header, no account shown by the page", (await page.locator("#own-header").count()) === 0 && (await page.locator("#mock-user").count()) === 0 && (await page.locator("#depth-chart").count()) === 1);
+    await page.screenshot({ path: `${shots}/mock-dock-phone.png`, fullPage: true });
+    await page.close();
+    const own = await open("user=alice");
+    check("at its own address the header stays, with the account as @name", (await own.locator("#own-header").count()) === 1 && (await text(own, "#mock-user [data-account=alice]")) === "@alice");
+    await own.close();
 }
 
 // ---- signed in: every ticket ----------------------------------------------
@@ -192,6 +289,9 @@ if (perf) {
     const page = await open("user=alice");
     await page.waitForSelector("#orders .trade-row");
     const nodes = await page.evaluate(() => ({ all: document.querySelectorAll("*").length, rows: document.querySelectorAll(".trade-list .trade-row").length }));
+    const charts = await page.evaluate(() => window.perfCharts());
+    console.table(charts);
+    fs.writeFileSync(`${shots}/perf-charts.json`, JSON.stringify({ chromium: browser.version(), charts }, null, 2));
     const table = await page.evaluate(() => window.perf());
     const after = await page.evaluate(() => ({ all: document.querySelectorAll("*").length, rows: document.querySelectorAll(".trade-list .trade-row").length, marks: performance.getEntriesByName("trade:apply").length }));
     console.log(`DOM elements in the page: ${nodes.all} with a small book, ${after.all} with 100,000 rows held (list rows: ${nodes.rows} and ${after.rows}); Performance API measures taken: ${after.marks}`);

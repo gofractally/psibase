@@ -103,6 +103,8 @@ export class Store {
     private scheduled = false;
     /** How a frame is asked for; a test or a measurement sets its own. */
     frame: (run: () => void) => void = (run) => requestAnimationFrame(run);
+    /** This device's clock, in ms: when a trade's event arrived (read once for a message that has trades). */
+    clock: () => number = () => Date.now();
 
     onFlush(listener: (dirty: Dirty) => void): () => void {
         this.listeners.add(listener);
@@ -234,7 +236,12 @@ export class Store {
         const trades = delta.trades;
         if (trades.length !== 0) {
             // Newest first; a message's trades are in the order they happened.
-            for (let i = 0; i < trades.length; i++) if (trades[i].market === this.marketId) this.trades.unshift(trades[i]);
+            const now = this.clock();
+            for (let i = 0; i < trades.length; i++) {
+                if (trades[i].market !== this.marketId) continue;
+                trades[i].at = now;
+                this.trades.unshift(trades[i]);
+            }
             if (this.trades.length > MOST_TRADES) this.trades.length = MOST_TRADES;
             d.trades = true;
         }

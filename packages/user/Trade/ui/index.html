@@ -11,6 +11,8 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="referrer" content="no-referrer" />
+        <!-- Both appearances: the person's choice (the dock's Settings) decides, before the first paint. -->
+        <meta name="color-scheme" content="dark light" />
         <!-- This page uses only the host (shared-ui/lib/host-only.ts). -->
         <meta name="psibase-plugins" content="host-only" />
         <title>Trade</title>
@@ -18,6 +20,8 @@
             rel="icon"
             href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23111827'/%3E%3Cpath d='M7 21l6-7 5 4 7-9' fill='none' stroke='%2334d399' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
         />
+        <!-- The person's scheme before the first picture (common-lib `preferences.ts`; Supervisor/DOCK-APPS.md, 10). -->
+        <script src="/common/preferences.js"></script>
         <link rel="modulepreload" href="/common/common-lib.js" />
     </head>
     <body>

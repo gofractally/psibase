@@ -24,6 +24,7 @@ server = "r-trade"          # the query service's crate: account trade+1, regist
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    { src = "../site-settings", dst = "/" },   # the page's content policy (_csp): lets home.<root> frame it
 ]
 ```
 
@@ -56,7 +57,12 @@ and registers the query service as `trade`'s server.
   sends the user back after an approval).
 - The events must be emitted by the account `trade` (not by the query or index service): a
   subscription is to the plugin's own service.
-- The default content policy of a site is enough.
+- THE CONTENT POLICY is `packages/user/Trade/site-settings/_csp`, deployed at `/_csp` of `trade`'s site (the
+  `site-settings` data line; a C++ package: `SITE .../packages/user/Trade/site-settings/_csp /_csp` as Invite has).
+  It is Tokens' policy word for word: `frame-ancestors 'self' home.{{root}}` (exactly the dock may frame the page,
+  nothing wider), `frame-src supervisor.{{root}} vault.{{root}}`, `connect-src 'self' profiles.{{root}}
+  tokens.{{root}}` (the shared account menu's avatar and token icons at the page's own address; the page itself
+  fetches nothing), no script but its own. Without it the dock shows an empty box.
 - For a VISITOR to see the market on a network with the sign-in gate, `trade`'s host must be
   public: `{ sender = "trade", service = "http", method = "setPublic", data = { isPublic = true } }`
   in `postinstall` (as Mining has), and the query service must itself refuse `me(user)` to a

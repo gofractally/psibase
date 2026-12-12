@@ -12,6 +12,16 @@
     --t-buy: #0f8a5f;
     --t-sell: #c2410c;
     --t-soft: rgba(127, 127, 127, 0.12);
+    /* The charts' colours: the old Exchange page's (its style.css), light. */
+    --c-green: #08714f;
+    --c-red: #c0233a;
+    --c-pool: #1f5fd0;
+    --c-rule: #d5dce6;
+    --c-axis: #b4c0cf;
+    --c-mark: #7b8da3;
+    --c-ink: #566475;
+    --c-text: #121a26;
+    --c-card: #ffffff;
 }
 .dark {
     --t-bg: var(--background, #0b0f14);
@@ -23,6 +33,15 @@
     --t-accent-fg: var(--primary-foreground, #0b0f14);
     --t-buy: #34d399;
     --t-sell: #fb923c;
+    --c-green: #33d4a3;
+    --c-red: #f47888;
+    --c-pool: #73a6ff;
+    --c-rule: #202a38;
+    --c-axis: #2b3d54;
+    --c-mark: #566f90;
+    --c-ink: #7e8da1;
+    --c-text: #e6edf6;
+    --c-card: #0e1520;
 }
 html,
 body {
@@ -67,6 +86,34 @@ span.trade-market {
     border: 0;
     padding: 0;
     color: var(--t-muted);
+}
+.trade-account {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--t-fg);
+    white-space: nowrap;
+}
+.trade-account-wrap {
+    white-space: nowrap;
+}
+.trade-account-wrap a {
+    color: inherit;
+    text-decoration: none;
+}
+.trade-account-wrap a:hover {
+    text-decoration: underline;
+}
+.trade-account-you {
+    color: var(--t-muted);
+}
+/* In the dock there is no header: the page's first line is its own places (which market). */
+.trade-first {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+    min-height: 32px;
 }
 .trade-grow {
     flex: 1;
@@ -136,7 +183,96 @@ span.trade-market {
     height: 204px;
 }
 #trades.trade-list {
-    height: 168px;
+    height: 300px;
+}
+.trade-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 12px;
+    margin: 12px 0;
+}
+.trade-pool {
+    margin-bottom: 0;
+}
+.trade-chart-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+.trade-chart {
+    display: block;
+    width: 100%;
+    height: 290px;
+    touch-action: pan-y;
+}
+.trade-chart-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    margin-bottom: 6px;
+}
+.trade-pill {
+    font: inherit;
+    font-size: 12px;
+    color: var(--t-fg);
+    background: transparent;
+    border: 1px solid var(--t-border);
+    border-radius: 999px;
+    padding: 3px 10px;
+    min-height: 26px;
+    cursor: pointer;
+}
+.trade-pill.on {
+    background: var(--t-soft);
+    font-weight: 600;
+}
+.trade-pill:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.trade-legend {
+    color: var(--t-muted);
+    font-size: 12px;
+}
+.trade-legend i {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    margin: 0 3px 0 8px;
+}
+.trade-legend i:first-child {
+    margin-left: 0;
+}
+.trade-legend .buy {
+    background: var(--c-green);
+}
+.trade-legend .sell {
+    background: var(--c-red);
+}
+.trade-legend .pool {
+    background: var(--c-pool);
+}
+.trade-row-4 {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) 62px;
+}
+.trade-time {
+    text-align: right;
+    color: var(--t-muted);
+    font-size: 12px;
+}
+@media (max-width: 760px) {
+    .trade-top {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .trade-chart {
+        height: 230px;
+    }
+    #trades.trade-list {
+        height: 168px;
+    }
 }
 .trade-row {
     display: grid;
