@@ -951,7 +951,7 @@ class TestUiEvents(unittest.TestCase):
             with a.log() as f:
                 return f.read().count(no_room)
         def transaction(actions):
-            return Transaction(a.get_tapos(timeout=30),
+            return Transaction(a.get_tapos(),
                                actions=[Action('alice', EMITTER, method, data) for method, data in actions],
                                claims=[])
         async def crowd(listener, count, each, action, most):

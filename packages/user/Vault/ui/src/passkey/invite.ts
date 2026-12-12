@@ -20,6 +20,8 @@
 // the invite service's gets nothing and is told nothing.
 import { sha256 } from "@noble/hashes/sha256";
 
+// (This one module of the shared library, from its source, as common-lib.ts takes the key format: it imports nothing.)
+import { fetchHead, sequencedTapos } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { toB64Url } from "../enter/transport";
 import { signDigest } from "./account-keys";
 import type { FinaliseCode, Outcome } from "./signup";
@@ -114,13 +116,24 @@ const postForBytes = async (path: string, json: unknown): Promise<Uint8Array> =>
  * `account`'s first transaction: it accepts the token of its gift and takes
  * the gift, signed with its active key. Packed, in base64url. The node's
  * own routes on this host do the packing; the digest is signed here.
+ *
+ * IT IS SEQUENCED (gofractally/psibase#2512). Its first action's sender is
+ * the NEW ACCOUNT, which exists by now (the opener created it and said so
+ * before this is asked for) and has sent nothing: its last sequence is 0,
+ * and its keys are in this window and nowhere else, so no other
+ * transaction of it can take the sequence. The sequence is the head
+ * block's time in seconds; this computer's clock is not read. Nothing is
+ * asked of the person here (the passkey was used before; the active key is
+ * in hand), but the signed bytes are not sent from here: they go back to
+ * the opener's window, which sends them when it gets to it. A sequenced
+ * transaction is good for 120 blocks after the head it was made against,
+ * so that hand-over cannot outlast it, as the ten seconds of the other
+ * mode could.
  */
 export const signedClaim = async (account: string, actions: ClaimAction[], activePublicHex: string, activeSecret: Uint8Array): Promise<string> => {
-    const tapos: unknown = await fetch("/common/tapos/head", { cache: "no-store" }).then((r) => (r.ok ? r.json() : undefined));
-    const { refBlockIndex, refBlockSuffix } = (tapos ?? {}) as { refBlockIndex?: unknown; refBlockSuffix?: unknown };
-    if (typeof refBlockIndex !== "number" || typeof refBlockSuffix !== "number") throw new Error("the network did not say where its chain is");
+    const { sequence: _sequence, ...tapos } = sequencedTapos(await fetchHead(), account);
     const transaction = {
-        tapos: { refBlockIndex, refBlockSuffix, flags: 0, expiration: new Date(Date.now() + 60_000).toISOString().replace(/\.\d+Z$/, "Z") },
+        tapos,
         actions: actions.map(({ method, rawData }) => ({ sender: account, service: "tokens", method, rawData })),
         claims: [{ service: "verify-k1", rawData: activePublicHex }],
     };

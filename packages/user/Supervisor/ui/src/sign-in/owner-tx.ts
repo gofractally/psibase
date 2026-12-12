@@ -8,6 +8,8 @@
 // store.
 import { sha256 } from "@noble/hashes/sha256";
 
+// (This one module of the shared library, from its source: it imports nothing, and the sign-in pages take nothing else with it.)
+import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
 import { bytesToHex, hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
 import { requireInBlock } from "./push-reply";
@@ -53,10 +55,41 @@ export interface TxSigner {
     sign(digest: Uint8Array): string | Promise<string>;
 }
 
+/** The chain's last sequence of `account` (`Accounts::getAccount(account).txSequence`); undefined if it cannot be read. */
+const chainSequence = async (net: { siblingOrigin: (service: string) => string; token: string }, account: string): Promise<number | undefined> => {
+    try {
+        const res = await fetch(`${net.siblingOrigin("accounts")}/graphql`, {
+            method: "POST",
+            headers: { "Content-Type": "application/graphql", ...(net.token ? { Authorization: `Bearer ${net.token}` } : {}) },
+            body: `query { getAccount(accountName: "${account}") { txSequence } }`,
+            cache: "no-store",
+        });
+        const last = ((await res.json()) as { data?: { getAccount?: { txSequence?: unknown } | null } }).data?.getAccount?.txSequence;
+        return typeof last === "number" ? last : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
 /**
  * Signs `actions` as `account` and submits them. Returns once the
  * transaction has been applied; throws with the network's reason if it was
  * refused.
+ *
+ * THE TRANSACTION IS SEQUENCED (gofractally/psibase#2512): a person
+ * confirms it (the owner key signs after a passkey prompt, an imported key
+ * after it is typed), and that can take longer than the ten seconds a
+ * transaction with an expiration may have. Its sequence is the head
+ * block's time in seconds, or one above the last this page signed for the
+ * first action's sender; it is good for 120 blocks after the head it was
+ * made against. This computer's clock is not read.
+ *
+ * If the node refuses it because the account's sequence is not below its
+ * own, a transaction of the account signed somewhere else was applied
+ * first. This one was not: these bytes left this page once, and the answer
+ * to that push is the refusal. It is then signed again ONCE, with the
+ * sequence after the chain's last (`Accounts::getAccount`), and sent; if
+ * that is refused the same way, the person is told in a plain sentence.
  */
 export const pushSignedToBlock = async (
     net: { siblingOrigin: (service: string) => string; token: string },
@@ -78,39 +111,43 @@ export const pushSignedToBlock = async (
             ),
         })),
     );
-    const tapos = (await (await fetch("/common/tapos/head")).json()) as {
-        refBlockIndex: number;
-        refBlockSuffix: number;
-    };
-    const transaction = {
-        tapos: {
-            ...tapos,
-            flags: 0,
-            expiration: new Date(Date.now() + 30_000)
-                .toISOString()
-                .replace(/\.\d+Z$/, "Z"),
-        },
-        actions: packedActions,
-        claims: [{ service: signer.verifier, rawData: signer.claimHex }],
-    };
-    const packed = await postForBytes("/common/pack/Transaction", transaction);
-    const proof = await signer.sign(sha256(packed));
-    const signed = await postForBytes("/common/pack/SignedTransaction", {
-        transaction,
-        proofs: [proof],
-    });
-    const res = await fetch(
-        `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
-        {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/octet-stream",
-                Accept: "application/json",
+    // The account the sequence is of: the sender of the first action.
+    const first = packedActions[0].sender;
+    for (let signing = 0; ; ++signing) {
+        const { sequence: _sequence, ...tapos } = sequencedTapos(await fetchHead(), first);
+        const transaction = {
+            tapos,
+            actions: packedActions,
+            claims: [{ service: signer.verifier, rawData: signer.claimHex }],
+        };
+        const packed = await postForBytes("/common/pack/Transaction", transaction);
+        const proof = await signer.sign(sha256(packed));
+        const signed = await postForBytes("/common/pack/SignedTransaction", {
+            transaction,
+            proofs: [proof],
+        });
+        const res = await fetch(
+            `${net.siblingOrigin("transact")}/push_transaction?wait_for=block`,
+            {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/octet-stream",
+                    Accept: "application/json",
+                },
+                body: new Blob([signed.buffer as ArrayBuffer]),
             },
-            body: new Blob([signed.buffer as ArrayBuffer]),
-        },
-    );
-    await requireInBlock(res);
+        );
+        try {
+            await requireInBlock(res);
+            return;
+        } catch (e) {
+            if (!(e instanceof Error) || !isSequenceRefusal(e.message)) throw e;
+            // The next one signed for the account is above the chain's last.
+            const last = await chainSequence(net, first);
+            if (last !== undefined) raiseSequence(first, last);
+            if (signing > 0) throw new Error(signedElsewhereText(first));
+        }
+    }
 };
 
 /** `pushSignedToBlock` with the account's owner key, which signs in the vault. */

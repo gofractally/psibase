@@ -657,8 +657,9 @@ const cannotUse = (how: string) =>
  * plugin's transaction, and only here: after its signature was made (and
  * dropped: see supervisor.ts `checkOutgoing`). The words say so.
  * OUTSIDE THE COMPARISON, and why: the tapos (the signer's: a reference
- * block and an expiration; the legacy `transact` plugin gives a
- * transaction with evidence at least 120 s); WHICH key the user's account
+ * block, and the account's next sequence or an expiration; the legacy
+ * `transact` plugin signs a page's transaction sequenced, good for 120
+ * blocks: gofractally/psibase#2512); WHICH key the user's account
  * has (the key store's and the chain's matter: this compares the claim
  * with the key that signed, not with a key read from the chain); and the
  * hash the signature is over (the chain's verify service checks the

@@ -16,7 +16,9 @@
 #include <services/system/Transact.hpp>
 #include <psibase/verifier.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
 
 #include <fcntl.h>
 
@@ -519,6 +521,27 @@ void psibase::TestChain::fillTapos(Transaction& t, uint32_t expire_sec) const
    auto [index, suffix]   = SystemService::headTapos();
    t.tapos.refBlockIndex  = index;
    t.tapos.refBlockSuffix = suffix;
+}
+
+void psibase::TestChain::fillTaposSequenced(Transaction& t, uint32_t sequence) const
+{
+   ScopedSelectChain s{id};
+   t.tapos.expiration     = TimePointSec{Seconds{sequence}};
+   t.tapos.flags         |= Tapos::sequenced_flag;
+   auto [index, suffix]   = SystemService::headTapos();
+   t.tapos.refBlockIndex  = index;
+   t.tapos.refBlockSuffix = suffix;
+}
+
+uint32_t psibase::TestChain::nextSequence(AccountNumber account)
+{
+   constexpr std::int64_t most = std::numeric_limits<uint32_t>::max();
+   const std::int64_t     time =
+       status ? std::chrono::floor<Seconds>(status->current.time).time_since_epoch().count() : 0;
+   const auto fromBlock = static_cast<uint32_t>(std::clamp<std::int64_t>(time, 1, most));
+   auto&      last      = sequences[account];
+   last                 = std::max(fromBlock, last == most ? last : last + 1);
+   return last;
 }
 
 psibase::Transaction psibase::TestChain::makeTransaction(std::vector<Action>&& actions,

@@ -148,7 +148,7 @@ api_lock = threading.Lock()
 
 def packed_push(node, name):
     with api_lock:
-        tapos = node.get_tapos(timeout=40)
+        tapos = node.get_tapos()
         trx = Transaction(tapos, actions=[Action('root', 'accounts', 'newAccount',
                                                  {'name': name, 'authService': 'auth-any', 'mode': 2})], claims=[])
         return node.pack_signed_transaction(trx, [])

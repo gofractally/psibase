@@ -737,6 +737,14 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
 impl World {
     /// A session of `account` with Favor: a login signed with its key
     /// (none: an account anybody may act for), exchanged for a token.
+    ///
+    /// A LOGIN IS NOT A TRANSACTION OF EITHER MODE (gofractally/psibase#2512):
+    /// it is never broadcast, transact's `/login` reads its expiration
+    /// against the node's clock (not a block's time) and takes one up to
+    /// 600 seconds ahead. So this is the clock, as `Chain::login` has it,
+    /// and each login gets its own second so that no two are the same bytes
+    /// ("Login already used"). Everything this file sends to the CHAIN goes
+    /// through `push`, which fills the header with the tester's `fill_tapos`.
     fn session(&self, account: AccountNumber, key: Option<&Key>) -> String {
         static LOGINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = LOGINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 500;

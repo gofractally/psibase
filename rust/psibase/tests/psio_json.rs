@@ -337,11 +337,17 @@ fn a_table_row() {
         accountNum: account("alice"),
         authService: account("auth-sig"),
         authSequence: 3,
+        txSequence: 5,
     };
-    pinned(&row, r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3}"#);
+    pinned(
+        &row,
+        r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5}"#,
+    );
     assert_eq!(
-        reread::<Account>(r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3"}"#),
-        r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3}"#
+        reread::<Account>(
+            r#"{"accountNum":"alice","authService":"auth-sig","authSequence":"3","txSequence":5}"#
+        ),
+        r#"{"accountNum":"alice","authService":"auth-sig","authSequence":3,"txSequence":5}"#
     );
 
     // A row with a digest and a time: a staged transaction's header.

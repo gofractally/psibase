@@ -79,14 +79,16 @@ class Line(delta_join_live.Live):
 
     def push(self, node, case, number, limit):
         """One transfer pushed to `node`; True if the node answered that it
-        is in a block within `limit` seconds, else why not."""
+        is in a block within `limit` seconds, else why not. (The transfer
+        lives at most 8 seconds after the node's head block, whatever the
+        limit: gofractally/psibase#2512.)"""
         import psinode
         api = node.api()
         own = lambda account: {"trustee": account, "beneficiary": account, "kind": 0, "tag": ""}
         action = psinode.Action('alice', 'tokens', 'transfer', {
             "token_id": 1, "from": own('alice'), "to": own('bob'), "amount": {"value": 1},
             "memo": "line %s %03d." % (case, number), "data": "", "flags": 0, "terms": 0})
-        packed = api.pack_signed_transaction(psinode.Transaction(api.get_tapos(timeout=limit), actions=[action], claims=[]), [])
+        packed = api.pack_signed_transaction(psinode.Transaction(api.get_tapos(timeout=min(limit, 8)), actions=[action], claims=[]), [])
         try:
             status, body = unix_request(node.socket, 'POST', '/push_transaction?wait_for=block', host='transact.psibase.localhost',
                                         body=bytes(packed), content_type='application/octet-stream', timeout=limit + 3)

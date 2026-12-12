@@ -39,7 +39,7 @@ class TestBlockReply(unittest.TestCase):
                 # anywhere in the block interval
                 time.sleep(random.uniform(0, 1))
                 name = 'inblock%s%s' % (which[0], chr(ord('a') + i))
-                packed = node.pack_signed_transaction(Transaction(node.get_tapos(timeout=30), actions=[
+                packed = node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
                     Action('root', 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 2})],
                     claims=[]), [])
                 if node is a:

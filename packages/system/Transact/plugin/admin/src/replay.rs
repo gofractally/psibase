@@ -1,0 +1,107 @@
+//! Replay protection as this signer applies it (gofractally/psibase#2512):
+//! which of the two modes a transaction is signed in, the sequence of a
+//! sequenced one, and which of the node's refusals say that the sequence
+//! was used. Nothing here calls the host: `types.rs` reads the head and
+//! keeps the memory, `lib.rs` decides what the person is told.
+
+/// A sequence may be at most this far above the block's time in seconds
+/// (`SystemService::maxSequenceAhead`).
+pub const MAX_SEQUENCE_AHEAD: i64 = 3600;
+
+/// The sequence to sign: `max(the head block's time in seconds, the last
+/// one signed for the account + 1)`.
+///
+/// `last_signed` is this browser's memory. One that the chain could not
+/// hold is not believed: no block accepts a sequence more than
+/// `MAX_SEQUENCE_AHEAD` above its time, and time does not go back, so the
+/// account's last sequence is never further above the head than that. A
+/// memory above it is of another chain that was served from this address
+/// (a test chain started again), and is dropped.
+pub fn next_sequence(head_seconds: i64, last_signed: Option<u32>) -> u32 {
+    let from_head = head_seconds.clamp(1, u32::MAX as i64) as u32;
+    match last_signed {
+        Some(last) if (last as i64) <= head_seconds + MAX_SEQUENCE_AHEAD => {
+            from_head.max(last.saturating_add(1))
+        }
+        _ => from_head,
+    }
+}
+
+/// Whether the node's words say that a sequenced transaction's sequence is
+/// not above its account's last: Accounts' refusal of a trial (HTTP 500,
+/// `txSequenceUsed`), and RTransact's two answers for one that was waiting
+/// (PUSH-LEVELS.md).
+pub fn is_sequence_refusal(text: &str) -> bool {
+    text.contains("is not above the last of ")
+        || text.contains("or another of its account with the same sequence, was applied")
+        || text.contains("A later transaction of this account was applied")
+}
+
+/// SEQUENCED where the first action is sent by the account this browser is
+/// signed in as: a person's account, whose key may ask before it signs,
+/// and that can take longer than the ten seconds of the other mode. HASH
+/// otherwise: the first action's sender was set by a plugin (the invite
+/// plugin's sender hook: the account every invited visitor sends from) or
+/// nobody is signed in. Such an account is sent from by many at once, who
+/// know nothing of each other's sequences; its transaction is signed by a
+/// key this frame holds, at once.
+pub fn sequenced(first_sender: &str, signed_in: Option<&str>) -> bool {
+    signed_in == Some(first_sender)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sequence_is_the_heads_time_or_one_above_the_last_signed() {
+        assert_eq!(next_sequence(1_800_000_000, None), 1_800_000_000);
+        assert_eq!(next_sequence(1_800_000_000, Some(0)), 1_800_000_000);
+        assert_eq!(next_sequence(1_800_000_000, Some(1_799_999_990)), 1_800_000_000);
+        // A burst within one second of the head runs ahead of it.
+        assert_eq!(next_sequence(1_800_000_000, Some(1_800_000_000)), 1_800_000_001);
+        assert_eq!(next_sequence(1_800_000_000, Some(1_800_000_007)), 1_800_000_008);
+        // Up to what the chain could hold.
+        assert_eq!(next_sequence(1_800_000_000, Some(1_800_003_600)), 1_800_003_601);
+        // Never 0: the chain accepts no sequence that is not above 0.
+        assert_eq!(next_sequence(0, None), 1);
+        assert_eq!(next_sequence(-5, None), 1);
+    }
+
+    #[test]
+    fn a_memory_the_chain_could_not_hold_is_dropped() {
+        // Another chain at this address, whose clock was ahead.
+        assert_eq!(next_sequence(1_800_000_000, Some(1_800_003_601)), 1_800_000_000);
+        assert_eq!(next_sequence(1_800_000_000, Some(u32::MAX)), 1_800_000_000);
+    }
+
+    #[test]
+    fn the_nodes_three_refusals_for_a_used_sequence_are_known() {
+        assert!(is_sequence_refusal(
+            "Http request error: transaction sequence 1800000000 is not above the last of alice, 1800000000: this or a later transaction of the account was applied"
+        ));
+        assert!(is_sequence_refusal(
+            "This transaction, or another of its account with the same sequence, was applied."
+        ));
+        assert!(is_sequence_refusal(
+            "A later transaction of this account was applied; sign it again."
+        ));
+        // Not these: nothing is signed again for them.
+        assert!(!is_sequence_refusal("transaction has expired"));
+        assert!(!is_sequence_refusal(
+            "transaction's reference block is more than 120 blocks old"
+        ));
+        assert!(!is_sequence_refusal("Insufficient token balance"));
+        assert!(!is_sequence_refusal(
+            "transaction sequence is more than 3600 above the block's time in seconds"
+        ));
+    }
+
+    #[test]
+    fn the_signed_in_account_signs_sequenced_and_a_hooked_sender_hash() {
+        assert!(sequenced("alice", Some("alice")));
+        // The invite plugin's sender: every invited visitor sends from it.
+        assert!(!sequenced("invited-sys", Some("alice")));
+        assert!(!sequenced("invited-sys", None));
+    }
+}

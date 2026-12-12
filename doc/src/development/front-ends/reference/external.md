@@ -31,12 +31,10 @@ const baseUrl = 'http://psibase.localhost:8080';
 
 try {
     const transaction = {
-        tapos: {
-            ...await getTaposForHeadBlock(baseUrl),
-            // expire after 10 seconds (the expiration is in whole seconds)
-            expiration: new Date(Math.floor(Date.now() / 1000) * 1000 + 10000),
-            flags: 0,
-        },
+        // The whole header: the head as the reference block, and an
+        // expiration 8 seconds after the HEAD BLOCK'S time (not this
+        // computer's clock). Sign and push at once.
+        tapos: await getTaposForHeadBlock(baseUrl),
         actions: [
             {
                 sender: "sue",          // account requesting action

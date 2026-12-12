@@ -430,6 +430,11 @@ namespace LocalService
    ///   valid_seconds}}`.
    /// - `POST /create {name, owner: {key, seq}, active: {key, seq}}`:
    ///   `{transaction, valid_seconds}`, the signed creation transaction.
+   ///   It expires `valid_seconds` (8) after the time of the node's head
+   ///   block, the most the chain accepts of a signer
+   ///   (gofractally/psibase#2512): send it at once. One that is refused
+   ///   as expired made no account; ask again for the same name, which is
+   ///   still held, for a transaction signed anew.
    /// - `GET /list/<locator>`: `{blob, version}`, or 404. No session.
    /// - `PUT /list/<locator> {blob, key, version, sig}`: stores an account
    ///   list. Needs the guest session of `key`. The first identity to write
@@ -441,7 +446,8 @@ namespace LocalService
    ///   seq}}`: with a recovery grant for `account`, `{transaction,
    ///   valid_seconds}`: a transaction signed by the sponsor that calls
    ///   auth-sig's confirm, reject, endPause or unfreezeWith. The grant is
-   ///   used up.
+   ///   used up. The transaction expires as `/create`'s does: send it at
+   ///   once.
    /// - `GET /`, `/name`, `/how.js`, `/name.js`, `/common.js`,
    ///   `/signup.css`: the service's own pages (`ui/src`), which are part
    ///   of its code. They ask only this host. The pages come with
@@ -493,7 +499,8 @@ namespace LocalService
    ///   `*`). This service has the sponsor sign the creation
    ///   transaction and hands it to the node itself (RTransact::submit).
    ///   The answer is 200 `application/x-ndjson`, one JSON object to a
-   ///   line, sent when the account exists or after 30 seconds. The last
+   ///   line, sent when the account exists or after 18 seconds (the life
+   ///   of the transaction and ten more). The last
    ///   line is `{"created":true,"account":name}` or `{"error":text,
    ///   "code":code}` with a code of: `name-taken`, `name-invalid`,
    ///   `ticket-unknown`, `ticket-expired`, `not-verified`, `closed`,

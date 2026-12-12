@@ -110,6 +110,9 @@ const BLOCK_SUB: u32 = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Head {
     pub block: u32,
+    /// The block's time, in whole seconds (rounded down): what a
+    /// transaction's sequence is counted from (gofractally/psibase#2512).
+    pub time: i64,
     pub ref_block_suffix: u32,
     pub ref_block_index: u8,
 }
@@ -133,9 +136,12 @@ fn head_of(data: &[u8]) -> Option<Head> {
     let header = data.len().checked_sub(FIXED).filter(|h| *h <= 4)?;
     let fields = &data[header..];
     let block = u32::from_le_bytes(fields.get(0..4)?.try_into().ok()?);
+    // (Microseconds since 1970.)
+    let time = i64::from_le_bytes(fields.get(4..12)?.try_into().ok()?);
     let id = fields.get(24..56)?;
     Some(Head {
         block,
+        time: time.div_euclid(1_000_000),
         ref_block_suffix: u32::from_le_bytes(id[28..32].try_into().ok()?),
         ref_block_index: (block & 0x7f) as u8,
     })
@@ -406,7 +412,8 @@ mod tests {
     fn the_head_is_read_from_a_block_event() {
         let mut data = vec![88u8];
         data.extend(300u32.to_le_bytes());
-        data.extend(0i64.to_le_bytes());
+        // 2027-01-15T08:00:00.750000Z, in microseconds
+        data.extend(1_799_999_200_750_000i64.to_le_bytes());
         data.extend(0u64.to_le_bytes());
         data.extend(290u32.to_le_bytes());
         let mut id = [0u8; 32];
@@ -414,7 +421,7 @@ mod tests {
         data.extend(id);
         data.extend([0u8; 32]);
         let head = head_of(&data).unwrap();
-        assert_eq!(head, Head { block: 300, ref_block_suffix: 0xdeadbeef, ref_block_index: (300 & 0x7f) as u8 });
+        assert_eq!(head, Head { block: 300, time: 1_799_999_200, ref_block_suffix: 0xdeadbeef, ref_block_index: (300 & 0x7f) as u8 });
     }
 
     /// The record as the node declares it (services/local/XEvents.hpp):

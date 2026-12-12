@@ -74,7 +74,7 @@ import { NOTED, takeIntent } from "./intent";
 import { forgetAccountKey, keepsAccountKey } from "../keystore";
 import { peekOtk, put, putFor, putOwnLogin, takeFor } from "../transit";
 import { sealedGrantFor } from "../enter/make-grant";
-import { LOGIN_SECONDS, type FinaliseCode, type Outcome, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
+import { LOGIN_SECONDS, type FinaliseCode, type Outcome, createAccount, finalise, finaliseAddress, isTicket, signedLogin } from "./signup";
 import { type Channel, inviteAddress, inviteOrigin, openChannel, readClaim, readOutcome, signedClaim } from "./invite";
 import { carried } from "./held";
 import { activeKeyOf, holdAndDescribe, keepActiveKey, openVaultWith, publicKeys } from "./ops";
@@ -609,13 +609,17 @@ const signUp = async (via?: Channel) => {
             $("said-box").hidden = false;
         });
     };
-    let outcome = await ask({ name: account, owner: keys.owner, active: keys.active });
+    // (A lost connection: the ticket alone asks where the sign-up stands. A creation the network did not confirm in
+    // time: the service signs anew only when it is asked, so it is asked once more before the visitor is told
+    // anything: signup.ts `createAccount`. With a gift invite the asking is the invite page's, and is left as it was.)
+    const make = (again: boolean) =>
+        createAccount(
+            () => ask({ name: account, owner: keys.owner, active: keys.active }),
+            () => ask({}),
+            { again: again && !via, onAgain: () => console.info("The network did not confirm the account in time; it is asked once more.") },
+        );
+    let outcome = await make(true);
     for (;;) {
-        // (A lost connection: the ticket alone asks where the sign-up stands.)
-        for (let i = 0; !outcome.created && outcome.code === "unreachable" && i < 3; ++i) {
-            await new Promise((r) => setTimeout(r, 1500));
-            outcome = await ask({});
-        }
         if (outcome.created) break;
         const code = outcome.code;
         const again = code === "not-confirmed" || code === "unreachable";
@@ -642,7 +646,7 @@ const signUp = async (via?: Channel) => {
             await dropPasskey(credentialId);
             return backWith(code);
         }
-        outcome = await ask({ name: account, owner: keys.owner, active: keys.active });
+        outcome = await make(false);
     }
 
     // The account exists, with this passkey's keys: the vault is its own.

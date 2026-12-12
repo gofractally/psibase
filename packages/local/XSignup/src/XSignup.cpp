@@ -31,9 +31,16 @@ namespace
    constexpr auto supervisor     = AccountNumber{"supervisor"};
    constexpr auto signInPage     = "/sign-in.html";
    constexpr auto authRequestTtl = std::chrono::minutes(10);
-   // How long a signed creation transaction stays valid, and how long the
-   // chosen name is held for it.
-   constexpr std::uint32_t creationSeconds = 45;
+   // How long a signed creation transaction stays valid, counted from the
+   // time of the head block it was signed at (x-keys; the chain's time, not
+   // this computer's clock): the most a signer may give a transaction that
+   // is not sequenced, since the chain accepts an expiration at most
+   // `hashWindow` after the time of the block that takes it
+   // (gofractally/psibase#2512). The browser sends the transaction at once.
+   // One that waited longer is refused as expired and makes no account: the
+   // browser asks again for the same name, which is still held for it, and
+   // is given a transaction signed anew.
+   constexpr auto creationSeconds = static_cast<std::uint32_t>(hashSignAhead.count());
    constexpr auto          devProvider     = "dev";
    constexpr auto          devProviderLabel = "Development sign-in (no identity check)";
    // How long a recovery grant lasts once a provider sign-in has earned it
@@ -65,14 +72,16 @@ namespace
    constexpr auto ticketTtl = std::chrono::minutes(60);
    // One guest session keeps this many tickets; the oldest goes first.
    constexpr std::size_t maxTicketsPerGuest = 8;
-   // How long the creation transaction of a finalise stays valid. The node
-   // pushes it itself, at once, so it needs far less than `creationSeconds`.
-   constexpr std::uint32_t finaliseSeconds = 20;
+   // How long the creation transaction of a finalise stays valid, counted
+   // as `creationSeconds` is. The node pushes it itself, at once; it is
+   // given all a signer may give, for a chain whose next block is slow.
+   constexpr auto finaliseSeconds = static_cast<std::uint32_t>(hashSignAhead.count());
    // How long a creation is awaited, and so how long a finalise request is
    // held: the name is held for the ticket that long as well. It leaves ten
    // seconds after the transaction has expired, so that when the wait ends
-   // without an account there will be none from that transaction.
-   constexpr auto finaliseAwait = std::chrono::seconds(30);
+   // without an account there will be none from that transaction. The
+   // ticket lives on: the page's next finalise signs a new transaction.
+   constexpr auto finaliseAwait = std::chrono::seconds(finaliseSeconds + 10);
    // Held finalise requests are looked at this often.
    constexpr auto finalisePollInterval = std::chrono::milliseconds(500);
    // The most finalise requests held at once. One more is answered
@@ -1794,8 +1803,8 @@ namespace
          // time is up: a timer's callback cannot set the next timer (x-timer
          // is not entered again while it runs one). The looks serve every
          // waiting request, so only those past the last one arranged are
-         // added: at most 61 for a request, and none for one that comes
-         // right after another.
+         // added: at most 37 for a request (`finaliseAwait` in looks, and
+         // one), and none for one that comes right after another.
          auto pollTable = XSignup{}.open<SignupFinalisePollTable>();
          auto poll      = pollTable.get({}).value_or(SignupFinalisePoll{});
          auto last      = now + finaliseAwait + finalisePollInterval;

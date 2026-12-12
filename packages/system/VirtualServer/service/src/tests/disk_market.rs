@@ -513,6 +513,9 @@ fn own_rows(chain: &Chain) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
 
 struct Measured {
     written: Vec<&'static str>,
+    /// What the first one's record came to on the system's account: its
+    /// row in transact's table less the expired rows it removed.
+    record: i64,
     cpu_ns: Vec<u64>,
     disk_cost: i64,
 }
@@ -521,17 +524,19 @@ struct Measured {
 /// says which of this service's rows the first one wrote and how long
 /// each ran.
 fn measure(chain: &Chain, times: usize, mut make: impl FnMut(usize) -> Vec<Action>) -> Measured {
-    let mut measured = Measured { written: vec![], cpu_ns: vec![], disk_cost: 0 };
+    let mut measured = Measured { written: vec![], record: 0, cpu_ns: vec![], disk_cost: 0 };
     for i in 0..times {
         let actions = make(i);
         // (After the block's start, which writes the surge row itself.)
         chain.start_block();
         let before = own_rows(chain);
+        let records = super::helpers::records(chain);
         let ran = super::disk::try_run_in_block(chain, actions);
         assert!(ran.trace.error.is_none(), "{:?}", ran.trace.error_text());
         if i == 0 {
             // (Read after the transaction and before the block ends.)
             measured.disk_cost = ran.disk();
+            measured.record = records.net_of_one(chain);
         }
         let after = own_rows(chain);
         if i == 0 {
@@ -634,12 +639,18 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
     line("Frees a row its payer did not pay for", "start: account. Settlement: capacity pricing", &t_other);
 
     // What must hold whatever the machine: which rows are written. EVERY
-    // billed transaction writes three rows of this service, as it did
-    // before disk reservations: the curve's (the system's own bytes: the
-    // record of the transaction), the fees owed, and the payer's one row,
-    // which holds its fuel and its disk. DISK ADDS NO ROW: the pool and
-    // the surge figures are in the curve's row.
+    // billed transaction writes the fees owed and the payer's one row,
+    // which holds its fuel and its disk, as it did before disk
+    // reservations; and the curve's, for the bytes that move it. A
+    // transaction that moves no bytes of its own moves the curve by the
+    // system's: the record of the transaction, which is its row in
+    // transact's table less the expired rows it removed
+    // (gofractally/psibase#2512). With exactly one removed that is
+    // nothing, and the curve's row is not written; `record` says which it
+    // was. DISK ADDS NO ROW: the pool and the surge figures are in the
+    // curve's row.
     const EVERY: [&str; 3] = ["capacity pricing", "fees owed", "account"];
+    const NO_NET: [&str; 2] = ["fees owed", "account"];
     for (name, measured) in [
         ("plain", &t_plain),
         ("holder", &t_holder),
@@ -650,7 +661,17 @@ fn what_a_transaction_pays_in_overhead(chain: Chain) -> Result<(), psibase::Erro
         ("free", &t_free),
         ("other", &t_other),
     ] {
-        assert_eq!(measured.written, EVERY, "{name}");
+        // (Those that move nothing of their own in the curve's row. Not
+        // "accrued", whose redeemed bytes come out of the pool, nor
+        // "reserved", whose new row is bytes in use: both are figures of
+        // that row.)
+        let no_net_of_its_own = ["plain", "holder", "in place"].contains(&name);
+        println!("OVERHEAD {name}: its record came to {}, rows written {:?}", measured.record, measured.written);
+        if no_net_of_its_own && measured.record == 0 {
+            assert_eq!(measured.written, NO_NET, "{name}");
+        } else {
+            assert_eq!(measured.written, EVERY, "{name}: its record came to {}", measured.record);
+        }
     }
     assert_eq!((t_plain.disk_cost, t_holder.disk_cost, t_reserved.disk_cost, t_free.disk_cost, t_other.disk_cost), (0, 0, 0, 0, 0));
     assert!(t_market.disk_cost > 0);

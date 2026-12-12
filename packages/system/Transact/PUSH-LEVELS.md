@@ -126,7 +126,7 @@ trial ended).
 |---|---|---|---|
 | `trial_failed` | `speculative` | `id`, `head`, `trace`, `error`, `events` | the trial run or a signature check failed. Answered at once under `speculative`, `block` and `final`. Nothing is queued. |
 | `failed` | `block` | `id`, `trace`, `error` | the trial passed and the transaction failed when this node applied it in a block (`onTrx` with an error). `trace` is the block's. It is in no block. Under `speculative` the caller was already answered and is not told. |
-| `expired` | `block` | `id`, `error` | its expiration passed (by the time of an irreversible block) and it is in no block. This bounds every wait. |
+| `expired` | `block` | `id`, `error` | its expiration passed (by the time of an irreversible block) and it is in no block. This bounds every wait. A sequenced transaction (gofractally/psibase#2512) has no expiration: it is `expired` when an irreversible block is more than 120 blocks after its reference block, and, at the end of the block that makes it so, when a transaction of its account with the same or a later sequence is applied (`error` then says "A later transaction of this account was applied; sign it again."). |
 
 ### Outcomes from the node (status 503, `application/json`)
 
@@ -164,6 +164,26 @@ that answer, and it has no `head` and no `trace`. A push that arrives after
 the transaction was applied and before its block is published is told the
 same when that block is published. No push is held for a transaction that
 its node can know is in the chain.
+
+That is the answer for a transaction that is not sequenced: its row in the
+chain says that it, and no other, was applied. Of a **sequenced**
+transaction (gofractally/psibase#2512) the chain keeps only its account's
+last sequence, so a node without the record knows that the sequence is
+used, by this transaction or by another of the account, and says that, as
+soon:
+
+* a push to such a node is refused before anything is kept for it: status
+  500, `transaction sequence S is not above the last of <account>, L: this
+  or a later transaction of the account was applied`;
+* a push that arrives after the transaction was applied and before its
+  block is published joins the wait, and is answered when that block is
+  published: `expired`, level `block`, and `error` is "This transaction, or
+  another of its account with the same sequence, was applied." (or "A later
+  transaction of this account was applied; sign it again." when the
+  account's last sequence is above its own).
+
+Which of the two it was is in the account's `applied` events, and on a node
+that has the record.
 
 ### What is NOT an outcome
 

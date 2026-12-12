@@ -133,18 +133,14 @@ fn account_names(accounts: &[psibase::AccountNumber]) -> String {
         .join(", ")
 }
 
+// Hash mode (gofractally/psibase#2512): the tapos is read just before each
+// burst and the expiration is that head's time + 8 seconds.
 fn build_transaction(
     actions: Vec<psibase::Action>,
-    ref_block: &psibase::TaposRefBlock,
+    ref_block: &psibase::HeadTapos,
 ) -> psibase::Transaction {
-    let expiration = psibase::TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(3)).unwrap();
     psibase::Transaction {
-        tapos: psibase::Tapos {
-            expiration,
-            refBlockSuffix: ref_block.ref_block_suffix,
-            flags: 0,
-            refBlockIndex: ref_block.ref_block_index,
-        },
+        tapos: ref_block.hash_tapos(),
         actions,
         claims: vec![],
     }
@@ -153,7 +149,7 @@ fn build_transaction(
 async fn push_setup(
     args: &Args,
     new_accounts: &[psibase::AccountNumber],
-    ref_block: &psibase::TaposRefBlock,
+    ref_block: &psibase::HeadTapos,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -216,7 +212,7 @@ async fn transfer_impl(
     accounts: &[psibase::AccountNumber],
     token_id: u32,
     counter: &AtomicI32,
-    ref_block: &psibase::TaposRefBlock,
+    ref_block: &psibase::HeadTapos,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
 ) -> Result<(), anyhow::Error> {
@@ -262,7 +258,7 @@ async fn transfer(
     accounts: &[psibase::AccountNumber],
     token_id: u32,
     counter: &AtomicI32,
-    ref_block: &psibase::TaposRefBlock,
+    ref_block: &psibase::HeadTapos,
     repeat: bool,
     client: &reqwest::Client,
     afmt: &ActionFormatter<'_, HttpSchemaFetcher<'_>>,
