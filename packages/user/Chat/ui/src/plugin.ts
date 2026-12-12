@@ -1,0 +1,268 @@
+// Chat's client plugin, as this page calls it, and NOTHING ELSE this page
+// talks to. The page is a view of it: every read and every command is one
+// of these methods, and what is shown is read again when one of these
+// events says it changed.
+//
+// THIS IS THE ONE FILE that knows the plugin's signatures: they are those
+// of the plugin's own `../../client-plugin/api/src/lib.rs` (and of
+// ../../DESIGN.md, "The client plugin's API", which that file follows). A
+// changed method, record or event is a change here, and where the compiler
+// then points. The carriers' half of the API (`rtc_*`, `intro_*`,
+// `call_sdp`) is in ./rtc/types.ts: the components never call it.
+//
+// How a value is spelled in JSON: a record's members as the Rust names them
+// (snake case), a connection's own members in camel case (`pageInfo`),
+// bytes as hex text (a conversation, a message, a call: 16 bytes, 32 hex
+// digits), a 64-bit integer that does not fit a number as text, an absent
+// optional as `null`. Arguments are an object by parameter name.
+import type { ClientPluginState } from "@psibase/common-lib";
+
+import type { CallMethods, RtcEvents, RtcMethods } from "@/rtc/types";
+
+// ------------------------------------------------------------- connections
+
+/** Which page: `first` (+ `after`) or `last` (+ `before`). Cursors are the plugin's. */
+export type Page = {
+    first: number | null;
+    after: string | null;
+    last: number | null;
+    before: string | null;
+};
+
+export type PageInfo = {
+    hasNextPage: boolean;
+    hasPreviousPage: boolean;
+    /** Empty for a page with no rows. */
+    startCursor: string;
+    endCursor: string;
+};
+
+export type Edge<T> = { node: T; cursor: string };
+
+export type Connection<T> = {
+    edges: Edge<T>[];
+    pageInfo: PageInfo;
+};
+
+export const first = (n: number, after: string | null = null): Page => ({ first: n, after, last: null, before: null });
+export const last = (n: number, before: string | null = null): Page => ({ first: null, after: null, last: n, before });
+
+// ----------------------------------------------------------------- records
+
+/** Hex text of 16 bytes: a conversation, a message, a call. */
+export type Hex = string;
+/** Milliseconds since 1970: a number, or text where the plugin's u64 did not fit one. */
+export type Ms = number | string;
+
+export type Status = {
+    /** Who is signed in; "": nobody. */
+    user: string;
+    /** The plugin has the account's chat seed (`unlock`). */
+    unlocked: boolean;
+    /** The chain's key row for the account holds exactly the keys of that seed. */
+    published: boolean;
+    /** The chain has a key row for the account with OTHER keys than this seed's. Nothing is published over it except by `publish_keys`, which the person asks for. */
+    mismatch: boolean;
+    /** The version of the chain's key row for the account; 0: it has none. */
+    key_version: number;
+    /** This device's id; "" before the first `unlock`. */
+    device: Hex | "";
+    introducer: "provider" | "chain" | "none";
+    /** Work that waits for a transaction (mails to acknowledge, receipts and messages to send): not 0 means `sync` has something to do. */
+    pending: number;
+};
+
+export type ConvLine = {
+    conv: Hex;
+    group: boolean;
+    /** The other account of a conversation of two; null for a group. */
+    peer: string | null;
+    title: string;
+    last_text: string;
+    last_at_ms: Ms;
+    last_from: string | null;
+    unread: number;
+    /** From somebody who is neither a contact nor accepted: shown under Requests. */
+    request: boolean;
+    safety_changed: boolean;
+    online: boolean;
+    /** Something of mine waits for the other side to come online. */
+    waiting: boolean;
+};
+
+export type Member = {
+    account: string;
+    /** The name the account gave itself in Profiles; "" where none. */
+    name: string;
+    /** My own name for the account in Contacts; "" where none. */
+    nickname: string;
+    avatar: string;
+    online: boolean;
+};
+
+export type ConvInfo = {
+    conv: Hex;
+    group: boolean;
+    title: string;
+    /** A group's admin; null for a conversation of two. */
+    admin: string | null;
+    members: Member[];
+    request: boolean;
+    safety_changed: boolean;
+    draft: string;
+    /** A group the user is no longer a member of: nothing can be sent. */
+    left: boolean;
+};
+
+export type MessageKind = "text" | "missed" | "group" | "safety";
+export type MessageState = "sending" | "waiting" | "sent" | "delivered" | "read" | "failed";
+
+export type Reaction = { emoji: string; by: string[] };
+export type AttachmentLine = { index: number; name: string; mime: string; size: number };
+
+export type MessageLine = {
+    id: Hex;
+    from: string;
+    mine: boolean;
+    sent_ms: Ms;
+    kind: MessageKind;
+    text: string;
+    reply_to: Hex | null;
+    reply_preview: string | null;
+    reactions: Reaction[];
+    attachments: AttachmentLine[];
+    state: MessageState;
+    /**
+     * A word about the line (the plugin's api, `kind`, `group_note`, `state`):
+     *   kind "group":  what was done: "created" | "added" | "removed" | "left" | "renamed"; `from` did it, and `text`
+     *                  is what it was done to (the group's name, or the accounts, separated by spaces);
+     *   kind "missed": "video" or "voice";
+     *   kind "safety": the keys of `from` changed;
+     *   state "failed" or "waiting": why, in the plugin's (or the host's) words.
+     * A message of somebody else's is always "sent".
+     */
+    note: string;
+};
+
+export type Person = {
+    account: string;
+    nickname: string;
+    name: string;
+    avatar: string;
+    has_chat_key: boolean;
+};
+
+export type OutAttachment = { name: string; mime: string; bytes: Hex };
+
+export type CallState = "ringing-out" | "ringing-in" | "connecting" | "active" | "ended";
+export type CallLine = {
+    call: Hex;
+    conv: Hex;
+    from: string;
+    video: boolean;
+    state: CallState;
+    reason: string;
+    /** Every peer's binding of the call to its chat key verified: the only thing "verified" is ever said from. */
+    verified: boolean;
+    peers: { account: string; cid: string; verified: boolean }[];
+};
+
+// ----------------------------------------------------------------- methods
+
+type In<A extends object, R> = { args: A; result: R };
+type OnConv = { conv: Hex };
+
+export type Methods = {
+    status: In<Record<string, never>, Status>;
+    /** Whether the account has NO chat keys on the chain: a view that finds no seed file then makes a seed. (A key row and no seed file: the seed is on another device, or lost.) */
+    make_seed_needed: In<Record<string, never>, boolean>;
+    /** The account's 32-byte chat seed, which the view opened with the vault. Kept by the plugin in memory only. */
+    unlock: In<{ seed: Hex }, Status>;
+    /** `setKeys`: one transaction. Where the row holds other keys (`mismatch`) this is the person's "use this device's key". Refused if another device set the row meanwhile. */
+    publish_keys: In<Record<string, never>, Status>;
+    /**
+     * THE ACCOUNT'S FILE `apps/chat/identity` (the chat seed, as the vault sealed it), read and written through
+     * the Files app's plugin by this app's own (packages/user/Supervisor/DOCK-APPS.md, section 11): a page has no
+     * other way to an account's files. A write is one transaction; Files asks the person once whether Chat may
+     * keep files for the account.
+     */
+    settings_read: In<Record<string, never>, Hex | null>;
+    settings_write: In<{ bytes: Hex }, null>;
+    /**
+     * Does the work that waits for a transaction (`Status.pending`), in one: a view calls it when it hears
+     * `sync_wanted` (a plugin acting on an event cannot submit; a page's call can). How many transactions it made.
+     */
+    sync: In<Record<string, never>, number>;
+
+    conversations: In<{ page: Page }, Connection<ConvLine>>;
+    conversation: In<OnConv, ConvInfo>;
+    messages: In<OnConv & { page: Page }, Connection<MessageLine>>;
+    attachment: In<OnConv & { id: Hex; index: number }, Hex>;
+    /** The message's id. It is stored at once ("sending"); the call returns when its transaction was applied or refused (the line's `state` says which). */
+    send_text: In<OnConv & { text: string; reply_to: Hex | null; attachments: OutAttachment[] }, Hex>;
+    /** Tries a "failed" message again. */
+    retry: In<OnConv & { id: Hex }, null>;
+    react: In<OnConv & { target: Hex; emoji: string; on: boolean }, null>;
+    delete_for_me: In<OnConv & { id: Hex }, null>;
+    mark_read: In<OnConv, null>;
+    set_draft: In<OnConv & { text: string }, null>;
+    typing: In<OnConv & { on: boolean }, null>;
+
+    open_dm: In<{ account: string }, Hex>;
+    create_group: In<{ name: string; members: string[] }, Hex>;
+    add_members: In<OnConv & { members: string[] }, null>;
+    remove_members: In<OnConv & { members: string[] }, null>;
+    rename_group: In<OnConv & { name: string }, null>;
+    leave_group: In<OnConv, null>;
+
+    accept_request: In<OnConv, null>;
+    decline_request: In<OnConv, null>;
+    acknowledge_safety: In<OnConv, null>;
+
+    people: In<{ filter: string }, Person[]>;
+} & CallMethods &
+    RtcMethods;
+
+export type Events = {
+    /** Read that conversation's line and its thread again. An empty `conv`: the list of conversations. */
+    changed: { conv: Hex | "" };
+    /** Work waits for a transaction: call `sync()`. */
+    sync_wanted: Record<string, never>;
+    typing: { conv: Hex; account: string; on: boolean };
+    /** What `status()` answers changed: ask again. */
+    status: Record<string, never>;
+    call: CallLine;
+} & RtcEvents;
+
+export type EventName = keyof Events;
+
+// ------------------------------------------------------------- the plugin
+
+/** What the page has of the plugin: `clientPlugin<Methods, Events>()` of common-lib is one; the tests' fake another. */
+export interface ChatPlugin {
+    call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]>;
+    on<K extends EventName>(event: K, handler: (args: Events[K]) => void): () => void;
+    state(): ClientPluginState;
+    onState(handler: (state: ClientPluginState) => void): () => void;
+    onSession(handler: (state: ClientPluginState) => void): () => void;
+}
+
+/** What the plugin said when it refused, for the user. */
+export const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export const ms = (at: Ms): number => Number(at);
+
+// ------------------------------------------------------------------- bytes
+// (Bytes cross to the plugin as hex text: the supervisor packs them. Nothing here is a format of the app's.)
+
+export const toHex = (bytes: Uint8Array): Hex => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+
+export const fromHex = (hex: Hex): Uint8Array => {
+    if (hex.length % 2 || /[^0-9a-fA-F]/.test(hex)) throw new Error("not hex text");
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; ++i) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+    return out;
+};
+
+/** A conversation's id as an address may carry it: 32 hex digits. */
+export const isConv = (text: string | undefined): text is Hex => !!text && /^[0-9a-f]{32}$/.test(text);
