@@ -30,7 +30,7 @@
 
 use crate::db::{ConstRevisionPtr, Database, OwnedSession, WriterPtr};
 use crate::db_mode::DbMode;
-use crate::error::{check, Error, Result};
+use crate::error::{check, Cause, Error, Result};
 use crate::health::counters::CallbackKind;
 use crate::native_functions::NUM_EVENT_KINDS;
 use crate::prover::Prover;
@@ -1950,7 +1950,8 @@ impl BlockContext {
                 *self.deferral.borrow_mut() = Some(why.into());
                 return Err(Error::Deferred(why.into()));
             }
-            return Err(Error::msg(
+            return Err(Error::caused(
+                Cause::Limit,
                 "transaction exceeds the events a block may emit",
             ));
         }
@@ -2058,7 +2059,8 @@ impl BlockContext {
                 *self.deferral.borrow_mut() = Some(why.into());
                 return Err(Error::Deferred(why.into()));
             }
-            return Err(Error::msg(
+            return Err(Error::caused(
+                Cause::Limit,
                 "transaction exceeds the index requests a block may hold",
             ));
         }
@@ -2091,7 +2093,7 @@ impl BlockContext {
             let made = self.cannot_fail_count.get();
             let by_transaction = made - self.cannot_fail_tx_start.get();
             if by_transaction >= per_transaction {
-                return Err(Error::msg(format!(
+                return Err(Error::caused(Cause::Limit, format!(
                     "transaction exceeds maxCannotFailEventsPerTransaction ({per_transaction}): the index requests a transaction may make to the services that cannot fail"
                 )));
             }
@@ -2103,7 +2105,7 @@ impl BlockContext {
                     *self.deferral.borrow_mut() = Some(why.into());
                     return Err(Error::Deferred(why.into()));
                 }
-                return Err(Error::msg(format!(
+                return Err(Error::caused(Cause::Limit, format!(
                     "block exceeds maxCannotFailEventsPerBlock ({per_block}): the index requests a block may make to the services that cannot fail"
                 )));
             }

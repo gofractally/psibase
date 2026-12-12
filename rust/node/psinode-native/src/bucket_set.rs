@@ -6,7 +6,7 @@
 //! reused is objective (plan 2.6, "Handle allocation").
 
 use crate::db::KvResult;
-use crate::error::{check, Result};
+use crate::error::{check_as, Cause, Result};
 use psibase::DbId;
 
 /// C++ `KvMode`.
@@ -100,14 +100,14 @@ pub struct BucketSet {
 impl BucketSet {
     /// Reuses the lowest-numbered free slot, otherwise appends.
     pub fn open(&mut self, db: DbId, prefix: Vec<u8>, mode: KvMode, limit: u32) -> Result<KvHandle> {
-        check(mode != KvMode::None, "Invalid mode")?;
+        check_as(mode != KvMode::None, Cause::Refused, "Invalid mode")?;
         for (index, bucket) in self.buckets.iter_mut().enumerate() {
             if !bucket.is_open() {
                 *bucket = Bucket { db, prefix, mode };
                 return Ok(index as KvHandle);
             }
         }
-        check((self.buckets.len() as u64) < u64::from(limit), "Too many database handles")?;
+        check_as((self.buckets.len() as u64) < u64::from(limit), Cause::Limit, "Too many database handles")?;
         self.buckets.push(Bucket { db, prefix, mode });
         Ok((self.buckets.len() - 1) as KvHandle)
     }
@@ -131,7 +131,7 @@ impl BucketSet {
                 // side in unsigned arithmetic (a table never exceeds limit).
                 let remaining = src_iter.len() as u64;
                 let room = u64::from(limit).wrapping_sub(self.buckets.len() as u64);
-                check(remaining <= room, "Too many database handles")?;
+                check_as(remaining <= room, Cause::Limit, "Too many database handles")?;
                 for bucket in src_iter {
                     result.push(self.buckets.len() as KvHandle);
                     self.buckets.push(bucket);
@@ -148,9 +148,9 @@ impl BucketSet {
     /// Marks the slot free; its number is reused, its contents stay.
     pub fn close(&mut self, handle: KvHandle) -> Result<()> {
         let index = handle as usize;
-        check(
+        check_as(
             index < self.buckets.len() && self.buckets[index].mode != KvMode::None,
-            "Invalid bucket",
+            Cause::Refused, "Invalid bucket",
         )?;
         self.buckets[index].mode = KvMode::None;
         Ok(())
@@ -159,9 +159,9 @@ impl BucketSet {
     /// C++ `operator[]`.
     pub fn get(&self, handle: KvHandle) -> Result<&Bucket> {
         let index = handle as usize;
-        check(
+        check_as(
             index < self.buckets.len() && self.buckets[index].mode != KvMode::None,
-            "Invalid bucket",
+            Cause::Refused, "Invalid bucket",
         )?;
         Ok(&self.buckets[index])
     }

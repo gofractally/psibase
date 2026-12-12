@@ -48,6 +48,10 @@ struct Chain {
     _scratch: Scratch,
     system_context: Rc<SystemContext>,
     writer: WriterPtr,
+    /// The cause of the last run's failure: 0 the service's own abort,
+    /// otherwise the node's code (`causes` of host-api.json; a failure
+    /// whose place gave none is the node's, 12). `None`: it succeeded.
+    last_cause: Option<u32>,
     revision: ConstRevisionPtr,
 }
 
@@ -80,6 +84,7 @@ impl Chain {
             _scratch: scratch,
             system_context,
             writer,
+            last_cause: None,
             revision,
         };
         chain.genesis(debug, conformance)?;
@@ -196,6 +201,14 @@ impl Chain {
             },
         );
         let mut trace = tc.take_trace();
+        self.last_cause = match &result {
+            Ok(()) => None,
+            Err(e) => Some(match e.cause() {
+                Some(cause) => cause as u32,
+                None if tc.service_abort.get() => 0,
+                None => 12,
+            }),
+        };
         match result {
             Ok(()) => session.commit().unwrap(),
             Err(e) => {
@@ -246,12 +259,13 @@ fn every_case_ends_as_recorded() {
             "name": script["name"],
             "privileged": privileged,
             "data": data,
+            "cause": chain.last_cause,
             "error": error,
             "retval": hex(&trace.action_traces[0].raw_retval),
         }));
     }
     let text = serde_json::to_string_pretty(&serde_json::json!({
-        "what": "Scripts of the host API conformance service (rust/node/conformance: the operations are in the head of its src/lib.rs) and what a node answers for each: the action's return value, or the error it ends with. The chain is a genesis block with a transact that does nothing and the service as account conformcap; each script is the arguments of one action conformcap::run sent by conformcap, run as a transaction, in the order given on the one chain (a row a script wrote is there for the next); `privileged` says whether the service's code row has the privileged flag (and isVerify) for it. Written by the Rust node (PSIBASE_WRITE_VECTORS=1).",
+        "what": "Scripts of the host API conformance service (rust/node/conformance: the operations are in the head of its src/lib.rs) and what a node answers for each: the action's return value, or the error it ends with: `cause` is 0 for the service's own abort and otherwise the node's code (`causes` of host-api.json), and `error` is the text, which a release node does not hand out for a node cause. The chain is a genesis block with a transact that does nothing and the service as account conformcap; each script is the arguments of one action conformcap::run sent by conformcap, run as a transaction, in the order given on the one chain (a row a script wrote is there for the next); `privileged` says whether the service's code row has the privileged flag (and isVerify) for it. Written by the Rust node (PSIBASE_WRITE_VECTORS=1).",
         "cases": cases,
     }))
     .unwrap()
@@ -398,8 +412,8 @@ fn modes_and_local_checks() {
         // is never privileged there: the check "database access disabled
         // during proof verification" behind the privilege check cannot be
         // reached (NOTES.md).
-        ("verify: native", DbMode::verify(), open(2, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
-        ("verify: service", DbMode::verify(), open(0, 1), Some("service 'conformcap' aborted with message: service may not open databases")),
+        ("verify: native", DbMode::verify(), open(2, 1), Some("service may not open databases")),
+        ("verify: service", DbMode::verify(), open(0, 1), Some("service may not open databases")),
         ("verify: clockTimeGet", DbMode::verify(), script(&[(5, vec![U32(0)])]), Some("clockGetTime cannot be called in a deterministic context")),
         ("verify: emitEvent", DbMode::verify(), script(&[(29, vec![U32(0), Bytes(vec![1])])]), Some("events can only be emitted by a transaction")),
         ("rpc: read service", DbMode::rpc(), open(0, 1), None),

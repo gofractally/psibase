@@ -6,7 +6,7 @@
 //! The engine is `psizam::engine`; this is the chain policy on top of it.
 
 use crate::action_context::ActionContext;
-use crate::error::{check, Error, Result};
+use crate::error::{check_as, Cause, Error, Result};
 use crate::native_functions::{vm_options, NativeFunctions};
 use crate::transaction_context::TransactionContext;
 use psibase as nt;
@@ -61,9 +61,9 @@ fn get_code(tc: &TransactionContext, service: AccountNumber) -> Result<(CodeRow,
     // Use objective service
     let ca = database.kv_get::<CodeRow, _>(DbId::Native, &nt::code_key(service))?;
     let Some(mut ca) = ca else {
-        return Err(Error::msg(format!("unknown service account: {service}")));
+        return Err(Error::caused(Cause::Code, format!("unknown service account: {service}")));
     };
-    check(ca.codeHash != [0u8; 32], "service account has no code")?;
+    check_as(ca.codeHash != [0u8; 32], Cause::Code, "service account has no code")?;
     ca.flags &= CodeRow::CHAIN_SERVICE_FLAGS;
     Ok((ca, DbId::Native))
 }
@@ -82,29 +82,29 @@ impl ExecutionContext {
         // still exist, so that a node with the module cached and one
         // without agree.
         let code_key = nt::code_by_hash_key(&code.codeHash, code.vmType, code.vmVersion);
-        check(
+        check_as(
             database.kv_contains(db, &psio::to_key(&code_key))?,
-            "service code record is missing",
+            Cause::Code, "service code record is missing",
         )?;
-        check(code.vmType == 0, "vmType is not 0")?;
+        check_as(code.vmType == 0, Cause::Code, "vmType is not 0")?;
         // The version a service was deployed under selects the execution
         // policy its code keeps until it is next deployed.
-        check(
+        check_as(
             psizam::admission::FloatProfile::of_vm_version(code.vmVersion).is_some(),
-            "vmVersion is not supported",
+            Cause::Code, "vmVersion is not supported",
         )?;
         if tc.db_mode.get().verify_only {
-            check(
+            check_as(
                 code.flags & CodeRow::IS_VERIFY != 0,
-                &format!("service account {service} cannot be used in verify mode"),
+                Cause::Refused, &format!("service account {service} cannot be used in verify mode"),
             )?;
             // Ignore all other flags
             code.flags &= CodeRow::IS_VERIFY;
         }
-        check(
+        check_as(
             u64::from(options.max_stack_bytes) * NATIVE_BYTES_PER_BUDGET
                 <= SERVICE_NATIVE_STACK_BYTES,
-            "max_stack_bytes is larger than the wasmtime engine's native stack allows",
+            Cause::Node, "max_stack_bytes is larger than the wasmtime engine's native stack allows",
         )?;
 
         let vm_options = vm_options(options);
@@ -116,7 +116,7 @@ impl ExecutionContext {
                 if cache.defers() {
                     // This thread does not stop to load a module (plan
                     // T32): the run goes to a thread that does.
-                    return Err(Error::msg(crate::vm_engine::MODULE_ELSEWHERE));
+                    return Err(Error::caused(Cause::Node, crate::vm_engine::MODULE_ELSEWHERE));
                 }
                 // Loading or compiling the code is not billed to the
                 // transaction (no watchdog here). The limits may have
@@ -128,7 +128,7 @@ impl ExecutionContext {
                     .unbilled(|| cache.obtain(&key, &vm_options, Scope::Local, || -> Result<Vec<u8>> {
                         let row = database.kv_get::<CodeByHashRow, _>(db, &code_key)?;
                         let Some(row) = row else {
-                            return Err(Error::msg("service code record is missing"));
+                            return Err(Error::caused(Cause::Code, "service code record is missing"));
                         };
                         // TransactionContext::codeNotCompiled: whether this
                         // run compiles here, waits or does not go on is the
@@ -138,7 +138,7 @@ impl ExecutionContext {
                     }))
                     .map_err(|e| match e {
                         ObtainError::Code(error) => error,
-                        other => Error::msg(other.to_string()),
+                        other => Error::caused(Cause::Code, other.to_string()),
                     })?;
                 cache.add(&key, &compiled);
                 // (measured: a thread that is the writer of the node-local
@@ -245,7 +245,7 @@ impl ExecutionContext {
                 // one here. No service does this; refuse it.
                 return (
                     ac,
-                    Err(Error::msg(
+                    Err(Error::caused(Cause::Code, 
                         "service was called while it was being initialized",
                     )),
                 );
@@ -390,7 +390,7 @@ impl ExecutionContext {
         {
             (
                 ac,
-                Err(Error::msg(
+                Err(Error::caused(Cause::Refused, 
                     "on-chain service cannot sudo when calling a node-local service",
                 )),
             )
@@ -434,13 +434,14 @@ fn no_alloc() -> psizam::engine::CallError {
 
 /// What `psibase_alloc` returned does not lie inside the instance's memory.
 fn out_of_gas() -> psizam::engine::CallError {
-    psizam::engine::CallError::Host(psizam::engine::HostError::msg("the event is out of gas"))
+    psizam::engine::CallError::Host(psizam::engine::HostError::new(Error::caused(Cause::Gas, "the event is out of gas")))
 }
 
 fn outside_memory() -> psizam::engine::CallError {
-    psizam::engine::CallError::Host(psizam::engine::HostError::msg(
+    psizam::engine::CallError::Host(psizam::engine::HostError::new(Error::caused(
+        Cause::Alloc,
         "psibase_alloc returned a range outside the memory",
-    ))
+    )))
 }
 
 /// Copies `bytes` to `ptr` of an instance's memory, which must hold them.

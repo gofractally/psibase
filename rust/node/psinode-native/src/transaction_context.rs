@@ -13,7 +13,7 @@ use crate::action_context::ActionContext;
 use crate::block_context::BlockContext;
 use crate::bucket_set::{call_flags, Bucket};
 use crate::db_mode::DbMode;
-use crate::error::{check, Error, Result};
+use crate::error::{Cause, check, check_as, Error, Result};
 use crate::execution_context::{ExecutionContext, CALLER_SUDO};
 use crate::native_functions::vm_options;
 use crate::socket::SocketAutoCloseSet;
@@ -258,7 +258,7 @@ impl TransactionContext {
             const CAUSE: &str = "a service went on after it was told of an abort";
             // A developer (a trace is kept) also sees where it began
             let first = self.first_abort.borrow();
-            return Err(Error::msg(match (&*first, self.tracing) {
+            return Err(Error::caused(Cause::Refused, match (&*first, self.tracing) {
                 (Some(first), true) => format!("{CAUSE}: {first}"),
                 _ => CAUSE.to_string(),
             }));
@@ -273,7 +273,7 @@ impl TransactionContext {
     pub fn enter_call(&self) -> Result<CallOpen<'_>> {
         let limit = self.config.borrow().call_depth_limit();
         if self.call_depth.get() >= limit {
-            return Err(Error::msg(format!(
+            return Err(Error::caused(Cause::Stack, format!(
                 "call depth exceeded: at most {limit} nested calls"
             )));
         }
@@ -298,11 +298,11 @@ impl TransactionContext {
         let limit = if alt { self.imp.alt_service_limit.get() } else { self.imp.service_limit.get() };
         if called.len() >= limit as usize {
             if !alt && self.imp.service_limit_is_chains.get() {
-                return Err(Error::msg(format!(
+                return Err(Error::caused(Cause::Limit, format!(
                     "service limit exceeded: at most {limit} services in one transaction"
                 )));
             }
-            return Err(Error::msg("exceeded maximum number of running services"));
+            return Err(Error::caused(Cause::Node, "exceeded maximum number of running services"));
         }
         called.insert(service);
         Ok(())
@@ -679,7 +679,7 @@ impl TransactionContext {
             if !allowed {
                 return (
                     crate::action_context::empty_action_trace(),
-                    Err(Error::msg(refusal)),
+                    Err(Error::caused(Cause::Refused, refusal)),
                 );
             }
         }
@@ -914,9 +914,9 @@ impl TransactionContext {
         // is not forbidden to run more than one: instances would then
         // outnumber the names counted.
         let memories = self.block_context.system_context.execution_memories;
-        check(
+        check_as(
             self.imp.execution_contexts.borrow().len() < memories,
-            "exceeded maximum number of running services",
+            Cause::Node, "exceeded maximum number of running services",
         )?;
         if self.imp.execution_contexts.borrow().len() + self.imp.alt_exec_contexts.borrow().len()
             >= memories
@@ -935,7 +935,7 @@ impl TransactionContext {
             {
                 self.clear_alt_execution_contexts();
             } else {
-                return Err(Error::msg("exceeded maximum number of running services"));
+                return Err(Error::caused(Cause::Node, "exceeded maximum number of running services"));
             }
         }
         let options = self.imp.wasm_config.borrow().vmOptions.clone();
@@ -984,7 +984,7 @@ impl TransactionContext {
         };
         psizam::admission::admit_with(code, &options, vm_version, scope)
             .map(|_| ())
-            .map_err(|refusal| Error::msg(refusal.to_string()))
+            .map_err(|refusal| Error::caused(Cause::Code, refusal.to_string()))
     }
 
     /// Rust only: compiles the module of code that is about to be stored
@@ -1010,7 +1010,7 @@ impl TransactionContext {
             .obtain(&key, &options, Scope::Local, || -> Result<Vec<u8>> { Ok(code.to_vec()) })
             .map_err(|e| match e {
                 psizam::engine::ObtainError::Code(error) => error,
-                other => Error::msg(other.to_string()),
+                other => Error::caused(Cause::Code, other.to_string()),
             })?;
         cache.add(&key, &compiled);
         Ok(())
