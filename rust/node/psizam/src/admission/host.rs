@@ -34,39 +34,34 @@ const fn env(name: &'static str, params: &'static [u8], results: &'static [u8]) 
 /// `PSIBASE_NATIVE_HOST_FUNCTIONS`: what a service on chain may import. A
 /// consensus rule: a change here changes which code every node accepts.
 pub const HOST_FUNCTIONS: &[HostFunction] = &[
-    env("getResult", &[I32, I32, I32], &[I32]),
-    env("getKey", &[I32, I32], &[I32]),
+    env("getResult", &[I32, I32, I32], &[I64]),
     env("writeConsole", &[I32, I32], &[]),
     env("abortMessage", &[I32, I32], &[]),
     env("clockTimeGet", &[I32, I32], &[I32]),
     env("getRandom", &[I32, I32], &[]),
     env("setMaxCpuTime", &[I64], &[]),
-    env("getCurrentAction", &[], &[I32]),
-    env("call", &[I32, I32, I64], &[I32]),
+    env("call", &[I64, I64, I64, I32, I32, I64, I32, I32], &[I64]),
     env("setRetval", &[I32, I32], &[]),
     env("kvOpen", &[I32, I32, I32, I32], &[I32]),
     env("kvOpenAt", &[I32, I32, I32, I32], &[I32]),
     env("kvClose", &[I32], &[]),
     env("exportHandles", &[I32, I32], &[]),
-    env("importHandles", &[], &[I32]),
-    env("kvPut", &[I32, I32, I32, I32, I32], &[]),
+    env("importHandles", &[I32, I32], &[I64]),
+    env("kvPut", &[I32, I32, I32, I32, I32, I32], &[I64]),
     env("kvRemove", &[I32, I32, I32], &[]),
-    env("kvGet", &[I32, I32, I32], &[I32]),
-    env("kvGreaterEqual", &[I32, I32, I32, I32], &[I32]),
-    env("kvLessThan", &[I32, I32, I32, I32], &[I32]),
-    env("kvMax", &[I32, I32, I32], &[I32]),
-    env("kvGetStorageUsage", &[], &[I32]),
+    env("kvRemoveRange", &[I32, I32, I32, I32, I32, I32, I32], &[I64]),
+    env("kvGet", &[I32, I32, I32, I32, I32, I32], &[I64]),
+    env("kvScan", &[I32, I32, I32, I32, I32, I32, I32, I32, I32, I32], &[I64]),
+    env("kvGetStorageUsage", &[I32, I32], &[I64]),
     env("checkoutSubjective", &[], &[]),
     env("commitSubjective", &[], &[I32]),
     env("abortSubjective", &[], &[]),
     env("socketOpen", &[I32, I32], &[I32]),
     env("socketSend", &[I32, I32, I32, I32], &[I32]),
     env("socketSetFlags", &[I32, I32, I32], &[I32]),
-    env("readFile", &[I32, I32], &[I32]),
+    env("readFile", &[I32, I32, I32, I32], &[I64]),
     env("emitEvent", &[I32, I32, I32], &[]),
-    // Every service, in every kind of run.
     env("sha256", &[I32, I32, I32], &[]),
-    // Index threads (`psinode-native/INDEX-THREADS.md`).
     env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
     env("indexSetRoot", &[I32, I32], &[]),
     env("indexGasStated", &[], &[I64]),
@@ -78,12 +73,17 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("fileAppend", &[I32, I32, I32, I32], &[I32]),
     env("fileCommit", &[I32, I32, I32, I32], &[I32]),
     env("fileRemove", &[I32, I32, I32], &[I32]),
-    env("fileSize", &[I32, I32, I32], &[I32]),
-    env("fileRead", &[I32, I32, I64, I32], &[I32]),
+    env("fileSize", &[I32, I32, I32], &[I64]),
+    env("fileRead", &[I32, I32, I64, I32, I32], &[I64]),
     env("socketSubscribe", &[I32, I32, I32], &[I32]),
     env("eventsRegion", &[I32, I32], &[I32]),
     env("eventsWait", &[I32, I32, I32], &[I32]),
 ];
+
+/// The one function of [`HOST_FUNCTIONS`] that a service on a chain may
+/// import only when the chain's debug status is set (a node-local service
+/// always may): `doc/consensus/host-api.md`, section 6.
+pub const DEBUG_HOST_FUNCTION: &str = "writeConsole";
 
 /// The functions the node calls a service through, as the module exports
 /// them: each is the index, in the function index space (imported functions
