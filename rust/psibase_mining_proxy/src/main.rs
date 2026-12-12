@@ -26,7 +26,7 @@ mod tests;
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
 use mining_core::{hex, Hash, Proof};
-use psibase::{AccountNumber, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction};
+use psibase::{AccountNumber, ServiceWrapper, SignedTransaction, Tapos, Transaction};
 use reqwest::Url;
 use rpc::{Chain, Rpc, Work};
 use serde_json::Value;
@@ -85,19 +85,29 @@ impl Node {
         Ok(reply["data"].clone())
     }
 
+    /// The header of a transaction signed now: HASH mode
+    /// (gofractally/psibase#2512). The proxy is software that signs and
+    /// sends at once, with a key it holds: the transaction expires eight
+    /// seconds after the HEAD BLOCK'S time, read with the reference block
+    /// in one answer of the node. This computer's clock is not read.
     async fn tapos(&self) -> anyhow::Result<Tapos> {
-        let url = self.root.join("common/tapos/head")?;
-        let head: Value = self.client.get(url).send().await?.json().await?;
-        let now = TimePointSec::now().map_err(|_| anyhow!("the clock is before 1970"))?;
-        Ok(Tapos {
-            expiration: now + psibase::Seconds::from_ticks(30),
-            refBlockSuffix: head["refBlockSuffix"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u32,
-            refBlockIndex: head["refBlockIndex"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u8,
-            ..Default::default()
-        })
+        psibase::get_hash_tapos(&self.root, self.client.clone()).await
     }
 
+    /// Signs `action` against the node's head and sends it. Signed again,
+    /// once, if the node says the expiration is outside its window (the
+    /// head moved on between the reading and the push).
+    ///
+    /// MANY PER SECOND FOR ONE ACCOUNT are fine in this mode: nothing is
+    /// counted per account. What tells two transactions apart is their
+    /// bytes: every `submit` carries its own proof. Two `note`s signed
+    /// against one head are the same transaction; the second is refused as
+    /// a duplicate, which is what a second note of the same block is.
     async fn push(&self, action: psibase::Action) -> anyhow::Result<()> {
+        psibase::with_one_resign(|| self.push_once(action.clone())).await
+    }
+
+    async fn push_once(&self, action: psibase::Action) -> anyhow::Result<()> {
         let claims = self.key.iter().map(|key| key.get_claim()).collect();
         let packed = psio::to_pssz(&Transaction { tapos: self.tapos().await?, actions: vec![action], claims });
         let proofs = self.key.iter().map(|key| key.sign(&packed).into()).collect();
