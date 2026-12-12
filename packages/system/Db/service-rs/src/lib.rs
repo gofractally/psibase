@@ -90,8 +90,13 @@ pub mod service {
     }
 
     #[action]
-    fn open(db: DbId, prefix: Vec<u8>, mode: u8) -> u32 {
+    fn open(db: u32, prefix: Vec<u8>, mode: u8) -> u32 {
         let sender = get_sender();
+        // (the number as the caller gave it: one that is no database is
+        // refused here, by its number)
+        let Some(db) = DbId::from_u32(db) else {
+            abort_message(&format!("{} cannot open db {}", sender, db))
+        };
         match db {
             DbId::Service | DbId::WriteOnly => {
                 if is_write(mode) {

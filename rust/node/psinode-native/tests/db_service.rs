@@ -139,6 +139,10 @@ impl Chain {
     }
 
     fn open(&mut self, sender: &str, db: DbId, prefix: &[u8], mode: u8) -> Result<Vec<u8>, String> {
+        self.open_number(sender, db as u32, prefix, mode)
+    }
+
+    fn open_number(&mut self, sender: &str, db: u32, prefix: &[u8], mode: u8) -> Result<Vec<u8>, String> {
         self.act(
             DbMode::transaction(),
             Action {
@@ -274,6 +278,10 @@ fn the_rules_of_open_and_their_texts() {
         (DbId::Temporary, "temporary"),
     ] {
         refused(chain.open("root", db, &[], 1), &format!("root cannot open db {name}"));
+    }
+    // a number that is no database
+    for db in [6u32, 16, 20, 63, 69, 100, u32::MAX] {
+        refused(chain.open_number("root", db, &[], 1), &format!("root cannot open db {db}"));
     }
 }
 
