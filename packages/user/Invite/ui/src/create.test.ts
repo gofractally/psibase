@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HeadTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { type Bytes, NOT_IN_TIME, type Node, type Sent, type Unsigned, isTimeRefusal, sendFresh } from "./create";
+import { type Bytes, NOT_IN_TIME, type Node, type Sent, type Unsigned, isTimeRefusal, refusalOf, sendFresh } from "./create";
 
 const ACTION = { sender: "cred-sys", service: "invite", method: "newAccount", rawData: "00" };
 const CLAIM = { service: "verify-r1", rawData: "aa" };
@@ -95,8 +95,20 @@ describe("a refusal of the header's time", () => {
         expect(isTimeRefusal("duplicate transaction")).toBe(false);
     });
 
-    for (const refusal of [TOO_EARLY, EXPIRED]) {
-        it(`reads the head again and signs again once: "${refusal.slice(0, 40)}"`, async () => {
+    it("is read from a reply that is an error status: the node refuses such a transaction before it tries it", () => {
+        // (What the node of this rule answers the page that signed its clock + 60 s: status 500, this text.)
+        const said = `service 'transact' aborted with message: ${TOO_EARLY}`;
+        expect(refusalOf(500, said)).toBe(said);
+        expect(isTimeRefusal(refusalOf(500, said))).toBe(true);
+        expect(isTimeRefusal(refusalOf(500, "service 'transact' aborted with message: transaction has expired"))).toBe(true);
+        expect(refusalOf(500, "service 'transact' aborted with message: something else")).toBe("unreachable");
+        expect(refusalOf(502, "")).toBe("unreachable");
+        expect(refusalOf(401, said)).toBe("closed");
+        expect(refusalOf(403, "")).toBe("closed");
+    });
+
+    for (const refusal of [TOO_EARLY, EXPIRED, `service 'transact' aborted with message: ${TOO_EARLY}`]) {
+        it(`reads the head again and signs again once: "${refusal.slice(0, 60)}"`, async () => {
             const clock = { time: "2027-01-15T08:00:00.000000Z", blockNum: 100 };
             const { node, log, signed } = nodeOf(clock, [{ ok: false, why: refusal }, { ok: true }]);
             const send = node.send;

@@ -25,7 +25,7 @@
 // of the record: every word of it is set as text.
 // (This one module of the shared library, from its source: it imports nothing.)
 import { fetchHead } from "../../../CommonApi/common/packages/common-lib/src/tapos";
-import { NOT_IN_TIME, type Node, sendFresh } from "./create";
+import { NOT_IN_TIME, type Node, refusalOf, sendFresh } from "./create";
 import { identiconElement } from "./identicon";
 import { fromB64url, open, sign, toHex } from "./link";
 
@@ -89,7 +89,7 @@ const send = async (transaction: Uint8Array<ArrayBuffer>): Promise<{ ok: true } 
     } catch {
         return { ok: false, why: "unreachable" };
     }
-    if (!reply.ok) return { ok: false, why: reply.status === 401 || reply.status === 403 ? "closed" : "unreachable" };
+    if (!reply.ok) return { ok: false, why: refusalOf(reply.status, await reply.text().catch(() => "")) };
     const said = (await reply.json().catch(() => ({}))) as { outcome?: string; error?: string | null };
     return said.outcome === "ok" ? { ok: true } : { ok: false, why: said.error || "refused" };
 };
