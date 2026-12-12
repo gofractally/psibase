@@ -271,6 +271,8 @@ pub struct Host {
     serving: u64,
     /// What Contacts' plugin resolves: text -> account. None: it refuses.
     pub contacts: Option<BTreeMap<String, String>>,
+    /// How often Contacts' plugin was asked.
+    pub contacts_asked: usize,
     /// What Profiles' plugin says: account -> display name. None: it refuses.
     pub profiles: Option<BTreeMap<String, String>>,
     /// The account's files of this app.
@@ -297,6 +299,7 @@ impl Host {
             parked: Vec::new(),
             serving: 0,
             contacts: Some(BTreeMap::new()),
+            contacts_asked: 0,
             profiles: Some(BTreeMap::new()),
             files: BTreeMap::new(),
             next: 10,
@@ -358,6 +361,7 @@ impl Host {
                     }
                     "contacts" => {
                         assert_eq!(envelope.method, "resolve");
+                        self.contacts_asked += 1;
                         let (text,): (String,) = psio::from_pssz(&envelope.body).unwrap();
                         match &self.contacts {
                             Some(book) => broker::reply(plugin, id, OK, psio::to_pssz(&book.get(&text).cloned())),

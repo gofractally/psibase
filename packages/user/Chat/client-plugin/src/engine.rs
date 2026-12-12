@@ -81,6 +81,9 @@ pub struct Core {
     /// What Profiles said of an account, and when.
     pub names: BTreeMap<String, (String, String, u64)>,
     pub profiles_refused_at: u64,
+    /// Contacts refused to look a name up (the user has not let Chat ask, or was asked and put it off):
+    /// it is not asked again by this instance. Each question to it is a sheet of Contacts' over the page.
+    pub contacts_refused: bool,
     /// Transactions this instance made that were applied.
     pub transactions: u32,
 }

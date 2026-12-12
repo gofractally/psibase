@@ -196,4 +196,10 @@ fn people_are_those_the_user_talks_to_what_contacts_resolves_and_the_account_typ
     alice.on(|host| (host.contacts, host.profiles) = (None, None));
     let own: Vec<Person> = alice.call("people", ("bo".to_string(),));
     assert_eq!(own.iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["bob"]);
+    // ASKED ONCE: each question Contacts must put to the user is a sheet over the page, and a search asks at
+    // every key. After the refusal this instance of the plugin does not ask Contacts again.
+    let asked = alice.on(|host| host.contacts_asked);
+    let typed: Vec<Person> = alice.call("people", ("carol".to_string(),));
+    assert_eq!(typed.iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["carol"], "the exact name is still found");
+    assert_eq!(alice.on(|host| host.contacts_asked), asked, "Contacts was asked again after it refused");
 }

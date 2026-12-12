@@ -758,7 +758,21 @@ impl ApiHandler for Chat {
             // one of the user's nicknames): Contacts decides whether Chat
             // may ask, and asks the user, once, in its own view. Whatever
             // it refuses with, the list is what Chat itself knows.
-            let resolved = contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE)).resolve(filter.clone()).await.ok().flatten();
+            // ASKED ONCE: in the dock a question Contacts must put to the
+            // user is a sheet of Contacts' over this page, and `people` is
+            // called at every key of a search; after one refusal this
+            // instance does not ask again (the next start of Chat does).
+            let resolved = if with(|core| core.contacts_refused) {
+                None
+            } else {
+                match contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE)).resolve(filter.clone()).await {
+                    Ok(resolved) => resolved,
+                    Err(_) => {
+                        with(|core| core.contacts_refused = true);
+                        None
+                    }
+                }
+            };
             // And the account of exactly that name, if it turns out to have a chat key.
             let typed = account(&filter).ok().map(|_| filter.clone());
             for (candidate, exists) in [(resolved, true), (typed, false)] {
