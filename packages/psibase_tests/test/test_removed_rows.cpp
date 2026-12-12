@@ -251,5 +251,43 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
                : "kvGreaterEqual of an empty table, the next service put AND removed k rows",
            ns);
    }
+
+   // Taking from one end n times in one block: each take is the search for
+   // the first (or last) row and its removal, so the n-th steps over n - 1
+   // removals. In one transaction, and each take in a transaction of its own.
+   const std::vector<std::uint32_t> takes{100, 1'000, 10'000};
+   std::printf("\nns for one take (the search for the row at one end, and its removal),"
+               " n takes in ONE block\n");
+   std::printf("%-88s %10s %10s %10s\n", "n =", "100", "1000", "10000");
+   for (bool each : {false, true})
+      for (std::uint8_t how : {RemovedRows::greaterEqual, RemovedRows::max})
+      {
+         std::printf("%-88s", (std::string(how == RemovedRows::greaterEqual
+                                               ? "the first row (kvGreaterEqual)"
+                                               : "the last row (kvMax)") +
+                               (each ? ", each take its own transaction" : ", one transaction"))
+                                  .c_str());
+         for (std::uint32_t n : takes)
+         {
+            const auto    table = tables();
+            std::uint64_t ns    = 0;
+            std::uint32_t found = RemovedRows::noRow;
+            t.finishBlock();
+            t.setAutoBlockStart(false);
+            t.startBlock();
+            for (std::uint32_t i = 0; i != (each ? n : 1); ++i)
+            {
+               const auto got = service.take(table, how, each ? 1 : n, i).returnVal();
+               ns += got.ns;
+               found = got.found;
+            }
+            t.finishBlock();
+            t.setAutoBlockStart(true);
+            INFO(name(how) << ", " << n << " takes" << (each ? ", each a transaction" : ""));
+            CHECK(found == (how == RemovedRows::greaterEqual ? n - 1 : rows - n));
+            std::printf(" %10.0f", static_cast<double>(ns) / n);
+         }
+         std::printf("\n");
+      }
    std::fflush(stdout);
 }

@@ -99,4 +99,40 @@ RemovedRows::Timed RemovedRows::timed(std::uint8_t table, std::uint8_t how, std:
    return result;
 }
 
+RemovedRows::Timed RemovedRows::take(std::uint8_t  table,
+                                     std::uint8_t  how,
+                                     std::uint32_t times,
+                                     std::uint32_t)
+{
+   auto       db     = ownRows(KvMode::readWrite);
+   const auto prefix = tableKey(table);
+   auto       clock  = [&] { return recurse().withFlags(CallFlags::runModeRpc).now(); };
+
+   Timed      result;
+   const auto start = clock();
+   for (std::uint32_t i = 0; i != times; ++i)
+   {
+      const auto size = how == greaterEqual
+                            ? raw::kvGreaterEqual(db, prefix.data(), prefix.size(), prefix.size())
+                            : raw::kvMax(db, prefix.data(), prefix.size());
+      check(size != ~std::uint32_t{0}, "there is a row to take");
+      const auto key = getKey();
+      check(key.size() >= 5, "a found key is a row's");
+      kvRemoveRaw(db, key);
+      const auto* row = reinterpret_cast<const unsigned char*>(key.data() + key.size() - 4);
+      result.found    = std::uint32_t{row[0]} << 24 | std::uint32_t{row[1]} << 16 |
+                        std::uint32_t{row[2]} << 8 | std::uint32_t{row[3]};
+   }
+   result.ns = clock() - start;
+   return result;
+}
+
+std::uint64_t RemovedRows::now()
+{
+   check(getSender() == getReceiver(), "now is called by the service itself");
+   return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count());
+}
+
 PSIBASE_DISPATCH(RemovedRows)

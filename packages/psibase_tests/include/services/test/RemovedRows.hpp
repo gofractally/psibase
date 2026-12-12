@@ -50,11 +50,21 @@ namespace TestService
                             std::uint32_t times);
       /// The searches themselves: called by the two above, in rpc mode
       Timed timed(std::uint8_t table, std::uint8_t how, std::uint32_t times);
+      /// Takes a row of a table `times` times: each time the search for its
+      /// first row (greaterEqual) or its last (max), and the removal of the
+      /// row found. The time of all of it, and the row taken last. (`nonce`
+      /// is not looked at: it tells one transaction of a block from the next.)
+      Timed take(std::uint8_t table, std::uint8_t how, std::uint32_t times, std::uint32_t nonce);
+      /// A clock in ns, for `take`, which cannot read one where it runs:
+      /// called by it, in rpc mode
+      std::uint64_t now();
    };
    PSIO_REFLECT(RemovedRows,
                 method(fill, table, first, count),
                 method(remove, table, first, count),
                 method(search, table, how, times),
                 method(removeAndSearch, removeTable, first, count, table, how, times),
-                method(timed, table, how, times))
+                method(timed, table, how, times),
+                method(take, table, how, times, nonce),
+                method(now))
 }  // namespace TestService
