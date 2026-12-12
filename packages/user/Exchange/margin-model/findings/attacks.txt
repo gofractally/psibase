@@ -1,0 +1,32 @@
+taker fee 0 ppm; relay 1,000,000 / 1,000,000; alice owes 100,000 quote; she keeps the 100,000 she borrowed
+attack                                 withdraw/  trades |   mallory   mallory |     alice     alice |    cover    alice  mallory
+                                          cancel         |      base     quote |      base     quote |     cost  charged     paid
+2d borrow raises the bound                    ON     OFF |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+2d borrow raises the bound                    ON      ON |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+2d borrow raises the bound                   OFF     OFF |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+2d borrow raises the bound                   OFF      ON |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+B1 borrow then cancel own band order          ON     OFF |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+B1 borrow then cancel own band order          ON      ON |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+B1 borrow then cancel own band order         OFF     OFF |    111112   -100000 |   -111112    100000 |   111112   111112        0 | mallory  +11112 alice  -11112 at opening spot  <-- GAIN WITHOUT PRICE RISK
+B1 borrow then cancel own band order         OFF      ON |    111112   -100000 |   -111112    100000 |   111112   111112        0 | mallory  +11112 alice  -11112 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back              ON     OFF |    111112   -100000 |   -111112    100000 |   111112   111112        0 | mallory  +11112 alice  -11112 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back              ON      ON |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+C3 push the price and trade back             OFF     OFF |    111112   -100000 |   -111112    100000 |   111112   111112        0 | mallory  +11112 alice  -11112 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back             OFF      ON |    100000   -100000 |   -100000    100000 |   111112   100000    11112 | mallory      +0 alice      +0 at opening spot
+
+taker fee 1000 ppm; relay 1,000,000 / 1,000,000; alice owes 100,000 quote; she keeps the 100,000 she borrowed
+attack                                 withdraw/  trades |   mallory   mallory |     alice     alice |    cover    alice  mallory
+                                          cancel         |      base     quote |      base     quote |     cost  charged     paid
+2d borrow raises the bound                    ON     OFF |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+2d borrow raises the bound                    ON      ON |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+2d borrow raises the bound                   OFF     OFF |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+2d borrow raises the bound                   OFF      ON |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+B1 borrow then cancel own band order          ON     OFF |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+B1 borrow then cancel own band order          ON      ON |     99787   -100000 |   -100000    100000 |   111224   100000    11224 | mallory    -213 alice      +0 at opening spot
+B1 borrow then cancel own band order         OFF     OFF |    111011   -100000 |   -111224    100000 |   111224   111224        0 | mallory  +11011 alice  -11224 at opening spot  <-- GAIN WITHOUT PRICE RISK
+B1 borrow then cancel own band order         OFF      ON |    111011   -100000 |   -111224    100000 |   111224   111224        0 | mallory  +11011 alice  -11224 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back              ON     OFF |    109771   -100000 |   -111224    100000 |   111224   111224        0 | mallory   +9771 alice  -11224 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back              ON      ON |     98547   -100000 |   -100000    100000 |   111224   100000    11224 | mallory   -1453 alice      +0 at opening spot
+C3 push the price and trade back             OFF     OFF |    109771   -100000 |   -111224    100000 |   111224   111224        0 | mallory   +9771 alice  -11224 at opening spot  <-- GAIN WITHOUT PRICE RISK
+C3 push the price and trade back             OFF      ON |     98547   -100000 |   -100000    100000 |   111224   100000    11224 | mallory   -1453 alice      +0 at opening spot
+

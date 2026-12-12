@@ -1,0 +1,19 @@
+# setting: band-edge-relay-cover
+# property: S2-loss-in-trade-batch
+# found: trade batch on quote debt 13135018: sold 27438184, collateral short 5699, debt written off 0
+# start: gen::start(params, seed 7)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RelayCover, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 7
+trade 1 base 5206998 0
+post 5 base -29 10151503
+equity 1 7534759
+trade 4 base 71083951 0
+post 4 base -82 10890388
+borrow 5 base 10400649 -68
+post 0 base -29 31655926
+post 1 base -69 3975182
+post 3 base -77 11549284
+trade 4 base 181653854 0
+trade 4 quote 54843286 0
+trade 0 quote 5140805 0

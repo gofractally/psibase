@@ -3,7 +3,7 @@
 //! stress (long gaps, the rate at its ceiling, cancel storms, dust, both
 //! sides), and gaps of any length. Violations are shrunk (the exhaustive
 //! search gives a shortest path by construction) and written replayable to
-//! target/findings/. The verdict is assembled from these files.
+//! findings/. The verdict is assembled from these files.
 use exchange_margin_model::check::*;
 use exchange_margin_model::gen::*;
 use exchange_margin_model::model::*;
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 fn dir() -> std::path::PathBuf {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/findings");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

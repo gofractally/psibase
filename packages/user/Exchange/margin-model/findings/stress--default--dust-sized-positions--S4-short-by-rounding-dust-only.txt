@@ -1,0 +1,11 @@
+# setting: default with dust-sized positions
+# property: S4-short-by-rounding-dust-only
+# found: after covering everything the contract holds 38295143 quote but owes 0 to others and 38295144 to the curve; losses carried 3, of which rounding dust 3
+# start: gen::start(params, seed 11)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 1, min_borrow: 1, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 11
+borrow 1 base 145 194
+trade 0 base 324342 0
+block 38
+borrow 4 base 7 148

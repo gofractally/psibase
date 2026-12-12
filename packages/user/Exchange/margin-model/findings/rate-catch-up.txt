@@ -1,0 +1,1 @@
+rate catch-up: floor to ceiling takes 142 steps at the largest step; at utilisation 1% over target it takes 5535 single steps, so the note's bound holds only with the cap of 512 steps a catch-up (a decision the model forced)

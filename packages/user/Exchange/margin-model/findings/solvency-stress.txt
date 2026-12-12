@@ -1,0 +1,23 @@
+384014 actions
+default, long gaps: 12 seeds of 4000 actions
+  S2-liquidate-all: 3 times; smallest 150 actions (seed 7): liquidating every position at once: base debt, 209 of collateral short, 0 of debt the market could not supply
+  S2-loss-at-virtual-time-liquidation: 194 times; smallest 6 actions (seed 10): interest batch on quote debt 434979: sold 307497, collateral short 439, debt written off 0
+  dust-shortfall: 36 times; smallest 3 actions (seed 3): 1 atom(s) short on a interest cover of 912783 base (allowance 10)
+default, cancel storms: 12 seeds of 4000 actions
+  S2-loss-at-virtual-time-liquidation: 1 times; smallest 10 actions (seed 7): interest batch on base debt 4051448: sold 14660550, collateral short 262481, debt written off 0
+default, dust-sized positions: 12 seeds of 4000 actions
+  S2-loss-at-virtual-time-liquidation: 1 times; smallest 63 actions (seed 6): interest batch on base debt 179524: sold 113705, collateral short 115, debt written off 0
+  S4-short-by-rounding-dust-only: 2 times; smallest 4 actions (seed 11): after covering everything the contract holds 38295143 quote but owes 0 to others and 38295144 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 40 times; smallest 10 actions (seed 3): 1 atom(s) short on a interest cover of 28 base (allowance 10)
+default, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+  S2-liquidate-all: 1 times; smallest 21 actions (seed 7): liquidating every position at once: base debt, 351 of collateral short, 0 of debt the market could not supply
+  S2-loss-at-virtual-time-liquidation: 509 times; smallest 5 actions (seed 10): interest batch on quote debt 434979: sold 307497, collateral short 439, debt written off 0
+  dust-shortfall: 393 times; smallest 3 actions (seed 6): 1 atom(s) short on a interest cover of 1686974 quote (allowance 10)
+repaired, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 34 times; smallest 18 actions (seed 8): 1 atom(s) short on a interest cover of 186104 quote (allowance 10)
+repaired, cancel storms: 12 seeds of 4000 actions
+  no violation of S1-S4
+repaired, dust-sized positions: 12 seeds of 4000 actions
+  dust-shortfall: 26 times; smallest 20 actions (seed 2): 4 atom(s) short on a trade cover of 428 base (allowance 60)
+repaired, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 166 times; smallest 8 actions (seed 8): 1 atom(s) short on a interest cover of 220402 quote (allowance 10)

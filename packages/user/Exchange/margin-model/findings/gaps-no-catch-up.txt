@@ -1,0 +1,2 @@
+no catch-up, at the opening rate, 5% a year: the smallest quiet gap with a shortfall is 67442890 s (780.6 days); the loss there is 1 atoms on 100,000 borrowed, and 999998975529 atoms after 200 years. With the catch-up the same gaps leave 0 (break-even) and 0 (maintenance).
+no catch-up, at the ceiling rate, 500% a year: the smallest quiet gap with a shortfall is 674429 s (7.8 days); the loss there is 1 atoms on 100,000 borrowed, and 1000097975529 atoms after 200 years. With the catch-up the same gaps leave 0 (break-even) and 0 (maintenance).

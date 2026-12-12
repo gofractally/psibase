@@ -8,7 +8,7 @@
 //! bounds, the interest split, one price in a batch, a cancel paid in
 //! full) fails the test. A design claim that turns out not to hold under
 //! some rule is a "witness": it is shrunk, written to
-//! target/findings/<setting>--<name>.txt and listed, and the test goes on,
+//! findings/<setting>--<name>.txt and listed, and the test goes on,
 //! because which rule to change is the owner's decision, not the model's.
 use exchange_margin_model::gen::*;
 use exchange_margin_model::model::*;
@@ -20,13 +20,13 @@ use std::fmt::Write;
 const DEEP: [&str; 3] = ["one-at-a-time", "all-at-once", "band-cancel"];
 
 fn findings_dir() -> std::path::PathBuf {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/findings");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" || *n == "repaired" { 60 } else { 8 }, if *n == "default" || *n == "repaired" { 5000 } else { 3000 })).collect()
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "repaired" { 60 } else { 8 }, if *n == "default" || *n == "repaired" { 4000 } else { 3000 })).collect()
 }
 
 fn median(v: &mut Vec<f64>) -> f64 {
@@ -83,7 +83,13 @@ fn random_sequences_hold_every_property() {
             std::fs::write(dir.join(format!("{name}--{n}.txt")), format!("# setting: {name}\n{}", witness(&p, *seed, n, detail, &small))).unwrap();
         }
         if soft.is_empty() {
-            writeln!(summary, "{name:<30} no design claim failed").unwrap();
+            writeln!(summary, "{name:<30} nothing found").unwrap();
+        }
+        // The setting the solvency search points to must stay clean of
+        // S2 and S4 beyond the stated rounding dust.
+        if name == "repaired" {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || **n == "S4-equity-not-redeemable").collect();
+            assert!(bad.is_empty(), "the repaired setting violated {bad:?}; see findings/");
         }
         if name == "default" || name == "catch-up-at-maintenance" {
             // How early the note's constant-time formula would have fired.

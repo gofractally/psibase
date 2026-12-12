@@ -101,7 +101,7 @@ fn three_attacks_under_each_switch() {
         writeln!(out).unwrap();
     }
     println!("{out}");
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/findings");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("attacks.txt"), &out).unwrap();
 }
@@ -192,10 +192,10 @@ fn band_and_own_order_attacks() {
         let (plain, bob0) = run_it(false);
         let (att, bob1) = run_it(true);
         let gain = att[0] + att[1] - plain[0] - plain[1];
-        writeln!(out, "D10 borrow and earn on a band order, {label}: over 30 days mallory pays interest on 100,000 and her band order is paid the lenders' part of all interest: net {gain:+} at the opening spot{}; bob's interest for the month goes from {} to {} (the rate climbs with her borrowing)", if gain > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }, -bob0[1], -bob1[1]).unwrap();
+        writeln!(out, "D10 borrow and earn on a band order, {label}: over 30 days mallory pays interest on 100,000 and her band order is paid the lenders' part of all interest: net {gain:+} at the opening spot{}; bob's interest for the month is {} without her and {} with her (one gap, so the rate has not yet stepped)", if gain > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }, -bob0[1], -bob1[1]).unwrap();
     }
     println!("{out}");
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/findings");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("attacks-more.txt"), &out).unwrap();
 }

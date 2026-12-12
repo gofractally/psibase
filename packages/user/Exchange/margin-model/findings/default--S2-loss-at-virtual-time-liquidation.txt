@@ -1,0 +1,51 @@
+# setting: default
+# property: S2-loss-at-virtual-time-liquidation
+# found: interest batch on base debt 4051432: sold 12608960, collateral short 12597, debt written off 0
+# start: gen::start(params, seed 84)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 84
+equity 4 9701214
+borrow 2 base 1505674 144
+trade 1 quote 14945415 0
+trade 4 quote 5617968 0
+equity 1 6484936
+trade 4 quote 54570503 0
+trade 4 base 11178553 0
+trade 3 quote 5492061 0
+equity 1 8654847
+post 4 quote 128 7959437
+post 4 quote 123 7503900
+equity 4 10102364
+post 2 quote 125 16041449
+post 4 quote 134 6463662
+borrow 4 quote 6463662 -112
+borrow 1 quote 5385451 -76
+trade 1 base 1833467 0
+post 3 quote 126 27416866
+trade 1 quote 6615528 0
+trade 4 base 2275478 0
+trade 1 base 2107777 0
+trade 3 base 14606748 0
+trade 3 quote 5040025 0
+post 1 quote 119 28729059
+trade 4 base 33671305 0
+equity 5 3466464
+trade 2 quote 9325252 0
+post 2 base 76 5427458
+trade 0 base 2079326 0
+borrow 0 base 2126296 78
+borrow 3 base 6738267 104
+repay 0 base 556810
+post 5 base 65 14772530
+post 4 base 67 6490043
+trade 5 quote 2250606 0
+trade 5 base 4265037 0
+trade 3 quote 72236004 0
+trade 1 quote 9068968 0
+trade 0 base 4272417 0
+post 0 base 114 7931512
+borrow 3 base 4051432 114
+trade 0 quote 12152164 0
+block 4423
+post 1 base 119 8913145

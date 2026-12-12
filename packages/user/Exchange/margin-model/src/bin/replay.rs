@@ -1,5 +1,5 @@
 //! Replays a sequence the property test printed:
-//!   scripts/cargo-host.sh run --release --bin replay -- target/findings/<file>.txt
+//!   scripts/cargo-host.sh run --release --bin replay -- findings/<file>.txt
 //! The file's `seed N` line names the starting market (gen::start); the
 //! switches are the defaults unless named after the file, as field=value
 //! in the words the test prints (see `setting`).

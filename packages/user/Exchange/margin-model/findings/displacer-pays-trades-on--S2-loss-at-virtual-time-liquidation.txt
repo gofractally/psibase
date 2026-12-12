@@ -1,0 +1,18 @@
+# setting: displacer-pays-trades-on
+# property: S2-loss-at-virtual-time-liquidation
+# found: interest batch on base debt 7196167: sold 10204306, collateral short 10195, debt written off 0
+# start: gen::start(params, seed 7)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true }
+# replay: cargo run --release --bin replay -- <this file>
+seed 7
+trade 4 base 245836298 0
+trade 4 quote 90789150 0
+equity 0 37518322
+borrow 4 quote 34807888 128
+block 1555200
+borrow 4 quote 26810202 68
+post 2 quote -63 53098671
+borrow 2 quote 583227 74
+trade 5 base 17590101 0
+block 3024000
+poke 0
