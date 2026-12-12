@@ -1,0 +1,10 @@
+WHO CAN USE IT. f = 0.1, where the limit sits under the rate's target utilisation (10.6%), so that the limit and nothing else moves the rate. Relay 100,000,000 / 100,000,000, no orders (all interest goes to relay equity); three longs owe 9,600,000 between them. 30 days, one action a day.
+  | what the LP does | cancel | highest rate in the 30 days | interest paid by the borrowers (= relay equity's income) | the LP took out | covered |
+  |---|---|---|---|---|---|
+  | nothing | allowed | 3.8% | 7799 | 0 shares | 0 |
+  | asks for 5% once | allowed | 500.0% | 1502821 | 5000000 shares | 3651758 |
+  | asks for everything, withdraws the request after the first moment | allowed | 500.0% | 1502821 | 5000000 shares | 3651758 |
+  | asks for everything (it cannot withdraw) | not allowed | 500.0% | 1916289 | 78536116 shares | 7052797 |
+  A borrower at a high ratio held at the limit by others (carol, 3,200,000 of debt, 60 levels above the lowest): what she has paid by day 1: 439 (4% a year), day 5: 16528 (412% a year), day 10: 234733 (500% a year), day 20: 523811 (7% a year), day 30: 525532 (0% a year). She can leave at any time: repaying in full is accepted and costs her nothing more (+0). Staying, she pays the rate the limit sets, whatever her own ratio.
+  A new borrow of 1,000 on day 5, while debt is above the limit: refused (borrow: above the debt limit). The weakest of the three was covered by interest on day 15, which took debt under the limit and let the rate fall again.
+  So the lever is real where the limit is below the rate's target: a holder of relay equity who takes 5% out for one day turns a falling rate into one that climbs to the ceiling, and relay equity is who is paid. It costs the holder nothing: the 5% is paid at fair value. Whether a request can be withdrawn does not matter: asking for exactly 5% does the same. Where the limit is above the target (f = 0.25 and more) utilisation alone already drives the rate up before the limit is reached, and the limit adds nothing to the lever.

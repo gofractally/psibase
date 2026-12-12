@@ -1,0 +1,24 @@
+ABOVE THE LIMIT, THE RATE ONLY (the default form). Relay 100,000,000 / 100,000,000; three longs owe 96% of the limit, 30, 45 and 60 ratio levels above the lowest admitted, and do nothing; one action a day. "redemption day": the LP takes 5% out once. "price move": a sale of base takes the quote reserve 10% down and nobody trades it back.
+  | f | event | ceiling | days at or above the limit | furthest above (debt / limit) | rate at the end of the stay | what ended it | interest the borrowers paid in the stay |
+  |---|---|---|---|---|---|---|---|
+  | 0.1 | redemption day | holds | 55 | 1.588 | 218% | the maintenance bound, by interest: day 39: 5091248 covered (interest); day 56: 6414284 covered (interest) | 8328157 |
+  | 0.1 | redemption day | lifted | 9 | 1.189 | 13003% | the maintenance bound, by interest: day 9: 5091253 covered (interest); day 10: 6414299 covered (interest); day 10: 8240646 covered (interest) | 10146196 |
+  | 0.1 | price move | holds | 42 | 1.429 | 169% | the maintenance bound, by interest: day 26: 4298594 covered (interest); day 43: 5452307 covered (interest) | 5627196 |
+  | 0.1 | price move | lifted | 7 | 1.318 | 8071% | the maintenance bound, by interest: day 8: 4298612 covered (interest); day 8: 5452328 covered (interest) | 6373929 |
+  | 0.25 | redemption day | holds | 38 | 1.372 | 500% | the maintenance bound, by interest: day 27: 10900463 covered (interest); day 39: 12882195 covered (interest) | 12748360 |
+  | 0.25 | redemption day | lifted | 7 | 1.248 | 18146% | the maintenance bound, by interest: day 8: 10900462 covered (interest); day 8: 12882246 covered (interest) | 15400562 |
+  | 0.25 | price move | holds | 16 | 1.264 | 500% | the maintenance bound, by interest: day 17: 9546458 covered (interest) | 4769230 |
+  | 0.25 | price move | lifted | 6 | 1.142 | 5626% | the maintenance bound, by interest: day 7: 9546460 covered (interest) | 5389225 |
+  | 0.5 | redemption day | holds | 14 | 1.165 | 500% | the maintenance bound, by interest: day 15: 18544290 covered (interest) | 7957653 |
+  | 0.5 | redemption day | lifted | 7 | 1.082 | 5298% | the maintenance bound, by interest: day 7: 18544289 covered (interest); day 8: 20431596 covered (interest); day 8: 23291298 covered (interest) | 14267180 |
+  | 0.5 | price move | holds | 7 | 1.118 | 500% | the maintenance bound, by interest: day 8: 16840000 covered (interest) | 2854352 |
+  | 0.5 | price move | lifted | 5 | 1.090 | 1745% | the maintenance bound, by interest: day 6: 16840007 covered (interest) | 3108590 |
+  | 1 | redemption day | holds | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 1 | redemption day | lifted | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 1 | price move | holds | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 1 | price move | lifted | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 2 | redemption day | holds | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 2 | redemption day | lifted | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 2 | price move | holds | 0 | 0.000 | 500% | never at the limit | 380674 |
+  | 2 | price move | lifted | 0 | 0.000 | 500% | never at the limit | 380674 |
+  Interest adds to debt, so with nobody repaying the overshoot only grows until the weakest level reaches its maintenance bound and is covered (the catch-up in virtual time; no level ended short). The interest cap of section 8 (never past break-even) was never what stopped the climb: the maintenance trigger comes first.

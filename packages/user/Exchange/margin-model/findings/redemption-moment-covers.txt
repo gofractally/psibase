@@ -1,0 +1,6 @@
+COVERS AT THE KNOWN MOMENT. Relay 100,000,000 / 100,000,000, no orders. Alice owes 20,000,000 quote at the lowest admitted level; the LP has asked for everything, so the relay shrinks 5% a day and the bound rises under her.
+  Day 1: the moment's step covers her FIRST, against the whole relay, then pays the shares: 20002740 quote of debt bought for 25029287 base (20002740 at the spot before: the cover cost her 5026547 above spot, fee 25005 included); the relay's price after it: 0.6400 quote per base.
+  The first trade after the moment (an arbitrageur selling quote back to 1.0) gains 4732465. That is the cover's slippage: alice paid it, it sits in the relay until someone trades it out, and the time is public.
+  Front-running it the second before (mallory sells 5,000,000 base with no limit, to be bought back after the cover): the order STOPS at alice's level, 414539 of it fills. With a limit that pays the crossing mallory becomes the displacer and pays the cover's cost above spot herself.
+  With the limit: she paid 5093668 base for the crossing; sold back after the moment she ends -4883616.
+  So: the gain at the moment is the one after any cover (trading the price back); the covered pay it. Trading ahead of the cover in the direction that hurts is stopped or paid for by the displacement rule for trades.

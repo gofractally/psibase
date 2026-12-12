@@ -1,0 +1,30 @@
+AT THE DAILY MOMENT. Relay 100,000,000 / 100,000,000; the redeemer has asked for 50,000,000 shares, so 5,000,000 leave at the moment; the lp (49,999,000 shares) stays. Differences against the same day without the manoeuvre, at 1 quote per base.
+
+1. A push one second before the moment (41,500,000 quote sold: spot 1.0 to 2.0), sold back right after it.
+  | who pushes | pusher | redeemer | the lp who stays | fees to relay equity |
+  |---|---|---|---|---|
+  | an outsider, price up | -676904 | +607531 | +1 | +69371 |
+  | an outsider, price down | -676904 | +607531 | +1 | +69371 |
+  | the redeemer itself | -69373 | (the pusher) | +1 | +69371 |
+  | the lp who stays | -676903 | +607531 | (the pusher) | +69371 |
+  The redeemers are paid in both reserves at the moment's ratio. A bundle taken at a pushed ratio is worth MORE at the true price than a fair one (5% of the pool times (a-1)^2/a for a push by a factor a), and the pusher is who pays it, with the fee both ways. Nobody gains by pushing; a redeemer who pushes its own moment gets its own money back less the fees.
+
+2. A depositor nets 5,000,000 pending shares: at the true price, and after pushing spot to 2.0 first (sold back after).
+  | case | depositor | redeemer | lp | fees |
+  |---|---|---|---|---|
+  | deposit at the true price | +0 | -2 | +0 | +0 |
+  | deposit at a pushed price | -678348 | +607533 | +4 | +70808 |
+  The depositor who pushes first overpays for the shares it takes over by the same (a-1)^2/a; the redeemers are paid more. A redeemer cannot be netted out below the fair value.
+
+3. Equity added one second before the moment and asked back at once (20,000,000 shares by mallory; the redeemer's 50,000,000 are pending).
+  Without netting (the depositor chose not to net): the day's limit rises from 5,000,000 to 6000000 shares; the redeemer is paid 4285714 shares' worth where it would have had 5,000,000; mallory 1714285; worth: redeemer -2, mallory -2. The redeemer's exit is SLOWED by the fake demand and the added equity leaves again over the next days.
+  With netting (the default): the deposit first pays the redeemer 20,000,000 of each token for 20,000,000 of its pending shares, and mallory's own request then stands in the queue beside what is left: by the end of the moment the redeemer has been paid 23000000 of each (alone: 5,000,000) and mallory 1999999. Nothing is gained; the redeemer leaves faster.
+
+4. Fake demand: ann wants 2,000,000 shares out (2% of the pool: alone she is paid whole at the next moment). Mallory holds 50,000,000 shares and asks for all of them at the same time.
+  | setting | mallory | ann paid after 1 day | 7 days | 14 days | days until ann is paid whole | what mallory has had to take out by then |
+  |---|---|---|---|---|---|---|
+  | default | asks, withdraws the day after | 192307 | 2000000 | 2000000 | 2 | 4807692 base and as much quote |
+  | default | asks and stays in the queue | 192307 | 1160241 | 1970480 | 15 | 49999999 base and as much quote |
+  | redeem-no-cancel | asks (cannot withdraw) | 192307 | 1160241 | 1970480 | 15 | 49999999 base and as much quote |
+  | redeem-cutoff-24h | asks a second before each moment, withdraws after it | 2000000 | 2000000 | 2000000 | 1 | 0 base and as much quote |
+  Fake demand delays the others only while the faker really leaves: every day it stays in the queue it is paid out pro rata like everyone. One day of it costs ann one day; to hold her for two weeks mallory must let half its stake go. Putting the money back in nets the queue, which pays ann at once. With a 24-hour cutoff a request made a second before the moment does not take part in it, so it dilutes nobody.

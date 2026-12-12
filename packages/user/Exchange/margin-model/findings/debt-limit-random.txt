@@ -1,0 +1,24 @@
+RANDOM RUNS FOR EACH DEBT LIMIT: 10 seeds of 3000 actions each, S1 to S4 after every action.
+  | f | form | S1-S4 | borrows refused at the limit | applied actions ending at or above a limit | levels covered because of the limit alone | their debt | all debt covered | cancels refused (maker cannot pay) |
+  |---|---|---|---|---|---|---|---|---|
+  | 0.1 | the rate only | hold | 703 | 1897 of 24920 (7.6%) | 0 | 0 | 3038370983 | 0 |
+  | 0.1 | cover down | hold | 655 | 302 of 25001 (1.2%) | 53 | 462126958 | 3194178019 | 0 |
+  | 0.1 | cover down, trades displace | hold | 652 | 99 of 25016 (0.4%) | 24 | 188317548 | 3145162919 | 0 |
+  | 0.1 | redemption cut back | hold | 683 | 1644 of 24936 (6.6%) | 0 | 0 | 3681838173 | 0 |
+  | 0.25 | the rate only | hold | 133 | 636 of 25455 (2.5%) | 0 | 0 | 5039877769 | 0 |
+  | 0.25 | cover down | hold | 101 | 95 of 25534 (0.4%) | 24 | 639101229 | 5465198613 | 0 |
+  | 0.25 | cover down, trades displace | hold | 117 | 17 of 25516 (0.1%) | 13 | 382326155 | 5088644181 | 0 |
+  | 0.25 | redemption cut back | hold | 149 | 663 of 25484 (2.6%) | 0 | 0 | 5148500231 | 0 |
+  | 0.5 | the rate only | hold | 8 | 31 of 25549 (0.1%) | 0 | 0 | 5669011132 | 0 |
+  | 0.5 | cover down | hold | 5 | 19 of 25552 (0.1%) | 3 | 13557094 | 5677791715 | 0 |
+  | 0.5 | cover down, trades displace | hold | 5 | 4 of 25559 (0.0%) | 2 | 8882740 | 6239374320 | 0 |
+  | 0.5 | redemption cut back | hold | 6 | 29 of 25565 (0.1%) | 0 | 0 | 6223750956 | 0 |
+  | 1 | the rate only | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 1 | cover down | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 1 | cover down, trades displace | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 1 | redemption cut back | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 2 | the rate only | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 2 | cover down | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 2 | cover down, trades displace | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  | 2 | redemption cut back | hold | 0 | 0 of 25563 (0.0%) | 0 | 0 | 5647585905 | 0 |
+  A level covered because of the limit alone pays its own cover at the batch's price (its collateral bears the cost above spot); nothing is charged to relay equity.

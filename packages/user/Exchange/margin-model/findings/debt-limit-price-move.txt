@@ -1,0 +1,23 @@
+A PRICE MOVE ALONE AGAINST THE LIMIT. Relay 100,000,000 / 100,000,000; three longs owe 96% of the limit between them, 30, 45 and 60 ratio levels above the lowest admitted, so that the limit is passed before any maintenance bound. Mallory sells base for quote: the relay's quote reserve falls under debt / f. Then she sells the quote back. Values at 1 quote per base.
+  | f | form | how | mallory | the borrowers | covered because of the limit | rate after |
+  |---|---|---|---|---|---|---|
+  | 0.1 | the rate only | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.1 | the rate only | held one block (3 s) | -14292 | +0 | 0 | 5.0% |
+  | 0.1 | cover down at the time step | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.1 | cover down at the time step | held one block (3 s) | +604705 | -626005 | 3200001 | 5.0% |
+  | 0.1 | cover down, the trade is the displacer | one transaction | +251340 | -272222 | 3200001 | 5.0% |
+  | 0.1 | cover down, the trade is the displacer | held one block (3 s) | +251340 | -272222 | 3200001 | 5.0% |
+  | 0.25 | the rate only | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.25 | the rate only | held one block (3 s) | -14292 | +0 | 0 | 5.0% |
+  | 0.25 | cover down at the time step | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.25 | cover down at the time step | held one block (3 s) | +2072053 | -2104430 | 8000001 | 5.0% |
+  | 0.25 | cover down, the trade is the displacer | one transaction | +649258 | -680554 | 8000001 | 5.0% |
+  | 0.25 | cover down, the trade is the displacer | held one block (3 s) | +649258 | -680554 | 8000001 | 5.0% |
+  | 0.5 | the rate only | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.5 | the rate only | held one block (3 s) | -14292 | +0 | 0 | 5.0% |
+  | 0.5 | cover down at the time step | one transaction | -14292 | +0 | 0 | 5.0% |
+  | 0.5 | cover down at the time step | held one block (3 s) | +6252816 | -6305390 | 16000002 | 5.0% |
+  | 0.5 | cover down, the trade is the displacer | one transaction | +1310857 | -1361108 | 16000002 | 5.0% |
+  | 0.5 | cover down, the trade is the displacer | held one block (3 s) | +1310857 | -1361108 | 16000002 | 5.0% |
+  At f = 1 and above, with no orders in the band, debt cannot pass the limit by a price move before the maintenance bound is passed (the reserve would have to fall under the debt), so the route does not exist there.
+  Rate only: the move forces no cover; while the price stays there the rate steps up each period (5% an hour), which costs every borrower and pays the band's orders and relay equity. Cover down at the time step: the move is a NEW push-and-trade-back route when held across one block: the step covers the weakest at the pushed price and at their own cost, and whoever trades first afterwards takes it. In one transaction nothing happens (no time step runs inside it). With the trade as the displacer the order stops where debt would pass the limit unless its limit price pays the crossing, as at a liquidation level.

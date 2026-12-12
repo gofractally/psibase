@@ -1,0 +1,13 @@
+BORROWING CAPACITY: the most quote one borrower is admitted on a relay of 100,000,000 / 100,000,000, at a given collateral ratio (base per quote of debt), by the creation bound alone and under each debt limit. In brackets what refuses the next atom.
+  | collateral ratio | creation bound alone | f = 0.1 | f = 0.25 | f = 0.5 | f = 1 | f = 2 |
+  |---|---|---|---|---|---|---|
+  | 1.27 | 11210716 (11.2% of the reserve) | 10000000 (limit) | 11210716 (creation) | 11210716 (creation) | 11210716 (creation) | 11210716 (creation) |
+  | 1.52 | 18816421 (18.8% of the reserve) | 10000000 (limit) | 18816421 (creation) | 18816421 (creation) | 18816421 (creation) | 18816421 (creation) |
+  | 2.01 | 29373293 (29.4% of the reserve) | 10000000 (limit) | 25000000 (limit) | 29373293 (creation) | 29373293 (creation) | 29373293 (creation) |
+  | 3.05 | 42691359 (42.7% of the reserve) | 10000000 (limit) | 25000000 (limit) | 42691359 (creation) | 42691359 (creation) | 42691359 (creation) |
+  | 5.01 | 55312530 (55.3% of the reserve) | 10000000 (limit) | 25000000 (limit) | 50000000 (limit) | 55312530 (creation) | 55312530 (creation) |
+  | 10.06 | 68454480 (68.5% of the reserve) | 10000000 (limit) | 25000000 (limit) | 50000000 (limit) | 68454480 (creation) | 68454480 (creation) |
+  | 101.19 | 90053774 (90.1% of the reserve) | 10000000 (limit) | 25000000 (limit) | 50000000 (limit) | 90053774 (creation) | 90053774 (creation) |
+  | 1059.16 | 94414424 (94.4% of the reserve) | 10000000 (limit) | 25000000 (limit) | 50000000 (limit) | 94414424 (creation) | 94414424 (creation) |
+  The limit binds before the creation bound: f = 0.1: from ratio 1.27 up (11% of capacity lost there); f = 0.25: from ratio 2.01 up (15% of capacity lost there); f = 0.5: from ratio 5.01 up (10% of capacity lost there). f = 1 and f = 2 never bind at admission: the creation bound already keeps debt under the relay's reserve. They act only afterwards, when the reserve falls.
+  The creation bound caps utilisation at 1 - sqrt((1 + fee) / ratio): 10.6% at ratio 1.25, 29% at 2, 42% at 3, 55% at 5, 68% at 10. A limit f binds for every borrower whose ratio is above (1 + fee) / (1 - f)^2: 1.24 for f = 0.1, 1.78 for 0.25, 4.0 for 0.5.
