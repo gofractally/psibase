@@ -1,0 +1,80 @@
+//! Carriers: what takes a sealed message to its recipients.
+//!
+//! Everything above this file makes a packed `Sealed`, keeps it in the
+//! outbox ([`crate::store::OutRow`], the table `Outbox`) and asks here
+//! which carrier takes it. Whatever carried it, the outcome comes back
+//! through ONE function, [`crate::engine::carried`], which moves the
+//! message's state (`sending` -> `sent` -> `delivered`, or `failed`) and
+//! takes it out of the outbox.
+//!
+//! TODAY THERE IS ONE CARRIER, the chain's mailbox ([`Route::Mailbox`]):
+//! `chat::send(to, ttl 0, body)`, one action per 32 recipients, added to the
+//! transaction `engine::flush` builds. A `Sealed` over the mailbox's 16 KiB
+//! has no carrier and waits ([`Route::Wait`]).
+//!
+//! WHERE THE DIRECT CARRIER GOES. [`route`] is the policy, and the only
+//! place that chooses. "Direct first, mailbox if no `Ack` within 10 s" is:
+//! a new `Route::Direct { .. }` returned here for a recipient with a
+//! verified channel, sent by the engine as `rtc_send` frames; its `Ack`
+//! reported with `engine::carried(id, Carried::Delivered(account))`; and,
+//! with no `Ack` in time, the row put back to `code::SENDING` so that the
+//! next `flush` mails it (the receiver drops the second copy by its id).
+//! A message in [`Route::Wait`] is offered again by `engine::offer_waiting`
+//! when a channel opens.
+
+use crate::store::OutRow;
+use chat_core::wire::Account;
+use chat_wire::limits::{MAX_BODY, MAX_RECIPIENTS};
+
+/// Which carrier takes a message now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// The chain's mailbox.
+    Mailbox,
+    /// None can: it waits, and this is why, for the user.
+    Wait(String),
+}
+
+/// What became of a message a carrier took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Carried {
+    /// It is on its way (the chain has it).
+    Sent,
+    /// This account's device has stored it (a direct channel's `Ack`).
+    Delivered(Account),
+    /// The carrier refused it: why.
+    Failed(String),
+}
+
+/// The policy.
+pub fn route(out: &OutRow) -> Route {
+    if out.bytes.len() > MAX_BODY {
+        return Route::Wait(format!(
+            "waits for a direct connection: {} bytes is more than the mailbox's {MAX_BODY}",
+            out.bytes.len()
+        ));
+    }
+    Route::Mailbox
+}
+
+/// The mailbox's actions for one message: `(method, packed arguments)` of
+/// the service `chat`. More than 32 recipients are two `send`s of the same
+/// envelope.
+pub fn mailbox(out: &OutRow) -> Vec<(&'static str, Vec<u8>)> {
+    out.to.chunks(MAX_RECIPIENTS).map(|to| ("send", send_args(to, &out.bytes))).collect()
+}
+
+/// `send(to, ttl, body)`: a ttl of 0 is the service's default, 30 days.
+pub fn send_args(to: &[Account], body: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&(to.to_vec(), 0u32, body.to_vec()))
+}
+
+/// `ack(ids)`
+pub fn ack_args(ids: &[u64]) -> Vec<u8> {
+    psio::to_pssz(&(ids.to_vec(),))
+}
+
+/// `setKeys(expectVersion, encKey, signKey)`
+pub fn set_keys_args(expect: u32, enc: &[u8], sign: &[u8]) -> Vec<u8> {
+    psio::to_pssz(&(expect, enc.to_vec(), sign.to_vec()))
+}

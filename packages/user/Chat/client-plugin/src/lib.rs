@@ -1,0 +1,887 @@
+//! Chat's client plugin: `chat`'s `/client/client-plugin.wasm`.
+//!
+//! The app's whole client side, the same bytes under any client.
+//!
+//! - [`answers`]: the one module of query text and answer parsing.
+//! - [`store`]: the sealed tables on the device.
+//! - [`engine`]: memory, the receive and send pipelines, the work owed the chain.
+//! - [`carrier`]: which carrier takes a sealed message (today: the chain's mailbox).
+//! - Here: the interface's methods. Only this app's own view is answered, but for `card`.
+
+pub use chat_client_api as api;
+
+pub mod answers;
+pub mod carrier;
+pub mod engine;
+pub mod rand;
+pub mod store;
+
+use api::ApiHandler;
+use chat_core::wire::{self, Account, Attachment, Body, Create, Members, Name, React, Text, What};
+use chat_core::{conv as ids, Id};
+use engine::{account, changed, hex, id_of, identity, lock, name, state_key, with};
+use psibase_client_plugin::{self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result};
+use std::collections::BTreeMap;
+use store::{code, ConvRow, Msg, CHUNK};
+
+/// For how long what Profiles said of an account is answered from memory,
+/// and for how long it is not asked again after it refused.
+const NAME_FRESH_MS: u64 = 60_000;
+const REFUSED_MS: u64 = 30_000;
+
+struct Chat;
+
+/// The user, for this app's own view and nobody else.
+fn me() -> Result<String> {
+    if host::origin() != host::service() || !envelope::is_view(&host::sender()) {
+        return Err(Error::new("this is for the Chat app's own view"));
+    }
+    let user = host::user();
+    if user.is_empty() {
+        return Err(Error::of(kind::NOT_SIGNED_IN, "sign in first"));
+    }
+    Ok(user)
+}
+
+fn not_built<T>() -> Result<T> {
+    Err(Error::new(api::NOT_BUILT))
+}
+
+async fn status_now() -> Result<api::Status> {
+    let user = host::user();
+    let mut status = with(|core| api::Status {
+        user: user.clone(),
+        unlocked: core.identity.is_some(),
+        published: core.published(),
+        mismatch: core.mismatch(),
+        key_version: core.chain_row.as_ref().map_or(0, |row| row.0),
+        device: if core.identity.is_some() { hex(&core.device) } else { String::new() },
+        introducer: "none".to_string(),
+        pending: core.pending(),
+    });
+    if !status.unlocked && !user.is_empty() {
+        // The device's id is kept from the first unlock on.
+        status.device = pcp::Table::<store::Device>::new().get(&user).await?.map(|row| hex(&row.id)).unwrap_or_default();
+    }
+    Ok(status)
+}
+
+// ------------------------------------------------------------------- lines
+
+fn state_word(state: u8) -> &'static str {
+    match state {
+        code::SENDING => api::state::SENDING,
+        code::WAITING => api::state::WAITING,
+        code::DELIVERED => api::state::DELIVERED,
+        code::READ => api::state::READ,
+        code::FAILED => api::state::FAILED,
+        _ => api::state::SENT,
+    }
+}
+
+fn kind_word(kind: u8) -> &'static str {
+    match kind {
+        code::MISSED => api::kind::MISSED,
+        code::GROUP => api::kind::GROUP,
+        code::SAFETY => api::kind::SAFETY,
+        _ => api::kind::TEXT,
+    }
+}
+
+fn message_line(msg: Msg, me: Account, request: bool) -> api::MessageLine {
+    api::MessageLine {
+        id: hex(&msg.id),
+        from: name(msg.from),
+        mine: msg.from == me,
+        sent_ms: msg.sent_ms,
+        kind: kind_word(msg.kind).to_string(),
+        text: msg.text,
+        reply_to: msg.reply_to.map(|id| hex(&id)),
+        reply_preview: msg.reply_preview,
+        reactions: msg.reactions.into_iter().map(|r| api::Reaction { emoji: r.emoji, by: r.by.into_iter().map(name).collect() }).collect(),
+        // Nothing of a request's attachments is shown before it is accepted.
+        attachments: if request { Vec::new() } else { msg.attachments.into_iter().enumerate().map(|(index, a)| api::AttachmentLine { index: index as u32, name: a.name, mime: a.mime, size: a.size }).collect() },
+        state: state_word(msg.state).to_string(),
+        note: msg.note,
+    }
+}
+
+fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
+    api::ConvLine {
+        conv: hex(&row.id),
+        group: row.group,
+        peer: (!row.group).then(|| name(row.peer)),
+        title: row.title.clone(),
+        last_text: row.last_text.clone(),
+        last_at_ms: row.last_at_ms,
+        last_from: (row.last_from != 0).then(|| name(row.last_from)),
+        unread: row.unread,
+        request: row.request,
+        safety_changed: row.safety,
+        online: false,
+        waiting: core.outbox.values().any(|out| out.conv == row.id && out.state == code::WAITING),
+    }
+}
+
+/// A page of a list that is whole in memory: each row with its cursor.
+fn page_of<T>(all: Vec<(String, T)>, page: &Page) -> Result<Connection<T>> {
+    let (size, forward) = page.size()?;
+    let total = all.len();
+    let at = |cursor: &Option<String>| cursor.as_ref().map(|cursor| all.iter().position(|(c, _)| c == cursor).ok_or_else(|| Error::new("not a cursor of this list"))).transpose();
+    let (start, end) = if forward {
+        let start = at(&page.after)?.map_or(0, |at| at + 1);
+        (start, (start + size).min(total))
+    } else {
+        let end = at(&page.before)?.unwrap_or(total);
+        (end.saturating_sub(size), end)
+    };
+    let edges: Vec<Edge<T>> = all.into_iter().skip(start).take(end - start).map(|(cursor, node)| Edge { node, cursor }).collect();
+    let page_info = PageInfo {
+        has_next_page: end < total,
+        has_previous_page: start > 0,
+        start_cursor: edges.first().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+        end_cursor: edges.last().map(|edge| edge.cursor.clone()).unwrap_or_default(),
+    };
+    Ok(Connection { edges, page_info, block: 0 })
+}
+
+fn conv_row(conv: &str) -> Result<(Id, ConvRow)> {
+    let id = id_of(conv)?;
+    with(|core| core.convs.get(&id).cloned()).map(|row| (id, row)).ok_or_else(|| Error::new("no such conversation"))
+}
+
+/// A conversation something can be sent to: who it goes to.
+fn recipients(id: &Id, row: &ConvRow) -> Result<Vec<Account>> {
+    if row.request {
+        return Err(Error::new("accept the request first"));
+    }
+    if !row.group {
+        return Ok(vec![row.peer]);
+    }
+    with(|core| {
+        let group = core.groups.get(id).filter(|group| group.is_member(core.me)).ok_or_else(|| Error::new("you are not a member of this group any more"))?;
+        let others: Vec<Account> = group.members().iter().copied().filter(|account| *account != core.me).collect();
+        if others.is_empty() {
+            return Err(Error::new("nobody else is in this group"));
+        }
+        Ok(others)
+    })
+}
+
+fn accounts(names: &[String]) -> Result<Vec<Account>> {
+    names.iter().map(|name| account(name)).collect()
+}
+
+// ------------------------------------------------------------------ people
+
+/// What Profiles says of these accounts: display name and picture. Chat
+/// keeps no copy on the device. Whatever Profiles refuses with (the user
+/// has not let Chat read profiles), the accounts are shown by their names.
+async fn profiles(accounts: &[String]) -> BTreeMap<String, (String, String)> {
+    let now = pcp::now_ms();
+    let mut known = BTreeMap::new();
+    let mut ask = Vec::new();
+    let refused = with(|core| {
+        for account in accounts {
+            match core.names.get(account).filter(|held| now.saturating_sub(held.2) < NAME_FRESH_MS) {
+                Some(held) => {
+                    known.insert(account.clone(), (held.0.clone(), held.1.clone()));
+                }
+                None => ask.push(account.clone()),
+            }
+        }
+        core.profiles_refused_at != 0 && now.saturating_sub(core.profiles_refused_at) < REFUSED_MS
+    });
+    ask.truncate(profiles_client_api::MAX_PROFILES);
+    if ask.is_empty() || refused {
+        return known;
+    }
+    match profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profiles(ask).await {
+        Ok(read) => with(|core| {
+            for profile in read {
+                core.names.insert(profile.account.clone(), (profile.display_name.clone(), profile.avatar.clone(), now));
+                known.insert(profile.account, (profile.display_name, profile.avatar));
+            }
+        }),
+        Err(_) => with(|core| core.profiles_refused_at = pcp::now_ms().max(1)),
+    }
+    known
+}
+
+// ----------------------------------------------------------- the interface
+
+impl ApiHandler for Chat {
+    async fn login(&self, user: String, _service: String, _chain: String) -> Result<()> {
+        if host::sender() != envelope::HOST {
+            return Err(Error::new("only the broker signs a plugin in"));
+        }
+        let first = with(|core| {
+            core.me = account(&user).unwrap_or(0);
+            core.user = user;
+            !std::mem::replace(&mut core.started, true)
+        });
+        if first {
+            pcp::spawn(engine::follow());
+        }
+        Ok(())
+    }
+
+    async fn card(&self) -> Result<pcp::card::Card> {
+        if !pcp::card::for_this_caller() {
+            return Err(Error::new("a card is for the landing page"));
+        }
+        let mut card = pcp::card::Card { title: "Chat".to_string(), ..Default::default() };
+        if host::user().is_empty() {
+            card.lines.push("Sign in to send messages".to_string());
+            return Ok(card);
+        }
+        let (unlocked, unread, requests) = with(|core| {
+            (core.identity.is_some(), core.convs.values().filter(|row| !row.request).map(|row| row.unread).sum::<u32>(), core.convs.values().filter(|row| row.request).count())
+        });
+        if !unlocked {
+            card.lines.push("Open Chat to read your messages".to_string());
+            return Ok(card);
+        }
+        card.lines.push(match unread {
+            0 => "No unread messages".to_string(),
+            1 => "1 unread message".to_string(),
+            n => format!("{n} unread messages"),
+        });
+        match requests {
+            0 => {}
+            1 => card.notice = "1 message request waits for you".to_string(),
+            n => card.notice = format!("{n} message requests wait for you"),
+        }
+        Ok(card)
+    }
+
+    // ---- identity ----
+
+    async fn status(&self) -> Result<api::Status> {
+        me()?;
+        status_now().await
+    }
+
+    async fn make_seed_needed(&self) -> Result<bool> {
+        let user = me()?;
+        Ok(engine::chain_keys(&[account(&user)?]).await?.remove(0).is_none())
+    }
+
+    async fn unlock(&self, seed: Vec<u8>) -> Result<api::Status> {
+        me()?;
+        let seed = <[u8; api::SEED_LEN]>::try_from(seed).map_err(|_| Error::new("a chat seed is 32 bytes"))?;
+        engine::unlock(seed).await?;
+        // The inbox is read behind this answer; what it owes the chain waits for `sync`.
+        pcp::spawn(engine::catch_up());
+        engine::status_changed();
+        changed(&[0; 16]);
+        status_now().await
+    }
+
+    async fn publish_keys(&self) -> Result<api::Status> {
+        me()?;
+        let identity = identity()?;
+        {
+            let _guard = lock().await;
+            engine::read_own_row(&identity).await?;
+        }
+        if !with(|core| core.published()) {
+            // The row's version as it is now: another device that set it meanwhile makes this fail, not win.
+            let expect = with(|core| core.chain_row.as_ref().map_or(0, |row| row.0));
+            let keys = identity.public();
+            let mut transaction = host::transaction();
+            transaction.add("setKeys", carrier::set_keys_args(expect, &keys.enc, &keys.sign));
+            transaction.submit().await?;
+            with(|core| core.transactions += 1);
+            let _guard = lock().await;
+            engine::read_own_row(&identity).await?;
+        }
+        engine::status_changed();
+        // What waited for a key (receipts, messages) goes now.
+        engine::flush().await?;
+        status_now().await
+    }
+
+    async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
+        me()?;
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE)).app_read(api::SEED_FILE.to_string()).await
+    }
+
+    async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
+        me()?;
+        if bytes.is_empty() || bytes.len() > api::MAX_SEED_FILE {
+            return Err(Error::new(format!("the sealed seed is at most {} bytes", api::MAX_SEED_FILE)));
+        }
+        // (Files asks the user, once, whether Chat may keep files for the account: no time of the plugin's.)
+        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0)).app_write(api::SEED_FILE.to_string(), bytes).await
+    }
+
+    async fn sync(&self) -> Result<u32> {
+        me()?;
+        engine::sync().await
+    }
+
+    // ---- reading ----
+
+    async fn conversations(&self, page: Page) -> Result<Connection<api::ConvLine>> {
+        me()?;
+        identity()?;
+        let all = with(|core| {
+            let mut rows: Vec<&ConvRow> = core.convs.values().collect();
+            rows.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms).then(a.id.cmp(&b.id)));
+            rows.into_iter().map(|row| (hex(&row.id), conv_line(core, row))).collect::<Vec<_>>()
+        });
+        page_of(all, &page)
+    }
+
+    async fn conversation(&self, conv: String) -> Result<api::ConvInfo> {
+        me()?;
+        identity()?;
+        let (id, row) = conv_row(&conv)?;
+        let (members, admin, draft) = with(|core| {
+            let group = core.groups.get(&id).filter(|_| row.group);
+            let members: Vec<String> = match group {
+                Some(group) => group.members().iter().map(|account| name(*account)).collect(),
+                None => vec![name(row.peer)],
+            };
+            let draft = core.state.as_ref().and_then(|state| state.get(&state_key("draft", &id))).map(|text| String::from_utf8_lossy(text).into_owned());
+            (members, group.and_then(|group| group.admin()).map(name), draft.unwrap_or_default())
+        });
+        let said = profiles(&members).await;
+        Ok(api::ConvInfo {
+            conv,
+            group: row.group,
+            title: row.title,
+            admin,
+            members: members
+                .into_iter()
+                .map(|account| {
+                    let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
+                    api::Member { account, name, nickname: String::new(), avatar, online: false }
+                })
+                .collect(),
+            request: row.request,
+            safety_changed: row.safety,
+            draft,
+            left: row.left,
+        })
+    }
+
+    async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
+        me()?;
+        let identity = identity()?;
+        let (id, row) = conv_row(&conv)?;
+        let (size, forward) = page.size()?;
+        let (size, total) = (size as u32, row.count);
+        // A cursor is a message's number in the conversation.
+        let at = |cursor: &Option<String>| cursor.as_ref().map(|cursor| cursor.parse::<u32>().ok().filter(|seq| *seq < total).ok_or_else(|| Error::new("not a cursor of this list"))).transpose();
+        let (start, end) = if forward {
+            let start = at(&page.after)?.map_or(0, |seq| seq + 1);
+            (start, start.saturating_add(size).min(total))
+        } else {
+            let end = at(&page.before)?.unwrap_or(total);
+            (end.saturating_sub(size), end)
+        };
+        let user = with(|core| core.me);
+        let mut edges = Vec::new();
+        let mut chunk = (u32::MAX, store::ChunkRow::default());
+        for seq in start..end {
+            if chunk.0 != seq / CHUNK {
+                chunk = (seq / CHUNK, engine::read_chunk(&identity, &id, seq / CHUNK).await?);
+            }
+            // (What was deleted for me keeps its number and is not a line.)
+            if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| !msg.deleted) {
+                edges.push(Edge { node: message_line(msg.clone(), user, row.request), cursor: seq.to_string() });
+            }
+        }
+        let page_info = PageInfo {
+            has_next_page: end < total,
+            has_previous_page: start > 0,
+            start_cursor: if start < end { start.to_string() } else { String::new() },
+            end_cursor: if start < end { (end - 1).to_string() } else { String::new() },
+        };
+        Ok(Connection { edges, page_info, block: 0 })
+    }
+
+    async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
+        me()?;
+        let identity = identity()?;
+        let (conv, row) = conv_row(&conv)?;
+        if row.request {
+            return Err(Error::new("accept the request to open what it carries"));
+        }
+        let id = id_of(&id)?;
+        store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index)).await?.ok_or_else(|| Error::new("no such attachment"))
+    }
+
+    // ---- writing ----
+
+    async fn send_text(&self, conv: String, text: String, reply_to: Option<String>, attachments: Vec<api::OutAttachment>) -> Result<String> {
+        me()?;
+        let identity = identity()?;
+        if text.len() > wire::MAX_TEXT {
+            return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
+        }
+        if text.is_empty() && attachments.is_empty() {
+            return Err(Error::new("nothing to send"));
+        }
+        if attachments.len() > wire::MAX_ATTACHMENTS {
+            return Err(Error::new(format!("a message carries at most {} attachments", wire::MAX_ATTACHMENTS)));
+        }
+        for attachment in &attachments {
+            if attachment.bytes.len() > wire::MAX_ATTACHMENT_BYTES || attachment.name.len() > wire::MAX_ATTACHMENT_NAME || attachment.mime.len() > wire::MAX_MIME {
+                return Err(Error::new(format!("an attachment is at most {} bytes, its name {} and its type {}", wire::MAX_ATTACHMENT_BYTES, wire::MAX_ATTACHMENT_NAME, wire::MAX_MIME)));
+            }
+        }
+        let reply_to = reply_to.map(|id| id_of(&id)).transpose()?;
+        let id = {
+            let _guard = lock().await;
+            let (conv, row) = conv_row(&conv)?;
+            let to = recipients(&conv, &row)?;
+            let reply_preview = match &reply_to {
+                Some(target) => engine::find(&identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| engine::preview(&msg.text)),
+                None => None,
+            };
+            let body = Body::Text(Text { text: text.clone(), reply_to, attachments: attachments.iter().map(|a| Attachment { name: a.name.clone(), mime: a.mime.clone(), bytes: a.bytes.clone() }).collect() });
+            let (id, state, note) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
+            let line = Msg {
+                id,
+                from: with(|core| core.me),
+                sent_ms: pcp::now_ms(),
+                kind: code::TEXT,
+                text,
+                reply_to,
+                reply_preview,
+                attachments: attachments.iter().map(|a| store::AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
+                state,
+                note,
+                to,
+                ..Msg::default()
+            };
+            let bytes: Vec<Vec<u8>> = attachments.into_iter().map(|a| a.bytes).collect();
+            engine::append_own(&identity, &conv, line, &bytes).await?;
+            // What was being written is sent.
+            if with(|core| core.flag(&state_key("draft", &conv))) {
+                engine::set_state(&identity, &state_key("draft", &conv), None).await?;
+            }
+            changed(&conv);
+            id
+        };
+        // The line's state says what became of it: a refusal is not this call's failure.
+        if let Err(error) = engine::flush().await {
+            pcp::log(&format!("chat: not sent: {error}"));
+        }
+        Ok(hex(&id))
+    }
+
+    async fn react(&self, conv: String, target: String, emoji: String, on: bool) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        if emoji.is_empty() || emoji.len() > wire::MAX_EMOJI {
+            return Err(Error::new(format!("a reaction is 1 to {} bytes", wire::MAX_EMOJI)));
+        }
+        let target = id_of(&target)?;
+        {
+            let _guard = lock().await;
+            let (conv, row) = conv_row(&conv)?;
+            let to = recipients(&conv, &row)?;
+            let user = with(|core| core.me);
+            if engine::loc(&identity, &conv, &target).await?.is_none() {
+                return Err(Error::new("no such message"));
+            }
+            engine::send_body(&identity, &conv, Body::React(React { target, emoji: emoji.clone(), on }), to, false).await?;
+            if engine::update(&identity, &conv, &target, |msg| engine::react_in(msg, user, &emoji, on)).await? {
+                changed(&conv);
+            }
+        }
+        engine::flush().await.map(|_| ())
+    }
+
+    async fn delete_for_me(&self, conv: String, id: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let id = id_of(&id)?;
+        let _guard = lock().await;
+        let (conv, row) = conv_row(&conv)?;
+        let Some(msg) = engine::find(&identity, &conv, &id).await? else { return Err(Error::new("no such message")) };
+        for index in 0..msg.attachments.len() {
+            store::erase::<store::Attach>(&identity, &store::key_attach(&conv, &id, index as u32)).await?;
+        }
+        // Nothing of it stays on this device but its place and that it was seen.
+        engine::update(&identity, &conv, &id, |msg| {
+            *msg = Msg { id: msg.id, from: msg.from, sent_ms: msg.sent_ms, kind: msg.kind, state: msg.state, deleted: true, ..Msg::default() };
+            true
+        })
+        .await?;
+        store::put::<store::Env>(&identity, &store::key_env(msg.from, &id), &[]).await?;
+        if with(|core| core.outbox.remove(&id).is_some()) {
+            store::erase::<store::Outbox>(&identity, &id).await?;
+        }
+        engine::set_state(&identity, &format!("del/{}/{}", hex(&conv), hex(&id)), Some(&[1])).await?;
+        if engine::loc(&identity, &conv, &id).await? == Some(row.count.saturating_sub(1)) {
+            with(|core| core.convs.get_mut(&conv).map(|row| row.last_text.clear()));
+            engine::save_conv(&identity, &conv).await?;
+        }
+        changed(&conv);
+        Ok(())
+    }
+
+    async fn mark_read(&self, conv: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        {
+            let _guard = lock().await;
+            let (conv, row) = conv_row(&conv)?;
+            if row.read >= row.count && row.unread == 0 {
+                return Ok(());
+            }
+            let user = with(|core| core.me);
+            // The messages of others since the mark: their senders are owed a read receipt (the newest 256).
+            let mut read: BTreeMap<Account, Vec<Id>> = BTreeMap::new();
+            let from = row.read.max(row.count.saturating_sub(wire::MAX_RECEIPT_IDS as u32));
+            let mut chunk = (u32::MAX, store::ChunkRow::default());
+            for seq in from..row.count {
+                if chunk.0 != seq / CHUNK {
+                    chunk = (seq / CHUNK, engine::read_chunk(&identity, &conv, seq / CHUNK).await?);
+                }
+                if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && msg.kind == code::TEXT) {
+                    read.entry(msg.from).or_default().push(msg.id);
+                }
+            }
+            // Never for a conversation that is still a request.
+            if !row.request {
+                for (to, ids) in read {
+                    engine::owe(&identity, &conv, to, &[], &ids).await?;
+                }
+            }
+            with(|core| {
+                if let Some(row) = core.convs.get_mut(&conv) {
+                    row.read = row.count;
+                    row.unread = 0;
+                }
+            });
+            engine::save_conv(&identity, &conv).await?;
+            engine::set_state(&identity, &state_key("read", &conv), Some(&row.count.to_le_bytes())).await?;
+            changed(&conv);
+        }
+        engine::flush().await.map(|_| ())
+    }
+
+    async fn set_draft(&self, conv: String, text: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        if text.len() > wire::MAX_TEXT {
+            return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
+        }
+        let _guard = lock().await;
+        let (conv, _) = conv_row(&conv)?;
+        let key = state_key("draft", &conv);
+        if text.is_empty() && !with(|core| core.flag(&key)) {
+            return Ok(());
+        }
+        engine::set_state(&identity, &key, (!text.is_empty()).then_some(text.as_bytes())).await
+    }
+
+    async fn retry(&self, conv: String, id: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let id = id_of(&id)?;
+        {
+            let _guard = lock().await;
+            let (conv, _) = conv_row(&conv)?;
+            let Some(mut out) = with(|core| core.outbox.get(&id).filter(|out| out.conv == conv && out.state == code::FAILED).cloned()) else {
+                return Err(Error::new("that message did not fail"));
+            };
+            out.state = code::SENDING;
+            store::put::<store::Outbox>(&identity, &id, &store::pack(&out)).await?;
+            with(|core| core.outbox.insert(id, out));
+            engine::update(&identity, &conv, &id, |msg| {
+                msg.state = code::SENDING;
+                msg.note.clear();
+                true
+            })
+            .await?;
+            changed(&conv);
+        }
+        engine::flush().await.map(|_| ())
+    }
+
+    async fn open_dm(&self, account: String) -> Result<String> {
+        me()?;
+        let identity = identity()?;
+        let peer = engine::account(&account)?;
+        let _guard = lock().await;
+        let user = with(|core| core.me);
+        if peer == user {
+            return Err(Error::new("that is you"));
+        }
+        // Its keys are pinned now, at first use.
+        engine::ensure_pins(&identity, &[peer]).await?;
+        let conv = ids::dm(user, peer);
+        engine::ensure_dm(&identity, peer, true).await?;
+        // Opening it is accepting it, and takes back a decline.
+        if with(|core| core.flag(&state_key("block", &conv))) {
+            engine::set_state(&identity, &state_key("block", &conv), None).await?;
+        }
+        if with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true) {
+            engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+            engine::save_conv(&identity, &conv).await?;
+        }
+        changed(&conv);
+        Ok(hex(&conv))
+    }
+
+    async fn create_group(&self, name: String, members: Vec<String>) -> Result<String> {
+        me()?;
+        let identity = identity()?;
+        if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
+            return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
+        }
+        if members.is_empty() || members.len() + 1 > wire::MAX_MEMBERS {
+            return Err(Error::new(format!("a group has 2 to {} members", wire::MAX_MEMBERS)));
+        }
+        let members = accounts(&members)?;
+        let conv = {
+            let _guard = lock().await;
+            let salt = rand::bytes::<16>()?;
+            let conv = ids::group(with(|core| core.me), &salt);
+            engine::author(&identity, &conv, What::Create(Create { name, members, salt })).await?;
+            conv
+        };
+        engine::flush().await?;
+        Ok(hex(&conv))
+    }
+
+    async fn add_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+        group_op(conv, What::Add(Members { members: accounts(&members)? })).await
+    }
+
+    async fn remove_members(&self, conv: String, members: Vec<String>) -> Result<()> {
+        group_op(conv, What::Remove(Members { members: accounts(&members)? })).await
+    }
+
+    async fn rename_group(&self, conv: String, name: String) -> Result<()> {
+        if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
+            return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
+        }
+        group_op(conv, What::Rename(Name { name })).await
+    }
+
+    async fn leave_group(&self, conv: String) -> Result<()> {
+        group_op(conv, What::Leave).await
+    }
+
+    async fn accept_request(&self, conv: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let _guard = lock().await;
+        let (conv, row) = conv_row(&conv)?;
+        if !row.request {
+            return Ok(());
+        }
+        with(|core| core.convs.get_mut(&conv).map(|row| row.request = false));
+        engine::save_conv(&identity, &conv).await?;
+        engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+        changed(&conv);
+        Ok(())
+    }
+
+    async fn decline_request(&self, conv: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let _guard = lock().await;
+        let (conv, row) = conv_row(&conv)?;
+        if !row.request {
+            return Err(Error::new("that is not a request"));
+        }
+        // Everything of it on this device goes; what comes for it later is dropped.
+        engine::set_state(&identity, &state_key("block", &conv), Some(&[1])).await?;
+        for n in 0..row.count.div_ceil(CHUNK) {
+            for msg in engine::read_chunk(&identity, &conv, n).await?.messages {
+                for index in 0..msg.attachments.len() {
+                    store::erase::<store::Attach>(&identity, &store::key_attach(&conv, &msg.id, index as u32)).await?;
+                }
+                store::erase::<store::Loc>(&identity, &store::key_loc(&conv, &msg.id)).await?;
+                store::put::<store::Env>(&identity, &store::key_env(msg.from, &msg.id), &[]).await?;
+            }
+            store::erase::<store::Chunk>(&identity, &store::key_chunk(&conv, n)).await?;
+        }
+        with(|core| {
+            core.convs.remove(&conv);
+            core.due.retain(|due| due.conv != conv);
+        });
+        engine::save_due(&identity).await?;
+        engine::save_conv(&identity, &conv).await?;
+        changed(&conv);
+        Ok(())
+    }
+
+    async fn acknowledge_safety(&self, conv: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let _guard = lock().await;
+        let (conv, row) = conv_row(&conv)?;
+        if !row.safety {
+            return Ok(());
+        }
+        with(|core| core.convs.get_mut(&conv).map(|row| row.safety = false));
+        engine::save_conv(&identity, &conv).await?;
+        engine::set_state(&identity, &state_key("safety", &conv), Some(&pcp::now_ms().to_le_bytes())).await?;
+        changed(&conv);
+        Ok(())
+    }
+
+    async fn people(&self, filter: String) -> Result<Vec<api::Person>> {
+        let user = me()?;
+        identity()?;
+        let filter = filter.trim().to_lowercase();
+        if filter.chars().count() > api::MAX_FILTER {
+            return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
+        }
+        // The accounts of the user's own conversations (never of a request):
+        // (account, the nickname it was found by, known to exist).
+        let mut found: Vec<(String, String, bool)> = with(|core| {
+            let mut all: Vec<Account> = Vec::new();
+            for row in core.convs.values().filter(|row| !row.request) {
+                match core.groups.get(&row.id).filter(|_| row.group) {
+                    Some(group) => all.extend(group.members().iter().copied()),
+                    None => all.push(row.peer),
+                }
+            }
+            all.sort_unstable();
+            all.dedup();
+            all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new(), true)).collect()
+        });
+        found.truncate(api::MAX_PEOPLE - 2);
+        if !filter.is_empty() {
+            // What the text stands for in Contacts (an account's name, or
+            // one of the user's nicknames): Contacts decides whether Chat
+            // may ask, and asks the user, once, in its own view. Whatever
+            // it refuses with, the list is what Chat itself knows.
+            let resolved = contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE)).resolve(filter.clone()).await.ok().flatten();
+            // And the account of exactly that name, if it turns out to have a chat key.
+            let typed = account(&filter).ok().map(|_| filter.clone());
+            for (candidate, exists) in [(resolved, true), (typed, false)] {
+                let Some(candidate) = candidate.filter(|candidate| *candidate != user && account(candidate).is_ok()) else { continue };
+                let nickname = if exists && candidate != filter { filter.clone() } else { String::new() };
+                match found.iter_mut().find(|held| held.0 == candidate) {
+                    Some(held) => {
+                        held.2 |= exists;
+                        if held.1.is_empty() {
+                            held.1 = nickname;
+                        }
+                    }
+                    None => found.push((candidate, nickname, exists)),
+                }
+            }
+        }
+        let numbers: Vec<Account> = found.iter().filter_map(|held| account(&held.0).ok()).collect();
+        let keys = engine::chain_keys(&numbers).await?;
+        // Listed: what is known to exist (a conversation, Contacts' word, or a chat key).
+        let listed: Vec<(String, String, bool)> = found.into_iter().zip(keys).filter(|(held, key)| held.2 || key.is_some()).map(|(held, key)| (held.0, held.1, key.is_some())).collect();
+        let names: Vec<String> = listed.iter().map(|held| held.0.clone()).collect();
+        let said = profiles(&names).await;
+        Ok(listed
+            .into_iter()
+            .map(|(account, nickname, has_chat_key)| {
+                let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
+                api::Person { account, nickname, name, avatar, has_chat_key }
+            })
+            .collect())
+    }
+
+    // ---- declared, not built: the direct carrier, introductions, calls ----
+
+    async fn typing(&self, _conv: String, _on: bool) -> Result<()> {
+        not_built()
+    }
+    async fn rtc_local(&self, _cid: String, _sdp: String) -> Result<()> {
+        not_built()
+    }
+    async fn rtc_open(&self, _cid: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
+        not_built()
+    }
+    async fn rtc_frame(&self, _cid: String, _bytes: Vec<u8>) -> Result<()> {
+        not_built()
+    }
+    async fn rtc_closed(&self, _cid: String) -> Result<()> {
+        not_built()
+    }
+    async fn rtc_failed(&self, _cid: String) -> Result<()> {
+        not_built()
+    }
+    async fn intro_state(&self, _up: bool) -> Result<()> {
+        not_built()
+    }
+    async fn intro_frame(&self, _bytes: Vec<u8>) -> Result<()> {
+        not_built()
+    }
+    async fn presence(&self, _accounts: Vec<api::Presence>) -> Result<()> {
+        not_built()
+    }
+    async fn call_start(&self, _conv: String, _video: bool) -> Result<String> {
+        not_built()
+    }
+    async fn call_accept(&self, _call: String) -> Result<()> {
+        not_built()
+    }
+    async fn call_decline(&self, _call: String) -> Result<()> {
+        not_built()
+    }
+    async fn call_hangup(&self, _call: String) -> Result<()> {
+        not_built()
+    }
+    async fn call_sdp(&self, _call: String, _cid: String, _kind: String, _sdp: String, _fp_local: Vec<u8>, _fp_remote: Vec<u8>) -> Result<()> {
+        not_built()
+    }
+}
+
+/// One membership operation of the user's, and its transaction.
+async fn group_op(conv: String, what: What) -> Result<()> {
+    me()?;
+    let identity = identity()?;
+    {
+        let _guard = lock().await;
+        let (conv, row) = conv_row(&conv)?;
+        if !row.group {
+            return Err(Error::new("that is not a group"));
+        }
+        if row.request {
+            return Err(Error::new("accept the request first"));
+        }
+        engine::author(&identity, &conv, what).await?;
+    }
+    engine::flush().await.map(|_| ())
+}
+
+psibase_client_plugin::export! {
+    interfaces: [api::api::Tag, api::events::api::Tag],
+    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta],
+    dispatch: |m: psibase_client_plugin::Incoming| async move {
+        api::api_dispatch(&Chat, &m.method, &m.body).await
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a client asks a module first.
+    #[test]
+    fn the_schema_can_be_written() {
+        assert!(!__schema().is_empty());
+    }
+
+    #[test]
+    fn a_page_of_a_list_in_memory_is_cut_by_its_cursors() {
+        let all = || (0..5).map(|n| (format!("c{n}"), n)).collect::<Vec<_>>();
+        let nodes = |page: Connection<i32>| page.edges.into_iter().map(|edge| edge.node).collect::<Vec<_>>();
+        let first = page_of(all(), &Page::first(2)).unwrap();
+        assert!(first.page_info.has_next_page && !first.page_info.has_previous_page);
+        assert_eq!((first.page_info.end_cursor.clone(), nodes(first)), ("c1".to_string(), vec![0, 1]));
+        assert_eq!(nodes(page_of(all(), &Page::after(10, "c1")).unwrap()), [2, 3, 4]);
+        assert_eq!(nodes(page_of(all(), &Page::last(2)).unwrap()), [3, 4]);
+        assert_eq!(nodes(page_of(all(), &Page::before(2, "c3")).unwrap()), [1, 2]);
+        assert!(page_of(all(), &Page::after(2, "nope")).is_err());
+    }
+}

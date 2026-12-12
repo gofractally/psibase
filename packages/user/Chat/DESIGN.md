@@ -145,27 +145,116 @@ decoded, until accepted (a last-writer-wins entry, so every device agrees).
 
 ## The client plugin's API (what both views use; JSON at the page, bytes as hex)
 
-The plugin is the brain; a view owns only what its host alone has. All lists are connections (`Page` in).
+The plugin is the brain; a view owns only what its host alone has. All lists are connections (`Page` in). This
+section is the interface as built (`client-plugin/api/src/lib.rs`, crate `chat-client-api`; interface `chat`,
+events `chat.events`). Only the app's own view is answered (but `card`, for the landing page). An id (`conv`,
+a message's `id`, `device`) is 16 bytes as 32 lowercase hex digits. Before `unlock` every method but `status`,
+`make_seed_needed`, `unlock`, `settings_read` and `settings_write` fails with "locked: ...".
 
 Identity
-- `status() -> { user, unlocked, published, key_version, device, introducer: "provider"|"chain"|"none" }`
-- `unlock(seed)`: the 32-byte seed the view opened with the vault. `make_seed_needed() -> bool`; `publish_keys()`: `setKeys` if the chain row is absent or differs.
+- `status() -> { user, unlocked, published, mismatch, key_version, device, introducer: "provider"|"chain"|"none", pending }`.
+  `published`: the chain's key row holds exactly this seed's keys. `mismatch`: the chain has a row with OTHER keys
+  (another seed was published); nothing is published over it except by `publish_keys`, and nothing is sent while
+  it lasts. `key_version`: the chain row's version (0: none). `introducer` is `"none"` today. `pending`: how many
+  pieces of work wait for a transaction (see `sync`).
+- `make_seed_needed() -> bool`: the account has no key row (a view that finds no seed file then makes a seed).
+- `unlock(seed) -> status`: the 32-byte seed the view opened with the vault; kept in memory only. Derives the
+  keys, opens this device's store, reads the chain's key row, reads the whole inbox (pages of 50) and subscribes.
+  It publishes nothing.
+- `publish_keys() -> status`: one transaction (`setKeys`) if the chain row is absent or differs; with `mismatch`
+  it is the user's "use this device's key" and the version rises. Nothing if the row is this seed's already.
+- `settings_read() -> bytes | null`, `settings_write(bytes)`: the seed's file (`apps/chat/identity` in the
+  account's files, the vault's sealed bytes, at most 4096), through the Files plugin (`ipfs`: `app_read`,
+  `app_write`). Files asks the user once whether Chat may keep files for the account.
+- `sync() -> n`: does the work that waits for a transaction, in one; `n` transactions were made (0: nothing to
+  do). A view calls it when it hears `sync_wanted`. See "Transactions" below for why a view must.
 Conversations and messages
-- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting }>` (newest first)
-- `conversation(conv) -> ConvInfo { conv, group, title, admin, members: [{ account, name, nickname, avatar, online }], request, safety_changed, draft }`
-- `messages(conv, page) -> Connection<MessageLine { id, from, mine, sent_ms, kind: "text"|"missed"|"group"|"safety", text, reply_to, reply_preview, reactions: [{ emoji, by: [account] }], attachments: [{ index, name, mime, size }], state: "sending"|"waiting"|"sent"|"delivered"|"read"|"failed", note }>`
+- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting }>` (newest first; cursor = `conv`). `online` is false today.
+- `conversation(conv) -> ConvInfo { conv, group, title, admin, members: [{ account, name, nickname, avatar, online }], request, safety_changed, draft, left }`. `left`: a group the user is no longer in (nothing can be sent). `nickname` is always empty (see "Who is known").
+- `messages(conv, page) -> Connection<MessageLine { id, from, mine, sent_ms, kind: "text"|"missed"|"group"|"safety", text, reply_to, reply_preview, reactions: [{ emoji, by: [account] }], attachments: [{ index, name, mime, size }], state: "sending"|"waiting"|"sent"|"delivered"|"read"|"failed", note }>` (oldest first: `last: n` is the newest page, `before` its start cursor the page above).
+  A `group` line: `note` is `created|added|removed|left|renamed`, `from` did it, `text` is the name (created, renamed) or the accounts, separated by spaces (added, removed). A `safety` line: `from`'s key changed. A `waiting` or `failed` line: `note` says why. In a group, `delivered`/`read` mean EVERY other member.
 - `attachment(conv, id, index) -> bytes` (refused for a conversation that is still a request)
-- `send_text(conv, text, reply_to, attachments: [{ name, mime, bytes }]) -> id`; `react(conv, target, emoji, on)`; `delete_for_me(conv, id)`; `mark_read(conv)`; `set_draft(conv, text)`; `typing(conv, on)`
-- `open_dm(account) -> conv`; `create_group(name, members) -> conv`; `add_members(conv, members)`; `remove_members(conv, members)`; `rename_group(conv, name)`; `leave_group(conv)`
-- `accept_request(conv)`; `decline_request(conv)`; `acknowledge_safety(conv)`
-- `people(filter) -> [{ account, nickname, name, avatar, has_chat_key }]`: Contacts' entries with Profiles' names, and the exact account typed if it exists
-Carriers (the page reports, the plugin decides)
+- `send_text(conv, text, reply_to, attachments: [{ name, mime, bytes }]) -> id`: stored at once (`sending`); returns when its transaction was applied (`sent`) or refused (`failed`, the host's words in `note`). Sealed larger than 16 KiB: `waiting`, no transaction (it goes when a direct channel exists). Refused in a request (accept first) and in a group the user left.
+- `retry(conv, id)`: tries a `failed` message again.
+- `react(conv, target, emoji, on)`; `delete_for_me(conv, id)`; `mark_read(conv)`; `set_draft(conv, text)`
+- `open_dm(account) -> conv` (the account must have chat keys; opening accepts a request and takes back a decline); `create_group(name, members) -> conv`; `add_members(conv, members)`; `remove_members(conv, members)` (the admin only); `rename_group(conv, name)`; `leave_group(conv)`
+- `accept_request(conv)`; `decline_request(conv)` (deletes it here; what comes for it later is dropped); `acknowledge_safety(conv)`
+- `people(filter) -> [{ account, nickname, name, avatar, has_chat_key }]`, at most 50: the accounts of the user's own (non-request) conversations whose name contains `filter`; the account `filter` stands for in Contacts (`nickname` = `filter` when that is not the account's name); and the account of exactly that name if it has chat keys.
+Carriers (the page reports, the plugin decides). DECLARED, NOT BUILT: each of these methods answers the error "not built yet" and none of these events is emitted.
 - to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`, `intro_send { to: [account], provider, bytes }`
-- from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)`, `intro_frame(bytes)`, `presence(accounts: [{ account, online }])`
-Calls (media is the page's; who may ring whom, state and verification are the plugin's)
+- from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)`, `intro_frame(bytes)`, `presence(accounts: [{ account, online }])`, `typing(conv, on)`
+Calls (media is the page's; who may ring whom, state and verification are the plugin's). DECLARED, NOT BUILT, as above.
 - `call_start(conv, video) -> call`; `call_accept(call)`; `call_decline(call)`; `call_hangup(call)`; `call_sdp(call, cid, kind, sdp, fp_local, fp_remote)`
 - events: `call { call, conv, from, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason, verified, peers: [{ account, cid, verified }] }`, `call_sdp { call, cid, kind, sdp }`
-Other events: `changed { conv }` (read that conversation's line and thread again), `typing { conv, account, on }`, `status`.
+Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`). Declared only: `typing { conv, account, on }`.
+
+### The client plugin as built (stages B and D): decisions
+
+Transactions. A host signs a transaction only when a call of the app's PAGE is at its root (Supervisor
+`host.ts`, `pageThatAsked`; `client-plugins.md`: one "a plugin starts of its own accord, from an event or a
+timer, is refused"). Mail arrives in the subscription's task, so the plugin cannot acknowledge it or send a
+receipt from there. It keeps the work (`status.pending`), says `sync_wanted`, and the page calls `sync()`, which
+waits one second for more to gather and then submits ONE transaction. Every command of the page that makes a
+transaction takes the waiting work with it. Counts, as the tests measure them:
+- a message sent (to one account or to a group of up to 32): 1 transaction (`send`);
+- a batch of received mails (up to 64): 1 transaction = one `ack` of all of them + one `send` per (conversation,
+  sender) that is owed a `delivered` receipt (one receipt names up to 256 messages);
+- reading (`mark_read`): 1 transaction (the `read` receipt); it rides with an `ack` that is waiting;
+- the sender's device then acknowledges the receipt's mail: 1 `ack` transaction per batch. No receipt answers a
+  receipt, a reaction is not receipted, and a conversation that is still a request gets no receipt at all (a
+  stranger learns nothing), only the `ack` that frees the chain's row.
+Every mail is acknowledged whatever became of it (stored, a copy, refused, held): a row the plugin will never
+take must not come back at every start. Only a failure of the device's store or of the node leaves it.
+
+Randomness. Every host gives a plugin WASI `random_get` (Supervisor `wasm-module.ts`, clpsi, Cli), so ids,
+nonces, salts, the device id and the 64 bytes each `seal` takes come from it (`rand.rs`). `unlock` takes the
+seed and nothing else.
+
+Tables (persistent, on the device; `store.rs`). `Device` is plain: user -> this device's 16-byte id (needed
+before the seed). Everything else is sealed: `Pin` (pinned keys, every version seen), `Conv` (a conversation's
+line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chunk), `Loc` (message id -> its
+place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
+reconciliation will serve), `Attach` (attachment bytes), `State` (the last-writer-wins map: `accept/`, `block/`,
+`draft/`, `read/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
+(what is `sending`, `waiting` or `failed`), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
+SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts
+nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). With
+another seed the rows are not found at all.
+
+Receiving (`engine::place`). An envelope is unpacked within its carrier's bound, its sender's key pinned at
+first use (re-read from the chain once if it names a version not pinned here), opened and checked by
+`chat-core::receive` (signature, slot, conversation, membership), then asked of the replay set. A lower key
+version than the pin is refused; a higher one is pinned, and a `safety` line is written and `safety_changed` set
+in the conversation of two with that account until `acknowledge_safety`. A message of a group not known here, or
+of a sender who is not a member here (yet), is HELD and tried again whenever group operations are applied; a
+removed member's later message therefore never shows.
+
+Groups. An operation is authored with `Group::make_op`, applied here exactly as a receiver applies it, and
+mailed to the members before it; a member it adds gets the whole log (in parts of 128) and nothing said before.
+A message is sealed to the members at that moment (one slot each, plus the sender's own), so a removed member
+has no slot. An operation of the user's that loses a fork is issued again once.
+
+Who is known (requests). Contacts never tells another app its list or whether an account is in it (its plugin
+offers `pick`, `resolve`, `suggest` only). So "known" is what Chat itself has: the user opened or accepted the
+conversation of two (`accept/<conv>`, a last-writer-wins entry), or shares a group that is no request. A first
+message, or a group, from anybody else is a request: text and sender only, attachments neither listed nor
+readable, no receipt, no sending, until `accept_request` or `open_dm`. Names and avatars are Profiles' (`profiles`,
+50 at a time, answers kept 60 s; Profiles asks the user once, in its own view, whether Chat may read them, and
+until then names are blank and it is not asked again for 30 s). `people` asks Contacts to `resolve` the filter
+(Contacts asks the user once, in its own view, whether Chat may look names up; refused: the list is Chat's own).
+
+The carrier seam (`carrier.rs`), for the direct carriers and calls. `carrier::route(&OutRow) -> Route`
+(`Mailbox` | `Wait(why)`) decides which carrier takes a sealed message; a direct carrier adds `Route::Direct`
+there. A carrier reports with `engine::carried(id, Carried::Sent | Delivered(account) | Failed(why))`, hands what
+it received to `engine::place(identity, bytes, max)` (the same pipeline, `wire::MAX_SEALED` for a channel), and
+calls `engine::offer_waiting()` when a channel opens to get the `waiting` messages. `carrier::mailbox` /
+`send_args` / `ack_args` / `set_keys_args` are the chain carrier.
+
+Known limits. Own-device reconciliation is not built: every message is sealed with a slot for the sender's own
+key, but the mail is addressed to the others only, so a second device of the account sees what it receives and
+not what the first sent, and state is per device. A group log longer than 128 operations reaches a new
+member in parts; a part whose author joined after operation 128 is held until the earlier part is applied. A
+group operation signed at a key version this device never saw and the chain no longer has cannot be verified.
 
 ## Owner's corrections received during the build (binding; stage C)
 

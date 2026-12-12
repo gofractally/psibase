@@ -20,3 +20,4 @@ forum | Forum | Communities: topics, replies, likes, and the people who keep the
 invite | Invite | Bring someone in: a new account with fuel and a welcome gift from you.
 cli | Terminal | Every app as a text screen, for people who like a keyboard.
 vserver | Resources | Your fuel, and what the network charges for it.
+chat | Chat | Private messages and small groups, sealed end to end.

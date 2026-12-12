@@ -811,10 +811,45 @@ dependencies = [
  "event-wire",
  "psibase",
  "psibase-user-workspace-hack",
+ "psibase_client_plugin",
  "psibase_macros",
  "psibase_service",
  "psio",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "chat-cli-view"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+ "ratatui",
+]
+
+[[package]]
+name = "chat-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "chat-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "chat-client-api",
+ "chat-core",
+ "chat-wire",
+ "contacts-client-api",
+ "event-wire",
+ "ipfs-client-api",
+ "profiles-client-api",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
  "serde_json",
 ]
 
