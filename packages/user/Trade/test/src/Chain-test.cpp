@@ -1870,3 +1870,163 @@ TEST_CASE("chain: what an index request needs, and what trade states", "[chain][
    CHECK(Index::gas <= plainFirst + plainFirst / 4);
    CHECK(Index::gasWithTrade <= tradedFirst + tradedFirst / 4);
 }
+
+TEST_CASE("bytes: the actions as they are packed", "[.bytes]")
+{
+   const auto hex = [](std::span<const char> bytes)
+   {
+      static const char digits[] = "0123456789abcdef";
+      std::string       out;
+      for (unsigned char b : bytes)
+      {
+         out += digits[b >> 4];
+         out += digits[b & 15];
+      }
+      return out;
+   };
+   const AccountNumber a{"alice"};
+   const transactor<Trade> t{a, Trade::service};
+   const auto show_ = [&](const char* what, const Action& act)
+   {
+      std::printf("%-10s %s\n", what, hex(act.rawData).c_str());
+   };
+   show_("deposit", t.deposit(0x11223344, 0x0102030405060708));
+   show_("withdraw", t.withdraw(0x11223344, 0x0102030405060708));
+   show_("create", t.create(0x11223344, 0x55667788, 0x0102030405060708, 0x1112131415161718));
+   show_("join", t.join(0x11223344, 0x0102030405060708));
+   show_("leave", t.leave(0x11223344, 0x0102030405060708));
+   show_("place", t.place(0x11223344, 1, 801, -3, 0x0102030405060708));
+   show_("cancel", t.cancel(0x0102030405060708));
+   show_("claim", t.claim(0x0102030405060708));
+   show_("take", t.take(0x11223344, 1, 0x0102030405060708, Price{801, -3}, true));
+   show_("take none", t.take(0x11223344, 1, 0x0102030405060708, std::nullopt, true));
+   show_("take n f", t.take(0x11223344, 0, 0x0102030405060708, std::nullopt, false));
+   std::printf("result u32  %s\n", hex(psio::to_pssz(std::uint32_t{0x11223344})).c_str());
+   std::printf("result u64  %s\n", hex(psio::to_pssz(std::uint64_t{0x0102030405060708})).c_str());
+   std::printf("result take %s\n", hex(psio::to_pssz(TakeResult{1, 2, 3, 4})).c_str());
+   const transactor<Tokens> k{Trade::service, Tokens::service};
+   std::printf("accept   %s\n", hex(psio::to_pssz(k.accept(0x11223344))).c_str());
+   std::printf("pull     %s\n",
+               hex(psio::to_pssz(k.transfer(
+                       0x11223344, TokensAddress::held(a, Trade::service, Trade::setAside),
+                       TokensAddress::own(Trade::service), Quantity{u64{0x0102030405060708}}, Memo{},
+                       std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})))
+                   .c_str());
+   std::printf("pay      %s\n",
+               hex(psio::to_pssz(k.transfer(0x11223344, TokensAddress::own(Trade::service),
+                                            TokensAddress::own(a), Quantity{u64{0x0102030405060708}},
+                                            Memo{}, std::vector<std::uint8_t>{}, std::uint8_t{0},
+                                            std::uint8_t{0})))
+                   .c_str());
+   std::printf("alice %016llx trade %016llx tokens %016llx\n",
+               static_cast<unsigned long long>(a.value),
+               static_cast<unsigned long long>(Trade::service.value),
+               static_cast<unsigned long long>(Tokens::service.value));
+   for (const char* m : {"deposit", "withdraw", "create", "join", "leave", "place", "cancel", "claim",
+                         "take", "accept", "transfer"})
+      std::printf("method %-9s %016llx\n", m,
+                  static_cast<unsigned long long>(MethodNumber{m}.value));
+}
+
+// ── the service's own entry point ─────────────────────────────────────────
+
+TEST_CASE("chain: the calls to the token service are the SDK's", "[wire]")
+{
+   const AccountNumber      a{"alice"};
+   const u64                self = Trade::service.value;
+   const transactor<Tokens> sdk{Trade::service, Tokens::service};
+   for (u32 token : {u32{1}, u32{0x11223344}, ~u32{0}})
+   {
+      char mine[TokenCall::acceptSize];
+      TokenCall::acceptAction(mine, self, token);
+      CHECK(std::vector<char>(mine, mine + sizeof(mine)) == psio::to_pssz(sdk.accept(token)));
+      for (u64 amount : {u64{1}, u64{0x0102030405060708}, ~u64{0}})
+      {
+         // a deposit: from what the account set aside to the service's own
+         char pull[TokenCall::transferSize];
+         TokenCall::transferAction(pull, self, token, {a.value, self, Trade::setAside},
+                                   {self, self, 0}, amount);
+         CHECK(std::vector<char>(pull, pull + sizeof(pull)) ==
+               psio::to_pssz(sdk.transfer(token, TokensAddress::held(a, Trade::service, Trade::setAside),
+                                          TokensAddress::own(Trade::service), Quantity{amount},
+                                          Memo{}, std::vector<std::uint8_t>{}, std::uint8_t{0},
+                                          std::uint8_t{0})));
+         // a withdrawal: from the service's own to the account's own
+         char pay[TokenCall::transferSize];
+         TokenCall::transferAction(pay, self, token, {self, self, 0}, {a.value, a.value, 0}, amount);
+         CHECK(std::vector<char>(pay, pay + sizeof(pay)) ==
+               psio::to_pssz(sdk.transfer(token, TokensAddress::own(Trade::service),
+                                          TokensAddress::own(a), Quantity{amount}, Memo{},
+                                          std::vector<std::uint8_t>{}, std::uint8_t{0},
+                                          std::uint8_t{0})));
+      }
+   }
+}
+
+TEST_CASE("chain: what is not an action of trade is refused", "[chain][entry]")
+{
+   Fixture f;
+   f.fund(f.alice, f.base, 2'000'000'000);
+   f.fund(f.alice, f.quote, 200'000'000'000);
+   REQUIRE(f.as(f.alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+   (void)f.events();
+   const auto push = [&](std::string_view method, std::vector<char> data)
+   {
+      const Action act{.sender  = f.alice,
+                       .service = Trade::service,
+                       .method  = MethodNumber{method},
+                       .rawData = std::move(data)};
+      const auto trace = f.t.pushTransaction(f.t.makeTransaction({act}));
+      return trace.error.value_or("");
+   };
+   const transactor<Trade> t{f.alice, Trade::service};
+   // The arguments as the encoder writes them are taken ...
+   CHECK(push("take", t.take(1, buy, 1'000, std::nullopt, false).rawData) == "");
+   CHECK(push("take", t.take(1, buy, 1'000, Price{1023, 0}, false).rawData) == "");
+   CHECK(f.told().size() == 10);
+   // ... and nothing else is
+   const auto cut = [](std::vector<char> v)
+   {
+      v.pop_back();
+      return v;
+   };
+   const auto more = [](std::vector<char> v)
+   {
+      v.push_back(0);
+      return v;
+   };
+   const auto with = [](std::vector<char> v, std::size_t at, char byte)
+   {
+      v.at(at) = byte;
+      return v;
+   };
+   const std::vector<std::pair<std::string_view, std::vector<char>>> actions{
+       {"deposit", t.deposit(f.base, 1).rawData},
+       {"withdraw", t.withdraw(f.base, 1).rawData},
+       {"create", t.create(f.base, f.quote, 1'000'000, 1'000'000).rawData},
+       {"join", t.join(1, 1).rawData},
+       {"leave", t.leave(1, 1).rawData},
+       {"place", t.place(1, ask, 900, -3, 10'000).rawData},
+       {"cancel", t.cancel(1).rawData},
+       {"claim", t.claim(1).rawData},
+       {"take", t.take(1, buy, 1'000, std::nullopt, false).rawData},
+       {"take", t.take(1, buy, 1'000, Price{1023, 0}, false).rawData}};
+   for (const auto& [name, data] : actions)
+   {
+      INFO(name);
+      const auto bad = "invalid argument encoding for " + std::string(name);
+      CHECK(contains(push(name, {}), bad));
+      CHECK(contains(push(name, cut(data)), bad));
+      CHECK(contains(push(name, more(data)), bad));
+      CHECK(contains(push(name, with(data, 0, static_cast<char>(data[0] + 1))), bad));
+   }
+   // `take`: the place of the limit, the limit's own size, and `rest`,
+   // which is 0 or 1
+   const auto bare  = t.take(1, buy, 1'000, std::nullopt, false).rawData;
+   const auto limit = t.take(1, buy, 1'000, Price{1023, 0}, false).rawData;
+   CHECK(contains(push("take", with(bare, 14, 14)), "invalid argument encoding for take"));
+   CHECK(contains(push("take", with(bare, 15, 2)), "invalid argument encoding for take"));
+   CHECK(contains(push("take", with(limit, 16, 2)), "invalid argument encoding for take"));
+   CHECK(contains(push("burn", bare), "unknown service action"));
+   CHECK(f.told().empty());
+}

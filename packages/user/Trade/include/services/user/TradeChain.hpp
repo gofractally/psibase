@@ -7,12 +7,16 @@
 // derives a second handle from the first; an action of `trade` opens exactly
 // one handle and needs none of that.
 //
-// The bytes are held to what the SDK writes by the tests (Trade-test.cpp).
+// The two calls `trade` makes to the token service are written the same way.
+//
+// The bytes are held to what the SDK writes by the tests (Chain-test.cpp,
+// "the calls ... are the SDK's").
 
 #include <psibase/api.hpp>
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 namespace UserService
 {
@@ -77,5 +81,78 @@ namespace UserService
             return static_cast<psibase::KvHandle>(handles[place]);
          }
       }  // namespace Rows
+
+      // The token service: `accept(token)` and
+      // `transfer(token, from, to, amount, memo "", data empty, flags 0,
+      // terms 0)` between two addresses whose tag is empty.
+      namespace TokenCall
+      {
+         inline constexpr std::uint32_t acceptSize   = 37;
+         inline constexpr std::uint32_t transferSize = 121;
+
+         /// An address of the token service: {trustee, beneficiary, kind, ""}
+         struct Address
+         {
+            std::uint64_t trustee;
+            std::uint64_t beneficiary;
+            std::uint8_t  kind;
+         };
+
+         namespace detail
+         {
+            template <typename T>
+            inline char* put(char* out, T v)
+            {
+               std::memcpy(out, &v, sizeof(v));
+               return out + sizeof(v);
+            }
+            inline char* head(char* out, std::uint64_t self, std::string_view method)
+            {
+               out = put(out, std::uint32_t{28});
+               out = put(out, self);
+               out = put(out, psibase::AccountNumber{"tokens"}.value);
+               out = put(out, psibase::MethodNumber{method}.value);
+               return put(out, std::uint32_t{28});
+            }
+            inline char* address(char* out, const Address& a)
+            {
+               out = put(out, std::uint32_t{21});  // its fixed part
+               out = put(out, a.trustee);
+               out = put(out, a.beneficiary);
+               out = put(out, a.kind);
+               return put(out, std::uint32_t{21});  // where its (empty) tag is
+            }
+         }  // namespace detail
+
+         inline void acceptAction(char* out, std::uint64_t self, std::uint32_t token)
+         {
+            out = detail::head(out, self, "accept");
+            out = detail::put(out, std::uint8_t{4});
+            detail::put(out, token);
+         }
+         inline void transferAction(char*          out,
+                                    std::uint64_t  self,
+                                    std::uint32_t  token,
+                                    const Address& from,
+                                    const Address& to,
+                                    std::uint64_t  amount)
+         {
+            using detail::put;
+            out = detail::head(out, self, "transfer");
+            out = put(out, std::uint32_t{26});  // the arguments' fixed part
+            out = put(out, token);
+            out = put(out, std::uint32_t{26});  // where `from` is
+            out = put(out, std::uint32_t{51});  // `to`
+            out = put(out, std::uint32_t{76});  // the amount
+            out = put(out, std::uint32_t{85});  // the memo: empty
+            out = put(out, std::uint32_t{85});  // the data: empty
+            out = put(out, std::uint8_t{0});    // flags
+            out = put(out, std::uint8_t{0});    // terms
+            out = detail::address(out, from);
+            out = detail::address(out, to);
+            out = put(out, std::uint8_t{8});
+            put(out, amount);
+         }
+      }  // namespace TokenCall
    }  // namespace TradeNs
 }  // namespace UserService
