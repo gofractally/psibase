@@ -52,7 +52,8 @@ target_compile_definitions(test_consensus PRIVATE
     PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/claim-without-service.json"
     PSIBASE_CONSENSUS_CHANGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-change.json"
     PSIBASE_JOIN_FALLBACK_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/join-fallback.json"
-    PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json")
+    PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json"
+    PSIBASE_SNAPSHOT_OWN_ROWS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/snapshot-own-rows.json")
 
 add_test(
     NAME test_consensus-parts

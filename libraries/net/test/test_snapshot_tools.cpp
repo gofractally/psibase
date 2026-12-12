@@ -34,6 +34,7 @@
 #include <psibase/KvMerkle.hpp>
 #include <psibase/OpenSSLProver.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotOwnRows.hpp>
 #include <psibase/bft.hpp>
 #include <psibase/cft.hpp>
 #include <psibase/headerValidation.hpp>
@@ -61,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -2707,4 +2709,62 @@ TEST_CASE("the loader of a snapshot file holds the headers of a change of consen
                  "one of its blocks: key " +
                      psio::to_hex(was.begin(), was.end()) + "\n");
    }
+}
+
+// The rows of the node's own database (65) a snapshot file may bring: the
+// rule the two tools share (psibase/SnapshotOwnRows.hpp), held to the cases
+// both nodes read (doc/consensus/vectors/snapshot-own-rows.json; the Rust
+// node: rust/node/psinode/tests/snapshot_own_rows_vector.rs, which also
+// writes the file). The whole files with such rows are in the cases above.
+TEST_CASE("the rows of the node's own database a snapshot file may bring: the vectors",
+          "[snapshot-tools][own-rows-vector]")
+{
+   rapidjson::Document doc;
+   {
+      std::ifstream in{PSIBASE_SNAPSHOT_OWN_ROWS_VECTORS, std::ios::binary};
+      REQUIRE(in.good());
+      std::string text{std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      doc.Parse(text.data(), text.size());
+      REQUIRE(!doc.HasParseError());
+   }
+   // What the loader says of a file it refuses for such a row
+   CHECK(std::string_view{doc["refusal"].GetString(), doc["refusal"].GetStringLength()} ==
+         psibase::snapshot::notBlockData);
+   auto unhex = [](const rapidjson::Value& text)
+   {
+      const std::string_view digits{text.GetString(), text.GetStringLength()};
+      // (upper-case, as the tools print a key)
+      REQUIRE(digits.size() % 2 == 0);
+      REQUIRE(digits.find_first_not_of("0123456789ABCDEF") == std::string_view::npos);
+      auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'A' + 10; };
+      std::vector<char> bytes;
+      for (std::size_t i = 0; i < digits.size(); i += 2)
+         bytes.push_back(static_cast<char>(digit(digits[i]) * 16 + digit(digits[i + 1])));
+      return bytes;
+   };
+   std::size_t taken   = 0;
+   std::size_t refused = 0;
+   for (const auto& c : doc["cases"].GetArray())
+   {
+      INFO(c["name"].GetString());
+      std::set<psibase::Checksum256> blocks;
+      for (const auto& text : c["logIds"].GetArray())
+      {
+         const auto bytes = unhex(text);
+         psibase::Checksum256 id;
+         REQUIRE(bytes.size() == id.size());
+         std::memcpy(id.data(), bytes.data(), id.size());
+         blocks.insert(id);
+      }
+      const auto key      = unhex(c["key"]);
+      const auto value    = unhex(c["value"]);
+      const bool expected = c["taken"].GetBool();
+      CHECK(psibase::snapshot::isBlockDataOf(blocks, key, value) == expected);
+      // With no block in the log nothing is taken
+      CHECK(!psibase::snapshot::isBlockDataOf({}, key, value));
+      ++(expected ? taken : refused);
+   }
+   // (the file cannot lose its cases unseen)
+   CHECK(taken == 4);
+   CHECK(refused == 17);
 }

@@ -9,6 +9,7 @@
 #include <psibase/KvMerkle.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotOwnRows.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/db.hpp>
 #include <psibase/tester.hpp>
@@ -255,8 +256,7 @@ void write_block_data(std::uint32_t                   chain,
       {
          value.resize(size);
          raw::getResult(value.data(), value.size(), 0);
-         if (!psibase::isExactPssz<psibase::BlockDataRow>(value) ||
-             psio::from_pssz<psibase::BlockDataRow>(value).blockId != id)
+         if (!isBlockDataOf({id}, key, value))
             psibase::abortMessage(
                 "the node's own database has, under the key of a block's data, a row that is "
                 "not the data of that block: key " +
