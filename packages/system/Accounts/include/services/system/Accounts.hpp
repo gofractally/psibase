@@ -38,10 +38,29 @@ namespace SystemService
       /// has changed. The sequence is 64 bits, to make cycling it
       /// infeasible.
       std::uint64_t authSequence;
+      /// The sequence number of the last sequenced transaction applied
+      /// with this account as the sender of its first action
+      /// (gofractally/psibase#2512): the next one must carry a greater
+      /// number. 0: none yet. It is not `authSequence` and nothing but
+      /// [Accounts::useTxSeq] changes it. The row has this field from the
+      /// account's creation, so storing a sequence rewrites the row at the
+      /// size it has.
+      std::uint32_t txSequence = 0;
    };
-   PSIO_REFLECT(Account, accountNum, authService, authSequence)
+   PSIO_REFLECT(Account, accountNum, authService, authSequence, txSequence)
    using AccountTable = psibase::Table<Account, &Account::accountNum>;
    PSIO_REFLECT_TYPENAME(AccountTable)
+
+   /// What a sequenced transaction is refused with when its sequence is not
+   /// above its account's last (gofractally/psibase#2512)
+   inline std::string txSequenceUsed(psibase::AccountNumber account,
+                                     std::uint64_t          sequence,
+                                     std::uint32_t          last)
+   {
+      return "transaction sequence " + std::to_string(sequence) + " is not above the last of " +
+             account.str() + ", " + std::to_string(last) +
+             ": this or a later transaction of the account was applied";
+   }
 
    /// An account that is currently frozen.
    /// `authService` is the auth service to restore on unfreeze.
@@ -139,6 +158,20 @@ namespace SystemService
       /// Aborts if the account does not exist
       psibase::AccountNumber getAuthOf(psibase::AccountNumber account);
 
+      /// Records `sequence` as the last sequence of `account` and returns
+      /// the account's auth service: what [Transact] calls, in place of
+      /// `getAuthOf`, for the sender of the first action of a sequenced
+      /// transaction (gofractally/psibase#2512). One read and one write, at
+      /// the same size, of the row `getAuthOf` reads.
+      ///
+      /// Aborts if the account does not exist, or if `sequence` is not
+      /// greater than the account's last: the transaction, or a later one
+      /// of the account, was applied. How far ahead a sequence may be is
+      /// Transact's rule, not checked here.
+      ///
+      /// Only the Transact service may call this.
+      psibase::AccountNumber useTxSeq(psibase::AccountNumber account, std::uint32_t sequence);
+
       /// Return value indicates whether the account `name` exists
       bool exists(psibase::AccountNumber name);
 
@@ -175,6 +208,7 @@ namespace SystemService
                 method(setAuthServ, authService),
                 method(getAccount, name),
                 method(getAuthOf, account),
+                method(useTxSeq, account, sequence),
                 method(exists, name),
                 method(incAuthSeq, name),
                 method(freeze, accounts, attr(memo, utf8)),
