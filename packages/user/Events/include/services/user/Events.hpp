@@ -27,6 +27,14 @@ namespace UserService
    /// result of applying any operation to an opaque value other that returning it
    /// as a query result is unspecified.
    ///
+   /// A column has exactly the name of its field. A name that SQL reserves
+   /// (`order`, `group`, `index`, ...), or one that is not a plain word, is
+   /// written in double quotes in a query, a quote inside it doubled:
+   /// `SELECT "order" FROM "history.example.sold" WHERE "group" = 'a'`.
+   /// SQL compares names without regard to case: an event with two fields
+   /// named alike, or with a field named `any_account`, has no table, and a
+   /// query of it fails with the event's name and that reason.
+   ///
    /// The query result is returned as a JSON array of objects.
    ///
    /// Example:

@@ -50,6 +50,25 @@ void register_collation(void*, sqlite3* db, int eTextRep, const char* name)
    }
 }
 
+// A name that a schema or a declaration gives, as it is written in SQL: in
+// double quotes, a quote inside it doubled. So a column with the name of a
+// reserved word (order, group, index, ...) is a column like any other, and
+// no name ends the declaration it stands in.
+std::string quoteIdentifier(std::string_view name)
+{
+   std::string result;
+   result.reserve(name.size() + 2);
+   result.push_back('"');
+   for (char c : name)
+   {
+      if (c == '"')
+         result.push_back('"');
+      result.push_back(c);
+   }
+   result.push_back('"');
+   return result;
+}
+
 void getColumns(const EventSchema& type, auto& stream)
 {
    bool first = true;
@@ -59,7 +78,8 @@ void getColumns(const EventSchema& type, auto& stream)
          first = false;
       else
          stream.write(',');
-      stream.write(column.name.data(), column.name.size());
+      const std::string name = quoteIdentifier(column.name);
+      stream.write(name.data(), name.size());
       if (const char* collate = custom_collation(column))
       {
          stream.write(" TEXT COLLATE ", 14);
@@ -614,7 +634,7 @@ int event_connect(sqlite3*           db,
       {
          const auto&       column = vtab->rowType->columns[group.def.members[0][i]];
          const std::string text =
-             "," + group.def.name + "_" + std::to_string(i) + " HIDDEN" +
+             "," + quoteIdentifier(group.def.name + "_" + std::to_string(i)) + " HIDDEN" +
              (column.kind == ColumnKind::account
                   ? " TEXT COLLATE ACCOUNT"
                   : column.kind == ColumnKind::integer ? " INTEGER"
@@ -622,8 +642,19 @@ int event_connect(sqlite3*           db,
          stream.write(text.data(), text.size());
       }
    stream.write(")", 2);
-   if (int err = sqlite3_declare_vtab(db, index.data()))
-      return err;
+   if (int failed = sqlite3_declare_vtab(db, index.data()))
+   {
+      // Kept, with the event's name and in SQLite's words, for the
+      // statement that fails for want of the table: see sqlQueryImpl.
+      // (What can still fail: two columns with one name, as SQL compares
+      // names, or a column named as a hidden one is; a name with a zero
+      // byte in it, which ends the text.)
+      if (auto* undeclared =
+              static_cast<std::vector<std::string>*>(sqlite3_get_clientdata(db, "undeclared")))
+         undeclared->push_back("the table of the event " + vtab->tableName() +
+                               " cannot be declared: " + sqlite3_errmsg(db));
+      return failed;
+   }
    *ppVtab = vtab.release();
    return SQLITE_OK;
 }
@@ -1478,6 +1509,9 @@ void load_tables(sqlite3* db, std::string_view sql)
       std::string typeStr = match[3].str();
       if (MethodNumber{typeStr} == MethodNumber{})
          continue;
+      // (The table's name is quoted, and so are the columns' where the
+      // table is declared: event_connect. No part of this name has a quote
+      // in it to double, by the pattern above.)
       stmt += "CREATE VIRTUAL TABLE IF NOT EXISTS \"";
       stmt += match[1].str();
       stmt += '.';
@@ -1492,7 +1526,8 @@ void load_tables(sqlite3* db, std::string_view sql)
       stmt += typeStr;
       stmt += ")";
       // ignore errors. the error will be reported later as
-      // accessing a table that doesn't exist in the main query
+      // accessing a table that doesn't exist in the main query (and with
+      // it why the table could not be declared, if that is what failed)
       sqlite3_exec(db, stmt.c_str(), ignore_row, nullptr, nullptr);
       stmt.clear();
    }
@@ -1530,6 +1565,22 @@ static std::vector<char> sqlQueryImpl(AccountNumber                   user,
    {
       abortMessage(std::string("sqlite3_set_clientdata: ") + sqlite3_errstr(err));
    }
+   // The event tables that could not be declared, each with its event's
+   // name and what SQLite said of the declaration (event_connect). A
+   // statement that needs one fails with no more than "no such table":
+   // what is kept here is said with it.
+   std::vector<std::string> undeclared;
+   if (int err = sqlite3_set_clientdata(db, "undeclared", &undeclared, nullptr))
+   {
+      abortMessage(std::string("sqlite3_set_clientdata: ") + sqlite3_errstr(err));
+   }
+   auto failed = [&](const char* what)
+   {
+      std::string message = std::string(what) + ": " + sqlite3_errmsg(db);
+      for (const auto& why : undeclared)
+         message += " (" + why + ")";
+      abortMessage(message);
+   };
    load_tables(db, query);
    std::vector<char> result;
    {
@@ -1543,7 +1594,7 @@ static std::vector<char> sqlQueryImpl(AccountNumber                   user,
          sqlite3_stmt* stmt;
          if (int err = sqlite3_prepare_v2(db, ptr, static_cast<int>(end - ptr), &stmt, &ptr))
          {
-            abortMessage(std::string("sqlite3_prepare_v2: ") + sqlite3_errmsg(db));
+            failed("sqlite3_prepare_v2");
          }
          // Each statement is a page of its own
          rowsVisited = 0;
@@ -1579,7 +1630,7 @@ static std::vector<char> sqlQueryImpl(AccountNumber                   user,
             {
                if (err != SQLITE_DONE)
                {
-                  abortMessage(std::string("sqlite3_prepare_v2: ") + sqlite3_errmsg(db));
+                  failed("sqlite3_prepare_v2");
                }
                break;
             }

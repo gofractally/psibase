@@ -1735,3 +1735,140 @@ TEST_CASE("events: a first event makes no row: init made them")
    // Nor can it put a leaf under the block's root itself.
    CHECK(alice.to<Events>().merkleLeaf(Checksum256{}).failed("wrong sender"));
 }
+
+// A column is named as its event's member is, whatever SQL makes of the
+// name: a word it reserves (order, group, index), or text that would end
+// the declaration of the table. And of a table that cannot be declared at
+// all, a query is told which event and why, not only "no such table".
+namespace
+{
+   struct Reserved
+   {
+      std::uint32_t order = 0;
+      std::string   group;
+      AccountNumber index;
+      REFLECT_EVENT(Reserved, order, group, index)
+   };
+   // The members of a history event's argument list, as the schema names them
+   std::vector<psio::schema_types::Member>& eventMembers(ServiceSchema&     schema,
+                                                         const std::string& event)
+   {
+      namespace st      = psio::schema_types;
+      st::AnyType* type = &schema.history.at(event).type;
+      while (auto* named = std::get_if<st::Type>(&type->value))
+      {
+         auto pos = std::ranges::find(schema.types.types, named->type, &st::Member::name);
+         REQUIRE(pos != schema.types.types.end());
+         type = pos->type.get();
+      }
+      if (auto* object = std::get_if<st::Object>(&type->value))
+         return object->members;
+      return std::get<st::Struct>(type->value).members;
+   }
+   std::string text(const HttpReply& reply)
+   {
+      return std::string(reply.body.begin(), reply.body.end());
+   }
+}  // namespace
+
+TEST_CASE("events: a column named as a reserved word of SQL is a column like any other")
+{
+   DefaultTestChain chain;
+   auto testService = chain.from(chain.addService<TestService>("Events-TestService.wasm"));
+   auto schema      = ServiceSchema::make<TestService>();
+   expect(testService.to<Packages>().setSchema(schema).trace());
+
+   const auto bob = AccountNumber{"bob"}, alice = AccountNumber{"alice"},
+              carol = AccountNumber{"carol"};
+   const std::vector<Reserved> all{{2, "b", bob}, {1, "a", alice}, {3, "a", carol}};
+   for (const auto& row : all)
+      expect(testService.to<TestService>().sendReserved(row.order, row.group, row.index).trace());
+
+   const std::string table = R"("history.test-svc.reserved")";
+   using Rows              = std::vector<Reserved>;
+   auto readBack           = [&]
+   {
+      // Every column, by * and by name: a query quotes a reserved word, as
+      // in any SQL
+      CHECK(query<Reserved>(chain, "SELECT * FROM " + table + " ORDER BY ROWID") == all);
+      CHECK(query<Reserved>(chain, R"(SELECT "order", "group", "index" FROM )" + table +
+                                       " ORDER BY ROWID") == all);
+      // and each of them in a condition and in an order
+      CHECK(query<Reserved>(chain, "SELECT * FROM " + table +
+                                       R"( WHERE "order" >= 2 ORDER BY "order" DESC)") ==
+            Rows{all[2], all[0]});
+      CHECK(query<Reserved>(chain, "SELECT * FROM " + table +
+                                       R"( WHERE "group" = 'a' ORDER BY "order")") ==
+            Rows{all[1], all[2]});
+      CHECK(query<Reserved>(chain, "SELECT * FROM " + table + R"( WHERE "index" = 'carol')") ==
+            Rows{all[2]});
+   };
+   // from the rows,
+   readBack();
+   // and from an index over each of the three
+   for (std::uint8_t column = 0; column < 3; ++column)
+      expect(testService.to<Events>()
+                 .addIndex(EventDb::historyEvent, TestService::service, MethodNumber{"reserved"},
+                           column)
+                 .trace());
+   chain.finishBlock();
+   readBack();
+
+   // The same service under another account, with a schema that names the
+   // members of the event otherwise, and the same three rows. (A schema's
+   // members are not renamed once it is set, so each naming has an account.)
+   auto another = [&](const char* account, const std::vector<std::string>& names)
+   {
+      const auto id      = chain.addService(AccountNumber{account}, "Events-TestService.wasm");
+      auto       renamed = ServiceSchema::make<TestService>(id);
+      auto&      members = eventMembers(renamed, "reserved");
+      REQUIRE(members.size() == names.size());
+      for (std::size_t i = 0; i < names.size(); ++i)
+         members[i].name = names[i];
+      expect(chain.from(id).to<Packages>().setSchema(renamed).trace());
+      for (const auto& row : all)
+         expect(TestChain::ServiceUser<TestService>(chain, id, id, {})
+                    .sendReserved(row.order, row.group, row.index)
+                    .trace());
+      return "\"history." + std::string(account) + ".reserved\"";
+   };
+
+   // Names that are not words at all: a quote inside one, the text of two
+   // columns, and one more reserved word
+   {
+      const auto quoted = another("quoted", {R"(say "hi")", "x INTEGER, y", "select"});
+
+      auto star = chain.http(makeQuery("SELECT * FROM " + quoted + R"( WHERE "say ""hi""" = 1)"));
+      INFO(text(star));
+      CHECK(star.status == HttpStatus::ok);
+      CHECK(text(star) == R"([{"say \"hi\"":1,"x INTEGER, y":"a","select":"alice"}])");
+
+      auto named = chain.http(makeQuery(R"(SELECT "select", "x INTEGER, y", "say ""hi""" FROM )" +
+                                        quoted + R"( WHERE "x INTEGER, y" = 'a' ORDER BY ROWID)"));
+      INFO(text(named));
+      CHECK(named.status == HttpStatus::ok);
+      CHECK(text(named) == R"([{"select":"alice","x INTEGER, y":"a","say \"hi\"":1},)"
+                           R"({"select":"carol","x INTEGER, y":"a","say \"hi\"":3}])");
+   }
+
+   // A table SQL cannot have: two columns with one name (it compares names
+   // without regard to case), or a column with the name of the hidden one
+   // every event table has. A query of it is refused with the event's name
+   // and what is wrong with the declaration.
+   for (const auto& [account, name] : std::vector<std::pair<const char*, std::string>>{
+            {"samename", "Order"}, {"hidden", "any_account"}})
+   {
+      const auto broken = another(account, {"order", name, "index"});
+      const auto event  = broken.substr(1, broken.size() - 2);
+
+      auto got = chain.http(makeQuery("SELECT * FROM " + broken));
+      INFO(text(got));
+      CHECK(got.status != HttpStatus::ok);
+      CHECK(text(got).find("no such table: " + event) != std::string::npos);
+      CHECK(text(got).find("the table of the event " + event +
+                           " cannot be declared: duplicate column name: " + name) !=
+            std::string::npos);
+      // Only a statement that needs the table: its name in a string is a string
+      CHECK(query<Str>(chain, "SELECT '" + broken + "' AS s") == std::vector<Str>{{broken}});
+   }
+}

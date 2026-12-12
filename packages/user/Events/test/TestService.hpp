@@ -13,6 +13,8 @@ struct TestService : psibase::Service
    void sendString(const std::string& s);
    void sendAccount(psibase::AccountNumber account);
    void sendTime(psibase::TimePointSec t);
+   // An event whose members are named as words that SQL reserves
+   void sendReserved(std::uint32_t order, std::string group, psibase::AccountNumber index);
    // Rows [first, first + count) of the activity table (activityRow)
    void fillActivity(std::uint32_t first, std::uint32_t count);
 
@@ -237,6 +239,7 @@ struct TestService : psibase::Service
          void str(std::string s);
          void account(psibase::AccountNumber a);
          void time(psibase::TimePointSec t);
+         void reserved(std::uint32_t order, std::string group, psibase::AccountNumber index);
          void activity(std::uint32_t          token_id,
                        std::uint8_t           kind,
                        psibase::AccountNumber a,
@@ -277,6 +280,7 @@ PSIO_REFLECT(TestService,
              method(sendString, s),
              method(sendAccount, a),
              method(sendTime, t),
+             method(sendReserved, order, group, index),
              method(fillActivity, first, count),
              method(fillLedger, first, count),
              method(fillEscrow, first, count),
@@ -289,6 +293,7 @@ PSIBASE_REFLECT_HISTORY_EVENTS(TestService,
                                method(str, s),
                                method(account, a),
                                method(time, t),
+                               method(reserved, order, group, index),
                                method(activity, token_id, kind, a, b, c, d, memo),
                                method(ledger,
                                       token_id,
