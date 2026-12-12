@@ -614,7 +614,7 @@ fn a_users_history_is_pages_read_from_the_node_and_a_new_row_comes_whole_by_its_
     // LIVE: her record of a thing she just did arrives by the
     // subscription; the views are sent the row, whole, and nothing is read.
     let bought = exchange_core::events::Activity { who: Default::default(), owner: 1, market: 7, kind: kind::TRADE, side: false, price: 0, amount: 130_000, other: 20_000, item: 0, time: 1_796_256_061 };
-    let update = psibase_client_plugin::host::Update { block: 90, answer: None, events: vec![event_body("activity", psio::to_pssz(&bought))] };
+    let update = psibase_client_plugin::host::Update { block: 90, answer: None, events: vec![event_body("activity", psio::to_pssz(&bought))], time: None };
     broker::reply(plugin, sub, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&update));
     let out = sent();
     assert!(!out.iter().any(|e| e.to == HOST && e.method == "read"), "{out:?}");
@@ -634,7 +634,7 @@ fn the_news_is_fresh_behind_or_stalled_by_what_was_heard_and_a_clock() {
     let (sub, all) = open_and_follow(2);
     let later: Vec<Envelope> = Vec::new();
     let notice = |block: u32| {
-        broker::reply(plugin, sub, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&psibase_client_plugin::host::Update { block, answer: None, events: vec![] }));
+        broker::reply(plugin, sub, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&psibase_client_plugin::host::Update { block, answer: None, events: vec![], time: None }));
         broker::sent()
     };
     // Blocks with nothing of ours in them are heard all the same.

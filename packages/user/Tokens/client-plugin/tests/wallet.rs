@@ -77,13 +77,13 @@ fn start() -> u64 {
 }
 
 fn answer(subscription: u64, block: u32) -> Vec<Envelope> {
-    let update = host::Update { block, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+    let update = host::Update { block, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent()
 }
 
 fn block(subscription: u64, block: u32, events: Vec<Event>) -> Vec<Envelope> {
-    let update = host::Update { block, answer: None, events: events.into_iter().map(body).collect() };
+    let update = host::Update { block, answer: None, events: events.into_iter().map(body).collect(), time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent()
 }
@@ -268,7 +268,7 @@ fn started_with_more(list_with_more: &str) -> u64 {
     let end = at + SNAPSHOT[at..].find(r#""pageInfo":{"hasNextPage":false}"#).expect("its page info");
     let mut first_page = SNAPSHOT.to_string();
     first_page.replace_range(end..end + r#""pageInfo":{"hasNextPage":false}"#.len(), r#""pageInfo":{"hasNextPage":true}"#);
-    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
+    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![], time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     sent();
     subscription
@@ -384,7 +384,7 @@ fn a_list_goes_on_after_what_the_view_holds_with_no_row_lost_and_none_twice() {
         &format!(r#"}}}}}},{},{}],"pageInfo":{{"hasNextPage":true}}}}"#, waits(first, "10"), waits(second, "20")),
         1,
     );
-    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![] };
+    let update = host::Update { block: 40, answer: Some(first_page.into_bytes()), events: vec![], time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     // What their sender said is in no row: ONE query of the history for
     // both, each the first event of its own address, before the tables
@@ -454,7 +454,7 @@ fn a_query_the_node_refuses_is_said_and_fails_the_reads_that_waited() {
     // An answer that says the query is not the service's (GraphQL errors
     // with status 200): the same, and the stream is let go of.
     let errors = br#"{"errors":[{"message":"Unknown field \"mine\" on type \"Query\""}]}"#.to_vec();
-    let update = host::Update { block: 41, answer: Some(errors), events: vec![] };
+    let update = host::Update { block: 41, answer: Some(errors), events: vec![], time: None };
     broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
     let out = sent();
     let cancel = one(out.clone(), "cancel");
@@ -498,7 +498,7 @@ fn after_a_reset_every_row_is_stale_until_read_again_and_the_new_answer_stands_w
     // Asked again at once (the host decides when the node is asked).
     let again = resubscribed(out);
     let other_branch = SNAPSHOT.replace(r#""amount":"1000000""#, r#""amount":"250000""#);
-    let update = host::Update { block: 38, answer: Some(other_branch.into_bytes()), events: vec![] };
+    let update = host::Update { block: 38, answer: Some(other_branch.into_bytes()), events: vec![], time: None };
     broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
     let out = sent();
     assert!(events_of(&out).contains(&"balance_changed") && events_of(&out).contains(&"synced"), "{:?}", events_of(&out));
@@ -511,7 +511,7 @@ fn after_a_reset_every_row_is_stale_until_read_again_and_the_new_answer_stands_w
 fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
     let subscription = start();
     // The first answer fills the tables: said once.
-    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     let said = |sent: Vec<Envelope>| sent.iter().filter(|e| e.to == HOST && e.method == "card_changed").count();
     assert_eq!(said(broker::sent()), 1, "the tables were written: whoever shows a summary is told");
@@ -519,7 +519,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
     // (bookkeeping), and nobody is told anything changed.
     for block in 41..46 {
         broker::advance(1_000);
-        let update = host::Update { block, answer: None, events: vec![] };
+        let update = host::Update { block, answer: None, events: vec![], time: None };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         assert_eq!(said(broker::sent()), 0, "block {block}: nothing of alice's changed");
     }
@@ -538,7 +538,7 @@ fn the_runtime_says_that_the_state_changed_and_not_with_every_block() {
         by: bob,
     };
     broker::advance(1_000);
-    let update = host::Update { block: 46, answer: None, events: vec![body(paid)] };
+    let update = host::Update { block: 46, answer: None, events: vec![body(paid)], time: None };
     broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
     assert_eq!(said(broker::sent()), 1);
 }
@@ -839,7 +839,7 @@ fn an_app_with_the_read_grant_is_told_where_a_token_can_be_paid_from() {
     let mut snapshot = SNAPSHOT.to_string();
     snapshot.replace_range(at..end, &rows.join(","));
     let subscription = start();
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![], time: None }));
     sent();
     let mut store = Store::new();
     // Without the grant: refused as every read is (`reads_are_not_granted` lists it).
@@ -1410,14 +1410,14 @@ fn the_first_screen_the_accounts_and_the_liveness_are_said_from_what_the_plugin_
     let subscription = start();
     // The wait for a silence is ONE sleep of the host's clock, started by
     // the first news; nothing is asked of the node for it.
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None }));
     let out = broker::sent();
     assert_eq!(out.iter().filter(|e| e.to == HOST && silence_wait(e)).count(), 1);
     // Told once, when its state changed (starting to live): not with every block.
     let told = one(out, "liveness_changed");
     let (live,): (api::Liveness,) = psio::from_pssz(&told.body).unwrap();
     assert_eq!((live.state.as_str(), live.label.as_str(), live.head, live.block), (api::live::LIVE, "Live", 40, 40));
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![], time: None }));
     let out = broker::sent();
     assert!(out.iter().all(|e| e.method != "liveness_changed" && e.method != "sleep"), "{out:?}");
 
@@ -1624,7 +1624,7 @@ fn what_is_listed_and_what_can_be_sent_is_the_plugins_to_say() {
         holding(3, "0", ask, "\"tea\""),
         holding(4, "0", reject, "\"nop\""),
     );
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(snapshot.into_bytes()), events: vec![], time: None }));
     sent();
     let rows: Connection<api::AccountRow> = call("accounts", psio::to_pssz(&(0u32, Page::first(10)))).unwrap();
     let listed: Vec<(u32, &str, bool)> = rows.edges.iter().map(|e| (e.node.token.id, e.node.token_name.as_str(), e.node.spendable)).collect();
@@ -1845,12 +1845,12 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     let subscription = start();
     // (EVERY sleep, of any length: the plugin has no other.)
     let sleeps = |out: &[Envelope]| -> Vec<Envelope> { out.iter().filter(|e| e.to == HOST && e.method == "sleep").cloned().collect() };
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None }));
     let first = sleeps(&broker::sent());
     assert_eq!(first.len(), 1, "the first news starts the one wait");
     // News during the wait starts none beside it.
     broker::advance(1_000);
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 41, answer: None, events: vec![], time: None }));
     assert!(sleeps(&broker::sent()).is_empty());
     // The wait ends and news HAD come during it: one wait more, for that news.
     broker::advance(4_200);
@@ -1870,7 +1870,7 @@ fn the_wait_for_a_silence_is_one_sleep_for_news_that_came_and_never_arms_itself_
     let _: api::Liveness = call("liveness", psio::to_pssz(&())).unwrap();
     assert!(broker::sent().iter().all(|e| e.method != "sleep"));
     // A host whose sleep comes back EARLY (its clock did not move) does not make it spin either.
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 42, answer: None, events: vec![] }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block: 42, answer: None, events: vec![], time: None }));
     let third = sleeps(&broker::sent());
     assert_eq!(third.len(), 1, "the next news starts the one wait again");
     broker::reply(plugin, third[0].request, OK, Vec::new());

@@ -49,7 +49,7 @@ impl Host {
         broker::login(plugin, "alice", "tokens", "c0ffee");
         host.serve(None);
         let subscription = host.subscription.expect("the wallet subscribes");
-        let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+        let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None };
         broker::reply(plugin, subscription, NEXT, psio::to_pssz(&update));
         host.serve(None);
         host.other.clear();

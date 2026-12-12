@@ -44,7 +44,7 @@ fn enter(user: &str, store: &mut Store) {
             }
         }
     }
-    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![], time: None };
     // (Entered a second time in one test, the plugin's subscription is the one it has.)
     if let Some(subscription) = subscription {
         broker::reply(plugin, subscription, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&update));

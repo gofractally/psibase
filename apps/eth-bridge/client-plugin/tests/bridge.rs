@@ -68,7 +68,7 @@ fn start(block: u32) -> (u64, Vec<Envelope>) {
     let subscribe = one(out, "subscribe");
     let query = String::from_utf8(psio::from_pssz::<args::subscribe>(&subscribe.body).unwrap().request.body).unwrap();
     assert!(query.contains("state {") && query.contains(r#"accountNumber(account: "alice")"#), "{query}");
-    let update = host::Update { block, answer: Some(state_json(99_900_000, "null").into_bytes()), events: vec![] };
+    let update = host::Update { block, answer: Some(state_json(99_900_000, "null").into_bytes()), events: vec![], time: None };
     broker::reply(plugin, subscribe.request, NEXT, psio::to_pssz(&update));
     (subscribe.request, sent())
 }
@@ -85,7 +85,7 @@ fn start_guest(block: u32) -> Vec<Envelope> {
 }
 
 fn block(subscription: u64, block: u32, events: Vec<Vec<u8>>) -> Vec<Envelope> {
-    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block, answer: None, events }));
+    broker::reply(plugin, subscription, NEXT, psio::to_pssz(&host::Update { block, answer: None, events, time: None }));
     sent()
 }
 
@@ -164,7 +164,7 @@ fn when_the_subscription_ends_it_says_stale_and_subscribes_again_at_once() {
     let s = summary();
     assert_eq!((s.sync.as_str(), s.reason.as_str(), s.block), (sync::STALE, "the chain switched forks", 40));
     // The new answer stands whatever its block (here an EARLIER one: another fork).
-    let update = host::Update { block: 38, answer: Some(state_json(7, "null").into_bytes()), events: vec![] };
+    let update = host::Update { block: 38, answer: Some(state_json(7, "null").into_bytes()), events: vec![], time: None };
     broker::reply(plugin, again.request, NEXT, psio::to_pssz(&update));
     assert_eq!(events_of(&sent()), ["state_changed", "synced"]);
     let s = summary();
