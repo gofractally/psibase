@@ -674,22 +674,27 @@ fn write_sidecar(path: &Path, value: &str) -> std::io::Result<()> {
 
 /// The arguments with every `@file` replaced by the arguments in the
 /// file, one on each line (rustc's rule; cargo passes its arguments this
-/// way when the command line is too long for the system), and whether
-/// there was one. `None` if a file cannot be read.
-fn expand_argfiles(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
+/// way when the command line is too long for the system), and for each
+/// whether it came from a file. `None` if a file cannot be read.
+fn expand_argfiles(args: &[OsString]) -> Option<(Vec<OsString>, Vec<bool>)> {
     let mut expanded = Vec::new();
-    let mut any = false;
+    let mut from_file = Vec::new();
     for arg in args {
         match arg.to_str().and_then(|arg| arg.strip_prefix('@')) {
             Some(file) => {
                 let text = std::fs::read_to_string(file).ok()?;
-                expanded.extend(text.lines().map(OsString::from));
-                any = true;
+                for line in text.lines() {
+                    expanded.push(OsString::from(line));
+                    from_file.push(true);
+                }
             }
-            None => expanded.push(arg.clone()),
+            None => {
+                expanded.push(arg.clone());
+                from_file.push(false);
+            }
         }
     }
-    Some((expanded, any))
+    Some((expanded, from_file))
 }
 
 /// What a wrapper call ends in.
@@ -716,13 +721,16 @@ pub fn wrapped_command(
     let mut warning = None;
     let mut rustc_args = given_args.to_vec();
     let mut argfile = None;
+    // For each of `rustc_args`, whether it came from an @file.
+    let mut from_file = vec![false; rustc_args.len()];
     let outcome = match expand_argfiles(given_args) {
-        Some((expanded, from_file)) => {
+        Some((expanded, in_file)) => {
             let outcome = rewrite(&expanded, crate_env);
-            if from_file && matches!(outcome, Rewrite::Metadata { .. }) {
+            if in_file.contains(&true) && matches!(outcome, Rewrite::Metadata { .. }) {
                 argfile = Some(tempfile::Builder::new().prefix("cargo-psibase-argfile.").tempfile()?);
             }
             rustc_args = expanded;
+            from_file = in_file;
             outcome
         }
         None => Rewrite::Failed("an @file of arguments cannot be read".to_string()),
@@ -751,15 +759,33 @@ pub fn wrapped_command(
                     .map(|prefix| OsString::from(format!("--remap-path-prefix={prefix}"))),
             );
             if let Some(file) = &argfile {
-                // (what came from a file was text, one argument on a line)
+                // What came from a file goes back into one (it was text,
+                // one argument on a line), with the prefixes, where the
+                // first file was. What was on the command line stays
+                // there, in its place: with RUSTC_WORKSPACE_WRAPPER cargo
+                // starts `<this> <workspace wrapper> <rustc> @file`, and
+                // the compiler's path is then an argument of this call.
+                from_file.resize(rustc_args.len(), true);
                 let lines: Vec<String> = rustc_args
                     .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .zip(&from_file)
+                    .filter(|(_, in_file)| **in_file)
+                    .map(|(arg, _)| arg.to_string_lossy().into_owned())
                     .collect();
                 std::fs::write(file.path(), lines.join("\n"))?;
                 let mut at = OsString::from("@");
                 at.push(file.path());
-                rustc_args = vec![at];
+                let first = from_file.iter().position(|in_file| *in_file).unwrap_or(0);
+                let mut on_command_line: Vec<OsString> = Vec::new();
+                for (position, (arg, in_file)) in rustc_args.iter().zip(&from_file).enumerate() {
+                    if position == first {
+                        on_command_line.push(at.clone());
+                    }
+                    if !in_file {
+                        on_command_line.push(arg.clone());
+                    }
+                }
+                rustc_args = on_command_line;
             }
         }
         Rewrite::Failed(why) | Rewrite::NotInTable(why) => {
@@ -1670,6 +1696,43 @@ mod tests {
         );
         // cargo's file is not touched.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), lines.join("\n"));
+
+        // With RUSTC_WORKSPACE_WRAPPER cargo starts
+        // `<this> <workspace wrapper> <rustc> @file`: the workspace
+        // wrapper is what this call starts, and the compiler's path stays
+        // an argument on the command line, before the file.
+        std::fs::remove_file(out.join("libpsibase-1111111111111111.psibase-metadata")).unwrap();
+        let workspace_call = [
+            OsString::from("/path/to/clippy-driver"),
+            "/path/to/rustc".into(),
+            format!("@{}", file.display()).into(),
+        ];
+        let wrapped = wrapped_command(&workspace_call, &env, Some(OsStr::new("sccache")), true).unwrap();
+        assert_eq!(wrapped.command.get_program(), "sccache");
+        let passed: Vec<&OsStr> = wrapped.command.get_args().collect();
+        let rewritten = wrapped.argfile.as_ref().expect("a file of arguments");
+        assert_eq!(
+            passed,
+            [
+                OsStr::new("/path/to/clippy-driver"),
+                OsStr::new("/path/to/rustc"),
+                OsString::from(format!("@{}", rewritten.path().display())).as_os_str(),
+            ]
+        );
+        let text = std::fs::read_to_string(rewritten.path()).unwrap();
+        assert!(!text.contains("/path/to/rustc"), "the compiler is not an argument in the file");
+        assert!(text.lines().any(|line| line == format!("metadata={expected}")));
+        assert_eq!(text.lines().count(), lines.len() + 1);
+        // Arguments after the file stay after it.
+        let mut trailing = workspace_call.to_vec();
+        trailing.push("--cap-lints=allow".into());
+        let wrapped = wrapped_command(&trailing, &env, None, true).unwrap();
+        let passed: Vec<&OsStr> = wrapped.command.get_args().collect();
+        assert_eq!(wrapped.command.get_program(), "/path/to/clippy-driver");
+        assert_eq!(passed.len(), 3);
+        assert_eq!(passed[0], "/path/to/rustc");
+        assert!(passed[1].to_str().unwrap().starts_with('@'));
+        assert_eq!(passed[2], "--cap-lints=allow");
 
         // A call for the host in a file passes as it came.
         let host: Vec<String> = lines.iter().filter(|l| *l != "--target" && *l != SERVICE_TARGET).cloned().collect();
