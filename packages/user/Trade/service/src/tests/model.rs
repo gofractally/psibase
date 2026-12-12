@@ -737,11 +737,9 @@ impl Model {
                             (b, l) => b.or(l),
                         };
                         let dx = bisect(left, |dx| now.sell_fits(dx, bound));
-                        if dx > 0 {
-                            let dy = big(now.y).mul(big(dx)).floor_div(big(now.x).add(big(dx))).u64().unwrap();
-                            if dy == 0 {
-                                break; // H2: a sell's leg that pays nothing is not made; the take ends
-                            }
+                        let dy = big(now.y).mul(big(dx)).floor_div(big(now.x).add(big(dx))).u64().unwrap();
+                        // N1: a pool leg that pays nothing is not made; the take goes on with the level
+                        if dx > 0 && dy > 0 {
                             let f = fee(dx);
                             m.debit(sender, k.base, dx.checked_add(f).ok_or("overflow")?)?;
                             m.credit(sender, k.quote, dy)?;
@@ -766,7 +764,7 @@ impl Model {
                     let d = big(left).min(buys(gen.r, b)).u64().unwrap();
                     let q = quote_floor(d, b).u64().unwrap();
                     if q == 0 {
-                        break; // H2
+                        break; // H2: a level leg that pays nothing is not made; the take ends
                     }
                     let f = fee(d);
                     m.debit(sender, k.base, d.checked_add(f).ok_or("overflow")?)?;

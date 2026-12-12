@@ -620,13 +620,11 @@ pub mod service {
                     }
                 } else {
                     let dx = math::sell_pool_leg(m.x, m.y, left, bound);
-                    if dx > 0 {
-                        let dy = math::sell_proceeds(m.x, m.y, dx);
-                        if dy == 0 {
-                            // A sell's leg that would pay nothing is not
-                            // made: the take ends here (Amendment 8, H2).
-                            break;
-                        }
+                    // A pool leg that would pay the taker nothing is not made
+                    // (Amendments 8 and 9: H2, N1): the take goes on with
+                    // the level, as when the pool has reached its bound.
+                    let dy = math::sell_proceeds(m.x, m.y, dx);
+                    if dx > 0 && dy > 0 {
                         let fee = math::fee(dx);
                         let cost = add(dx, fee);
                         if funds < cost {
@@ -672,7 +670,8 @@ pub mod service {
                 // At most `l.r`: `d` is at most what `l.r` buys.
                 let q = math::quote_floor_wide(d, p) as u64;
                 if q == 0 {
-                    // Likewise (H2): nothing is paid for so little.
+                    // A level leg that would pay nothing is not made, and
+                    // the take ends here (H2).
                     break;
                 }
                 let fee = math::fee(d);

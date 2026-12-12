@@ -133,8 +133,8 @@ its 32nd leg; the seller gave 870 base for nothing (the level's makers earn it).
 - The Rust build follows the TEXT (it is what the other two implementations of the text do)
   until an amendment says otherwise; the change is one condition.
 
-A10. OPEN, INTEROP: A FAULT OF AMENDMENT 8, H2, found by its own pinned test (the Rust
-build follows H2 as written; the second implementation agrees; the test
+A10. RESOLVED by Amendment 9, N1 (the correction proposed here). A FAULT OF AMENDMENT 8, H2, found by its own pinned test (the Rust
+build followed H2 as written until N1; the second implementation agrees; the test
 `a_sell_leg_that_would_pay_nothing_is_not_made` shows it). **After a sell has moved the pool
 down to a bid level, every later sell is refused `nothing done` and the level is never
 reached.** Numbers: pool `X = 2,000,000,000`, `Y = 1,000,000,000`; a bid of 1,000,000 quote
