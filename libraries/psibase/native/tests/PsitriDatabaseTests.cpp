@@ -494,10 +494,10 @@ TEST_CASE("an exact read agrees with the cursor read on a tree of many pages",
       std::vector<char> v(stale.begin(), stale.end());
       Roots             l{leaves[0]};
       std::vector<char> at;
-      bool              found = s.get_greater_equal(root, span(key), &at, nullptr, nullptr) &&
+      bool              found = s.get_greater_equal(root, span(key), 0, &at, nullptr, nullptr) &&
                                 std::string_view(at.data(), at.size()) == key;
       if (found)
-         s.get_greater_equal(root, span(key), &at, value ? &v : nullptr, roots ? &l : nullptr);
+         s.get_greater_equal(root, span(key), 0, &at, value ? &v : nullptr, roots ? &l : nullptr);
       return Answer{found, std::string(v.begin(), v.end()), signature(l)};
    };
    auto expected = [&](const std::string& key, bool value, bool roots)
@@ -1284,6 +1284,636 @@ TEST_CASE("a tree replaced or edited in place takes what its searches remembered
    }
 }
 
+namespace
+{
+   // Where a forward search from `key` is to start: the key itself when no
+   // stretch moves it, and "<nothing>" when there is no row at or after it.
+   std::string startOf(psibase::storage::walked& w, std::string_view key)
+   {
+      std::string from(key);
+      bool        nothing = false;
+      w.forward(from, nothing);
+      return nothing ? std::string("<nothing>") : from;
+   }
+   // The bound a search for the last key before `bound` is to go on below
+   std::string belowOf(psibase::storage::walked& w, std::string_view bound)
+   {
+      std::string below(bound);
+      bool        bounded = true;
+      w.backward(below, bounded);
+      REQUIRE(bounded);
+      return below;
+   }
+   // A search from the bottom of [asked, upper) found `found` or nothing; and
+   // one from the top of [lower, asked) (no `asked`: up to the end of the tree)
+   void forwardFound(psibase::storage::walked&       w,
+                     std::string_view                asked,
+                     std::string_view                upper,
+                     std::optional<std::string_view> found = {})
+   {
+      w.forward_found(asked, upper, found ? &*found : nullptr);
+   }
+   void backwardFound(psibase::storage::walked&       w,
+                      std::optional<std::string_view> asked,
+                      std::string_view                lower,
+                      std::optional<std::string_view> found = {})
+   {
+      w.backward_found(asked ? &*asked : nullptr, lower, found ? &*found : nullptr);
+   }
+   // The row `n` of a table: three bytes
+   std::string tableRow(char table, unsigned n)
+   {
+      return std::string{table, static_cast<char>(n >> 8), static_cast<char>(n)};
+   }
+}  // namespace
+
+TEST_CASE("what a search of a range leaves behind: the stretches of keys with no row",
+          "[storage][psitri][pending][walked][range]")
+{
+   // The rules of storage::walked one by one, with no tree and no search:
+   // what a search that found a row or nothing leaves, when a stretch stays as
+   // it is, how stretches that overlap become one, what a put takes, and which
+   // ends are not kept. The Rust node's walked.rs has the same cases.
+   using psibase::storage::walked;
+   using namespace std::string_view_literals;
+   const std::string nothing = "<nothing>";
+   SECTION("a search that found nothing leaves its range and no more")
+   {
+      // from the bottom
+      walked w;
+      forwardFound(w, "b", "d");
+      CHECK(w.size() == 1);
+      // The end of the stretch is the bound, which may be a row: a search
+      // goes on AT it, and one that starts there starts there
+      CHECK(startOf(w, "b") == "d");
+      CHECK(startOf(w, "c") == "d");
+      CHECK(startOf(w, "d") == "d");
+      CHECK(startOf(w, "a") == "a");
+      // and the start is part of it: a search from the top goes on below it
+      CHECK(belowOf(w, "d") == "b");
+      CHECK(belowOf(w, "c") == "b");
+      CHECK(belowOf(w, "b") == "b");
+      CHECK(belowOf(w, "e") == "e");
+      // With no upper bound: nothing to the end of the tree
+      forwardFound(w, "x", "");
+      CHECK(startOf(w, "y") == nothing);
+      CHECK(startOf(w, "b") == "d");
+
+      // from the top
+      walked v;
+      backwardFound(v, "d", "b");
+      CHECK(v.size() == 1);
+      CHECK(startOf(v, "b") == "d");
+      CHECK(startOf(v, "a") == "a");
+      CHECK(belowOf(v, "d") == "b");
+      CHECK(belowOf(v, "e") == "e");
+      // With no upper bound: from the lower bound on, not from the start
+      backwardFound(v, std::nullopt, "x");
+      CHECK(startOf(v, "x") == nothing);
+      CHECK(startOf(v, "e") == "e");
+      // A range of no keys leaves nothing
+      walked u;
+      forwardFound(u, "d", "d");
+      backwardFound(u, "b", "d");
+      CHECK(u.empty());
+   }
+   SECTION("a search that found a row leaves what lies between it and where it began")
+   {
+      walked w;
+      forwardFound(w, "b", "x", "d");
+      CHECK(startOf(w, "b") == "d");
+      CHECK(startOf(w, "d") == "d");
+      walked v;
+      backwardFound(v, "x", "b", "d");
+      // from the key after the row up to the bound
+      CHECK(startOf(v, "d") == "d");
+      CHECK(startOf(v, "d\0"sv) == "x");
+      CHECK(belowOf(v, "x") == "d\0"sv);
+   }
+   SECTION("a stretch that says as much already stays as it is")
+   {
+      walked w;
+      forwardFound(w, "b", "", "x");
+      const auto made = w.now();
+      // nothing found in ranges inside it, from either end
+      forwardFound(w, "c", "e");
+      forwardFound(w, "c", "x");
+      backwardFound(w, "e", "c");
+      backwardFound(w, "x", "b");
+      CHECK(w.size() == 1);
+      CHECK(startOf(w, "b") == "x");
+      CHECK(belowOf(w, "x") == "b");
+      // (not changed: a roll back to a point after it was made keeps it)
+      w.rollback(made);
+      CHECK(w.size() == 1);
+   }
+   SECTION("stretches that overlap become one and those that touch stay apart")
+   {
+      {
+         // One that begins inside the new one and reaches past its end
+         walked w;
+         forwardFound(w, "c", "", "x");
+         forwardFound(w, "a", "d");
+         CHECK(w.size() == 1);
+         CHECK(startOf(w, "a") == "x");
+      }
+      {
+         // or has no end
+         walked w;
+         forwardFound(w, "c", "");
+         forwardFound(w, "a", "d");
+         CHECK(w.size() == 1);
+         CHECK(startOf(w, "a") == nothing);
+      }
+      {
+         // One that begins before the new one and reaches into it
+         walked w;
+         forwardFound(w, "b", "d");
+         backwardFound(w, "f", "c");
+         CHECK(w.size() == 1);
+         CHECK(startOf(w, "b") == "f");
+         CHECK(belowOf(w, "f") == "b");
+      }
+      {
+         // and past its end
+         walked w;
+         forwardFound(w, "b", "", "x");
+         backwardFound(w, "f", "a");
+         CHECK(w.size() == 1);
+         CHECK(startOf(w, "a") == "x");
+      }
+      {
+         // Every one in between
+         walked w;
+         forwardFound(w, "b", "c");
+         forwardFound(w, "d", "e");
+         forwardFound(w, "f", "h");
+         CHECK(w.size() == 3);
+         backwardFound(w, "g", "a");
+         CHECK(w.size() == 1);
+         CHECK(startOf(w, "a") == "h");
+      }
+      {
+         // Those that touch stay two, and a search goes from one to the next
+         walked w;
+         forwardFound(w, "b", "d");
+         forwardFound(w, "d", "f");
+         backwardFound(w, "b", "a");
+         CHECK(w.size() == 3);
+         CHECK(startOf(w, "a") == "f");
+         CHECK(belowOf(w, "f") == "a");
+         // until a search that went through them leaves its own
+         forwardFound(w, "a", "f");
+         CHECK(w.size() == 1);
+      }
+   }
+   SECTION("a put splits a stretch that ends at a bound as any other")
+   {
+      walked w;
+      forwardFound(w, "b", "d");
+      // at the bound: not in the stretch
+      w.put(span("d"));
+      CHECK(w.size() == 1);
+      CHECK(startOf(w, "b") == "d");
+      w.put(span("c"));
+      CHECK(w.size() == 2);
+      CHECK(startOf(w, "b") == "c");
+      CHECK(startOf(w, "c") == "c");
+      CHECK(startOf(w, "c\0"sv) == "d");
+      CHECK(belowOf(w, "d") == "c\0"sv);
+      CHECK(belowOf(w, "c") == "b");
+      // at its start: what is left begins after the key
+      w.put(span("b"));
+      CHECK(w.size() == 2);
+      CHECK(startOf(w, "b") == "b");
+      CHECK(startOf(w, "b\0"sv) == "c");
+   }
+   SECTION("no end longer than a tree takes is kept")
+   {
+      const std::string tooLong(walked::longest + 1, 'k');
+      const auto        longest = std::string_view(tooLong).substr(0, walked::longest);
+      walked            w;
+      // a bound is an end as any other
+      forwardFound(w, "b", tooLong);
+      backwardFound(w, tooLong, "b");
+      backwardFound(w, "x", tooLong);
+      CHECK(w.empty());
+      forwardFound(w, "b", longest);
+      CHECK(w.size() == 1);
+      // and one that is not kept leaves those it would have taken in
+      forwardFound(w, "a", tooLong);
+      CHECK(w.size() == 1);
+      CHECK(startOf(w, "b") == longest);
+   }
+}
+
+TEST_CASE("a seek finds a key that agrees on as many bytes as asked, or nothing",
+          "[storage][psitri][pending][range]")
+{
+   // The seeks that take a number of bytes to agree on are the searches of a
+   // range: get_greater_equal(key, n) the first key from `key` up to the end
+   // of the prefix key[0, n), get_less_than(key, n) the last key from
+   // key[0, n) up to `key`. On a tree alone and through changes. The Rust
+   // node's storage_contract.rs has the same cases.
+   namespace st = psibase::storage;
+   using namespace std::string_view_literals;
+   st::database                        db(directory("agree"), config, st::open_mode::create_new);
+   auto                                w = db.start_write_session();
+   const std::vector<std::string_view> rows{"a", "ab", "b\xff", "b\xff\xff", "c", "\xff\xff"};
+   st::shared_root                     tree;
+   for (auto key : rows)
+      w->upsert(tree, span(key), span(key));
+   // The same rows as changes over no tree, and as changes that put half of
+   // them and remove rows the tree has between them
+   st::delta all;
+   for (auto key : rows)
+      all.put(span(key), span(key));
+   st::shared_root under;
+   st::delta       some;
+   for (std::string_view key : {"a", "aa", "b", "b\xff\xff", "bz", "\xff\xff", "\xff\xff\xff"})
+      w->upsert(under, span(key), span(key));
+   for (std::string_view key : {"ab", "b\xff", "c"})
+      some.put(span(key), span(key));
+   for (std::string_view key : {"aa", "b", "bz", "\xff\xff\xff"})
+      some.erase(span(key));
+   struct View
+   {
+      const char*            what;
+      const st::shared_root* root;
+      const st::delta*       changes;
+   };
+   const st::shared_root noTree;
+   const std::string     nothing = "<nothing>";
+   for (const View& view : {View{"a tree", &tree, nullptr}, View{"changes", &noTree, &all},
+                            View{"a tree under changes", &under, &some}})
+   {
+      INFO(view.what);
+      auto ge = [&](std::string_view key, std::size_t n)
+      {
+         std::vector<char> k;
+         const bool        found =
+             view.changes
+                 ? w->get_greater_equal(*view.root, *view.changes, span(key), n, &k, nullptr)
+                 : w->get_greater_equal(*view.root, span(key), n, &k, nullptr);
+         return found ? std::string(k.begin(), k.end()) : nothing;
+      };
+      auto lt = [&](std::string_view key, std::size_t n)
+      {
+         std::vector<char> k;
+         const bool        found =
+             view.changes ? w->get_less_than(*view.root, *view.changes, span(key), n, &k, nullptr)
+                          : w->get_less_than(*view.root, span(key), n, &k, nullptr);
+         return found ? std::string(k.begin(), k.end()) : nothing;
+      };
+      // the first key at or after
+      CHECK(ge("aa", 0) == "ab");
+      CHECK(ge("aa", 1) == "ab");
+      CHECK(ge("aa", 2) == nothing);  // ab does not begin with aa
+      CHECK(ge("ac", 0) == "b\xff");
+      CHECK(ge("ac", 1) == nothing);  // the next key is another prefix's
+      CHECK(ge("b", 1) == "b\xff");
+      CHECK(ge("b\xff", 2) == "b\xff");
+      CHECK(ge("b\xff\x00"sv, 2) == "b\xff\xff");
+      CHECK(ge("b\xff\xff\x00"sv, 2) == nothing);  // the prefix ends in 0xff
+      CHECK(ge("b\xff\xff\x00"sv, 0) == "c");
+      CHECK(ge("d", 0) == "\xff\xff");
+      CHECK(ge("\xff", 1) == "\xff\xff");  // a prefix with no end
+      CHECK(ge("\xff\xff\x00"sv, 2) == nothing);
+      CHECK(ge("a", 2) == nothing);  // more bytes than the key has
+      // the last key before
+      CHECK(lt("b", 0) == "ab");
+      CHECK(lt("b", 1) == nothing);  // no key is less than b and begins with it
+      CHECK(lt("ac", 1) == "ab");
+      CHECK(lt("ab", 1) == "a");
+      CHECK(lt("ab", 2) == nothing);
+      CHECK(lt("a", 0) == nothing);  // nothing before the first key
+      CHECK(lt("b\xff\xff\xff", 1) == "b\xff\xff");
+      CHECK(lt("bz", 1) == nothing);      // the last key before is another prefix's
+      CHECK(lt("b\xff", 1) == nothing);   // the last key before is another prefix's
+      CHECK(lt("b\xff", 0) == "ab");
+      CHECK(lt("\xff\xff\xff", 1) == "\xff\xff");
+      CHECK(lt("\xff\xff", 1) == nothing);
+      CHECK(lt("\xff\xff", 0) == "c");
+      CHECK(lt("", 0) == nothing);  // no key is less than the empty key
+      CHECK(lt("b", 2) == nothing);  // more bytes than the key has
+   }
+   // A seek whose range holds no key searches nothing, and is still a storage
+   // call: one made for a request that was cancelled ends as any other does
+   auto request = std::make_shared<accounting::Request>([] { return true; });
+   accounting::Scope scope(request);
+   request->cancel();
+   std::vector<char> k;
+   CHECK_THROWS_AS(w->get_less_than(tree, span("b"), 1, &k, nullptr), accounting::Cancelled);
+   CHECK_THROWS_AS(w->get_less_than(tree, span(""), 0, &k, nullptr), accounting::Cancelled);
+   CHECK_THROWS_AS(w->get_greater_equal(tree, span("a"), 2, &k, nullptr), accounting::Cancelled);
+   CHECK_THROWS_AS(w->get_less_than(under, some, span("b"), 1, &k, nullptr),
+                   accounting::Cancelled);
+   CHECK_THROWS_AS(w->get_greater_equal(noTree, all, span("a"), 2, &k, nullptr),
+                   accounting::Cancelled);
+}
+
+TEST_CASE("the removed rows of the tables around cost a search nothing",
+          "[storage][psitri][pending][range]")
+{
+   // Three tables in a tree, one after another, and changes that remove every
+   // row of the first and of the last. A search of the table between them
+   // looks at nothing outside that table: the removals around it cost it
+   // nothing, with nothing remembered from earlier searches.
+   //
+   // The measure is the node's own: how often the merged cursor turned to the
+   // tree's cursor in a search, which is what makes a search worth
+   // remembering (walked::remember_after, 32 turns). Each search is given an
+   // empty `walked`, and leaves it empty when it stayed below that. The
+   // tables around have 300 rows each: a search that stepped over the
+   // removals of one of them turned to the tree at least 300 times. The Rust
+   // node's storage_contract.rs has the same case.
+   namespace st = psibase::storage;
+   using namespace std::string_view_literals;
+   st::database    db(directory("around"), config, st::open_mode::create_new);
+   auto            w = db.start_write_session();
+   st::shared_root tree;
+   for (char table : {'a', 'c'})
+      for (unsigned n = 0; n < 300; ++n)
+         w->upsert(tree, span(tableRow(table, n)), span("row"));
+   for (unsigned n = 0; n < 5; ++n)
+      w->upsert(tree, span(tableRow('b', n)), span("row"));
+   st::delta changes;
+   for (char table : {'a', 'c'})
+      for (unsigned n = 0; n < 300; ++n)
+         changes.erase(span(tableRow(table, n)));
+   // The key found, and whether the search went far enough to be remembered.
+   // Nothing is remembered before it.
+   enum Kind
+   {
+      greaterEqual,
+      lessThan,
+      greatest
+   };
+   using Found               = std::pair<std::string, bool>;
+   const std::string nothing = "<nothing>";
+   auto              search  = [&](Kind kind, std::size_t n, std::string_view key) -> Found
+   {
+      st::walked memory;
+      REQUIRE(memory.remember_after == 32);
+      std::vector<char> k;
+      const bool        found =
+          kind == greaterEqual
+              ? w->get_greater_equal(tree, changes, span(key), n, &k, nullptr, &memory)
+              : kind == lessThan
+                    ? w->get_less_than(tree, changes, span(key), n, &k, nullptr, &memory)
+                    : w->get_max(tree, changes, span(key), &k, nullptr, &memory);
+      return {found ? std::string(k.begin(), k.end()) : nothing, !memory.empty()};
+   };
+   const bool near = false, far = true;
+
+   // The table between has its rows: its first, its last, and the last before
+   // its end
+   CHECK(search(greaterEqual, 1, "b") == Found{tableRow('b', 0), near});
+   CHECK(search(greatest, 0, "b") == Found{tableRow('b', 4), near});
+   CHECK(search(lessThan, 0, "c") == Found{tableRow('b', 4), near});
+   CHECK(search(lessThan, 1, "b\xff\xff\xff") == Found{tableRow('b', 4), near});
+   // The measure measures: the removals of a table that is searched are in
+   // the way of that search
+   CHECK(search(greaterEqual, 1, "c") == Found{nothing, far});
+   CHECK(search(greatest, 0, "a") == Found{nothing, far});
+
+   // The table between has lost its rows too: nothing to find, and the search
+   // ends at the table's ends. (Without them the search for its first row
+   // goes on over the 300 removals of the table after it, and the searches
+   // from its end over those of the table before it.)
+   for (unsigned n = 0; n < 5; ++n)
+      changes.erase(span(tableRow('b', n)));
+   CHECK(search(greaterEqual, 1, "b") == Found{nothing, near});
+   CHECK(search(greaterEqual, 1, "b\x00\x02"sv) == Found{nothing, near});
+   CHECK(search(greatest, 0, "b") == Found{nothing, near});
+   CHECK(search(lessThan, 1, "b\xff\xff\xff") == Found{nothing, near});
+   CHECK(search(lessThan, 1, "b\x00\x02"sv) == Found{nothing, near});
+   // and a search that is asked for no such end goes on, as it has to
+   CHECK(search(greaterEqual, 0, "b") == Found{nothing, far});
+   CHECK(search(lessThan, 0, "c") == Found{nothing, far});
+}
+
+TEST_CASE("a search over removals of rows the tree never had is remembered",
+          "[storage][psitri][pending][range]")
+{
+   // Rows that were put and removed in the same changes were never in the
+   // tree, and a search steps over their removals all the same: in the
+   // changes alone, when the tree has no row left in the range to compare
+   // them with, so that the tree's cursor is not turned to at all. Such a
+   // search is one that went far by the removals it stepped over
+   // (merged_cursor::skipped), and is remembered as any other.
+   //
+   // What is observed: walked::stepped_in_all, the removals the searches given
+   // that `walked` stepped over, as the merged cursor counted them. The Rust
+   // node's storage_contract.rs has the same case.
+   namespace st = psibase::storage;
+   st::database db(directory("never"), config, st::open_mode::create_new);
+   auto         w = db.start_write_session();
+   // A tree with a table before and one after, and no tree at all
+   st::shared_root around;
+   for (char table : {'a', 'c'})
+      for (unsigned n = 0; n < 5; ++n)
+         w->upsert(around, span(tableRow(table, n)), span("row"));
+   const st::shared_root noTree;
+   const unsigned        rows = 500;
+   struct View
+   {
+      const char*            what;
+      const st::shared_root* root;
+   };
+   for (const View& view : {View{"rows around", &around}, View{"no tree", &noTree}})
+   {
+      INFO(view.what);
+      st::delta changes;
+      for (unsigned n = 0; n < rows; ++n)
+         changes.put(span(tableRow('b', n)), span("row"));
+      for (unsigned n = 0; n < rows; ++n)
+         changes.erase(span(tableRow('b', n)));
+      {
+         // from the bottom
+         st::walked memory;
+         REQUIRE(memory.remember_after == 32);
+         auto first = [&]
+         {
+            return w->get_greater_equal(*view.root, changes, span("b"), 1, nullptr, nullptr,
+                                        &memory);
+         };
+         CHECK(!first());
+         CHECK(memory.stepped_in_all() == rows);  // every removal, once
+         CHECK(!memory.empty());
+         CHECK(!first());
+         CHECK(!first());
+         CHECK(memory.stepped_in_all() == rows);  // and not again
+      }
+      {
+         // from the top
+         st::walked memory;
+         auto       last = [&]
+         { return w->get_max(*view.root, changes, span("b"), nullptr, nullptr, &memory); };
+         CHECK(!last());
+         CHECK(memory.stepped_in_all() == rows);
+         CHECK(!memory.empty());
+         CHECK(!last());
+         CHECK(!w->get_less_than(*view.root, changes, span("b\xff\xff\xff"), 1, nullptr, nullptr,
+                                 &memory));
+         CHECK(memory.stepped_in_all() == rows);  // and not again
+      }
+      // A few removals are not worth it
+      st::delta few;
+      for (unsigned n = 0; n < 5; ++n)
+      {
+         few.put(span(tableRow('b', n)), span("row"));
+         few.erase(span(tableRow('b', n)));
+      }
+      st::walked memory;
+      CHECK(!w->get_greater_equal(*view.root, few, span("b"), 1, nullptr, nullptr, &memory));
+      CHECK(memory.stepped_in_all() == 5u);
+      CHECK(memory.empty());
+   }
+   {
+      // A stretch that begins with the empty key: a search from the top that
+      // comes to it has nothing left to search. (The empty key as a bound
+      // would be no bound to the cursor, which then finds the row above.)
+      st::delta changes;
+      for (unsigned n = 0; n < rows; ++n)
+         changes.put(span(tableRow('b', n)), span("row"));
+      for (unsigned n = 0; n < rows; ++n)
+         changes.erase(span(tableRow('b', n)));
+      changes.put(span("c"), span("row"));
+      st::walked memory;
+      auto       before = [&]
+      { return w->get_less_than(noTree, changes, span("c"), 0, nullptr, nullptr, &memory); };
+      CHECK(!before());
+      CHECK(memory.stepped_in_all() == rows);
+      CHECK(memory.size() == 1);
+      CHECK(!before());
+      CHECK(!w->get_less_than(noTree, changes, span("b"), 0, nullptr, nullptr, &memory));
+      CHECK(memory.stepped_in_all() == rows);  // and not again
+      CHECK(w->get_max(noTree, changes, {}, nullptr, nullptr, &memory));
+   }
+}
+
+TEST_CASE("the node gives a search the bytes its caller wants agreed on",
+          "[storage][psitri][pending][range]")
+{
+   // kvGreaterEqual and kvLessThan with a match size, and kvMax, as a service
+   // calls them: the search is given the range that follows from the match
+   // size (with the byte of the database before the key), so that the
+   // removed rows of the tables around the one searched are not looked at.
+   // The measure: such a search goes nowhere far, and leaves nothing to be
+   // remembered; one that is asked for no bytes goes over the removals to
+   // the end of the database, and is remembered.
+   SharedDatabase   shared(directory("match"), config, psibase::storage::open_mode::create_new);
+   auto             writer = shared.createWriter();
+   const unsigned   rows   = 100;
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      for (char table : {'a', 'c'})
+         for (unsigned n = 0; n < rows; ++n)
+            put(db, DbId::service, "row", tableRow(table, n));
+      StatusRow status{};
+      status.head = BlockInfo{};
+      db.kvPut(StatusRow::db, statusKey(), status);
+      base = session.writeRevision(blockId(1));
+   }
+   Database db(shared, base);
+   auto     session = db.startWrite(writer);
+   for (char table : {'a', 'c'})
+      for (unsigned n = 0; n < rows; ++n)
+         db.kvRemoveRaw(DbId::service, span(tableRow(table, n)));
+   REQUIRE(db.testingRemembered(DbId::service) == 0);
+   // The table between, which has no row
+   CHECK(!db.kvGreaterEqualRaw(DbId::service, span("b"), 1));
+   CHECK(!db.kvLessThanRaw(DbId::service, span("b\xff\xff\xff"), 1));
+   CHECK(!db.kvMaxRaw(DbId::service, span("b")));
+   CHECK(db.testingRemembered(DbId::service) == 0);
+   // and with a row
+   put(db, DbId::service, "row", tableRow('b', 7));
+   const auto found = [](const std::optional<Database::KVResult>& result)
+   {
+      return result ? std::string(result->key.begin(), result->key.end())
+                    : std::string("<nothing>");
+   };
+   CHECK(found(db.kvGreaterEqualRaw(DbId::service, span("b"), 1)) == tableRow('b', 7));
+   CHECK(found(db.kvLessThanRaw(DbId::service, span("b\xff\xff\xff"), 1)) == tableRow('b', 7));
+   CHECK(found(db.kvMaxRaw(DbId::service, span("b"))) == tableRow('b', 7));
+   CHECK(found(db.kvGreaterEqualRaw(DbId::service, span(tableRow('b', 8)), 1)) == "<nothing>");
+   CHECK(found(db.kvLessThanRaw(DbId::service, span(tableRow('b', 7)), 1)) == "<nothing>");
+   CHECK(db.testingRemembered(DbId::service) == 0);
+   // More bytes than the key has: nothing, whatever their number
+   for (std::size_t match : {std::size_t{2}, std::size_t{4}, ~std::size_t{0}})
+   {
+      CHECK(found(db.kvGreaterEqualRaw(DbId::service, span("b"), match)) == "<nothing>");
+      CHECK(found(db.kvLessThanRaw(DbId::service, span("c"), match)) == "<nothing>");
+   }
+   // Asked for no bytes, the same searches go on over the removals of the
+   // table after it and of the table before it
+   CHECK(found(db.kvGreaterEqualRaw(DbId::service, span(tableRow('b', 8)), 0)) == "<nothing>");
+   CHECK(db.testingRemembered(DbId::service) == 1);
+   CHECK(found(db.kvLessThanRaw(DbId::service, span(tableRow('b', 7)), 0)) == "<nothing>");
+   CHECK(db.testingRemembered(DbId::service) == 2);
+}
+
+TEST_CASE("a queue filled and emptied in one block is not searched from its start each time",
+          "[storage][psitri][pending][range]")
+{
+   // A queue filled and emptied in the same changes: 500 rows put, then the
+   // first row searched for and removed until none is left. Each search has
+   // the removals of the rows taken before it in front of the row it finds.
+   // With what the searches remember they step over about two removals for a
+   // row taken (996 in all here: the first 32 searches are not yet
+   // remembered, and each one after steps over the one row taken since);
+   // without, over all that were taken before, and the last search over all
+   // 500: 125,250. From the back the same. The Rust node's
+   // storage_contract.rs has the same case.
+   namespace st = psibase::storage;
+   st::database    db(directory("queue"), config, st::open_mode::create_new);
+   auto            w = db.start_write_session();
+   st::shared_root around;
+   for (char table : {'a', 'c'})
+      for (unsigned n = 0; n < 5; ++n)
+         w->upsert(around, span(tableRow(table, n)), span("row"));
+   const st::shared_root noTree;
+   const unsigned        rows = 500;
+   struct View
+   {
+      const char*            what;
+      const st::shared_root* root;
+   };
+   for (const View& view : {View{"rows around", &around}, View{"no tree", &noTree}})
+      for (bool front : {true, false})
+      {
+         INFO(view.what << (front ? ", from the front" : ", from the back"));
+         st::delta changes;
+         for (unsigned n = 0; n < rows; ++n)
+            changes.put(span(tableRow('b', n)), span("row"));
+         st::walked memory;
+         unsigned   taken = 0;
+         for (;;)
+         {
+            std::vector<char> key;
+            const bool        found =
+                front ? w->get_greater_equal(*view.root, changes, span("b"), 1, &key, nullptr,
+                                             &memory)
+                      : w->get_max(*view.root, changes, span("b"), &key, nullptr, &memory);
+            if (!found)
+               break;
+            REQUIRE(taken < rows);
+            REQUIRE(std::string(key.begin(), key.end()) ==
+                    tableRow('b', front ? taken : rows - 1 - taken));
+            changes.erase(key);
+            ++taken;
+         }
+         CHECK(taken == rows);
+         std::printf("queue of %u rows, %s, %s: %llu removals stepped over\n", rows, view.what,
+                     front ? "from the front" : "from the back",
+                     static_cast<unsigned long long>(memory.stepped_in_all()));
+         CHECK(memory.stepped_in_all() <= 4 * rows);
+      }
+}
+
 TEST_CASE("a fold interrupted at any point leaves every nested session as it was",
           "[storage][psitri][pending][accounting]")
 {
@@ -1868,7 +2498,7 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
    {
       std::vector<std::string> keys;
       std::vector<char>        key;
-      while (s->get_greater_equal(top, key, &key, nullptr))
+      while (s->get_greater_equal(top, key, 0, &key, nullptr))
       {
          keys.emplace_back(key.begin(), key.end());
          key.push_back(0);
@@ -1898,7 +2528,7 @@ TEST_CASE("the store has the v2 layout", "[storage][psitri][layout]")
          auto tree = s->get_tree(top, layout::blockPartKey(idBytes(id), layout::BlockPart::light));
          std::vector<std::vector<char>> keys;
          std::vector<char>              key;
-         while (s->get_greater_equal(tree, key, &key, nullptr))
+         while (s->get_greater_equal(tree, key, 0, &key, nullptr))
          {
             keys.push_back(key);
             key.push_back(0);
@@ -2858,7 +3488,7 @@ TEST_CASE("a block's entry holds the reference of its state delta", "[storage][p
       auto                     top = s->get_top_root();
       std::vector<std::string> keys;
       std::vector<char>        key;
-      while (s->get_greater_equal(top, key, &key, nullptr))
+      while (s->get_greater_equal(top, key, 0, &key, nullptr))
       {
          keys.emplace_back(key.begin(), key.end());
          key.push_back(0);
@@ -3890,7 +4520,7 @@ TEST_CASE("the part of an events database that lost all its rows", "[storage][ps
    {
       const auto        part = layout::blockPartKey(idBytes(id), layout::eventIndex(1));
       std::vector<char> key{part.begin(), part.end()}, found;
-      return s->get_greater_equal(top, key, &found, nullptr) && found == key;
+      return s->get_greater_equal(top, key, 0, &found, nullptr) && found == key;
    };
    CHECK(!stored(first));
    CHECK(stored(second));
@@ -3966,7 +4596,7 @@ TEST_CASE("an entry written again loses the part of an events database that has 
       std::memcpy(id.data(), second.data(), id.size());
       const auto        part = layout::blockPartKey(id, layout::eventIndex(thread));
       std::vector<char> key{part.begin(), part.end()}, found;
-      return s->get_greater_equal(top, key, &found, nullptr) && found == key;
+      return s->get_greater_equal(top, key, 0, &found, nullptr) && found == key;
    };
    CHECK(stored(1));
    CHECK(!stored(2));

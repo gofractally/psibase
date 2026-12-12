@@ -235,10 +235,10 @@ int main(int argc, char** argv)
                                std::string("a\xff", 2), std::string("b"), std::string("\xff", 1)})
                  put(*w, r, key, key);
               std::vector<char> key, value;
-              require(w->get_less_than(r, span("b"), &key, &value) &&
+              require(w->get_less_than(r, span("b"), 0, &key, &value) &&
                           std::string(key.begin(), key.end()) == std::string("a\xff", 2),
                       "strict less-than");
-              require(!w->get_less_than(r, {}, &key, &value), "empty lower bound");
+              require(!w->get_less_than(r, {}, 0, &key, &value), "empty lower bound");
               require(w->get_max(r, span("a"), &key, &value) &&
                           std::string(key.begin(), key.end()) == std::string("a\xff", 2),
                       "max prefix");
@@ -246,7 +246,7 @@ int main(int argc, char** argv)
                           key.size() == 1 && static_cast<unsigned char>(key[0]) == 255,
                       "unbounded prefix max");
               key = {'a'};
-              require(w->get_greater_equal(r, key, &key, &value) && key == std::vector<char>{'a'},
+              require(w->get_greater_equal(r, key, 0, &key, &value) && key == std::vector<char>{'a'},
                       "aliased key buffers");
               require(w->is_empty(r, span("a"), span("a")), "empty half-open range");
            });
@@ -266,7 +266,7 @@ int main(int argc, char** argv)
                  put(*fw, other, "other", "value");
                  throws([&] { put(*w, other, "x", "foreign"); }, "foreign mutation accepted");
                  std::vector<char> key, value;
-                 throws([&] { w->get_greater_equal(other, {}, &key, &value); },
+                 throws([&] { w->get_greater_equal(other, {}, 0, &key, &value); },
                         "foreign read accepted");
                  put(*w, r, "after", "ok");
                  require(get(*w, r, "after") == "ok", "executor not usable after exception");
