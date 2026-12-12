@@ -36,7 +36,7 @@ fn lookup_account(name: String) -> Result<Option<Account>, Error> {
         .map_err(|err| ErrorType::InvalidAccountName(err.to_string()))?;
 
     let query = format!(
-        "query {{ getAccount(accountName: \"{}\") {{ accountNum, authService, authSequence }} }}",
+        "query {{ getAccount(accountName: \"{}\") {{ accountNum, authService, authSequence, txSequence }} }}",
         acct_num
     );
 
