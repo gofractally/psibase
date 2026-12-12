@@ -30,6 +30,7 @@
 #include <psio/pssz.hpp>
 #include <psizam/utils.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -196,7 +197,12 @@ namespace
       WriterPtr                   writer = database.createWriter();
       std::optional<BlockContext> block;
 
-      explicit Chain(std::uint64_t flags = CodeRow::isPrivileged, bool indexes = false)
+      // (`afterBoot`: the block after the boot's is begun, as a test wants
+      // it nearly always; without it the chain stands in the boot's block,
+      // block 2, with the boot applied)
+      explicit Chain(std::uint64_t flags     = CodeRow::isPrivileged,
+                     bool          indexes   = false,
+                     bool          afterBoot = true)
           : indexes{indexes}
       {
          if (indexes)
@@ -226,7 +232,8 @@ namespace
          TransactionTrace trace;
          block->pushTransaction(std::move(signedTransaction), trace, std::nullopt, true, true);
          REQUIRE(!trace.error);
-         nextBlock();
+         if (afterBoot)
+            nextBlock();
       }
 
       void startBlock()
@@ -414,7 +421,14 @@ TEST_CASE("The indexEvent calls a node refuses are those of the vectors", "[inde
    auto&               bc = *chain.block;
    const AccountNumber emitter{"transact"};
 
+   // The lines that are about the host functions as a service calls them
+   // ("span", "stated") are run in transactions of a block of a chain of
+   // their own: its transact is psizam-index-service.wat, one page of memory
+   Chain               host;
+   const AccountNumber indexed{"service"};
+
    std::size_t calls = 0, refused = 0, postponed = 0, codes = 0;
+   std::size_t spans = 0, stated = 0, numbered = 0;
    for (std::size_t at = 0; at < lines.size(); ++at)
    {
       const auto& line = lines[at];
@@ -534,14 +548,100 @@ TEST_CASE("The indexEvent calls a node refuses are those of the vectors", "[inde
          }
          ++codes;
       }
+      else if (f[0] == "span")
+      {
+         // The spans of the call, CONSENSUS: the key's and the value's are
+         // held to the caller's memory always, a tombstone's value too.
+         // Fields: the caller's memory in bytes, the key's pointer and
+         // length, the value's pointer and length, flags, applies. (The
+         // text after them is the Rust engine's; this node's engine has
+         // its own for the same trap.)
+         REQUIRE(f.size() == 8);
+         auto n = [&](std::size_t i) { return static_cast<std::uint32_t>(std::stoul(f[i])); };
+         REQUIRE(n(1) == memoryBytes);
+         auto&      in     = *host.block;
+         const auto before = in.indexEventCount;
+         const auto kept   = in.indexRequests[2].size();
+         const auto ran    = host.push({event(1000, 2, indexed, n(2), n(3), n(4), n(5), n(6))});
+         INFO(ran.error.value_or(""));
+         CHECK(std::string(ran.error ? "refuse" : "accept") == f[7]);
+         CHECK(!ran.postponed);
+         // A refused call leaves no request
+         CHECK(in.indexEventCount == before + (ran.error ? 0 : 1));
+         CHECK(in.indexRequests[2].size() == kept + (ran.error ? 0 : 1));
+         ++spans;
+      }
+      else if (f[0] == "stated")
+      {
+         // What indexGasStated says, CONSENSUS (the transaction's service
+         // reads it): the sum of the gas the transaction's requests have
+         // stated, and the sum stops at the top of 64 bits. Fields: the gas
+         // of two requests of one transaction (thread 3), what
+         // indexGasStated says after them.
+         REQUIRE(f.size() == 4);
+         const auto ran = host.push({event(std::stoull(f[1]), 3, indexed),
+                                     event(std::stoull(f[2]), 3, indexed), gasStated()});
+         INFO(ran.error.value_or(""));
+         REQUIRE(!ran.error);
+         REQUIRE(ran.results.size() == 3);
+         CHECK(ran.results[2] == std::stoull(f[3]));
+         ++stated;
+      }
+      else if (f[0] == "trx")
+      {
+         // The number a request carries in the node (IndexRequest::trxNum),
+         // NOT consensus: the count of transactions the block has applied
+         // before the one that makes the request; the start-of-block call
+         // counts, and block 2 has none. Fields: the block, the numbers of
+         // the block's requests in order: in block 3 the start call's and
+         // two transactions', in block 2 two transactions' after the boot
+         // (which makes none).
+         //
+         // The Rust test's transact makes a request in the start call too.
+         // This fixture's makes one only when a transaction asks, so the
+         // start call's own number is not made here: what is held is that
+         // the call was counted (the count stands at 1 after it, so a
+         // request of it carried 0, the line's first number) and the
+         // numbers of the two transactions.
+         REQUIRE(f.size() == 3);
+         const auto                 block = std::stoul(f[1]);
+         std::vector<std::uint32_t> numbers;
+         for (std::size_t from = 0; from <= f[2].size();)
+         {
+            const auto to = std::min(f[2].find(',', from), f[2].size());
+            numbers.push_back(static_cast<std::uint32_t>(std::stoul(f[2].substr(from, to - from))));
+            from = to + 1;
+         }
+         REQUIRE((block == 2 || block == 3));
+         REQUIRE(numbers.size() == (block == 3 ? 3 : 2));
+         if (block == 3)
+            CHECK(numbers.front() == 0);
+         Chain numbering{CodeRow::isPrivileged, false, block == 3};
+         auto& in = *numbering.block;
+         REQUIRE(in.current.header.blockNum == block);
+         // (block 3: the start call; block 2: the boot)
+         CHECK(in.transactionsApplied == 1);
+         for (std::size_t i = 0; i < 2; ++i)
+         {
+            const auto ran = numbering.push({event(1000, 2, indexed)});
+            INFO(ran.error.value_or(""));
+            REQUIRE(!ran.error);
+            REQUIRE(in.indexRequests[2].size() == i + 1);
+            CHECK(in.indexRequests[2][i].trxNum == numbers[numbers.size() - 2 + i]);
+         }
+         ++numbered;
+      }
       else
-         FAIL("a line that is neither a call nor of the code");
+         FAIL("a line of a kind this test does not know");
    }
    // (the file has every rule: see its sections)
    CHECK(calls >= 140);
    CHECK(refused >= 60);
    CHECK(postponed >= 10);
    CHECK(codes == 7);
+   CHECK(spans >= 4);
+   CHECK(stated >= 5);
+   CHECK(numbered == 2);
 }
 
 TEST_CASE("A transaction's index requests are numbered and kept for their threads",
