@@ -704,7 +704,32 @@ fn seek(
     })
 }
 
-/// C++ `seekMerged`: the same seeks on a tree seen through changes.
+/// C++ `seekBelow`: the last key before `bound`, searched for from the top.
+/// `upper_bound` of a psitri cursor is the last key at or before its
+/// argument (not `std::map::upper_bound`), so one step back when that is the
+/// bound itself.
+///
+/// Not `lower_bound` and a step back, as the search of a tree alone has it
+/// ([`position`]). The merged cursor steps over every removal that lies in
+/// its way, and its `lower_bound` goes forwards from the bound: over the
+/// removals at the start of whatever follows the keys that were asked for
+/// (another table's rows, another service's), and `prev()` after a forward
+/// move is a new search backwards from the key found, over the same
+/// removals once more. A search from the top has no business above its
+/// bound.
+fn seek_below<Base: MergeableCursor>(
+    c: &mut MergedCursor<Base>,
+    bound: &[u8],
+) -> std::result::Result<bool, Base::Error> {
+    if !c.upper_bound(bound)? {
+        return Ok(false);
+    }
+    Ok(c.key() != bound || c.prev()?)
+}
+
+/// C++ `seekMerged`: the same seeks on a tree seen through changes. The
+/// search of a tree alone is [`position`]: there is nothing to step over
+/// there.
 fn seek_merged<Base>(
     mut c: MergedCursor<Base>,
     key: &[u8],
@@ -716,7 +741,20 @@ where
     Base: MergeableCursor,
     Error: From<Base::Error>,
 {
-    if !position(&mut c, key, kind)? {
+    let found = match kind {
+        Seek::Lower => c.lower_bound(key)?,
+        Seek::Less => seek_below(&mut c, key)?,
+        Seek::Max => {
+            let end = prefix_end(key);
+            let found = if end.is_empty() {
+                c.seek_last()?
+            } else {
+                seek_below(&mut c, &end)?
+            };
+            found && c.key().starts_with(key)
+        }
+    };
+    if !found {
         return Ok(false);
     }
     if c.is_subtree()? {
