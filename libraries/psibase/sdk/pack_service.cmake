@@ -162,11 +162,14 @@ endfunction()
 #   SITE GLOB <path>... <dir>   `site` of the account's files in `ipfs`; packages/user/Ipfs/SITES.md) and not in
 #                             `sites`, which is deprecated. The package then needs the package Ipfs
 #                             (PACKAGE_DEPENDS), and the account's server, if it has one, serves the folder
-#                             (`psibase::serveSite(request, "site")`). The files are carried as they are, under
-#                             `site/<account>/`: what cargo-psibase does for `site-store = "files"`, less its
-#                             compression (a file it would carry as `<name>.br` is carried plain here; an
-#                             install stores the bytes a package carries, so such a site is stored and sent
-#                             uncompressed).
+#                             (`psibase::serveSite(request, "site")`). The files are carried under
+#                             `site/<account>/` as cargo-psibase carries them for `site-store = "files"`,
+#                             compressed by the same rule and the same program (`cargo-psibase compress-site`:
+#                             a file Brotli makes 5% smaller is carried as `<name>.br`). An install stores
+#                             the bytes a package carries, so the site is stored, hashed and sent compressed;
+#                             a client that does not take Brotli is sent the file decoded (SITES.md).
+#                             PSIBASE_CARGO_PSIBASE names the program (the tree's own build of it; outside
+#                             the tree, `cargo-psibase` on the PATH).
 #   INIT                    - The service has an init action that should be run with no arguments
 #   POSTINSTALL <filename>  - Additional actions that should be run at the end of installation
 #   EXPORT <name>           - Define a name that can be used to refer to the service
@@ -359,6 +362,18 @@ function(psibase_package)
             list(APPEND contents ${store}/${service})
             if(store STREQUAL "site")
                 set(has-site TRUE)
+                # Compressed where that saves 5%, as cargo-psibase's own packages are.
+                if(NOT PSIBASE_CARGO_PSIBASE)
+                    if(TARGET cargo-psibase)
+                        set(PSIBASE_CARGO_PSIBASE ${CMAKE_BINARY_DIR}/rust/release/cargo-psibase)
+                    else()
+                        set(PSIBASE_CARGO_PSIBASE cargo-psibase)
+                    endif()
+                endif()
+                list(APPEND copy-contents COMMAND ${PSIBASE_CARGO_PSIBASE} compress-site ${outdir}/site/${service})
+                if(TARGET cargo-psibase)
+                    list(APPEND zip-deps cargo-psibase)
+                endif()
             endif()
         endif()
         endforeach()
