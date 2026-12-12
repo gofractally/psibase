@@ -80,13 +80,27 @@ export type DockRound = "sign-in" | "switch" | "manage" | "sign-out";
 
 const here = () => `${window.location.pathname}${window.location.search}${window.location.hash}`;
 
-const originOfApp = (app: string) => {
-    const host = window.location.host;
-    return `${window.location.protocol}//${app}.${host.slice(host.indexOf(".") + 1)}`;
+/**
+ * The network's own host, out of the host of one of its pages (`<app>.<network>`): the host less its first name.
+ * Undefined where the page's host is not an app's: a bare name (`localhost`) or an address (`127.0.0.1`, `[::1]`)
+ * has no network above it, so there is no dock for it and the page goes by its own document. (A NAMED root host,
+ * `net.example`, cannot be told from an app's host by its name. No page of ours is served there: the node sends
+ * the root host on to `www.<network>`.)
+ */
+export const networkHost = (host: string): string | undefined => {
+    const name = host.replace(/:\d+$/, "");
+    if (!name.includes(".") || /^[0-9.]+$/.test(name) || name.includes(":") || name.startsWith(".") || name.endsWith(".")) return undefined;
+    const rest = host.slice(host.indexOf(".") + 1);
+    return rest.replace(/:\d+$/, "") ? rest : undefined;
 };
 
-/** The dock's origin on this network. */
-export const dockOrigin = () => originOfApp(DOCK_APP);
+const originOfApp = (app: string, at: { protocol: string; host: string } = window.location) => {
+    const network = networkHost(at.host);
+    return network ? `${at.protocol}//${app}.${network}` : undefined;
+};
+
+/** The dock's origin on this network. Undefined: this page's host is not an app's host on a network (see `networkHost`), and there is no dock for it. */
+export const dockOrigin = (at: { protocol: string; host: string } = window.location) => originOfApp(DOCK_APP, at);
 
 /**
  * The browser's own word on whether this page is framed by the dock:
@@ -97,8 +111,8 @@ export const framedByDock = (w: Pick<Window, "parent" | "location"> & { self?: u
     if (w.parent === (w as unknown)) return false;
     const above = w.location.ancestorOrigins as DOMStringList | undefined;
     if (!above) return undefined;
-    const host = w.location.host;
-    return above.length === 1 && above[0] === `${w.location.protocol}//${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}`;
+    const dockAt = dockOrigin(w.location);
+    return dockAt !== undefined && above.length === 1 && above[0] === dockAt;
 };
 
 /**
@@ -238,17 +252,37 @@ export const makeVisibility = (doc: { visibilityState: string; addEventListener(
  * PERIODIC WORK THAT STOPS WHILE THE PAGE IS NOT SHOWN (`dock.every`): `work` runs every `ms` while the page is
  * shown to the person; while it is not, nothing runs and no timer is kept; when the page is shown again `work` runs
  * once at once (what was missed is caught up in one go) and the period starts again. Returns how to stop.
+ *
+ * ONE RUN AT A TIME, kept here so that no caller writes it again: where `work` returns a promise (a read of the
+ * chain), a turn that comes while the last one has not settled is skipped, a tick's and the one on return alike
+ * (the read under way is the answer; the next tick asks again). Work that returns nothing is never held.
+ *
+ * WORK THAT THROWS does not stop the period: the fault is said (thrown on from a tick; logged from the turn on
+ * return and for a promise that is rejected), and the next tick still comes, on return as on any tick.
  */
 export const everyWhileVisible = (
     page: Pick<Visibility, "visible" | "on">,
     ms: number,
-    work: () => void,
+    work: () => unknown,
     clock: { set(run: () => void, ms: number): unknown; clear(timer: unknown): void } = { set: (run, every) => setInterval(run, every), clear: (timer) => clearInterval(timer as ReturnType<typeof setInterval>) },
 ): (() => void) => {
     let timer: unknown;
+    let under = false;
+    const turn = () => {
+        if (under) return;
+        const made = work() as { then?: unknown } | null | undefined;
+        if (!made || typeof made.then !== "function") return;
+        under = true;
+        const over = () => void (under = false);
+        // (A read that failed is said, as a listener's fault is above: taking its end here would otherwise hide it.)
+        (made as PromiseLike<unknown>).then(over, (error) => {
+            over();
+            console.error(error);
+        });
+    };
     const run = () => {
         clock.clear(timer);
-        timer = clock.set(work, ms);
+        timer = clock.set(turn, ms);
     };
     const pause = () => {
         clock.clear(timer);
@@ -257,8 +291,12 @@ export const everyWhileVisible = (
     if (page.visible()) run();
     const stop = page.on((visible) => {
         if (!visible) return pause();
-        work();
-        run();
+        // (The period starts again whatever the catch-up does: a throw here must not leave the page with no timer.)
+        try {
+            turn();
+        } finally {
+            run();
+        }
     });
     return () => {
         stop();
@@ -300,7 +338,8 @@ const shownOrNot = (): Pick<Visibility, "visible" | "on"> => {
 const post = (message: object) => {
     try {
         // To the dock's origin only: the browser hands it to no other page.
-        window.parent.postMessage({ dock: DOCK_PROTOCOL, ...message }, dockOrigin());
+        const to = dockOrigin();
+        if (to) window.parent.postMessage({ dock: DOCK_PROTOCOL, ...message }, to);
     } catch {
         // No parent to tell.
     }
@@ -414,6 +453,8 @@ const start = (): Promise<DockHello | null> => {
         const framed = framedByDock();
         if (framed === false) return resolve(null);
         const origin = dockOrigin();
+        // (A host that is not an app's on a network: no dock, whatever frames it.)
+        if (!origin) return resolve(null);
         let over = false;
         const end = (said: DockHello | null) => {
             if (over) return;
@@ -581,9 +622,11 @@ export const dock = {
     /**
      * `work` every `ms` WHILE THE PAGE IS SHOWN: nothing runs while it is not, and when it is shown again `work`
      * runs once at once and the period starts again. In place of `setInterval` for anything a page repeats (a
-     * refresh, a clock it draws). Returns how to stop.
+     * refresh, a clock it draws). One run at a time: where `work` returns a promise, a turn that comes before it
+     * has settled is skipped (no guard of the caller's own is needed). Work that throws does not stop the period.
+     * Returns how to stop.
      */
-    every(ms: number, work: () => void): () => void {
+    every(ms: number, work: () => unknown): () => void {
         return everyWhileVisible(shownOrNot(), ms, work);
     },
     /** For a page that moves within itself: how it goes to a route the dock names (Back, a link from another app). */

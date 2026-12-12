@@ -513,11 +513,19 @@ const end = dock.every(30_000, refresh);  // in place of setInterval: runs only 
 - A page loaded in the back is told so in the dock's hello, before
   `dock.ready` resolves; until the dock has said anything the document's
   word stands.
+- `dock.every` keeps ONE RUN AT A TIME: where your work returns a promise
+  (an `async` read), a turn that comes before it has settled is skipped, a
+  tick's and the one on return alike. Write no guard of your own for that.
+  Work that throws, or a promise that is rejected, does not stop the
+  period: the fault is said and the next tick comes.
 - With React Query, hand it the same word once, in the page's entry:
   `focusManager.setEventListener((set) => dock.onVisibility(set))`; then
   `refetchInterval` stops in the back and a stale query is read again on
-  return. (No app of ours uses `refetchInterval` yet: this line is the
-  library's documented way, not something a test here runs.)
+  return. (No app that opens in the dock today uses `refetchInterval`:
+  this line is the library's documented way, not something a test here
+  runs. The Bitcoin wallet's folder app does,
+  `apps/btc-wallet/site/src/hooks/use-wallet.tsx`, and needs this line
+  when it is put under the bar.)
 - What must go on while nobody looks (waiting for a window you opened to
   close, a transaction already sent) is not "periodic work for the page":
   let it finish.

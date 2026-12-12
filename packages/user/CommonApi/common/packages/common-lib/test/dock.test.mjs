@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DOCK_APP, DOCK_RETURN, dock, everyWhileVisible, framedByDock, makeVisibility, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
+const { DOCK_APP, DOCK_RETURN, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
 
 const DOCK = `https://${DOCK_APP}.net.example:8443`;
 const page = (ancestors, framed = true) => {
@@ -198,6 +198,108 @@ test("periodic work runs while the page is shown, keeps no timer while it is not
     page.dockSaid(false);
     page.dockSaid(true);
     assert.equal(runs, 4, "nothing after it was stopped");
+});
+
+test("work that throws as the page is shown again does not leave the page with no timer: the next tick still runs", () => {
+    const page = makeVisibility(tab());
+    const clock = hand();
+    let runs = 0;
+    let faulty = false;
+    everyWhileVisible(
+        page,
+        1000,
+        () => {
+            runs++;
+            if (faulty) throw new Error("the work's own fault");
+        },
+        clock,
+    );
+    page.dockSaid(false);
+    faulty = true;
+    const errors = console.error;
+    const said = [];
+    console.error = (error) => said.push(String(error?.message ?? error));
+    try {
+        // (makeVisibility tells each listener apart from the others and logs what one throws.)
+        page.dockSaid(true);
+    } finally {
+        console.error = errors;
+    }
+    assert.equal(runs, 1, "the catch-up ran, and threw");
+    assert.deepEqual(said, ["the work's own fault"], "the fault is not hidden");
+    assert.notEqual(clock.made.run, undefined, "the period started again all the same");
+    faulty = false;
+    clock.tick();
+    assert.equal(runs, 2, "the next tick runs");
+    // A throw on an ordinary tick is the caller's to see, and the timer stays.
+    faulty = true;
+    assert.throws(() => clock.tick(), /the work's own fault/);
+    faulty = false;
+    clock.tick();
+    assert.equal(runs, 4);
+});
+
+test("one run at a time: a turn that comes while the last promise has not settled is skipped, a tick's and the one on return alike", async () => {
+    const page = makeVisibility(tab());
+    const clock = hand();
+    let started = 0;
+    let settle;
+    const work = () => {
+        started++;
+        return new Promise((resolve, reject) => (settle = { resolve, reject }));
+    };
+    everyWhileVisible(page, 1000, work, clock);
+    clock.tick();
+    assert.equal(started, 1);
+    clock.tick();
+    clock.tick();
+    assert.equal(started, 1, "ticks while the read is under way start no second read");
+    // The page goes to the back and returns while that read is still under way: no second read on return either.
+    page.dockSaid(false);
+    page.dockSaid(true);
+    assert.equal(started, 1);
+    assert.notEqual(clock.made.run, undefined, "and the period runs again");
+    settle.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    clock.tick();
+    assert.equal(started, 2, "once it settled the next tick reads");
+    // A read that FAILS frees the next turn too, and its failure is said.
+    const errors = console.error;
+    const said = [];
+    console.error = (error) => said.push(String(error?.message ?? error));
+    try {
+        settle.reject(new Error("the read failed"));
+        await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+        console.error = errors;
+    }
+    assert.deepEqual(said, ["the read failed"]);
+    clock.tick();
+    assert.equal(started, 3);
+});
+
+test("work that returns nothing is never held: every tick runs", () => {
+    const page = makeVisibility(tab());
+    const clock = hand();
+    let runs = 0;
+    everyWhileVisible(page, 1000, () => void runs++, clock);
+    clock.tick();
+    clock.tick();
+    clock.tick();
+    assert.equal(runs, 3);
+});
+
+test("the dock's origin is this host less its first name; a bare name or an address has no network, so no dock", () => {
+    assert.equal(networkHost("tokens.net.example:8443"), "net.example:8443");
+    assert.equal(networkHost("tokens.psibase.localhost"), "psibase.localhost");
+    assert.equal(dockOrigin({ protocol: "https:", host: "tokens.net.example:8443" }), DOCK);
+    for (const host of ["localhost", "localhost:8080", "127.0.0.1", "127.0.0.1:8080", "[::1]:8080", "net.", ".example", ""]) {
+        assert.equal(networkHost(host), undefined, host);
+        assert.equal(dockOrigin({ protocol: "http:", host }), undefined, host);
+        // Whatever frames such a page, and whatever it calls itself, is not the dock.
+        const w = { location: { protocol: "http:", host, ancestorOrigins: [`http://${DOCK_APP}.${host.slice(host.indexOf(".") + 1)}`] }, parent: {} };
+        assert.equal(framedByDock(w), false, host);
+    }
 });
 
 test("periodic work asked for by a page in the back starts when the page is first shown", () => {
