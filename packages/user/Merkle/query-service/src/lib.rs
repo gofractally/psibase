@@ -578,6 +578,76 @@ pub fn block_proven(number: u32, changes_known: u32) -> Result<CheckpointProven,
     Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Block(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Block(proof))) })
 }
 
+/// A block's signature by its producer, as the node keeps it beside the
+/// block (database 4, which the `db` service lets this service read).
+fn block_signature(block: u32) -> Option<Vec<u8>> {
+    psibase::kv_get::<Vec<u8>, _>(&records(DbId::BlockProof), &block).ok().flatten().filter(|signature| !signature.is_empty())
+}
+
+/// THE CLAIM AND PROOF THAT ONE BLOCK IS FINAL ON A CRASH-TOLERANT CHAIN
+/// (`relay_core::LeaderProof`), for a reader that has followed
+/// `changes_known` changes of this chain's producers: the changes since,
+/// the headers from the block to the first block at or after it whose
+/// `commitNum` reaches it, the consensus that block names, and that
+/// block's signature by its producer.
+///
+/// A crash-tolerant chain has no producers' commits to give
+/// ([`block_proven`] has nothing to answer with there). What it has is
+/// what its own nodes go by: a later block, signed by a producer, whose
+/// header says the block is committed. That is ONE producer's word, and
+/// the reader is told so by what it is given: one signature. Any block
+/// can be asked for, with or without events; the claim's `rangeRoot` is
+/// the block's own event root, zero if it has none.
+pub fn block_signed(number: u32, changes_known: u32) -> Result<CheckpointProven, String> {
+    use relay_core::{CheckpointClaim, LeaderProof, RelayClaim};
+    let status = status()?;
+    let mut headers = Vec::new();
+    let mut signed = None;
+    for block in number..number.saturating_add(255) {
+        let Some(bytes) = packed_header(block) else { break };
+        let read = relay_core::read_header(&bytes).ok_or("a header kept does not read")?;
+        headers.push(bytes);
+        if read.commitNum >= number {
+            signed = Some(read);
+            break;
+        }
+    }
+    let signed = signed.ok_or("this node has no block yet whose header says that block is committed")?;
+    let first = relay_core::read_header(&headers[0]).ok_or("a header kept does not read")?;
+    let line = Line::read()?;
+    let (joint, ended) = line.at(signed.blockNum);
+    if !matches!(joint.current.data, psibase::ConsensusData::CftConsensus(_)) {
+        return Err("the chain is not crash-tolerant at that block: its producers' commits prove it (blockProofs, checkpoint)".into());
+    }
+    let consensus = psio::to_pssz(&joint);
+    if signed.consensusState != psibase::sha256(&consensus) {
+        return Err("this node's records of the producers' changes do not give the consensus that block names".into());
+    }
+    let known = changes_known as usize;
+    if known > ended {
+        return Err("that block is before a change of producers the asker has already followed".into());
+    }
+    let from = line.after(known).ok_or("this chain has not had that many changes of producers")?;
+    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended].iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?;
+    let signature = block_signature(signed.blockNum).ok_or("this node holds no signature of the block that says that block is committed (a producer without a key signs nothing)")?;
+    let claim = CheckpointClaim {
+        chain: status.chainId,
+        fromConsensus: relay_core::settled(from),
+        toConsensus: relay_core::settled(&joint.current),
+        changes: changes.len() as u32,
+        checkpoint: number,
+        rangeRoot: first.eventMerkleRoot,
+    };
+    let proof = LeaderProof {
+        from: if changes.is_empty() { None } else { Some(psio::to_pssz(&psibase::JointConsensus { current: from.clone(), next: None })) },
+        changes,
+        consensus,
+        headers,
+        signature,
+    };
+    Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Block(claim))), proof: merkle_core::hex(&psio::to_pssz(&proof)) })
+}
+
 /// THE EVENTS UNDER THESE KEYS OF ONE EMITTER, PROVEN TO THEIR OWN
 /// BLOCKS' EVENT ROOTS. For each block that holds some: an events claim
 /// whose `checkpoint` is the block and whose `rangeRoot` is the block's
@@ -830,6 +900,17 @@ mod service {
         /// the producer changes after the first `changesKnown`.
         async fn checkpoint(&self, number: u32, changes_known: u32) -> async_graphql::Result<CheckpointProven> {
             checkpoint_proven(number, changes_known).map_err(async_graphql::Error::new)
+        }
+
+        /// ON A CRASH-TOLERANT CHAIN, the claim and proof that block
+        /// `number` is final by its leader's word
+        /// (`relay_core::LeaderProof`, packed: not a `RelayProof`): a
+        /// later block's header that names it committed, with that
+        /// block's signature by its producer, following the producer
+        /// changes after the first `changesKnown`. For a light client; a
+        /// relay takes no claim on it. Any block, with or without events.
+        async fn block_signed(&self, number: u32, changes_known: u32) -> async_graphql::Result<CheckpointProven> {
+            block_signed(number, changes_known).map_err(async_graphql::Error::new)
         }
 
         /// Every change of this chain's producers from block `from` on,

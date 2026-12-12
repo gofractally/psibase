@@ -524,6 +524,36 @@ pub struct BlockProof {
     pub from: Option<Vec<u8>>,
 }
 
+/// THAT A BLOCK IS FINAL ON A CRASH-TOLERANT CHAIN, as far as such a
+/// chain can show it to a reader without its state: a later header,
+/// signed by its producer, that names the block committed. A
+/// [`BlockProof`] with the block signature of the last header where that
+/// has the producers' commits (a crash-tolerant chain makes none).
+///
+/// NOT A [`RelayProof`]: `verify-relay` takes no claim on one producer's
+/// word, and this is no variant of that enum. It is what the `merkle`
+/// query service answers `blockSigned` with, for a light client
+/// (`rust/node/psibrowser/LIGHT.md`), which checks it
+/// (`psibrowser-light`, `chain::leader_final_block`): the rule a node
+/// that follows such a chain makes a block irreversible by, less the
+/// execution. Its claim is a [`CheckpointClaim`] as a block proof's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+pub struct LeaderProof {
+    /// Since the claim's `fromConsensus`.
+    pub changes: Vec<ProducerChange>,
+    /// The pssz bytes of the chain's `JointConsensus`, as the last header
+    /// names it.
+    pub consensus: Vec<u8>,
+    /// The block to the first block at or after it whose `commitNum`
+    /// reaches it: each header's bytes, packed without `authCode`.
+    #[psio(max = 255)]
+    pub headers: Vec<Vec<u8>>,
+    /// The block signature of the last header, by its producer.
+    pub signature: Vec<u8>,
+    /// As a [`CheckpointProof`]'s.
+    pub from: Option<Vec<u8>>,
+}
+
 /// CLAIM PROOF for an [`EventsClaim`] (relay.md `EventsProof`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
 pub struct EventsProof {
