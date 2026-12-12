@@ -1330,7 +1330,8 @@ def main():
     p.add_argument('--skew', type=float, default=0.861)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--signers', type=int, default=2)
-    p.add_argument('--expire-seconds', type=int, default=30)
+    p.add_argument('--expire-seconds', type=int, default=8,
+                     help='seconds a transaction lives after the head block it was signed at: 1 to 8 (gofractally/psibase#2512)')
     p.add_argument('--sample', type=int, default=0, help='seconds of `sample` of the node inside the window')
     p.add_argument('--monitor', type=float, default=0, help='watch the head and the merge thread every this many seconds')
     sub.add_parser('sizes')

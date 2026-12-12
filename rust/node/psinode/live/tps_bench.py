@@ -887,7 +887,8 @@ def main():
     run.add_argument('--fuel', type=float, default=500000, help='PSI of fuel per account')
     run.add_argument('--signers', type=int, default=4)
     run.add_argument('--queue', type=int, default=4096)
-    run.add_argument('--expire-seconds', type=int, default=60)
+    run.add_argument('--expire-seconds', type=int, default=8,
+                     help='seconds a transaction lives after the head block it was signed at: 1 to 8 (gofractally/psibase#2512)')
     run.add_argument('--gets', type=int, default=20000, help='requests of the GET-only run after the load; 0: none')
     run.add_argument('--followers', default='cpp,rust',
                      help='nodes that sync the chain from the producer afterwards, one after the other; the '
@@ -908,7 +909,8 @@ def main():
     sweep.add_argument('--fuel', type=float, default=500000)
     sweep.add_argument('--signers', type=int, default=4)
     sweep.add_argument('--queue', type=int, default=4096)
-    sweep.add_argument('--expire-seconds', type=int, default=60)
+    sweep.add_argument('--expire-seconds', type=int, default=8,
+                     help='seconds a transaction lives after the head block it was signed at: 1 to 8 (gofractally/psibase#2512)')
     sweep.add_argument('--keep', action='store_true')
     prof = sub.add_parser('profile', help='summarize a `sample` report')
     prof.add_argument('file')

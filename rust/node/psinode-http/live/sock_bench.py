@@ -587,7 +587,7 @@ class SockBench(tps_bench.Bench):
             # (`tps_bench.py`'s load: --load-connections connections).
             names, token, pem = self.accounts(node)
             push = ['--mode', 'push', '--sign', pem, '--token-id', str(token), '--ring', '--signers', '4',
-                    '--queue', '4096', '--expire-seconds', '60']
+                    '--queue', '4096', '--expire-seconds', '8']
             for name in names:
                 push += ['--from', name]
             conns = [int(x) for x in a.connections_list.split(',')]

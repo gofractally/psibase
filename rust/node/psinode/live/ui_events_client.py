@@ -219,7 +219,7 @@ def push_and_time(node, listeners, count, tag, pause=(0.15, 0.85), sender='alice
     pushed = []
     for i in range(count):
         text = '%s-%d' % (tag, i)
-        trx = psinode.Transaction(node.get_tapos(timeout=30),
+        trx = psinode.Transaction(node.get_tapos(),
                                   actions=[psinode.Action(sender, EMITTER, 'pub', {'bit': 0, 'text': text})], claims=[])
         packed = node.pack_signed_transaction(trx, [])
         t0 = time.time()

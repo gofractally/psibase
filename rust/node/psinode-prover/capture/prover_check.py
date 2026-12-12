@@ -431,9 +431,12 @@ class Check:
 
         Two pushes of the same action in the same second would otherwise be the
         same transaction (the proofs are not part of its id), and the node
-        answers the second with the outcome of the first.'''
+        answers the second with the outcome of the first. (4 to 8 seconds after
+        the head block's time: 8 is the most a transaction may be signed ahead,
+        gofractally/psibase#2512. Five in a row under one head differ; under
+        another head the reference block differs.)'''
         self.serial = getattr(self, 'serial', 0) + 1
-        return node.get_tapos(timeout=10 + self.serial % 50)
+        return node.get_tapos(timeout=4 + self.serial % 5)
 
     def push(self, node, packed):
         '''(applied, error text)'''
