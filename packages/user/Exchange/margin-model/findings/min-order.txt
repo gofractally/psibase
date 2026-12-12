@@ -24,14 +24,14 @@ REPEATED COVERS BY INTEREST (partial liquidation ON; pool 1,000,000; alice owes 
   least cover 1000000: 1 covers in 30 days (1 of them of the whole level), 100590 of debt covered, the smallest 100590; alice still owes 0; her worth changed by -11952
 
 ROUNDING DUST (6 seeds of 3000 random actions, pools of 10^6 to 5*10^7; S1 to S4 after every action; fuel does not enter: it goes to a sink outside the market, not to relay equity):
-  minimum 1, usual sizes: 15263 actions applied, 416 covers; a cover short by rounding dust 1 times, at worst 0.00003% of the cover; relay equity short by dust alone 0 times
-  minimum 1, orders of 1 to 300 atoms mixed in: 15674 actions applied, 359 covers; a cover short by rounding dust 48 times, at worst 200.00000% of the cover; relay equity short by dust alone 0 times
-  minimum 100, usual sizes: 15263 actions applied, 416 covers; a cover short by rounding dust 1 times, at worst 0.00003% of the cover; relay equity short by dust alone 0 times
-  minimum 100, orders of 1 to 300 atoms mixed in: 13886 actions applied, 326 covers; a cover short by rounding dust 30 times, at worst 1.96078% of the cover; relay equity short by dust alone 0 times
-  minimum 10000, usual sizes: 15198 actions applied, 377 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
-  minimum 10000, orders of 1 to 300 atoms mixed in: 10175 actions applied, 229 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
-  minimum 1000000, usual sizes: 12074 actions applied, 243 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
-  minimum 1000000, orders of 1 to 300 atoms mixed in: 8860 actions applied, 128 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1, usual sizes: 15353 actions applied, 407 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1, orders of 1 to 300 atoms mixed in: 15691 actions applied, 375 covers; a cover short by rounding dust 42 times, at worst 200.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 100, usual sizes: 15353 actions applied, 407 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 100, orders of 1 to 300 atoms mixed in: 13986 actions applied, 353 covers; a cover short by rounding dust 21 times, at worst 1.37931% of the cover; relay equity short by dust alone 0 times
+  minimum 10000, usual sizes: 15335 actions applied, 394 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 10000, orders of 1 to 300 atoms mixed in: 10258 actions applied, 225 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1000000, usual sizes: 11082 actions applied, 210 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
+  minimum 1000000, orders of 1 to 300 atoms mixed in: 8728 actions applied, 123 covers; a cover short by rounding dust 0 times, at worst 0.00000% of the cover; relay equity short by dust alone 0 times
   The dust is a few atoms a cover whatever the size, so no minimum removes it; a minimum bounds it relative to the smallest cover.
 ORDER SPLITTING UNDER THE DIRECTIONAL FEE (setting A, pool 10^9; a buy of 83333333 quote, 8.3% of the pool; bob's worth at 1:1, fuel included):
   fuel     0, minimum        1: one order -8410425; 10 pieces in one block -1 against it; 100 pieces in one block -4 against it; 16 pieces 300 s apart (nobody else trading) +1716874 against it PAYS

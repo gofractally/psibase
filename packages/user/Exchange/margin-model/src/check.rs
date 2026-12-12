@@ -279,13 +279,11 @@ pub fn s4_drain(after_cover_all: &Market) -> Result<u64, (&'static str, String)>
         return Ok(0);
     }
     let n = m.eq.len();
-    let was = m.p.redeem_cancel;
     for a in 0..n {
         if m.eq[a] > 0 && m.apply(&Action::RequestRedeem { acct: a, shares: m.eq[a] }).is_err() {
             return Err(("S4-drain-request-refused", format!("account {a} could not ask for its shares")));
         }
     }
-    let _ = was;
     // (1 - 5%)^days * shares <= 1 gives the bound; the day's limit is never less than one share.
     let bound = 40 + (m.eq_total as f64).ln() as u64 * 1_000_000 / m.p.redeem_limit_ppm.max(1) * 11 / 10;
     let mut days = 0;
@@ -312,7 +310,8 @@ pub fn s4_drain(after_cover_all: &Market) -> Result<u64, (&'static str, String)>
         return Err(("S4-drain-shares-left", format!("{} shares exist, {} are the lock", m.eq_total, m.eq_locked)));
     }
     if let Some(e) = s4_equity_redeemable(&m) {
-        return Err(("S4-drain-short", e.1));
+        // Short by no more than the rounding dust relay equity carries: the same finding as before the drain.
+        return Err((if e.0 == "S4-short-by-rounding-dust-only" { e.0 } else { "S4-drain-short" }, e.1));
     }
     Ok(days)
 }

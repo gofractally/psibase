@@ -1,0 +1,43 @@
+# setting: note-as-written with long gaps
+# property: S2-loss-at-redemption
+# found: redemption batch on quote debt 11078: sold 36237, collateral short 26, debt written off 0
+# start: gen::start(params, seed 10)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0, redeem_rule: DailyLimit, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 10
+equity 1 421212
+equity 4 1250096
+borrow 4 base 344614 56
+borrow 3 quote 486798 4
+equity 0 485574
+post 2 quote 26 1246449
+redeem 0 1611329
+borrow 3 quote 368863 68
+trade 4 base 2407175 1
+block 1123200
+trade 2 base 23527 1
+block 121305600
+post 1 base 28 694386
+trade 1 base 2568681 1
+block 210902400
+borrow 0 base 357172 -46
+borrow 4 base 288312 8
+block 169257600
+post 4 base -58 326828
+borrow 4 base 174143 0
+block 180403200
+cancel 1 base 28
+block 281664000
+post 4 quote -93 116562
+trade 1 base 2613913 1
+trade 3 base 294768 1
+borrow 3 quote 9545 134
+block 271814400
+post 4 quote -119 80580
+trade 5 base 161160 0
+block 243043200
+block 190512000
+borrow 1 quote 51545 144
+redeem 0 430843
+block 258681600
+cancel 4 base -58

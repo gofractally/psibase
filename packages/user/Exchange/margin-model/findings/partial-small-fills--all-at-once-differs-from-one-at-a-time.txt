@@ -1,16 +1,2805 @@
 # setting: partial-small-fills
 # property: all-at-once-differs-from-one-at-a-time
 # found: taking every failing level at once covers levels that one at a time would spare
-# start: gen::start(params, seed 9)
-# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: true, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: true, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0 }
+# start: gen::start(params, seed 0)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: true, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: true, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0, redeem_rule: DailyLimit, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false }
 # replay: cargo run --release --bin replay -- <this file>
-seed 9
-borrow 0 quote 726565 190
-redeem 0 17227238
-post 5 quote -141 2358576
-borrow 4 quote 2358576 170
-borrow 4 quote 679182 222
-trade 4 base 14119752 1
-trade 4 quote 2780416 1
-block 93600
-post 4 base -132 416009
+seed 0
+borrow 3 quote 1198263 -16
+post 3 base 47 1137528
+borrow 1 base 169491 86
+claim 0 base
+cancel 3 base 47
+block 5
+block 7
+poke 0
+block 43
+borrow 0 base 982296 106
+block 79200
+post 3 base 54 1178772
+post 2 quote 36 611853
+shares 4 5 0
+trade 1 quote 162228 0
+borrow 5 quote 1828257 -38
+trade 4 base 18587606 1
+trade 4 quote 10484783 1
+trade 4 quote 961378 0
+post 5 quote 9 2441089
+block 51
+block 3456000
+post 3 base 38 455940
+trade 1 quote 1251646 0
+post 4 base 27 485865
+trade 5 quote 971730 0
+post 0 quote 28 473468
+cancel 3 base 54
+block 28
+post 4 quote 25 192853
+borrow 5 quote 127830 -28
+equity 2 1343433
+post 2 quote 28 4099791
+post 5 quote 0 1642274
+borrow 4 quote 1642274 16
+cancel 5 quote 0
+trade 4 quote 17232754 1
+trade 4 base 6857510 1
+block 11
+trade 5 base 4284703 1
+trade 0 quote 452605 0
+block 3465
+post 5 quote 11 2529351
+borrow 4 quote 2529351 52
+cancel 5 quote 11
+block 21
+trade 2 quote 1597454 1
+equity 4 2898881
+repay 2 quote 1000000
+repay 5 base 338740
+equity 4 4500502
+poke 0
+trade 0 base 1027542 0
+trade 1 quote 725304 1
+block 6277
+redeem 4 6803939
+poke 3
+post 4 quote 5 1703136
+repay 3 quote 1000000
+block 2459
+block 11
+equity 3 2524778
+poke 4
+trade 0 quote 1053635 0
+redeem 0 10119040
+borrow 5 base 646426 78
+shares 5 4 0
+claimredeemed 1
+poke 2
+block 28
+trade 1 quote 1559944 1
+level 5 base 76
+borrow 3 quote 2567944 -26
+block 619
+post 4 base 51 7275643
+block 1
+cancel 4 base 51
+post 4 base 49 727848
+trade 5 quote 1455696 0
+borrow 2 quote 1210825 22
+block 636
+post 4 base 51 5797000
+block 3
+cancel 4 base 51
+post 4 base 54 1076377
+block 3
+cancel 4 base 54
+trade 2 base 886728 0
+trade 1 base 583269 0
+level 0 base 176
+unredeem 4
+trade 4 base 378975 0
+trade 3 quote 2121770 0
+poke 1
+trade 0 base 1152260 1
+repay 3 base 1000000
+trade 2 quote 2203395 1
+borrow 1 quote 1638438 -10
+cancel 0 quote 28
+post 3 quote 31 3057738
+redeem 2 812923
+poke 1
+post 0 base 60 1903219
+level 4 quote 56
+trade 5 base 104944 1
+borrow 5 base 1556527 96
+borrow 3 base 704054 126
+post 4 base 50 1058788
+borrow 4 base 1058788 126
+post 4 quote 47 218451
+trade 5 base 436902 0
+block 2496
+post 1 quote 34 1374958
+post 4 quote 35 5376109
+post 4 base 51 720467
+borrow 4 base 720467 72
+poke 2
+post 1 base 50 642634
+trade 4 quote 7156 0
+trade 0 quote 16177483 1
+poke 3
+borrow 0 quote 1231444 -64
+borrow 5 base 565921 124
+borrow 2 quote 1225727 -60
+trade 2 base 791322 0
+claim 1 quote
+post 4 base 90 3670714
+block 2
+cancel 4 base 90
+block 68400
+block 8
+post 4 quote 82 488901
+borrow 4 quote 488901 -2
+block 1840
+block 31
+borrow 1 quote 2955387 -50
+trade 5 quote 20862152 0
+equity 2 3039715
+equity 2 4571024
+borrow 2 quote 3056670 -24
+trade 1 quote 2228004 0
+trade 1 quote 2029620 1
+post 1 base 119 3039700
+trade 0 base 596650 0
+borrow 3 base 802303 180
+trade 4 base 78944 0
+cancel 1 base 119
+trade 4 base 768158 0
+borrow 0 quote 1763581 -24
+repay 0 base 924529
+equity 0 1835726
+poke 0
+post 5 base 129 1706416
+borrow 4 base 1706416 148
+cancel 5 base 129
+trade 1 quote 3143255 0
+poke 2
+trade 5 base 841173 1
+block 18
+borrow 0 base 80271 130
+trade 4 base 290764 1
+poke 1
+post 4 quote 89 11272633
+block 3
+cancel 4 quote 89
+post 0 base 111 3058677
+borrow 2 base 832184 168
+poke 3
+post 4 quote 93 15094325
+block 4
+cancel 4 quote 93
+trade 5 quote 2563953 0
+cancel 0 base 111
+level 0 base 138
+trade 2 quote 2385369 1
+borrow 4 base 1115251 136
+claim 0 quote
+repay 0 base 1000000
+poke 5
+borrow 3 quote 2903776 -24
+trade 0 base 768356 1
+borrow 5 quote 3422536 -16
+repay 3 quote 294144
+poke 0
+equity 2 5339906
+post 0 base 126 440209
+trade 0 base 125791 1
+borrow 2 base 659761 176
+block 1842
+trade 0 quote 2762521 1
+post 2 quote 109 4575891
+borrow 4 quote 519156 -76
+post 0 base 147 372514
+trade 0 base 867978 1
+block 2377
+block 52
+block 47
+redeem 4 2832359
+trade 3 base 11268852 1
+borrow 5 base 853253 44
+post 3 quote 32 1288323
+poke 2
+poke 3
+post 5 base 55 3087394
+block 48
+post 3 quote 28 2366261
+cancel 1 quote 34
+post 5 base 46 4036684
+borrow 4 base 4036684 68
+cancel 5 base 46
+block 30
+repay 4 quote 212936
+block 5012
+cancel 3 quote 28
+trade 4 base 1039853 1
+post 4 base 38 1634661
+block 1
+cancel 4 base 52
+trade 4 base 1339889 0
+claim 5 quote
+block 9
+level 3 base 176
+block 5
+trade 4 quote 2115493 0
+redeem 5 0
+cancel 2 quote 28
+trade 5 base 1026038 1
+cancel 0 base 126
+block 799
+cancel 4 quote 5
+repay 5 quote 1000000
+post 0 base 76 3481041
+borrow 1 base 1080502 44
+cancel 0 base 76
+block 7329
+repay 1 base 641238
+poke 1
+trade 3 base 1229785 1
+trade 0 base 1562858 0
+trade 4 base 440926 0
+post 2 base 39 536395
+trade 1 quote 1723524 0
+equity 1 1376691
+equity 4 5493281
+redeem 0 888241
+block 7200
+post 4 quote 25 4411481
+block 2
+cancel 4 quote 25
+repay 0 quote 145967
+repay 3 base 1000000
+trade 3 base 1297466 0
+trade 3 base 1375714 1
+level 2 quote 50
+post 4 base 32 3098676
+borrow 4 base 3098676 90
+level 2 quote 48
+block 14
+block 6940
+trade 2 base 878022 0
+unredeem 4
+trade 1 base 672817 1
+poke 1
+trade 4 quote 1967866 1
+unredeem 4
+cancel 4 base 32
+trade 0 quote 440949 1
+post 1 base 40 774956
+block 7
+block 10
+cancel 5 quote 9
+post 1 quote 21 374051
+borrow 1 quote 2326391 -22
+block 4519
+trade 3 quote 223709 0
+trade 5 quote 5656829 1
+post 1 quote 38 428098
+trade 1 base 1338298 1
+block 41
+poke 5
+claim 1 quote
+borrow 5 base 381480 38
+post 0 base 48 3665544
+block 40
+borrow 3 quote 1082901 -28
+redeem 4 6900432
+trade 2 quote 68847 1
+cancel 1 quote 21
+trade 2 base 560276 1
+block 3010
+post 4 base 35 1017077
+trade 5 quote 2034154 0
+trade 3 base 1840332 1
+block 13
+borrow 1 quote 1210586 -4
+post 4 quote 21 7157015
+post 5 base 32 1303852
+block 13
+equity 3 4030389
+trade 2 base 468735 1
+block 5312
+trade 3 base 1535661 1
+trade 4 base 1687956 0
+trade 0 quote 2254785 0
+cancel 0 base 147
+borrow 1 quote 994849 -14
+cancel 4 quote 21
+post 2 quote 25 3574237
+trade 0 quote 1017301 0
+post 4 base 34 2068722
+borrow 4 base 2068722 48
+post 3 quote 11 2297148
+borrow 0 quote 1018324 -16
+level 2 quote 60
+trade 0 base 503048 1
+block 31
+post 5 quote 26 7489722
+trade 4 base 26487727 1
+trade 4 quote 21789316 1
+borrow 5 base 890729 94
+cancel 0 base 48
+trade 3 quote 2559210 0
+trade 5 base 661434 1
+post 4 quote -9 8904559
+trade 2 base 303041 1
+borrow 4 base 1033907 108
+poke 0
+redeem 4 263504
+unredeem 4
+post 4 quote 45 1305498
+trade 1 quote 2064694 0
+trade 1 base 10693 0
+redeem 1 302449
+cancel 4 base 49
+post 4 quote 48 6734961
+borrow 2 quote 418905 -30
+block 4510
+level 1 quote 56
+redeem 4 355953
+post 5 quote 40 192795
+poke 5
+poke 0
+trade 2 base 4397701 1
+trade 5 quote 946731 0
+borrow 3 base 40720 116
+poke 3
+borrow 4 base 403822 74
+redeem 4 2064400
+block 28
+block 3
+level 2 quote -32
+post 2 base 50 1791348
+cancel 1 base 58
+repay 2 base 1000000
+poke 3
+poke 1
+trade 4 quote 28057585 1
+trade 4 base 8504106 1
+trade 3 quote 1815407 0
+trade 1 base 489867 0
+block 55
+trade 2 base 996090 0
+trade 1 base 1654630 0
+trade 0 base 8191031 0
+borrow 2 base 1093503 58
+repay 2 quote 651097
+repay 3 base 754091
+trade 3 base 1312845 1
+trade 1 base 1120793 1
+equity 1 2809779
+post 4 quote 21 803518
+borrow 4 quote 803518 -20
+post 4 base 45 10129610
+block 5
+cancel 4 base 45
+trade 1 quote 1462080 0
+borrow 5 base 1176496 78
+trade 2 quote 2079727 0
+post 4 quote 38 2668291
+trade 4 base 979849 0
+block 18
+post 0 base 40 1221356
+trade 5 quote 1481551 0
+equity 3 6839077
+poke 0
+trade 3 base 876275 1
+cancel 0 base 40
+block 16
+trade 1 base 2089573 0
+block 53
+equity 4 5107914
+trade 5 quote 3438711 0
+trade 3 base 79424 0
+repay 3 base 883859
+post 4 base 51 12052699
+block 3
+cancel 4 base 51
+block 10
+cancel 4 quote 21
+borrow 4 base 1466276 48
+post 4 quote -5 169750
+poke 0
+post 4 base 41 608318
+trade 5 quote 1216636 0
+equity 2 5063714
+trade 2 quote 45044956 1
+level 1 quote 44
+block 4331
+block 47
+repay 0 base 675481
+redeem 5 0
+trade 0 quote 2077949 1
+block 6572
+redeem 0 1963450
+poke 5
+borrow 3 base 262792 140
+claim 5 quote
+block 100800
+post 4 base 137 158208
+trade 5 quote 316416 0
+block 37
+redeem 1 1973692
+trade 5 base 682694 0
+equity 1 9465144
+redeem 5 0
+post 5 quote 127 6251015
+borrow 5 quote 6607140 -92
+post 1 base 137 2995101
+post 5 quote 125 13629833
+borrow 4 quote 13629833 -82
+cancel 5 quote 125
+block 58
+post 2 quote 127 7051462
+redeem 0 2137507
+claim 5 quote
+poke 1
+post 0 base 133 5050814
+claimredeemed 3
+post 3 quote 104 18520132
+trade 3 base 806628 1
+post 0 base 137 1924598
+block 46
+cancel 4 quote -5
+trade 1 base 659081 0
+trade 4 quote 24239906 1
+post 2 quote 131 11116930
+cancel 2 quote 127
+trade 5 quote 631272 1
+cancel 0 base 137
+block 1174
+trade 3 quote 713940 1
+redeem 3 7961699
+borrow 1 quote 1840031 -84
+trade 0 base 10372195 1
+post 4 base 112 838703
+borrow 4 base 838703 138
+block 32
+post 4 base 109 533314
+trade 5 quote 1066628 0
+post 2 base 119 681635
+cancel 4 base 109
+borrow 5 base 769200 148
+cancel 3 quote 104
+cancel 4 quote -9
+block 52
+block 53
+post 1 quote 108 10337674
+level 1 quote -90
+trade 2 quote 6104872 0
+repay 0 base 1000000
+post 1 quote 105 19468349
+cancel 4 base 137
+post 5 quote 109 10114444
+borrow 4 quote 10114444 -78
+cancel 5 quote 109
+post 4 base 127 3779581
+block 4
+cancel 4 base 127
+block 20
+post 4 quote 113 5652477
+post 4 base 122 1597956
+redeem 0 3286693
+poke 4
+repay 1 base 999026
+trade 1 quote 1474023 0
+trade 4 quote 5886549 1
+redeem 2 5467472
+trade 2 base 1726961 1
+post 0 quote 109 14198819
+trade 5 quote 1371842 1
+post 4 quote 86 470298
+repay 4 quote 807551
+borrow 1 quote 6677843 -90
+cancel 1 base 137
+borrow 4 base 1843848 122
+block 7
+trade 0 base 1279394 0
+borrow 5 quote 4034689 -30
+poke 0
+borrow 5 base 1273568 158
+poke 5
+post 1 quote 103 5563949
+repay 4 quote 513622
+borrow 5 quote 5357214 -42
+poke 0
+block 82800
+repay 3 quote 1000000
+borrow 5 base 767210 132
+post 4 base 128 5036649
+block 3
+cancel 4 base 128
+redeem 1 8626055
+trade 2 base 1111489 0
+borrow 0 base 802234 144
+poke 1
+post 2 base 139 5840140
+trade 0 quote 2263018 0
+level 3 base 138
+equity 1 3641532
+post 2 quote 111 14532835
+borrow 4 base 1389444 160
+trade 2 quote 4557102 0
+block 9
+cancel 2 base 139
+borrow 4 base 463548 142
+borrow 3 base 1498057 190
+trade 2 base 1823633 1
+redeem 3 4634688
+borrow 3 quote 1607986 -56
+redeem 2 6513145
+post 1 base 124 2983779
+borrow 5 base 927376 142
+block 2157
+post 4 quote 96 34409108
+block 5
+cancel 4 quote 96
+repay 4 base 638229
+post 4 quote 107 2679310
+borrow 4 quote 2679310 -66
+trade 1 quote 4594371 1
+trade 3 quote 5140790 0
+trade 5 quote 5453678 0
+post 4 quote 118 5302882
+borrow 4 quote 5302882 -62
+post 5 quote 98 18906249
+borrow 4 quote 18906249 -46
+cancel 5 quote 98
+level 4 base 158
+cancel 1 quote 103
+trade 1 quote 5713284 1
+unredeem 1
+borrow 5 quote 3386349 -76
+trade 1 quote 2227503 1
+trade 3 base 1094559 1
+borrow 4 quote 7151152 -52
+poke 0
+block 4663
+post 3 quote 117 2091077
+borrow 5 base 1032845 142
+trade 5 base 15340734 1
+trade 2 quote 123284 1
+repay 4 quote 485701
+block 16
+post 0 quote 105 5796328
+borrow 3 quote 2314625 -38
+trade 3 base 15673959 1
+repay 5 base 1000000
+borrow 4 quote 2059014 -14
+post 4 quote 80 7461557
+poke 3
+trade 1 base 334523 1
+post 4 base 88 10709334
+block 2
+cancel 4 base 88
+poke 1
+trade 3 quote 54749601 0
+borrow 3 base 985281 146
+poke 5
+block 6313
+unredeem 4
+poke 2
+redeem 3 78586
+block 57
+trade 5 base 696160 0
+poke 2
+trade 0 base 1035980 1
+repay 4 base 737748
+trade 3 quote 5082683 1
+redeem 4 6240296
+block 21
+trade 5 quote 335162 0
+shares 3 3 149246
+equity 0 511733
+borrow 1 base 1081910 152
+redeem 0 3803669
+redeem 2 511302
+borrow 4 base 275330 188
+block 19
+trade 3 base 1442106 1
+repay 1 base 240034
+post 5 quote 111 778555
+borrow 0 quote 2030088 -52
+post 2 base 165 3227493
+block 1393
+poke 5
+trade 0 quote 429285 1
+trade 2 base 137090 1
+block 58
+trade 2 base 18032302 0
+trade 2 quote 669085 1
+borrow 0 base 1936408 106
+level 5 quote -38
+trade 1 base 1540157 0
+redeem 4 130433
+equity 5 8246962
+block 13
+trade 1 base 1346207 1
+poke 0
+post 5 base 166 276352
+trade 4 base 1688573 1
+trade 0 quote 1306528 1
+poke 0
+borrow 5 base 273093 168
+post 3 quote 65 1577473
+level 2 quote -10
+poke 5
+trade 3 quote 4685309 1
+post 0 base 121 2912995
+trade 5 base 199247 1
+repay 3 base 866531
+equity 1 7573910
+post 0 quote 114 15157042
+borrow 4 base 2190220 168
+trade 4 quote 4275763 1
+level 3 base 202
+poke 0
+equity 0 1142712
+borrow 0 quote 2656489 -100
+post 4 quote 114 8339733
+trade 1 quote 13965 0
+trade 5 quote 2923436 1
+borrow 0 base 1060315 144
+cancel 0 base 121
+poke 3
+redeem 3 1473308
+trade 1 base 1317989 1
+post 4 quote 105 3377906
+block 3
+cancel 4 quote 105
+block 1898
+post 3 base 122 1682868
+borrow 5 quote 7092278 -90
+repay 2 base 649994
+trade 0 quote 3834922 0
+block 881
+poke 3
+repay 4 quote 789065
+repay 2 base 648433
+trade 1 quote 1705900 1
+trade 0 quote 2011588 1
+cancel 5 base 166
+post 5 quote 83 15714260
+block 1036800
+block 7424
+post 5 quote 70 4163401
+trade 4 quote 4814336 1
+cancel 5 base 135
+block 6827
+block 39
+level 1 quote -32
+block 26
+redeem 0 1098459
+block 52
+trade 2 base 1396087 1
+block 5208
+claim 2 base
+level 4 base 170
+trade 0 base 1439234 0
+post 3 quote 113 3161101
+post 4 quote 116 2789179
+borrow 4 quote 2789179 -98
+trade 1 quote 4298372 1
+level 3 base 202
+borrow 4 base 466293 192
+trade 4 base 1578758 1
+trade 5 base 1293623 1
+trade 4 quote 1065650 1
+borrow 5 quote 2821506 -94
+unredeem 0
+trade 5 base 630283 1
+post 2 base 146 5061591
+poke 3
+block 68400
+block 7521
+post 5 quote 84 12938587
+borrow 4 quote 12938587 -24
+cancel 5 quote 84
+post 1 quote 67 9797939
+post 5 quote 77 14484801
+block 2953
+claim 3 quote
+repay 4 base 371668
+post 5 base 145 2411831
+borrow 4 base 2411831 192
+cancel 5 base 145
+borrow 0 base 812638 152
+repay 2 base 740528
+trade 4 base 29956533 1
+trade 4 quote 36038088 1
+redeem 1 6020402
+block 1883
+trade 2 base 401669 1
+block 7352
+equity 3 6859967
+post 4 base 154 746676
+trade 1 base 37821 0
+equity 1 6090806
+level 3 base 198
+post 0 quote 116 16614631
+block 26
+cancel 4 base 154
+trade 1 quote 5890190 0
+claimredeemed 5
+borrow 3 quote 4932718 -126
+block 3302
+block 15
+trade 1 base 1268578 1
+borrow 1 quote 1213496 -116
+post 1 base 160 3385194
+borrow 1 quote 3161852 -114
+trade 3 quote 18444654 0
+repay 4 base 1000000
+poke 4
+borrow 5 base 497543 194
+post 5 base 174 2640671
+borrow 4 base 2640671 200
+cancel 5 base 174
+cancel 1 base 160
+trade 2 base 948273 0
+trade 4 base 706299 1
+cancel 2 base 146
+block 11
+borrow 3 base 1852335 156
+post 3 base 178 2413594
+borrow 0 base 1197143 156
+post 4 base 149 4238337
+block 1
+cancel 4 base 149
+post 5 base 148 1607731
+borrow 4 base 1607731 228
+cancel 5 base 148
+block 26
+level 5 quote -22
+post 5 base 165 2034328
+borrow 4 base 2034328 188
+cancel 5 base 165
+level 3 base 202
+borrow 4 base 889993 180
+claimredeemed 4
+cancel 5 quote 70
+level 1 quote -122
+trade 3 quote 6253438 0
+post 4 base 148 2403870
+borrow 4 base 2403870 196
+trade 1 quote 5532434 0
+borrow 0 base 289900 252
+cancel 1 quote 67
+level 0 base 260
+block 2
+borrow 0 base 293246 200
+borrow 3 quote 8040042 -112
+post 0 quote 143 6893529
+poke 1
+borrow 3 quote 3300647 -124
+trade 4 quote 1351333 0
+cancel 5 quote 77
+repay 1 quote 879507
+borrow 5 base 259506 240
+cancel 3 base 178
+block 17
+cancel 0 quote 116
+borrow 1 base 1507072 176
+post 0 base 177 1987767
+redeem 2 910272
+repay 0 base 577535
+borrow 1 quote 2656097 -128
+borrow 4 quote 2172868 -144
+cancel 0 base 177
+trade 5 quote 1537098 0
+borrow 4 base 570145 180
+borrow 0 quote 7254192 -96
+borrow 3 base 322374 210
+poke 5
+post 0 base 216 2752794
+borrow 0 quote 1574229 -148
+trade 3 quote 40664301 1
+trade 2 base 625795 0
+block 7218
+trade 4 base 1052370 0
+block 3146
+post 4 base 252 1388336
+trade 4 base 19138597 1
+trade 4 quote 18070900 1
+borrow 3 base 1693699 138
+borrow 3 base 340059 138
+cancel 0 base 216
+trade 0 base 729542 1
+trade 4 quote 105089158 1
+trade 4 base 12323174 1
+post 3 base 157 720447
+post 0 quote 148 17448179
+claim 2 quote
+borrow 1 base 767038 172
+trade 1 base 786808 0
+trade 3 quote 6534282 1
+cancel 4 base 252
+cancel 3 base 157
+equity 0 1854608
+post 2 quote 154 1423679
+poke 2
+trade 4 quote 115701162 1
+trade 4 base 6130688 1
+post 4 base 214 345280
+trade 5 quote 690560 0
+post 3 quote 186 13241168
+poke 3
+repay 5 base 971182
+block 53
+redeem 0 1166845
+trade 0 base 830841 0
+borrow 3 base 869343 212
+trade 5 base 691316 0
+redeem 4 569451
+equity 2 8415189
+redeem 0 1561606
+post 4 quote 189 37245678
+block 1
+cancel 4 quote 189
+borrow 3 base 1224628 258
+borrow 2 base 1190970 214
+trade 4 quote 510320 1
+borrow 5 base 218146 278
+block 43
+borrow 4 base 439310 224
+block 5245
+trade 0 quote 7701872 0
+repay 1 base 350333
+level 3 base 270
+trade 1 base 89424 1
+trade 2 quote 1278128 0
+redeem 5 4962974
+trade 1 base 1253632 1
+cancel 4 base 211
+trade 0 base 834197 1
+post 4 quote 179 11069918
+block 4
+cancel 4 quote 179
+trade 4 base 1176567 0
+equity 5 4055328
+redeem 4 218711
+cancel 2 quote 154
+trade 3 quote 8416286 1
+trade 2 base 383222 1
+borrow 5 quote 5567414 -180
+block 6674
+poke 1
+post 2 quote 192 16927938
+post 4 base 205 3323751
+trade 0 quote 1845094 0
+trade 0 base 806800 0
+borrow 5 quote 5764190 -176
+trade 4 base 1113303 1
+borrow 4 base 761694 206
+block 4379
+post 2 base 203 3437840
+trade 1 base 1064910 0
+post 4 quote 158 28655545
+borrow 3 quote 5499190 -140
+trade 5 base 1266311 1
+post 3 base 194 3910807
+borrow 3 base 106812 196
+trade 5 quote 73071798 1
+cancel 4 base 205
+borrow 0 base 602297 216
+trade 2 quote 9991490 1
+claim 4 quote
+post 1 base 254 323895
+trade 5 quote 356497 1
+block 35
+cancel 1 base 254
+trade 1 quote 5862367 0
+borrow 0 quote 567071 -206
+unredeem 4
+block 23
+post 4 quote 219 3201482
+trade 5 base 6402964 0
+redeem 4 397787
+trade 4 quote 5466157 0
+claimredeemed 2
+trade 2 quote 6567286 1
+trade 1 base 1016467 1
+borrow 3 quote 10051367 -176
+trade 1 quote 7793266 0
+poke 1
+shares 3 2 5868400
+post 1 quote 176 3304302
+cancel 0 quote 148
+redeem 4 285034
+block 97200
+poke 5
+equity 1 9598205
+post 2 base 209 4389878
+trade 1 quote 8633174 1
+poke 4
+borrow 3 quote 1643968 -192
+block 7
+repay 3 quote 909895
+block 72000
+borrow 1 base 1250127 216
+redeem 0 451532
+borrow 3 base 1297955 216
+poke 3
+post 4 quote 197 10308528
+block 2
+cancel 4 quote 197
+block 1685
+block 44
+borrow 1 quote 12117743 -192
+repay 4 quote 554169
+post 3 quote 198 18274177
+cancel 1 quote 176
+post 3 base 242 1560819
+block 58
+level 0 base 336
+redeem 4 50369
+cancel 3 quote 186
+trade 3 base 16137058 1
+claim 5 base
+borrow 2 quote 5627547 -116
+repay 0 quote 1000000
+block 22
+borrow 5 quote 7815288 -84
+cancel 2 base 209
+post 1 base 158 2686458
+trade 2 quote 67850427 1
+poke 1
+post 1 base 209 1371976
+redeem 3 9941318
+equity 5 969370
+trade 2 base 583572 0
+trade 5 base 259261 0
+trade 3 quote 3470446 1
+cancel 3 base 242
+borrow 2 base 706547 222
+borrow 5 quote 10780544 -162
+block 11
+post 3 base 215 2117744
+trade 2 quote 7519123 0
+block 4138
+block 49
+post 5 base 227 2862567
+borrow 4 base 2862567 238
+cancel 5 base 227
+poke 2
+poke 2
+borrow 0 base 1192907 270
+block 2918
+repay 4 quote 1000000
+post 4 base 213 320001
+borrow 1 quote 6781070 -176
+claim 3 base
+poke 1
+post 4 quote 206 11198249
+redeem 0 530592
+redeem 4 12762
+poke 4
+trade 4 base 932357 0
+redeem 0 357563
+borrow 5 base 1208577 224
+borrow 2 quote 2165633 -172
+repay 4 base 1000000
+block 54000
+cancel 4 base 213
+block 41
+block 7795
+post 1 base 213 1048071
+repay 1 base 917004
+trade 0 quote 10077025 1
+trade 2 quote 5371568 1
+repay 3 quote 317092
+level 2 quote -104
+block 6158
+claim 0 base
+block 31
+cancel 0 quote 201
+post 0 base 215 811029
+equity 4 5961227
+cancel 0 base 215
+level 1 quote -48
+trade 5 base 17162 0
+block 21
+block 54
+block 4503
+post 5 quote 209 33303348
+post 2 quote 209 28599543
+block 25
+redeem 3 426909
+block 3566
+level 2 quote -106
+post 5 base 222 3066164
+redeem 4 1660631
+post 4 base 220 2003100
+block 2937600
+cancel 1 base 213
+redeem 0 78767
+redeem 4 2018554
+shares 2 5 2374297
+post 3 quote 201 25062704
+level 1 quote -48
+borrow 1 quote 10037986 -134
+trade 4 quote 8550940 0
+block 864000
+trade 3 base 1190530 1
+trade 0 quote 8300831 0
+borrow 5 quote 10392603 -104
+trade 5 quote 2675780 1
+trade 3 base 8274163 1
+claim 5 base
+trade 2 quote 8632239 1
+borrow 1 quote 10798314 -86
+equity 5 10641191
+trade 5 base 775569 0
+trade 4 quote 204696019 1
+trade 4 base 8088022 1
+trade 1 quote 10586660 1
+borrow 2 quote 5111268 -172
+block 13
+block 1327
+level 2 quote -162
+post 2 quote 245 29555746
+block 7039
+trade 0 base 920469 1
+block 15
+trade 0 quote 12883340 0
+borrow 5 quote 4065847 -168
+redeem 3 30166
+block 3785
+post 1 quote 238 10480916
+post 4 quote 242 28187150
+post 4 quote 248 617985
+trade 5 base 1235970 0
+trade 5 quote 3428046 1
+post 0 quote 245 29702721
+poke 5
+cancel 1 base 249
+block 60
+post 2 base 255 3609095
+redeem 2 11982811
+block 4168
+trade 0 base 332967 0
+trade 1 base 2527 1
+borrow 3 quote 16765863 -136
+block 2
+block 26
+post 3 quote 240 10929190
+post 0 quote 235 33473867
+post 2 quote 240 33133011
+redeem 4 753631
+poke 5
+cancel 0 base 255
+post 4 quote 190 24453476
+cancel 2 base 255
+repay 5 base 273545
+trade 0 quote 119344605 1
+post 4 quote 317 4780819
+trade 5 base 9561638 0
+post 4 base 256 3044342
+block 40
+cancel 4 base 256
+borrow 1 base 535054 250
+trade 4 quote 13667503 0
+poke 1
+cancel 0 quote 235
+poke 0
+trade 3 base 525922 0
+borrow 0 quote 13436142 -140
+borrow 5 quote 544974 -158
+trade 4 base 434348 0
+cancel 4 base 253
+block 14400
+post 2 base 253 409328
+trade 0 quote 11159068 1
+post 2 quote 248 20115795
+block 90000
+post 4 quote 246 14553370
+trade 4 quote 123728948 1
+trade 4 base 6967089 1
+redeem 0 32543
+cancel 4 quote 241
+trade 0 quote 1221364 0
+poke 0
+post 4 quote 248 34653420
+cancel 4 quote 190
+redeem 4 149677
+level 0 base 404
+block 17
+trade 4 base 5646847 1
+trade 4 quote 96990716 1
+trade 2 quote 4604602 1
+borrow 5 quote 18791614 -250
+claim 1 quote
+trade 1 quote 800474 0
+trade 3 quote 16061554 0
+block 7274
+claim 4 quote
+trade 2 quote 1520195 0
+post 0 quote 317 47720352
+trade 4 quote 17552635 1
+shares 1 0 1326837
+trade 5 base 68289 1
+trade 5 base 284473 1
+equity 5 4634577
+repay 1 quote 1000000
+borrow 3 base 457777 350
+claim 4 quote
+trade 5 quote 13145080 1
+borrow 0 quote 18248255 -254
+post 4 base 355 2163896
+block 2
+cancel 4 base 355
+post 0 quote 333 33269298
+post 3 base 390 1466744
+post 5 base 340 2012234
+trade 4 base 234139 1
+post 4 base 335 950100
+borrow 4 base 950100 342
+trade 4 base 12435536 1
+trade 4 quote 198503726 1
+post 4 base 352 798135
+block 2
+cancel 4 base 352
+unredeem 4
+poke 1
+post 4 base 345 2399670
+block 2
+cancel 4 base 345
+cancel 3 quote 240
+borrow 1 quote 24758624 -232
+poke 1
+claim 2 quote
+redeem 0 1883831
+trade 1 quote 19459544 0
+poke 5
+level 1 quote -226
+cancel 4 base 337
+post 4 quote 336 3331804
+trade 5 base 6663608 0
+claim 2 quote
+cancel 4 quote 206
+post 5 base 269 861752
+post 3 quote 260 34301187
+level 3 base 348
+post 1 base 265 1914317
+equity 1 2320153
+trade 4 base 5658249 1
+trade 4 quote 60131712 1
+cancel 5 base 340
+cancel 3 quote 201
+post 4 quote 266 71438923
+block 5
+cancel 4 quote 266
+cancel 2 quote 242
+borrow 1 quote 6329837 -134
+trade 0 quote 8060189 0
+post 5 base 276 2027962
+repay 1 quote 382386
+borrow 0 quote 5423278 -176
+block 10
+cancel 1 quote 238
+post 3 base 277 1682326
+borrow 3 quote 4219076 -144
+redeem 4 651549
+post 0 quote 259 40634970
+borrow 4 base 946669 288
+cancel 3 base 277
+redeem 1 22239868
+trade 5 base 8364682 0
+cancel 2 quote 240
+repay 4 quote 265359
+post 4 base 233 1470374
+trade 5 quote 1531303 0
+post 4 quote 215 64496220
+block 4
+cancel 4 quote 215
+cancel 4 quote 226
+borrow 5 quote 13497391 -146
+post 0 quote 213 21734635
+block 3
+redeem 5 4914805
+block 9
+block 19
+cancel 5 base 276
+borrow 0 base 376517 296
+block 6915
+post 3 quote 227 15026486
+poke 5
+shares 3 4 2061
+borrow 3 base 642847 282
+post 2 base 232 453505
+poke 2
+trade 1 quote 7198261 0
+borrow 3 quote 13128964 -152
+block 48
+borrow 2 quote 7702765 -114
+trade 5 base 130780 1
+cancel 3 quote 227
+block 2021
+cancel 2 quote 221
+block 23
+borrow 5 base 161959 318
+shares 2 0 1217505
+repay 3 quote 1000000
+block 90000
+post 2 quote 228 19157374
+borrow 1 base 1161907 266
+claim 1 quote
+block 11
+unredeem 2
+borrow 4 quote 12077366 -74
+trade 4 base 13468629 1
+trade 4 quote 45390237 1
+post 5 base 207 2517257
+borrow 4 base 2517257 276
+cancel 5 base 207
+trade 1 base 1222704 1
+trade 5 base 395620 1
+repay 0 quote 301982
+trade 4 base 1465558 1
+post 5 quote 137 20411014
+borrow 4 quote 20411014 -88
+cancel 5 quote 137
+trade 4 quote 7222636 0
+post 1 base 178 3374222
+redeem 2 4166695
+redeem 1 2125532
+post 4 quote 170 7847772
+borrow 4 quote 7847772 -122
+equity 3 9729263
+level 3 base 274
+post 4 quote 167 16336193
+trade 3 quote 7494022 0
+cancel 4 base 232
+post 0 quote 175 3043164
+repay 5 quote 1000000
+cancel 4 quote 167
+post 3 base 217 3725238
+trade 1 quote 86660855 0
+unredeem 2
+post 4 quote 210 64507989
+block 4
+cancel 4 quote 210
+trade 3 quote 1448552 0
+poke 1
+post 4 quote 218 4063104
+borrow 4 quote 4063104 -140
+level 3 base 270
+block 4554
+claimredeemed 2
+trade 2 base 682859 1
+post 4 quote 213 11264679
+borrow 4 quote 11264679 -148
+cancel 4 quote 170
+trade 4 base 13725157 1
+trade 4 quote 43489383 1
+cancel 5 base 346
+borrow 4 quote 2109032 -164
+poke 2
+block 58
+borrow 3 base 1037873 286
+borrow 3 base 546294 252
+borrow 5 quote 7079300 -166
+poke 5
+borrow 1 base 284299 280
+borrow 1 base 292200 288
+repay 0 quote 743819
+trade 2 base 952756 1
+trade 1 quote 4033918 0
+post 5 quote 140 22155639
+trade 1 quote 4192383 0
+equity 3 10773146
+trade 2 quote 1389300 1
+trade 1 base 974202 0
+borrow 5 quote 10621281 -160
+block 35
+block 39
+poke 3
+block 41
+cancel 2 base 232
+post 4 quote 172 19045548
+block 2
+cancel 4 quote 172
+block 6594
+post 0 base 190 2836852
+cancel 5 quote 140
+borrow 1 quote 9008999 -118
+cancel 0 base 190
+post 4 base 197 5963589
+block 4
+cancel 4 base 197
+redeem 2 918344
+equity 5 7181943
+block 22
+block 30
+equity 0 10078922
+post 1 quote 187 12497609
+poke 5
+claim 4 base
+trade 5 quote 7461742 1
+claimredeemed 3
+post 4 quote 193 10187806
+borrow 4 quote 10187806 -116
+level 1 quote -126
+post 4 quote 192 12181754
+borrow 4 quote 12181754 -160
+repay 3 quote 1000000
+block 6921
+trade 3 base 4432747 1
+repay 4 base 272917
+trade 2 quote 3629302 0
+cancel 1 quote 187
+trade 4 base 411767 1
+cancel 4 base 233
+post 5 quote 188 24959514
+trade 4 quote 168044750 1
+trade 4 base 12896784 1
+post 4 quote 200 11029674
+borrow 4 quote 11029674 -172
+borrow 3 quote 8848109 -174
+trade 4 quote 4201277 1
+equity 1 11570990
+trade 0 base 237560 1
+trade 0 quote 7365768 1
+poke 1
+trade 3 quote 13853718 1
+trade 4 base 348561 0
+block 5
+level 4 base 350
+trade 0 quote 8921250 1
+trade 5 base 241649 1
+cancel 5 quote 188
+block 7200
+block 22
+post 4 quote 186 37315123
+borrow 1 quote 13078968 -168
+post 4 quote 211 75031475
+block 1
+cancel 4 quote 211
+post 1 base 245 3228165
+cancel 1 base 245
+post 0 quote 219 17356550
+cancel 4 quote 200
+claim 5 quote
+trade 4 base 472320 1
+post 4 quote 217 28497383
+trade 0 base 455233 1
+post 4 base 231 6700160
+block 3
+cancel 4 base 231
+trade 4 base 10567852 0
+trade 2 base 1085556 0
+repay 3 quote 424667
+post 5 quote 166 31677518
+borrow 4 quote 31677518 -104
+cancel 5 quote 166
+borrow 3 base 1514547 224
+trade 0 quote 873463 0
+block 32
+claimredeemed 3
+trade 2 quote 7699218 1
+poke 2
+poke 1
+block 53
+block 31
+trade 1 quote 936449 1
+block 5198
+borrow 2 base 1165341 212
+post 1 quote 190 19238262
+block 2341
+redeem 3 14521144
+level 4 base 342
+trade 5 base 1661499 1
+trade 2 quote 24995124 1
+poke 5
+trade 3 base 14257083 1
+post 4 quote 147 15572597
+poke 5
+level 3 base 222
+borrow 4 quote 8033502 -134
+borrow 4 base 526212 176
+redeem 1 6350225
+trade 5 base 24831670 1
+block 5787
+trade 2 quote 5231216 1
+post 5 base 108 8376284
+borrow 4 base 8376284 120
+cancel 5 base 108
+post 0 base 104 7765867
+poke 0
+trade 5 base 3000528 0
+level 4 base 176
+post 4 base 136 4735506
+borrow 4 quote 2199788 -50
+block 832
+borrow 3 base 2546097 142
+trade 0 quote 3297925 0
+block 26
+borrow 5 quote 5320857 -12
+unredeem 4
+post 2 base 91 5517357
+post 0 base 129 5910307
+borrow 5 base 2964690 104
+trade 5 base 938482 1
+block 28
+claim 0 base
+post 1 quote 68 8495660
+equity 1 10060870
+trade 4 base 6997584 0
+post 4 quote 59 6690206
+trade 1 quote 2049611 1
+redeem 4 39545
+post 1 quote 71 2797975
+block 13
+cancel 4 quote 59
+block 50
+redeem 5 20696371
+block 6697
+trade 5 quote 78022259 0
+claim 0 base
+poke 1
+post 3 base 132 6180672
+poke 3
+redeem 1 5928938
+block 9
+post 4 base 143 5525805
+block 4
+cancel 4 base 143
+borrow 2 base 2843488 162
+trade 5 base 1551569 0
+trade 2 quote 7107987 0
+level 4 base 136
+equity 4 8942370
+borrow 5 quote 1724326 -96
+level 2 quote -40
+block 3807
+trade 4 quote 5439291 1
+post 1 quote 123 22953094
+trade 1 base 801186 1
+equity 2 9305377
+poke 1
+post 5 base 140 7126047
+borrow 4 base 7126047 192
+cancel 5 base 140
+borrow 5 quote 7325440 -34
+post 0 base 148 4922143
+equity 5 14658267
+cancel 5 quote 118
+equity 3 13587457
+block 5
+post 4 base 128 1462848
+borrow 4 base 1462848 200
+post 4 quote 120 7532394
+borrow 4 quote 7532394 -86
+redeem 0 4012910
+trade 4 quote 8500657 1
+borrow 1 base 3367146 238
+cancel 2 base 211
+equity 5 13163671
+post 4 quote 108 66117851
+block 3
+cancel 4 quote 108
+trade 1 quote 598558 1
+level 3 base 200
+trade 5 base 2779121 0
+trade 5 quote 8231036 0
+trade 2 base 2887237 1
+claim 4 quote
+repay 0 base 1000000
+cancel 1 base 162
+borrow 3 quote 5700190 -58
+block 4760
+level 2 quote -44
+poke 1
+trade 2 base 2098626 1
+borrow 5 quote 8106467 -46
+borrow 0 quote 7572915 -38
+post 3 base 126 4862949
+post 3 quote 120 30697998
+borrow 3 quote 8283510 -46
+post 2 base 130 1194259
+cancel 0 base 129
+post 5 base 175 8479703
+cancel 1 quote 71
+claim 5 base
+post 0 base 130 3962926
+trade 2 quote 1527017 0
+borrow 0 base 1623281 192
+block 345600
+redeem 1 5360945
+borrow 2 base 1323725 194
+borrow 5 quote 10010054 -50
+redeem 2 3334469
+claim 3 quote
+borrow 2 base 394986 206
+post 0 base 127 7845890
+block 39600
+trade 2 base 455257 0
+redeem 1 451129
+borrow 3 base 3144730 196
+repay 3 quote 632992
+repay 1 quote 1000000
+level 1 base 230
+repay 2 quote 353762
+borrow 2 quote 6964842 -50
+trade 2 base 1560596 0
+level 3 base 200
+post 2 base 127 294431
+level 1 base 242
+block 7077
+redeem 4 7108176
+borrow 0 base 3351759 192
+poke 0
+borrow 4 quote 10650101 -30
+trade 3 quote 4719292 0
+borrow 5 base 300098 196
+trade 3 quote 8063657 1
+post 4 base 155 8318627
+borrow 4 quote 14904739 -10
+equity 0 938331
+poke 5
+post 0 base 130 2569892
+trade 1 quote 275640 0
+post 5 base 128 9532879
+equity 2 8770227
+post 0 base 178 5030629
+poke 1
+trade 3 base 567364 1
+trade 5 quote 4260238 1
+borrow 3 quote 5783221 -54
+block 9
+equity 3 16373405
+post 2 base 129 2491941
+redeem 4 355523
+block 21
+trade 4 quote 5249754 1
+post 5 base 126 8451266
+post 4 base 126 1868022
+trade 5 quote 3736044 0
+post 3 quote 118 34071688
+cancel 0 base 178
+trade 0 quote 122210884 1
+cancel 3 quote 118
+post 4 base 139 12878944
+block 3
+cancel 4 base 139
+post 2 base 134 2723960
+borrow 3 base 2197223 198
+equity 4 9504480
+borrow 1 quote 7164897 -66
+poke 3
+post 2 quote 118 24922907
+post 4 quote 125 17518787
+borrow 4 quote 17518787 -66
+trade 5 quote 885177 1
+post 4 quote 127 31030464
+cancel 4 base 161
+equity 0 12451720
+block 59
+redeem 4 8106543
+equity 3 9254699
+trade 2 quote 6079285 0
+repay 3 base 1000000
+post 4 base 133 3227752
+borrow 4 base 3227752 180
+post 0 quote 126 40248854
+repay 4 base 1000000
+trade 3 base 3359141 1
+redeem 0 3403697
+post 5 quote 122 42500550
+post 5 quote 118 27534131
+post 0 base 135 3892483
+repay 3 quote 973371
+trade 4 base 1855216 0
+shares 1 3 2763613
+trade 2 quote 6159093 0
+redeem 0 4072119
+borrow 4 quote 13537967 -16
+trade 0 quote 42662274 1
+cancel 5 base 141
+borrow 1 base 4439357 172
+post 2 base 173 6550783
+unredeem 4
+post 4 quote 107 12251253
+redeem 0 6788846
+trade 3 quote 10131764 1
+trade 4 quote 76061373 1
+trade 4 base 31636750 1
+trade 4 quote 53028055 1
+block 4307
+post 3 base 157 4612943
+poke 5
+trade 3 quote 6589821 0
+trade 0 quote 14854126 0
+trade 0 base 2771424 1
+trade 4 quote 9724101 1
+trade 3 quote 2848470 0
+claim 5 base
+cancel 4 base 155
+trade 0 quote 13712728 1
+borrow 5 base 1145408 218
+block 21
+shares 0 1 1287916
+redeem 5 6445318
+post 4 quote 151 20654984
+borrow 4 quote 20654984 -94
+cancel 2 base 173
+level 2 quote -38
+cancel 3 base 157
+level 2 quote -46
+poke 3
+post 5 quote 166 30648792
+trade 1 quote 5159639 1
+repay 4 quote 957963
+trade 4 base 19345 0
+post 4 base 170 8618726
+trade 0 quote 15257060 0
+borrow 1 base 3528072 204
+cancel 5 quote 166
+borrow 0 quote 6926098 -82
+redeem 0 1905065
+borrow 5 quote 10149607 -66
+block 27
+trade 1 base 13815350 1
+borrow 2 quote 10498991 -18
+level 1 base 210
+equity 5 16969055
+trade 4 quote 132400670 1
+trade 4 base 9058481 1
+trade 3 base 27130070 0
+repay 4 base 146397
+redeem 0 544465
+cancel 2 quote 103
+trade 5 base 968062 0
+redeem 0 177201
+post 4 quote 117 15119639
+cancel 0 base 210
+level 0 quote -82
+post 4 base 143 571623
+poke 5
+trade 4 base 1134068 1
+cancel 5 base 175
+borrow 4 quote 6299797 -34
+trade 4 quote 1044597 0
+trade 4 base 2809124 0
+block 28
+borrow 3 base 93651 132
+block 35
+block 5
+borrow 2 base 2975513 146
+post 4 quote 82 39319852
+trade 5 quote 4983142 0
+block 2002
+repay 1 base 132834
+trade 0 quote 385534 1
+redeem 5 31267822
+post 4 quote 120 39752443
+redeem 1 3863641
+trade 1 base 2836109 0
+post 4 base 129 20346778
+block 2
+cancel 4 base 129
+repay 1 quote 935850
+block 57
+level 5 quote -72
+post 0 quote 66 15495106
+level 2 quote -26
+trade 3 quote 6627381 0
+level 4 quote -26
+cancel 0 quote 66
+borrow 2 base 2263838 136
+post 0 quote 120 27774091
+poke 0
+trade 4 base 2445176 1
+trade 0 base 3116788 0
+claim 2 base
+poke 1
+cancel 4 quote 82
+block 3975
+cancel 4 quote 117
+level 0 quote -84
+cancel 2 quote 118
+post 4 base 120 3387314
+borrow 4 base 3387314 132
+poke 2
+repay 2 base 1000000
+repay 3 quote 144962
+block 46800
+post 4 base 120 1203946
+trade 5 quote 2407892 0
+block 7
+post 0 base 168 6669333
+block 47
+borrow 4 base 2763560 130
+post 4 base 122 2512932
+borrow 4 base 2512932 172
+block 58
+redeem 3 27416751
+trade 4 quote 1806635 1
+borrow 3 base 4478128 172
+equity 2 12789099
+equity 1 17285480
+trade 1 quote 6299845 1
+post 4 base 140 10064931
+cancel 4 base 140
+borrow 0 base 1992124 142
+trade 0 base 3128702 1
+borrow 0 quote 5407265 6
+block 4217
+trade 5 quote 4180090 0
+redeem 5 10873703
+repay 4 base 1000000
+post 4 quote 119 10975419
+borrow 4 quote 10975419 -30
+block 4
+repay 4 base 1000000
+borrow 3 quote 16639564 -16
+equity 0 8575458
+trade 4 quote 1307498 0
+post 1 base 135 7610325
+trade 5 base 3239692 0
+borrow 5 quote 12528645 -24
+level 1 base 218
+level 2 quote -18
+equity 1 17392450
+post 4 base 130 2292279
+trade 4 base 37029433 1
+trade 4 quote 106219980 1
+borrow 5 quote 16592225 -86
+redeem 5 1481398
+post 4 base 154 8386801
+cancel 1 quote 68
+unredeem 4
+post 0 quote 148 42603463
+borrow 3 base 680941 176
+post 3 base 154 751160
+trade 2 quote 13952960 0
+trade 4 quote 16022899 0
+cancel 0 quote 148
+cancel 4 quote 107
+borrow 0 quote 15413430 -32
+trade 4 base 48697744 1
+trade 4 quote 162042648 1
+post 2 quote 128 42828709
+claim 5 quote
+claim 3 quote
+borrow 1 base 1214561 206
+equity 1 15507957
+trade 1 quote 16051750 0
+borrow 2 quote 14807018 -94
+post 4 quote 152 1108601
+poke 2
+trade 0 quote 5610036 0
+post 0 quote 150 45023878
+cancel 0 base 168
+repay 2 base 1000000
+block 48
+trade 0 quote 5830985 0
+block 33
+trade 5 quote 16923853 1
+repay 5 quote 810739
+block 5219
+block 7563
+trade 0 quote 365247 1
+block 54000
+trade 5 quote 1435818 0
+redeem 5 1500542
+post 4 quote 177 13662925
+unredeem 4
+borrow 5 quote 2749540 -136
+post 5 base 182 8257298
+equity 2 1409101
+block 11
+trade 5 base 2216254 0
+borrow 0 base 2941269 196
+post 0 quote 175 21483438
+block 1468800
+equity 1 13798772
+cancel 4 quote 152
+post 4 quote 169 4842026
+block 2713
+block 24
+borrow 5 quote 14792850 -98
+post 5 quote 168 18723837
+repay 5 quote 248913
+post 5 base 189 2172487
+post 4 quote 172 115893712
+block 5
+cancel 4 quote 172
+redeem 0 5427356
+post 0 quote 146 31096879
+equity 2 3861929
+trade 2 base 336547 0
+shares 1 2 2180854
+trade 5 quote 10116206 1
+block 29
+trade 3 base 2645708 1
+repay 1 quote 1000000
+poke 3
+redeem 2 23340891
+trade 2 base 246273 0
+trade 5 quote 5122014 1
+post 5 quote 148 26758445
+borrow 4 quote 26758445 -90
+cancel 5 quote 148
+borrow 1 base 1338731 222
+post 4 base 179 5441818
+borrow 4 base 5441818 200
+equity 2 500182
+block 9
+borrow 1 base 2511561 198
+post 4 base 184 603512
+borrow 4 base 603512 202
+equity 5 2836172
+repay 3 quote 898573
+trade 1 base 1920726 1
+cancel 0 quote 175
+block 3
+borrow 4 quote 14950263 -90
+trade 5 base 3017057 0
+poke 0
+post 4 quote 148 38141583
+block 5
+cancel 4 quote 148
+borrow 5 quote 5336532 -86
+block 7248
+repay 5 base 676750
+cancel 2 quote 128
+trade 4 quote 145180421 1
+trade 4 base 32165420 1
+repay 1 base 526902
+redeem 0 2336331
+repay 1 base 918485
+claim 5 quote
+trade 5 quote 14594846 0
+claimredeemed 1
+block 61200
+post 3 base 155 2890805
+poke 0
+post 4 quote 140 50231934
+block 5
+cancel 4 quote 140
+post 2 quote 139 30775186
+poke 3
+borrow 1 base 4875327 146
+post 2 quote 89 31855070
+post 5 base 168 730240
+trade 4 base 3697870 0
+unredeem 4
+equity 1 13407314
+post 0 base 186 9769523
+trade 4 base 17439629 1
+trade 4 quote 158846282 1
+cancel 2 base 236
+block 18
+trade 0 quote 11132713 0
+level 4 quote -40
+post 1 quote 128 46436846
+post 1 quote 184 14696671
+redeem 1 32606730
+poke 1
+redeem 3 3639914
+borrow 5 quote 23308557 -120
+trade 5 base 93775 0
+cancel 1 quote 128
+trade 0 base 904873 0
+block 5044
+level 0 quote 54
+post 0 quote 179 57234781
+block 5216
+cancel 1 quote 184
+level 4 quote -28
+block 18
+level 2 quote -54
+borrow 4 base 1312249 188
+shares 2 0 2346219
+equity 0 22553426
+trade 5 quote 19437711 1
+block 58
+trade 2 quote 58902839 1
+poke 2
+trade 4 quote 18464781 0
+trade 3 quote 11795066 1
+block 50
+block 51
+borrow 4 base 2368545 256
+trade 1 base 985806 1
+trade 5 base 2445976 1
+block 56
+equity 0 10508586
+cancel 3 quote 172
+borrow 0 base 2969714 210
+equity 4 2508184
+trade 4 base 22455 0
+trade 3 base 2479288 1
+equity 4 21954187
+block 729
+post 2 base 196 3226175
+block 108000
+cancel 2 base 196
+poke 3
+post 1 quote 183 42368985
+borrow 3 quote 22706727 -132
+repay 4 quote 1000000
+block 60
+block 4389
+post 4 quote 191 6818768
+borrow 4 quote 6818768 -134
+borrow 3 quote 3192122 -130
+redeem 0 18093478
+repay 0 base 1000000
+post 4 base 213 4966562
+block 5
+cancel 4 base 213
+trade 5 quote 6544086 0
+repay 1 quote 571001
+post 5 quote 196 68478060
+trade 2 quote 23559057 0
+equity 5 27998518
+post 4 quote 196 141062036
+block 2
+cancel 4 quote 196
+block 13
+cancel 5 quote 196
+post 5 base 211 7914283
+repay 3 quote 448553
+redeem 4 24066204
+block 29
+borrow 5 base 3704035 212
+block 4
+post 4 quote 204 25318485
+borrow 4 quote 25318485 -100
+block 72000
+borrow 0 quote 28799983 -82
+poke 4
+post 5 base 216 1200986
+cancel 5 base 211
+trade 3 quote 5442095 1
+trade 2 base 2181710 0
+block 6475
+poke 0
+post 2 base 212 372816
+block 12
+borrow 4 base 2922927 208
+post 4 base 209 2375445
+borrow 4 base 2375445 208
+block 51
+trade 1 base 243478 1
+trade 3 base 1100883 1
+block 919
+repay 0 quote 1000000
+borrow 0 base 490246 240
+trade 2 base 22828 1
+block 28
+post 4 quote 201 22265993
+borrow 4 quote 22265993 -132
+post 3 base 204 6954040
+redeem 3 1171531
+borrow 1 quote 13073514 -86
+borrow 1 base 1544552 238
+block 2522
+claim 1 base
+block 2
+cancel 4 base 208
+redeem 4 535280
+borrow 4 base 1028780 234
+repay 0 base 241831
+redeem 0 3262662
+post 2 base 205 9853941
+trade 5 quote 2436102 1
+poke 1
+trade 4 quote 187097761 1
+cancel 2 quote 89
+block 17
+level 5 quote -118
+poke 5
+poke 2
+cancel 4 quote 204
+trade 4 base 731162 0
+post 0 base 239 3146536
+post 4 quote 233 21241854
+borrow 4 quote 21241854 -160
+redeem 0 7166313
+trade 4 base 13662366 1
+trade 4 quote 183954129 1
+post 0 base 261 5832861
+repay 2 quote 1000000
+borrow 1 base 550277 270
+shares 4 2 1834049
+claim 4 base
+trade 3 base 2096425 0
+cancel 0 base 261
+post 5 quote 212 31860113
+repay 0 quote 875936
+cancel 5 quote 199
+repay 4 base 787372
+trade 0 base 592763 1
+poke 1
+borrow 1 quote 4630668 -172
+redeem 0 4265656
+poke 0
+trade 1 quote 3859818 0
+poke 3
+block 32
+repay 1 quote 474528
+borrow 5 base 1673771 256
+redeem 2 11840369
+claim 5 base
+repay 1 quote 1000000
+borrow 0 base 1911740 284
+redeem 0 1196972
+post 0 base 250 251518
+post 4 quote 243 37536456
+borrow 4 quote 37536456 -172
+block 90000
+block 50
+block 34
+borrow 1 quote 14835796 -172
+block 10800
+trade 0 base 2092175 1
+trade 5 quote 802984 1
+borrow 4 base 2213605 260
+cancel 1 quote 183
+equity 3 4841075
+poke 3
+borrow 3 base 2371055 278
+repay 3 base 607970
+cancel 4 quote 243
+trade 3 quote 13214998 1
+borrow 1 quote 17855447 -170
+unredeem 3
+trade 2 base 360844 1
+post 0 quote 236 44968994
+repay 4 quote 1000000
+post 0 base 252 6199825
+trade 4 base 44888756 1
+trade 4 quote 154345412 1
+trade 3 quote 6719344 1
+post 4 base 239 471966
+poke 4
+poke 5
+trade 5 quote 8846154 1
+poke 2
+trade 4 quote 16809380 1
+cancel 0 base 252
+equity 4 26192730
+post 4 base 242 3904479
+borrow 4 base 3904479 262
+block 20
+block 34
+poke 5
+poke 4
+trade 1 base 1406792 0
+level 1 base 262
+repay 1 base 1000000
+trade 0 quote 27421030 0
+post 4 quote 230 74663903
+block 3
+cancel 4 quote 230
+block 45
+borrow 2 base 774117 254
+borrow 3 base 939504 276
+post 0 quote 195 28061547
+block 2606
+trade 2 quote 18078653 1
+borrow 3 base 2566165 256
+repay 3 quote 870645
+borrow 5 base 3033822 274
+trade 2 quote 5125667 0
+claim 5 quote
+block 2260
+trade 3 base 1178661 0
+block 90000
+trade 2 base 1488502 1
+redeem 0 800495
+repay 4 quote 1000000
+cancel 4 base 242
+post 2 base 250 1880031
+cancel 0 quote 195
+trade 4 base 30537647 1
+trade 4 quote 84239122 1
+repay 4 quote 395348
+block 50
+equity 5 8830008
+poke 2
+post 4 base 187 9348669
+post 0 quote 175 56483094
+cancel 0 quote 175
+post 3 base 186 9525597
+claimredeemed 0
+block 90000
+poke 4
+repay 3 quote 191975
+trade 1 base 113789 0
+trade 5 quote 9148682 0
+trade 1 base 218691 0
+post 5 base 185 8464277
+trade 2 base 3021999 1
+borrow 2 quote 5445379 -116
+block 58
+block 1018
+equity 2 18417161
+trade 4 quote 23683386 0
+redeem 5 28422832
+trade 3 base 1385136 0
+level 2 quote -106
+trade 0 quote 4963747 0
+claim 2 base
+trade 1 quote 236843722 0
+claim 4 quote
+poke 1
+block 7122
+borrow 5 quote 18322005 -144
+post 3 quote 194 75520199
+borrow 2 base 666308 264
+repay 2 base 370956
+poke 2
+cancel 3 quote 194
+poke 4
+block 4644
+borrow 3 base 1993965 226
+repay 3 quote 744041
+borrow 0 quote 10628999 -154
+trade 5 base 37889402 0
+cancel 0 base 250
+post 1 base 209 1554194
+borrow 2 base 747615 204
+equity 5 13510502
+level 0 base 284
+post 4 quote 194 31944425
+trade 3 base 3694666 1
+repay 2 base 1000000
+cancel 2 base 250
+post 3 base 204 1806577
+trade 2 base 1141857 0
+block 2937600
+post 1 quote 184 35282221
+post 4 quote 181 1824924
+block 45
+trade 0 base 3406539 1
+trade 4 base 2039971 1
+trade 4 base 1147446 0
+block 26
+poke 0
+borrow 1 quote 14297372 -94
+trade 5 quote 20929841 1
+equity 4 21932152
+post 1 base 202 9580486
+unredeem 4
+poke 3
+claim 2 quote
+trade 1 quote 182305928 1
+borrow 3 quote 12712651 -170
+claim 3 base
+post 1 base 279 1352119
+trade 3 base 2258260 1
+claim 3 base
+cancel 1 quote 184
+post 1 base 224 7931399
+poke 4
+trade 1 base 3289507 1
+cancel 4 quote 181
+borrow 4 base 1389354 250
+redeem 5 23129824
+poke 2
+poke 5
+trade 5 base 2948765 0
+trade 4 quote 456280995 1
+trade 4 base 22363949 1
+level 3 quote -86
+trade 4 base 2321265 1
+post 0 base 217 1744850
+redeem 2 12436997
+poke 3
+trade 1 base 2623894 1
+poke 5
+post 5 base 235 4071667
+borrow 4 base 4071667 262
+cancel 5 base 235
+post 4 quote 191 159815553
+block 1
+cancel 4 quote 191
+block 4077
+trade 1 base 426653 1
+poke 0
+trade 0 quote 828648 1
+borrow 4 quote 6115644 -148
+redeem 5 1172397
+trade 2 base 3016092 1
+cancel 3 quote 157
+post 3 base 203 9533752
+poke 1
+borrow 2 quote 32309567 -128
+poke 0
+repay 3 quote 1000000
+cancel 3 base 203
+block 3296
+trade 3 base 1390342 0
+trade 4 base 65979114 1
+trade 4 quote 101288670 1
+trade 3 base 2927978 1
+post 4 base 119 8517202
+borrow 4 base 8517202 176
+shares 5 5 27932
+redeem 0 1165695
+post 4 quote 117 4450495
+trade 5 base 8900990 0
+trade 3 base 52101970 1
+repay 2 base 589918
+post 1 quote 28 13249017
+trade 3 base 3262606 0
+block 7597
+trade 4 base 1787999 0
+cancel 5 base 207
+borrow 4 base 7722211 78
+claim 1 base
+redeem 2 5713412
+post 4 base 70 26102967
+level 4 base 70
+repay 2 quote 201531
+post 4 quote 28 2166211
+trade 5 base 4332422 0
+post 4 quote 7 8812381
+block 1
+cancel 4 quote 7
+borrow 2 base 10632146 60
+shares 1 4 9107930
+block 5253
+level 4 base 62
+trade 3 quote 68412 1
+block 33
+poke 3
+post 2 base 39 21993924
+trade 4 base 6767182 0
+borrow 3 base 9001985 66
+post 0 base 32 4046109
+post 0 quote 21 29625765
+post 0 base 39 4542736
+post 4 quote 27 31181727
+trade 0 base 1436132 1
+post 1 base 35 18391103
+repay 0 quote 101221
+borrow 0 quote 12420074 44
+trade 5 base 7784620 1
+block 45
+trade 1 quote 10198408 0
+borrow 2 quote 1226468 46
+borrow 1 quote 8950149 18
+equity 1 13609895
+post 4 quote 27 14472998
+block 1
+cancel 4 quote 27
+trade 4 base 77468158 1
+trade 2 base 1588955 1
+post 3 base -16 9909310
+trade 4 quote 6921106 0
+equity 0 22375131
+trade 5 base 2597961 1
+poke 3
+post 3 base -18 22295898
+post 2 base -18 17306660
+post 4 quote -33 45903487
+block 3
+cancel 4 quote -33
+block 13
+claim 5 base
+post 3 base -7 27307052
+borrow 0 base 9059346 38
+trade 0 base 9233999 1
+trade 5 base 1785199 0
+cancel 3 base -18
+poke 1
+post 4 quote -28 10492160
+borrow 4 quote 10492160 76
+borrow 5 base 5329470 6
+trade 4 base 3906848 0
+trade 3 base 4926620 1
+borrow 2 base 2197710 2
+borrow 3 quote 469573 78
+post 4 base -24 27630451
+borrow 1 base 11233082 6
+trade 5 base 6462223 1
+redeem 3 4271127
+block 901
+repay 0 base 381274
+borrow 1 base 10705804 -2
+post 0 quote -31 17073868
+block 22
+equity 0 20556043
+trade 0 quote 4547008 0
+poke 2
+trade 4 base 8892887 1
+block 4
+cancel 4 base -12
+borrow 0 base 7827516 30
+trade 1 base 11395691 1
+post 1 quote -66 14619546
+trade 3 base 7957658 0
+shares 1 5 11385902
+trade 1 quote 10024204 0
+post 3 quote -29 30206348
+claim 4 quote
+trade 0 base 117399 0
+borrow 2 base 368084 2
+borrow 3 base 11123099 2
+block 817
+block 4224
+trade 1 quote 3504975 1
+borrow 1 quote 1966040 74
+block 46
+block 48
+block 6964
+trade 4 base 7992686 1
+equity 4 4068263
+redeem 0 9543606
+post 0 base -17 8641044
+post 3 quote -69 4072255
+borrow 0 quote 5437322 104
+trade 2 quote 1867788 1
+trade 3 quote 53943590 0
+block 82800
+post 5 base -10 37921941
+borrow 4 base 37921941 52
+cancel 5 base -10
+poke 5
+redeem 1 12537836
+redeem 5 1758977
+borrow 3 base 6712728 72
+trade 5 base 10669584 1
+trade 0 quote 3238244 0
+block 4697
+borrow 4 base 8085528 64
+cancel 3 quote -69
+trade 3 quote 3674279 0
+poke 2
+post 2 base -63 10476246
+post 4 base -59 4800227
+trade 2 base 11197394 0
+block 6085
+trade 4 quote 1530280 1
+trade 4 quote 55493944 1
+trade 4 base 66808689 1
+poke 2
+trade 4 quote 7681686 0
+redeem 0 1913147
+borrow 3 quote 8749992 106
+borrow 1 base 1185267 24
+trade 1 base 12789674 1
+borrow 1 quote 4035111 154
+equity 3 29548563
+borrow 2 base 9659923 -32
+level 2 quote 144
+claimredeemed 3
+trade 2 base 52350376 0
+block 53
+post 0 quote -97 4984758
+trade 4 quote 101654551 1
+trade 4 base 112471627 1
+trade 0 quote 1062636 1
+block 1
+post 5 quote -90 14982778
+trade 5 quote 6190963 1
+trade 1 quote 6744502 0
+borrow 2 quote 2192964 118
+cancel 3 base 2
+trade 2 base 12969180 1
+trade 3 base 4685462 1
+poke 1
+post 0 base -60 4597619
+trade 4 base 161494661 1
+trade 4 quote 53944182 1
+post 4 base -64 3393088
+trade 5 quote 4594768 0
+poke 2
+trade 5 base 3164796 0
+trade 5 quote 6717843 0
+block 2
+cancel 4 quote -67
+post 4 quote -103 10683372
+trade 0 base 8365855 0
+claim 4 quote
+poke 1
+borrow 4 quote 2252482 98
+borrow 1 quote 2065313 152
+post 2 quote -59 17173802
+block 48
+trade 3 quote 958434 0
+redeem 4 70419622
+trade 3 base 83198850 0
+borrow 1 quote 3873962 132
+claim 4 base
+trade 5 quote 7787064 0
+borrow 3 base 16309572 -38
+cancel 4 base 70
+borrow 0 quote 10126618 130
+post 3 base -28 8122577
+trade 0 base 7727976 1
+post 4 quote -91 37677045
+block 3
+cancel 4 quote -91
+post 4 base -72 30838363
+block 1
+cancel 4 base -72
+post 3 base -67 21153171
+redeem 5 5179903
+block 53
+redeem 0 12073928
+unredeem 4
+cancel 4 base 119
+borrow 2 quote 465824 120
+equity 0 8419897
+post 5 quote -94 12749833
+borrow 4 quote 12749833 176
+cancel 5 quote -94
+borrow 0 quote 1890546 122
+cancel 3 base -28
+borrow 3 base 17973748 -32
+block 43
+post 4 base -67 3604264
+borrow 4 base 3604264 -30
+block 12
+cancel 3 base -70
+post 0 base -62 26420436
+poke 5
+borrow 0 base 11397487 8
+borrow 2 base 3625108 -22
+equity 3 37558745
+trade 3 quote 1731936 0
+trade 1 base 110145084 1
+trade 1 quote 90644079 0
+poke 4
+block 4157
+post 3 base -50 26523385
+post 0 base -22 9726398
+poke 2
+trade 2 quote 923276 0
+poke 3
+trade 5 base 17570946 1
+trade 1 base 19907620 1
+post 3 base -77 26027678
+post 4 base -77 19205507
+trade 4 base 11348213 0
+borrow 4 quote 3918571 182
+block 2004
+trade 4 quote 8113036 0
+post 4 quote -96 5879288
+block 3
+cancel 4 quote -96
+cancel 4 base -77
+borrow 5 quote 6120152 192
+borrow 4 base 22926320 -18
+post 4 base -69 57100700
+block 1
+cancel 4 base -69
+level 3 quote 170
+post 1 quote -85 17252173
+borrow 2 base 13011845 18
+post 0 quote -78 22649732
+trade 5 quote 4392995 0
+post 5 base -69 39445487
+redeem 0 4897735
+cancel 1 quote -85
+cancel 3 base -50
+post 0 quote -88 6155687
+repay 3 quote 908216
+poke 0
+trade 0 base 8256070 1
+post 2 base -71 25839088
+borrow 0 base 23865490 -14
+redeem 0 3109825
+post 0 base -70 40038853
+repay 2 quote 713481
+post 0 base -24 39378080
+post 2 quote -106 11620331
+block 82800
+borrow 3 base 13812688 -16
+borrow 4 quote 2216845 132
+post 4 base -20 47089313
+block 43
+redeem 1 6802847
+trade 1 base 14234299 0
+borrow 0 base 20762183 38
+post 0 quote -79 24293210
+post 4 quote -82 12531074
+borrow 4 quote 12531074 136
+cancel 3 base -77
+post 5 base -66 38076761
+borrow 4 base 38076761 22
+cancel 5 base -66
+post 3 quote -108 2789061
+borrow 4 quote 1539349 132
+shares 3 1 27154694
+block 5
+post 5 base -66 57587714
+borrow 4 base 57587714 46
+cancel 5 base -66
+post 3 base -72 7454815
+block 8
+poke 3
+trade 1 base 4072331 0
+post 2 base -73 14803854
+post 1 base -76 31324069
+trade 1 quote 2818671 0
+level 0 base 32
+poke 1
+poke 1
+trade 5 quote 19076636 1
+cancel 3 base -7
+post 2 quote -82 26497804
+repay 5 quote 1000000
+block 9
+post 4 base -70 47503823
+unredeem 0
+post 1 quote -87 12361127
+trade 1 quote 5360604 0
+redeem 4 29028951
+borrow 3 base 15746143 52
+claim 4 quote
+poke 1
+block 21
+borrow 0 quote 4940553 128
+post 0 base -52 6053455
+trade 2 base 1432832 0
+borrow 0 base 5359786 20
+borrow 0 quote 4317675 184
+equity 3 637123
+trade 4 base 13777452 1
+poke 3
+trade 3 base 153819367 1
+redeem 3 57735521
+claim 3 base
+repay 3 base 450731
+block 54
+borrow 0 base 21430653 4
+trade 5 base 2685774 0
+level 1 quote 166
+trade 0 base 9255920 1
+post 1 base -81 47985872
+redeem 4 8660075
+post 1 base -78 20010342
+redeem 5 2310436
+claim 4 quote
+trade 1 quote 3917674 0
+equity 5 11051438
+post 2 base -75 53453190
+trade 4 quote 5866840 1
+block 14400
+cancel 1 quote -87
+borrow 2 quote 7284619 136
+cancel 3 base -61
+block 33
+block 2908
+block 28
+level 1 quote 172
+redeem 1 43139307
+trade 1 quote 7022385 1
+cancel 3 quote -108
+block 7224
+borrow 0 quote 9940597 144
+post 3 quote -90 26043356
+borrow 3 base 3233526 32
+poke 5
+post 4 base -80 3451939
+trade 5 quote 6903878 0
+borrow 4 base 17625485 16
+trade 0 quote 8134594 1
+borrow 1 base 20525278 46
+borrow 3 base 15297259 30
+cancel 2 quote -106
+trade 0 quote 8225726 1
+post 5 quote -81 19041852
+post 4 base -75 1678441
+trade 5 quote 3356882 0
+trade 1 quote 7624223 1
+trade 0 base 11015210 1
+post 0 base -69 19886487
+post 4 quote -85 2530825
+borrow 4 quote 2530825 142
+cancel 5 quote -81
+post 4 base -74 18121757
+borrow 4 base 18121757 12
+trade 1 quote 278514 1
+borrow 2 quote 1257594 138
+borrow 4 quote 9120160 138
+block 42
+post 5 base -79 52696606
+level 0 base 32
+borrow 5 base 16739546 36
+borrow 0 quote 636695 136
+post 2 quote -90 3956592
+borrow 1 base 12150378 86
+post 5 base -41 18488770
+trade 3 quote 3671543 0
+trade 4 base 16979829 0
+repay 3 base 1000000
+trade 3 quote 3807268 0
+post 5 quote -81 2998724
+trade 0 quote 6276574 1
+repay 0 quote 487834
+borrow 0 quote 8089165 134
+claim 4 base
+repay 2 base 1000000
+trade 5 base 15160193 0
+claim 3 quote
+post 2 quote -91 6638715
+block 17
+trade 4 quote 3135995 1
+borrow 1 quote 10377565 136
+trade 0 quote 6898512 1
+block 4054
+trade 4 base 2094821 1
+borrow 5 base 17992633 46
+borrow 1 base 15398454 78
+block 2
+post 4 base -74 51773964
+borrow 1 quote 10635356 168
+borrow 0 base 23303765 28
+post 5 base -57 23995758
+post 4 quote -85 18151167
+block 42
+post 1 base -71 36155475
+trade 3 quote 76838288 1
+block 59
+trade 4 quote 7640792 1
+repay 0 quote 1000000
+post 2 quote -73 26377109
+redeem 1 13513969
+trade 1 quote 94173962 0
+post 2 quote -65 18942933
+borrow 0 quote 8712931 138
+cancel 3 quote -90
+redeem 0 16682852
+redeem 5 12306851
+post 4 quote -82 33860915
+block 4
+cancel 4 quote -82
+poke 5
+borrow 3 quote 11524030 144
+trade 3 quote 5245484 0
+borrow 4 quote 3114365 138
+borrow 4 base 9482729 68
+trade 2 quote 5924973 1
+trade 0 quote 6719135 0
+trade 3 quote 3955290 1
+post 2 quote -63 2924305
+borrow 3 quote 8201321 158
+trade 0 quote 9273267 0
+block 58
+claim 1 quote
+trade 2 quote 5730686 1
+trade 3 base 4939789 1
+equity 3 41619897
+block 30
+trade 2 base 17128611 1
+unredeem 3
+cancel 2 quote -90
+level 4 base 32
+level 3 quote 170
+redeem 2 560756
+trade 5 base 4847756 0
+trade 2 base 143369706 1
+trade 4 base 12116532 0
+post 4 base -76 6894676
+borrow 4 base 6894676 -2
+borrow 3 quote 2318402 188
+equity 0 20651415
+post 5 base -72 25826700
+trade 3 quote 6039023 0
+post 4 base -73 7629748
+trade 5 quote 15259496 0
+trade 3 quote 2611675 0
+poke 2
+trade 3 base 6474528 1
+post 4 quote -79 14577166
+borrow 4 quote 14577166 176
+block 7138
+unredeem 4
+equity 1 18125128
+borrow 3 quote 2947074 172
+post 1 base -22 25504449
+cancel 4 quote -31
+cancel 3 quote -31
+trade 4 base 243959256 1
+trade 4 quote 83794271 1
+poke 5
+trade 3 quote 5761540 1
+post 4 quote -35 14965537
+cancel 4 quote -35
+borrow 0 quote 12459474 88
+trade 4 base 2739971 0
+borrow 2 quote 9909914 138
+post 5 base -26 2910139
+trade 5 quote 11266453 1
+post 0 quote -45 25141150
+trade 1 quote 3388049 1
+level 5 base 48
+cancel 0 quote -45
+repay 2 base 1000000
+redeem 4 34239353
+trade 2 quote 6469799 1
+redeem 3 35386099
+trade 5 quote 5891655 1
+post 3 base -19 32262249
+post 0 quote -28 1993813
+trade 2 quote 1882412 1
+post 0 quote -62 32094843
+trade 3 quote 10137476 0
+trade 1 quote 8203282 1
+level 5 base 44
+borrow 1 base 15486614 136
+level 1 base 132
+borrow 0 base 9010019 128
+trade 2 base 13525032 1
+trade 4 base 170234154 1
+trade 4 quote 110672428 1
+trade 4 quote 11939226 1
+trade 2 base 4474449 1
+poke 3
+trade 1 quote 8712330 0
+claim 5 quote
+block 40
+cancel 2 base 39
+post 4 quote -24 5033113
+borrow 4 quote 5033113 110
+post 1 base -11 16754496
+trade 4 base 7726658 1
+cancel 3 base -19
+trade 5 base 7973525 1
+post 4 quote -18 8963312
+trade 4 base 199156553 1
+trade 4 quote 89445325 1
+trade 5 quote 10464054 0
+borrow 3 quote 2568220 96
+borrow 1 quote 11339265 74
+trade 1 base 91064475 1
+post 0 quote -85 4638296
+level 3 quote 138
+post 3 base -69 6827281
+equity 2 36414234
+equity 4 4957987
+post 5 quote -97 23377620
+borrow 4 quote 23377620 204
+cancel 5 quote -97
+equity 0 34726626
+cancel 0 base 39
+cancel 0 base 32
+poke 0
+borrow 5 quote 10607213 156
+equity 5 42050340
+claim 4 base
+post 2 quote -84 12273563
+trade 0 base 4888227 0
+claim 0 quote
+block 27
+post 3 base -61 21909357
+borrow 4 quote 9376456 162
+borrow 1 quote 3322119 180
+borrow 3 base 14265475 -54
+borrow 1 quote 10762982 190
+cancel 0 quote -85
+trade 0 quote 342135 1
+block 18
+cancel 3 base -61
+redeem 0 13480542
+borrow 0 quote 244565 164
+cancel 2 quote -84
+block 22
+borrow 5 base 6997448 -52
+cancel 3 base -69
+trade 2 base 902544 0
+poke 4
+post 5 base -73 35324658
+post 5 quote -85 9162894
+repay 1 base 367318
+cancel 5 base -73
+post 0 quote -125 7985004
+borrow 3 quote 1095312 218
+borrow 4 base 21409646 -10
+borrow 3 quote 854356 190
+cancel 5 quote -85

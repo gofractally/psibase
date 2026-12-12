@@ -46,6 +46,7 @@ fn random_sequences_hold_every_property() {
         let mut runs: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
         let (mut accruals, mut virt) = (0u64, vec![]);
         let mut partial_batches = 0u64;
+        let (mut moments, mut lim_cov, mut lim_debt, mut cov_debt, mut lim_ref, mut at_lim, mut applied_here) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         for seed in 0..seeds {
             let r = random_run(p.clone(), seed, len, 37);
             steps += r.actions.len() as u64;
@@ -54,6 +55,13 @@ fn random_sequences_hold_every_property() {
             accruals += r.accruals;
             virt.extend(r.virtual_liq);
             partial_batches += r.partial_batches;
+            moments += r.moments;
+            lim_cov += r.limit_covers;
+            lim_debt += r.limit_cover_debt;
+            cov_debt += r.covered_debt;
+            lim_ref += r.limit_refusals;
+            at_lim += r.at_limit;
+            applied_here += r.applied;
             if let Some((what, i)) = r.hard {
                 let prefix = what.split(':').next().unwrap().to_string();
                 let small = shrink(&p, seed, &r.actions[..=i], &prefix, false);
@@ -81,10 +89,10 @@ fn random_sequences_hold_every_property() {
         }
 
         if name == "default" {
-            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable" || n.starts_with("S4-drain")).collect();
             let refused = soft.get("cancel-refused-maker-cannot-pay-displacement").map_or(0, |e| e.0);
             verdict = format!(
-                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level; a redemption paid from the reserves after its covers): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
+                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level; REDEMPTION RATE LIMITED: one moment a day, at most 5% of the pool's shares, pro rata, the rest carried over, paid from the reserves after the covers of its step, a deposit first nets pending requests; DEBT LIMIT: total debt of an asset at most 0.5 of the relay's reserve of it, a borrow past it refused, the rate stepping up while at it, no forced cover): {} in {} random steps over {seeds} seeds, S1 to S4 after every action; S4 in its rate-limited form (after covering everything all equity is paid out at 5% a day in a bounded number of days, S1 at every step) simulated on about one state in 15. {moments} daily moments paid shares; {lim_ref} borrows were refused at the debt limit; {at_lim} of the applied actions ended with a side at or above its limit. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             );
@@ -100,6 +108,37 @@ fn random_sequences_hold_every_property() {
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             ));
+        }
+        // The named settings of note section 16: the older form, and every switch of the redemption rule and the debt limit.
+        let what = match name {
+            "redemption-24h-notice" => "the FORMER default: 24 hours' notice, each request paid whole, no debt limit",
+            "no-debt-limit" => "the new default without the debt limit",
+            "redeem-cutoff-1h" => "a request made less than 1 hour before the moment waits for the next",
+            "redeem-cutoff-24h" => "a request made less than 24 hours before the moment waits for the next",
+            "redeem-no-cancel" => "a pending request cannot be withdrawn",
+            "redeem-missed-all" => "after days nobody acted, every missed moment is run",
+            "deposit-does-not-net" => "a deposit does not net pending requests",
+            "limit-cover" => "at the time step the weakest levels are covered down to the debt limit, at their own cost",
+            "limit-cover-trade-displaces" => "cover down to the limit, and a trade that would put debt above it is the displacer",
+            "limit-cuts-redemption" => "the day's redemption is cut back to what leaves debt at or under the limit",
+            "limit-cover-and-cut" => "cover down to the limit and the redemption cut back",
+            "limit-rate-no-ceiling" => "no rate ceiling while at the limit",
+            "limit-relay-debt-only" => "only the relay's own lending counts toward the limit",
+            "limit-f-1" => "the debt limit at f = 1",
+            "redeem-keeps-creation" => "the day's redemption is cut back to what keeps every position at the creation bound of the smaller relay",
+            _ => "",
+        };
+        if !what.is_empty() {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable" || n.starts_with("S4-drain")).collect();
+            verdict.push_str(&format!(
+                "VERDICT, {name} ({what}): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. {moments} moments paid shares; {lim_ref} borrows refused at the limit; {at_lim} of {applied_here} applied actions ended at or above a limit; covered because of the limit alone: {lim_cov} levels, {lim_debt} of debt, of {cov_debt} covered in all (their own collateral bears it).{}\n",
+                if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
+                seeds as usize * len,
+                if name == "redemption-24h-notice" { " Asserted: this is the former default and must stay clean." } else { " Not asserted: a switch." }
+            ));
+            if name == "redemption-24h-notice" {
+                assert!(bad.is_empty(), "the former default violated {bad:?}");
+            }
         }
         // The negative tests must still show their violation.
         if name.starts_with("dir-fee") {

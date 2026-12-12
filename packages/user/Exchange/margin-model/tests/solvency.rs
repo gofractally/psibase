@@ -29,6 +29,9 @@ fn moves(m: &Market) -> Vec<Action> {
     let mut v = vec![Action::NewBlock { dt: 60 }, Action::NewBlock { dt: 86_400 * 30 }, Action::NewBlock { dt: 86_400 * 365 * 5 }, Action::Poke { acct: 0 }];
     v.push(Action::RequestRedeem { acct: 0, shares: m.eq[0] / 2 });
     v.push(Action::CancelRedeem { acct: 0 });
+    // The daily rule: proceeds are claimed, and a deposit nets the queue.
+    v.push(Action::ClaimRedeemed { acct: 0 });
+    v.push(Action::AddEquity { acct: 1, shares: 60 });
     let spot = m.spot_tick();
     let st = m.p.ratio_stride;
     for acct in 1..3 {
@@ -131,7 +134,7 @@ fn exhaustive(name: &str, budget: u64) -> String {
 #[test]
 fn exhaustive_search_on_tiny_numbers() {
     let mut out = String::new();
-    for (name, budget) in [("default", 1_200_000), ("partial", 1_200_000), ("partial-curve-price", 400_000), ("note-as-written", 600_000), ("fee-outside-bounds", 300_000), ("no-fee", 300_000), ("catch-up-at-break-even", 300_000), ("dir-fee-a", 600_000), ("dir-fee-b", 600_000)] {
+    for (name, budget) in [("default", 1_200_000), ("partial", 1_200_000), ("partial-curve-price", 400_000), ("note-as-written", 600_000), ("fee-outside-bounds", 300_000), ("no-fee", 300_000), ("catch-up-at-break-even", 300_000), ("dir-fee-a", 600_000), ("dir-fee-b", 600_000), ("redemption-24h-notice", 600_000), ("no-debt-limit", 300_000), ("limit-cover", 400_000), ("limit-cover-trade-displaces", 300_000), ("limit-cuts-redemption", 300_000), ("redeem-cutoff-24h", 300_000), ("redeem-no-cancel", 300_000), ("redeem-missed-all", 300_000)] {
         out.push_str(&exhaustive(name, budget));
     }
     println!("{out}");
@@ -144,7 +147,7 @@ fn exhaustive_search_on_tiny_numbers() {
 fn random_runs_under_stress() {
     let mut out = String::new();
     let mut steps = 0;
-    for name in ["default", "partial", "note-as-written", "dir-fee-a", "dir-fee-b"] {
+    for name in ["default", "partial", "note-as-written", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "limit-cover", "limit-cuts-redemption", "redeem-missed-all"] {
         for (label, extra, mix) in [
             ("long gaps", "", Mix::LongGaps),
             ("cancel storms", "", Mix::CancelStorms),
@@ -189,7 +192,7 @@ fn random_runs_under_stress() {
             if found.is_empty() {
                 writeln!(out, "  no violation of S1-S4").unwrap();
             }
-            let bad = found.keys().any(|n| n.starts_with("S2-") || n.starts_with("S3-") || *n == "S4-equity-not-redeemable");
+            let bad = found.keys().any(|n| n.starts_with("S2-") || n.starts_with("S3-") || *n == "S4-equity-not-redeemable" || n.starts_with("S4-drain"));
             if name == "default" {
                 assert!(!bad, "default, {label}: a violation of S1-S4; see findings/");
             }
@@ -211,6 +214,12 @@ fn settled(p: &Params, seed: u64) -> Option<Market> {
         }
     }
     m.pending.clear();
+    // The pending pool too: its shares go back, its units are dropped.
+    m.rq.shares = 0;
+    m.rq.units = 0;
+    for a in m.rq.acct.iter_mut() {
+        *a = QPos { units: 0, gen: m.rq.gen, ck: m.rq.idx };
+    }
     let back: u64 = m.eq_total - m.eq.iter().sum::<u64>() - m.eq_locked;
     m.eq[0] += back;
     let _ = m.apply(&Action::Poke { acct: 0 });
@@ -237,7 +246,7 @@ fn losses(m: &Market) -> (u64, u64) {
 #[test]
 fn no_shortfall_after_any_gap() {
     let mut text = String::new();
-    for name in ["default", "partial", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off", "dir-fee-a", "dir-fee-b"] {
+    for name in ["default", "partial", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "no-debt-limit", "limit-cover", "limit-rate-no-ceiling"] {
         let p = setting(name).unwrap();
         let (mut runs, mut with_short, mut worst, mut worst_rel, mut covered, mut most_loops) = (0, 0, 0u64, 0f64, 0, 0);
         let (mut s1, mut s1_first) = (0, String::new());
@@ -269,9 +278,9 @@ fn no_shortfall_after_any_gap() {
             }
         }
         // The default must be clean; each negative test must still show its shortfall.
-        if name == "default" || name == "no-fee" {
+        if name == "default" || name == "no-fee" || name == "redemption-24h-notice" {
             assert_eq!(with_short, 0, "{name}: a shortfall beyond rounding dust after a gap");
-        } else if name == "partial" || name.starts_with("dir-fee") {
+        } else if name == "partial" || name.starts_with("dir-fee") || name.starts_with("limit-") || name == "no-debt-limit" {
             // not decided, so measured and not asserted
         } else {
             assert!(with_short > 0, "{name} no longer shows a shortfall");
@@ -293,6 +302,9 @@ fn one_gap_against_many_steps() {
         ("default, rate frozen", Params { rate_gain_ppm: 0, ..d.clone() }),
         ("trigger at maintenance", Params { catch_up_trigger: CatchUpTrigger::Maintenance, ..d.clone() }),
         ("trigger at maintenance, rate frozen", Params { catch_up_trigger: CatchUpTrigger::Maintenance, rate_gain_ppm: 0, ..d.clone() }),
+        ("no debt limit", Params { debt_limit_ppm: 0, ..d.clone() }),
+        ("debt limit f = 0.1 (often at the limit)", Params { debt_limit_ppm: 100_000, ..d.clone() }),
+        ("debt limit f = 0.1, no rate ceiling at it", Params { debt_limit_ppm: 100_000, limit_rate_no_ceiling: true, ..d.clone() }),
     ] {
         for (span, lo, hi) in [("under one rate period", 60u64, 3_500u64), ("an hour to a month", 3_600, 86_400 * 30), ("a month to ten years", 86_400 * 30, 86_400 * 3650)] {
             let mut r = Rng::new(5);

@@ -47,6 +47,17 @@ for (const scheme of ["light", "dark"]) {
         if (id.startsWith("fee-") && !fee.out) fail(`${id}: no outside price`);
         if (id === "fee-2-a" && fee.widest < 0.02) fail(`${id}: the spread never widens (widest ${fee.widest})`);
         if (!(await page.locator("#switches").textContent()).includes("fee setting:")) fail(`${id}: the settings line does not state the fee setting`);
+        // The redemption queue (note section 16): the scenarios that have one show it, with today's 5% and the carry-over.
+        if (["redemption", "run-on-pool", "attack-tiny-relay"].includes(id)) {
+            const q = await page.evaluate(() => { const i = run.frames.findIndex(f => f.rq && f.rq.pending > 0 && f.rq.carry > 0); if (i < 0) return null; go(i); return { text: document.querySelector("#pending").textContent, rows: document.querySelectorAll("#pending tbody tr").length, f: run.frames[i].rq, limits: document.querySelector("#limits").textContent }; });
+            if (!q) fail(`${id}: no step with a redemption queue`);
+            else {
+                if (!q.rows || !/Next moment in/.test(q.text) || !/today's 5\.00%/.test(q.text) || !/will be paid/.test(q.text) || !/carries over/.test(q.text)) fail(`${id}: the queue panel is incomplete: ${q.text.slice(0, 200)}`);
+                if (q.f.pays + q.f.carry !== q.f.pending || q.f.pays > q.f.limit) fail(`${id}: the queue's numbers do not add up`);
+                if (!/Debt limit/.test(q.limits)) fail(`${id}: the debt limit line is missing`);
+            }
+            await page.evaluate(k => go(k), at);
+        }
         const where = await page.locator("#where").textContent();
         await page.screenshot({ path: path.join(shots, `${prefix}${id}-${scheme}.png`), fullPage: true });
         console.log(`${scheme} ${id}: ${frames} steps, shot at ${where}`);

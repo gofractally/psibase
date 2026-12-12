@@ -68,6 +68,7 @@ ul.ev li.hot { color: var(--ink); }
 ul.ev li.hot::marker { color: var(--event); }
 .empty { color: var(--ink3); padding: 6px 0; }
 .switches { color: var(--ink3); font-size: 11px; margin-top: 6px; }
+.qsum { font-size: 12px; margin: 4px 0 6px; line-height: 1.5; }
 #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: color-mix(in srgb, var(--page) 85%, transparent); font-size: 18px; border: 3px dashed var(--price); z-index: 9; }
 #tip { position: fixed; pointer-events: none; display: none; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.18); z-index: 8; max-width: 320px; }
 #tip b { font-weight: 650; }
@@ -132,8 +133,9 @@ ul.ev li.hot::marker { color: var(--event); }
     </div>
     <div class="card">
       <h2>Pending equity redemptions</h2>
-      <div class="note">Shares under notice, when they leave, and where the maintenance lines will then be with today's reserves, band and debt. A long between "now" and "then" is alive today and covered at that hour unless it adds collateral.</div>
+      <div class="note" id="pendnote">Shares under notice, when they leave, and where the maintenance lines will then be with today's reserves, band and debt. A long between "now" and "then" is alive today and covered at that hour unless it adds collateral.</div>
       <div id="pending" style="overflow-x:auto"></div>
+      <div id="limits" class="note" style="margin-top:6px"></div>
       <h2 style="margin-top:10px">What happened at this step</h2>
       <ul class="ev" id="events"></ul>
     </div>
@@ -396,8 +398,18 @@ function drawStep() {
   drawSmall.place();
   $("events").innerHTML = f.ev.length ? f.ev.map(e => `<li class="${e.k === "batch" || e.k === "loss" ? "hot" : ""}">${esc(e.txt)}</li>`).join("") : `<li class="empty" style="list-style:none;margin-left:-18px">Nothing beyond the action itself.</li>`;
   $("batches").querySelectorAll("tr.jump").forEach(tr => tr.classList.toggle("cur", +tr.dataset.i === cur));
-  $("pending").innerHTML = f.pending.length ? `<table><thead><tr><th>leaves in</th><th>shares</th><th>relay left</th><th>longs' maintenance line: now, then</th><th>shorts' maintenance line: now, then</th></tr></thead><tbody>` +
-    f.pending.map(p => `<tr><td>${dur(Math.max(0, p.at - f.t))}</td><td>${num(p.shares)}</td><td>${pct(p.keep * 100)}</td><td>${px(f.sides[1].maint)}, ${px(p.longMaint)}</td><td>${px(f.sides[0].maint)}, ${px(p.shortMaint)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty">No shares are under notice at this step.</div>`;
+  const q = f.rq;
+  if (q) {
+    $("pendnote").textContent = "Redemption is rate limited: one moment a day, at most " + pct(q.limitPpm / 1e4) + " of the pool's shares leave at it, pro rata over everyone waiting; the rest carries over by itself. A deposit first takes over waiting shares (the reserves do not change). Amounts are at this step's reserves; the moment pays at the reserves it finds, after the covers of its step.";
+    const head = `<div class="qsum"><b>Next moment in ${dur(Math.max(0, q.nextAt - f.t))}</b> · waiting: ${num(q.pending)} shares${q.waiting ? ` (+ ${num(q.waiting)} behind the cutoff)` : ""} of ${num(f.shares)} · today's ${pct(q.limitPpm / 1e4)}: ${num(q.limit)} shares · will be paid: <b>${num(q.pays)}</b> shares = ${num(q.paysAmt[0])} b + ${num(q.paysAmt[1])} q · carries over: <b>${num(q.carry)}</b>${q.days ? ` (about ${q.days} more day${q.days === 1 ? "" : "s"} at this pace)` : ""}</div>`;
+    const rows = q.queue.map(r => `<tr><td>${esc(r[0])}</td><td>${num(r[1])}</td><td>${q.pending ? pct(r[1] / q.pending * 100) : "-"}</td><td>${num(r[2])}</td><td>${num(r[1] - r[2])}</td><td>${num(r[3])} b, ${num(r[4])} q</td></tr>`).join("");
+    $("pending").innerHTML = head + (q.queue.length ? `<table><thead><tr><th>account</th><th>waiting</th><th>of queue</th><th>paid next</th><th>carried</th><th>paid, not yet taken</th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="empty">Nobody is waiting at this step.</div>`) +
+      `<div class="qsum">So far ${num(q.left)} shares have left at moments and ${num(q.netted)} were taken over by deposits. Held for the queue: ${num(q.held[0])} b, ${num(q.held[1])} q.</div>`;
+  } else {
+    $("pending").innerHTML = f.pending.length ? `<table><thead><tr><th>leaves in</th><th>shares</th><th>relay left</th><th>longs' maintenance line: now, then</th><th>shorts' maintenance line: now, then</th></tr></thead><tbody>` +
+      f.pending.map(p => `<tr><td>${dur(Math.max(0, p.at - f.t))}</td><td>${num(p.shares)}</td><td>${pct(p.keep * 100)}</td><td>${px(f.sides[1].maint)}, ${px(p.longMaint)}</td><td>${px(f.sides[0].maint)}, ${px(p.shortMaint)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty">No shares are under notice at this step.</div>`;
+  }
+  $("limits").innerHTML = f.sides.some(s => s.limit != null) ? "Debt limit (" + f.sides.map((s, d) => s.limit == null ? "" : `${d ? "longs" : "shorts"}: ${num(Math.round(s.sd))} of ${num(s.limit)}${s.atLimit ? ` <b style="color:var(--event)">AT THE LIMIT: no new borrowing, the rate steps up every period</b>` : ""}`).filter(x => x).join("; ") + ")" : "";
 }
 function go(i) { cur = Math.max(0, Math.min(run.frames.length - 1, i)); drawStep(); }
 function block(dir) {

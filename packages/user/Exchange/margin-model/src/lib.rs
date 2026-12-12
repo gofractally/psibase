@@ -7,6 +7,13 @@
 //!   rule, as a field. `settings`: the named switch settings.
 //! - `dirfee`: the directional fee of note section 13: integer logarithm,
 //!   averages, the fee bands. Off by default.
+//! - Redemption of relay equity is rate limited (note section 16, the
+//!   default): one moment a day, at most 5% of the pool's shares, pro rata
+//!   from one pending pool paid through an index (`model::RedeemQueue`), the
+//!   rest carried over; a deposit first nets pending requests. The 24-hour
+//!   form is the setting `redemption-24h-notice`. A debt limit against relay
+//!   equity is part of the default (`Params::debt_limit_ppm`).
+//!   Measured in tests/redemption*.rs and tests/debt_limit.rs.
 //! - `check`: S1 to S4 and the model's own rules, after every action.
 //! - `gen`: random runs from a seed, shrinking. `text`: actions as lines.
 //! - `record`: recorded runs for the page (the only floats).

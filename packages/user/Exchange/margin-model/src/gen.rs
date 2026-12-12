@@ -218,6 +218,15 @@ pub struct Report {
     pub accruals: u64,
     pub partial_batches: u64,
     pub virtual_liq: Vec<(u64, u64)>,
+    /// The daily rule and the debt limit: moments that paid shares, levels
+    /// covered because of the limit alone and their debt, all debt covered,
+    /// borrows refused at the limit, applied actions that ended with a side at or above its limit.
+    pub moments: u64,
+    pub limit_covers: u64,
+    pub limit_cover_debt: u64,
+    pub covered_debt: u64,
+    pub limit_refusals: u64,
+    pub at_limit: u64,
 }
 
 /// A random run of `steps` actions with every check. Stops at the first
@@ -228,23 +237,31 @@ pub fn random_run(p: Params, seed: u64, steps: usize, claims_every: usize) -> Re
 pub fn random_run_in(p: Params, seed: u64, steps: usize, claims_every: usize, mix: Mix) -> Report {
     let mut m = start(p, seed);
     let mut r = Rng::new(seed);
-    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, partial_batches: 0, virtual_liq: vec![] };
+    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, partial_batches: 0, virtual_liq: vec![], moments: 0, limit_covers: 0, limit_cover_debt: 0, covered_debt: 0, limit_refusals: 0, at_limit: 0 };
     while rep.actions.len() < steps {
         for a in next_actions_in(&m, &mut r, mix) {
             let i = rep.actions.len();
             let depth = if claims_every > 0 && i % claims_every == 0 { Depth::Claims } else { Depth::Solvency };
             let f = apply_checked(&mut m, &a, depth);
             rep.actions.push(a);
-            if f.refused.is_some() {
+            if let Some(why) = f.refused {
                 rep.refused += 1;
+                rep.limit_refusals += u64::from(why == "borrow: above the debt limit");
             } else {
                 rep.applied += 1;
+                rep.at_limit += u64::from(m.at_limit(0) || m.at_limit(1));
             }
             for e in &m.events {
                 match e {
                     Event::Batch(b) => {
                         rep.batches += 1;
                         rep.partial_batches += u64::from(b.partial_ppm > 0);
+                        rep.covered_debt += b.bought;
+                    }
+                    Event::RedeemMoment { left, .. } => rep.moments += u64::from(*left > 0),
+                    Event::LimitCover { debt, .. } => {
+                        rep.limit_covers += 1;
+                        rep.limit_cover_debt += debt;
                     }
                     Event::Interest { .. } => rep.accruals += 1,
                     Event::VirtualLiquidation { at, gap, .. } => rep.virtual_liq.push((*at, *gap)),

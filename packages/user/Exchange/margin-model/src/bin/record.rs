@@ -146,8 +146,55 @@ fn redemption() -> String {
     r.block(1800);
     let half = r.m.eq[LP] / 2;
     r.act(Action::RequestRedeem { acct: LP, shares: half });
-    quiet(&mut r, 27, 3600);
-    r.finish("redemption", "An equity redemption taking effect", "From the notice on, the panel at the bottom right shows the lines the smaller relay will bring 24 hours later; nothing happens to the positions above them until the hour comes, when they are covered first and the shares are then paid their part of the reserves as they stand AFTER that cover (the owner's decision), so the payout does not move the relay price.")
+    quiet(&mut r, 20, 6 * 3600);
+    r.block(3600);
+    // New equity on the sixth day: it first takes over waiting shares.
+    r.act(Action::AddEquity { acct: MALLORY, shares: 120_000 });
+    quiet(&mut r, 12, 6 * 3600);
+    r.act(Action::ClaimRedeemed { acct: LP });
+    r.finish("redemption", "An equity redemption, rate limited to 5% a day", "The lp asks for half the relay. Nothing leaves until the daily moment; then 5% of the pool's shares leave, the rest of the request carries over, and the same happens every day (the panel at the bottom right shows the queue, today's 5%, what the next moment will pay and what carries over). On the sixth day mallory adds equity: her deposit first takes over 120,000 waiting shares, the lp is paid for them at once and the reserves do not change. Positions are covered when the thinner relay's bound reaches them, before that day's shares are paid.")
+}
+/// A run on the pool, everyone staying: all three LPs ask for everything.
+fn run_on_pool() -> String {
+    let p = Params::default();
+    let mut r = Recorder::new(Market::genesis(p, &["lp", "lp-b", "alice", "bob", "carol", "dave", "maker"], &[[100_000_000; 2]; 7], 0, 1_000_000, 1_000_000));
+    let (lpb, alice, bob, carol, dave, maker) = (1, 2, 3, 4, 5, 6);
+    r.act(Action::TransferShares { acct: LP, to: lpb, shares: 400_000 });
+    borrowers(&mut r, QUOTE, &[(alice, 80_000, 0), (bob, 80_000, 6), (carol, 80_000, 20)]);
+    borrow(&mut r, dave, BASE, 60_000, 4);
+    bid(&mut r, maker, 3, 100_000);
+    bid(&mut r, maker, 10, 100_000);
+    ask(&mut r, maker, 4, 100_000);
+    r.block(3600);
+    let all = r.m.eq[LP];
+    r.act(Action::RequestRedeem { acct: LP, shares: all });
+    r.act(Action::RequestRedeem { acct: lpb, shares: 400_000 });
+    for _ in 0..70 {
+        r.block(86_400);
+        r.act(Action::Poke { acct: maker });
+    }
+    r.act(Action::ClaimRedeemed { acct: LP });
+    r.act(Action::ClaimRedeemed { acct: lpb });
+    r.finish("run-on-pool", "A run on the pool: every LP asks for everything, 5% a day", "Both holders of relay equity ask for all their shares at once; borrowers and the maker do nothing. Each step is one day: 5% of the pool leaves, pro rata, and the queue in the bottom right panel shrinks. The relay thins, utilisation rises, the rate climbs to its ceiling within five days, and the borrowers are covered one after another, some by interest and some at a daily moment when the smaller relay's bound reaches them (each cover comes before that day's shares are paid). Everyone in the queue is paid alike; shares still waiting go on taking what covers leave in the relay.")
+}
+/// The cross-check's tiny-relay attack attempted under the 5% limit, on the tenth day.
+fn attack_tiny_relay() -> String {
+    let p = Params::default();
+    let mut r = Recorder::new(Market::genesis(p, &["lp", "mallory", "carol", "mallory2"], &[[1_000_000_000; 2]; 4], 0, 1_000_000, 1_000_000));
+    let (mallory, carol, m2) = (1, 2, 3);
+    r.act(Action::Post { acct: carol, hold: QUOTE, tick: -12, amount: 600_000 });
+    borrow(&mut r, mallory, QUOTE, 400_000, 0);
+    let all = r.m.eq[LP];
+    r.act(Action::RequestRedeem { acct: LP, shares: all });
+    for _ in 0..10 {
+        r.block(86_400);
+        r.act(Action::Poke { acct: LP });
+    }
+    r.block(60);
+    r.act(Action::Trade { acct: m2, sell: QUOTE, amount: 199_500, min_out: 0 });
+    r.block(3);
+    r.act(Action::Cancel { acct: carol, hold: QUOTE, tick: -12 });
+    r.finish("attack-tiny-relay", "Attack: the tiny-relay attack tried under the 5% limit (cross-check item 1)", "Under 24 hours' notice the lp's whole request left in a day, the relay stood at 1,000 / 1,000 beside 400,000 of debt, and 90 quote moved the price a hundredfold. Here 5% leaves a day. After ten days the relay is still 60% of what it was, and the attack ALREADY pays: mallory's second account sells 199,500 quote (spot 1.0 to 1.78), carol cancels her bid, mallory is displaced and charged the moved spot, and carol pays the rest: about 141,000 to the attacker on 400,000 of debt, against 399,000 with the tiny relay. The limit scales the attack down by how far the relay has shrunk under the debt; it does not close it. Meanwhile the rate has climbed to its ceiling and mallory pays it.")
 }
 fn quiet_market() -> String {
     let mut r = market(Params::default());
@@ -262,6 +309,8 @@ fn main() {
         ("partial-drift", drift(part, "partial-drift", &mut kept_out)),
         ("band", band()),
         ("redemption", redemption()),
+        ("run-on-pool", run_on_pool()),
+        ("attack-tiny-relay", attack_tiny_relay()),
         ("quiet", quiet_market()),
         ("random-3", random(3)),
         ("random-11", random(11)),

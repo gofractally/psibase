@@ -1,35 +1,15 @@
 # setting: catch-up-off
 # property: S2-loss-at-redemption
-# found: redemption batch on base debt 54852301: sold 18245484, collateral short 1898425, debt written off 0
-# start: gen::start(params, seed 4)
-# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Off, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0 }
+# found: redemption batch on quote debt 2958925: sold 2004151, collateral short 147732, debt written off 0
+# start: gen::start(params, seed 5)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Off, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0, redeem_rule: DailyLimit, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false }
 # replay: cargo run --release --bin replay -- <this file>
-seed 4
-borrow 4 base 2821941 -126
-equity 2 7916760
-post 3 base -162 3762169
-post 2 base -145 6298036
-post 3 base -129 1889310
-post 5 base -144 9272504
-trade 5 base 33269319 1
-borrow 1 base 1991069 -128
-post 5 base -249 12724495
-borrow 3 base 3113864 -172
-borrow 5 base 4414927 -132
-trade 4 base 23543344 0
-borrow 4 base 5828850 -140
-post 1 base -195 9221856
-post 5 base -204 12869877
-post 5 base -204 11556770
-trade 4 quote 7402087 1
-equity 5 21582657
-block 100800
-post 2 base -159 8334706
-trade 5 quote 12390310 0
-trade 3 quote 637827 1
-trade 4 quote 6719649 1
-redeem 0 1147274
-equity 5 30569516
-trade 1 quote 1426330 1
+seed 5
+borrow 0 quote 2307413 -74
+borrow 3 quote 3042147 -54
+block 1728000
+trade 0 base 632969 0
+redeem 0 49258
+trade 3 base 2635182 1
 block 2419200
-trade 5 quote 1263768 0
+trade 3 base 606281 0
