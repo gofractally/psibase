@@ -680,6 +680,36 @@ fn network_authority(host: &str, account: Option<&str>) -> String {
     rest.to_ascii_lowercase()
 }
 
+/// Where a person names an app to open (on any host of the network): the
+/// window has no address bar, and this program's own pages are where one
+/// goes on from. `?app=<name>`: the window is sent to that app's address.
+/// Without: this program's page with the form and the apps checked so far.
+pub const GO: &str = "/.well-known/psibrowser-light/go";
+
+/// The form that opens an app by its name, and the apps checked so far.
+fn go_form(verified: &[(String, String)]) -> String {
+    let mut form = format!("<h2>Open an app</h2><form method=\"get\" action=\"{GO}\"><input name=\"app\" placeholder=\"an app's name, e.g. forum\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required> <button>Open</button></form>");
+    if !verified.is_empty() {
+        form.push_str("<p>Checked on this device in this run: ");
+        for (name, address) in verified {
+            form.push_str(&format!("<a href=\"{}\">{}</a> ", escape(address), escape(name)));
+        }
+        form.push_str("</p>");
+    }
+    form
+}
+
+const OWN_STYLE: &str = "body{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:48px 24px;display:flex;justify-content:center}main{max-width:34em}h1{font-size:22px;margin:0 0 12px}h2{font-size:17px;margin:24px 0 8px}p{margin:0 0 12px}small{font-size:13px;opacity:.7}code{font:14px ui-monospace,monospace}button{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid;background:none;color:inherit;cursor:pointer}input{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid;background:none;color:inherit;width:16em}a{color:inherit;margin-right:12px}";
+
+/// This program's page for [`GO`].
+pub fn go_page(verified: &[(String, String)], said: Option<&str>) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Open an app</title><style>{OWN_STYLE}</style></head><body><main>{}{}<p><small>psibrowser, light mode. An app's pages are checked on this device where the network publishes them in its files; the window's title says which it is.</small></p></main></body></html>",
+        said.map(|said| format!("<p>{}</p>", escape(said))).unwrap_or_default(),
+        go_form(verified)
+    )
+}
+
 /// How a person gets on from a refusal of code that nothing on the chain
 /// says how to check.
 #[derive(Debug, Clone, Default)]
@@ -710,16 +740,10 @@ pub fn refusal_page(what: &str, proceed: Option<&Proceed>) -> String {
             )),
             None => more.push_str(".</p>"),
         }
-        if !proceed.verified.is_empty() {
-            more.push_str("<h2>Checked on this device</h2><p>");
-            for (name, address) in &proceed.verified {
-                more.push_str(&format!("<a href=\"{}\">{}</a> ", escape(address), escape(name)));
-            }
-            more.push_str("</p>");
-        }
+        more.push_str(&go_form(&proceed.verified));
     }
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Not shown</title><style>body{{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:48px 24px;display:flex;justify-content:center}}main{{max-width:34em}}h1{{font-size:22px;margin:0 0 12px}}h2{{font-size:17px;margin:24px 0 8px}}p{{margin:0 0 12px}}small{{font-size:13px;opacity:.7}}code{{font:14px ui-monospace,monospace}}button{{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid;background:none;color:inherit;cursor:pointer}}a{{color:inherit;margin-right:12px}}</style></head><body><main><h1>This was not shown</h1><p>{}</p>{more}<p><small>psibrowser, light mode: what cannot be checked against the network is not shown.</small></p></main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Not shown</title><style>{OWN_STYLE}</style></head><body><main><h1>This was not shown</h1><p>{}</p>{more}<p><small>psibrowser, light mode: what cannot be checked against the network is not shown.</small></p></main></body></html>",
         escape(what)
     )
 }
@@ -733,8 +757,6 @@ impl Light {
     /// is noted for the title, and the page says how to see it anyway.
     fn refuse_unverified(&self, client: &mut dyn Conn, head: &Head, account: Option<&str>, whose: String, what: &str) {
         self.not_shown.lock().unwrap().insert(whose);
-        let network = network_authority(head.header("host").unwrap_or(""), account);
-        let scheme = if client.secure() { "https" } else { "http" };
         // The button is on the window's own page only (a top-level
         // navigation, by the browser's own word in a header no script can
         // set): a page of the network cannot read the token out of a
@@ -742,7 +764,7 @@ impl Light {
         let top = head.header("sec-fetch-dest").is_some_and(|dest| dest.eq_ignore_ascii_case("document")) && head.method == "GET";
         let proceed = Proceed {
             action: top.then(|| format!("{SWITCH}?token={}&to={}", self.switch_token, encode(&head.target))),
-            verified: self.verified_apps().into_iter().map(|app| (app.clone(), format!("{scheme}://{app}.{network}/"))).collect(),
+            verified: self.verified_addresses(head, client.secure(), account),
         };
         self.refuse_with(client, head, 502, what, Some(&proceed))
     }
@@ -753,14 +775,63 @@ impl Light {
         let page = head.header("accept").is_some_and(|accept| accept.contains("text/html"));
         let (content_type, body) = if page { ("text/html; charset=utf-8", refusal_page(what, proceed)) } else { ("text/plain; charset=utf-8", format!("{what}\n")) };
         let body = if head.method == "HEAD" { String::new() } else { body };
+        let policy = self.own_policy(head, client.secure());
         let _ = client.write_all(
             format!(
-                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{MARK}: refused\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{MARK}: refused\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}\r\nConnection: close\r\n\r\n{body}",
                 reason(status),
                 body.len()
             )
             .as_bytes(),
         );
+    }
+
+    /// The policy of this program's own pages: nothing runs and nothing
+    /// loads; a form goes to this host (the button) or, by [`GO`]'s
+    /// redirect, to an app of the network as the window has it.
+    fn own_policy(&self, head: &Head, secure: bool) -> String {
+        let host = head.header("host").unwrap_or("");
+        let account = account_under(host, &self.config.names).ok().flatten();
+        let network = network_authority(host, account.as_deref());
+        let scheme = if secure { "https" } else { "http" };
+        format!("default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {scheme}://*.{network}")
+    }
+
+    /// The apps shown from a proven folder in this run, each with its
+    /// address as the window that sent `head` has the network.
+    fn verified_addresses(&self, head: &Head, secure: bool, account: Option<&str>) -> Vec<(String, String)> {
+        let network = network_authority(head.header("host").unwrap_or(""), account);
+        let scheme = if secure { "https" } else { "http" };
+        self.verified_apps().into_iter().map(|app| (app.clone(), format!("{scheme}://{app}.{network}/"))).collect()
+    }
+
+    /// [`GO`]: the window is sent to the app named, or shown the form.
+    fn go(&self, client: &mut dyn Conn, head: &Head, account: Option<&str>) {
+        let policy = self.own_policy(head, client.secure());
+        let own = |client: &mut dyn Conn, status: u16, body: String| {
+            let body = if head.method == "HEAD" { String::new() } else { body };
+            let _ = client.write_all(
+                format!(
+                    "HTTP/1.1 {status} {}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n{MARK}: own\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: {policy}; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{body}",
+                    reason(status),
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        };
+        if head.method != "GET" && head.method != "HEAD" {
+            return self.refuse(client, head, 405, "This is the address of a page of this program.");
+        }
+        let verified = self.verified_addresses(head, client.secure(), account);
+        let Some(app) = query_value(&head.target, "app").and_then(decode).map(|app| app.trim().to_ascii_lowercase()) else {
+            return own(client, 200, go_page(&verified, None));
+        };
+        if app.is_empty() || app.contains('.') || chain::account_key(&app).is_err() {
+            return own(client, 200, go_page(&verified, Some(&format!("{app} is not a name an app can have."))));
+        }
+        let network = network_authority(head.header("host").unwrap_or(""), account);
+        let scheme = if client.secure() { "https" } else { "http" };
+        let _ = client.write_all(format!("HTTP/1.1 303 See Other\r\nLocation: {scheme}://{app}.{network}/\r\nContent-Length: 0\r\n{MARK}: own\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes());
     }
 
     /// The button of a refusal page ([`SWITCH`]): with this run's token,
@@ -825,8 +896,10 @@ impl Light {
             let Ok(account) = account_under(&host, &self.config.names) else {
                 return self.refuse(client, &head, 421, &format!("{host} is not an address of this network."));
             };
-            if head.target.split('?').next() == Some(SWITCH) {
-                return self.switch(client, &head);
+            match head.target.split('?').next() {
+                Some(SWITCH) => return self.switch(client, &head),
+                Some(GO) => return self.go(client, &head, account.as_deref()),
+                _ => {}
             }
             // What the app's folder has at the path, if it is a verified one.
             let mut fallback = None;
@@ -1153,9 +1226,12 @@ mod tests {
         assert!(page.contains("--show-unverified") && page.contains(&format!("<form method=\"post\" action=\"{}\">", escape(&action))));
         assert!(page.contains("Show unverified pages on the provider's word until this program is quit"));
         assert!(page.contains("<a href=\"https://forum.psinet.example/\">forum</a>"));
+        // Somewhere to go: the form that opens an app by its name.
+        assert!(page.contains(&format!("<form method=\"get\" action=\"{GO}\"><input name=\"app\"")));
+        assert!(go_page(&[], Some("<x> is not a name")).contains("&lt;x&gt; is not a name"));
         // A refusal a page fetched or framed: the option, and no button (no token).
         let framed = refusal_page("why", Some(&Proceed::default()));
-        assert!(framed.contains("--show-unverified") && !framed.contains("<form") && !framed.contains("token="));
+        assert!(framed.contains("--show-unverified") && !framed.contains("method=\"post\"") && !framed.contains("token="));
         // Any other refusal says nothing of the option.
         assert!(!refusal_page("why", None).contains("--show-unverified"));
     }

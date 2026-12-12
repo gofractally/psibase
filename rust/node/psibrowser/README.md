@@ -128,6 +128,7 @@ How a request is answered (`light/src/serve.rs`):
 | anything else (`POST`, queries, `/common/…`, an app with no proven folder) | the provider's answer, as it came, never a page, script, stylesheet or wasm (those are refused unless unverified pages are shown: `--show-unverified`, or the button of the refusal page). A redirect is passed on as a redirect only, with no body | `Psibase-Light: unverified` |
 | a refusal of code the chain gives nothing to check against | this program's page: whose pages they are, the option, the apps checked so far and, when it is the window's own page (`Sec-Fetch-Dest: document`), a button that shows unverified pages on the provider's word until the program is quit. The button posts a token of this run that no page of the network can read (a refusal a page fetched or framed has none), so the press is the person's | `Psibase-Light: refused` |
 | `POST /push_transaction` | passed to the first provider that answers, and a copy to every other | `unverified` |
+| `GET /.well-known/psibrowser-light/go` on any host of the network (View → Open App…, ⌘L; the form is on every refusal page too) | this program's page to open an app by its name (the window has no address bar), with the apps checked so far in this run; `?app=<name>` sends the window to that app's address | `Psibase-Light: own` |
 | anything that fails a check | a page of this program's that says what failed; 502 | `Psibase-Light: refused` |
 
 The window's title says `light: files verified` (on a crash-tolerant

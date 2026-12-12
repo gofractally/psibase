@@ -351,7 +351,7 @@ enum UserEvent {
 /// program's settings and asks for no sign-in (the node takes a loopback
 /// connection as its operator's).
 #[cfg(target_os = "macos")]
-fn menu_bar(proxy: tao::event_loop::EventLoopProxy<UserEvent>) -> Option<muda::Menu> {
+fn menu_bar(proxy: tao::event_loop::EventLoopProxy<UserEvent>, light_mode: bool) -> Option<muda::Menu> {
     use muda::accelerator::{Accelerator, Code, Modifiers, CMD_OR_CTRL};
     use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     let item = |id: &str, text: &str, mods: Modifiers, key: Code| {
@@ -390,6 +390,9 @@ fn menu_bar(proxy: tao::event_loop::EventLoopProxy<UserEvent>) -> Option<muda::M
         true,
         &[
             &item("home", "Home", CMD_OR_CTRL | Modifiers::SHIFT, Code::KeyH),
+            // Light mode's page to open an app by its name. (In full mode
+            // the item is there and disabled: the node has no such page.)
+            &MenuItem::with_id("open-app", "Open App…", light_mode, Some(Accelerator::new(CMD_OR_CTRL, Code::KeyL))),
             &item("back", "Back", CMD_OR_CTRL, Code::BracketLeft),
             &item("forward", "Forward", CMD_OR_CTRL, Code::BracketRight),
             &item("reload", "Reload", CMD_OR_CTRL, Code::KeyR),
@@ -865,7 +868,7 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
     };
     // Kept for as long as the window is: the menu bar is its items.
     #[cfg(target_os = "macos")]
-    let _menu = menu_bar(event_loop.create_proxy());
+    let _menu = menu_bar(event_loop.create_proxy(), light_mode);
     // The storage monitor: the reader of the node's store, and the
     // monitor's window while it is open (monitor.rs).
     let mut store: Option<psinode_storage::HealthReader> = None;
@@ -1053,6 +1056,11 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
                 }
                 "home" if light.is_some() => {
                     let _ = webview.load_url(&start);
+                }
+                // Light mode's own page to open an app by its name (the
+                // window has no address bar).
+                "open-app" if light.is_some() => {
+                    let _ = webview.load_url(&format!("{}{}", start.trim_end_matches('/'), psibrowser_light::serve::GO));
                 }
                 "back" if live => {
                     let _ = webview.go_back();
