@@ -637,7 +637,18 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
          // (a set of a checkpoint the thread finished after the slot was given)
          if (attested && attested->second.through > expected + 8)
             break;
-         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+         // The node reads the slot after each block and never waits for
+         // the thread, and it commits once to each checkpoint it sees
+         // there. A thread that is two checkpoints behind when a block is
+         // made shows the node the later one only, and the count of the
+         // node's commits below would then be the load of the machine. So
+         // the test's clock waits for the thread (real time) before the
+         // next block: the node sees each checkpoint's set.
+         REQUIRE(waitFor([&]
+                         {
+                            auto last = thread.slot->last();
+                            return last && last->first >= lastCheckpoint();
+                         }));
       }
       REQUIRE(attested.has_value());
       const auto [block, set] = *attested;
