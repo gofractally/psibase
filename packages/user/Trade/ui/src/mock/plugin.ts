@@ -5,7 +5,8 @@
 // bundle.
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import { earnedOf, priceKey, remainingOf } from "../lib/num";
+import { MOST_CLAIMS, type Need, claimsFor, staleRefusal } from "../lib/funds";
+import { ceilDiv, earnedOf, priceKey, remainingOf } from "../lib/num";
 import type { Delta, Entered, Events, Level, Methods, Mine, Order, TokenInfo, TradePlugin } from "../lib/plugin";
 import { MockService, type ServiceEvent, audience } from "./service";
 
@@ -51,6 +52,14 @@ export class MockPlugin implements TradePlugin {
     /** How many times the wallet's plugin was asked anything, and how many of them for a visitor. */
     walletReads = { all: 0, visitor: 0 };
     private over = false;
+    /** The stored balances, as the plugin holds them (from `mine` and `balanceChanged`). */
+    private balances = new Map<number, string>();
+    /** The events are not heard for now: what the plugin holds is a moment old (the same account acts on another device). */
+    deaf = false;
+    /** False: as under a service that settles what an action needs by itself: nothing is put in front. */
+    front = true;
+    /** For the tests: the claims put in front of the last spending action, and how often the orders were read again after a stale refusal. */
+    sent = { claims: [] as number[], rereads: 0 };
     /** As against a build from before Amendment 12: a listed trade and a history entry have no `time`. */
     noTime = false;
     /** As a host that says a block's time on the block's notice, after the block's events (false: a host that says none). */
@@ -66,6 +75,7 @@ export class MockPlugin implements TradePlugin {
 
     // ---- the fold: the twin of client-plugin/src/fold.rs ----
     private message(block: number, all: ServiceEvent[]) {
+        if (this.deaf) return;
         const delta = emptyDelta(block);
         const touchedGens: string[] = [];
         const touchedOrders = new Set<number>();
@@ -108,6 +118,7 @@ export class MockPlugin implements TradePlugin {
                     if (e.market === this.market) delta.trades.push({ market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block, time: 0 });
                     break;
                 case "balanceChanged":
+                    if (this.ownLoaded) this.balances.set(e.token, `${e.amount}`);
                     if (this.ownLoaded) delta.balances.push({ token: e.token, amount: `${e.amount}` });
                     break;
                 case "poolShareChanged":
@@ -238,6 +249,65 @@ export class MockPlugin implements TradePlugin {
         for (const handler of this.sessionHandlers) handler(this.state());
     }
 
+    private readMine(market: number): Mine {
+        const s = this.service;
+        const user = this.user;
+        const me = s.me(user, user);
+        this.orders.clear();
+        this.byGen.clear();
+        this.ownLoaded = true;
+        const orders = me.orders(market, 100);
+        for (const { node } of orders.edges) {
+            this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken), saidClosed: !node.open });
+        }
+        // (An order's `page` is answered by a build with Amendment 15: it settles what an action needs by itself, and nothing is put in front.)
+        this.front = !orders.edges.some(({ node }) => "page" in node) && !s.collects;
+        const balances = me.balances(100).edges.map((e) => e.node);
+        this.balances = new Map(balances.map((b) => [b.token, b.amount]));
+        return {
+            block: s.block,
+            user,
+            market,
+            balances,
+            shares: me.poolShares(100).edges.map((e) => e.node),
+            orders: [...this.orders.values()].map((h) => this.row(h)),
+            more_orders: orders.pageInfo.hasNextPage,
+            tokens: this.learn(TOKENS.map((t) => t.id)),
+        };
+    }
+    /**
+     * A transaction made from what is held of the account's orders (the twin of the plugin's `submit_from_orders`):
+     * refused as stale, the orders are read again and it is made and sent ONCE more; the page is told to read again.
+     */
+    private fromOrders(used: boolean, send: () => void) {
+        try {
+            send();
+        } catch (e) {
+            if (!used || !staleRefusal(e instanceof Error ? e.message : String(e))) throw e;
+            this.sent.rereads += 1;
+            this.deaf = false;
+            this.readMine(this.market);
+            try {
+                send();
+            } finally {
+                this.emit("reset", {});
+            }
+        }
+    }
+    /** An action that spends tokens, with the claims in front that make the one balance spendable: one transaction. */
+    private spend(needs: Need[], action: () => void) {
+        const s = this.service;
+        const claims = () => (this.front ? claimsFor(needs, this.balances, [...this.orders.values()].map((h) => this.row(h)), new Map(s.markets.map((m) => [m.id, m]))) : []);
+        const used = claims().length > 0;
+        this.fromOrders(used, () => {
+            const front = claims();
+            this.sent.claims = front;
+            s.transaction(() => {
+                for (const id of front) s.claim(this.user, id);
+                action();
+            });
+        });
+    }
     private levelsOf(market: number, side: number, after?: string) {
         const answer = this.service.public.levels(market, side, 50, after);
         this.service.requests.public++;
@@ -291,28 +361,9 @@ export class MockPlugin implements TradePlugin {
             }
             case "token":
                 return answer(this.learn([a.id as number])[0]);
-            case "mine": {
-                const user = signed();
-                const me = s.me(user, user);
-                const market = a.market as number;
-                this.orders.clear();
-                this.byGen.clear();
-                this.ownLoaded = true;
-                const orders = me.orders(market, 100);
-                for (const { node } of orders.edges) {
-                    this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken), saidClosed: !node.open });
-                }
-                return answer({
-                    block: s.block,
-                    user,
-                    market,
-                    balances: me.balances(100).edges.map((e) => e.node),
-                    shares: me.poolShares(100).edges.map((e) => e.node),
-                    orders: [...this.orders.values()].map((h) => this.row(h)),
-                    more_orders: orders.pageInfo.hasNextPage,
-                    tokens: TOKENS,
-                } satisfies Mine);
-            }
+            case "mine":
+                signed();
+                return answer(this.readMine(a.market as number));
             case "more_orders":
                 return answer({ orders: [], more: false });
             case "history": {
@@ -337,29 +388,53 @@ export class MockPlugin implements TradePlugin {
                 s.deposit(signed(), a.token, BigInt(a.amount));
                 return done();
             case "withdraw":
-                s.withdraw(signed(), a.token, BigInt(a.amount));
+                this.spend([[a.token, BigInt(a.amount)]], () => s.withdraw(signed(), a.token, BigInt(a.amount)));
                 return done();
             case "create":
                 s.create(signed(), a.base, a.quote, BigInt(a.x0), BigInt(a.y0));
                 return done();
-            case "join":
-                s.join(signed(), a.market, BigInt(a.shares));
+            case "join": {
+                const m = s.markets[(a.market as number) - 1];
+                const shares = BigInt(a.shares);
+                const part = (v: bigint) => (m && m.t > 0n ? ceilDiv(v * shares, m.t) : 0n);
+                this.spend(m ? [[m.base, part(m.x) + part(m.fx)], [m.quote, part(m.y) + part(m.fy)]] : [], () => s.join(signed(), a.market, shares));
                 return done();
+            }
             case "leave":
                 s.leave(signed(), a.market, BigInt(a.shares));
                 return done();
-            case "place":
-                s.place(signed(), a.market, a.side, a.m, a.x, BigInt(a.amount));
+            case "place": {
+                const m = s.markets[(a.market as number) - 1];
+                this.spend(m ? [[(a.side as number) === 0 ? m.quote : m.base, BigInt(a.amount)]] : [], () => s.place(signed(), a.market, a.side, a.m, a.x, BigInt(a.amount)));
                 return done();
+            }
+            case "cancel_all": {
+                signed();
+                const before = this.orders.size;
+                const ids = () => [...this.orders.keys()].sort((x, y) => x - y).slice(0, MOST_CLAIMS);
+                if (before === 0) return answer({ block: s.block, cancelled: 0, left: 0 });
+                if (!this.front) {
+                    // Amendment 15, P6: the service's own action.
+                    s.cancelAll(this.user, this.market);
+                    return answer({ block: s.block, cancelled: before, left: 0 });
+                }
+                const sent = ids().length;
+                this.fromOrders(true, () => s.transaction(() => ids().forEach((id) => s.cancel(this.user, id))));
+                return answer({ block: s.block, cancelled: sent, left: before - sent });
+            }
             case "cancel":
                 s.cancel(signed(), a.order);
                 return done();
             case "claim":
                 s.claim(signed(), a.order);
                 return done();
-            case "take":
-                s.take(signed(), a.market, a.side, BigInt(a.amount), a.limit_m ? { m: a.limit_m, x: a.limit_x } : null, a.rest);
+            case "take": {
+                const m = s.markets[(a.market as number) - 1];
+                const amount = BigInt(a.amount);
+                const need: Need[] = !m ? [] : (a.side as number) === 1 ? [[m.base, amount + amount / 1000n + 1n]] : [[m.quote, null]];
+                this.spend(need, () => s.take(signed(), a.market, a.side, amount, a.limit_m ? { m: a.limit_m, x: a.limit_x } : null, a.rest));
                 return done();
+            }
         }
         throw new Error(`no such method: ${method}`);
     }

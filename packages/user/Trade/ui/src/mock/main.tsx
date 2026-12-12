@@ -30,6 +30,8 @@ export const start = (root: Root) => {
     plugin.user = params.get("user") ?? "";
     plugin.walletAsksOnce = params.has("wallet-asks");
     // (`?gate`: a network that lets nobody in unidentified; `?as-before`: the plugin as it was before the visitor's fault was mended.)
+    // (`?no-collect`: a build of the service from before Amendment 15: the plugin's claims go in front, out of sight.)
+    plugin.service.collects = !params.has("no-collect");
     plugin.gate = params.has("gate");
     plugin.asksWalletForVisitor = params.has("as-before");
     plugin.noTime = params.has("no-time");

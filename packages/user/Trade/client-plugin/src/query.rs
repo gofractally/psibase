@@ -30,8 +30,20 @@ thread_local! {
     pub static ORDER_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+thread_local! {
+    /// False once a service refused `page` in an order (a build from before Amendment 15, P9).
+    pub static ORDER_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
 fn order_fields() -> String {
-    if ORDER_OPEN.with(|o| o.get()) { format!("{ORDER_BEFORE_G3} open") } else { ORDER_BEFORE_G3.to_string() }
+    let mut fields = ORDER_BEFORE_G3.to_string();
+    if ORDER_OPEN.with(|o| o.get()) {
+        fields.push_str(" open");
+    }
+    if ORDER_PAGE.with(|p| p.get()) {
+        fields.push_str(" page");
+    }
+    fields
 }
 const ACTIVITY_BEFORE_D1: &str = "market kind token amount base quote fee order";
 

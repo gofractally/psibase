@@ -54,6 +54,8 @@ export type Methods = {
     leave: { args: { market: number; shares: string }; result: Receipt };
     place: { args: { market: number; side: number; m: number; x: number; amount: string }; result: Receipt };
     cancel: { args: { order: number }; result: Receipt };
+    /** The account's orders in the open market, oldest first, at most 16 a transaction; `left` not 0: call again. */
+    cancel_all: { args: Record<string, never>; result: { block: number; cancelled: number; left: number } };
     claim: { args: { order: number }; result: Receipt };
     take: { args: { market: number; side: number; amount: string; limit_m: number; limit_x: number; rest: boolean }; result: Receipt };
 };

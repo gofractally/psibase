@@ -31,7 +31,9 @@ export const audience = (e: ServiceEvent): string | null => ("account" in e ? e.
 
 type Gen = { g: number; r: bigint; s: bigint; acc: bigint; open: boolean };
 type LevelState = { market: number; side: number; m: number; x: number; gens: Gen[] };
-type OrderState = { id: number; owner: string; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint };
+type OrderState = { id: number; owner: string; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint; /** Amendment 15, P1: the page of its account it is in, 0 to 7. */ page: number };
+export const PAGE_ORDERS = 32;
+export const MAX_ORDERS = 256;
 type MarketState = { id: number; base: number; quote: number; x: bigint; y: bigint; t: bigint; fx: bigint; fy: bigint; pool: Map<string, bigint>; levels: [Map<number, LevelState>, Map<number, LevelState>] };
 
 /** Amendment 7, G1: a bid level can buy only if what its quote buys is worth at least one quote atom. */
@@ -126,15 +128,89 @@ export class MockService {
         return found;
     }
 
+    // ---- Amendment 15 with its note 1: the exchange collects by itself ----
+    /** False: a build from before Amendment 15 (no collect, no `cancelAll`, no `page`; a claim that pays nothing is refused). */
+    collects = true;
+    /** M1: an account's turn, a page number. */
+    private turn = new Map<string, number>();
+    /** The orders this action's collect removed, with their market (M4). */
+    private removedHere = new Map<number, number>();
+    private pageOf(account: string, page: number): OrderState[] {
+        return [...this.orders.values()].filter((o) => o.owner === account && o.page === page).sort((a, b) => a.id - b.id);
+    }
+    /** P1: the lowest-numbered page of the account with room; -1: all eight are full. */
+    private roomIn(account: string): number {
+        for (let page = 0; page < MAX_ORDERS / PAGE_ORDERS; page++) if (this.pageOf(account, page).length < PAGE_ORDERS) return page;
+        return -1;
+    }
+    /** P2: every order of the page settled as a claim settles one. */
+    private settle(o: OrderState) {
+        const m = this.markets[o.market - 1];
+        const { gen, remaining, claimable } = this.figures(o);
+        const [offered, other] = o.side === 0 ? [m.quote, m.base] : [m.base, m.quote];
+        if (claimable === 0n && gen.open) return;
+        this.move(o.owner, other, claimable);
+        o.taken += claimable;
+        if (!gen.open) {
+            this.move(o.owner, offered, remaining);
+            this.removedHere.set(o.id, o.market);
+            this.gone(o);
+        } else {
+            this.out.push({ name: "orderChanged", account: o.owner, order: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s, acc0: o.acc0, taken: o.taken, open: true });
+        }
+    }
+    /** M1: collects the account's next page not yet collected in this action. False: none is left. */
+    private collectNext(account: string, done: Set<number>): boolean {
+        const pages = MAX_ORDERS / PAGE_ORDERS;
+        const turn = this.turn.get(account) ?? 0;
+        for (let step = 0; step < pages; step++) {
+            const page = (turn + step) % pages;
+            if (done.has(page)) continue;
+            const orders = this.pageOf(account, page);
+            if (orders.length === 0) continue;
+            done.add(page);
+            for (const o of orders) this.settle(o);
+            this.turn.set(account, (page + 1) % pages);
+            return true;
+        }
+        return false;
+    }
+    /** How many pages each action collected, newest last (for the tests). */
+    collected: number[] = [];
+
     /** Runs one action: all of it or nothing; its events go out as one block. */
-    private run<T>(account: string, body: () => T): T {
+    private run<T>(account: string, body: () => T, collecting = true): T {
         const snapshot = this.snapshot();
+        const turns = new Map(this.turn);
         this.out = [];
         this.touchedLevels.clear();
         this.touchedPools.clear();
         this.before.clear();
+        this.removedHere.clear();
         try {
-            const result = body();
+            // M2: the minimum, one page, before anything else. P3 with M3: where the action would be short (or,
+            // P4, would find no room for a new order), the next page, and the action again; refused only when
+            // no page is left.
+            const done = new Set<number>();
+            const collect = this.collects && collecting;
+            if (collect) this.collectNext(account, done);
+            let result: T;
+            for (;;) {
+                const mid = this.snapshot();
+                const said = this.out.length;
+                try {
+                    result = body();
+                    break;
+                } catch (e) {
+                    if (!collect || !(e instanceof Refused) || (e.message !== "insufficient balance" && e.message !== "too many orders")) throw e;
+                    this.restore(mid);
+                    this.out.length = said;
+                    this.touchedLevels.clear();
+                    this.touchedPools.clear();
+                    if (!this.collectNext(account, done)) throw e;
+                }
+            }
+            this.collected.push(done.size);
             for (const id of this.touchedPools) {
                 const m = this.markets[id - 1];
                 this.out.push({ name: "poolChanged", market: id, poolBase: m.x, poolQuote: m.y, shares: m.t, feeBase: m.fx, feeQuote: m.fy });
@@ -166,10 +242,36 @@ export class MockService {
             return result;
         } catch (e) {
             this.restore(snapshot);
-            void account;
+            this.turn = turns;
             throw e instanceof Refused ? new Error(e.message) : e;
         }
     }
+    /**
+     * Several actions as ONE transaction: all of them or none. (Each action is still a block of its own here; none
+     * of them is told to anybody unless all were applied.)
+     */
+    transaction(body: () => void) {
+        const before = { state: this.snapshot(), block: this.block, log: [...this.log], trades: new Map(this.trades), history: new Map(this.history) };
+        const told = this.listeners;
+        const queue: [number, ServiceEvent[], number][] = [];
+        this.listeners = [(block, events, time) => void queue.push([block, events, time])];
+        try {
+            body();
+        } catch (e) {
+            this.restore(before.state);
+            this.block = before.block;
+            this.log = before.log;
+            this.trades = before.trades;
+            this.history = before.history;
+            throw e;
+        } finally {
+            this.listeners = told;
+        }
+        this.transactions.push(queue.length);
+        for (const [block, events, time] of queue) for (const listener of told) listener(block, events, time);
+    }
+    /** How many actions each transaction made with `transaction` had. */
+    transactions: number[] = [];
     private snapshot() {
         return {
             wallet: new Map([...this.wallet].map(([k, v]) => [k, new Map(v)] as const)),
@@ -303,7 +405,10 @@ export class MockService {
         gen.s += s;
         this.move(sender, offered, -amount);
         const id = this.nextOrder++;
-        this.orders.set(id, { id, owner: sender, market: m.id, side, m: p.m, x: p.x, generation: gen.g, s, acc0: gen.acc, taken: 0n });
+        // P1, P4: into the lowest page with room; none: refused (after the pages were collected: see `run`).
+        const page = this.roomIn(sender);
+        if (page < 0) refuse("too many orders");
+        this.orders.set(id, { id, owner: sender, market: m.id, side, m: p.m, x: p.x, generation: gen.g, s, acc0: gen.acc, taken: 0n, page });
         this.touchLevel(level, gen);
         this.out.push({ name: "orderChanged", account: sender, order: id, market: m.id, side, m: p.m, x: p.x, generation: gen.g, shares: s, acc0: gen.acc, taken: 0n, open: true });
         return id;
@@ -327,10 +432,39 @@ export class MockService {
         this.orders.delete(o.id);
         this.out.push({ name: "orderChanged", account: o.owner, order: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s, acc0: o.acc0, taken: o.taken, open: false });
     }
+    /** M4: a cancel or claim of an order this very action's collect removed: an entry with amounts 0, no error. */
+    private settledHere(sender: string, order: number, kind: number): boolean {
+        const market = this.removedHere.get(order);
+        if (market === undefined) return false;
+        this.activity(sender, market, kind, { order });
+        return true;
+    }
     cancel(sender: string, order: number) {
         this.run(sender, () => {
+            if (this.settledHere(sender, order, KIND.cancel)) return;
             const o = this.orders.get(order) ?? refuse("no order");
-            if (o.owner !== sender) refuse("not owner");
+            // (P5: an id that is not in the sender's own pages is `no order`; a build from before says `not owner`.)
+            if (o.owner !== sender) refuse(this.collects ? "no order" : "not owner");
+            this.cancelOne(sender, o);
+        });
+    }
+    /** P6: every order of the sender in a market (0: in all), page by page, in order of id, each as `cancel`. */
+    cancelAll(sender: string, market: number) {
+        if (!this.collects) throw new Error("no such action: cancelAll");
+        this.run(
+            sender,
+            () => {
+                if (market !== 0) this.market(market);
+                const mine = [...this.orders.values()].filter((o) => o.owner === sender && (market === 0 || o.market === market)).sort((a, b) => a.page - b.page || a.id - b.id);
+                if (mine.length === 0) refuse("nothing done");
+                for (const o of mine) this.cancelOne(sender, o);
+            },
+            false,
+        );
+    }
+    private cancelOne(sender: string, o: OrderState) {
+        {
+            const order = o.id;
             const m = this.markets[o.market - 1];
             const { level, gen, remaining, claimable } = this.figures(o);
             const [offered, other] = o.side === 0 ? [m.quote, m.base] : [m.base, m.quote];
@@ -345,15 +479,17 @@ export class MockService {
             }
             this.gone(o);
             this.activity(sender, o.market, KIND.cancel, o.side === 0 ? { quote: remaining, base: claimable, order } : { base: remaining, quote: claimable, order });
-        });
+        }
     }
     claim(sender: string, order: number) {
         this.run(sender, () => {
+            if (this.settledHere(sender, order, KIND.claim)) return;
             const o = this.orders.get(order) ?? refuse("no order");
-            if (o.owner !== sender) refuse("not owner");
+            if (o.owner !== sender) refuse(this.collects ? "no order" : "not owner");
             const m = this.markets[o.market - 1];
             const { gen, remaining, claimable } = this.figures(o);
-            if (claimable === 0n && gen.open) refuse("nothing done");
+            // (P5: under Amendment 15 a claim succeeds whether or not anything was paid.)
+            if (claimable === 0n && gen.open && !this.collects) refuse("nothing done");
             const [offered, other] = o.side === 0 ? [m.quote, m.base] : [m.base, m.quote];
             this.move(sender, other, claimable);
             o.taken += claimable;
@@ -590,7 +726,7 @@ export class MockService {
             orders: (market: number, first: number, after?: string | null) =>
                 page([...this.orders.values()].filter((o) => o.owner === user && o.market === market).sort((a, b) => a.id - b.id).map((o) => {
                     const { gen, remaining, claimable } = this.figures(o);
-                    return { open: gen.open, id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
+                    return { ...(this.collects ? { page: o.page } : {}), open: gen.open, id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
                 }), first, after),
             history: (market: number, first: number, after?: string | null) =>
                 page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map((e) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order, time: this.timeOf(e) } : null)), first, after),

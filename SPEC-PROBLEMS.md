@@ -374,3 +374,44 @@ already takes a `Delta.time` that comes with the trades. A `QueryResult.time` (s
    page folded from an event was the same, figure for figure, as the service's answer after it (the
    walk's "charts" step). The moment `Update` carries the block's time, the store's `clock()` for a
    trade becomes that time and the check after a boundary goes away.
+
+## P20. Amendment 15: how the plugin knows a build collects by itself, and what the page shows meanwhile
+
+P9 says "the plugin's claims-in-front go the day a build has P3 (it asks the build once)"; the text names no
+question to ask. CHOSEN (the C++ side should answer alike): **the field `page` of an `Order` (P9)**. The
+account's first read is `me(user) { ... orders(market, first) { ... open page } }`. A build that ANSWERS it has
+Amendment 15 as a whole (P3's collect and `cancelAll` came with `page`); a build that refuses the field ("Cannot
+query field page ...") has not, and is asked once more without it, exactly as for `open` (Amendment 7) and `time`
+(Amendment 12). It costs no request of its own and no action of the user's, and it is asked before the first
+action can be sent. So: A BUILD MUST NOT ANSWER `page` BEFORE IT HAS P3 AND `cancelAll`, and must answer it from
+the day it has them. (If the author would rather have an explicit word, `public { rules { maxOrders pageOrders } }`
+would do, and would also give the page the 256 and 32 it now has as constants.)
+
+What the plugin does by that answer (`client-plugin/src/fold.rs`, `State::collects`):
+- `page` answered: NOTHING is put in front of any action; "Cancel all orders" is the one action
+  `cancelAll(market)` with the open market's id (P6). The plugin never sends `claim`.
+- `page` refused (a build from before): the stopgap, out of sight: `claim` actions of the account's own orders in
+  front of `place`, `take`, `withdraw`, `join`, in the same transaction, only where the stored balance does not
+  cover the action: the orders that pay the token needed (proceeds, or what comes back from a closed generation),
+  the one that pays most first, until covered, AT MOST 16; a refusal `nothing done` or `no order` (the same account
+  settled the order from another device a moment before) makes the plugin read the orders again and send ONCE
+  more. "Cancel all orders" is then the `cancel`s themselves, 16 to a transaction, repeated by the page until none
+  is left. This path is deleted when both builds have Amendment 15.
+
+Points the text leaves open for the page (the nearest reading is built):
+1. THE ONE BALANCE COUNTS THE OPEN MARKET'S ORDERS ONLY. `orders` is asked per market (W2); P1 puts an account's
+   orders of ALL markets in its pages and P3 collects them all. So an account with filled orders in another market
+   can spend more than the page shows (never less: the figure is a floor). To show the true figure the page needs
+   the account's orders of every market in one read: `F2-PROPOSALS.md` S1 (`orders(market: 0)`). Likewise "Cancel
+   all orders" is offered for the open market (`cancelAll(market)`), and `cancelAll(0)` waits for a view that
+   lists the orders of all markets (group J).
+2. "Near the cap": the count shown ("n of 256 orders", from 240) is of the orders the page holds, the open
+   market's. With orders in several markets the page cannot know the account's total: same remedy (S1).
+3. A take whose rest was not placed (note 2, point 66): the page is not told (P17: an action's return value does
+   not reach the page). It says "Bought/Sold. What was filled is in your balance; anything left over was not
+   charged", which is true of that case too; the exact figures are in the `activity` entry.
+4. An order's status word: `open` (nothing filled), `partly filled`, `filled` (nothing left), and `ended` for an
+   order whose generation is closed with something left (the row then says "returned" for what is left, since the
+   one balance already counts it). "Cancelled" is never shown on a row: a cancelled order is not listed; the
+   history has the entry.
+

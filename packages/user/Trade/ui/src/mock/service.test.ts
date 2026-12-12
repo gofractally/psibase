@@ -70,8 +70,11 @@ describe("the mock service gives the text's pinned numbers", () => {
         expect(() => s.take("bob", 1, 0, 0n, null, false)).toThrow("zero amount");
         expect(() => s.leave("bob", 1, 5n)).toThrow("insufficient shares");
         const id = s.place("bob", 1, 0, 799, -3, 1_000_000n);
-        expect(() => s.cancel("carol", id)).toThrow("not owner");
+        expect(() => s.cancel("carol", id)).toThrow("no order"); // (Amendment 15, P5: `not owner` is withdrawn)
+        // (Amendment 15, P5: a claim succeeds whether or not anything was paid; a build from before refuses it.)
+        s.collects = false;
         expect(() => s.claim("bob", id)).toThrow("nothing done");
+        s.collects = true;
         expect(() => s.me("bob", "alice")).toThrow();
         expect(events.length).toBe(count + 4);
     });
