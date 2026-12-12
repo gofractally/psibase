@@ -14,6 +14,5 @@ sha2 = "0.10"
 # The same crate and version as `rust/psibase` has (this file is also built there by path).
 brotli = "7.0.0"
 psio.workspace = true
-
-[dev-dependencies]
+# A site's policies for single paths are a JSON file of the folder (`site_policy`).
 serde_json.workspace = true

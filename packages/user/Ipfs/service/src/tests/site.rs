@@ -198,6 +198,35 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     assert_eq!(header(&reply, "Content-Security-Policy"), default.replace("{{root}}", HOST));
     assert_eq!(header(&reply, "Set-Cookie"), "");
 
+    // A POLICY FOR ONE PATH (`_csp-paths`: what `sites` calls setCsp(path)). The path is that of the FILE sent:
+    // the index page's is `/index.html` at `/`, at `/index.html`, and where it is the single page of a route.
+    put(&chain, alice, "/site/_csp", b"default-src 'self'; frame-ancestors 'none'");
+    put(&chain, alice, "/site/_csp-paths", br#"{ "/index.html": "default-src 'self' {{root}}; frame-ancestors 'self'", "/docs/": "default-src 'none'", "/docs/index.html": "default-src 'self'; img-src *" }"#);
+    chain.finish_block();
+    let policy_of = |target: &str| header(&get(&chain, "alice", target), "Content-Security-Policy");
+    for target in ["/", "/index.html", "/route", "/a/b/c"] {
+        assert_eq!(policy_of(target), "default-src 'self' psibase.io; frame-ancestors 'self'", "{target}");
+    }
+    assert_eq!(policy_of("/docs/"), "default-src 'self'; img-src *", "a path's own entry before its folder's");
+    assert_eq!(policy_of("/docs/none.css"), "default-src 'none'", "the folder's entry, on its not-found too");
+    for target in ["/css/site.css", "/img/logo.png", "/nothing.js"] {
+        assert_eq!(policy_of(target), "default-src 'self'; frame-ancestors 'none'", "{target}: the site's");
+    }
+    // The setting is not a page of the site, and is part of its version.
+    assert_eq!(get(&chain, "alice", "/_csp-paths").body, files[0].1, "the single page, as for any path that names no page: never the file");
+    // ONE THAT CANNOT BE READ CLOSES THE SITE: no page gets a policy its developer did not choose for it.
+    for bad in [&b"{ \"/index.html\": 3 }"[..], b"default-src 'self'", br#"{ "index.html": "default-src 'self'" }"#] {
+        put(&chain, alice, "/site/_csp-paths", bad);
+        chain.finish_block();
+        for target in ["/", "/css/site.css", "/nothing.js"] {
+            assert_eq!(policy_of(target), "default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';", "{target}");
+        }
+    }
+    Wrapper::push_from(&chain, alice).unpin("/site/_csp-paths".into()).get()?;
+    Wrapper::push_from(&chain, alice).unpin("/site/_csp".into()).get()?;
+    chain.finish_block();
+    assert_eq!(policy_of("/"), default.replace("{{root}}", HOST));
+
     // WHAT `sites` HAS COMES FIRST, path by path: nothing that was served before changes.
     sites::Wrapper::push_from(&chain, alice).storeSys("/index.html".into(), "text/html".into(), None, b"<p>from sites</p>".to_vec().into()).get()?;
     chain.finish_block();
