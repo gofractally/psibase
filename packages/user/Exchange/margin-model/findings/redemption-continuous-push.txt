@@ -1,0 +1,13 @@
+A PUSHED PRICE WHILE THE QUEUE IS PAID, CONTINUOUS REDEMPTION. Relay 100,000,000 / 100,000,000; the redeemer has 50,000,000 shares pending; the lp (49,999,000) stays. The pusher sells 41,500,000 quote (spot 1.0 to 2.0), holds it for 24 hours and sells back. Differences against the same day with no push, at 1 quote per base. Daily moment for comparison (a push one second before the moment): outsider -676,904, redeemer +607,531.
+  | payout every | who pushes | arbitrageur | pusher | redeemer | lp who stays | arbitrageur | pusher per block held |
+  |---|---|---|---|---|---|---|---|
+  | 600 s (r3-default) | an outsider | none | -661168 | +591715 | +87 | +0 | -4591 |
+  | 600 s (r3-default) | the redeemer itself | none | -69453 | (the pusher) | +87 | +0 | -482 |
+  | 600 s (r3-default) | an outsider | after every block's payout | -1710158883 | +591733 | +104 | +1699640219 | -11876103 |
+  | 600 s (r3-default) | the redeemer itself | after every block's payout | -1709567150 | (the pusher) | +104 | +1699640219 | -11871994 |
+  | 60 s (redeem-slice-60) | an outsider | none | -661386 | +591060 | +829 | +0 | -459 |
+  | 60 s (redeem-slice-60) | the redeemer itself | none | -70326 | (the pusher) | +829 | +0 | -48 |
+  | 60 s (redeem-slice-60) | an outsider | after every block's payout | -17099059449 | +591258 | +1031 | +16999202028 | -11874346 |
+  | 60 s (redeem-slice-60) | the redeemer itself | after every block's payout | -17098468191 | (the pusher) | +1031 | +16999202028 | -11873936 |
+  A payout is made in both reserves at the ratio of the block before. A bundle taken at a pushed ratio is worth more at the true price, and the pusher pays it when it trades back, as at the daily moment; with the push held all day the whole day's 4.9% is paid at the pushed ratio, so the transfer is the daily figure, no larger. An arbitrageur does not protect the pool here: the payout is made by the block's FIRST action, before that action's own trade, so it sees the price the last action of the block before left. The arbitrageur takes the push back every block and the pusher pays that too. Nobody gains by pushing; a redeemer who pushes gets its own money back less the fees and the arbitrage.
+  A deposit that nets pending shares is one action at the share value of that moment, as before: redemption-moment.txt, section 2 (the depositor who pushes first overpays).

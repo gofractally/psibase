@@ -1,0 +1,159 @@
+A RUN ON THE POOL UNDER CONTINUOUS REDEMPTION (rules r3 otherwise): 5% of the shares per 24 hours, a payout every 600 s. Same start as redemption-run.txt. PRO RATA: every pending request is filled by the same fraction in each slice. FIRST-COME: the oldest request is paid whole before the next gets anything.
+
+r3-default, CASE 1: everyone asks on day 0 (in the order lp, lp-b, lp-c, lp-d); borrowers and makers stay.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 99999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 95121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 90481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 77875698 | 3993534 | 2.0000 | 24630120 | 0.316 | 500.0 | - | 0.0000 / 0.0000 / 0.0218 |
+  | 10 | 60647800 | 60646800 | 3110033 | 2.0000 | 26376144 | 0.435 | 500.0 | - | 0.0957 / 0.0957 / 0.0225 |
+  | 15 | 47230504 | 47229504 | 2421991 | 2.0000 | 28245944 | 0.598 | 500.0 | - | 0.3125 / 0.3125 / 0.0231 |
+  | 16 | 44261141 | 44925655 | 2303849 | 2.0001 | 19090346 | 0.431 | 500.0 | 9437788 quote (interest)  | 0.0000 / 0.2501 / 0.0371 |
+  | 18 | 38677846 | 40649613 | 2084572 | 2.0012 | 9810287 | 0.254 | 500.0 | 9746481 quote (interest)  | 0.0000 / 0.0617 |
+  | 20 | 34996687 | 36780557 | 1886166 | 2.0024 | 10082765 | 0.288 | 500.0 | - | 0.7049 / 0.0639 |
+  | 24 | 21419035 | 30112146 | 1544209 | 2.1147 | 0 | 0.000 | 146.0 | 10509450 quote (interest)  | 0.0000 |
+  | 30 | 15867154 | 22306205 | 1143918 | 2.1171 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 34 | 17861801 | 18261960 | 936529 | 2.0522 | 0 | 0.000 | 0.5 | 7202241 base (redemption)  | 0.0000 |
+  | 45 | 10304990 | 10534805 | 540279 | 2.0004 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 60 | 4867851 | 4975114 | 255176 | 2.0004 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 90 | 1087015 | 1109032 | 56923 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 120 | 243485 | 246617 | 12698 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 130 | 148104 | 149174 | 7701 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+    day 16: 9437788 quote of debt covered (interest), 1 level(s); cost above the spot before the step 285101, paid by the covered; short 0.
+    day 18: 9746481 quote of debt covered (interest), 1 level(s); cost above the spot before the step 588575, paid by the covered; short 0.
+    day 24: 10509450 quote of debt covered (interest), 1 level(s); cost above the spot before the step 2847984, paid by the covered; short 0.
+    day 34: 7202241 base of debt covered (redemption), 1 level(s); cost above the spot before the step 1371298, paid by the covered; short 0.
+  After 130 days: relay 155149 / 148104; debt covered in all 36895960 (of it because of the debt limit alone 0), 5092958 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 0; dave 0 base. Per share held at the start (fair value 2.0000): lp 2.0154 (asked day 0), lp-b 2.0154 (day 0), lp-c 2.0154 (day 0), lp-d 2.0154 (day 0). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 770992 base, 2783011 quote; losses carried by relay equity: 0 / 0.
+  The maker's cancel, cost over the order's size, by span of days (least / median / most over the orders and days; refusals apart): days 0-19: 0.0000 / 0.0225 / 0.4634; days 20-39: 0.0000 / 0.0000 / 0.9751; days 40-59: 0.0000 / 0.0000 / 0.0000; days 60-79: 0.0000 / 0.0000 / 0.0000; days 80-99: 0.0000 / 0.0000 / 0.0000; days 100-119: 0.0000 / 0.0000 / 0.0000; days 120-139: 0.0000 / 0.0000 / 0.0000;
+
+r3-default, EARLY OR LATE, borrowers stay: the lp asks on day 0, lp-b on day 10, lp-c on day 30, lp-d on day 60.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 24999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 20121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 15481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 2875698 | 3993534 | 2.0000 | 24630120 | 0.316 | 500.0 | - | 0.0000 / 0.0000 / 0.0218 |
+  | 10 | 75001000 | 25000000 | 0 | - | 26376144 | 0.352 | 500.0 | - | 0.0258 / 0.0258 / 0.0220 |
+  | 15 | 58408302 | 8407302 | 2995191 | 2.0000 | 28245944 | 0.484 | 500.0 | - | 0.1095 / 0.1095 / 0.0226 |
+  | 17 | 52066172 | 2848100 | 2710113 | 2.0000 | 19353644 | 0.372 | 500.0 | 9654734 quote (interest)  | 0.0000 / 0.2353 / 0.0361 |
+  | 20 | 49260345 | 0 | 0 | - | 20165529 | 0.409 | 500.0 | - | 0.5394 / 0.2855 / 0.0365 |
+  | 21 | 47574323 | 0 | 0 | - | 10221829 | 0.215 | 500.0 | 10129950 quote (interest)  | 0.0000 / 0.0571 |
+  | 30 | 47574323 | 25000000 | 0 | - | 11562965 | 0.243 | 500.0 | - | 0.8404 / 0.0572 |
+  | 32 | 34120720 | 20240991 | 2320019 | 2.0359 | 0 | 0.000 | 284.4 | 11814239 quote (redemption)  | 0.0000 |
+  | 45 | 18855952 | 0 | 0 | - | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 52 | 24219982 | 0 | 0 | - | 0 | 0.000 | 0.5 | 7341938 base (interest)  | 0.0000 |
+  | 60 | 24219982 | 25000000 | 0 | - | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 90 | 5403920 | 5576024 | 285991 | 2.0010 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 120 | 1206582 | 1243078 | 63797 | 2.0005 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 130 | 732307 | 753506 | 38691 | 2.0021 | 0 | 0.000 | 0.5 | - | 0.0000 |
+    day 17: 9654734 quote of debt covered (interest), 1 level(s); cost above the spot before the step 290431, paid by the covered; short 0.
+    day 21: 10129950 quote of debt covered (interest), 1 level(s); cost above the spot before the step 615813, paid by the covered; short 0.
+    day 32: 11814239 quote of debt covered (redemption), 1 level(s); cost above the spot before the step 2651911, paid by the covered; short 0.
+    day 52: 7341938 base of debt covered (interest), 1 level(s); cost above the spot before the step 1193344, paid by the covered; short 0.
+  After 200 days: relay 25421 / 22770; debt covered in all 38940861 (of it because of the debt limit alone 0), 4751499 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 0; dave 0 base. Per share held at the start (fair value 2.0000): lp 2.0000 (asked day 0), lp-b 2.0000 (day 10), lp-c 2.0684 (day 30), lp-d 2.0011 (day 60). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 912751 base, 4072321 quote; losses carried by relay equity: 0 / 0.
+  The maker's cancel, cost over the order's size, by span of days (least / median / most over the orders and days; refusals apart): days 0-19: 0.0000 / 0.0220 / 0.5303; days 20-39: 0.0000 / 0.0571 / 0.9300; days 40-59: 0.0000 / 0.0000 / 0.0000; days 60-79: 0.0000 / 0.0000 / 0.0000; days 80-99: 0.0000 / 0.0000 / 0.0000; days 100-119: 0.0000 / 0.0000 / 0.0000; days 120-139: 0.0000 / 0.0000 / 0.0000; days 140-159: 0.0000 / 0.0000 / 0.0000; days 160-179: 0.0000 / 0.0000 / 0.0000; days 180-199: 0.0000 / 0.0000 / 0.0000; days 200-219: 0.0000 / 0.0000 / 0.0000;
+
+r3-default, EARLY OR LATE, borrowers repay: the lp asks on day 0, lp-b on day 10, lp-c on day 30, lp-d on day 60.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 24999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 20121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 15481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 2875698 | 3993534 | 2.0000 | 20935602 | 0.269 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 10 | 75001000 | 25000000 | 0 | - | 16198250 | 0.216 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 15 | 58408302 | 8407302 | 2995191 | 2.0000 | 12532876 | 0.215 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 20 | 50001000 | 0 | 0 | - | 11408130 | 0.228 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 30 | 50001000 | 25000000 | 0 | - | 6829356 | 0.137 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 42 | 27031818 | 2437272 | 1407041 | 2.0001 | 1398382 | 0.052 | 270.2 | 3274650 quote (interest)  | 0.0000 / 0.0000 / 0.0000 |
+  | 45 | 24630777 | 0 | 0 | - | 1195796 | 0.049 | 6.7 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 60 | 24630777 | 25000000 | 0 | - | 530750 | 0.022 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 90 | 5495554 | 5576024 | 285991 | 2.0001 | 104535 | 0.019 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 120 | 1227029 | 1243078 | 63797 | 2.0003 | 20589 | 0.017 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 130 | 744676 | 753506 | 38691 | 2.0000 | 12646 | 0.017 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+    day 42: 3274650 quote of debt covered (interest), 2 level(s); cost above the spot before the step 96241, paid by the covered; short 0.
+  After 200 days: relay 25419 / 22770; debt covered in all 3274650 (of it because of the debt limit alone 0), 96241 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 302; dave 133 base. Per share held at the start (fair value 2.0000): lp 2.0000 (asked day 0), lp-b 2.0000 (day 10), lp-c 2.0000 (day 30), lp-d 2.0002 (day 60). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 3895 base, 1509140 quote; losses carried by relay equity: 0 / 0.
+
+redeem-fifo, CASE 1: everyone asks on day 0 (in the order lp, lp-b, lp-c, lp-d); borrowers and makers stay.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 99999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 95121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 90481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 77875698 | 3993534 | 2.0000 | 24630120 | 0.316 | 500.0 | - | 0.0000 / 0.0000 / 0.0218 |
+  | 10 | 60647800 | 60646800 | 3110033 | 2.0000 | 26376144 | 0.435 | 500.0 | - | 0.0957 / 0.0957 / 0.0225 |
+  | 15 | 47230504 | 47229504 | 2421991 | 2.0000 | 28245944 | 0.598 | 500.0 | - | 0.3125 / 0.3125 / 0.0231 |
+  | 16 | 44261141 | 44925655 | 2303849 | 2.0001 | 19090346 | 0.431 | 500.0 | 9437788 quote (interest)  | 0.0000 / 0.2501 / 0.0371 |
+  | 18 | 38677846 | 40649613 | 2084572 | 2.0012 | 9810287 | 0.254 | 500.0 | 9746481 quote (interest)  | 0.0000 / 0.0617 |
+  | 20 | 34996687 | 36780557 | 1886166 | 2.0024 | 10082765 | 0.288 | 500.0 | - | 0.7049 / 0.0639 |
+  | 24 | 21419035 | 30112146 | 1544209 | 2.1147 | 0 | 0.000 | 146.0 | 10509450 quote (interest)  | 0.0000 |
+  | 30 | 15867154 | 22306205 | 1143918 | 2.1171 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 34 | 17861801 | 18261960 | 936529 | 2.0522 | 0 | 0.000 | 0.5 | 7202241 base (redemption)  | 0.0000 |
+  | 45 | 10304990 | 10534805 | 540279 | 2.0004 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 60 | 4867851 | 4975114 | 255176 | 2.0004 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 90 | 1087015 | 1109032 | 56923 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 120 | 243485 | 246617 | 12698 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 130 | 148104 | 149174 | 7701 | 2.0000 | 0 | 0.000 | 0.5 | - | 0.0000 |
+    day 16: 9437788 quote of debt covered (interest), 1 level(s); cost above the spot before the step 285101, paid by the covered; short 0.
+    day 18: 9746481 quote of debt covered (interest), 1 level(s); cost above the spot before the step 588575, paid by the covered; short 0.
+    day 24: 10509450 quote of debt covered (interest), 1 level(s); cost above the spot before the step 2847984, paid by the covered; short 0.
+    day 34: 7202241 base of debt covered (redemption), 1 level(s); cost above the spot before the step 1371298, paid by the covered; short 0.
+  After 130 days: relay 155149 / 148104; debt covered in all 36895960 (of it because of the debt limit alone 0), 5092958 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 0; dave 0 base. Per share held at the start (fair value 2.0000): lp 2.0000 (asked day 0), lp-b 2.0000 (day 0), lp-c 2.0320 (day 0), lp-d 2.0296 (day 0). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 770992 base, 2783011 quote; losses carried by relay equity: 0 / 0.
+  The maker's cancel, cost over the order's size, by span of days (least / median / most over the orders and days; refusals apart): days 0-19: 0.0000 / 0.0225 / 0.4634; days 20-39: 0.0000 / 0.0000 / 0.9751; days 40-59: 0.0000 / 0.0000 / 0.0000; days 60-79: 0.0000 / 0.0000 / 0.0000; days 80-99: 0.0000 / 0.0000 / 0.0000; days 100-119: 0.0000 / 0.0000 / 0.0000; days 120-139: 0.0000 / 0.0000 / 0.0000;
+
+redeem-fifo, EARLY OR LATE, borrowers stay: the lp asks on day 0, lp-b on day 10, lp-c on day 30, lp-d on day 60.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 24999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 20121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 15481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 2875698 | 3993534 | 2.0000 | 24630120 | 0.316 | 500.0 | - | 0.0000 / 0.0000 / 0.0218 |
+  | 10 | 75001000 | 25000000 | 0 | - | 26376144 | 0.352 | 500.0 | - | 0.0258 / 0.0258 / 0.0220 |
+  | 15 | 58408302 | 8407302 | 2995191 | 2.0000 | 28245944 | 0.484 | 500.0 | - | 0.1095 / 0.1095 / 0.0226 |
+  | 17 | 52066172 | 2848100 | 2710113 | 2.0000 | 19353644 | 0.372 | 500.0 | 9654734 quote (interest)  | 0.0000 / 0.2353 / 0.0361 |
+  | 20 | 49260345 | 0 | 0 | - | 20165529 | 0.409 | 500.0 | - | 0.5394 / 0.2855 / 0.0365 |
+  | 21 | 47574323 | 0 | 0 | - | 10221829 | 0.215 | 500.0 | 10129950 quote (interest)  | 0.0000 / 0.0571 |
+  | 30 | 47574323 | 25000000 | 0 | - | 11562965 | 0.243 | 500.0 | - | 0.8404 / 0.0572 |
+  | 32 | 34120720 | 20240991 | 2320019 | 2.0359 | 0 | 0.000 | 284.4 | 11814239 quote (redemption)  | 0.0000 |
+  | 45 | 18855952 | 0 | 0 | - | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 52 | 24219982 | 0 | 0 | - | 0 | 0.000 | 0.5 | 7341938 base (interest)  | 0.0000 |
+  | 60 | 24219982 | 25000000 | 0 | - | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 90 | 5403920 | 5576024 | 285991 | 2.0010 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 120 | 1206582 | 1243078 | 63797 | 2.0005 | 0 | 0.000 | 0.5 | - | 0.0000 |
+  | 130 | 732307 | 753506 | 38691 | 2.0021 | 0 | 0.000 | 0.5 | - | 0.0000 |
+    day 17: 9654734 quote of debt covered (interest), 1 level(s); cost above the spot before the step 290431, paid by the covered; short 0.
+    day 21: 10129950 quote of debt covered (interest), 1 level(s); cost above the spot before the step 615813, paid by the covered; short 0.
+    day 32: 11814239 quote of debt covered (redemption), 1 level(s); cost above the spot before the step 2651911, paid by the covered; short 0.
+    day 52: 7341938 base of debt covered (interest), 1 level(s); cost above the spot before the step 1193344, paid by the covered; short 0.
+  After 200 days: relay 25421 / 22770; debt covered in all 38940861 (of it because of the debt limit alone 0), 4751499 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 0; dave 0 base. Per share held at the start (fair value 2.0000): lp 2.0000 (asked day 0), lp-b 2.0000 (day 10), lp-c 2.0684 (day 30), lp-d 2.0011 (day 60). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 912751 base, 4072321 quote; losses carried by relay equity: 0 / 0.
+  The maker's cancel, cost over the order's size, by span of days (least / median / most over the orders and days; refusals apart): days 0-19: 0.0000 / 0.0220 / 0.5303; days 20-39: 0.0000 / 0.0571 / 0.9300; days 40-59: 0.0000 / 0.0000 / 0.0000; days 60-79: 0.0000 / 0.0000 / 0.0000; days 80-99: 0.0000 / 0.0000 / 0.0000; days 100-119: 0.0000 / 0.0000 / 0.0000; days 120-139: 0.0000 / 0.0000 / 0.0000; days 140-159: 0.0000 / 0.0000 / 0.0000; days 160-179: 0.0000 / 0.0000 / 0.0000; days 180-199: 0.0000 / 0.0000 / 0.0000; days 200-219: 0.0000 / 0.0000 / 0.0000;
+
+redeem-fifo, EARLY OR LATE, borrowers repay: the lp asks on day 0, lp-b on day 10, lp-c on day 30, lp-d on day 60.
+  | day | relay quote | shares pending | left that day (shares) | paid per share that day | quote debt | debt / relay | rate % | covered that day | maker's cancel today would cost (share of each order) |
+  |---|---|---|---|---|---|---|---|---|---|
+  | 0 | 100000000 | 24999000 | 0 | - | 24000000 | 0.240 | 5.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 1 | 95122117 | 20121117 | 4877883 | 2.0000 | 24006097 | 0.252 | 16.1 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 2 | 90482171 | 15481171 | 4639946 | 2.0000 | 24025771 | 0.266 | 52.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 5 | 77876698 | 2875698 | 3993534 | 2.0000 | 20935602 | 0.269 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 10 | 75001000 | 25000000 | 0 | - | 16198250 | 0.216 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 15 | 58408302 | 8407302 | 2995191 | 2.0000 | 12532876 | 0.215 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 20 | 50001000 | 0 | 0 | - | 11408130 | 0.228 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 30 | 50001000 | 25000000 | 0 | - | 6829356 | 0.137 | 500.0 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 42 | 27031818 | 2437272 | 1407041 | 2.0001 | 1398382 | 0.052 | 270.2 | 3274650 quote (interest)  | 0.0000 / 0.0000 / 0.0000 |
+  | 45 | 24630777 | 0 | 0 | - | 1195796 | 0.049 | 6.7 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 60 | 24630777 | 25000000 | 0 | - | 530750 | 0.022 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 90 | 5495554 | 5576024 | 285991 | 2.0001 | 104535 | 0.019 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 120 | 1227029 | 1243078 | 63797 | 2.0003 | 20589 | 0.017 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+  | 130 | 744676 | 753506 | 38691 | 2.0000 | 12646 | 0.017 | 0.5 | - | 0.0000 / 0.0000 / 0.0000 |
+    day 42: 3274650 quote of debt covered (interest), 2 level(s); cost above the spot before the step 96241, paid by the covered; short 0.
+  After 200 days: relay 25419 / 22770; debt covered in all 3274650 (of it because of the debt limit alone 0), 96241 above spot paid by the covered; quote debt still owed: alice 0, bob 0, carol 302; dave 133 base. Per share held at the start (fair value 2.0000): lp 2.0000 (asked day 0), lp-b 2.0000 (day 10), lp-c 2.0000 (day 30), lp-d 2.0002 (day 60). Days on which a cancel of the maker's would have been refused: 0. Interest and fees left outside the curve (relay equity's, paid to no share by this model): 3895 base, 1509140 quote; losses carried by relay equity: 0 / 0.
+
+RUN INCENTIVE, per share held at the start (fair value 2.0000), and the day each LP's last share left:
+  | order | case | lp (asks day 0) | lp-b (day 10) | lp-c (day 30) | lp-d (day 60) |
+  |---|---|---|---|---|---|
+  | r3-default | all ask on day 0, in that order; borrowers stay | 2.0154 | 2.0154 | 2.0154 | 2.0154 |
+  | r3-default | asked on day 0 / 10 / 30 / 60; borrowers stay | 2.0000 | 2.0000 | 2.0684 | 2.0011 |
+  | r3-default | asked on day 0 / 10 / 30 / 60; borrowers repay | 2.0000 | 2.0000 | 2.0000 | 2.0002 |
+  | redeem-fifo | all ask on day 0, in that order; borrowers stay | 2.0000 | 2.0000 | 2.0320 | 2.0296 |
+  | redeem-fifo | asked on day 0 / 10 / 30 / 60; borrowers stay | 2.0000 | 2.0000 | 2.0684 | 2.0011 |
+  | redeem-fifo | asked on day 0 / 10 / 30 / 60; borrowers repay | 2.0000 | 2.0000 | 2.0000 | 2.0002 |

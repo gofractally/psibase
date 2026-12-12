@@ -1,4 +1,6 @@
-default                    400 gaps (an hour to 1000 years): 177 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most virtual-time liquidations in one catch-up: 6
+r3-default                 400 gaps (an hour to 1000 years): 169 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most virtual-time liquidations in one catch-up: 6
+redeem-fifo                400 gaps (an hour to 1000 years): 169 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most virtual-time liquidations in one catch-up: 6
+redemption-daily-moment    400 gaps (an hour to 1000 years): 177 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most virtual-time liquidations in one catch-up: 6
 partial                    400 gaps (an hour to 1000 years): 182 with covers, 0 with a shortfall beyond rounding dust; worst 0 atoms, 0.0000% of the debt covered; most virtual-time liquidations in one catch-up: 10
 note-as-written            400 gaps (an hour to 1000 years): 176 with covers, 79 with a shortfall beyond rounding dust; worst 7318911 atoms, 47.6796% of the debt covered; most virtual-time liquidations in one catch-up: 6
 fee-outside-bounds         400 gaps (an hour to 1000 years): 175 with covers, 18 with a shortfall beyond rounding dust; worst 4135 atoms, 0.3847% of the debt covered; most virtual-time liquidations in one catch-up: 6

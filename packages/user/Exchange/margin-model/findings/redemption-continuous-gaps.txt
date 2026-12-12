@@ -1,0 +1,29 @@
+CONTINUOUS REDEMPTION: ONE GAP AGAINST MANY STEPS. Relay 100,000,000 / 100,000,000 (100,000,000 shares); the redeemer has 50,000,000 shares pending. The rate is 5% of ALL shares as they stand per 86,400 s: 57.87 shares a second at the start.
+
+1. A gap no longer than the bound (600 s), as one block and cut into blocks:
+  | the 600 s as | shares left | paid base | paid quote | redeemer can claim (base) | remainder nobody can claim (base) |
+  |---|---|---|---|---|---|
+  | one block of 600 s | 34722 | 34722 | 34722 | 34721 | 1 |
+  | 10 blocks of 60 s | 34716 | 34716 | 34716 | 34715 | 1 |
+  | 600 blocks of 1 s | 34716 | 34716 | 34716 | 34715 | 1 |
+  The steps differ from the one gap only by compounding (each slice is 5% a day of the shares that are left) and by whole shares: the fraction of a share a slice cannot pay is carried to the next payout, not dropped.
+
+2. A gap LONGER than the bound: nobody acts for a while, then one action.
+  | quiet gap | shares left by the one action | what the gap's whole time would have paid | lost to the queue |
+  |---|---|---|---|
+  | 600 s | 34722 | 34722 | 0 |
+  | 3600 s | 34722 | 208333 | 173611 |
+  | 86400 s | 34722 | 5000000 | 4965278 |
+  | 2592000 s | 34722 | 50000000 | 49965278 |
+  THE BOUND: 600 s (10 minutes). Chosen so that the largest single payout is 0.035% of the pool: the size of a small trade, too small for a cover it causes to be worth waiting for. Time beyond it is lost to the queue (the queue is slower on a chain nobody uses), never paid later: paying it later would be the lump again.
+
+3. A whole day by cadence (an action in every block that pays):
+  | a payout every | shares left in 24 h | of the pool | generations of the index | remainder nobody can claim (base / quote atoms) |
+  |---|---|---|---|---|
+  | block (1 s) | 4877058 (86400 payouts) | 4.8771% | 0 | 1 / 1 |
+  | 60 blocks (redeem-slice-60), blocks of 1 s | 4877140 (1440 payouts) | 4.8771% | 0 | 1 / 1 |
+  | 60 s, blocks of 60 s | 4877140 (1440 payouts) | 4.8771% | 0 | 1 / 1 |
+  | 600 s, blocks of 600 s | 4877883 (144 payouts) | 4.8779% | 0 | 1 / 1 |
+  5% a day of the shares AS THEY STAND compounds: 1 - e^-0.05 = 4.877% of the opening shares leave in the first 24 hours, not 5.000%. Every cadence gives that to within a few shares.
+  ROWS: a payout writes the pending pool (shares, units, index), the curve (two reserves, K) and the share total: 3 rows, no account's. Every block: 3 row writes in every block that has an action while a queue stands. Every 60 blocks: the same 3 rows in one block of 60.
+  ROUNDING: the index is proceeds per unit, floor, so each payout leaves under one atom per token unclaimable; it stays in the named account 'pending pool remainder' (relay equity's). A day of every-block payouts leaves the figures in the last column.

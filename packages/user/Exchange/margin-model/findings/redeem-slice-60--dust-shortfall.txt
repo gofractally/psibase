@@ -1,0 +1,55 @@
+# setting: redeem-slice-60
+# property: dust-shortfall
+# found: 1 atom(s) short on a interest cover of 2462592 base (allowance 10)
+# start: gen::start(params, seed 1)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false }, partial_small_fills: false, ref_price: Spot, ref_window: 600, ref_reach_ppm: 10000, min_trade: 0, fuel: 0, redeem_rule: Continuous, redeem_day: 86400, redeem_limit_ppm: 50000, redeem_cutoff: 0, redeem_cancel: true, redeem_missed_all: false, deposit_nets: true, debt_limit_ppm: 500000, limit_counts_order_debt: true, limit_cover: false, limit_trade_displaces: false, limit_cuts_redemption: false, limit_rate_no_ceiling: false, redeem_keeps_creation: false, redeem_slice: 60, redeem_gap_cap: 600, redeem_fifo: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 1
+block 5494
+trade 4 base 259342339 1
+trade 3 base 27930778 1
+trade 0 base 9908985 0
+trade 0 quote 1862 1
+trade 0 quote 394601 1
+borrow 2 base 13247004 -206
+equity 4 6606871
+post 2 base -272 60252468
+equity 2 36836545
+trade 5 quote 29362 1
+equity 0 47176914
+borrow 0 base 25205564 -254
+block 34
+block 38
+borrow 4 base 2973516 -204
+equity 1 20032631
+trade 5 quote 4644348 0
+equity 0 22299460
+block 59
+block 7200
+borrow 3 base 28455800 -156
+block 3024000
+redeem 0 22800886
+trade 4 base 278566806 1
+trade 4 quote 11199752 1
+block 14
+trade 2 base 11878362 0
+post 4 base -269 7777562
+trade 0 base 17080754 1
+trade 1 base 272478156 0
+equity 3 39872029
+redeem 0 3932575
+block 22
+borrow 4 base 3294913 -294
+borrow 0 base 4805577 -350
+trade 5 quote 42897592 0
+borrow 1 base 8107475 -268
+block 34
+equity 3 41911256
+block 49
+trade 4 quote 40028292 1
+post 4 base -178 86969951
+trade 4 quote 51349339 1
+post 5 base -169 98501290
+trade 2 quote 5055600 0
+block 2505600
+post 5 quote -171 5585634

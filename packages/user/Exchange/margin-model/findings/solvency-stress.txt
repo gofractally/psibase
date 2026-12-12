@@ -1,11 +1,28 @@
-1728078 actions
-default, long gaps: 12 seeds of 4000 actions
-  dust-shortfall: 28 times; smallest 12 actions (seed 1): 4 atom(s) short on a interest cover of 909315 quote (allowance 30)
-default, cancel storms: 12 seeds of 4000 actions
+2112095 actions
+r3-default, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 42 times; smallest 15 actions (seed 1): 1 atom(s) short on a interest cover of 986962 quote (allowance 30)
+r3-default, cancel storms: 12 seeds of 4000 actions
   no violation of S1-S4
-default, dust-sized positions: 12 seeds of 4000 actions
+r3-default, dust-sized positions: 12 seeds of 4000 actions
+  dust-shortfall: 119 times; smallest 5 actions (seed 3): 1 atom(s) short on a interest cover of 147 quote (allowance 25)
+r3-default, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 129 times; smallest 7 actions (seed 1): 3 atom(s) short on a interest cover of 865323 quote (allowance 30)
+redeem-fifo, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 37 times; smallest 15 actions (seed 1): 1 atom(s) short on a interest cover of 986962 quote (allowance 30)
+redeem-fifo, cancel storms: 12 seeds of 4000 actions
+  no violation of S1-S4
+redeem-fifo, dust-sized positions: 12 seeds of 4000 actions
+  dust-shortfall: 122 times; smallest 5 actions (seed 3): 1 atom(s) short on a interest cover of 147 quote (allowance 25)
+redeem-fifo, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+  S2-loss-at-virtual-time-liquidation: 1 times; smallest 25 actions (seed 8): interest batch on base debt 65784358: sold 129541863, collateral short 17, debt written off 0
+  dust-shortfall: 146 times; smallest 7 actions (seed 1): 3 atom(s) short on a interest cover of 865323 quote (allowance 30)
+redemption-daily-moment, long gaps: 12 seeds of 4000 actions
+  dust-shortfall: 28 times; smallest 12 actions (seed 1): 4 atom(s) short on a interest cover of 909315 quote (allowance 30)
+redemption-daily-moment, cancel storms: 12 seeds of 4000 actions
+  no violation of S1-S4
+redemption-daily-moment, dust-sized positions: 12 seeds of 4000 actions
   dust-shortfall: 128 times; smallest 5 actions (seed 3): 1 atom(s) short on a interest cover of 147 quote (allowance 25)
-default, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
+redemption-daily-moment, the rate at its ceiling, long gaps: 12 seeds of 4000 actions
   dust-shortfall: 131 times; smallest 8 actions (seed 1): 5 atom(s) short on a interest cover of 781536 quote (allowance 30)
 partial, long gaps: 12 seeds of 4000 actions
   dust-shortfall: 140 times; smallest 7 actions (seed 1): 1 atom(s) short on a interest cover of 2219 base (allowance 10)

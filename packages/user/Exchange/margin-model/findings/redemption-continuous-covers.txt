@@ -1,0 +1,18 @@
+COVERS CAUSED BY THE POOL THINNING, CONTINUOUS REDEMPTION. Relay 100,000,000 / 100,000,000, no orders; alice owes 20,000,000 quote at the lowest admitted level; the LP asks for everything. Under the daily moment (redemption-moment-covers.txt) the first moment covered her whole: 20,002,740 of debt for 25,029,287 base, 5,026,547 above spot, and the first trade after that PUBLIC moment gained 4,732,465.
+
+A. r3-default (a level is covered WHOLE), blocks of 60 s, nobody trading behind.
+  at 35280 s (0.41 days): 20001401 quote of debt covered (redemption), 25156707 base sold, 5155306 above the spot before; relay price after 0.6334.
+  In 3 days, blocks of 60 s: 1 cover(s), 20001401 of debt in all, the largest 20001401; first at 35280 s (0.41 days); 5155306 above the spot of the block before, paid by alice; she still owes 0; her worth -5156707. The first trade after each cover (back to 1.0), summed: 5109998; the best single one 5109998.
+
+B. The same with an arbitrageur after every block.
+  at 35280 s (0.41 days): 20001401 quote of debt covered (redemption), 25156707 base sold, 5155306 above the spot before; relay price after 0.6334.
+  In 3 days, blocks of 60 s: 1 cover(s), 20001401 of debt in all, the largest 20001401; first at 35280 s (0.41 days); 5155306 above the spot of the block before, paid by alice; she still owes 0; her worth -5156707. An arbitrageur trading back to 1.0 after EVERY block's first action made 1 trades and gained 5109998; its best single trade gained 5109998.
+
+C. r3 rules with partial liquidation ON (setting partial, continuous).
+  at 35280 s (0.41 days): 20001401 quote of debt covered (redemption), 25156707 base sold, 5155306 above the spot before; relay price after 0.6334.
+  In 3 days, blocks of 60 s: 1 cover(s), 20001401 of debt in all, the largest 20001401; first at 35280 s (0.41 days); 5155306 above the spot of the block before, paid by alice; she still owes 0; her worth -5156707. The first trade after each cover (back to 1.0), summed: 5109998; the best single one 5109998.
+
+D. A payout every 60 blocks (redeem-slice-60), blocks of 1 s, one day.
+  at 35280 s (0.41 days): 20001401 quote of debt covered (redemption), 25156707 base sold, 5155306 above the spot before; relay price after 0.6334.
+  In 1 day, blocks of 1 s: 1 cover(s), 20001401 of debt in all, the largest 20001401; first at 35280 s (0.41 days); 5155306 above the spot of the block before, paid by alice; she still owes 0; her worth -5156707. The first trade after each cover (back to 1.0), summed: 5109998; the best single one 5109998.
+  READING: under rules r3 a level is still covered whole, so the cover is the same lump and the trade behind it gains the same; what changes is WHEN: the second her level reaches the bound, which is not a clock time but can be computed from the state by anyone who knows it. Rules r4's minimum cover is what makes the covers small; the same scenario is run again under the r4 default in findings/r4-redemption.txt.

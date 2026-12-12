@@ -1,0 +1,11 @@
+FAKE DEMAND, CONTINUOUS REDEMPTION. Relay 100,000,000 / 100,000,000. Ann wants 2,000,000 shares out (alone: 0.4 days at 5% a day). Mallory holds 50,000,000 shares and asks for all of them. Blocks of 600 s. Daily moment for comparison: ann whole on day 2 (mallory withdraws after a day, having taken out 4,807,692 of each token) or day 15 (mallory stays, 49,999,999 of each).
+  | order | mallory | ann paid after 1 day (base) | 7 days | days until ann is paid whole | mallory has taken out by then (base, as much quote) |
+  |---|---|---|---|---|---|
+  | r3-default | not there | 1999999 | 1999999 | 0.41 | 0 |
+  | r3-default | asks first, withdraws after 1 day | 187610 | 2000000 | 1.39 | 4690272 |
+  | r3-default | asks first and stays | 187610 | 1135979 | 14.68 | 49999999 |
+  | r3-default | asks and withdraws in turn, an hour each | 2000006 | 2000006 | 0.82 | 2000507 |
+  | redeem-fifo | asks BEFORE ann and stays | 0 | 0 | 14.68 | 50000000 |
+  | redeem-fifo | asks AFTER ann and stays | 2000000 | 2000000 | 0.41 | 28118 |
+  | redeem-fifo | asks before ann, withdraws after 1 day | 0 | 2000000 | 1.43 | 4877883 |
+  There is no moment to aim at and no cutoff. Under PRO RATA a faker is filled like everyone while it stands: it delays ann only by really leaving, at the same rate as under the daily rule (to hold her 15 days it must take out its whole stake). Asking and withdrawing in turn delays her only for the hours it stands. Under FIRST-COME the order of asking is everything: a large request made a second before ann's holds her until it is paid WHOLE (it must still really leave), and one made a second after costs her nothing. That is the reason to ask early 'just in case'.

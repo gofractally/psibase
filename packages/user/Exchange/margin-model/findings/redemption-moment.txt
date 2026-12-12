@@ -23,8 +23,8 @@ AT THE DAILY MOMENT. Relay 100,000,000 / 100,000,000; the redeemer has asked for
 4. Fake demand: ann wants 2,000,000 shares out (2% of the pool: alone she is paid whole at the next moment). Mallory holds 50,000,000 shares and asks for all of them at the same time.
   | setting | mallory | ann paid after 1 day | 7 days | 14 days | days until ann is paid whole | what mallory has had to take out by then |
   |---|---|---|---|---|---|---|
-  | default | asks, withdraws the day after | 192307 | 2000000 | 2000000 | 2 | 4807692 base and as much quote |
-  | default | asks and stays in the queue | 192307 | 1160241 | 1970480 | 15 | 49999999 base and as much quote |
+  | redemption-daily-moment | asks, withdraws the day after | 192307 | 2000000 | 2000000 | 2 | 4807692 base and as much quote |
+  | redemption-daily-moment | asks and stays in the queue | 192307 | 1160241 | 1970480 | 15 | 49999999 base and as much quote |
   | redeem-no-cancel | asks (cannot withdraw) | 192307 | 1160241 | 1970480 | 15 | 49999999 base and as much quote |
   | redeem-cutoff-24h | asks a second before each moment, withdraws after it | 2000000 | 2000000 | 2000000 | 1 | 0 base and as much quote |
   Fake demand delays the others only while the faker really leaves: every day it stays in the queue it is paid out pro rata like everyone. One day of it costs ann one day; to hold her for two weeks mallory must let half its stake go. Putting the money back in nets the queue, which pays ann at once. With a 24-hour cutoff a request made a second before the moment does not take part in it, so it dilutes nobody.

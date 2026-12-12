@@ -1,0 +1,70 @@
+THE TINY-RELAY ATTACK UNDER CONTINUOUS REDEMPTION (rules r3 otherwise; 5% of the shares per 24 hours, a payout every 600 s). Values at 1 quote per base. Compare redemption-attack.txt, table B (one moment a day).
+
+B. r3-default: continuous redemption and the debt limit f = 0.5 by the rate only.
+  mallory borrows 40000000 quote at ratio level 104 (2.8146 base per quote); the LP asks for all 99999000 shares.
+  | day | relay quote | quote debt | debt / relay | rate % a year | cost to move spot 2x / 10x / 100x | best push | spot after | attack alone: attacker | carol | attacker since day 0, interest paid included |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  day 38: mallory's position is covered at the time step (redemption): 63832990 quote of debt bought for 72769618 base, at her own cost; her collateral was 112585605.
+  | 0 | 100000000 | 40000000 | 0.400 | 5.0 | 12173498 / 148066992 / 810900901 | 0 | 1.00 | +0 | +0 | +0 |
+  | 1 | 95122117 | 40010162 | 0.421 | 16.1 | 11579689 / 140844458 / 771346135 | 1486283 | 1.03 | +1196109 | -1581257 | +1185947 |
+  | 5 | 77876698 | 41050200 | 0.527 | 500.0 | 9480319 / 115309683 / 631502866 | 9357327 | 1.25 | +7316115 | -7646909 | +6265915 |
+  | 10 | 60647800 | 43960240 | 0.725 | 500.0 | 7382960 / 89799374 / 491793557 | 20207904 | 1.78 | +14153481 | -14431627 | +10193241 |
+  | 15 | 47230504 | 47076573 | 0.997 | 500.0 | 5749606 / 69932787 / 382992624 | 24762867 | 2.32 | +18273328 | -18507714 | +11196755 |
+  | 20 | 36781557 | 50413822 | 1.371 | 500.0 | 4477603 / 54461348 / 298262008 | 24190467 | 2.75 | +22446647 | -22646001 | +12032825 |
+  | 25 | 28644262 | 53987648 | 1.885 | 500.0 | 3487009 / 42412696 / 232276600 | 21099387 | 3.01 | +27114178 | -27286524 | +13126530 |
+  | 30 | 22307205 | 57814821 | 2.592 | 500.0 | 2715568 / 33029611 / 180889377 | 20611704 | 3.70 | +32277273 | -32429987 | +14462452 |
+  | 37 | 15718666 | 63632925 | 4.048 | 500.0 | 1913513 / 23274160 / 127462845 | 18218822 | 4.66 | +40183182 | -40317015 | +16550257 |
+  | 40 | 10193146 | 0 | 0.000 | 16.1 | -1033003 / 9784244 / 75669206 | - | - | no position | - | -32769618 |
+  | 60 | 3750095 | 0 | 0.000 | 0.5 | -379848 / 3600122 / 27839594 | - | - | no position | - | -32769618 |
+  | 90 | 837658 | 0 | 0.000 | 0.5 | -84594 / 804746 / 6219293 | - | - | no position | - | -32769618 |
+  | 120 | 187973 | 0 | 0.000 | 0.5 | -18738 / 181160 / 1396393 | - | - | no position | - | -32769618 |
+  | 150 | 43079 | 0 | 0.000 | 0.5 | -3992 / 42225 / 320975 | - | - | no position | - | -32769618 |
+  | 180 | 10424 | 0 | 0.000 | 0.5 | -772 / 10670 / 78271 | - | - | no position | - | -32769618 |
+  | 210 | 2746 | 0 | 0.000 | 0.5 | -276 / 2641 / 20407 | - | - | no position | - | -32769618 |
+  | 230 | 1000 | 0 | 0.000 | 0.5 | -170 / 800 / 7210 | - | - | no position | - | -32769618 |
+  first day the attack step itself gains: 1; first day it gains after the interest mallory has paid since day 0: 1; best day: 37 (+16550257); carol's worth at the end against day 0, no attack: +25396285.
+  day 1: attack alone +1196109, since day 0 +1185947
+  day 5: attack alone +7316115, since day 0 +6265915
+  day 37: attack alone +40183182, since day 0 +16550257
+
+B2. r3-default, the attacker resting 600,000,000 quote in the band while waiting.
+  mallory borrows 40000000 quote at ratio level 104 (2.8146 base per quote); the LP asks for all 99999000 shares; mallory's second account rests 600000000 quote one tick under carol's bid, to be paid most of the band's interest, and cancels it before the attack.
+  | day | relay quote | quote debt | debt / relay | rate % a year | cost to move spot 2x / 10x / 100x | best push | spot after | attack alone: attacker | carol | attacker since day 0, interest paid included |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  day 70: mallory's position is covered at the time step (interest carried it to the maintenance bound): 98825939 quote of debt bought for 111894756 base, at her own cost; her collateral was 112585605.
+  | 0 | 100000000 | 40000000 | 0.400 | 5.0 | 12173498 / 148066992 / 810900901 | 0 | 1.00 | +0 | +0 | +0 |
+  | 1 | 95122117 | 40010162 | 0.421 | 16.1 | 11579689 / 140844458 / 771346135 | 1486283 | 1.03 | +1196109 | -1581257 | +1192875 |
+  | 5 | 77876698 | 41050200 | 0.527 | 500.0 | 9480319 / 115309683 / 631502866 | 9357327 | 1.25 | +7316115 | -7646909 | +6981960 |
+  | 10 | 60647800 | 43960240 | 0.725 | 500.0 | 7382960 / 89799374 / 491793557 | 20207904 | 1.78 | +14153481 | -14431627 | +12893404 |
+  | 15 | 47230504 | 47076573 | 0.997 | 500.0 | 5749606 / 69932787 / 382992624 | 24762867 | 2.32 | +18273328 | -18507714 | +16021690 |
+  | 20 | 36781557 | 50413822 | 1.371 | 500.0 | 4477603 / 54461348 / 298262008 | 24190467 | 2.75 | +22446647 | -22646001 | +19133157 |
+  | 25 | 28644262 | 53987648 | 1.885 | 500.0 | 3487009 / 42412696 / 232276600 | 21099387 | 3.01 | +27114178 | -27286524 | +22663562 |
+  | 30 | 22307205 | 57814821 | 2.592 | 500.0 | 2715568 / 33029611 / 180889377 | 20611704 | 3.70 | +32277273 | -32429987 | +26608920 |
+  | 37 | 15718666 | 63632925 | 4.048 | 500.0 | 1913513 / 23274160 / 127462845 | 18218822 | 4.66 | +40183182 | -40317015 | +32663614 |
+  | 40 | 13528829 | 66302324 | 4.901 | 500.0 | 1646933 / 20031734 / 109705407 | - | - | no position | - | -8368922 |
+  | 60 | 4976114 | 87198273 | 17.523 | 500.0 | 605768 / 7367987 / 40351394 | - | - | no position | - | -15017633 |
+  | 90 | 1041440 | 0 | 0.000 | 0.5 | 84696 / 1443786 / 8315774 | - | - | no position | - | -26451819 |
+  | 120 | 233425 | 0 | 0.000 | 0.5 | 19022 / 323694 / 1863994 | - | - | no position | - | -26451819 |
+  | 150 | 53017 | 0 | 0.000 | 0.5 | 4290 / 73447 / 423272 | - | - | no position | - | -26451819 |
+  | 180 | 12322 | 0 | 0.000 | 0.5 | 762 / 16523 / 97691 | - | - | no position | - | -26451819 |
+  | 210 | 2746 | 0 | 0.000 | 0.5 | -225 / 2760 / 20545 | - | - | no position | - | -26451819 |
+  | 230 | 1000 | 0 | 0.000 | 0.5 | -170 / 800 / 7210 | - | - | no position | - | -26451819 |
+  first day the attack step itself gains: 1; first day it gains after the interest mallory has paid since day 0: 1; best day: 37 (+32663614); carol's worth at the end against day 0, no attack: +11620361.
+
+FIRST-COME order (redeem-fifo): the same.
+  mallory borrows 40000000 quote at ratio level 104 (2.8146 base per quote); the LP asks for all 99999000 shares.
+  | day | relay quote | quote debt | debt / relay | rate % a year | cost to move spot 2x / 10x / 100x | best push | spot after | attack alone: attacker | carol | attacker since day 0, interest paid included |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  day 38: mallory's position is covered at the time step (redemption): 63832990 quote of debt bought for 72769618 base, at her own cost; her collateral was 112585605.
+  | 0 | 100000000 | 40000000 | 0.400 | 5.0 | 12173498 / 148066992 / 810900901 | 0 | 1.00 | +0 | +0 | +0 |
+  | 1 | 95122117 | 40010162 | 0.421 | 16.1 | 11579689 / 140844458 / 771346135 | 1486283 | 1.03 | +1196109 | -1581257 | +1185947 |
+  | 5 | 77876698 | 41050200 | 0.527 | 500.0 | 9480319 / 115309683 / 631502866 | 9357327 | 1.25 | +7316115 | -7646909 | +6265915 |
+  | 10 | 60647800 | 43960240 | 0.725 | 500.0 | 7382960 / 89799374 / 491793557 | 20207904 | 1.78 | +14153481 | -14431627 | +10193241 |
+  | 15 | 47230504 | 47076573 | 0.997 | 500.0 | 5749606 / 69932787 / 382992624 | 24762867 | 2.32 | +18273328 | -18507714 | +11196755 |
+  | 20 | 36781557 | 50413822 | 1.371 | 500.0 | 4477603 / 54461348 / 298262008 | 24190467 | 2.75 | +22446647 | -22646001 | +12032825 |
+  | 25 | 28644262 | 53987648 | 1.885 | 500.0 | 3487009 / 42412696 / 232276600 | 21099387 | 3.01 | +27114178 | -27286524 | +13126530 |
+  | 30 | 22307205 | 57814821 | 2.592 | 500.0 | 2715568 / 33029611 / 180889377 | 20611704 | 3.70 | +32277273 | -32429987 | +14462452 |
+  | 37 | 15718666 | 63632925 | 4.048 | 500.0 | 1913513 / 23274160 / 127462845 | 18218822 | 4.66 | +40183182 | -40317015 | +16550257 |
+  | 40 | 10193146 | 0 | 0.000 | 16.1 | -1033003 / 9784244 / 75669206 | - | - | no position | - | -32769618 |
+  | 60 | 3750095 | 0 | 0.000 | 0.5 | -379848 / 3600122 / 27839594 | - | - | no position | - | -32769618 |
+  first day the attack step itself gains: 1; first day it gains after the interest mallory has paid since day 0: 1; best day: 37 (+16550257); carol's worth at the end against day 0, no attack: +25396285.

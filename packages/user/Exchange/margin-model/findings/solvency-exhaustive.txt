@@ -1,4 +1,12 @@
-exhaustive, setting default: relay 1000/1000, 3 accounts; 392818 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+exhaustive, setting r3-default: relay 1000/1000, 3 accounts; 393334 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  S4-short-by-rounding-dust-only: 233 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 272 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+exhaustive, setting redeem-fifo: relay 1000/1000, 3 accounts; 132089 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S4-short-by-rounding-dust-only: 58 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 68 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+exhaustive, setting redeem-slice-60: relay 1000/1000, 3 accounts; 100146 distinct states visited, 300000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  no violation of S1-S4
+exhaustive, setting redemption-daily-moment: relay 1000/1000, 3 accounts; 392818 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
   S4-short-by-rounding-dust-only: 229 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
   dust-shortfall: 272 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
 exhaustive, setting partial: relay 1000/1000, 3 accounts; 393367 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
