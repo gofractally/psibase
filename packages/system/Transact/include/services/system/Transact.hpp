@@ -186,8 +186,12 @@ namespace SystemService
    // the list: the FIRST 48 BITS of the id of every transaction applied
    // with that expiration (`IncludedTrx::idBytes`, 6 bytes each), in
    // ascending order, with nothing between them and no count. So a
-   // transaction costs the chain's state 6 bytes until its second has
-   // passed, and a second costs one key and 16 bytes.
+   // transaction adds 6 bytes to the row of its second, and the node
+   // counts the row by its whole size (a key of 19 bytes, 16 bytes of
+   // value and 6 for each transaction; gofractally/psibase#2509): 59 for
+   // the first transaction of a second, 8 to 14 more for each of the
+   // next 23, and 6 for each one after the row has passed 178 bytes. All
+   // of it is removed when the second has passed.
    //
    // (It was one row for each transaction, a key and a value of 92 bytes
    // together, removed 20 a block: a chain applying more than 20
@@ -398,24 +402,6 @@ namespace SystemService
       /// the next transaction.
       void setMaxCallDepth(uint32_t depth);
 
-      /// Sets the fixed bytes billed for each stored row
-      /// (`ConfigRow::storageRowOverhead`, gofractally/psibase#2437)
-      ///
-      /// A row is billed as `storageRowOverhead + max(key + value,
-      /// storageMinObject)`, the key with the node's prefix for the
-      /// service. 128 unless set; from 0 to `ConfigRow::storageCostCeiling`
-      /// (65536), which the node enforces whoever writes the row. A row is
-      /// charged at the values in force when it is written and refunded at
-      /// those in force when it is removed, so a change shifts what
-      /// existing rows are refunded and how full the capacity curve reads:
-      /// a deliberate act. This is a consensus rule; the new value applies
-      /// from the next transaction.
-      void setStorageRowOverhead(uint32_t bytes);
-
-      /// Sets the least a row's key and value are billed as
-      /// (`ConfigRow::storageMinObject`). As setStorageRowOverhead.
-      void setStorageMinObject(uint32_t bytes);
-
       /// Sets how many distinct services one transaction may call
       ///
       /// A transaction's service count is the number of distinct service
@@ -562,8 +548,6 @@ namespace SystemService
                 method(setMaxHistoryEvents, count),
                 method(setMaxCallDepth, depth),
                 method(setMaxServicesPerTransaction, count),
-                method(setStorageRowOverhead, bytes),
-                method(setStorageMinObject, bytes),
                 method(addCallback, type, objective, action),
                 method(removeCallback, type, objective, action),
                 method(regEvIdx, service),

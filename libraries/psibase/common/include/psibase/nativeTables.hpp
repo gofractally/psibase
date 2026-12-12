@@ -182,26 +182,16 @@ namespace psibase
          return maxServicesPerTransaction.value_or(defaultServicesPerTransaction);
       }
 
-      // The two numbers of the rule before gofractally/psibase#2509
-      // (storageRowOverhead + max(key size + value size,
-      // storageMinObject), gofractally/psibase#2437). NOTHING is computed
-      // from them any more: a row is counted by psibase::storageCost
-      // above, whatever they are.
-      static constexpr uint32_t defaultStorageRowOverhead = 128;
-      static constexpr uint32_t defaultStorageMinObject   = 128;
-      static constexpr uint32_t storageCostCeiling        = 65536;
-      std::optional<uint32_t>   storageRowOverhead;
-      std::optional<uint32_t>   storageMinObject;
-      // Why the two numbers are not ones a chain may have, or nullptr:
-      // checked by the node whenever the row is written.
-      constexpr const char* storageCostError() const
-      {
-         if (storageRowOverhead.value_or(defaultStorageRowOverhead) > storageCostCeiling)
-            return "storageRowOverhead too big";
-         if (storageMinObject.value_or(defaultStorageMinObject) > storageCostCeiling)
-            return "storageMinObject too big";
-         return nullptr;
-      }
+      // maxServicesPerTransaction is the LAST member. The two that
+      // followed it under gofractally/psibase#2437 (storageRowOverhead,
+      // storageMinObject) are gone with #2509: what a row is counted as
+      // is psibase::storageCost above, and no row holds a number of it.
+      // A row that still carries one of them has a member this row does
+      // not have. Nothing converts it: the node refuses it where a row is
+      // written ("ConfigRow has invalid format": a service's kvPut, a row
+      // of a state delta), and where one is already in the store it is
+      // read with that member skipped. No chain made under this rule has
+      // such a row (doc/consensus/storage-billing.md, "What is gone").
 
       // Why the two limits on calls are not ones a chain may have, or
       // nullptr: checked by the node whenever the row is written, whoever
@@ -229,9 +219,7 @@ namespace psibase
                    maxUiEvents,
                    maxHistoryEvents,
                    maxCallDepth,
-                   maxServicesPerTransaction,
-                   storageRowOverhead,
-                   storageMinObject)
+                   maxServicesPerTransaction)
    };
    using ConfigTable = Table<ConfigRow, SingletonKey{}>;
 

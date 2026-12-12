@@ -495,9 +495,6 @@ namespace psibase
          // sets them again needs, whoever writes the row.
          if (auto error = row.callLimitsError())
             abortMessage(error);
-         // What a row is billed as (gofractally/psibase#2437)
-         if (auto error = row.storageCostError())
-            abortMessage(error);
       }
 
       void verifyWasmConfigRow(NativeTableNum     table,
