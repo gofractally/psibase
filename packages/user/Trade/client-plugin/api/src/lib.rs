@@ -54,6 +54,16 @@ pub struct Market {
     pub shares: String,
     pub fee_base: String,
     pub fee_quote: String,
+    /// The best buyer's and the best seller's price (Amendment 16, R4), as
+    /// the grid's (m, x). `*_known` false: not known (a build without
+    /// the fields, or the best level went and no read was made since).
+    /// Known with `m` 0: the side is empty.
+    pub bid_m: u16,
+    pub bid_x: i8,
+    pub bid_known: bool,
+    pub ask_m: u16,
+    pub ask_x: i8,
+    pub ask_known: bool,
 }
 
 /// One price level of the book, as it is now. `gone`: it offers nothing
@@ -79,7 +89,8 @@ pub struct Trade {
     pub fee: String,
     pub pool_base: String,
     pub legs: u32,
-    /// The block it came in by its event; 0 for one read from history.
+    /// The block it came in by its event, or the block the service's
+    /// list says (Amendment 16, R2); 0: not known.
     pub block: u32,
     /// The time of its block, whole seconds since 1970 (Amendment 12,
     /// D1): what the service's list says. 0: not known (a trade that came
@@ -171,6 +182,9 @@ pub struct Activity {
     /// The time of its block, whole seconds since 1970 (Amendment 12,
     /// D1); 0: not known (it came by its event, or a build without it).
     pub time: u32,
+    /// Its block (Amendment 16, R2; or the block its event came in);
+    /// 0: not known (a build without it).
+    pub block: u32,
 }
 
 /// What everybody may see, as of `block`.
@@ -203,6 +217,11 @@ pub struct Mine {
     pub orders: Vec<Order>,
     pub more_orders: bool,
     pub tokens: Vec<TokenInfo>,
+    /// The orders are the account's of EVERY market (Amendment 16, R1).
+    /// False: of `market` only; `other_orders` reads the rest.
+    pub all_orders: bool,
+    /// The service settles an account's orders by itself (Amendment 15).
+    pub collects: bool,
 }
 
 /// The rows that changed, each whole. Rows of the market that is open
@@ -234,6 +253,19 @@ pub struct MoreLevels {
 pub struct MoreOrders {
     pub orders: Vec<Order>,
     pub more: bool,
+    /// Of `other_orders`: every order of the account in every market is
+    /// now held. False: there are too many markets to ask each.
+    pub whole: bool,
+}
+
+/// The markets with their best prices, as of `block`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Spreads {
+    pub block: u32,
+    pub markets: Vec<Market>,
+    pub more_markets: bool,
+    /// This build of the service does not say a market's best prices.
+    pub unavailable: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -241,6 +273,9 @@ pub struct History {
     pub rows: Vec<Activity>,
     /// The cursor to ask the next page with; empty: there is none.
     pub next: String,
+    /// Of `activity`: this build has no history over every market
+    /// (Amendment 16, R3); `history` of each market is what there is.
+    pub unavailable: bool,
 }
 
 /// A withdrawal that waits in the token service for the user to collect
@@ -262,6 +297,30 @@ pub struct Wallet {
     /// Atoms in the user's own balance.
     pub balance: String,
     pub waiting: Vec<Waiting>,
+}
+
+/// A token the user holds in the wallet, as a form that picks a token
+/// shows it: the wallet's word for it, and the user's own balance there
+/// in the token's smallest unit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Holding {
+    pub token: u32,
+    pub precision: u8,
+    pub label: String,
+    /// The issuer's name of the token, whole ("alice.GOLD"); empty where
+    /// the wallet did not say it.
+    pub issuer_name: String,
+    pub wallet: String,
+}
+
+/// The tokens in the user's wallet. `state`: "granted", "ask" (the user
+/// has not let Trade read the wallet: `grant_wallet` asks) or "off".
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Holdings {
+    pub state: String,
+    pub rows: Vec<Holding>,
+    /// The wallet has more than the first hundred.
+    pub more: bool,
 }
 
 /// A command's transaction was applied, in this block.
@@ -298,15 +357,28 @@ interface! {
         /// cursor `after` (empty: the newest). Asked once for a series;
         /// the view then folds each trade of `block(delta)` itself.
         fn candles(market: u32, interval: u32, first: u32, after: String) -> Candles;
+        /// Every market with its pool and its best buyer's and seller's
+        /// price, read now (one public request). Asked when a view of all
+        /// markets is opened; after it a market's row comes in
+        /// `block(delta)` when its pool or its best price changes.
+        fn spreads() -> Spreads;
 
         // ---- personal: the signed-in user's own ----
 
         /// The user's balances, pool shares and orders in `market`.
         fn mine(market: u32) -> Mine;
         fn more_orders() -> MoreOrders;
+        /// For a build that lists an account's orders one market at a
+        /// time (`Mine::all_orders` false): the orders in every OTHER
+        /// market, one personal request for each market, at most 8
+        /// markets. After it the orders of every market are followed.
+        fn other_orders() -> MoreOrders;
         /// The user's history in `market` (0: deposits and withdrawals),
         /// newest first; `after` empty: from the newest.
         fn history(market: u32, after: String) -> History;
+        /// The user's history over every market, newest first
+        /// (Amendment 16, R3). `unavailable`: a build without it.
+        fn activity(after: String) -> History;
 
         /// The user's own balance of a token in the wallet, and
         /// withdrawals that wait there. The wallet's plugin answers it.
@@ -314,6 +386,10 @@ interface! {
         /// Asks the user, in the wallet's own view, to let Trade read
         /// their wallet balances. Fails `needs-user` until they decided.
         fn grant_wallet() -> bool;
+        /// The tokens the user holds in the wallet (the first hundred),
+        /// each with its balance there: what a form that picks a token
+        /// offers. The wallet's plugin answers, under the user's grant.
+        fn holdings() -> Holdings;
 
         // ---- commands: one transaction each. Amounts are atoms as text ----
         //
@@ -338,16 +414,26 @@ interface! {
         /// Brings a waiting withdrawal into the user's balance: the
         /// wallet's plugin is asked for the transfer, as for a deposit.
         fn collect(token: u32, tag: String, amount: String, back: String) -> Receipt;
-        fn create(base: u32, quote: u32, x0: String, y0: String) -> Receipt;
-        fn join(market: u32, shares: String) -> Receipt;
+        /// A new market, FUNDED IN THE SAME TRANSACTION: `deposit_base`
+        /// and `deposit_quote` (atoms; "0" for none) are first moved from
+        /// the user's wallet as a deposit is (the wallet's plugin is asked
+        /// for each transfer and adds its own action; until the user
+        /// allowed it there this fails `needs-user`), then deposited, then
+        /// `trade.create`. All of it or nothing. A view passes what the
+        /// user's balance here does not cover.
+        fn create(base: u32, quote: u32, x0: String, y0: String, deposit_base: String, deposit_quote: String, back: String) -> Receipt;
+        /// The same for `trade.join`: what the balance does not cover of
+        /// the two tokens is deposited in the same transaction.
+        fn join(market: u32, shares: String, deposit_base: String, deposit_quote: String, back: String) -> Receipt;
         fn leave(market: u32, shares: String) -> Receipt;
         /// A resting order: `amount` of the asset the side offers.
         fn place(market: u32, side: u8, m: u16, x: i8, amount: String) -> Receipt;
         fn cancel(order: u64) -> Receipt;
-        /// Cancels the account's orders in the open market, oldest
-        /// first: at most 16 in one transaction (each cancel also pays
-        /// what its order had earned). `left` not 0: call again.
-        fn cancel_all() -> CancelledAll;
+        /// Cancels the account's orders in `market` (0: in every market
+        /// held). A build with Amendment 15: its one action. A build from
+        /// before: the cancels, oldest first, at most 16 in one
+        /// transaction; `left` not 0: call again.
+        fn cancel_all(market: u32) -> CancelledAll;
         fn claim(order: u64) -> Receipt;
         /// `amount` of base, bought (0) or sold (1). `limit_m` 0: no
         /// limit. `rest`: what is left rests at the limit.

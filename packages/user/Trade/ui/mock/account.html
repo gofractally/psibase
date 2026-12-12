@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade: the account view (I) (layout mock)</title>
+<!-- A LAYOUT MOCK for the owner (no data, no script): the view as it will be built. Open this file in a browser.
+     Change class="dark" on the html element to see the light appearance. -->
+<link rel="stylesheet" href="../src/trade.css">
+<style>.mock-note{border:1px dashed var(--t-border);border-radius:10px;padding:8px 10px;color:var(--t-muted);margin:0 0 12px;font-size:12px}</style>
+</head>
+<body>
+<div class="trade-page">
+<p class="mock-note">LAYOUT MOCK, view I (Your account): one balance per token, every open order of every market, and the history as a table. With a service build that cannot list all markets at once, the page asks each market in turn (few markets) or says “in the open market” where a figure would otherwise be wrong.</p>
+<header class="trade-header">
+  <h1>Trade</h1>
+  <nav class="trade-sections" aria-label="Sections">
+    <button class="">Trade</button><button class="">Markets</button><button class="on">Your account</button>
+  </nav>
+  <span class="trade-grow"></span>
+  <span class="trade-account">@alice</span>
+</header>
+
+<div class="trade-view-head">
+  <div><h2>Your account at the exchange</h2><p>What the exchange holds for <span class="trade-account">@alice</span>, your orders in every market, and what you did here.</p></div>
+  <span class="trade-grow"></span>
+  <button type="button" class="trade-button trade-button-small">Deposit or withdraw</button>
+</div>
+<section class="trade-card trade-scroll">
+  <div class="trade-card-head"><h3>Balances</h3></div>
+  <table class="trade-table">
+    <thead><tr><th>Token</th><th class="n">To trade with</th><th class="n">In open orders</th><th class="n">In pools</th><th class="n">In your wallet</th><th></th></tr></thead>
+    <tbody>
+      <tr><td><b>PSI</b></td><td class="n">49,999,975.0000</td><td class="n">25.0000</td><td class="n">1,199.3400</td><td class="n">50,000,000.0000</td><td class="n"><button class="trade-link">Deposit</button> <button class="trade-link">Withdraw</button></td></tr>
+      <tr><td><b>USD</b></td><td class="n">4,999,997,020.1971</td><td class="n">3,000.0000</td><td class="n">120,017.7600</td><td class="n">—</td><td class="n"><button class="trade-link">Deposit</button> <button class="trade-link">Withdraw</button></td></tr>
+      <tr><td><b>GOLD</b></td><td class="n">12.5000</td><td class="n">0</td><td class="n">0</td><td class="n">—</td><td class="n"><button class="trade-link">Deposit</button> <button class="trade-link">Withdraw</button></td></tr>
+    </tbody>
+  </table>
+  <p class="trade-line">“To trade with” already counts what your filled orders earned. <button class="trade-link">Show my wallet balance</button></p>
+</section>
+<section class="trade-card trade-scroll">
+  <div class="trade-card-head"><h3>Your open orders</h3><span class="trade-grow"></span><button class="trade-link">Cancel all orders</button></div>
+  <table class="trade-table">
+    <thead><tr><th>Market</th><th>Side</th><th class="n">Price</th><th class="n">Filled</th><th class="n">Left</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      <tr><td>PSI / USD</td><td><span class="trade-ask">Sell</span></td><td class="n">100.25</td><td class="n">2,020.1971 USD</td><td class="n">4.85 PSI</td><td>Partly filled</td><td class="n"><button class="trade-link">Cancel</button></td></tr>
+      <tr><td>PSI / USD</td><td><span class="trade-bid">Buy</span></td><td class="n">99.75</td><td class="n">0 PSI</td><td class="n">3,000 USD</td><td>Open</td><td class="n"><button class="trade-link">Cancel</button></td></tr>
+      <tr><td>GOLD / USD</td><td><span class="trade-ask">Sell</span></td><td class="n">2,420</td><td class="n">0 USD</td><td class="n">0.5 GOLD</td><td>Open</td><td class="n"><button class="trade-link">Cancel</button></td></tr>
+    </tbody>
+  </table>
+</section>
+<section class="trade-card trade-scroll">
+  <div class="trade-card-head"><h3>History</h3><span class="trade-grow"></span>
+    <label>Show <select><option>All markets</option><option>PSI / USD only</option></select></label></div>
+  <table class="trade-table">
+    <thead><tr><th>Time</th><th>Market</th><th>What</th><th class="n">Price</th><th class="n">Paid</th><th class="n">Received</th><th class="n">Block</th></tr></thead>
+    <tbody>
+      <tr><td>14:02:11</td><td>PSI / USD</td><td>Bought</td><td class="n">100.07</td><td class="n">500.85 USD <small>fee 0.5 USD</small></td><td class="n">5 PSI</td><td class="n">48,190</td></tr>
+      <tr><td>14:01:40</td><td>PSI / USD</td><td>Order cancelled</td><td class="n">99.5</td><td class="n">—</td><td class="n">1,000 USD back · 2 PSI earned</td><td class="n">48,160</td></tr>
+      <tr><td>13:58:02</td><td>GOLD / USD</td><td>Sell order placed</td><td class="n">2,420</td><td class="n">0.5 GOLD</td><td class="n">—</td><td class="n">47,940</td></tr>
+      <tr><td>13:50:19</td><td>PSI / USD</td><td>Joined the pool</td><td class="n">—</td><td class="n">100 PSI · 10,007.02 USD</td><td class="n">—</td><td class="n">47,480</td></tr>
+      <tr><td>13:44:51</td><td>—</td><td>Deposit</td><td class="n">—</td><td class="n">—</td><td class="n">50,000 USD</td><td class="n">47,150</td></tr>
+    </tbody>
+  </table>
+  <button class="trade-link">Older</button>
+</section>
+
+<footer class="trade-line" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:12px">
+  <span>● Live</span><span>Block 48,211 · 1 s ago</span><span class="trade-grow"></span><span>Exchange service: answers by itself what your orders earned</span>
+</footer>
+</div>
+</body>
+</html>

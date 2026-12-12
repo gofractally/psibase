@@ -150,3 +150,130 @@ describe("the mock's candles (Amendment 11, C1)", () => {
         expect(s.notIndexed(1)).toBe(1);
     });
 });
+
+describe("notes 2 and 3 to Amendment 15", () => {
+    /** Alice with an ask in page 0 that carol fills whole (its level ends), and a second ask that stays open. */
+    const filledAsk = () => {
+        const { s, events } = setup();
+        s.create("bob", 1, 2, 1_000_000_000n, 100_000_000_000n);
+        const filled = s.place("alice", 1, 1, 801, -3, 300_000n);
+        const open = s.place("alice", 1, 1, 805, -3, 50_000_000n);
+        s.take("carol", 1, 0, 1_000_000n, { m: 801, x: -3 }, false);
+        events.length = 0;
+        return { s, events, filled, open };
+    };
+
+    it("(67) a cancel of an order the action's own settling removed succeeds, and its entry carries what the action paid for it", () => {
+        const { s, events, filled } = filledAsk();
+        const before = s.balance("alice", 2);
+        // The cancel's own minimum settles her page first, which removes the filled order: the cancel is no error.
+        expect(() => s.cancel("alice", filled)).not.toThrow();
+        const paid = s.balance("alice", 2) - before;
+        expect(paid).toBeGreaterThan(0n);
+        const entry = events.find((e) => e.name === "activity")!;
+        expect(entry).toMatchObject({ name: "activity", kind: 6, order: filled, market: 1, quote: paid, base: 0n });
+        // One `orderChanged` for it (the settling's), not a second of the cancel's.
+        expect(events.filter((e) => e.name === "orderChanged" && e.order === filled).length).toBe(1);
+        // An order that never was is `no order` as before.
+        expect(() => s.cancel("alice", 9999)).toThrow("no order");
+    });
+
+    it("(67) a cancel of an order the settling PAID and kept names the proceeds too", () => {
+        const { s, events, open } = filledAsk();
+        // A part of the open ask is taken (the pool first, up to its price): it has proceeds and stays open.
+        s.take("carol", 1, 0, 50_000_000n, { m: 804, x: -3 }, false);
+        s.take("carol", 1, 0, 5_000_000n, { m: 805, x: -3 }, false);
+        expect(s.orders.has(open)).toBe(true);
+        events.length = 0;
+        const before = [s.balance("alice", 1), s.balance("alice", 2)];
+        s.cancel("alice", open);
+        const entry = events.find((e) => e.name === "activity" && e.order === open)!;
+        // Whichever step of the action paid them (its settling first, or the cancel itself), the entry has both amounts.
+        expect(entry).toMatchObject({ kind: 6, base: s.balance("alice", 1) - before[0] });
+        expect((entry as { quote: bigint }).quote).toBeGreaterThan(0n);
+    });
+
+    it("(66) a take whose rest is not placed succeeds: the take is done, the order is 0", () => {
+        const { s, events } = setup();
+        s.create("bob", 1, 2, 1_000_000_000n, 100_000_000_000n);
+        events.length = 0;
+        // A buy the limit stops after the pool's leg (the pinned 624,414), with 50 atoms left: too little to be an order.
+        const got = s.take("alice", 1, 0, 624_414n + 50n, { m: 801, x: -3 }, true);
+        expect(got).toMatchObject({ base: 624_414n, order: 0 });
+        expect(events.find((e) => e.name === "activity")).toMatchObject({ kind: 8, base: 624_414n, order: 0 });
+        expect([...s.orders.values()].some((o) => o.owner === "alice")).toBe(false);
+    });
+
+    it("(68) the orders of the pages settled come in the order the pages were settled, from the turn on: not lowest first", () => {
+        // Alice fills pages 0 and 1 (32 orders each) and has two orders in page 2. One order of each page is at the
+        // three lowest prices: the 1st placed (page 0), the 41st (page 1), the 66th (page 2). Carol buys through the
+        // three; then a withdrawal of all she has stored and all three earned settles all three pages, beginning
+        // at her turn. `before`: actions of hers before that, each of which moves the turn on by a page.
+        const settledAfter = (before: number) => {
+            const { s, events } = setup();
+            s.create("bob", 1, 2, 1_000_000_000n, 100_000_000_000n);
+            const low = new Map([[0, 801], [40, 802], [65, 803]]);
+            const ids: number[] = [];
+            for (let i = 0; i < 66; i++) ids.push(s.place("alice", 1, 1, low.get(i) ?? 810 + i, -3, 20_000n));
+            expect([0, 40, 65].map((i) => s.orders.get(ids[i])!.page)).toEqual([0, 1, 2]);
+            s.fund("alice", 1, 5n);
+            for (let i = 0; i < before; i++) s.deposit("alice", 1, 1n);
+            s.take("carol", 1, 0, 100_000_000n, { m: 803, x: -3 }, false);
+            events.length = 0;
+            const earned = 2_002_500n + 2_005_000n + 2_007_500n;
+            s.withdraw("alice", 2, s.balance("alice", 2) + earned);
+            expect(s.balance("alice", 2)).toBe(0n);
+            // One `balanceChanged` for the token, with the final balance.
+            expect(events.filter((e) => e.name === "balanceChanged").map((e) => (e as { amount: bigint }).amount)).toEqual([0n]);
+            return events.filter((e) => e.name === "orderChanged").map((e) => ids.indexOf((e as { order: number }).order));
+        };
+        const orders = [0, 1, 2].map(settledAfter).map((order) => order.join(","));
+        // Each is the three pages in turn from where the turn stood; one action more before moves the start on by one.
+        expect(new Set(orders)).toEqual(new Set(["0,40,65", "40,65,0", "65,0,40"]));
+        const at = orders.indexOf("0,40,65");
+        expect(orders[(at + 1) % 3]).toBe("40,65,0");
+        expect(orders[(at + 2) % 3]).toBe("65,0,40");
+    });
+});
+
+describe("Amendment 16 in the mock", () => {
+    const two = () => {
+        const { s } = setup();
+        for (const who of ["alice", "bob"]) {
+            s.fund(who, 3, 10n ** 12n);
+            s.deposit(who, 3, 10n ** 12n);
+        }
+        s.create("bob", 1, 2, 1_000_000_000n, 100_000_000_000n);
+        s.create("bob", 3, 2, 1_000_000_000n, 100_000_000_000n);
+        const a = s.place("alice", 1, 1, 801, -3, 20_000n);
+        const b = s.place("alice", 2, 0, 799, -3, 2_000_000n);
+        return { s, a, b };
+    };
+    it("R1: orders of market 0 are the account's of every market, by page then id; a market's own as before", () => {
+        const { s, a, b } = two();
+        const me = s.me("alice", "alice");
+        expect(me.orders(0, 100).edges.map((e) => [e.node.id, e.node.market])).toEqual([[a, 1], [b, 2]]);
+        expect(me.orders(2, 100).edges.map((e) => e.node.id)).toEqual([b]);
+        s.sixteen = false;
+        expect(s.me("alice", "alice").orders(0, 100).edges).toEqual([]);
+    });
+    it("R2 and R3: an entry's block; the history over every market, newest first", () => {
+        const { s } = two();
+        const me = s.me("alice", "alice");
+        const all = me.activity(20).edges.map((e) => e.node!);
+        expect(all.map((e) => [e.market, e.kind]).slice(0, 2)).toEqual([[2, 5], [1, 5]]);
+        expect(all.every((e) => e.block > 0)).toBe(true);
+        expect(all[0].block).toBeGreaterThan(all[1].block);
+        expect(me.history(2, 20).edges.map((e) => e.node!.block)).toEqual([all[0].block]);
+        s.sixteen = false;
+        expect(() => s.me("alice", "alice").activity(20)).toThrow("activity");
+        expect(s.me("alice", "alice").history(2, 20).edges[0].node!.block).toBe(0);
+    });
+    it("R4: a market's best bid and ask, null for an empty side", () => {
+        const { s } = two();
+        const rows = s.public.marketsWithBest(50).edges.map((e) => [e.node.id, e.node.bestBid, e.node.bestAsk]);
+        expect(rows).toEqual([[1, null, { m: 801, x: -3 }], [2, { m: 799, x: -3 }, null]]);
+        s.sixteen = false;
+        expect(() => s.public.marketsWithBest(50)).toThrow("bestBid");
+    });
+});

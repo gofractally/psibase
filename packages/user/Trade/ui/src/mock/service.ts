@@ -71,6 +71,16 @@ export class MockService {
     timeOf(e: ServiceEvent): number {
         return this.times.get(e) ?? 0;
     }
+    /** The block of each stored record (Amendment 16, R2). */
+    private blocks = new WeakMap<ServiceEvent, number>();
+    blockOf(e: ServiceEvent): number {
+        return this.blocks.get(e) ?? 0;
+    }
+    /**
+     * False: a build from before Amendment 16: `orders(market: 0)` lists nothing, there is no `activity` over every
+     * market, a market has no best prices, a trade and a history entry no block.
+     */
+    sixteen = true;
     requests = { public: 0, personal: 0 };
     /** A block's time, in whole seconds: every event of an action is of that block (Amendment 11, note 2). */
     clock: () => number = () => Math.floor(Date.now() / 1000);
@@ -135,6 +145,8 @@ export class MockService {
     private turn = new Map<string, number>();
     /** The orders this action's collect removed, with their market (M4). */
     private removedHere = new Map<number, number>();
+    /** What this action's collect paid for each order it settled: the offered asset given back, and the proceeds (note 3, point 67). */
+    private paidHere = new Map<number, { side: number; back: bigint; paid: bigint }>();
     private pageOf(account: string, page: number): OrderState[] {
         return [...this.orders.values()].filter((o) => o.owner === account && o.page === page).sort((a, b) => a.id - b.id);
     }
@@ -151,6 +163,7 @@ export class MockService {
         if (claimable === 0n && gen.open) return;
         this.move(o.owner, other, claimable);
         o.taken += claimable;
+        this.paidHere.set(o.id, { side: o.side, back: gen.open ? 0n : remaining, paid: claimable });
         if (!gen.open) {
             this.move(o.owner, offered, remaining);
             this.removedHere.set(o.id, o.market);
@@ -189,6 +202,7 @@ export class MockService {
         this.touchedPools.clear();
         this.before.clear();
         this.removedHere.clear();
+        this.paidHere.clear();
         try {
             // M2: the minimum, one page, before anything else. P3 with M3: where the action would be short (or,
             // P4, would find no room for a new order), the next page, and the action again; refused only when
@@ -231,10 +245,12 @@ export class MockService {
                     this.trades.set(e.market, [e, ...(this.trades.get(e.market) ?? [])]);
                     this.log.push({ market: e.market, block: this.block + 1, time, base: e.base, quote: e.quote });
                     this.times.set(e, time);
+                    this.blocks.set(e, this.block + 1);
                 }
                 if (e.name === "activity") {
                     this.history.set(e.account, [e, ...(this.history.get(e.account) ?? [])]);
                     this.times.set(e, time);
+                    this.blocks.set(e, this.block + 1);
                 }
             }
             this.block += 1;
@@ -434,11 +450,20 @@ export class MockService {
         this.orders.delete(o.id);
         this.out.push({ name: "orderChanged", account: o.owner, order: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s, acc0: o.acc0, taken: o.taken, open: false });
     }
-    /** M4: a cancel or claim of an order this very action's collect removed: an entry with amounts 0, no error. */
+    /** What the collect of this very action paid for an order, as an entry's amounts (the offered asset back, the proceeds). */
+    private paidFor(order: number, side: number, back = 0n, paid = 0n) {
+        const before = this.paidHere.get(order);
+        const [b, p] = [back + (before?.back ?? 0n), paid + (before?.paid ?? 0n)];
+        return side === 0 ? { quote: b, base: p, order } : { base: b, quote: p, order };
+    }
+    /**
+     * M4 with note 3, point 67: a cancel or claim of an order this very action's collect removed succeeds, and its
+     * entry carries what THIS ACTION paid for that order (the collect did); it is no error.
+     */
     private settledHere(sender: string, order: number, kind: number): boolean {
         const market = this.removedHere.get(order);
         if (market === undefined) return false;
-        this.activity(sender, market, kind, { order });
+        this.activity(sender, market, kind, this.paidFor(order, this.paidHere.get(order)?.side ?? 0));
         return true;
     }
     cancel(sender: string, order: number) {
@@ -480,7 +505,7 @@ export class MockService {
                 this.touchLevel(level, gen);
             }
             this.gone(o);
-            this.activity(sender, o.market, KIND.cancel, o.side === 0 ? { quote: remaining, base: claimable, order } : { base: remaining, quote: claimable, order });
+            this.activity(sender, o.market, KIND.cancel, this.paidFor(order, o.side, remaining, claimable));
         }
     }
     claim(sender: string, order: number) {
@@ -503,7 +528,7 @@ export class MockService {
             } else {
                 this.out.push({ name: "orderChanged", account: sender, order, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s, acc0: o.acc0, taken: o.taken, open: true });
             }
-            this.activity(sender, o.market, KIND.claim, o.side === 0 ? { quote: back, base: claimable, order } : { base: back, quote: claimable, order });
+            this.activity(sender, o.market, KIND.claim, this.paidFor(order, o.side, back, claimable));
         });
     }
 
@@ -662,7 +687,17 @@ export class MockService {
             return page(rows, first, after);
         },
         trades: (market: number, first: number, after?: string | null) =>
-            page((this.trades.get(market) ?? []).map((e) => (e.name === "traded" ? { market: e.market, side: e.side, base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), poolBase: e.poolBase.toString(), legs: e.legs, time: this.timeOf(e) } : null)), first, after),
+            page((this.trades.get(market) ?? []).map((e) => (e.name === "traded" ? { market: e.market, side: e.side, base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), poolBase: e.poolBase.toString(), legs: e.legs, time: this.timeOf(e), block: this.sixteen ? this.blockOf(e) : 0 } : null)), first, after),
+        /** Amendment 16, R4: the markets with `bestBid` and `bestAsk` (null for an empty side); a build from before refuses the fields. */
+        marketsWithBest: (first: number, after?: string | null) => {
+            this.requests.public++;
+            if (!this.sixteen) throw new Error('Cannot query field "bestBid" on type "Market"');
+            const best = (m: MarketState, side: number) => {
+                const found = this.best(m, side, (_, g) => g.r > 0n);
+                return found ? { m: found[0].m, x: found[0].x } : null;
+            };
+            return page(this.markets.map((m) => ({ ...this.marketRow(m), bestBid: best(m, 0), bestAsk: best(m, 1) })), first, after);
+        },
     };
     /** How many trades of a market the index has not taken yet (they are in blocks it trails by). */
     notIndexed(market: number): number {
@@ -722,16 +757,22 @@ export class MockService {
     me(caller: string, user: string) {
         if (caller !== user || user === "") throw new Error("a personal query is answered to its own user only");
         this.requests.personal++;
+        const entry = (e: ServiceEvent) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order, time: this.timeOf(e), block: this.sixteen ? this.blockOf(e) : 0 } : null);
         return {
             balances: (first: number, after?: string | null) => page([...(this.balances.get(user) ?? [])].filter(([, amount]) => amount > 0n).sort(([a], [b]) => a - b).map(([token, amount]) => ({ token, amount: amount.toString() })), first, after),
             poolShares: (first: number, after?: string | null) => page(this.markets.filter((m) => (m.pool.get(user) ?? 0n) > 0n).map((m) => ({ market: m.id, shares: m.pool.get(user)!.toString() })), first, after),
+            // (Amendment 16, R1: market 0 is every market, by page then by id.)
             orders: (market: number, first: number, after?: string | null) =>
-                page([...this.orders.values()].filter((o) => o.owner === user && o.market === market).sort((a, b) => a.id - b.id).map((o) => {
+                page([...this.orders.values()].filter((o) => o.owner === user && (o.market === market || (market === 0 && this.sixteen))).sort((a, b) => (market === 0 ? a.page - b.page || a.id - b.id : a.id - b.id)).map((o) => {
                     const { gen, remaining, claimable } = this.figures(o);
                     return { ...(this.collects ? { page: o.page } : {}), open: gen.open, id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
                 }), first, after),
-            history: (market: number, first: number, after?: string | null) =>
-                page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map((e) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order, time: this.timeOf(e) } : null)), first, after),
+            history: (market: number, first: number, after?: string | null) => page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map(entry), first, after),
+            /** Amendment 16, R3: the entries of every market, newest first. */
+            activity: (first: number, after?: string | null) => {
+                if (!this.sixteen) throw new Error('Cannot query field "activity" on type "Me"');
+                return page((this.history.get(user) ?? []).map(entry), first, after);
+            },
         };
     }
 }

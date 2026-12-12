@@ -29,7 +29,7 @@ pub mod math;
 pub mod query;
 pub mod wire;
 
-use api::{events, ApiHandler, Candles, Entered, History, Mine, MoreLevels, MoreOrders, Receipt, TokenInfo, Waiting, Wallet};
+use api::{events, ApiHandler, Candles, Entered, History, Mine, MoreLevels, MoreOrders, Receipt, Spreads, TokenInfo, Waiting, Wallet};
 use fold::{Side, State};
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, envelope, host, kind, Error, Notify, Remote, Result};
@@ -47,6 +47,9 @@ const WALLET: &str = "tokens";
 /// The most levels of a side and the most orders that are held.
 const MOST_LEVELS: usize = 1000;
 const MOST_ORDERS: usize = 5000;
+/// For a build that lists an account's orders one market at a time: the
+/// most markets each of which is asked (one personal request each).
+pub const MOST_MARKETS_ASKED: usize = 8;
 
 /// A limit price, as the service's `take` takes it (W1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -64,6 +67,7 @@ mod others {
                 fn balance_of_user(token: u32) -> tokens_client_api::OneBalance;
                 fn sources_of_user(token: u32) -> Vec<tokens_client_api::Source>;
                 fn request_read() -> String;
+                fn balances_of_user(page: psibase_client_plugin::Page) -> psibase_client_plugin::Connection<tokens_client_api::UserBalance>;
                 fn request_payment(tx: u64, token: u32, amount: String, from: tokens_client_api::Address, to: tokens_client_api::Address, memo: String, standing: Option<tokens_client_api::Limits>, back: String) -> bool;
             }
         }
@@ -163,6 +167,17 @@ pub fn decimal(units: u64, precision: u8) -> String {
     format!("{whole}.{part}")
 }
 
+/// A decimal amount as the wallet writes it ("12.3400") in the token's
+/// smallest unit; none where it is no such amount.
+pub fn units_of(text: &str, precision: u8) -> Option<u64> {
+    let text = text.trim();
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    if whole.is_empty() && part.is_empty() || part.len() > precision as usize || !whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    format!("{whole}{part:0<width$}", width = precision as usize).parse().ok()
+}
+
 /// A query of the service: its `data` and the block it was read at
 /// (where the node did not say: the newest block an event named, which
 /// the host asks every read to be at least of).
@@ -180,6 +195,23 @@ async fn read_body(text: String) -> Result<(Vec<u8>, u32)> {
     };
     let head = with(|s| s.state.head);
     Ok((body, block.unwrap_or(head)))
+}
+
+/// A query whose text asks a trade's or a history entry's `time` and
+/// `block` (`make` makes the text anew each time): a build from before
+/// Amendment 16 or 12 refuses the field, and is asked again with one
+/// field less, until the first standard's fields alone are asked.
+/// (`bad interval` is the standard's own refusal and is passed on.)
+async fn read_entries(make: impl Fn() -> String) -> Result<(Value, u32)> {
+    loop {
+        let level = query::entry_level();
+        match read(make()).await {
+            Ok(read) => return Ok(read),
+            Err(refused) if refused.to_string().contains("bad interval") => return Err(refused),
+            Err(_) if query::lower_entries(level) => {}
+            Err(refused) => return Err(refused),
+        }
+    }
 }
 
 fn put_markets(session: &mut Session, list: &Value, block: u32) {
@@ -362,6 +394,48 @@ async fn asked_of_the_wallet(token: u32, amount: String, from: tokens_client_api
     }
 }
 
+/// An action that needs tokens the user's balance here does not cover:
+/// ONE transaction that first moves `deposits` (token, atoms; zeros are
+/// left out) from the user's wallet into the set-aside {user, trade, 16},
+/// each by the wallet's own plugin and its own action (it asks the user
+/// in its own view where it must; until then this fails `needs-user`,
+/// as the wallet said it, and nothing is sent), then deposits each, then
+/// the action. All of it or nothing.
+async fn funded(deposits: &[(u32, u64)], method: &'static str, data: Vec<u8>, back: String) -> Result<Receipt> {
+    own_view_only()?;
+    let user = signed_in()?;
+    let deposits: Vec<(u32, u64)> = deposits.iter().copied().filter(|(_, units)| *units > 0).collect();
+    let mut written = Vec::new();
+    for (token, units) in &deposits {
+        let Some(info) = learn(&[*token]).await.into_iter().find(|t| t.known) else {
+            return Err(Error::new(format!("the wallet did not say how token {token} is written")));
+        };
+        written.push((info.label.clone(), decimal(*units, info.precision)));
+    }
+    let tx = host::open_transaction().await?;
+    for ((token, _), (label, amount)) in deposits.iter().zip(&written) {
+        let to = tokens_client_api::Address::held(user.clone(), host::service(), KIND_DEPOSIT);
+        let asked = others::wallet::wallet::Proxy(Remote::new(WALLET).timeout(0)).request_payment(tx.handle(), *token, amount.clone(), tokens_client_api::Address::default(), to, String::new(), None, back.clone()).await;
+        match asked {
+            Ok(true) => {}
+            Ok(false) => {
+                tx.drop().await?;
+                return Err(Error::of(kind::DECLINED, format!("You declined the transfer of {amount} {label} in your wallet. Nothing was moved.")));
+            }
+            Err(error) => {
+                tx.drop().await?;
+                return Err(error);
+            }
+        }
+    }
+    for (token, units) in &deposits {
+        tx.add("deposit", psio::to_pssz(&(*token, *units))).await?;
+    }
+    tx.add(method, data).await?;
+    let applied = tx.submit().await?;
+    Ok(Receipt { block: applied.block.map_or(0, |b| b.number) })
+}
+
 /// One transaction of this service's actions.
 async fn submit(actions: Vec<(&'static str, Vec<u8>)>) -> Result<Receipt> {
     let mut transaction = host::transaction();
@@ -416,19 +490,29 @@ async fn act(method: &str, data: Vec<u8>) -> Result<Receipt> {
     Ok(Receipt { block: applied.block.map_or(0, |b| b.number) })
 }
 
-/// The account's own rows of `market`, read and put over what was held.
+/// The account's own rows, read and put over what was held: balances,
+/// pool shares, and the orders of every market (a build with Amendment
+/// 16, R1) or of `market` alone.
 async fn read_mine(user: String, market: u32) -> Result<Mine> {
-    // An order's `page` (Amendment 15, P9) and `open` (Amendment 7, G3) are asked; a build from before
-    // either refuses the field and is asked once more without it (also when another call on its way was
-    // refused first and turned the asking off). A build that ANSWERS `page` settles an account's orders
-    // by itself: nothing is put in front of an action from then on (`State::collects`).
-    let (mut paged, mut open) = (query::ORDER_PAGE.with(|p| p.get()), query::ORDER_OPEN.with(|o| o.get()));
+    // An order's `page` (Amendment 15, P9) and `open` (Amendment 7, G3) are asked, and with them the orders
+    // of every market (Amendment 16, R1, told by R3's `activity`); a build from before any of them refuses
+    // the field and is asked again without it (also when another call on its way was refused first and
+    // turned the asking off). A build that ANSWERS `page` settles an account's orders by itself: nothing
+    // is put in front of an action from then on (`State::collects`).
+    let (mut all, mut paged, mut open) = (query::ALL_MARKETS.with(|a| a.get()), query::ORDER_PAGE.with(|p| p.get()), query::ORDER_OPEN.with(|o| o.get()));
     let (data, block) = loop {
         match read(query::own(&user, market)).await {
             Ok(read) => break read,
+            // (Amendment 16 is built in the same change as 15: a build that has no `page` has neither. One
+            // that names `activity` alone as what it lacks has 15 and not 16.)
+            Err(refused) if all && (!paged || fold::lacks_only_activity(&refused.to_string())) => {
+                query::ALL_MARKETS.with(|a| a.set(false));
+                all = false;
+            }
             Err(_) if paged => {
                 query::ORDER_PAGE.with(|p| p.set(false));
-                paged = false;
+                query::ALL_MARKETS.with(|a| a.set(false));
+                (paged, all) = (false, false);
             }
             Err(_) if open => {
                 query::ORDER_OPEN.with(|o| o.set(false));
@@ -437,6 +521,16 @@ async fn read_mine(user: String, market: u32) -> Result<Mine> {
             Err(refused) => return Err(refused),
         }
     };
+    // With every market's orders in one list: the pages after the first (an account has at most 256).
+    let mut later = Vec::new();
+    if all {
+        let (_, mut more, mut cursor) = query::connection(&data["me"]["orders"]);
+        while more && later.len() < 4 {
+            let (page, _) = read(query::orders(&user, 0, &cursor)).await?;
+            (_, more, cursor) = query::connection(&page["me"]["orders"]);
+            later.push(page);
+        }
+    }
     with(|s| s.state.collects = paged);
     let me = &data["me"];
     let mut tokens = Vec::new();
@@ -445,15 +539,26 @@ async fn read_mine(user: String, market: u32) -> Result<Mine> {
         let (balances, _, _) = query::connection(&me["balances"]);
         let (shares, _, _) = query::connection(&me["poolShares"]);
         let (orders, more, cursor) = query::connection(&me["orders"]);
-        let mut own = fold::Own { loaded: true, as_of: block, market, more_orders: more, orders_cursor: cursor, ..fold::Own::default() };
+        let mut own = fold::Own { loaded: true, as_of: block, market, more_orders: more && !all, orders_cursor: cursor, all, ..fold::Own::default() };
         own.balances = balances.iter().map(|b| (query::n64(&b["token"]) as u32, query::n64(&b["amount"]))).collect();
         own.shares = shares.iter().map(|p| (query::n64(&p["market"]) as u32, query::n64(&p["shares"]))).collect();
         state.own = own;
         for order in orders {
             state.hold(query::order_of(order, market));
         }
+        for page in &later {
+            for order in query::connection(&page["me"]["orders"]).0 {
+                state.hold(query::order_of(order, market));
+            }
+        }
         state.catch_up();
         tokens = state.own.balances.keys().copied().collect();
+        // (The tokens of every market an order is in: a view names them.)
+        for held in state.own.orders.values() {
+            if let Some(row) = state.markets.get(&held.market) {
+                tokens.extend([row.base, row.quote]);
+            }
+        }
         Mine {
             block: state.head.max(block),
             user: user.clone(),
@@ -463,6 +568,8 @@ async fn read_mine(user: String, market: u32) -> Result<Mine> {
             orders: state.own.orders.values().map(|held| state.order_row(held)).collect(),
             more_orders: state.own.more_orders,
             tokens: Vec::new(),
+            all_orders: all,
+            collects: paged,
         }
     });
     Ok(Mine { tokens: learn(&tokens).await, ..mine })
@@ -492,13 +599,8 @@ impl ApiHandler for Trade {
         if id == 0 {
             return Ok(with(|s| Entered { block: s.state.head, markets: Vec::new(), ..Entered::default() }));
         }
-        let timed = query::asks_time();
-        let (first, block) = match read(query::market(id)).await {
-            Ok(read) => read,
-            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
-            Err(_) if timed && query::without_time(timed) => read(query::market(id)).await?,
-            Err(refused) => return Err(refused),
-        };
+        // (A build from before Amendment 16 or 12 has no `block` or `time` in a trade: asked again without.)
+        let (first, block) = read_entries(|| query::market(id)).await?;
         let (second, asks_block) = read(query::levels(id, 1, "")).await?;
         let public = &first["public"];
         let Some(row) = query::market_of(&public["market"]) else {
@@ -522,7 +624,7 @@ impl ApiHandler for Trade {
             let newer = fold::joined(std::mem::take(&mut trades), recent, fold::same_trade);
             Entered {
                 block: state.head.max(block).max(asks_block),
-                markets: state.markets.values().cloned().collect(),
+                markets: state.market_rows(),
                 more_markets: state.more_markets,
                 market: id,
                 tokens: Vec::new(),
@@ -575,18 +677,9 @@ impl ApiHandler for Trade {
         own_view_only()?;
         start();
         let newest = after.is_empty();
-        let ask = || async {
-            match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
-                Ok((body, block)) => query::data(&body).map(|data| (data, block)),
-                Err(refused) => Err(refused),
-            }
-        };
-        let timed = newest && query::asks_time();
-        let asked = match ask().await {
-            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
-            Err(refused) if timed && !refused.to_string().contains("bad interval") && query::without_time(timed) => ask().await,
-            other => other,
-        };
+        let text = || query::candles(market, interval, first.clamp(1, 100), &after, newest);
+        // (Only the newest page asks trades, and with them an entry's `time` and `block`.)
+        let asked = if newest { read_entries(text).await } else { read(text()).await };
         let (data, block) = match asked {
             Ok(read) => read,
             // The standard's own refusal (an interval that is not one of the four).
@@ -649,28 +742,136 @@ impl ApiHandler for Trade {
             state.own.more_orders = more;
             state.own.orders_cursor = cursor;
             state.catch_up();
-            MoreOrders { orders: ids.iter().filter_map(|id| state.own.orders.get(id)).map(|held| state.order_row(held)).collect(), more }
+            MoreOrders { orders: ids.iter().filter_map(|id| state.own.orders.get(id)).map(|held| state.order_row(held)).collect(), more, whole: state.own.all }
+        }))
+    }
+
+    async fn other_orders(&self) -> Result<MoreOrders> {
+        own_view_only()?;
+        let user = signed_in()?;
+        let (loaded, all, open, markets) = with(|s| (s.state.own.loaded, s.state.own.all, s.state.own.market, s.state.markets.keys().copied().collect::<Vec<u32>>()));
+        if !loaded || all {
+            return Ok(MoreOrders { whole: all, ..MoreOrders::default() });
+        }
+        let others: Vec<u32> = markets.into_iter().filter(|id| *id != open).collect();
+        if others.len() > MOST_MARKETS_ASKED || with(|s| s.state.more_markets) {
+            return Ok(MoreOrders::default());
+        }
+        let mut ids = Vec::new();
+        let mut whole = true;
+        for market in others {
+            let (data, block) = read(query::orders(&user, market, "")).await?;
+            with(|s| {
+                let state = &mut s.state;
+                if state.own.market != open || !state.own.loaded {
+                    whole = false;
+                    return;
+                }
+                let (orders, more, _) = query::connection(&data["me"]["orders"]);
+                whole &= !more;
+                for order in orders {
+                    let held = query::order_of(order, market);
+                    ids.push(held.id);
+                    state.hold(held);
+                }
+                state.own.others.insert(market, block);
+            });
+        }
+        let orders = with(|s| {
+            let state = &mut s.state;
+            if state.own.market != open || !state.own.loaded {
+                return Vec::new();
+            }
+            state.own.all = whole;
+            state.catch_up();
+            ids.iter().filter_map(|id| state.own.orders.get(id)).map(|held| state.order_row(held)).collect()
+        });
+        let tokens: Vec<u32> = with(|s| orders.iter().filter_map(|o: &api::Order| s.state.markets.get(&o.market)).flat_map(|row| [row.base, row.quote]).collect());
+        learn(&tokens).await;
+        Ok(MoreOrders { orders, more: false, whole })
+    }
+
+    async fn spreads(&self) -> Result<Spreads> {
+        own_view_only()?;
+        start();
+        let listed = |s: &Session, unavailable: bool| Spreads { block: s.state.head, markets: s.state.market_rows(), more_markets: s.state.more_markets, unavailable };
+        if !query::BEST_PRICES.with(|b| b.get()) {
+            return Ok(with(|s| listed(s, true)));
+        }
+        let (data, block) = match read(query::markets_with_best()).await {
+            Ok(read) => read,
+            // A build from before Amendment 16: if it answers its smallest public question it is there and
+            // has no best prices, which is said as that and is no failure.
+            Err(refused) => {
+                return match read(query::probe(0)).await {
+                    Ok(_) => {
+                        query::BEST_PRICES.with(|b| b.set(false));
+                        Ok(with(|s| listed(s, true)))
+                    }
+                    Err(_) => Err(refused),
+                }
+            }
+        };
+        Ok(with(|s| {
+            let list = &data["public"]["markets"];
+            // (Pools only where this answer is newer than what the events have brought.)
+            if block >= s.state.head || !s.markets_loaded {
+                put_markets(s, list, block);
+            }
+            let (nodes, _, _) = query::connection(list);
+            for node in nodes {
+                let best = |v: &Value| match query::best_of(v) {
+                    (0, _) => fold::Best::Empty,
+                    (m, x) => fold::Best::At(m, x),
+                };
+                s.state.best.insert(query::n64(&node["id"]) as u32, [best(&node["bestBid"]), best(&node["bestAsk"])]);
+            }
+            s.state.best_as_of = block;
+            s.state.catch_up();
+            Spreads { block: s.state.head.max(block), ..listed(s, false) }
         }))
     }
 
     async fn history(&self, market: u32, after: String) -> Result<History> {
         own_view_only()?;
         let user = signed_in()?;
-        let timed = query::asks_time();
-        let (data, block) = match read(query::history(&user, market, &after)).await {
-            Ok(read) => read,
-            // A build from before Amendment 12 has no `time` in an entry: asked once more without it.
-            Err(_) if timed && query::without_time(timed) => read(query::history(&user, market, &after)).await?,
-            Err(refused) => return Err(refused),
-        };
+        let (data, block) = read_entries(|| query::history(&user, market, &after)).await?;
         let (nodes, more, cursor) = query::connection(&data["me"]["history"]);
         let mut rows: Vec<api::Activity> = nodes.into_iter().map(query::activity_of).collect();
         if after.is_empty() {
             // The newest page: with what came by events and the index may not have yet.
-            let recent = with(|s| s.state.recent_activity(market, block.saturating_sub(fold::INDEX_LAG)));
+            let recent = with(|s| s.state.recent_activity(Some(market), block.saturating_sub(fold::INDEX_LAG)));
             rows = fold::joined(rows, recent, fold::same_activity);
         }
-        Ok(History { rows, next: if more { cursor } else { String::new() } })
+        Ok(History { rows, next: if more { cursor } else { String::new() }, unavailable: false })
+    }
+
+    async fn activity(&self, after: String) -> Result<History> {
+        own_view_only()?;
+        let user = signed_in()?;
+        if !query::ALL_MARKETS.with(|a| a.get()) {
+            return Ok(History { unavailable: true, ..History::default() });
+        }
+        let (data, block) = match read_entries(|| query::activity(&user, &after)).await {
+            Ok(read) => read,
+            // A build from before Amendment 16 (the account's first read usually told already).
+            Err(refused) => {
+                return match read(query::probe(0)).await {
+                    Ok(_) => {
+                        query::ALL_MARKETS.with(|a| a.set(false));
+                        Ok(History { unavailable: true, ..History::default() })
+                    }
+                    Err(_) => Err(refused),
+                }
+            }
+        };
+        let (nodes, more, cursor) = query::connection(&data["me"]["activity"]);
+        let mut rows: Vec<api::Activity> = nodes.into_iter().map(query::activity_of).collect();
+        if after.is_empty() {
+            let recent = with(|s| s.state.recent_activity(None, block.saturating_sub(fold::INDEX_LAG)));
+            rows = fold::joined(rows, recent, fold::same_activity);
+        }
+        Ok(History { rows, next: if more { cursor } else { String::new() }, unavailable: false })
     }
 
     async fn deposit(&self, token: u32, amount: String, back: String) -> Result<Receipt> {
@@ -733,14 +934,54 @@ impl ApiHandler for Trade {
         spend("withdraw", psio::to_pssz(&(token, units)), vec![(token, Some(units))]).await
     }
 
-    async fn create(&self, base: u32, quote: u32, x0: String, y0: String) -> Result<Receipt> {
-        act("create", psio::to_pssz(&(base, quote, atoms(&x0, "The base amount")?, atoms(&y0, "The quote amount")?))).await
+    async fn create(&self, base: u32, quote: u32, x0: String, y0: String, deposit_base: String, deposit_quote: String, back: String) -> Result<Receipt> {
+        let data = psio::to_pssz(&(base, quote, atoms(&x0, "The base amount")?, atoms(&y0, "The quote amount")?));
+        let deposits = [(base, atoms(&deposit_base, "The deposit")?), (quote, atoms(&deposit_quote, "The deposit")?)];
+        if deposits.iter().all(|(_, units)| *units == 0) {
+            return act("create", data).await;
+        }
+        funded(&deposits, "create", data, back).await
     }
 
-    async fn join(&self, market: u32, shares: String) -> Result<Receipt> {
+    async fn join(&self, market: u32, shares: String, deposit_base: String, deposit_quote: String, back: String) -> Result<Receipt> {
         let units = atoms(&shares, "The shares")?;
-        let needs = with(|s| s.state.join_needs(market, units)).map(|both| both.to_vec()).unwrap_or_default();
-        spend("join", psio::to_pssz(&(market, units)), needs).await
+        let data = psio::to_pssz(&(market, units));
+        let amounts = [atoms(&deposit_base, "The deposit")?, atoms(&deposit_quote, "The deposit")?];
+        if amounts == [0, 0] {
+            let needs = with(|s| s.state.join_needs(market, units)).map(|both| both.to_vec()).unwrap_or_default();
+            return spend("join", data, needs).await;
+        }
+        let Some((base, quote)) = with(|s| s.state.markets.get(&market).map(|row| (row.base, row.quote))) else {
+            return Err(Error::new("no market"));
+        };
+        funded(&[(base, amounts[0]), (quote, amounts[1])], "join", data, back).await
+    }
+
+    async fn holdings(&self) -> Result<api::Holdings> {
+        own_view_only()?;
+        signed_in()?;
+        let wallet = || others::wallet::wallet::Proxy(Remote::new(WALLET));
+        let page = match wallet().balances_of_user(pcp::Page::first(100)).await {
+            Ok(page) => page,
+            Err(refused) if refused.to_string().starts_with(&format!("{}: ", tokens_client_api::read::NOT_GRANTED)) => return Ok(api::Holdings { state: "ask".into(), ..api::Holdings::default() }),
+            Err(_) => return Ok(api::Holdings { state: "off".into(), ..api::Holdings::default() }),
+        };
+        let mut rows = Vec::new();
+        for edge in &page.edges {
+            let balance = &edge.node;
+            let Some(units) = units_of(&balance.balance, balance.precision) else { continue };
+            if units == 0 {
+                continue;
+            }
+            // (The wallet's word for the token: its label, and its issuer's name of it.)
+            let info = wallet().token(balance.token_id).await.ok().flatten();
+            let label = info.as_ref().map(|i| i.label()).unwrap_or_else(|| if balance.symbol.is_empty() { format!("Token {}", balance.token_id) } else { balance.symbol.to_uppercase() });
+            if info.is_some() {
+                with(|s| s.tokens.insert(balance.token_id, TokenInfo { id: balance.token_id, precision: balance.precision, label: label.clone(), known: true }));
+            }
+            rows.push(api::Holding { token: balance.token_id, precision: balance.precision, label, issuer_name: info.map(|i| i.issuer_name).unwrap_or_default(), wallet: units.to_string() });
+        }
+        Ok(api::Holdings { state: "granted".into(), rows, more: page.page_info.has_next_page })
     }
 
     async fn leave(&self, market: u32, shares: String) -> Result<Receipt> {
@@ -754,25 +995,22 @@ impl ApiHandler for Trade {
         spend("place", psio::to_pssz(&(market, side, m, x, units)), token.map(|t| (t, Some(units))).into_iter().collect()).await
     }
 
-    async fn cancel_all(&self) -> Result<api::CancelledAll> {
+    async fn cancel_all(&self, market: u32) -> Result<api::CancelledAll> {
         own_view_only()?;
         signed_in()?;
-        let (ids, _) = with(|s| s.state.cancels());
+        let (ids, left) = with(|s| s.state.cancels(market));
         if ids.is_empty() {
             return Ok(api::CancelledAll::default());
         }
-        // Amendment 15, P6: the service's own action, every order of the market in one.
+        // Amendment 15, P6: the service's own action, every order of the market (0: of every market) in one.
         if with(|s| s.state.collects) {
-            let (market, held) = with(|s| (s.state.own.market, s.state.own.orders.len() as u32));
             let receipt = act("cancelAll", psio::to_pssz(&(market,))).await?;
-            return Ok(api::CancelledAll { block: receipt.block, cancelled: held, left: 0 });
+            return Ok(api::CancelledAll { block: receipt.block, cancelled: ids.len() as u32 + left, left: 0 });
         }
-        let make = |state: &State| -> Vec<(&'static str, Vec<u8>)> { state.cancels().0.into_iter().map(|order| ("cancel", psio::to_pssz(&(order,)))).collect() };
-        let before = with(|s| s.state.own.orders.len());
+        let make = move |state: &State| -> Vec<(&'static str, Vec<u8>)> { state.cancels(market).0.into_iter().map(|order| ("cancel", psio::to_pssz(&(order,)))).collect() };
         let receipt = submit_from_orders(make, |_| true).await?;
-        // (How many are left is of what is held now: the cancels' own events take them away as they come.)
-        let sent = ids.len().min(before) as u32;
-        Ok(api::CancelledAll { block: receipt.block, cancelled: sent, left: (before as u32).saturating_sub(sent) })
+        // (How many are left is of what was held when it was sent: the cancels' own events take them away as they come.)
+        Ok(api::CancelledAll { block: receipt.block, cancelled: ids.len() as u32, left })
     }
 
     async fn cancel(&self, order: u64) -> Result<Receipt> {
@@ -821,6 +1059,23 @@ mod tests {
     #[test]
     fn the_schema_can_be_written() {
         assert!(!__schema().is_empty());
+    }
+
+    #[test]
+    fn an_amount_the_wallet_wrote_is_read_back_in_the_smallest_unit() {
+        assert_eq!(units_of("12.3456", 4), Some(123456));
+        assert_eq!(units_of("0.0001", 4), Some(1));
+        assert_eq!(units_of("7", 0), Some(7));
+        assert_eq!(units_of("7", 4), Some(70000));
+        assert_eq!(units_of("1.5", 4), Some(15000));
+        assert_eq!(units_of("18446744073709.551615", 6), Some(u64::MAX));
+        assert_eq!(units_of("18446744073709.551616", 6), None);
+        assert_eq!(units_of("1.23456", 4), None);
+        assert_eq!(units_of("", 4), None);
+        assert_eq!(units_of("1,5", 4), None);
+        for (units, precision) in [(0u64, 4u8), (1, 4), (123456, 4), (7, 0), (u64::MAX, 6)] {
+            assert_eq!(units_of(&decimal(units, precision), precision), Some(units));
+        }
     }
 
     #[test]

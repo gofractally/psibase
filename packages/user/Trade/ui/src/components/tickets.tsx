@@ -7,7 +7,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Trade } from "@/hooks/use-trade";
 import { useStorePart } from "@/hooks/use-trade";
 import { MOST_CLAIMS, NEAR_CAP, ORDER_CAP } from "@/lib/funds";
-import { amountTyped, amountWords, atomsOf, ceilDiv, gridPrice, priceNumber, priceWords } from "@/lib/num";
+import { type EstLevel, type Estimate, estimateTake, mostBuyable, mostSellable } from "@/lib/estimate";
+import { amountTyped, amountWords, atomsOf, baseFor, gridPrice, priceNumber, priceWords, quoteCeil, quoteFloor } from "@/lib/num";
 import { type Activity, KIND_WORDS, type Order, type Wallet } from "@/lib/plugin";
 import { needsUser, refusalWords } from "@/lib/words";
 
@@ -63,7 +64,7 @@ export const useCommand = (trade: Trade) => {
             )}
         </>
     );
-    return { busy, run, said, clear: () => setOutcome({}) };
+    return { busy, run, said, clear: () => setOutcome({}), say: (ok: string) => setOutcome({ ok }) };
 };
 
 const Field = ({ id, label, value, onChange, unit, placeholder }: { id: string; label: string; value: string; onChange: (v: string) => void; unit?: string; placeholder?: string }) => (
@@ -76,23 +77,82 @@ const Field = ({ id, label, value, onChange, unit, placeholder }: { id: string; 
     </label>
 );
 
-const tokensOf = (trade: Trade) => {
-    const m = trade.store.market();
+export const tokensOf = (trade: Trade, market?: number) => {
+    const m = market ? trade.store.markets.get(market) : trade.store.market();
     const base = m ? trade.store.tokens.get(m.base) : undefined;
     const quote = m ? trade.store.tokens.get(m.quote) : undefined;
     return { m, pb: base?.precision ?? 0, pq: quote?.precision ?? 0, bl: base?.label ?? "base", ql: quote?.label ?? "quote" };
 };
 
+/** The levels of a side as the estimate reads them, best first. */
+const levelsOf = (trade: Trade, side: 0 | 1): EstLevel[] => {
+    const s = trade.store.sides[side];
+    const out: EstLevel[] = [];
+    for (const key of s.keys) {
+        const row = s.rows.get(key);
+        if (row) out.push({ m: row.m, x: row.x, remaining: BigInt(row.remaining) });
+    }
+    return out;
+};
+
+const TICKET_DRAFT = "trade:ticket-draft";
+type TicketDraft = { market: number; side: 0 | 1; mode: "now" | "price"; amount: string; price: string; rest: boolean };
+/** The ticket as it was left in this tab (kept across a reload; nothing of an account's is in it). */
+const readTicket = (): TicketDraft | null => {
+    try {
+        const kept = JSON.parse(sessionStorage.getItem(TICKET_DRAFT) ?? "null");
+        return kept && typeof kept.amount === "string" && typeof kept.price === "string" ? kept : null;
+    } catch {
+        return null;
+    }
+};
+const keepTicket = (draft: TicketDraft | null) => {
+    try {
+        if (draft && (draft.amount || draft.price)) sessionStorage.setItem(TICKET_DRAFT, JSON.stringify(draft));
+        else sessionStorage.removeItem(TICKET_DRAFT);
+    } catch {
+        // (Where a tab keeps nothing the ticket is simply empty after a reload.)
+    }
+};
+
+/**
+ * What a take did, in the service's own figures: the account's `activity` entry of the take in the block the
+ * command was applied in (base, quote, fee, and the order that rests or 0). It comes by its event, which may be a
+ * moment behind the command's answer: waited for, for a second at most.
+ */
+const takeEntry = (trade: Trade, market: number, block: number): Promise<Activity | null> =>
+    new Promise((done) => {
+        const find = () => trade.store.activity.find((a) => a.kind === 8 && a.market === market && (block === 0 || a.block === block)) ?? null;
+        const had = find();
+        if (had) return done(had);
+        let frames = 0;
+        const off = trade.store.onFlush(() => {
+            const got = find();
+            if (got || ++frames > 60) {
+                off();
+                clearTimeout(timer);
+                done(got);
+            }
+        });
+        const timer = setTimeout(() => {
+            off();
+            done(find());
+        }, 1000);
+    });
+
 /** Buy or sell: now (take) or at a price of the person's (place). */
-export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: number; x: number; n: number } | null }) => {
-    useStorePart(trade.store, (d) => d.pool || d.funds || d.ordersMoved || d.orders.length > 0);
+export const OrderTicket = ({ trade, picked, onFunds }: { trade: Trade; picked: { m: number; x: number; n: number } | null; onFunds?: () => void }) => {
+    useStorePart(trade.store, (d) => d.pool || d.funds || d.ordersMoved || d.orders.length > 0 || d.levelsMoved[0] || d.levelsMoved[1] || d.levels[0].length > 0 || d.levels[1].length > 0);
     const { m, pb, pq, bl, ql } = tokensOf(trade);
-    const [side, setSide] = useState<0 | 1>(0);
-    const [mode, setMode] = useState<"now" | "price">("now");
-    const [amount, setAmount] = useState("");
-    const [price, setPrice] = useState("");
-    const [rest, setRest] = useState(false);
-    const { busy, run, said, clear } = useCommand(trade);
+    const kept = useRef(readTicket());
+    const draft = kept.current && kept.current.market === (m?.id ?? 0) ? kept.current : null;
+    const [side, setSide] = useState<0 | 1>(draft?.side ?? 0);
+    const [mode, setMode] = useState<"now" | "price">(draft?.mode ?? "now");
+    const [amount, setAmount] = useState(draft?.amount ?? "");
+    const [price, setPrice] = useState(draft?.price ?? "");
+    const [rest, setRest] = useState(draft?.rest ?? false);
+    const { busy, run, said, clear, say } = useCommand(trade);
+    const marketId = m?.id ?? 0;
 
     // A press on a level of the book: its price, and the ticket that rests an order there.
     useEffect(() => {
@@ -102,9 +162,14 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [picked?.n]);
+    // The ticket as it stands is kept for this tab: a reload brings it back.
+    useEffect(() => {
+        if (marketId) keepTicket({ market: marketId, side, mode, amount, price, rest });
+    }, [marketId, side, mode, amount, price, rest]);
 
     if (!m) return null;
     const buying = side === 0;
+    const [x, y] = [BigInt(m.pool_base), BigInt(m.pool_quote)];
     const poolPrice = Number(m.pool_base) > 0 ? (Number(m.pool_quote) / Number(m.pool_base)) * 10 ** (pb - pq) : 0;
     // A buyer's price is rounded down to the grid, a seller's up: never worse than typed.
     const typedPrice = Number(price.replace(/,/g, ""));
@@ -118,43 +183,87 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
     // What there is to spend: a buy spends the quote token, a sell the base. THE ONE BALANCE (lib/funds.ts).
     const spends = buying ? m.quote : m.base;
     const available = trade.store.usable(spends).total;
+    // The side a take trades against, best first, as far as the page holds it.
+    const against = (): [EstLevel[], boolean] => [levelsOf(trade, buying ? 1 : 0), trade.store.sides[buying ? 1 : 0].more];
 
-    // 25 / 50 / 75 / 100% of it, as the amount. Exact where the field is in the token spent (a sell; a buy order's
-    // "Spend"). A buy "Now" is typed in the base token and paid in quote: the part of the balance is turned into
-    // base at the pool's price with the fee and a little room taken off (about), so that it does not ask for more
-    // than there is; the service's own figures decide.
+    // 25 / 50 / 75 / 100% of the balance, as the amount; never more than the part with the fee counted
+    // (Amendment 16, R7: the fee is in what is PAID, on top).
+    // - an order that waits ("At my price"): the part itself; a waiting order pays no fee;
+    // - a sell "Now": the most base whose amount and 0.1% fee together are within the part, exactly;
+    // - a buy "Now": the most base that the part pays for, fee included, by the estimate (about).
     const partOf = (percent: number): string => {
         const part = (available * BigInt(percent)) / 100n;
-        if (!buying || offersQuote) return amountTyped(`${part}`, buying ? pq : pb);
-        const price = Number(m.pool_base) > 0 ? Number(m.pool_quote) / Number(m.pool_base) : 0;
-        const base = price > 0 ? BigInt(Math.floor((Number(part) / price) * 0.99)) : 0n;
-        return amountTyped(`${base}`, pb);
+        if (mode === "price") return amountTyped(`${part}`, buying ? pq : pb);
+        if (!buying) return amountTyped(`${mostSellable(part)}`, pb);
+        const [levels, more] = against();
+        return amountTyped(`${mostBuyable(part, grid, x, y, levels, more)}`, pb);
     };
 
     let line = "";
     let problem = read && "problem" in read ? read.problem : "";
     if (price.trim() !== "" && !grid) problem = "That price is outside the market's range.";
     if (mode === "price" && price.trim() === "") problem ||= amount ? "Give a price." : "";
+    // THE ESTIMATE of a take: what would fill, at what average price, the fee, what is left or rests.
+    let est: Estimate | null = null;
+    const rows: [string, string, string][] = [];
     if (!problem && atoms) {
         if (mode === "now") {
-            const about = priceWords((Number(atoms) / 10 ** pb) * poolPrice);
-            line = buying ? `Buys ${amountWords(atoms, pb)} ${bl} now, for about ${about} ${ql} plus 0.1%.` : `Sells ${amountWords(atoms, pb)} ${bl} now, for about ${about} ${ql}; the 0.1% fee is paid in ${bl}.`;
-            if (grid) line += buying ? ` Never above ${gridWords}.` : ` Never below ${gridWords}.`;
-            if (grid && rest) line += " What is left waits as an order at that price.";
+            const [levels, more] = against();
+            est = estimateTake(side, BigInt(atoms), grid, x, y, levels, more);
+            const e = est;
+            const average = e.base > 0n ? priceWords((Number(e.quote) / Number(e.base)) * 10 ** (pb - pq)) : "—";
+            if (e.base === 0n) {
+                line = grid ? `Nothing would trade ${buying ? "at or under" : "at or over"} ${gridWords} right now.` : "Nothing would trade right now.";
+                if (grid && rest) line += " All of it would wait as an order at that price.";
+            } else {
+                line = buying
+                    ? `Buys ${amountWords(`${e.base}`, pb)} ${bl} now for about ${amountWords(`${e.pays}`, pq)} ${ql}, the 0.1% fee included.`
+                    : `Sells ${amountWords(`${e.base}`, pb)} ${bl} now for about ${amountWords(`${e.quote}`, pq)} ${ql}; the 0.1% fee, ${amountWords(`${e.fee}`, pb)} ${bl}, is paid on top.`;
+                if (grid) line += buying ? ` Never above ${gridWords}.` : ` Never below ${gridWords}.`;
+            }
+            rows.push(["pay", "You pay, about", `${amountWords(`${e.pays}`, buying ? pq : pb)} ${buying ? ql : bl}`]);
+            rows.push(["get", "You get, about", `${amountWords(`${e.gets}`, buying ? pb : pq)} ${buying ? bl : ql}`]);
+            rows.push(["average", "Average price", `${average} ${ql}`]);
+            rows.push(["fee", "Fee (0.1%, in what you pay)", `${amountWords(`${e.fee}`, buying ? pq : pb)} ${buying ? ql : bl}`]);
+            if (e.base > 0n) rows.push(["from", "From the pool · from orders", `${amountWords(`${e.poolBase}`, pb)} · ${amountWords(`${e.base - e.poolBase}`, pb)} ${bl}`]);
+            if (e.left > 0n) {
+                if (grid && rest && e.stopped !== "legs") {
+                    const waits = buying ? `${amountWords(`${quoteCeil(e.left, grid)}`, pq)} ${ql}` : `${amountWords(`${e.left}`, pb)} ${bl}`;
+                    rows.push(["rests", `Waits as an order at ${gridWords}`, waits]);
+                } else rows.push(["left", e.stopped === "limit" ? "Not filled (your price stops it)" : "Not filled", `${amountWords(`${e.left}`, pb)} ${bl}, not charged`]);
+            }
+            const need = e.pays + (grid && rest && e.left > 0n && e.stopped !== "legs" ? (buying ? quoteCeil(e.left, grid) : e.left) : 0n);
+            if (trade.user && need > available) problem = `That needs about ${amountWords(`${need}`, buying ? pq : pb)} ${buying ? ql : bl}; you have ${amountWords(`${available}`, buying ? pq : pb)}.`;
         } else if (grid) {
+            const offered = BigInt(atoms);
+            const would = buying ? baseFor(offered, grid) : quoteFloor(offered, grid);
             line = buying ? `Waits to buy ${bl} at ${gridWords}, spending ${amountWords(atoms, pq)} ${ql}.` : `Waits to sell ${amountWords(atoms, pb)} ${bl} at ${gridWords}.`;
+            rows.push(["pay", "You offer", `${amountWords(atoms, buying ? pq : pb)} ${buying ? ql : bl}`]);
+            rows.push(["get", "If all of it fills, you get", `${amountWords(`${would}`, buying ? pb : pq)} ${buying ? bl : ql}`]);
+            rows.push(["fee", "Fee", "None for an order that waits"]);
+            if (trade.user && offered > available) problem = `That needs ${amountWords(atoms, buying ? pq : pb)} ${buying ? ql : bl}; you have ${amountWords(`${available}`, buying ? pq : pb)}.`;
         }
     }
-    const ready = !!atoms && !problem && (mode === "now" || !!grid) && !!trade.user && !busy;
-    const send = () =>
-        run(
-            () =>
-                mode === "now"
-                    ? trade.plugin.call("take", { market: m.id, side, amount: atoms, limit_m: grid ? grid.m : 0, limit_x: grid ? grid.x : 0, rest: !!grid && rest })
-                    : trade.plugin.call("place", { market: m.id, side, m: grid!.m, x: grid!.x, amount: atoms }),
-            // (A take may fill in part, or only rest an order: the page is not told the figures; the lists show them.)
-            mode === "now" ? (buying ? "Bought. What was filled is in your balance; anything left over was not charged." : "Sold. What was filled is in your balance; anything left over was not charged.") : "Your order is in the book.",
-        ).then((ok) => ok && setAmount(""));
+    const short = problem.startsWith("That needs");
+    const ready = !!atoms && (!problem || short) && (mode === "now" || !!grid) && !!trade.user && !busy;
+    const send = async () => {
+        const [sentSide, sentRest, sentAmount, sentGrid] = [side, !!grid && rest, BigInt(atoms || "0"), grid];
+        let receipt = { block: 0 };
+        const ok = await run(
+            async () =>
+                (receipt =
+                    mode === "now"
+                        ? await trade.plugin.call("take", { market: m.id, side, amount: atoms, limit_m: grid ? grid.m : 0, limit_x: grid ? grid.x : 0, rest: !!grid && rest })
+                        : await trade.plugin.call("place", { market: m.id, side, m: grid!.m, x: grid!.x, amount: atoms })),
+            mode === "now" ? (sentSide === 0 ? "Bought. What was filled is in your balance; anything left over was not charged." : "Sold. What was filled is in your balance; anything left over was not charged.") : "Your order is in the book.",
+        );
+        if (!ok) return;
+        setAmount("");
+        if (mode !== "now") return;
+        // WHAT THE TAKE DID, in the service's figures (its own history entry): said in place of the general line.
+        const entry = await takeEntry(trade, m.id, receipt.block);
+        if (entry) say(takeWords(entry, sentSide, sentAmount, sentRest, sentGrid ? priceWords(priceNumber(sentGrid.m, sentGrid.x, pb, pq)) : "", { pb, pq, bl, ql }));
+    };
 
     return (
         <section className="trade-card" id="ticket" aria-label="Buy or sell">
@@ -174,15 +283,21 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
                     At my price
                 </button>
             </div>
-            <Field id="ticket-amount" label={offersQuote ? "Spend" : buying ? "Buy" : "Sell"} value={amount} onChange={setAmount} unit={offersQuote ? ql : bl} />
-            <Field id="ticket-price" label={mode === "now" ? (buying ? "At most (optional)" : "At least (optional)") : "Price"} value={price} onChange={setPrice} unit={`${ql} per ${bl}`} placeholder={priceWords(poolPrice)} />
-            {mode === "now" && (
-                <label className="trade-check">
-                    <input id="ticket-rest" type="checkbox" checked={rest} disabled={!grid} onChange={(e) => setRest(e.target.checked)} /> Leave what is not filled as an order
-                </label>
+            {trade.user && (
+                <p className="trade-line trade-available" id="ticket-available">
+                    <span>
+                        Available in your trading balance: {amountWords(`${available}`, buying ? pq : pb)} {buying ? ql : bl}
+                    </span>
+                    {onFunds && (
+                        <button type="button" className="trade-link" id="open-funds" onClick={onFunds}>
+                            Deposit / Withdraw
+                        </button>
+                    )}
+                </p>
             )}
+            <Field id="ticket-amount" label={offersQuote ? "Spend" : buying ? "Buy" : "Sell"} value={amount} onChange={setAmount} unit={offersQuote ? ql : bl} />
             {trade.user && available > 0n && (
-                <span className="trade-pills" role="group" aria-label="Part of your balance" id="ticket-parts">
+                <span className="trade-pills trade-parts" role="group" aria-label="Part of your balance" id="ticket-parts">
                     {[25, 50, 75, 100].map((part) => (
                         <button key={part} type="button" className="trade-pill" data-part={part} onClick={() => setAmount(partOf(part))}>
                             {part}%
@@ -190,14 +305,26 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
                     ))}
                 </span>
             )}
-            {trade.user && (
-                <p className="trade-line" id="ticket-available">
-                    Available in your trading balance: {amountWords(`${available}`, buying ? pq : pb)} {buying ? ql : bl}
-                </p>
+            <Field id="ticket-price" label={mode === "now" ? (buying ? "At most (optional)" : "At least (optional)") : "Price"} value={price} onChange={setPrice} unit={`${ql} per ${bl}`} placeholder={priceWords(poolPrice)} />
+            {mode === "now" && (
+                <label className="trade-check">
+                    <input id="ticket-rest" type="checkbox" checked={rest} disabled={!grid} onChange={(e) => setRest(e.target.checked)} /> Leave what is not filled as an order
+                </label>
             )}
-            <p className="trade-line" id="ticket-line">
+            <p className={short ? "trade-line trade-warn" : "trade-line"} id="ticket-line">
                 {problem || line || (trade.user ? "Type an amount." : "Sign in to trade.")}
             </p>
+            {rows.length > 0 && (
+                <dl className="trade-estimate" id="estimate" data-pays={est ? `${est.pays}` : ""} data-gets={est ? `${est.gets}` : ""} data-fee={est ? `${est.fee}` : ""} data-left={est ? `${est.left}` : ""}>
+                    {rows.map(([key, label, value]) => (
+                        <div key={key} data-row={key}>
+                            <dt>{label}</dt>
+                            <dd>{value}</dd>
+                        </div>
+                    ))}
+                    {est?.partial && <p className="trade-line">The book goes on past what is shown here: more may fill.</p>}
+                </dl>
+            )}
             <button type="button" id="ticket-send" className={`trade-button ${buying ? "trade-button-buy" : "trade-button-sell"}`} disabled={!ready} onClick={() => void send()}>
                 {busy ? "Sending…" : mode === "now" ? (buying ? `Buy ${bl}` : `Sell ${bl}`) : buying ? "Place buy order" : "Place sell order"}
             </button>
@@ -206,7 +333,30 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
     );
 };
 
-/** The user's orders: how each stands, Cancel on each, and "Cancel all orders". */
+/**
+ * What a take did, in a person's words, from its own history entry. A take whose rest was asked for and NOT placed
+ * succeeded all the same (note 3 to Amendment 15, point 66): "the rest was not placed", never an error.
+ */
+export const takeWords = (entry: Activity, side: number, asked: bigint, rest: boolean, limitWords: string, t: { pb: number; pq: number; bl: string; ql: string }): string => {
+    const [base, quote, fee] = [BigInt(entry.base), BigInt(entry.quote), BigInt(entry.fee)];
+    const left = asked > base ? asked - base : 0n;
+    const parts: string[] = [];
+    if (base > 0n) {
+        parts.push(
+            side === 0
+                ? `Bought ${amountWords(`${base}`, t.pb)} ${t.bl} for ${amountWords(`${quote + fee}`, t.pq)} ${t.ql} (fee ${amountWords(`${fee}`, t.pq)} ${t.ql} included).`
+                : `Sold ${amountWords(`${base}`, t.pb)} ${t.bl} for ${amountWords(`${quote}`, t.pq)} ${t.ql} (fee ${amountWords(`${fee}`, t.pb)} ${t.bl} on top).`,
+        );
+    } else parts.push("Nothing was traded.");
+    if (left > 0n) {
+        if (entry.order) parts.push(`The rest, ${amountWords(`${left}`, t.pb)} ${t.bl}, waits as an order${limitWords ? ` at ${limitWords}` : ""}.`);
+        else if (rest) parts.push(`The rest, ${amountWords(`${left}`, t.pb)} ${t.bl}, was not placed as an order and was not charged.`);
+        else parts.push(`${amountWords(`${left}`, t.pb)} ${t.bl} was not filled and was not charged.`);
+    }
+    return parts.join(" ");
+};
+
+/** The user's orders in the open market: how each stands, Cancel on each, and "Cancel all orders". */
 export const OrdersPanel = ({ trade }: { trade: Trade }) => {
     useStorePart(trade.store, (d) => d.ordersMoved);
     const { run, said } = useCommand(trade);
@@ -218,27 +368,18 @@ export const OrdersPanel = ({ trade }: { trade: Trade }) => {
         (order: Order) => {
             if (busy.current) return;
             busy.current = order.id;
-            // (An order that was filled a moment before the cancel is settled by the service, and the cancel is no error: the row goes either way.)
+            // (An order that was filled, or that the exchange settled, a moment before the cancel: the cancel is no error and the row goes either way.)
             void run(() => plugin.call("cancel", { order: order.id }), "Order cancelled. What it held is in your balance.").finally(() => {
                 busy.current = 0;
             });
         },
         [run, plugin],
     );
-    // "Cancel all orders": the service's one action where it has it; else the plugin sends the cancels, sixteen
-    // to a transaction, and is asked again until none is left (at most 256 orders: sixteen rounds).
     const cancelAll = () => {
         setAsking(false);
         if (busy.current) return;
         busy.current = -1;
-        void run(async () => {
-            let last = { block: 0, cancelled: 0, left: 0 };
-            for (let round = 0; round < ORDER_CAP / MOST_CLAIMS; round++) {
-                last = await plugin.call("cancel_all", {});
-                if (last.left === 0 || last.cancelled === 0) break;
-            }
-            return last;
-        }, "All your orders in this market are cancelled. What they held is in your balance.").finally(() => {
+        void run(() => cancelEvery(plugin, store.marketId), "All your orders in this market are cancelled. What they held is in your balance.").finally(() => {
             busy.current = 0;
         });
     };
@@ -262,10 +403,10 @@ export const OrdersPanel = ({ trade }: { trade: Trade }) => {
                     More orders
                 </button>
             )}
-            {/* Only near the most an account may have (Amendment 15, P4): how many there are. */}
-            {count >= NEAR_CAP && !store.moreOrders && (
+            {/* Only near the most an account may have (Amendment 15, P4): how many there are, over every market where they are all held. */}
+            {(store.wholeOrders ? store.orders.size : count) >= NEAR_CAP && !store.moreOrders && (
                 <p className="trade-line" id="orders-count">
-                    {count} of {ORDER_CAP} orders: an account can have {ORDER_CAP} open at a time.
+                    {store.wholeOrders ? store.orders.size : count} of {ORDER_CAP} orders: an account can have {ORDER_CAP} open at a time.
                 </p>
             )}
             {count > 0 &&
@@ -289,6 +430,19 @@ export const OrdersPanel = ({ trade }: { trade: Trade }) => {
     );
 };
 
+/**
+ * "Cancel all orders" of a market (0: of every market): the service's one action where it has it; else the plugin
+ * sends the cancels, sixteen to a transaction, and is asked again until none is left (at most 256 orders: sixteen rounds).
+ */
+export const cancelEvery = async (plugin: Trade["plugin"], market: number) => {
+    let last = { block: 0, cancelled: 0, left: 0 };
+    for (let round = 0; round < ORDER_CAP / MOST_CLAIMS; round++) {
+        last = await plugin.call("cancel_all", { market });
+        if (last.left === 0 || last.cancelled === 0) break;
+    }
+    return last;
+};
+
 const DRAFT = "trade:deposit-draft";
 /** The deposit that was being made when the wallet asked, if the page was just entered from there (`/?funds=back`). */
 const readDraft = (): { token: number; amount: string } | null => {
@@ -302,14 +456,15 @@ const readDraft = (): { token: number; amount: string } | null => {
 };
 
 /** Balances at the exchange beside the wallet's, with deposit and withdraw. */
-export const FundsPanel = ({ trade }: { trade: Trade }) => {
+export const FundsPanel = ({ trade, initial }: { trade: Trade; initial?: number }) => {
     useStorePart(trade.store, (d) => d.funds || d.pool || d.ordersMoved || d.orders.length > 0);
     const { store, plugin } = trade;
     const { m } = tokensOf(trade);
-    const ids = [...new Set([...(m ? [m.base, m.quote] : []), ...store.balances.keys()])];
+    // (The open market's two tokens, what the account holds here, and the token asked for.)
+    const ids = [...new Set([...(m ? [m.base, m.quote] : []), ...store.balances.keys(), ...(initial ? [initial] : [])])];
     // What was typed is kept across the visit to the wallet (it asks on a page of its own): nothing is lost by leaving.
     const draft = useRef<{ token: number; amount: string } | null>(readDraft());
-    const [token, setToken] = useState(draft.current?.token ?? 0);
+    const [token, setToken] = useState(draft.current?.token ?? initial ?? 0);
     const [amount, setAmount] = useState(draft.current?.amount ?? "");
     const [back, setBack] = useState(!!draft.current);
     const [wallets, setWallets] = useState<Map<number, Wallet>>(new Map());
@@ -365,7 +520,7 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
                 return (
                     <div key={id} className="trade-row trade-row-3" data-token={id}>
                         <span>{t?.label ?? `#${id}`}</span>
-                        <span className="trade-num" data-here data-stored={`${one.stored}`} title={one.fromOrders > 0n ? `Of which ${amountWords(`${one.fromOrders}`, t?.precision ?? 0)} from your filled orders` : undefined}>
+                        <span className="trade-num" data-here data-stored={`${one.stored}`} title={one.fromOrders > 0n ? `Of which ${amountWords(`${one.fromOrders}`, t?.precision ?? 0)} from your filled orders${store.wholeOrders ? "" : " in this market"}` : undefined}>
                             {amountWords(`${one.total}`, t?.precision ?? 0)}
                         </span>
                         <span className="trade-num">{w?.state === "granted" ? amountWords(w.balance, t?.precision ?? 0) : "—"}</span>
@@ -420,108 +575,6 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
     );
 };
 
-/** The pool: what the user's shares are worth, join and leave; a new market where there is none. */
-export const PoolPanel = ({ trade }: { trade: Trade }) => {
-    useStorePart(trade.store, (d) => d.funds || d.pool);
-    const { store, plugin } = trade;
-    const { m, pb, pq, bl, ql } = tokensOf(trade);
-    const [add, setAdd] = useState("");
-    const [out, setOut] = useState("");
-    const { busy, run, said } = useCommand(trade);
-    if (!m) return <NewMarket trade={trade} />;
-    const [x, y, t, fx, fy] = [m.pool_base, m.pool_quote, m.shares, m.fee_base, m.fee_quote].map(BigInt);
-    const mine = BigInt(store.shares.get(m.id) ?? "0");
-    const part = (v: bigint, shares: bigint) => (t > 0n ? (v * shares) / t : 0n);
-    // Joining: the base typed gives the shares; the quote and the pot's part follow (A1), rounded up.
-    const addRead = add.trim() === "" ? null : atomsOf(add, pb);
-    const shares = addRead && "atoms" in addRead && x > 0n ? (BigInt(addRead.atoms) * t) / x : 0n;
-    const cost = shares > 0n ? [ceilDiv(x * shares, t) + ceilDiv(fx * shares, t), ceilDiv(y * shares, t) + ceilDiv(fy * shares, t)] : [0n, 0n];
-    const percent = Number(out);
-    const leaving = out.trim() !== "" && percent > 0 && percent <= 100 ? (percent === 100 ? mine : (mine * BigInt(Math.round(percent * 100))) / 10000n) : 0n;
-    return (
-        <div id="pool-panel">
-            <p className="trade-line" id="pool-mine">
-                {mine > 0n
-                    ? `Your part of the pool: ${amountWords(`${part(x + fx, mine)}`, pb)} ${bl} and ${amountWords(`${part(y + fy, mine)}`, pq)} ${ql}, fees earned included.`
-                    : "Put both tokens in the pool and earn the 0.1% fee of every trade."}
-            </p>
-            <div className="trade-form">
-                <Field id="pool-add" label="Add" value={add} onChange={setAdd} unit={bl} />
-                <p className="trade-line">{addRead && "problem" in addRead ? addRead.problem : shares > 0n ? `Takes ${amountWords(`${cost[0]}`, pb)} ${bl} and ${amountWords(`${cost[1]}`, pq)} ${ql} from your balance.` : `Both tokens go in, at the pool's price.`}</p>
-                <button type="button" id="pool-join" className="trade-button" disabled={shares <= 0n || busy || !trade.user} onClick={() => void run(() => plugin.call("join", { market: m.id, shares: `${shares}` }), "You joined the pool.").then((ok) => ok && setAdd(""))}>
-                    Join the pool
-                </button>
-            </div>
-            {mine > 0n && (
-                <div className="trade-form">
-                    <Field id="pool-out" label="Take out" value={out} onChange={setOut} unit="% of your part" placeholder="100" />
-                    <p className="trade-line">{leaving > 0n ? `Gives you ${amountWords(`${part(x + fx, leaving)}`, pb)} ${bl} and ${amountWords(`${part(y + fy, leaving)}`, pq)} ${ql}.` : "From 1 to 100."}</p>
-                    <button type="button" id="pool-leave" className="trade-button trade-button-quiet" disabled={leaving <= 0n || busy} onClick={() => void run(() => plugin.call("leave", { market: m.id, shares: `${leaving}` }), "You left the pool.").then((ok) => ok && setOut(""))}>
-                        Leave the pool
-                    </button>
-                </div>
-            )}
-            {said}
-            <details className="trade-more">
-                <summary>New market</summary>
-                <NewMarket trade={trade} />
-            </details>
-        </div>
-    );
-};
-
-/** `create`: two tokens by their numbers and the first reserves, from the user's balance here. */
-export const NewMarket = ({ trade }: { trade: Trade }) => {
-    const { plugin } = trade;
-    const [base, setBase] = useState("");
-    const [quote, setQuote] = useState("");
-    const [x0, setX0] = useState("");
-    const [y0, setY0] = useState("");
-    const [info, setInfo] = useState<{ pb: number; pq: number; bl: string; ql: string } | null>(null);
-    const { busy, run, said } = useCommand(trade);
-    const [b, q] = [Number(base), Number(quote)];
-    useEffect(() => {
-        let live = true;
-        setInfo(null);
-        if (!(b > 0 && q > 0 && b !== q)) return;
-        void Promise.all([plugin.call("token", { id: b }), plugin.call("token", { id: q })]).then(
-            ([tb, tq]) => live && setInfo({ pb: tb.precision, pq: tq.precision, bl: tb.label, ql: tq.label }),
-            () => undefined,
-        );
-        return () => {
-            live = false;
-        };
-    }, [plugin, b, q]);
-    const rx = info && x0.trim() ? atomsOf(x0, info.pb) : null;
-    const ry = info && y0.trim() ? atomsOf(y0, info.pq) : null;
-    const ready = !!info && !!rx && "atoms" in rx && !!ry && "atoms" in ry && !!trade.user && !busy;
-    const problem = (rx && "problem" in rx && rx.problem) || (ry && "problem" in ry && ry.problem) || (b > 0 && b === q ? "A market needs two different tokens." : "");
-    return (
-        <div className="trade-form" id="new-market">
-            <p className="trade-line">A market is a pool of two tokens. You put in the first of both, from your balance here; that sets the price.</p>
-            <div className="trade-two">
-                <Field id="new-base" label="Token traded (number)" value={base} onChange={setBase} placeholder="1" />
-                <Field id="new-quote" label="Priced in (number)" value={quote} onChange={setQuote} placeholder="2" />
-            </div>
-            <div className="trade-two">
-                <Field id="new-x0" label="First amount" value={x0} onChange={setX0} unit={info?.bl} />
-                <Field id="new-y0" label="First amount" value={y0} onChange={setY0} unit={info?.ql} />
-            </div>
-            {problem && <p className="trade-line">{problem}</p>}
-            <button
-                type="button"
-                id="new-create"
-                className="trade-button"
-                disabled={!ready}
-                onClick={() => void run(() => plugin.call("create", { base: b, quote: q, x0: (rx as { atoms: string }).atoms, y0: (ry as { atoms: string }).atoms }), "The market is open.").then((ok) => ok && trade.open(0))}
-            >
-                Open the market
-            </button>
-            {said}
-        </div>
-    );
-};
-
 /** The user's history here: read when the tab is opened; new lines come by their event. */
 export const ActivityPanel = ({ trade }: { trade: Trade }) => {
     useStorePart(trade.store, (d) => d.activity);
@@ -530,14 +583,17 @@ export const ActivityPanel = ({ trade }: { trade: Trade }) => {
     const [rows, setRows] = useState<Activity[]>([]);
     const [next, setNext] = useState("");
     const [failure, setFailure] = useState("");
+    // (How many entries had come by events when the list was read: the plugin joins those into its answer.)
+    const [at, setAt] = useState(store.activityCount);
     const market = m?.id ?? 0;
     const read = useCallback(
         async (after: string) => {
             try {
+                const count = store.activityCount;
                 const page = await plugin.call("history", { market, after });
                 // Deposits and withdrawals are kept under market 0 (A11): the newest of them, once.
                 const funds = after || market === 0 ? { rows: [] } : await plugin.call("history", { market: 0, after: "" });
-                if (!after) store.activity = [];
+                if (!after) setAt(count);
                 setRows((held) => (after ? [...held, ...page.rows] : [...page.rows, ...funds.rows]));
                 setNext(page.next);
             } catch (e) {
@@ -559,7 +615,7 @@ export const ActivityPanel = ({ trade }: { trade: Trade }) => {
         if (a.quote !== "0") parts.push(`${amountWords(a.quote, pq)} ${ql}`);
         return parts.join(" · ") || "—";
     };
-    const all = [...store.activity.filter((a) => a.market === market || a.market === 0), ...rows];
+    const all = [...store.activity.slice(0, Math.max(0, store.activityCount - at)).filter((a) => a.market === market || a.market === 0), ...rows];
     return (
         <div id="activity">
             {failure && <p className="trade-problem">{failure}</p>}

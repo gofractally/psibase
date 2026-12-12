@@ -213,7 +213,7 @@ fn the_candles_question_and_its_answer() {
     let text = query::candles(3, 300, 100, "", true);
     assert_eq!(
         text,
-        "query { public { candles(market: 3, interval: 300, first: 100) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: 3, first: 30) { edges { node { market side base quote fee poolBase legs time } } pageInfo { hasNextPage endCursor } } } }"
+        "query { public { candles(market: 3, interval: 300, first: 100) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: 3, first: 30) { edges { node { market side base quote fee poolBase legs time block } } pageInfo { hasNextPage endCursor } } } }"
     );
     assert_eq!(query::candles(3, 60, 2, "c9", false), "query { public { candles(market: 3, interval: 60, first: 2, after: \"c9\") { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } } }");
     // A number or a decimal string for any integer (W4); a u64 above 2^53 keeps its digits.
@@ -228,10 +228,11 @@ fn the_candles_question_and_its_answer() {
 
 #[test]
 fn a_trade_and_a_history_entry_carry_their_blocks_time_where_the_build_gives_it() {
-    // Amendment 12, D1: asked with `time`...
-    assert!(query::market(1).contains("poolBase legs time }"));
-    assert!(query::candles(1, 60, 100, "", true).contains("poolBase legs time }"));
-    assert!(query::history("alice", 1, "").contains("fee order time }"));
+    // Amendment 12, D1 and Amendment 16, R2: asked with `time` and `block`...
+    assert!(query::market(1).contains("poolBase legs time block }"));
+    assert!(query::candles(1, 60, 100, "", true).contains("poolBase legs time block }"));
+    assert!(query::history("alice", 1, "").contains("fee order time block }"));
+    assert!(query::activity("alice", "").starts_with("query { me(user: \"alice\") { activity(first: 20) { edges { node { market kind token amount base quote fee order time block } }"));
     // ...and read, as a number or as digits; an entry without it has none.
     let with: serde_json::Value = serde_json::from_str(r#"{"market":1,"side":0,"base":5,"quote":"7","fee":1,"poolBase":5,"legs":1,"time":1797093540}"#).unwrap();
     assert_eq!(query::trade_of(&with).time, 1797093540);
@@ -251,14 +252,26 @@ fn a_trade_and_a_history_entry_carry_their_blocks_time_where_the_build_gives_it(
     // (Two calls were on their way with the field; each is refused, and EACH is asked once more: the second,
     // though the first had already turned the asking off. This was a fault on the demo: the market did not
     // open for an account, whose page makes two reads at once.)
-    let (first, second) = (query::asks_time(), query::asks_time());
-    assert!(first && second);
-    assert!(query::without_time(first));
-    assert!(query::without_time(second));
-    assert!(!query::asks_time());
-    assert!(!query::without_time(query::asks_time()), "a text that did not ask it is not sent again");
+    // (Now with two fields, `block` the newer: a build from before Amendment 16 is asked again with `time`
+    // alone, one from before Amendment 12 once more with neither.)
+    let (first, second) = (query::entry_level(), query::entry_level());
+    assert_eq!((first, second), (2, 2));
+    assert!(query::lower_entries(first));
+    assert!(query::lower_entries(second), "the second call is sent again too");
+    assert_eq!(query::entry_level(), 1, "and both lowered it by one, not by two");
+    assert!(query::market(1).contains("poolBase legs time }"));
+    assert!(query::history("alice", 1, "").contains("fee order time }"));
+    assert!(query::lower_entries(query::entry_level()));
+    assert_eq!(query::entry_level(), 0);
+    assert!(!query::lower_entries(query::entry_level()), "a text that asked neither is not sent again");
     assert!(query::market(1).contains("poolBase legs }"));
     assert!(query::history("alice", 1, "").contains("fee order }"));
+    // A listed entry's block is read where the build gives it.
+    let listed: serde_json::Value = serde_json::from_str(r#"{"market":1,"kind":6,"token":0,"amount":0,"base":5,"quote":7,"fee":0,"order":9,"time":1797093541,"block":"812"}"#).unwrap();
+    assert_eq!((query::activity_of(&listed).block, query::trade_of(&listed).block), (812, 812));
+    // The same entry by its event (its block, no time) and from the list are one record.
+    let by_event = api::Activity { time: 0, block: 813, ..query::activity_of(&listed) };
+    assert!(trade_client_plugin::fold::same_activity(&query::activity_of(&listed), &by_event));
 }
 
 #[test]
@@ -323,10 +336,15 @@ fn the_claims_put_in_front_of_an_action_that_spends() {
     assert_eq!(MOST_CLAIMS, 16);
 
     // "Cancel all": oldest first, sixteen in a transaction, and how many are left.
-    let (first, left) = s.cancels();
+    let (first, left) = s.cancels(1);
     assert_eq!(first.len(), 16);
     assert_eq!(first[0], 5);
     assert_eq!(left as usize, s.own.orders.len() - 16);
+    // (Of one market, or of every market held: 0.)
+    s.hold(Held { market: 2, ..earning(900, 810, 0, 0, 7, false) });
+    assert_eq!(s.cancels(2), (vec![900], 0));
+    assert_eq!(s.cancels(0).1 as usize, s.own.orders.len() - 16);
+    assert_eq!(s.cancels(7), (Vec::new(), 0));
 
     // What a join takes of both tokens, rounded up (the pool: 1_000_000_000 base, 100_000_000_000 quote, 1_000_000_000 shares).
     assert_eq!(s.join_needs(1, 3), Some([(1, Some(3)), (2, Some(300))]));
@@ -341,4 +359,118 @@ fn the_claims_put_in_front_of_an_action_that_spends() {
     assert!(stale_refusal("nothing done"));
     assert!(stale_refusal("chain: no order"));
     assert!(!stale_refusal("insufficient balance"));
+}
+
+/// An `orderChanged` of market 2 for order `id` (an ask at 810).
+fn elsewhere(id: u64, taken: u64, open: bool) -> Event {
+    Event::OrderChanged(OrderChanged { account: ME, order: id, market: 2, side: 1, m: 810, x: -3, generation: 0, shares: 1_000, acc0: 0, taken, open })
+}
+
+#[test]
+fn the_orders_of_every_market_are_followed_where_they_are_held() {
+    // Amendment 16, R1: the account's first read asks the orders of every market, with one entry of
+    // `activity` (R3) as the sign of the amendment.
+    let text = query::own("alice", 3);
+    assert!(text.contains("orders(market: 0, first: 100)") && text.contains("activity(first: 1) { edges { node { kind } } }"), "{text}");
+    assert!(text.contains("claimable open page }"));
+    // A build with Amendment 15 and not 16 names `activity` alone; one from before 15 names `page` (first, or as well).
+    use trade_client_plugin::fold::lacks_only_activity;
+    assert!(lacks_only_activity("Cannot query field \"activity\" on type \"Me\""));
+    assert!(!lacks_only_activity("Cannot query field page on type Order"));
+    assert!(!lacks_only_activity("Cannot query field page on type Order; Cannot query field activity on type Me"));
+    query::ALL_MARKETS.with(|a| a.set(false));
+    let text = query::own("alice", 3);
+    assert!(text.contains("orders(market: 3, first: 100)") && !text.contains("activity"), "{text}");
+    query::ALL_MARKETS.with(|a| a.set(true));
+
+    // Held of the open market only: an order's event of another market is not this view's.
+    let mut s = state();
+    s.markets.insert(2, trade_client_plugin::fold::market_row(2, 3, 2, [1_000_000, 1_000_000, 1_000_000, 0, 0]));
+    assert!(s.apply_message(11, &[elsewhere(40, 0, true)]).orders.is_empty());
+    // Held of every market (R1): it is.
+    s.own.all = true;
+    let delta = s.apply_message(12, &[elsewhere(41, 0, true)]);
+    assert_eq!((delta.orders.len(), delta.orders[0].id, delta.orders[0].market), (1, 41, 2));
+    // Its level's public event, in a market that is not open, gives its two figures (the pinned fill).
+    let fill = Event::LevelChanged(LevelChanged { market: 2, side: 1, m: 810, x: -3, generation: 0, remaining: 400, shares: 1_000, acc: 1u128 << 64, open: true });
+    let delta = s.apply_message(13, &[fill]);
+    assert_eq!((delta.orders[0].id, delta.orders[0].remaining.as_str(), delta.orders[0].claimable.as_str()), (41, "400", "1000"));
+    assert!(delta.levels.is_empty(), "the book shown is the open market's");
+    // What it pays counts for the token it earns, whichever market is open.
+    assert_eq!(s.pays(s.own.orders.get(&41).unwrap()), [(2, 1000), (3, 0)]);
+
+    // Market by market (a build without R1): a market's orders count from the block THEY were read at.
+    let mut s = state();
+    s.own.others.insert(2, 20);
+    assert!(s.apply_message(20, &[elsewhere(50, 0, true)]).orders.is_empty(), "not later than the read");
+    assert_eq!(s.apply_message(21, &[elsewhere(50, 0, true)]).orders.len(), 1);
+    assert!(s.apply_message(22, &[Event::OrderChanged(OrderChanged { market: 3, ..match elsewhere(51, 0, true) { Event::OrderChanged(e) => e, _ => unreachable!() } })]).orders.is_empty(), "a market that was not read");
+}
+
+#[test]
+fn collected_orders_are_applied_in_whatever_order_their_pages_were_collected() {
+    // Note 3 to Amendment 15, point 68: the `orderChanged` of collected orders come in the order the pages
+    // were collected (turn 5: pages 5, 6, 0), not lowest id first. Nothing here rests on an order between them.
+    let events = |ids: &[u64]| -> Vec<Event> {
+        let mut out: Vec<Event> = ids.iter().map(|id| order(*id, 0, 100_000, 0, if id % 2 == 0 { 7 } else { 0 }, id % 3 != 0)).collect();
+        out.push(Event::BalanceChanged(wire::BalanceChanged { account: ME, token: 2, amount: 999 }));
+        out
+    };
+    let held = |s: &mut State| {
+        for id in [161u64, 162, 163, 193, 194, 6, 7] {
+            s.hold(Held { id, market: 1, side: 1, m: 801, x: -3, generation: 0, s: 100_000, acc0: 0, taken: 0, remaining: 100_000, earned: 7, said_closed: false });
+        }
+    };
+    let (mut turned, mut sorted) = (state(), state());
+    held(&mut turned);
+    held(&mut sorted);
+    let a = turned.apply_message(11, &events(&[161, 162, 163, 193, 194, 6, 7]));
+    let b = sorted.apply_message(11, &events(&[6, 7, 161, 162, 163, 193, 194]));
+    let rows = |s: &State| s.own.orders.values().map(|h| s.order_row(h)).collect::<Vec<_>>();
+    assert_eq!(rows(&turned), rows(&sorted));
+    assert_eq!(turned.own.balances, sorted.own.balances);
+    // The view is told the same rows either way (by id it puts each over the one it holds).
+    let by_id = |mut orders: Vec<api::Order>| {
+        orders.sort_by_key(|o| o.id);
+        orders
+    };
+    assert_eq!(by_id(a.orders.clone()), by_id(b.orders));
+    assert_eq!(a.balances, b.balances);
+    // And the balance and the orders it was paid from are in ONE message to the view (Amendment 15, P8).
+    assert!(!a.balances.is_empty() && a.orders.len() == 7);
+}
+
+#[test]
+fn a_markets_best_prices_are_kept_where_the_levels_events_suffice() {
+    use trade_client_plugin::fold::Best;
+    // Amendment 16, R4: asked in a text of its own; `Price { m, x }`, or null for an empty side.
+    assert!(query::markets_with_best().contains("feeQuote bestBid { m x } bestAsk { m x } }"));
+    assert!(!query::markets().contains("bestBid"), "the subscription's text is the first standard's");
+    let node: serde_json::Value = serde_json::from_str(r#"{"id":2,"bestBid":{"m":799,"x":-3},"bestAsk":null}"#).unwrap();
+    assert_eq!((query::best_of(&node["bestBid"]), query::best_of(&node["bestAsk"])), ((799, -3), (0, 0)));
+
+    let mut s = state();
+    s.markets.insert(2, trade_client_plugin::fold::market_row(2, 3, 2, [1_000_000, 1_000_000, 1_000_000, 0, 0]));
+    let said = |side: u8, m: u16, remaining: u64, open: bool| Event::LevelChanged(LevelChanged { market: 2, side, m, x: -3, generation: 0, remaining, shares: 5, acc: 0, open });
+    // Not read yet: not known, and no event makes it known.
+    assert!(s.apply_message(11, &[said(0, 799, 5, true)]).markets.is_empty());
+    assert!(!s.with_best(s.markets[&2].clone()).bid_known);
+    // Read: bid 799, no ask.
+    s.best.insert(2, [Best::At(799, -3), Best::Empty]);
+    s.best_as_of = 11;
+    let row = s.with_best(s.markets[&2].clone());
+    assert_eq!((row.bid_m, row.bid_x, row.bid_known, row.ask_m, row.ask_known), (799, -3, true, 0, true));
+    // A better bid, and a first ask: each is the new best, and the market's row is told.
+    let delta = s.apply_message(12, &[said(0, 800, 5, true), said(1, 805, 5, true)]);
+    assert_eq!(delta.markets.len(), 1);
+    assert_eq!((delta.markets[0].bid_m, delta.markets[0].ask_m), (800, 805));
+    // A worse level, or a change of one that is not the best: nothing is told.
+    assert!(s.apply_message(13, &[said(0, 790, 5, true), said(1, 806, 0, false)]).markets.is_empty());
+    // The best level itself goes: the next one is not known here, until the prices are read again.
+    let delta = s.apply_message(14, &[said(0, 800, 0, false)]);
+    assert_eq!((delta.markets[0].bid_known, delta.markets[0].ask_m, delta.markets[0].ask_known), (false, 805, true));
+    assert!(s.apply_message(15, &[said(0, 801, 5, true)]).markets.is_empty(), "a level that comes while the side is not known does not make it known");
+    // A pool's change carries the best prices as they are known.
+    let delta = s.apply_message(16, &[Event::PoolChanged(PoolChanged { market: 2, pool_base: 1, pool_quote: 2, shares: 3, fee_base: 0, fee_quote: 0 })]);
+    assert_eq!((delta.markets[0].pool_base.as_str(), delta.markets[0].ask_m), ("1", 805));
 }

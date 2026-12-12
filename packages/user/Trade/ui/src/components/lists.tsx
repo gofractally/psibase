@@ -1,10 +1,10 @@
-// The three lists that events change: the book's two sides, the trades,
-// the user's orders. Each is a virtual list (lib/vlist.ts) patched from
+// The lists that events change beside the book's ladder (book.tsx): the
+// trades and the user's orders. Each is a virtual list (lib/vlist.ts) patched from
 // the store's note of what changed, once a frame: React draws their
 // frames once and is not involved in an event.
 import { useEffect, useRef } from "react";
 
-import { amountWords, baseFor, priceNumber, priceWords } from "@/lib/num";
+import { amountWords, priceNumber, priceWords } from "@/lib/num";
 import { orderWords } from "@/lib/funds";
 import type { Order } from "@/lib/plugin";
 import type { Store } from "@/lib/store";
@@ -28,51 +28,6 @@ const cells = (className: string, count: number, classes: string[] = []) => () =
         row.appendChild(cell);
     }
     return row;
-};
-
-/** One side of the book: price and size (in the base token), best first. A press on a row gives its price. */
-export const BookSideList = ({ store, side, onPick }: { store: Store; side: 0 | 1; onPick: (m: number, x: number) => void }) => {
-    const host = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-        const el = host.current!;
-        const fill = (row: HTMLElement, index: number) => {
-            const s = store.sides[side];
-            const level = s.rows.get(s.keys[index]);
-            if (!level) return;
-            const [pb, pq] = precisions(store);
-            put(row.children[0] as HTMLElement, priceWords(priceNumber(level.m, level.x, pb, pq)));
-            // A bid offers quote: its size in base is what that buys at its price.
-            const size = side === 0 ? baseFor(BigInt(level.remaining), level).toString() : level.remaining;
-            put(row.children[1] as HTMLElement, amountWords(size, pb));
-        };
-        const list = new VList(el, ROW, cells(`trade-row trade-row-2 ${side === 0 ? "trade-bid" : "trade-ask"}`, 2, ["trade-price", "trade-num"]), fill);
-        list.setCount(store.sides[side].keys.length);
-        const press = (e: Event) => {
-            const index = list.indexOf(e.target);
-            const level = index < 0 ? undefined : store.sides[side].rows.get(store.sides[side].keys[index]);
-            if (level) onPick(level.m, level.x);
-        };
-        el.addEventListener("click", press);
-        const off = store.onFlush((dirty) => {
-            const s = store.sides[side];
-            if (dirty.levelsMoved[side] || dirty.pool) {
-                list.setCount(s.keys.length);
-                return;
-            }
-            const keys = dirty.levels[side];
-            list.begin();
-            for (let i = 0; i < keys.length; i++) {
-                const at = s.find(keys[i]);
-                if (at >= 0) list.patch(at);
-            }
-        });
-        return () => {
-            off();
-            el.removeEventListener("click", press);
-            el.replaceChildren();
-        };
-    }, [store, side, onPick]);
-    return <div ref={host} id={side === 0 ? "bids" : "asks"} className="trade-list" role="list" aria-label={side === 0 ? "Buyers" : "Sellers"} />;
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

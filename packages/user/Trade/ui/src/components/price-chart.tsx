@@ -52,6 +52,8 @@ export class PriceChart extends Chart {
     /** Told when what is on the buttons changes (older to show, latest to return to). */
     onMoved: () => void = () => undefined;
     onSeen: (visible: boolean) => void = () => undefined;
+    /** Asked by the wheel over the chart: more candles on screen (1) or fewer (-1). */
+    onZoom: (by: number) => void = () => undefined;
     /** For the measurements: every candle held in view at once, whatever the zoom. */
     all = false;
     private cells: Cell[] = [];
@@ -82,7 +84,13 @@ export class PriceChart extends Chart {
         };
         const up = () => (from = null);
         const wheel = (e: WheelEvent) => {
-            if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+            // The wheel up and down: fewer or more candles on screen (the old page's zoom); sideways: back and forward in time.
+            if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) {
+                if (!e.deltaY) return;
+                e.preventDefault();
+                this.onZoom(e.deltaY > 0 ? 1 : -1);
+                return;
+            }
             e.preventDefault();
             this.moveTo(this.skip - Math.sign(e.deltaX) * Math.max(1, Math.round(Math.abs(e.deltaX) / this.slotWidth())));
         };
@@ -423,6 +431,7 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
                 .catch(() => (s.loadingOlder = false));
         };
         c.onMoved = buttons;
+        c.onZoom = (by) => setCount((n) => ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, ZOOMS.indexOf(n as (typeof ZOOMS)[number]) + by))]);
         // THE TIMER: set only while the chart is drawn; asks only if a trade was folded since the last answer.
         const arm = () => {
             clearTimeout(timer);
@@ -453,7 +462,7 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
             over = true;
             clearTimeout(timer);
             off();
-            c.wantOlder = c.onMoved = c.onSeen = () => undefined;
+            c.wantOlder = c.onMoved = c.onSeen = c.onZoom = () => undefined;
             if (store.series === series) store.series = null;
         };
     }, [store, plugin, interval, buttons, onNone]);

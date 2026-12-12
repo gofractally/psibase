@@ -48,32 +48,51 @@ fn order_fields() -> String {
 const ACTIVITY_BEFORE_D1: &str = "market kind token amount base quote fee order";
 
 thread_local! {
-    /// False once a service refused `time` in a trade or a history entry (a build from before Amendment 12, D1): asked without it from then on.
-    pub static ENTRY_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// What is asked of a trade and of a history entry beside the fields
+    /// of the first standard: 2: `time` (Amendment 12, D1) and `block`
+    /// (Amendment 16, R2); 1: `time`; 0: neither. One lower each time a
+    /// service refuses a text that asked them (a build from before).
+    pub static ENTRY_LEVEL: std::cell::Cell<u8> = const { std::cell::Cell::new(2) };
+    /// False once a service refused the account's orders of every market
+    /// and its history over every market (a build from before Amendment 16, R1 and R3).
+    pub static ALL_MARKETS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// False once a service refused a market's best prices (a build from before Amendment 16, R4).
+    pub static BEST_PRICES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn entry_extra() -> &'static str {
+    match ENTRY_LEVEL.with(|l| l.get()) {
+        0 => "",
+        1 => " time",
+        _ => " time block",
+    }
 }
 
 fn trade_fields() -> String {
-    if ENTRY_TIME.with(|t| t.get()) { format!("{TRADE_BEFORE_D1} time") } else { TRADE_BEFORE_D1.to_string() }
+    format!("{TRADE_BEFORE_D1}{}", entry_extra())
 }
 
 fn activity_fields() -> String {
-    if ENTRY_TIME.with(|t| t.get()) { format!("{ACTIVITY_BEFORE_D1} time") } else { ACTIVITY_BEFORE_D1.to_string() }
+    format!("{ACTIVITY_BEFORE_D1}{}", entry_extra())
 }
 
-/// Whether the texts made now ask an entry's `time`. Read BEFORE a text
-/// is made: a refusal of that text is then asked once more without it
-/// ([`without_time`]), also when another call, on its way at the same
-/// time, was refused first and has already turned the asking off.
-pub fn asks_time() -> bool {
-    ENTRY_TIME.with(|t| t.get())
+/// What the texts made now ask of an entry beside the first standard's
+/// fields (see [`ENTRY_LEVEL`]). Read BEFORE a text is made: a refusal of
+/// that text is then asked again with one less ([`lower_entries`]), also
+/// when another call, on its way at the same time, was refused first
+/// and has already lowered it.
+pub fn entry_level() -> u8 {
+    ENTRY_LEVEL.with(|l| l.get())
 }
 
-/// After a refusal of a text that asked an entry's `time` (`asked`: what
-/// [`asks_time`] said before the text was made): from now on it is not
-/// asked, and the text is to be sent ONCE more, without it.
-pub fn without_time(asked: bool) -> bool {
-    ENTRY_TIME.with(|t| t.set(false));
-    asked
+/// After a refusal of a text made at `asked`: from now on one less is
+/// asked. True: the text is to be sent again.
+pub fn lower_entries(asked: u8) -> bool {
+    if asked == 0 {
+        return false;
+    }
+    ENTRY_LEVEL.with(|l| l.set(l.get().min(asked - 1)));
+    true
 }
 
 fn after(cursor: &str) -> String {
@@ -89,6 +108,14 @@ fn after(cursor: &str) -> String {
 
 pub fn markets() -> String {
     format!("query {{ public {{ markets(first: {MARKETS_PAGE}) {{ edges {{ node {{ {MARKET} }} }} {PAGE_INFO} }} }} }}")
+}
+
+/// The markets with each one's best buyer's and best seller's price
+/// (Amendment 16, R4). Its own text, asked when a view of all markets is
+/// opened: the subscription's text stays the first standard's, which
+/// every build answers.
+pub fn markets_with_best() -> String {
+    format!("query {{ public {{ markets(first: {MARKETS_PAGE}) {{ edges {{ node {{ {MARKET} bestBid {{ m x }} bestAsk {{ m x }} }} }} {PAGE_INFO} }} }} }}")
 }
 
 /// A market, the bids of its book and its newest trades.
@@ -123,12 +150,18 @@ pub fn probe(market: u32) -> String {
 // ---- personal ----
 
 /// Everything of the user's own that is kept: balances, pool shares and
-/// the orders in one market.
+/// the orders: of EVERY market (`market: 0`, Amendment 16, R1) where the
+/// build has that, else of one market. With R1 the text also asks one
+/// entry of `activity` (R3, of the same amendment): a build from before
+/// refuses that field, which is how it is told from one that lists no
+/// order under market 0 because there is none (asked again without).
 pub fn own(user: &str, market: u32) -> String {
     let order = order_fields();
     let ORDER = order.as_str();
+    let all = ALL_MARKETS.with(|a| a.get());
+    let (market, probe) = if all { (0, " activity(first: 1) { edges { node { kind } } }") } else { (market, "") };
     format!(
-        "query {{ me(user: \"{user}\") {{ balances(first: {OWN_PAGE}) {{ edges {{ node {{ token amount }} }} {PAGE_INFO} }} poolShares(first: {OWN_PAGE}) {{ edges {{ node {{ market shares }} }} {PAGE_INFO} }} orders(market: {market}, first: {OWN_PAGE}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}"
+        "query {{ me(user: \"{user}\") {{ balances(first: {OWN_PAGE}) {{ edges {{ node {{ token amount }} }} {PAGE_INFO} }} poolShares(first: {OWN_PAGE}) {{ edges {{ node {{ market shares }} }} {PAGE_INFO} }} orders(market: {market}, first: {OWN_PAGE}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }}{probe} }} }}"
     )
 }
 
@@ -136,6 +169,13 @@ pub fn orders(user: &str, market: u32, cursor: &str) -> String {
     let order = order_fields();
     let ORDER = order.as_str();
     format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: {OWN_PAGE}{}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}", after(cursor))
+}
+
+/// The account's history over every market, newest first (Amendment 16, R3).
+pub fn activity(user: &str, cursor: &str) -> String {
+    let activity = activity_fields();
+    let ACTIVITY = activity.as_str();
+    format!("query {{ me(user: \"{user}\") {{ activity(first: {HISTORY_PAGE}{}) {{ edges {{ node {{ {ACTIVITY} }} }} {PAGE_INFO} }} }} }}", after(cursor))
 }
 
 pub fn history(user: &str, market: u32, cursor: &str) -> String {
@@ -252,6 +292,16 @@ pub fn market_of(v: &Value) -> Option<crate::api::Market> {
     Some(crate::fold::market_row(n64(&v["id"]) as u32, n64(&v["base"]) as u32, n64(&v["quote"]) as u32, [n64(&v["poolBase"]), n64(&v["poolQuote"]), n64(&v["shares"]), n64(&v["feeBase"]), n64(&v["feeQuote"])]))
 }
 
+/// A market's best price of a side as an answer has it (Amendment 16,
+/// R4): `Price { m, x }`, or null for an empty side (then `m` is 0).
+pub fn best_of(v: &Value) -> (u16, i8) {
+    if v.is_object() {
+        (n64(&v["m"]) as u16, signed(&v["x"]) as i8)
+    } else {
+        (0, 0)
+    }
+}
+
 pub fn level_of(v: &Value) -> BookRow {
     BookRow {
         m: n64(&v["m"]) as u16,
@@ -263,7 +313,7 @@ pub fn level_of(v: &Value) -> BookRow {
 
 pub fn trade_of(v: &Value) -> crate::api::Trade {
     let text = |name: &str| n64(&v[name]).to_string();
-    crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: 0, time: n64(&v["time"]).min(u32::MAX as u64) as u32 }
+    crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: n64(&v["block"]).min(u32::MAX as u64) as u32, time: n64(&v["time"]).min(u32::MAX as u64) as u32 }
 }
 
 pub fn candle_of(v: &Value) -> crate::api::Candle {
@@ -305,5 +355,5 @@ pub fn order_of(v: &Value, market: u32) -> Held {
 
 pub fn activity_of(v: &Value) -> crate::api::Activity {
     let text = |name: &str| n64(&v[name]).to_string();
-    crate::api::Activity { market: n64(&v["market"]) as u32, kind: kind(&v["kind"]), token: n64(&v["token"]) as u32, amount: text("amount"), base: text("base"), quote: text("quote"), fee: text("fee"), order: n64(&v["order"]), time: n64(&v["time"]).min(u32::MAX as u64) as u32 }
+    crate::api::Activity { market: n64(&v["market"]) as u32, kind: kind(&v["kind"]), token: n64(&v["token"]) as u32, amount: text("amount"), base: text("base"), quote: text("quote"), fee: text("fee"), order: n64(&v["order"]), time: n64(&v["time"]).min(u32::MAX as u64) as u32, block: n64(&v["block"]).min(u32::MAX as u64) as u32 }
 }
