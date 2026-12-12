@@ -1,0 +1,3 @@
+{
+  "/opener.html": "default-src 'self';script-src 'self';style-src 'self';img-src 'self' data:;font-src 'self';connect-src 'self';frame-src {{root}} *.{{root}};frame-ancestors 'self';base-uri 'none';form-action 'none';object-src 'none';"
+}
