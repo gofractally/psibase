@@ -13,7 +13,10 @@ type Gen = { r: bigint; s: bigint; acc: bigint; open: boolean };
 type Held = { id: number; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint; remaining: bigint; earned: bigint; saidClosed?: boolean };
 
 const genKey = (market: number, side: number, m: number, x: number, generation: number) => `${market}/${side}/${priceKey(m, x)}/${generation}`;
-const emptyDelta = (block: number): Delta => ({ block, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] });
+const emptyDelta = (block: number): Delta => ({ block, time: 0, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] });
+
+const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign in again";
+const unknownToken = (id: number): TokenInfo => ({ id, precision: 0, label: `Token ${id}`, known: false });
 
 export const TOKENS: TokenInfo[] = [
     { id: 1, precision: 4, label: "PSI", known: true },
@@ -37,9 +40,28 @@ export class MockPlugin implements TradePlugin {
     walletGranted = false;
     /** As against a build of the service from before Amendment 11: no `candles` query. */
     noCandles = false;
+    /**
+     * As on a network that lets nobody in unidentified (the identity gate): the wallet's plugin reads the token
+     * service's host, which is not public, and for a visitor that read is answered "sign-in required"; the client
+     * host then takes the session for ended, tells every page so and fails every later call.
+     */
+    gate = false;
+    /** As the plugin was before the visitor's fault was mended: the wallet is asked a token's name for a visitor too. */
+    asksWalletForVisitor = false;
+    /** How many times the wallet's plugin was asked anything, and how many of them for a visitor. */
+    walletReads = { all: 0, visitor: 0 };
+    private over = false;
+    /** As against a build from before Amendment 12: a listed trade and a history entry have no `time`. */
+    noTime = false;
+    /** As a host that says a block's time on the block's notice, after the block's events (false: a host that says none). */
+    blockTimes = true;
 
     constructor(readonly service: MockService) {
-        service.onBlock((block, events) => this.message(block, events));
+        service.onBlock((block, events, time) => {
+            this.message(block, events);
+            // The block's own notice, which follows its events: the block's time.
+            if (this.blockTimes) this.emit("block", { delta: { ...emptyDelta(block), time } });
+        });
     }
 
     // ---- the fold: the twin of client-plugin/src/fold.rs ----
@@ -83,7 +105,7 @@ export class MockPlugin implements TradePlugin {
                     break;
                 }
                 case "traded":
-                    if (e.market === this.market) delta.trades.push({ market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block });
+                    if (e.market === this.market) delta.trades.push({ market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block, time: 0 });
                     break;
                 case "balanceChanged":
                     if (this.ownLoaded) delta.balances.push({ token: e.token, amount: `${e.amount}` });
@@ -104,7 +126,7 @@ export class MockPlugin implements TradePlugin {
                     break;
                 }
                 case "activity":
-                    if (this.ownLoaded) delta.activity.push({ market: e.market, kind: e.kind, token: e.token, amount: `${e.amount}`, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, order: e.order });
+                    if (this.ownLoaded) delta.activity.push({ market: e.market, kind: e.kind, token: e.token, amount: `${e.amount}`, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, order: e.order, time: 0 });
                     break;
             }
         }
@@ -168,7 +190,31 @@ export class MockPlugin implements TradePlugin {
         return () => this.handlers[event].delete(handler);
     }
     state(): ClientPluginState {
+        if (this.over) return { status: "stale", reason: SIGNED_OUT, user: "", service: "trade", session: 0 } as unknown as ClientPluginState;
         return { status: "live", reason: "", user: this.user, service: "trade", session: this.session } as unknown as ClientPluginState;
+    }
+    /** One read through the wallet's plugin (a token's name, a balance, a permission). */
+    private wallet() {
+        this.walletReads.all += 1;
+        if (this.user !== "") return;
+        this.walletReads.visitor += 1;
+        if (!this.gate) return;
+        // The node's "sign-in required" to nobody: the host's session is over.
+        this.over = true;
+        for (const handler of this.stateHandlers) handler(this.state());
+        throw new Error(SIGNED_OUT);
+    }
+    /** How the tokens are written: the wallet's word; for a visitor it is not asked (the twin of the plugin's `learn`). */
+    private learn(ids: number[]): TokenInfo[] {
+        return ids.map((id) => {
+            if (this.user === "" && !this.asksWalletForVisitor) return unknownToken(id);
+            try {
+                this.wallet();
+            } catch {
+                return unknownToken(id);
+            }
+            return TOKENS.find((t) => t.id === id) ?? unknownToken(id);
+        });
     }
     onState(handler: (state: ClientPluginState) => void): () => void {
         this.stateHandlers.add(handler);
@@ -183,6 +229,7 @@ export class MockPlugin implements TradePlugin {
     /** Another account, or nobody: a new session, as the supervisor would start one. */
     signIn(user: string) {
         this.user = user;
+        this.over = false;
         this.session += 1;
         this.ownLoaded = false;
         this.orders.clear();
@@ -206,6 +253,7 @@ export class MockPlugin implements TradePlugin {
     async call<K extends keyof Methods>(method: K, args: Methods[K]["args"]): Promise<Methods[K]["result"]> {
         // (An answer comes a moment later, as from a worker.)
         await Promise.resolve();
+        if (this.over) throw new Error(SIGNED_OUT);
         const s = this.service;
         const a = args as never as Record<string, never>;
         const signed = () => {
@@ -225,9 +273,9 @@ export class MockPlugin implements TradePlugin {
                 this.book = [new Map(), new Map()];
                 const bids = this.levelsOf(id, 0);
                 const asks = this.levelsOf(id, 1);
-                const trades = s.public.trades(id, 30).edges.map(({ node }) => ({ market: id, side: node!.side, base: node!.base, quote: node!.quote, fee: node!.fee, pool_base: node!.poolBase, legs: node!.legs, block: 0 }));
+                const trades = s.public.trades(id, 30).edges.map(({ node }) => ({ market: id, side: node!.side, base: node!.base, quote: node!.quote, fee: node!.fee, pool_base: node!.poolBase, legs: node!.legs, block: 0, time: this.noTime ? 0 : node!.time }));
                 const m = s.markets[id - 1];
-                return answer({ block: s.block, markets: list, more_markets: false, market: id, tokens: TOKENS.filter((t) => t.id === m.base || t.id === m.quote), bids: bids.rows, more_bids: bids.more, asks: asks.rows, more_asks: asks.more, trades } satisfies Entered);
+                return answer({ block: s.block, markets: list, more_markets: false, market: id, tokens: this.learn([m.base, m.quote]), bids: bids.rows, more_bids: bids.more, asks: asks.rows, more_asks: asks.more, trades } satisfies Entered);
             }
             case "candles": {
                 // (As the real plugin: a service with no `candles` query is said so, not thrown.)
@@ -242,7 +290,7 @@ export class MockPlugin implements TradePlugin {
                 return answer({ levels: page.rows, more: page.more });
             }
             case "token":
-                return answer(TOKENS.find((t) => t.id === (a.id as number)) ?? { id: a.id, precision: 0, label: `#${a.id}`, known: false });
+                return answer(this.learn([a.id as number])[0]);
             case "mine": {
                 const user = signed();
                 const me = s.me(user, user);
@@ -270,9 +318,11 @@ export class MockPlugin implements TradePlugin {
             case "history": {
                 const user = signed();
                 const page = s.me(user, user).history(a.market as number, 20, (a.after as string) || null);
-                return answer({ rows: page.edges.map((e) => e.node!), next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "" });
+                return answer({ rows: page.edges.map((e) => ({ ...e.node!, time: this.noTime ? 0 : e.node!.time })), next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "" });
             }
             case "wallet":
+                signed();
+                this.wallet();
                 return answer({ token: a.token, state: this.walletGranted ? "granted" : "ask", balance: `${this.walletGranted ? (s.wallet.get(signed())?.get(a.token) ?? 0n) : 0n}`, waiting: [] });
             case "grant_wallet":
                 this.walletGranted = true;

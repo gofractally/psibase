@@ -382,7 +382,7 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
                 const got = await plugin.call("candles", { market: s.market, interval: s.interval, first, after: "" });
                 if (over || store.series !== s) return;
                 if (got.unavailable) s.state = "none";
-                else s.takeNewest(got.rows, first >= 100 ? got.next : null, store.trades.slice(0, got.pending), store.clock() / 1000);
+                else store.takeNewestCandles(got, first >= 100);
             } catch (e) {
                 if (over || store.series !== s) return;
                 // (A check after a boundary that failed leaves what is held.)

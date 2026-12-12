@@ -152,15 +152,19 @@ export class Series {
         readonly interval: number,
     ) {}
 
-    /** A `traded` event of this market, at this device's clock (SPEC-PROBLEMS P18). */
-    fold(trade: Trade, seconds: number) {
+    /**
+     * A `traded` event of this market at `seconds`: its block's time (`exact`), or this device's clock where the
+     * host says no block time (SPEC-PROBLEMS P18). Only a fold that is not exact is counted for the check after
+     * a boundary.
+     */
+    fold(trade: Trade, seconds: number, exact = false) {
         if (foldTrade(this.rows, this.interval, seconds, BigInt(trade.base), BigInt(trade.quote)) < 0) {
             // (Note 3 to the amendment: a `traded` record always has base >= 1. One without is the service's fault: nothing is shown for it, and it is said once.)
             if (!Series.warned) console.warn("trade: a traded record with no base was not put in the candles (a fault of the service)");
             Series.warned = true;
             return;
         }
-        this.folded += 1;
+        if (!exact) this.folded += 1;
         this.version += 1;
     }
 
@@ -172,7 +176,7 @@ export class Series {
      * by a block: C3), newest first, each with the time it arrived; they
      * are folded onto the answer (SPEC-PROBLEMS P19, 6).
      */
-    takeNewest(rows: WireCandle[], older: string | null, pending: Trade[], now: number) {
+    takeNewest(rows: WireCandle[], older: string | null, pending: Trade[], now: number, skew = 0) {
         // The answer is the newest candles there are: from its oldest on, a candle it does not have does not exist
         // in the index. What is held from there on goes (a trade this device's clock put a second too late or too
         // early made a candle the service does not have), and the answer and the pending trades stand in its place.
@@ -183,7 +187,13 @@ export class Series {
         while (from > 0 && this.rows[from - 1].start >= oldest) from -= 1;
         this.rows.length = from;
         for (let i = rows.length - 1; i >= 0; i--) this.rows.push(candleOf(rows[i]));
-        for (let i = pending.length - 1; i >= 0; i--) foldTrade(this.rows, this.interval, Math.floor((pending[i].at ?? now * 1000) / 1000), BigInt(pending[i].base), BigInt(pending[i].quote));
+        // (A pending trade with its block's time: at that time. One that waits for it: not here, the store folds it
+        // when the time comes. Any other: when it arrived, by this device's clock set right by `skew`.)
+        for (let i = pending.length - 1; i >= 0; i--) {
+            const t = pending[i];
+            if (t.waiting) continue;
+            foldTrade(this.rows, this.interval, t.time || Math.floor((t.at !== undefined ? t.at + skew : now * 1000) / 1000), BigInt(t.base), BigInt(t.quote));
+        }
         if (older !== null) this.older = older;
         this.state = "ready";
         this.folded = 0;

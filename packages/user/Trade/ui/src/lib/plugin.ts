@@ -9,8 +9,13 @@ export type TokenInfo = { id: number; precision: number; label: string; known: b
 export type Market = { id: number; base: number; quote: number; pool_base: string; pool_quote: string; shares: string; fee_base: string; fee_quote: string };
 /** side: 0 bid, 1 ask. `remaining` is of the asset the side offers. */
 export type Level = { market: number; side: number; m: number; x: number; generation: number; remaining: string; gone: boolean };
-/** side: 0 buy, 1 sell (the taker's). `at`: the PAGE's own note of when its event arrived (ms of this device's clock); absent for a trade read from the list (the standard gives a trade no time: SPEC-PROBLEMS P18). */
-export type Trade = { market: number; side: number; base: string; quote: string; fee: string; pool_base: string; legs: number; block: number; at?: number };
+/**
+ * side: 0 buy, 1 sell (the taker's). `time`: the time of the trade's block in whole seconds since 1970 (Amendment 12,
+ * D1), 0 where it is not known: a trade that came by its event before its block's time was said, or a list of a build
+ * from before the amendment. `at`: the PAGE's own note of when its event arrived (ms of this device's clock).
+ * `waiting`: the page holds it out of the candles until its block's time is said (lib/store.ts).
+ */
+export type Trade = { market: number; side: number; base: string; quote: string; fee: string; pool_base: string; legs: number; block: number; time: number; at?: number; waiting?: boolean };
 /** A candle of one interval (Amendment 11, C1): each of the four prices as the (quote, base) of the trade that set it. Newest first in an answer. */
 export type Candle = { start: number; open_quote: string; open_base: string; high_quote: string; high_base: string; low_quote: string; low_base: string; close_quote: string; close_base: string; volume_base: string; volume_quote: string; trades: number };
 /**
@@ -22,10 +27,11 @@ export type Candles = { block: number; rows: Candle[]; next: string; pending: nu
 export type Balance = { token: number; amount: string };
 export type Share = { market: number; shares: string };
 export type Order = { id: number; market: number; side: number; m: number; x: number; generation: number; taken: string; remaining: string; claimable: string; closed: boolean; gone: boolean };
-export type Activity = { market: number; kind: number; token: number; amount: string; base: string; quote: string; fee: string; order: number };
+export type Activity = { market: number; kind: number; token: number; amount: string; base: string; quote: string; fee: string; order: number; /** The block's time, seconds since 1970 (D1); 0: not known. */ time: number };
 export type Entered = { block: number; markets: Market[]; more_markets: boolean; market: number; tokens: TokenInfo[]; bids: Level[]; more_bids: boolean; asks: Level[]; more_asks: boolean; trades: Trade[] };
 export type Mine = { block: number; user: string; market: number; balances: Balance[]; shares: Share[]; orders: Order[]; more_orders: boolean; tokens: TokenInfo[] };
-export type Delta = { block: number; markets: Market[]; levels: Level[]; trades: Trade[]; balances: Balance[]; shares: Share[]; orders: Order[]; activity: Activity[] };
+/** `time`: the time of block `block` in whole seconds since 1970 where the host said it (a block's own notice, which follows the block's events); 0 where it did not. */
+export type Delta = { block: number; time: number; markets: Market[]; levels: Level[]; trades: Trade[]; balances: Balance[]; shares: Share[]; orders: Order[]; activity: Activity[] };
 export type Receipt = { block: number };
 /** The user's side of a token in the wallet. state: "granted" | "ask" | "off". */
 export type Wallet = { token: number; state: string; balance: string; waiting: { tag: string; amount: string }[] };

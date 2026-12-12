@@ -35,8 +35,11 @@ const check = (what, ok, detail = "") => {
 };
 
 const browser = await chromium.launch();
-const open = async (query, viewport = { width: 1200, height: 900 }) => {
+// `known`: this device has shown an account's view before, so it holds how the tokens are written (lib/token-cache.ts);
+// a visitor's view is not told by the wallet. False: a device that never did.
+const open = async (query, viewport = { width: 1200, height: 900 }, known = true) => {
     const context = await browser.newContext({ viewport });
+    if (known) await context.addInitScript(() => localStorage.setItem("trade:tokens", JSON.stringify({ 1: { precision: 4, label: "PSI" }, 2: { precision: 4, label: "USD" } })));
     const page = await context.newPage();
     page.on("pageerror", (e) => check("no page error", false, e.message));
     await page.goto(`${origin}/?${query}`);
@@ -45,6 +48,51 @@ const open = async (query, viewport = { width: 1200, height: 900 }) => {
 };
 const text = (page, selector) => page.locator(selector).innerText();
 const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+
+// ---- a visitor behind the identity gate (the standard's G6: trade's host is public) ----
+{
+    // THE FAULT AS IT WAS (the plugin asked the wallet a token's name for a visitor; the node's "sign-in required"
+    // ended the visitor's session): kept as a switch of the mock so that the test below is seen to catch it.
+    const before = await open("gate&as-before", undefined, false);
+    await before.waitForTimeout(300);
+    const was = await before.evaluate(() => ({ status: window.mock.state().status, note: document.querySelector("#price-note")?.innerText ?? "", wallet: window.mock.walletReads.visitor }));
+    check("(the fault, reproduced with the plugin as it was: the wallet asked for a visitor, the session ended, the next read failed signed-out)", was.wallet > 0 && was.status === "stale" && was.note.includes("signed-out"), JSON.stringify(was));
+    await before.context().close();
+
+    const page = await open("gate", undefined, false);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready");
+    await page.waitForTimeout(300);
+    const seen = await page.evaluate(() => ({
+        market: document.querySelector(".trade-market").innerText,
+        problems: [...document.querySelectorAll(".trade-problem")].map((p) => p.innerText),
+        stale: !!document.querySelector("#stale"),
+        line: document.querySelector("#visitor-line")?.innerText ?? "",
+        units: document.querySelector("#units-note")?.innerText ?? "",
+        signedOut: document.querySelector("#signed-out")?.innerText ?? "",
+        wallet: window.mock.walletReads,
+        requests: { ...window.mock.service.requests },
+        bids: document.querySelectorAll("#bids .trade-row").length,
+        trades: document.querySelectorAll("#trades .trade-row").length,
+    }));
+    check("a visitor behind the gate sees the public market: book, trades and chart", seen.bids > 3 && seen.trades > 0, JSON.stringify(seen));
+    check("no error line, nothing said to be stale, nothing uncaught", seen.problems.length === 0 && !seen.stale && errors.length === 0, JSON.stringify([seen.problems, seen.stale, errors]));
+    check("no read through another app and no personal read was made for the visitor", seen.wallet.all === 0 && seen.requests.personal === 0, JSON.stringify([seen.wallet, seen.requests]));
+    check("a token is shown by its number, and the page says why", seen.market === "Token 1 / Token 2" && /smallest unit/.test(seen.units), `${seen.market} | ${seen.units}`);
+    check("the page says plainly: as of a block, sign in to trade", /as of block \d+\. Sign in to trade/.test(seen.line) && /Sign in to trade/.test(seen.signedOut), `${seen.line} | ${seen.signedOut}`);
+    // "Read again" reads the public view again; signing in brings the names.
+    const asked = seen.requests.public;
+    await page.click("#visitor-refresh");
+    await page.waitForFunction((n) => window.mock.service.requests.public > n, asked);
+    check("Read again asks the public view once more, and nothing else", (await page.evaluate(() => window.mock.walletReads.all)) === 0);
+    await page.screenshot({ path: `${shots}/mock-visitor-gate.png`, fullPage: true });
+    await page.click("#sign-in");
+    await page.waitForSelector("#ticket");
+    check("signed in, the tokens have their names", (await text(page, ".trade-market")) === "PSI / USD" && (await page.locator("#units-note").count()) === 0 && (await page.locator("#visitor-line").count()) === 0);
+    await page.context().close();
+}
 
 // ---- a visitor ------------------------------------------------------------
 {
@@ -88,7 +136,7 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.click("#latest-candles");
     // The interval switch: one read of the other series.
     await page.click("#interval-3600");
-    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.state === "ready" && document.querySelector("#price-chart").chart.shown.first % 3600 === 0);
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.state === "ready" && document.querySelector("#price-chart").chart.shown.held < 100 && document.querySelector("#price-chart").chart.shown.first % 3600 === 0);
     const p3 = await price();
     check("the interval switch shows the hour candles", p3.held < 30 && p3.held >= 4 && p3.last % 3600 === 0 && (await page.evaluate(() => window.mock.service.requests.public)) === asked1 + 1, JSON.stringify(p3));
     await page.click("#interval-60");

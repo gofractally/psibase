@@ -21,7 +21,7 @@ pub const HISTORY_PAGE: u32 = 20;
 const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
 const MARKET: &str = "id base quote poolBase poolQuote shares feeBase feeQuote";
 const LEVEL: &str = "m x generation remaining shares acc";
-const TRADE: &str = "market side base quote fee poolBase legs";
+const TRADE_BEFORE_D1: &str = "market side base quote fee poolBase legs";
 const CANDLE: &str = "start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades";
 const ORDER_BEFORE_G3: &str = "id market side m x generation shares acc0 taken remaining claimable";
 
@@ -33,7 +33,26 @@ thread_local! {
 fn order_fields() -> String {
     if ORDER_OPEN.with(|o| o.get()) { format!("{ORDER_BEFORE_G3} open") } else { ORDER_BEFORE_G3.to_string() }
 }
-const ACTIVITY: &str = "market kind token amount base quote fee order";
+const ACTIVITY_BEFORE_D1: &str = "market kind token amount base quote fee order";
+
+thread_local! {
+    /// False once a service refused `time` in a trade or a history entry (a build from before Amendment 12, D1): asked without it from then on.
+    pub static ENTRY_TIME: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn trade_fields() -> String {
+    if ENTRY_TIME.with(|t| t.get()) { format!("{TRADE_BEFORE_D1} time") } else { TRADE_BEFORE_D1.to_string() }
+}
+
+fn activity_fields() -> String {
+    if ENTRY_TIME.with(|t| t.get()) { format!("{ACTIVITY_BEFORE_D1} time") } else { ACTIVITY_BEFORE_D1.to_string() }
+}
+
+/// After a refusal of a text that asked an entry's `time`: whether it is
+/// to be asked ONCE more without it (true the first time only).
+pub fn without_time() -> bool {
+    ENTRY_TIME.with(|t| t.replace(false))
+}
 
 fn after(cursor: &str) -> String {
     if cursor.is_empty() {
@@ -52,6 +71,8 @@ pub fn markets() -> String {
 
 /// A market, the bids of its book and its newest trades.
 pub fn market(id: u32) -> String {
+    let trade = trade_fields();
+    let TRADE = trade.as_str();
     format!(
         "query {{ public {{ market(id: {id}) {{ {MARKET} }} levels(market: {id}, side: 0, first: {LEVELS_PAGE}) {{ edges {{ node {{ {LEVEL} }} }} {PAGE_INFO} }} trades(market: {id}, first: {TRADES_PAGE}) {{ edges {{ node {{ {TRADE} }} }} {PAGE_INFO} }} }} }}"
     )
@@ -66,6 +87,8 @@ pub fn levels(market: u32, side: u8, cursor: &str) -> String {
 /// same moment, so that the events the index has not taken yet can be
 /// told (`fold::within`).
 pub fn candles(market: u32, interval: u32, first: u32, cursor: &str, with_trades: bool) -> String {
+    let trade = trade_fields();
+    let TRADE = trade.as_str();
     let trades = if with_trades { format!(" trades(market: {market}, first: {TRADES_PAGE}) {{ edges {{ node {{ {TRADE} }} }} {PAGE_INFO} }}") } else { String::new() };
     format!("query {{ public {{ candles(market: {market}, interval: {interval}, first: {first}{}) {{ edges {{ node {{ {CANDLE} }} }} {PAGE_INFO} }}{trades} }} }}", after(cursor))
 }
@@ -94,6 +117,8 @@ pub fn orders(user: &str, market: u32, cursor: &str) -> String {
 }
 
 pub fn history(user: &str, market: u32, cursor: &str) -> String {
+    let activity = activity_fields();
+    let ACTIVITY = activity.as_str();
     format!("query {{ me(user: \"{user}\") {{ history(market: {market}, first: {HISTORY_PAGE}{}) {{ edges {{ node {{ {ACTIVITY} }} }} {PAGE_INFO} }} }} }}", after(cursor))
 }
 
@@ -216,7 +241,7 @@ pub fn level_of(v: &Value) -> BookRow {
 
 pub fn trade_of(v: &Value) -> crate::api::Trade {
     let text = |name: &str| n64(&v[name]).to_string();
-    crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: 0 }
+    crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: 0, time: n64(&v["time"]).min(u32::MAX as u64) as u32 }
 }
 
 pub fn candle_of(v: &Value) -> crate::api::Candle {
@@ -258,5 +283,5 @@ pub fn order_of(v: &Value, market: u32) -> Held {
 
 pub fn activity_of(v: &Value) -> crate::api::Activity {
     let text = |name: &str| n64(&v[name]).to_string();
-    crate::api::Activity { market: n64(&v["market"]) as u32, kind: kind(&v["kind"]), token: n64(&v["token"]) as u32, amount: text("amount"), base: text("base"), quote: text("quote"), fee: text("fee"), order: n64(&v["order"]) }
+    crate::api::Activity { market: n64(&v["market"]) as u32, kind: kind(&v["kind"]), token: n64(&v["token"]) as u32, amount: text("amount"), base: text("base"), quote: text("quote"), fee: text("fee"), order: n64(&v["order"]), time: n64(&v["time"]).min(u32::MAX as u64) as u32 }
 }

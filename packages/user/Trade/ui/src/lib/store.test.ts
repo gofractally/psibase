@@ -5,7 +5,7 @@ import { type Dirty, Store } from "./store";
 
 const level = (side: number, m: number, remaining: string, gone = false): Level => ({ market: 1, side, m, x: -3, generation: 0, remaining, gone });
 const order = (id: number | string, remaining: string, claimable: string, gone = false): Order => ({ id: id as number, market: 1, side: 1, m: 801, x: -3, generation: 0, taken: "0", remaining, claimable, closed: false, gone });
-const delta = (part: Partial<Delta>): Delta => ({ block: 9, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [], ...part });
+const delta = (part: Partial<Delta>): Delta => ({ block: 9, time: 0, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [], ...part });
 
 const entered: Entered = {
     block: 5,
@@ -75,7 +75,7 @@ describe("the handler of the plugin's block event", () => {
         store.applyDelta(delta({ orders: [order(11, "9", "0"), order(5, "2", "0"), order(8, "0", "0", true)], balances: [{ token: 1, amount: "0" }, { token: 2, amount: "44" }] }));
         expect(store.orderIds).toEqual([3, 5, 11]);
         expect([...store.balances]).toEqual([[2, "44"]]);
-        const trade = (base: string) => ({ market: 1, side: 0, base, quote: "1", fee: "0", pool_base: "0", legs: 1, block: 9 });
+        const trade = (base: string) => ({ market: 1, side: 0, base, quote: "1", fee: "0", pool_base: "0", legs: 1, block: 9, time: 0 });
         store.applyDelta(delta({ trades: [trade("1"), trade("2")] }));
         expect(store.trades.map((t) => t.base)).toEqual(["2", "1"]);
         // Another market's rows are not this page's.

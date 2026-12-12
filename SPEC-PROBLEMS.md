@@ -408,6 +408,33 @@ must then refuse `me(user)` to a request with no session or another user's (A11)
 Neither build's text says so. BUILT TO: the page works either way; with the gate on, "a visitor"
 is whoever has not chosen an account for this app yet and is led to sign in.
 
+**P16, the visitor's fault (found on the demo chain, mended 2026-12-12).** With G6 in the package a visitor
+does reach the page, and saw token names as "#2 / #1", "Not live" and "signed-out: the network no longer
+takes this sign-in; sign in again". CAUSE: the plugin asked the WALLET's plugin how the market's tokens are
+written (`learn`, `client-plugin/src/lib.rs`, called from `enter`); the wallet reads `tokens.<root>/graphql`,
+which is not a public host; the node answers a request with no session `401 {"error":"sign-in required"}`
+(`packages/system/HttpServer/src/HttpServer.cpp:1138`); the client host takes any 401 for "the network no
+longer takes this sign-in" (`packages/user/Supervisor/ui/src/host/deps.ts:89-92`), waits three seconds for a
+token no visitor has and ENDS THE SESSION for every page (`host/remote.ts:110`, `:227`): every later call of
+the page fails. FIX (page and plugin only): for a visitor the wallet is not asked and the service's events are
+not subscribed to (the node gives a guest no service's events, and the host refuses that subscription each
+time it is asked); a token is shown by its number with a line that says why, or as THIS DEVICE last learned
+it in an account's view (`ui/src/lib/token-cache.ts`); the view says "The market as of block N. Sign in to
+trade and to see it change as it happens." with "Read again".
+WHAT IS MISSING, AS PLATFORM NOTES (not `trade`'s to mend):
+1. No PUBLIC source says how a token is written. The standard's public queries give a market's token ids
+   only; the Tokens app's host is not public. Until one exists a first-time visitor sees "Token 2 / Token 1"
+   and amounts in smallest units. Asked as S6 in `F2-PROPOSALS.md` (a public read of a token's precision,
+   symbol and issuer's name in the Tokens app; S6b is the fallback inside `trade`).
+2. The host ends a VISITOR's session on a 401, though a visitor has no sign-in to lose: one plugin's read of
+   a host that is not public takes every page of that visitor down. A host started for nobody should fail
+   that one read (`not-signed-in`) and go on. With that, a plugin could ask and fall back; today it must not
+   ask. (The host's own read of the network's name, `branding.<root>/graphql`, is answered 401 for a visitor
+   too: a console error on every visitor's page, harmless.)
+3. Consequence for a network WITHOUT the gate: a visitor there was told the tokens' names by the wallet and
+   is not any more (the plugin cannot tell the two kinds of network apart without making the read that ends
+   the session). Note 2 would give that back.
+
 ## P17. The page is not told what a take did (H2: a take may trade nothing, or part)
 
 A command's answer to the plugin is the block it was applied in; an action's return value
@@ -446,6 +473,83 @@ service has it for the candles already) and the platform's event message carries
 (a host change, not a service change: `Update.time`); or (b) nothing changes in the services and the
 host alone adds the block time to an update. Either way the action service's events stay as they are
 (C2).
+
+### P18, ANSWERED (Amendment 12, D3): can the host give a page the block's time with its events?
+
+**Answer: (c). The block's time IS on the socket and reaches the host, but in ANOTHER message than the
+events, and LATER: it cannot ride "with the event" by a host change alone. It can be handed to the
+plugin a moment after, and that is built.** (Line numbers: branch `claude/host-block-time` at 1f8791db3,
+cut from head 974e8aa15.)
+
+What a subscriber receives, per block, on the event socket (all packed PSSZ):
+- `QueryResult { sub, block, status, body }` (`libraries/psibase/common/include/psibase/UiEvent.hpp:289-296`):
+  the answer and the NUMBER of the block it was read at. No id, no time. (This is V5's "carries the block".)
+- `EventsOfBlock { block, sub, events }` (`UiEvent.hpp:265-271`): the block's NUMBER and the bodies. No time.
+  The node sends it WHEN THE TRANSACTION IS APPLIED, before the block is the head (C++:
+  `libraries/psibase/native/src/BlockContext.cpp:1612` -> `publishEvents` `:1676-1686` -> `UiEventHub::stream`,
+  `UiEvents.cpp:1093-1104`; Rust: `rust/node/psinode-native/src/block_context.rs:1882` ->
+  `publish_transaction_events` `:2139-2157`). The owner's decision of 2026-12-06 (events at once, no
+  "provisional") is why.
+- the node's own `BlockEvent { blockNum, time, producer, commitNum, blockId, previous }`
+  (`UiEvent.hpp:172-188`; `time` in MICROSECONDS since 1970): a public event of `transact`, the LAST of its
+  block, sent when the block is the head (C++ `ForkDb.hpp:1961-1968`; Rust `ui_events.rs:316-324`). The host
+  subscribes to it for itself (subscription 0, `packages/user/Supervisor/ui/src/host/events.ts:187-192`).
+  THIS IS THE ONLY MESSAGE THAT SAYS A BLOCK'S TIME, and it follows the block's events by up to a block.
+
+One `traded` event, hop by hop, and what each hop carries:
+1. node -> socket: `EventsOfBlock { block, sub, events }`: number, bodies.
+2. `host/codec.ts:117-131` `unpack` -> `{ type: "events", block, sub, bodies }`.
+3. `host/events.ts:139-149` `received` -> `on.events(sub, block, bodies)`.
+4. `host/host.ts:1592-1604` the events handler -> `reply(call, "next", { block, answer: null, events: hex[] })`
+   (`host.ts:752`, `:742` `broker.hostReply`).
+5. `rust/psibase_broker/src/wasm.rs:509-552` `host_reply` -> `reflect.rs:169` `result_body` (the JSON packed
+   by the host interface's schema) -> `broker.rs:852`, `:869` `reply`.
+6. the plugin: `rust/psibase_client_plugin/src/rt.rs:482` -> `call.rs:121,136` `Stream<Update>::next` ->
+   `host::Update { block: u32, answer, events }` (`host.rs:100`) -> this plugin's `follow()`
+   (`packages/user/Trade/client-plugin/src/lib.rs`), `wire::of_body`, `State::apply_message(block, ..)`,
+   `emit().block(delta)` -> the page's `store.applyDelta`.
+The block's notice takes the same hops from `events.ts:140-144` (`codec.blockEvent`, which read `blockNum`
+and DROPPED `time`: `codec.ts:142` at head) to `on.head(block)` and `host.ts:1542-1549`, which tells each
+subscriber `{ block, answer: null, events: [] }`: but NOT a subscriber that was already told of that block
+(`tellsOf`, `host.ts:366`), which is every block the service had an event in.
+
+So: (a) is half true (the host has the time and dropped it at `codec.ts:142`), but the host does not have it
+WHEN it dispatches the events; holding a block's events back until the block's notice would delay every
+event of every app by up to a block, against the owner's decision. NOT done.
+
+BUILT, on `claude/host-block-time` (platform code, lands by its own path; 3 commits, 794 Supervisor unit
+tests pass, 5 new; the broker and plugin crates' tests pass, 4 new):
+- `codec.blockEvent` gives `{ block, time }`; `events.ts` `head(block, time)`; the head handler's notice
+  carries `time`; every other update carries `time: null`; `host::Update` gains a trailing
+  `time: Option<i64>` (microseconds). WHO IS TOLD WHAT, AND WHEN, IS UNCHANGED (`tellsOf` is untouched):
+  nothing changes for any other app. A plugin built before reads the longer update as it read the shorter
+  (PSSZ: a trailing optional), and a new plugin reads an old host's update with `time: None`; both tested.
+- a plugin that wants the time of the block an event was in keeps the HEAD subscription
+  (`host::subscribe_head()`: it is told every block) beside its own and joins by the block's number.
+
+THIS PLUGIN AND PAGE USE IT WHEN PRESENT (and are as before when absent):
+- the plugin keeps a head subscription for an account's session and passes each block's time to the page as
+  a `block` with no rows (`Delta.time`, whole seconds rounded down); under a host that says no time it stops
+  listening after three notices;
+- the page puts a `traded` event in the trades list at once and HOLDS IT OUT OF THE CANDLES until its block's
+  notice (under a block later), then folds it at the block's time and shows that time in the list. Until then
+  the list shows when it arrived, by this device's clock set right by what the last notice showed the clock to
+  be off. With block times the fold equals the query's, candle for candle, over a stream that crosses every
+  boundary and a two-hour gap with the device's clock an hour wrong (`ui/src/lib/time.test.ts`), and NOTHING
+  IS ASKED AGAIN AFTER A BOUNDARY (the check stays for a trade that was folded by the clock: a host that says
+  no time, a trade in the page's first second, or a block whose notice never came).
+
+THE EXACT REQUEST TO THE NODE'S OWNER, if the time is to come WITH the event (it then needs no join and no
+held trade; not mine to change): `psibase::EventsOfBlock` (`UiEvent.hpp:265`) gains a trailing
+`std::optional<std::int64_t> time`, the block's time in microseconds. The node has it where it publishes a
+transaction's events (C++ `current.header` at `BlockContext.cpp:1682`; Rust `self.current.borrow().header` at
+`block_context.rs:2154`) but not where it writes the message's header: it would ride the `transactionEnd`
+record to `eventsOfBlockHeader` (`UiEvents.cpp:676`, called at `libraries/psibase_http/websocket.hpp:349`) and,
+in Rust, `TransactionEvents` (`ui_event_stream.rs:90`) to `events_of_block_message` (`ui_events.rs:287`); both
+hand-written headers grow from 12 to 16 bytes of fixed part. The browser reads it with `time: optional(i64)`
+in the record at `codec.ts:55-60`; the host passes it as `Update.time` on the events message; this page
+already takes a `Delta.time` that comes with the trades. A `QueryResult.time` (same type) would likewise give
+"read at block N, so long ago" without a second message.
 
 ## P19. Amendment 11: points the text leaves open (the nearest reading is built; say if wrong)
 

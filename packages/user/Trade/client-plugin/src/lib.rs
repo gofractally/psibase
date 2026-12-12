@@ -70,6 +70,42 @@ mod others {
     }
 }
 
+/// THE BLOCK'S TIME (Amendment 12, D3; SPEC-PROBLEMS P18). The host's
+/// `subscribe` once more, read with a notice that has the block's `time`
+/// behind the three fields every host gives: a host that says a block's
+/// time (branch `claude/host-block-time`) says it on the block's own
+/// notice of the HEAD subscription, in microseconds; from a host that
+/// does not, the fourth field is absent and reads as none (PSSZ: a
+/// trailing optional). Declared here, not taken from the host's crate, so
+/// that this one plugin runs under either host.
+pub mod head {
+    use psibase_client_plugin::{host::Query, interface};
+    use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+    pub struct Notice {
+        pub block: u32,
+        pub answer: Option<Vec<u8>>,
+        pub events: Vec<Vec<u8>>,
+        /// Microseconds since 1970; none: the host did not say it.
+        pub time: Option<i64>,
+    }
+
+    interface! {
+        pub trait Head = "host" {
+            fn subscribe(request: Query) -> Notice;
+        }
+    }
+
+    /// A block's time in whole seconds, rounded down (D1's unit); none where the host said none.
+    pub fn seconds(notice: &Notice) -> Option<u32> {
+        notice.time.filter(|us| *us > 0).map(|us| (us / 1_000_000).min(u32::MAX as i64) as u32)
+    }
+
+    /// After this many block notices in a row with no time the host is taken to say none, and is not listened to.
+    pub const SILENT: u32 = 3;
+}
+
 #[derive(Default)]
 struct Session {
     started: bool,
@@ -160,8 +196,18 @@ fn side_of(list: &Value, block: u32) -> Side {
 }
 
 /// How the tokens are written: the wallet's word, asked once for each.
+///
+/// NEVER FOR A VISITOR (`fold::asks_the_wallet`): the wallet's plugin reads
+/// the token service's own host, which is not public; on a network that
+/// lets nobody in unidentified the node answers that read "sign-in
+/// required", and the client host then takes the whole session for ended
+/// (every later call of the page fails "signed-out", and what it shows is
+/// said to be stale). A visitor is shown the token's number, said as not
+/// known; the public queries of the standard give a market's token ids
+/// and nothing else of a token (SPEC-PROBLEMS P16, F2-PROPOSALS S6).
 async fn learn(ids: &[u32]) -> Vec<TokenInfo> {
     let mut out = Vec::new();
+    let visitor = !fold::asks_the_wallet(&host::user());
     for id in ids {
         if *id == 0 || out.iter().any(|t: &TokenInfo| t.id == *id) {
             continue;
@@ -170,9 +216,13 @@ async fn learn(ids: &[u32]) -> Vec<TokenInfo> {
             out.push(known);
             continue;
         }
+        if visitor {
+            out.push(fold::unknown_token(*id));
+            continue;
+        }
         let info = match others::wallet::wallet::Proxy(Remote::new(WALLET)).token(*id).await {
             Ok(Some(info)) => TokenInfo { id: *id, precision: info.precision, label: info.label(), known: true },
-            _ => TokenInfo { id: *id, precision: 0, label: format!("#{id}"), known: false },
+            _ => fold::unknown_token(*id),
         };
         if info.known {
             with(|s| s.tokens.insert(*id, info.clone()));
@@ -227,6 +277,40 @@ async fn follow() -> Result<()> {
     }
 }
 
+/// The chain's head, block after block, for the BLOCKS' TIMES: each one a
+/// host says is passed to the views as a `block` with no rows
+/// (`Delta::time`). A trade's event comes before its block's notice (the
+/// node sends a transaction's events when it is applied); the view joins
+/// the two by the block's number. Under a host that says no time this
+/// ends after `head::SILENT` notices and costs nothing more.
+async fn follow_head() -> Result<()> {
+    loop {
+        let mut notices = head::head::Proxy(pcp::Streaming::new(envelope::HOST)).subscribe(host::Query { content_type: host::HEAD.to_string(), body: Vec::new() });
+        let (mut heard, mut silent, mut first) = (false, 0, true);
+        while let Some(notice) = notices.next().await {
+            let Ok(notice) = notice else { break };
+            heard = true;
+            // (The first reply is the head the host knows, at once: it never has a time.)
+            if std::mem::replace(&mut first, false) {
+                continue;
+            }
+            match head::seconds(&notice) {
+                Some(time) => {
+                    silent = 0;
+                    emit().block(api::Delta { block: notice.block, time, ..api::Delta::default() });
+                }
+                None => {
+                    silent += 1;
+                    if silent >= head::SILENT {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let _ = host::sleep(if heard { 1_000 } else { 5_000 }).await;
+    }
+}
+
 /// Says, for the developer, each event of this service that is not one of
 /// the standard's eight records: a service that emits another number or
 /// packs another way keeps the page from following it, and this is the
@@ -250,8 +334,11 @@ fn start() {
         }
         !std::mem::replace(&mut s.started, true)
     });
-    if first {
+    // (A visitor is not followed: the node tells a guest of blocks only, and the host refuses the
+    // subscription "not-signed-in" each time it is asked. What a visitor sees is as of its read.)
+    if first && fold::follows(&host::user()) {
         pcp::spawn(follow());
+        pcp::spawn(follow_head());
     }
 }
 
@@ -309,7 +396,12 @@ impl ApiHandler for Trade {
         if id == 0 {
             return Ok(with(|s| Entered { block: s.state.head, markets: Vec::new(), ..Entered::default() }));
         }
-        let (first, block) = read(query::market(id)).await?;
+        let (first, block) = match read(query::market(id)).await {
+            Ok(read) => read,
+            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
+            Err(_) if query::without_time() => read(query::market(id)).await?,
+            Err(refused) => return Err(refused),
+        };
         let (second, asks_block) = read(query::levels(id, 1, "")).await?;
         let public = &first["public"];
         let Some(row) = query::market_of(&public["market"]) else {
@@ -330,7 +422,7 @@ impl ApiHandler for Trade {
             // What came while the answers were on their way.
             state.catch_up();
             let recent = state.recent_trades(id, block.saturating_sub(fold::INDEX_LAG));
-            let newer = fold::joined(std::mem::take(&mut trades), recent, |a, b| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() });
+            let newer = fold::joined(std::mem::take(&mut trades), recent, fold::same_trade);
             Entered {
                 block: state.head.max(block).max(asks_block),
                 markets: state.markets.values().cloned().collect(),
@@ -386,9 +478,16 @@ impl ApiHandler for Trade {
         own_view_only()?;
         start();
         let newest = after.is_empty();
-        let asked = match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
-            Ok((body, block)) => query::data(&body).map(|data| (data, block)),
-            Err(refused) => Err(refused),
+        let ask = || async {
+            match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
+                Ok((body, block)) => query::data(&body).map(|data| (data, block)),
+                Err(refused) => Err(refused),
+            }
+        };
+        let asked = match ask().await {
+            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
+            Err(refused) if newest && !refused.to_string().contains("bad interval") && query::without_time() => ask().await,
+            other => other,
         };
         let (data, block) = match asked {
             Ok(read) => read,
@@ -412,8 +511,7 @@ impl ApiHandler for Trade {
             let listed: Vec<api::Trade> = listed.into_iter().map(query::trade_of).collect();
             with(|s| {
                 let recent = s.state.recent_trades(market, block.saturating_sub(fold::INDEX_LAG));
-                let same = |a: &api::Trade, b: &api::Trade| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() };
-                (recent.len() - fold::within(&listed, &recent, same)) as u32
+                (recent.len() - fold::within(&listed, &recent, fold::same_trade)) as u32
             })
         } else {
             0
@@ -493,14 +591,18 @@ impl ApiHandler for Trade {
     async fn history(&self, market: u32, after: String) -> Result<History> {
         own_view_only()?;
         let user = signed_in()?;
-        let data = read(query::history(&user, market, &after)).await?;
-        let (data, block) = (data.0, data.1);
+        let (data, block) = match read(query::history(&user, market, &after)).await {
+            Ok(read) => read,
+            // A build from before Amendment 12 has no `time` in an entry: asked once more without it.
+            Err(_) if query::without_time() => read(query::history(&user, market, &after)).await?,
+            Err(refused) => return Err(refused),
+        };
         let (nodes, more, cursor) = query::connection(&data["me"]["history"]);
         let mut rows: Vec<api::Activity> = nodes.into_iter().map(query::activity_of).collect();
         if after.is_empty() {
             // The newest page: with what came by events and the index may not have yet.
             let recent = with(|s| s.state.recent_activity(market, block.saturating_sub(fold::INDEX_LAG)));
-            rows = fold::joined(rows, recent, |a, b| a == b);
+            rows = fold::joined(rows, recent, fold::same_activity);
         }
         Ok(History { rows, next: if more { cursor } else { String::new() } })
     }
@@ -603,6 +705,21 @@ psibase_client_plugin::export! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_notice_is_read_from_a_host_that_says_the_time_and_from_one_that_does_not() {
+        // What a host of today packs: the three fields of `psibase_client_plugin::host::Update`.
+        let old = psio::to_pssz(&host::Update { block: 7, answer: None, events: Vec::new() });
+        let read: head::Notice = psio::from_pssz(&old).expect("a notice without a time is read");
+        assert_eq!((read.block, read.time, head::seconds(&read)), (7, None, None));
+        // What a host that says the time packs: the same with the time behind.
+        let new = psio::to_pssz(&head::Notice { block: 8, answer: None, events: Vec::new(), time: Some(1_797_093_540_999_999) });
+        let read: head::Notice = psio::from_pssz(&new).unwrap();
+        assert_eq!(head::seconds(&read), Some(1_797_093_540), "whole seconds, rounded down");
+        // And a plugin built before reads the new notice as it read the old.
+        let before: host::Update = psio::from_pssz(&new).expect("the three fields are read from the longer notice");
+        assert_eq!(before.block, 8);
+    }
 
     #[test]
     fn the_schema_can_be_written() {

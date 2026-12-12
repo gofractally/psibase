@@ -78,7 +78,7 @@ export const fill = (held: number) => {
 
 /** One block of `events` rows; `moving`: every tenth row is a level that comes or goes. */
 const block = (n: number, events: number, held: { perSide: number; orders: number }, moving: boolean, state: { extra: number }): Delta => {
-    const delta: Delta = { block: 2 + n, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] };
+    const delta: Delta = { block: 2 + n, time: 0, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] };
     for (let e = 0; e < events; e++) {
         const pick = (n * 7919 + e * 104729) >>> 0;
         if (e % 2 === 0) {
@@ -214,7 +214,7 @@ export const measureCharts = (levels = [100, 5000], candles = [200, 2000]): Char
             price.all = false;
             // One `traded` event: the handler's whole work for it (the trade into the list, and folded into the newest candle).
             let n = 0;
-            const one = (): Delta => ({ block: 10 + n, markets: [], levels: [], trades: [{ market: 1, side: n & 1, base: `${10_000 + (n % 50)}`, quote: `${10_000_000 + (n++ % 977) * 100}`, fee: "10", pool_base: "0", legs: 1, block: 10 + n }], balances: [], shares: [], orders: [], activity: [] });
+            const one = (): Delta => ({ block: 10 + n, time: 0, markets: [], levels: [], trades: [{ market: 1, side: n & 1, base: `${10_000 + (n % 50)}`, quote: `${10_000_000 + (n++ % 977) * 100}`, fee: "10", pool_base: "0", legs: 1, block: 10 + n, time: 0 }], balances: [], shares: [], orders: [], activity: [] });
             out.push({ chart: "price", held, window: "-", note: "ONE traded event applied by the handler: listed and folded into the newest candle (no drawing)", drawUs: timed(20000, () => store.applyDelta(one())) });
             store.series = null;
             out.push({ chart: "price", held, window: "-", note: "the same event with no candles watched (the trade listed only): the fold is the difference", drawUs: timed(20000, () => store.applyDelta(one())) });

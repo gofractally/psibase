@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import type { TradePlugin } from "@/lib/plugin";
 import { type Dirty, Store } from "@/lib/store";
+import { withKept } from "@/lib/token-cache";
 
 export type Trade = {
     store: Store;
@@ -40,11 +41,11 @@ export const useTrade = (plugin: TradePlugin): Trade => {
             try {
                 const entered = await plugin.call("enter", { market });
                 if (mine !== turn.current) return;
-                store.setEntered(entered);
+                store.setEntered({ ...entered, tokens: withKept(entered.tokens) });
                 if (who && entered.market) {
                     const own = await plugin.call("mine", { market: entered.market });
                     if (mine !== turn.current) return;
-                    store.setMine(own);
+                    store.setMine({ ...own, tokens: withKept(own.tokens) });
                 } else {
                     store.clearMine();
                 }

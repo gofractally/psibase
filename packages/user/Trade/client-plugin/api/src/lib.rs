@@ -81,6 +81,11 @@ pub struct Trade {
     pub legs: u32,
     /// The block it came in by its event; 0 for one read from history.
     pub block: u32,
+    /// The time of its block, whole seconds since 1970 (Amendment 12,
+    /// D1): what the service's list says. 0: not known (a trade that came
+    /// by its event: its block's time follows in a `block` of its own,
+    /// `Delta::time`; or a build from before the amendment).
+    pub time: u32,
 }
 
 /// A candle of one interval (the standard's Amendment 11, C1). Each of
@@ -163,6 +168,9 @@ pub struct Activity {
     pub quote: String,
     pub fee: String,
     pub order: u64,
+    /// The time of its block, whole seconds since 1970 (Amendment 12,
+    /// D1); 0: not known (it came by its event, or a build without it).
+    pub time: u32,
 }
 
 /// What everybody may see, as of `block`.
@@ -202,6 +210,10 @@ pub struct Mine {
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Delta {
     pub block: u32,
+    /// The time of block `block`, whole seconds since 1970, where the
+    /// host said it: on the block's own notice, which follows the
+    /// block's events (the rows of such a `block` are empty). 0: not said.
+    pub time: u32,
     pub markets: Vec<Market>,
     pub levels: Vec<Level>,
     pub trades: Vec<Trade>,
