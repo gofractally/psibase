@@ -17,18 +17,25 @@ server = "r-relay"
 # The site: the page (../ui: the networks this one is connected to, and
 # adding one; a view of the client plugin) and the client plugin
 # (`/client/client-plugin.wasm`), which the build puts in ../client-plugin/dist.
+# It is kept in Files: the folder `site` of this account's files in `ipfs`,
+# which the query service serves (`serve_site`), as Escrow's and Mining's
+# are (`sites` takes nothing new). A light client proves an app's files
+# from the file store's event, so the client plugin has to be a file of
+# that folder (gofractally/psibase#2514).
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md).
+    # `_spa`: the page is one document for every address under it (`/add`,
+    # `/network/<name>`), which are no files of the site. `_csp`: the policy
+    # the site had in Sites, word for word (the Bridge page's:
+    # Bridge/service/Cargo.toml): the default policy with the key vault's
+    # frame and the dock as the one ancestor. A policy is set whole.
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
     { sender = "relay", service = "http", method = "setPublic", data = { isPublic = true } },
-    # The page is one document for every address under it (`/add`,
-    # `/network/<name>`), which are no files of the site.
-    { sender = "relay", service = "sites", method = "enablespa", data = { enable = true } },
-    # The Bridge page's policy (Bridge/service/Cargo.toml): the default
-    # policy with the key vault's frame and the dock as the one ancestor.
-    { sender = "relay", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]

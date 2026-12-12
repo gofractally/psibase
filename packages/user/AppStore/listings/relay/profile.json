@@ -1,0 +1,8 @@
+{
+    "name": "Networks",
+    "summary": "The networks this one is connected to, and connecting another.",
+    "category": "network",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Relay"
+    }
+}
