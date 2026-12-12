@@ -57,10 +57,10 @@ everyone: bool }`, which is then stored with the event as a column.
 A4. **`public { }` and `me(user) { }`** are buildable on psio's GraphQL engine (a root
 field returning an object type whose methods are fields). `me(user)` is an ERROR of the
 field `me` (null data) with the text `permission denied` unless the request's user is
-`user`. "Every result knows its block": both roots have a field `block: u32` (the head
-block the answer was read at). The roots' type names are `Public` and `Me`.
+`user`. The roots' type names are `Public` and `Me`. (RESOLVED by Amendment 4, V5 and V7:
+no block field.)
 
-A5. OPEN, INTEROP (found by running; the C++ build must get the same answer). **The history
+A5. RESOLVED by Amendment 5, X1. **The history
 event `activity` cannot have an argument named `order`.** The platform's events service
 (`packages/user/Events/src/REvents.cpp`, `getColumns`) declares the SQL table of a stored
 event with the argument names UNQUOTED (`CREATE TABLE e(audience,account,...,fee,order,...)`),
@@ -75,6 +75,48 @@ has no such name and reads fine.)
 - The other correction would be in the platform (quote the column names in `getColumns`),
   which is not this package's to change.
 
+A6. NOTED by Amendment 5, not changed. **psio's Rust GraphQL
+engine has no leaf for `u128`** (its C++ engine has the scalar `UInt128`). The Rust query
+service declares that scalar itself: a transparent record over `u128` named `UInt128`, packed
+as 16 bytes in a pql answer. The SDK's client writes it into GraphQL JSON as a BARE NUMBER of
+up to 39 digits (`"acc":1847768488620605669376`): exact, but a JSON reader that turns numbers
+into doubles loses it. The page and the driver must read these three fields (`shares`,
+`acc`, `acc0` of a level or an order) with a reader that keeps big integers, or take them
+from the pql answer.
+
+A7. OPEN, INTEROP, I7 (read in the tree at `c6b235727`; being built now). **An ordinary
+query service cannot read an index thread's database.** The index service's tables are in
+`events<thread>` (database 16 + thread). From outside an index thread that database is
+opened by number, and the platform's `db` service (`packages/system/Db/src/Db.cpp`,
+`Db::open`) answers `service`, `writeOnly`, `native`, the block log and the proof records
+only: for 17, 18, 19 it refuses every caller (`dbError(sender, db, "open")`).
+`rust/node/psinode-native/INDEX-THREADS.md` says the same ("An ordinary service cannot open
+17 to 19 today. The real `db` service refuses them... The node lets a privileged service
+open it read only (`kvOpen`)"). So `trade+1` as an ordinary service cannot answer `trades`
+and `history` from `trade+2`'s tables (I4).
+- Nearest form, in the Rust build: the QUERY SERVICE `trade+1` is installed with the code
+  flag `isPrivileged` (`flags = ["isPrivileged"]` in its package metadata, as `Genesis` and
+  `SingleProd` have) and opens the index thread's database read only with the native
+  `kvOpen(16 + thread, prefix of trade+2)`. It uses the flag for nothing else; everything
+  else it reads goes through `db` as before. A privileged query service is NOT what an app
+  should need: the correction is in the platform (`Db::open` giving 17 to 19 read only under
+  the read rule of `service`, which the design text says is asked for). When that lands the
+  flag is dropped and one line changes.
+- Also: `apps/btc-bridge/service/src/lib.rs` at this base makes no index request (the
+  pointer of Amendment 6 does not hold at `c6b235727`); the wiring was taken from
+  `rust/psibase/src/index_event.rs`, `rust/test_indexer` and INDEX-THREADS.md. To learn how
+  a query service reads an index I opened 20 lines of `packages/user/Merkle/query-service`
+  (its table opener), which is outside the builder's reading list: it reads the `service`
+  database and was no help.
+
+A8. OPEN, INTEROP. **"The PSSZ packing of a record" (E2) has a one-byte header.** A record
+that may gain fields (the default of `PSIO_REFLECT` and of the Rust derive) is packed with
+the size of its fixed part first, in the narrowest width that fits: here ONE BYTE (12, 44,
+53, 20, 69, 20, and 41 for `traded`, 57 for `activity`), then the fields little-endian.
+The Rust build emits exactly `psio::to_pssz(record)` for a default record (header
+included); a build that declares its records `definition_will_not_change` would emit the
+same bytes without the first one. One page must know which.
+
 ## B. Still open after Amendment 3 (the Rust build's choice; INTEROP where marked)
 
 (Amendments 1, 2 and 3 are read and built to.
@@ -82,7 +124,9 @@ What it leaves open:)
 
 (B1..B3 of an earlier state of this file were settled by Amendment 2: W1, W3, and A2 above.)
 
-B4. A8/B9. Bid levels that cannot buy one atom, met from the top by a sell, are closed
+B4. RESOLVED by Amendment 5, X2 (the Rust build's reading of it: the count of legs PLUS
+pass-overs ends the loop at 32, and "a take stopped by its 32nd leg places nothing" is of
+that same count; `traded.legs` and `nothing done` look at the legs that traded). Bid levels that cannot buy one atom, met from the top by a sell, are closed
 without being legs: no bound is given, so one `take` can do unbounded work. The Rust build
 follows the text. Correction: count each pass-over as a leg.
 
