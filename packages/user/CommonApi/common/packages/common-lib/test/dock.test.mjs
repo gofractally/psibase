@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { DOCK_APP, DOCK_RETURN, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
+const { DOCK_APP, DOCK_RETURN, HELD_TURNS, dock, dockOrigin, everyWhileVisible, framedByDock, makeVisibility, networkHost, ownsTab, returnToDock, withDockReturn } = await import("../src/dock.ts");
 
 const DOCK = `https://${DOCK_APP}.net.example:8443`;
 const page = (ancestors, framed = true) => {
@@ -276,6 +276,44 @@ test("one run at a time: a turn that comes while the last promise has not settle
     assert.deepEqual(said, ["the read failed"]);
     clock.tick();
     assert.equal(started, 3);
+});
+
+test("a run that NEVER ends is given up after HELD_TURNS skipped turns: the work is run again, and its late end frees nothing of the next", async () => {
+    const page = makeVisibility(tab());
+    const clock = hand();
+    const ends = [];
+    const work = () => new Promise((resolve) => ends.push(resolve));
+    everyWhileVisible(page, 1000, work, clock);
+    const errors = console.error;
+    const said = [];
+    console.error = (error) => said.push(String(error?.message ?? error));
+    try {
+        clock.tick();
+        assert.equal(ends.length, 1);
+        for (let i = 0; i < HELD_TURNS; i++) clock.tick();
+        assert.equal(ends.length, 1, "held for HELD_TURNS turns");
+        assert.deepEqual(said, []);
+        clock.tick();
+        assert.equal(ends.length, 2, "then given up: the work runs again");
+        assert.equal(said.length, 1);
+        assert.match(said[0], /has not ended after 5 periods of 1000 ms/);
+        // The run that was given up ends at last: the one under way is still the one held for.
+        ends[0]();
+        await new Promise((resolve) => setImmediate(resolve));
+        clock.tick();
+        assert.equal(ends.length, 2, "a late end of the old run does not free the turn of the new one");
+        // The new run ends: the next tick reads, and nothing more is said.
+        ends[1]();
+        await new Promise((resolve) => setImmediate(resolve));
+        clock.tick();
+        assert.equal(ends.length, 3);
+        assert.equal(said.length, 1);
+        // And a work that never ends at all still runs once every HELD_TURNS + 1 periods, for good.
+        for (let i = 0; i < 2 * (HELD_TURNS + 1); i++) clock.tick();
+        assert.equal(ends.length, 5);
+    } finally {
+        console.error = errors;
+    }
 });
 
 test("work that returns nothing is never held: every tick runs", () => {

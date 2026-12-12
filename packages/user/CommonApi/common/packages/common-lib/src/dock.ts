@@ -257,9 +257,15 @@ export const makeVisibility = (doc: { visibilityState: string; addEventListener(
  * chain), a turn that comes while the last one has not settled is skipped, a tick's and the one on return alike
  * (the read under way is the answer; the next tick asks again). Work that returns nothing is never held.
  *
+ * A RUN THAT NEVER ENDS DOES NOT HOLD THE WORK FOR GOOD: a promise that has not settled after `HELD_TURNS` turns
+ * were skipped for it (so for that many periods) is given up, which is said once in the console, and the next turn
+ * runs the work again. (Its answer, if it ever comes, frees nothing and holds nothing: each run is its own.)
+ *
  * WORK THAT THROWS does not stop the period: the fault is said (thrown on from a tick; logged from the turn on
  * return and for a promise that is rejected), and the next tick still comes, on return as on any tick.
  */
+/** How many turns are skipped for a run that has not ended, before it is given up. */
+export const HELD_TURNS = 5;
 export const everyWhileVisible = (
     page: Pick<Visibility, "visible" | "on">,
     ms: number,
@@ -267,13 +273,27 @@ export const everyWhileVisible = (
     clock: { set(run: () => void, ms: number): unknown; clear(timer: unknown): void } = { set: (run, every) => setInterval(run, every), clear: (timer) => clearInterval(timer as ReturnType<typeof setInterval>) },
 ): (() => void) => {
     let timer: unknown;
-    let under = false;
+    /** The run under way (each has a number of its own), and the turns skipped for it. */
+    let under: number | undefined;
+    let runs = 0;
+    let skipped = 0;
     const turn = () => {
-        if (under) return;
+        if (under !== undefined) {
+            if (++skipped <= HELD_TURNS) return;
+            console.error(new Error(`dock.every: the work has not ended after ${HELD_TURNS} periods of ${ms} ms; it is run again`));
+        }
+        under = undefined;
+        skipped = 0;
         const made = work() as { then?: unknown } | null | undefined;
         if (!made || typeof made.then !== "function") return;
-        under = true;
-        const over = () => void (under = false);
+        const mine = ++runs;
+        under = mine;
+        // (Only its own end frees the turn: a run that was given up and ends later does not free the one after it.)
+        const over = () => {
+            if (under !== mine) return;
+            under = undefined;
+            skipped = 0;
+        };
         // (A read that failed is said, as a listener's fault is above: taking its end here would otherwise hide it.)
         (made as PromiseLike<unknown>).then(over, (error) => {
             over();

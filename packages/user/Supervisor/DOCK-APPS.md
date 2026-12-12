@@ -525,6 +525,8 @@ const end = dock.every(30_000, refresh);  // in place of setInterval: runs only 
   tick's and the one on return alike. Write no guard of your own for that.
   Work that throws, or a promise that is rejected, does not stop the
   period: the fault is said and the next tick comes.
+  A promise that NEVER settles is given up after five periods (said once
+  in the console) and the work is run again: it is not held for good.
 - With React Query, hand it the same word once, in the page's entry:
   `focusManager.setEventListener((set) => dock.onVisibility(set))`; then
   `refetchInterval` stops in the back and a stale query is read again on
