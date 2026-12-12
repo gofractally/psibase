@@ -95,7 +95,8 @@ mod service {
         pub shares: u64,
     }
 
-    /// A `traded` record, as the index service keeps it.
+    /// A `traded` record, as the index service keeps it, and the time of
+    /// its block in whole seconds since 1970 (Amendment 12).
     #[derive(psio::GraphqlObject)]
     pub struct Trade {
         pub market: u32,
@@ -105,6 +106,7 @@ mod service {
         pub fee: u64,
         pub pool_base: u64,
         pub legs: u32,
+        pub time: u32,
     }
 
     /// A candle of a market (Amendment 11, C1): the trades of the blocks
@@ -127,7 +129,8 @@ mod service {
         pub trades: u32,
     }
 
-    /// An `activity` record, as the index service keeps it.
+    /// An `activity` record, as the index service keeps it, and the time
+    /// of its block in whole seconds since 1970 (Amendment 12).
     #[derive(psio::GraphqlObject)]
     pub struct Activity {
         pub account: AccountNumber,
@@ -139,6 +142,7 @@ mod service {
         pub quote: u64,
         pub fee: u64,
         pub order: u64,
+        pub time: u32,
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -283,13 +287,13 @@ mod service {
             let (k, len) = trade::index::trades_key(market, None);
             let mut prefix = Key { bytes: [0u8; 32], len };
             prefix.bytes[..len].copy_from_slice(&k[..len]);
-            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; 37]| {
-                Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()) })
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::TRADES_VALUE]| {
+                Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()), time: u32::from_le_bytes(row[37..41].try_into().unwrap()) })
             })
         }
 
-        /// A market's candles of one interval (60, 300, 3600 or 86400
-        /// seconds), newest first: what the index service folded the
+        /// A market's candles of one interval (5, 15, 60, 300, 3600 or
+        /// 86400 seconds), newest first: what the index service folded the
         /// `traded` records into. A time with no trade has no candle. A
         /// block behind the rest at most.
         fn candles(&self, market: u32, interval: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Candle>> {
@@ -374,7 +378,7 @@ mod service {
             let mut prefix = Key { bytes: [0u8; 32], len };
             prefix.bytes[..len].copy_from_slice(&k[..len]);
             let account = AccountNumber::new(self.user);
-            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; 45]| {
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::HIST_VALUE]| {
                 Some(Activity {
                     account,
                     market,
@@ -385,6 +389,7 @@ mod service {
                     quote: u64_at(row, 21),
                     fee: u64_at(row, 29),
                     order: u64_at(row, 37),
+                    time: u32::from_le_bytes(row[45..49].try_into().unwrap()),
                 })
             })
         }

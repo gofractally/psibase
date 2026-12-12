@@ -21,22 +21,29 @@
 //!
 //! | table | key after the table's byte               | value                                         |
 //! |-------|------------------------------------------|-----------------------------------------------|
-//! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64 |
-//! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32 |
+//! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64, time u32 |
+//! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32, time u32 |
 //! | CANDLE| market u32, interval u8, !start u32      | a candle: 84 bytes (below)                    |
-//! | NEWEST| market u32                               | the newest candle of each interval: 4 x (start u32, candle) |
+//! | NEWEST| market u32                               | the newest candle of each interval: 6 x (start u32, candle) |
+//!
+//! TIME (Amendment 12, D1). The last four bytes of a HIST and of a TRADES
+//! row are the time of the request's block in whole seconds since 1970,
+//! rounded down: the `blockTime` the node gives the index service with
+//! the request (the last argument of `index`). The request does not carry
+//! it and the action service knows nothing of it.
 //!
 //! CANDLES (Amendment 11). The request is not changed: the node gives the
 //! index service the block's time with every request (`blockTime`, the
 //! last argument of `index`). For a take that traded the index service
-//! folds the trade into one CANDLE row for each of the four intervals
+//! folds the trade into one CANDLE row for each of the six intervals
+//! (Amendment 13, F1: 5 and 15 seconds beside the four of Amendment 11)
 //! (`interval u8` is the interval's place in [`INTERVALS`]; `start` is the
 //! block's time in whole seconds rounded down to the interval; newest
 //! first). A candle: `openQuote, openBase, highQuote, highBase, lowQuote,
 //! lowBase, closeQuote, closeBase, volumeBase, volumeQuote` (u64 each)
-//! and `trades u32`, little-endian. NEWEST holds a copy of the four
-//! candles a market's last trade wrote, so a trade costs one read and
-//! five writes instead of four reads and four writes. A cursor of
+//! and `trades u32`, little-endian. NEWEST holds a copy of the six
+//! candles a market's last trade wrote (528 bytes), so a trade costs one
+//! read and seven writes instead of six reads and six writes. A cursor of
 //! `candles` is the four bytes of `!start`.
 //!
 //! `seq` is the request's block number and its number in the block, which
@@ -63,18 +70,20 @@ pub const GAS: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
     None => 20_000,
 };
-/// The same for a take that traded: seven rows written and one read (its
-/// history entry, its trade, four candles and the market's newest
-/// candles; Amendment 11). The dearest case is a trade folded into four
-/// candles that exist (two comparisons each); new candles cost about
-/// 2,000 less, and sharing the block with other events saves little.
-/// With 57,000 stated every such event fails, with 57,500 every one fits,
+/// The same for a take that traded: nine rows written and one read (its
+/// history entry, its trade, six candles and the market's newest
+/// candles; Amendments 11 and 13). The dearest case is a trade folded
+/// into six candles that exist (two comparisons each).
+/// New candles cost about 2,500 less, and sharing the block with other
+/// events saves little. With 70,000 stated every such event fails, with
+/// 70,250 every one fits (the same on both testers at 70,000 and 70,500),
 /// alone in its block or eight in one, with new highs and lows, amounts
 /// from 1,000 to 2^57 (`bench_candle_gas`). Stated with a margin of
-/// 6,500 over the 57,500 that fits (11%).
+/// 9,750 over the 70,250 that fits (13.9%). (With the four series of
+/// Amendment 11: 57,500 fitted and 64,000 was stated.)
 pub const GAS_TRADED: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
-    None => 64_000,
+    None => 80_000,
 };
 
 const fn parse(text: &str) -> u64 {
@@ -93,9 +102,14 @@ pub const TRADES: u8 = 1;
 
 pub const ACTIVITY_SIZE: usize = 57;
 pub const TRADED_EXTRA: usize = 13;
-/// What HIST keeps of an activity: all but the account and the market.
-pub const HIST_VALUE: usize = 45;
-pub const TRADES_VALUE: usize = 37;
+/// What HIST keeps of an activity: all but the account and the market
+/// (45 bytes), then the block's time (4).
+pub const HIST_VALUE: usize = 49;
+/// What TRADES keeps of a take that traded (37 bytes), then the block's time (4).
+pub const TRADES_VALUE: usize = 41;
+/// The bytes of a row before its time.
+pub const HIST_TIME: usize = HIST_VALUE - 4;
+pub const TRADES_TIME: usize = TRADES_VALUE - 4;
 
 /// Asks the index service to keep an action's entry (and, with `trade`,
 /// the take's `traded` record: the taker's side, the pool's base, the legs).
@@ -159,12 +173,13 @@ pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 13], usize) {
 pub const CANDLE: u8 = 2;
 pub const NEWEST: u8 = 3;
 
-/// The intervals of the candles, in seconds (Amendment 11, C1).
-pub const INTERVALS: [u32; 4] = [60, 300, 3600, 86400];
+/// The intervals of the candles, in seconds (Amendment 11, C1, as
+/// Amendment 13, F1 has them).
+pub const INTERVALS: [u32; 6] = [5, 15, 60, 300, 3600, 86400];
 pub const CANDLE_VALUE: usize = 84;
 /// One interval's part of a NEWEST row: `start u32`, then the candle.
 pub const NEWEST_PART: usize = 4 + CANDLE_VALUE;
-pub const NEWEST_VALUE: usize = 4 * NEWEST_PART;
+pub const NEWEST_VALUE: usize = INTERVALS.len() * NEWEST_PART;
 
 /// The key of a CANDLE row; `start` absent: the prefix of an interval's series.
 pub fn candle_key(market: u32, interval: u8, start: Option<u32>) -> ([u8; 10], usize) {
