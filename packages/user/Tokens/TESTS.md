@@ -34,6 +34,7 @@ Terms used below:
 | the rule table and the one rule | `core/src/rules.rs` | 35 | native |
 | the view, events' bytes, what is not the rule | `core/src/tests.rs` | 11 | native |
 | decimal text | `core/src/decimal.rs` | 3 | native |
+| every refusal reads as the message written for it | `core/src/lib.rs` | 1 | native |
 
 Support, not tests: `core/src/model.rs` (`MemLedger`, its `check` of the token's
 invariants, and `fuzz::random_action` / `fuzz::likely_action`). The generators produce
