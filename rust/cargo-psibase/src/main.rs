@@ -382,7 +382,60 @@ fn strip(code: &mut Module, fns: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The binaryen release whose `wasm-opt` is the version of record for Rust
+/// services: a published service is the module THIS release writes, and
+/// another release writes other bytes from the same input
+/// (gofractally/psibase#2518). 133 is the release the tree names everywhere
+/// it names one: the builder image's toolchain (.github/scripts/build.sh),
+/// flake.nix and the README.
+///
+/// cargo-psibase does not run the `wasm-opt` that is on PATH: binaryen is
+/// compiled into it (the `wasm-opt` crate; its version 0.N.x holds binaryen
+/// N), so which release optimizes a Rust service is decided when
+/// cargo-psibase is built, by its Cargo.toml and the lock file. The check
+/// is for the day that dependency moves and this constant does not.
+const BINARYEN_VERSION_OF_RECORD: &str = "133";
+
+/// What a cargo-psibase linked with another binaryen does when it has a
+/// service to optimize.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnOtherBinaryen {
+    /// Says so, once, and optimizes with what it has.
+    Warn,
+    /// Builds no service.
+    Refuse,
+}
+
+/// THE SWITCH between the two. Which it should be is the decision of the
+/// owner of the published services.
+const ON_OTHER_BINARYEN: OnOtherBinaryen = OnOtherBinaryen::Warn;
+
+/// The binaryen release this program is linked with (build.rs).
+const LINKED_BINARYEN: &str = env!("CARGO_PSIBASE_LINKED_BINARYEN");
+
+/// `Ok(None)` when `linked` is the version of record; otherwise the
+/// message, as a warning to print or as the error.
+fn check_binaryen_version(linked: &str, on_other: OnOtherBinaryen) -> Result<Option<String>, Error> {
+    if linked == BINARYEN_VERSION_OF_RECORD {
+        return Ok(None);
+    }
+    let message = format!(
+        "this cargo-psibase optimizes services with binaryen (wasm-opt) version {linked}; \
+         the version of record is {BINARYEN_VERSION_OF_RECORD}: a service built here is not \
+         byte for byte the one a build with version {BINARYEN_VERSION_OF_RECORD} gives"
+    );
+    match on_other {
+        OnOtherBinaryen::Warn => Ok(Some(message)),
+        OnOtherBinaryen::Refuse => Err(anyhow!(message)),
+    }
+}
+
 fn optimize(code: &mut Module) -> Result<(), Error> {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    if let Some(message) = check_binaryen_version(LINKED_BINARYEN, ON_OTHER_BINARYEN)? {
+        WARNED.call_once(|| warn("binaryen", &message));
+    }
     let file = tempfile::NamedTempFile::new()?;
     code.emit_wasm_file(file.path())?;
 
@@ -1506,6 +1559,32 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_linked_binaryen_is_the_version_of_record() {
+        // If this fails the `wasm-opt` dependency moved: decide whether
+        // the version of record moves with it.
+        assert_eq!(LINKED_BINARYEN, BINARYEN_VERSION_OF_RECORD);
+        assert!(check_binaryen_version(LINKED_BINARYEN, OnOtherBinaryen::Refuse)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn another_binaryen_warns_or_refuses_and_names_both_versions() {
+        let warning = check_binaryen_version("134", OnOtherBinaryen::Warn)
+            .unwrap()
+            .expect("a warning");
+        let refusal = check_binaryen_version("134", OnOtherBinaryen::Refuse)
+            .unwrap_err()
+            .to_string();
+        for message in [&warning, &refusal] {
+            assert!(message.contains("version 134"), "{message}");
+            assert!(message.contains("version of record is 133"), "{message}");
+        }
+        // A build that could not tell what it is linked with is another.
+        assert!(check_binaryen_version("unknown", OnOtherBinaryen::Refuse).is_err());
+    }
 
     #[test]
     fn the_source_root_holds_every_path_package() {
