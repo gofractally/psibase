@@ -226,11 +226,11 @@ fn rows(chain: &Chain, db: DbId) -> Vec<(Vec<u8>, Vec<u8>)> {
     chain.select_chain();
     let handle = KvHandle::new(db, &[], KvMode::Read);
     let mut out = Vec::new();
-    let mut key = Vec::new();
-    while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, 0) {
-        key = psibase::get_key_bytes();
-        out.push((key.clone(), value));
-        key.push(0);
+    let mut from = Vec::new();
+    while let Some((key, value)) = psibase::kv_first(&handle, &from, &[]) {
+        from = key.clone();
+        from.push(0);
+        out.push((key, value));
     }
     out
 }
