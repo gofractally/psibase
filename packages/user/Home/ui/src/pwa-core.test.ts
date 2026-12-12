@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { APPLY_WINDOW_MS, hintDue, isIos, lastOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
+import { APPLY_WINDOW_MS, LATER_MS, cardDue, isIos, lastOf, pitchOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
 const IPAD = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
@@ -28,30 +28,76 @@ describe("how this browser installs a site", () => {
     });
 });
 
-describe("the one hint", () => {
-    const at = { who: "alice", active: undefined, welcome: false, busy: false, offline: false };
-    it("is due to somebody signed in, at the dock's own page, who was never shown it", () => {
-        expect(hintDue(at, "prompt", {})).toBe(true);
-        expect(hintDue(at, "ios", {})).toBe(true);
+describe("the invitation to install", () => {
+    const at = { who: "alice", active: undefined, offline: false, welcomed: false };
+    const NOW = 1_800_000_000_000;
+    it("not installed: it is on the landing page of somebody signed in, wherever the dock can install or tell how", () => {
+        expect(cardDue(at, "prompt", {}, NOW)).toBe(true);
+        expect(cardDue(at, "ios", {}, NOW)).toBe(true);
+        expect(cardDue(at, "mac-safari", {}, NOW)).toBe(true);
     });
-    it("is never shown twice", () => expect(hintDue(at, "prompt", { hinted: true })).toBe(false));
-    it("is not shown in the installed app, nor where nothing can be installed", () => {
-        expect(hintDue(at, "installed", {})).toBe(false);
-        expect(hintDue(at, "none", {})).toBe(false);
-        expect(hintDue(at, "mac-safari", {})).toBe(false);
+    it("installed: never, whatever else is true", () => {
+        expect(cardDue(at, "installed", {}, NOW)).toBe(false);
+        expect(cardDue({ ...at, welcomed: true }, "installed", {}, NOW)).toBe(false);
+        expect(pitchOf("installed", "Fractally", { kept: true })).toEqual({ headline: "", benefits: [], steps: [] });
     });
-    it("waits for the welcome to be over and for nothing else to be going on", () => {
-        expect(hintDue({ ...at, who: null }, "prompt", {})).toBe(false);
-        expect(hintDue({ ...at, active: "forum" }, "prompt", {})).toBe(false);
-        expect(hintDue({ ...at, welcome: true }, "prompt", {})).toBe(false);
-        expect(hintDue({ ...at, busy: true }, "prompt", {})).toBe(false);
-        expect(hintDue({ ...at, offline: true }, "prompt", {})).toBe(false);
+    it("nothing is offered where nothing can be installed, to nobody, behind an app, or with no network", () => {
+        expect(cardDue(at, "none", {}, NOW)).toBe(false);
+        expect(cardDue({ ...at, who: null }, "prompt", {}, NOW)).toBe(false);
+        expect(cardDue({ ...at, active: "forum" }, "prompt", {}, NOW)).toBe(false);
+        expect(cardDue({ ...at, offline: true }, "prompt", {}, NOW)).toBe(false);
     });
+    it("dismissed: Not now keeps it away for 14 days on this device, and no longer", () => {
+        expect(LATER_MS).toBe(14 * 24 * 60 * 60 * 1000);
+        expect(cardDue(at, "prompt", { later: NOW }, NOW)).toBe(false);
+        expect(cardDue(at, "prompt", { later: NOW - LATER_MS + 1 }, NOW)).toBe(false);
+        expect(cardDue(at, "prompt", { later: NOW - LATER_MS }, NOW)).toBe(true);
+        expect(cardDue(at, "ios", { later: NOW - 1000 }, NOW)).toBe(false);
+    });
+    it("a clock that was set back does not keep it away for longer", () => expect(cardDue(at, "prompt", { later: NOW + 1000 }, NOW)).toBe(true));
+    it("the landing page a welcome ends at shows it once more, dismissed or not", () => expect(cardDue({ ...at, welcomed: true }, "prompt", { later: NOW }, NOW)).toBe(true));
     it("what is kept is read whatever is stored there", () => {
         expect(readKept(null)).toEqual({});
         expect(readKept("{")).toEqual({});
-        expect(readKept('{"hinted":"yes"}')).toEqual({});
-        expect(readKept('{"hinted":true,"x":1}')).toEqual({ hinted: true });
+        expect(readKept('{"later":"yesterday"}')).toEqual({});
+        expect(readKept('{"later":-5}')).toEqual({});
+        expect(readKept('{"hinted":true}')).toEqual({});
+        expect(readKept('{"later":1800000000000,"x":1}')).toEqual({ later: 1_800_000_000_000 });
+    });
+});
+
+describe("what the invitation says", () => {
+    const text = (way: Parameters<typeof pitchOf>[0], kept: boolean) => {
+        const pitch = pitchOf(way, "Fractally", { kept });
+        return [pitch.headline, ...pitch.benefits.map((line) => `${line.title}. ${line.text}`)].join(" ");
+    };
+    it("where the browser has its own question: one button that installs, no steps, three or four reasons", () => {
+        const pitch = pitchOf("prompt", "Fractally", { kept: true });
+        expect(pitch.headline).toBe("Install Fractally as an app");
+        expect(pitch.install).toBe("Install Fractally");
+        expect(pitch.steps).toEqual([]);
+        expect(pitch.benefits.map((line) => line.glyph)).toEqual(["window", "bolt", "key", "renew"]);
+        expect(text("prompt", true)).toMatch(/window of its own.*Every app you add opens inside it.*Already signed in.*same passkey/);
+    });
+    it("an iPhone: the steps of the Share sheet and no button that could not install", () => {
+        const pitch = pitchOf("ios", "Fractally", { kept: true });
+        expect(pitch.headline).toBe("Put Fractally on your Home Screen");
+        expect(pitch.install).toBeUndefined();
+        expect(pitch.steps.join(" ")).toMatch(/Share.*Add to Home Screen/);
+        // (Its installed app has storage of its own: it is NOT said to be signed in already.)
+        expect(text("ios", true)).toMatch(/Sign in there once with the same passkey/);
+        expect(text("ios", true)).not.toMatch(/Already signed in/);
+    });
+    it("Safari on a Mac: Add to Dock", () => {
+        const pitch = pitchOf("mac-safari", "Fractally", { kept: true });
+        expect(pitch.headline).toBe("Put Fractally in your Dock");
+        expect(pitch.steps.join(" ")).toMatch(/File menu.*Add to Dock/);
+    });
+    it("a build whose worker keeps nothing does not say it starts at once or updates itself", () => {
+        expect(text("prompt", true)).toMatch(/Starts at once/);
+        expect(text("prompt", true)).toMatch(/keeps itself up to date/);
+        expect(text("prompt", false)).not.toMatch(/Starts at once|up to date/);
+        expect(pitchOf("prompt", "Fractally", { kept: false }).benefits).toHaveLength(3);
     });
 });
 

@@ -5,18 +5,27 @@
    installed app has "Reload" in Settings instead. */
 html, body { overscroll-behavior: none; }
 
-/* THE ONE HINT, and how to install: drops down from under the bar, at the network's side. */
-#pwa-hint { position: fixed; z-index: 23; top: calc(var(--top) + 4px); left: calc(8px + env(safe-area-inset-left, 0px)); width: 320px; max-width: calc(100vw - 16px); padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); color: var(--text); box-shadow: var(--shadow); animation: pwa-drop .18s ease-out; }
-#pwa-hint b { display: block; }
-#pwa-hint p { margin: 4px 0 0; color: var(--dim); }
-#pwa-hint .row { display: flex; gap: 8px; margin-top: 12px; }
+/* THE INVITATION TO INSTALL: a card of the landing page, under its first lines and over the apps. The dock's own
+   colours (both schemes), and sizes a hand can press: every button is 44 by 44 at least, at any width. */
+#pwa-card { margin: 0 0 22px; padding: 18px 20px; border: 1px solid var(--line); border-left: 4px solid var(--go); border-radius: 14px; background: var(--bar); color: var(--text); }
+#pwa-card[hidden] { display: none; }
+#pwa-card h2 { margin: 0 0 12px; font-size: 20px; line-height: 1.25; font-weight: 700; }
+.pwa-why { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.pwa-why li { display: flex; gap: 12px; align-items: flex-start; }
+.pwa-why svg { flex: none; width: 24px; height: 24px; margin-top: 1px; fill: none; stroke: var(--go); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.pwa-why b { display: block; font-size: 15px; }
+.pwa-why span { display: block; margin-top: 1px; color: var(--soft); font-size: 15px; line-height: 1.4; }
+.pwa-how { margin: 14px 0 0; font-weight: 600; }
+#pwa-card .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+#pwa-card .press { min-width: 44px; min-height: 44px; padding: 10px 18px; font-size: 15px; }
 .pwa-steps { margin: 6px 0 2px; padding: 0 9px 0 28px; color: var(--dim); }
 .pwa-steps li { margin: 3px 0; }
-@keyframes pwa-drop { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { #pwa-hint { animation: none; } }
-body[data-width="narrow"] #pwa-hint { top: var(--top); left: 0; right: 0; width: auto; max-width: none; padding: 14px calc(16px + env(safe-area-inset-right, 0px)) 14px calc(16px + env(safe-area-inset-left, 0px)); border-width: 0 0 1px; border-radius: 0 0 14px 14px; font-size: 17px; }
+#pwa-card .pwa-steps { color: var(--text); font-size: 15px; }
+body[data-width="narrow"] #pwa-card { padding: 16px; }
+body[data-width="narrow"] #pwa-card h2 { font-size: 22px; }
+body[data-width="narrow"] .pwa-why b, body[data-width="narrow"] .pwa-why span, body[data-width="narrow"] #pwa-card .pwa-steps, body[data-width="narrow"] #pwa-card .press { font-size: 17px; }
+body[data-width="narrow"] #pwa-card .press { flex: 1; }
 body[data-width="narrow"] .pwa-steps { font-size: 15px; }
-body[data-width="narrow"] #pwa-hint .press { flex: 1; }
 
 /* NO NETWORK. As the dock starts: over the whole stage, in place of everything. Later: one line under the bar. */
 #pwa-offline[data-when="boot"] { position: fixed; z-index: 28; inset: var(--top) 0 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px calc(24px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px)); background: var(--bg); color: var(--text); text-align: center; }

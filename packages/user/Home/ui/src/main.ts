@@ -403,7 +403,7 @@ const draw = () => {
     document.body.dataset.signed = who ? "in" : "out";
     document.body.dataset.view = active ? "app" : "desktop";
     document.body.dataset.device = who && apart !== undefined ? "apart" : "";
-    pwa.seen({ who, active, welcome: !!desk.welcome, network: networkLabel() });
+    pwa.seen({ who, active, network: networkLabel() });
     drawTop();
     drawPanels();
 
@@ -749,6 +749,8 @@ const stepWelcome = () => {
     const step = welcomeStep();
     if (step) return show(step.app, step.path, true);
     endWelcome();
+    // (Where the welcome ends: the invitation to install is there, once. pwa.ts.)
+    pwa.welcomed();
     drawDesktop();
     showDesktop(true);
 };

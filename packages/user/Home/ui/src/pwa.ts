@@ -7,7 +7,8 @@
 //   - the service worker (sw.ts): registered here, and WHEN A NEW BUILD
 //     TAKES OVER is decided here ("a new build", below);
 //   - the install: the browser's own question where it has one, the steps
-//     where it has none (an iPhone), a row in Settings, and ONE hint, once;
+//     where it has none (an iPhone, Safari on a Mac), a row in Settings, and
+//     THE INVITATION on the landing page (README, decision 38);
 //   - no network: the shell opens from what the worker kept and SAYS SO;
 //   - the look of an app: the colour around the window follows the scheme,
 //     the installed app starts where it was put away, nothing is pulled to
@@ -15,12 +16,12 @@
 //   - `keepStorage()`: THE ONE PLACE that asks the browser to keep what
 //     this origin stores (`navigator.storage.persist()`).
 //
-// NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: that the hint
-// was shown, the network's name, and the dock's own address when the app
+// NOTHING HERE IS AN ACCOUNT'S. What is kept is the device's: when "Not now"
+// was pressed on the invitation, the network's name, and the dock's own address when the app
 // was put away (forgotten when the account signs out).
 import { account, preferences } from "@psibase/common-lib/account";
 
-import { type Kept, type Way, LAST_KEY, PWA_KEY, SESSION_KEY, hintDue, lastOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
+import { type Glyph, type Kept, type Way, LAST_KEY, PWA_KEY, SESSION_KEY, cardDue, lastOf, pitchOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
 import "./pwa.css";
 
 type InstallQuestion = Event & { prompt(): Promise<unknown>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
@@ -74,10 +75,10 @@ window.addEventListener("pagehide", putAway);
 // ---------------------------------------------------------------------
 // What the dock told (main.ts `draw`), and who is told when something here changes.
 
-let at: { who: string | null; active: string | undefined; welcome: boolean; network: string } = { who: null, active: undefined, welcome: false, network: location.hostname.slice(location.hostname.indexOf(".") + 1) };
+let at: { who: string | null; active: string | undefined; network: string } = { who: null, active: undefined, network: location.hostname.slice(location.hostname.indexOf(".") + 1) };
 const listeners = new Set<() => void>();
 const changed = () => {
-    drawHint();
+    drawCard();
     drawOffline();
     for (const fn of listeners) fn();
 };
@@ -134,7 +135,6 @@ window.addEventListener("beforeinstallprompt", (event) => {
 window.addEventListener("appinstalled", () => {
     question = undefined;
     installedNow = true;
-    hideHint();
     void keepStorage();
     changed();
 });
@@ -144,7 +144,6 @@ const install = async () => {
     const ask = question;
     if (!ask) return;
     question = undefined;
-    hideHint();
     try {
         await ask.prompt();
         if ((await ask.userChoice).outcome === "accepted") void keepStorage();
@@ -154,43 +153,62 @@ const install = async () => {
     changed();
 };
 
-// THE ONE HINT. Shown once on a device (pwa-core.ts `hintDue`), a moment after the dock's own page is in front, under
-// the bar at the network's side. It is marked as shown when it appears: ignored, dismissed or taken, it does not
-// come back. The way to install stays in Settings.
-const HINT_AFTER_MS = 2500;
+// THE INVITATION (README, decision 38): a card near the top of the landing page (`#pwa-card`, index.html), for
+// somebody signed in whose browser can install and who is not in the installed app (pwa-core.ts `cardDue`). It says
+// what is gained (`pitchOf`: only lines that are true of this browser and this build), has ONE button that asks the
+// browser's own question, or the steps where the browser has none, and "Not now", which takes it away for 14 days on
+// this device. The landing page a new account's welcome ends at shows it once whatever was pressed before
+// (`pwa.welcomed`). The way to install stays in Settings throughout.
 let kept: Kept = readKept(store.get(PWA_KEY));
-let hintTimer: ReturnType<typeof setTimeout> | undefined;
-let hintUp = false;
-const due = () => hintDue({ ...at, busy: busy(), offline: offline !== "no" }, way(), kept);
-const hideHint = () => {
-    hintUp = false;
-    document.getElementById("pwa-hint")?.remove();
+/** A welcome ended at the landing page in this launch, and the invitation has not been answered since. */
+let welcomed = false;
+/** This build's worker keeps the shell on the device (it controls this page): what "starts at once" and "keeps itself up to date" rest on. */
+const shellKept = () => !!navigator.serviceWorker?.controller;
+const SVG = "http://www.w3.org/2000/svg";
+const GLYPHS: Record<Glyph, string> = {
+    window: "M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5zM4 9h16",
+    bolt: "M13 3 5 13.5h6L10 21l9-11.5h-6z",
+    key: "M14.5 10a4.5 4.5 0 1 0-4.2 4.5L12 16h2v2h2v2h3v-3l-5-5a4.5 4.5 0 0 0 .5-2zM9 9h.01",
+    renew: "M19 12a7 7 0 0 1-12.5 4.3M5 12a7 7 0 0 1 12.5-4.3M17.5 4v4h-4M6.5 20v-4h4",
 };
-const drawHint = () => {
-    if (hintUp) {
-        // (It goes when the person goes elsewhere: an app, a panel, signing out.)
-        if (!at.who || at.active || busy()) hideHint();
-        return;
+const glyph = (name: Glyph) => {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", GLYPHS[name]);
+    svg.append(path);
+    return svg;
+};
+let cardSaid = "";
+const drawCard = () => {
+    const card = document.getElementById("pwa-card");
+    if (!card) return;
+    const by = way();
+    const due = cardDue({ who: at.who, active: at.active, offline: offline !== "no", welcomed }, by, kept, Date.now());
+    if (!due) {
+        cardSaid = "";
+        card.hidden = true;
+        return card.replaceChildren();
     }
-    if (!due()) return void (hintTimer = (clearTimeout(hintTimer), undefined));
-    hintTimer ??= setTimeout(() => {
-        hintTimer = undefined;
-        if (!due()) return;
-        const by = way();
-        kept = { ...kept, hinted: true };
-        store.set(PWA_KEY, JSON.stringify(kept));
-        hintUp = true;
-        const steps = stepsOf(by, at.network);
-        document.body.append(
-            el(
-                "section",
-                { id: "pwa-hint", role: "status", "aria-label": "Install" },
-                el("b", {}, by === "ios" ? `Add ${at.network} to your Home Screen` : `Install ${at.network}`),
-                ...(steps.length ? [el("ol", { class: "pwa-steps" }, ...steps.map((step) => el("li", {}, step)))] : [el("p", {}, "It then opens in a window of its own, like any app on this device.")]),
-                el("div", { class: "row" }, ...(by === "prompt" ? [el("button", { class: "press", type: "button", "data-pwa": "install" }, "Install")] : []), el("button", { class: "press quiet", type: "button", "data-pwa": "hint-close" }, by === "prompt" ? "Not now" : "OK")),
-            ),
-        );
-    }, HINT_AFTER_MS);
+    const pitch = pitchOf(by, at.network, { kept: shellKept() });
+    // (Drawn again only when it would read differently: a press in it is never lost to a redraw.)
+    const says = JSON.stringify(pitch);
+    if (says === cardSaid && !card.hidden) return;
+    cardSaid = says;
+    card.replaceChildren(
+        el("h2", { id: "pwa-card-head" }, pitch.headline),
+        el("ul", { class: "pwa-why" }, ...pitch.benefits.map((line) => el("li", {}, glyph(line.glyph), el("div", {}, el("b", {}, line.title), el("span", {}, line.text))))),
+        ...(pitch.steps.length ? [el("p", { class: "pwa-how" }, "How:"), el("ol", { class: "pwa-steps" }, ...pitch.steps.map((step) => el("li", {}, step)))] : []),
+        el("div", { class: "row" }, ...(pitch.install ? [el("button", { class: "press", type: "button", "data-pwa": "install" }, pitch.install)] : []), el("button", { class: "press quiet", type: "button", "data-pwa": "later" }, "Not now")),
+    );
+    card.hidden = false;
+};
+const later = () => {
+    welcomed = false;
+    kept = { later: Date.now() };
+    store.set(PWA_KEY, JSON.stringify(kept));
+    changed();
 };
 
 // ---------------------------------------------------------------------
@@ -461,8 +479,8 @@ document.addEventListener("click", (event) => {
     switch (pressed?.dataset.pwa) {
         case "install":
             return void install();
-        case "hint-close":
-            return hideHint();
+        case "later":
+            return later();
         case "how":
             how = !how;
             return changed();
@@ -480,12 +498,17 @@ document.addEventListener("click", (event) => {
 const row = (act: string, title: string, about: string, attrs: Record<string, string> = {}) => el("button", { class: "item", type: "button", "data-pwa": act, ...attrs }, el("div", {}, title, el("small", {}, about)));
 
 export const pwa = {
-    /** The dock drew itself: who is signed in, which app is in front, whether a welcome is going on, the network's name as the bar has it. */
-    seen(now: { who: string | null; active: string | undefined; welcome: boolean; network: string }) {
+    /** The dock drew itself: who is signed in, which app is in front, the network's name as the bar has it. */
+    seen(now: { who: string | null; active: string | undefined; network: string }) {
         at = now;
         document.body.dataset.display = standalone() ? "standalone" : "browser";
-        drawHint();
+        drawCard();
         syncLook();
+    },
+    /** A new account's welcome ended at the landing page: the invitation to install is shown there once, whatever was pressed on this device before. */
+    welcomed() {
+        welcomed = true;
+        drawCard();
     },
     /**
      * The dock's rows of this file's, for a panel the bar opens. `net` (the network's panel): "Update", only while a
@@ -520,8 +543,13 @@ export const pwa = {
     get standalone() {
         return standalone();
     },
-    get hinted() {
-        return !!kept.hinted;
+    /** When "Not now" was pressed on the invitation (ms), or null. */
+    get later() {
+        return kept.later ?? null;
+    },
+    /** Whether the invitation is on the landing page now. */
+    get card() {
+        return document.getElementById("pwa-card")?.hidden === false;
     },
     get offline() {
         return offline;
