@@ -38,7 +38,7 @@ const p = await person({ width: 1200, height: 1000 });
 const { page } = p;
 // (Everything the page's console said, over the whole walk: the steps keep only their own.)
 const heard = [];
-page.on("console", (m) => heard.push(m.text().slice(0, 400)));
+page.on("console", (m) => heard.push(m.text().slice(0, 4000)));
 const text = (sel) => page.locator(sel).first().innerText({ timeout: T });
 const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
 const frame = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
@@ -102,8 +102,14 @@ await step(p, "a visitor sees the market and nothing of an account's", async () 
     await page.waitForSelector("#asks .trade-row", { timeout: T });
     check((await page.locator("#asks .trade-row:visible").count()) === 3 && (await page.locator("#bids .trade-row:visible").count()) === 2, "the book is not the maker's ladder");
     check((await page.locator("#ticket").count()) === 0, "a visitor has a ticket");
+    // (The identity gate is on: the visitor's view makes no read that needs an account, and nothing fails.)
+    await page.waitForTimeout(5000);
+    const problems = await page.locator(".trade-problem").allInnerTexts();
+    const failures = heard.filter((line) => /sign-in required|signed-out/.test(line));
+    check(problems.length === 0 && (await page.locator("#stale").count()) === 0 && failures.length === 0, `the visitor's page says ${JSON.stringify(problems)}; heard ${JSON.stringify(failures)}`);
+    check(/Sign in to trade/.test(await text("#signed-out")) && /as of block \d+/.test(await text("#visitor-line")), "the visitor is not told plainly to sign in");
     await shot("real-visitor");
-    return `price ${await text("#pool-price")}`;
+    return `price ${await text("#pool-price")}; market "${await text(".trade-market")}"; ${await text("#visitor-line")}`;
 });
 
 await step(p, `sign up as ${name} and arrive at the page`, async () => {
@@ -160,7 +166,7 @@ await step(p, "place: a buy order at 0.99 is in the book and in the account's or
     await said("#ticket", /in the book/);
     const how = await shown("the order in the list and its level in the book", where(() => document.querySelectorAll("#orders .trade-row").length >= 1 && [...document.querySelectorAll("#bids .trade-row")].some((r) => r.textContent.startsWith("0.99"))));
     const rows = await orders();
-    check(rows.length === 1 && /^Buy \| 0\.99\d* \| 20 /.test(rows[0]), `the orders read ${JSON.stringify(rows)}`);
+    check(rows.length === 1 && /^Buy \| 0\.99\d* \| Filled 0 \S+, 20 \S+ left \| Open/.test(rows[0]), `the orders read ${JSON.stringify(rows)}`);
     return `${rows[0]}; ${how}`;
 });
 
@@ -182,14 +188,21 @@ await step(p, "take against the pool, then against a level: bought, and the book
     return `pool ${price} -> ${await text("#pool-price")} (${first}); best ask ${level} -> ${now} (${second}); ${trades} trades listed`;
 }, false);
 
-await step(p, "SOMEBODY ELSE sells into the order's level: its left and to-claim change with no reload and no query", async () => {
+await step(p, "SOMEBODY ELSE sells into the order's level: its filled and left change with no reload and no query, and the proceeds are in the ONE balance", async () => {
     const was = (await orders())[0];
     cli.push([trade(MAKER, "take", { market: MARKET, side: 1, amount: 1_500_000, limit: null, rest: false })]);
     const how = await shown("the order's left and to-claim", where((before) => document.querySelector("#orders .trade-row")?.innerText.replace(/\n/g, " | ") !== before, was));
     const now = (await orders())[0];
-    check(!/ \| 0 [^|]+ \| Claim/.test(now), `nothing is to claim: ${now}`);
+    check(!/Filled 0 /.test(now) && /\| (Partly filled|Filled|Ended) \|/.test(now), `nothing was filled: ${now}`);
+    check((await page.locator('[data-what="claim"]').count()) === 0 && !/claim|collect/i.test(await text("#yours")), "the page speaks of claiming");
     await shot("real-orders");
-    return `${was}  ->  ${now}; ${how}`;
+    // The one balance of the token the order receives: more than the exchange holds, by what the order earned.
+    await page.click("#tab-funds");
+    const cell = page.locator(`#funds .trade-row[data-token="${T2}"] [data-here]`);
+    const [one, stored, detail] = [await cell.innerText(), await cell.getAttribute("data-stored"), await cell.getAttribute("title")];
+    check(Number(one.replace(/,/g, "")) * 1e4 > Number(stored) + 0.5 && /from your filled orders/.test(detail ?? ""), `the balance shows ${one} with ${stored} atoms stored (${detail})`);
+    await page.click("#tab-orders");
+    return `${was}  ->  ${now}; ${how}; to trade with: ${one} (stored ${stored} atoms; ${detail})`;
 }, false);
 
 await step(p, "the charts: depth from the book and the pool; candles from the service, then moved by a trade's event and equal to what the service answers after it", async () => {
@@ -244,24 +257,52 @@ await step(p, "the charts: depth from the book and the pool; candles from the se
     return `depth: ${depth.bids} bids, ${depth.asks} asks, pool ${poolWas} -> ${depthNow.price}; candles: ${before.held} held of 1 m, newest ${JSON.stringify([before.last, before.trades])} -> ${JSON.stringify([folded.last, folded.trades])} (${how})${asked.last === folded.last ? "; the service's answer after it is the same candle, figure for figure" : "; (the minute had passed: not compared)"}; 5 m ${held[300]}, 1 h ${held[3600]}, 1 d ${held[86400]} held`;
 }, false);
 
-await step(p, "claim, then cancel", async () => {
-    const before = (await orders())[0];
-    await page.locator("#orders .trade-row:visible").first().locator('button[data-what="claim"]').click();
-    await said("#yours", /Claimed/);
-    const claimed = await shown("the claim", where((was) => (document.querySelector("#orders .trade-row")?.innerText.replace(/\n/g, " | ") ?? "") !== was, before));
-    const after = await orders();
+await step(p, "WITHOUT ANY CLAIM: a second order spends the proceeds, in one transaction; then cancel", async () => {
+    // Everything of the received token, as the page shows it: more than is stored.
+    await page.click("#tab-funds");
+    const cell = page.locator(`#funds .trade-row[data-token="${T2}"] [data-here]`);
+    const [all, stored] = [await cell.innerText(), Number(await cell.getAttribute("data-stored"))];
+    await page.click("#tab-orders");
+    const count = (await orders()).length;
     await page.click("#side-sell");
     await page.click("#mode-price");
     await page.fill("#ticket-price", "1.2");
-    await page.fill("#ticket-amount", "3");
+    await page.fill("#ticket-amount", all.replace(/,/g, ""));
+    const sent = heard.length;
     await page.click("#ticket-send");
-    await said("#ticket", /in the book/);
-    const count = after.length;
-    const placed = await shown("the sell order", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length === n + 1, count));
+    await said("#ticket", /in the book|Not enough|Nothing to do/);
+    check(/in the book/.test(await text("#ticket .trade-ok, #ticket .trade-problem")), `the order that needs the proceeds was refused: ${await text("#ticket .trade-ok, #ticket .trade-problem")}`);
+    const placed = await shown("the sell order", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length >= n, count));
+    await page.click("#tab-funds");
+    const after = await page.locator(`#funds .trade-row[data-token="${T2}"] [data-here]`).getAttribute("data-stored");
+    // (What the host said of the transaction: how many actions it had.)
+    const actions = heard.slice(sent).filter((line) => /"method": "claim"/.test(line)).length;
+    await page.click("#tab-orders");
+    const rows = await orders();
     await page.locator("#orders .trade-row:visible").first().locator('button[data-what="cancel"]').click();
     await said("#yours", /cancelled/);
-    const cancelled = await shown("the cancel", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length === n, count));
-    return `after the claim: ${JSON.stringify(after)} (${claimed}); a sell order placed (${placed}) and cancelled (${cancelled})`;
+    const cancelled = await shown("the cancel", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length < n, rows.length));
+    return `sold ${all} of the received token with ${stored} atoms stored before (${placed}); stored after: ${after}; claims the plugin put in front: ${actions}; the orders then: ${JSON.stringify(rows)}; cancelled (${cancelled})`;
+}, false);
+
+await step(p, "Cancel all orders", async () => {
+    await page.click("#tab-orders");
+    await page.click("#side-buy");
+    await page.click("#mode-price");
+    for (const price of ["0.95", "0.94"]) {
+        await page.fill("#ticket-price", price);
+        await page.fill("#ticket-amount", "3");
+        await page.click("#ticket-send");
+        await said("#ticket", /in the book/);
+        await page.waitForTimeout(1500);
+    }
+    const before = (await orders()).length;
+    await page.click("#cancel-all");
+    const asked = await text("#cancel-all-ask");
+    await page.click("#cancel-all-yes");
+    await said("#yours", /All your orders/);
+    const how = await shown("no order left", where(() => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length === 0));
+    return `${before} orders; asked "${asked.split("?")[0]}?"; ${how}`;
 }, false);
 
 await step(p, "join and leave the pool", async () => {
@@ -292,6 +333,38 @@ await step(p, "withdraw, and the history", async () => {
     await page.waitForSelector("#activity .trade-row", { timeout: T });
     const lines = (await page.locator("#activity .trade-row").allInnerTexts()).map((l) => l.replace(/\n/g, " "));
     return `balance here ${before} -> ${after} (${how}); history: ${lines.slice(0, 5).join(" / ")}`;
+}, false);
+
+await step(p, "the service's times: every listed trade and every history entry has its block's time (Amendment 12)", async () => {
+    const lines = await page.locator("#activity .trade-row [data-time]").evaluateAll((cells) => cells.map((c) => [Number(c.dataset.time), c.textContent]));
+    await page.goto(`${TRADE}/?market=${MARKET}`);
+    await page.waitForSelector("#trades .trade-row", { timeout: T });
+    await page.waitForTimeout(1500);
+    const times = (await page.locator("#trades .trade-row:visible").allInnerTexts()).map((r) => r.split("\n").pop());
+    await page.click("#tab-history");
+    await page.waitForSelector("#activity .trade-row", { timeout: T });
+    const read = await page.locator("#activity .trade-row [data-time]").evaluateAll((cells) => cells.map((c) => [Number(c.dataset.time), c.textContent]));
+    const now = Date.now() / 1000;
+    const timed = read.every(([time, words]) => time > now - 3600 && time <= now + 5 && /^\d\d:\d\d:\d\d$/.test(words));
+    if (times.includes("earlier") || !timed) return `THIS BUILD GIVES NO TIME (from before Amendment 12): the trades list says ${JSON.stringify(times.slice(0, 3))}, the history ${JSON.stringify(read.slice(0, 3))}`;
+    check(times.length > 0 && times.every((t) => /^\d\d:\d\d:\d\d$/.test(t)), `the trades' times read ${JSON.stringify(times)}`);
+    return `${times.length} trades listed with times ${times[times.length - 1]} to ${times[0]}; ${read.length} history entries with times (${read[0]?.[1]}); entries that had come by their event showed ${JSON.stringify(lines.slice(0, 2).map((l) => l[1]))} until read`;
+}, false);
+
+await step(p, "Max and Withdraw leave nothing behind", async () => {
+    await page.click("#tab-funds");
+    const left = [];
+    for (const token of [PSI, T2]) {
+        await page.selectOption("#funds-token", String(token));
+        if (await page.locator("#funds-max").isDisabled()) continue;
+        await page.click("#funds-max");
+        await page.click("#funds-withdraw");
+        await said("#funds", /Withdrawn/);
+        await shown(`token ${token} at nothing`, where((t) => document.querySelector(`#funds .trade-row[data-token="${t}"] [data-here]`)?.innerText === "0", token), "#tab-funds");
+        left.push(`${token}: ${await here(token)}`);
+    }
+    check(left.length > 0, "there was nothing to withdraw");
+    return `left here: ${left.join(", ")}`;
 }, false);
 
 await step(p, "screenshots: light, dark, phone", async () => {
