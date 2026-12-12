@@ -39,6 +39,14 @@ use std::task::{Context, Poll, Waker};
 pub const MAX_HELD: usize = 64;
 /// How long work waits for more of its kind before `sync` makes a transaction of it.
 pub const DEBOUNCE_MS: u64 = 1_000;
+/// AN ACKNOWLEDGEMENT IS NOT PUSHED IN THE MOMENT ITS MAIL ARRIVED. A node tells of a mail (the live event)
+/// a moment before a transaction pushed to it is tried on a state that has the mail: an `ack` pushed within
+/// that moment is refused, "no such mail", and everything in its transaction with it (measured on a node of
+/// one-second blocks: pushed 140 ms after the event, refused). So acknowledgements younger than this are
+/// left out of a transaction; `sync` and `mark_read`, which nobody waits for, wait until they are not.
+pub const ACK_SETTLE_MS: u64 = 1_000;
+/// How often in a row a view is asked to `sync` again after the chain refused an acknowledgement of mails that are still there.
+const ACK_TRIES: u8 = 3;
 /// The most `send` actions of one transaction, and the most bytes of their bodies.
 const MAX_SENDS: usize = 16;
 const MAX_TX_BYTES: usize = 96 * 1024;
@@ -70,6 +78,8 @@ pub struct Core {
     flying: BTreeSet<Id>,
     /// Mails to acknowledge.
     pub acks: Vec<u64>,
+    /// When the newest of them was noted (ms): see [`ACK_SETTLE_MS`].
+    acks_at: u64,
     pub due: Vec<DueRow>,
     /// When the oldest pending work was noted (ms); 0: none is pending.
     pending_since: u64,
@@ -81,9 +91,10 @@ pub struct Core {
     /// What Profiles said of an account, and when.
     pub names: BTreeMap<String, (String, String, u64)>,
     pub profiles_refused_at: u64,
-    /// Contacts refused to look a name up (the user has not let Chat ask, or was asked and put it off):
-    /// it is not asked again by this instance. Each question to it is a sheet of Contacts' over the page.
-    pub contacts_refused: bool,
+    /// How often in a row the chain refused an acknowledgement of mails that are all still in the inbox,
+    /// and that this happened in the flush that is running (it stops: the same work is not taken again at once).
+    ack_tries: u8,
+    stalled: bool,
     /// Transactions this instance made that were applied.
     pub transactions: u32,
 }
@@ -548,6 +559,7 @@ pub async fn process(mail: Option<u64>, bytes: &[u8]) {
                 with(|core| {
                     if !core.acks.contains(&id) {
                         core.acks.push(id);
+                        core.acks_at = pcp::now_ms().max(1);
                     }
                 });
                 want_sync();
@@ -1129,11 +1141,30 @@ fn actions(item: &Item) -> Vec<(&'static str, Vec<u8>)> {
     }
 }
 
+/// For how long the acknowledgements still wait ([`ACK_SETTLE_MS`]); 0: they can go.
+fn acks_settle_in(core: &Core) -> u64 {
+    if core.acks.is_empty() {
+        return 0;
+    }
+    ACK_SETTLE_MS.saturating_sub(pcp::now_ms().saturating_sub(core.acks_at))
+}
+
+/// Waits until the acknowledgements that are owed can go with the next transaction.
+pub async fn settle() {
+    let wait = with(|core| acks_settle_in(core));
+    if wait != 0 {
+        let _ = host::sleep(wait as u32).await;
+    }
+}
+
 /// The next batch of work, taken out of what is pending.
 async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
     let _guard = lock().await;
     let mut items = Vec::new();
     let acks: Vec<u64> = with(|core| {
+        if acks_settle_in(core) != 0 {
+            return Vec::new();
+        }
         let n = core.acks.len().min(MAX_ACK);
         core.acks.drain(..n).collect()
     });
@@ -1213,8 +1244,28 @@ async fn refused(identity: &Identity, item: Item, why: &Error) -> Result<u32> {
     match item {
         Item::Ack(ids) => {
             let there = still_there(&ids).await?;
-            if !there.is_empty() && there.len() < ids.len() && submit(&[Item::Ack(there)]).await.is_ok() {
+            if there.is_empty() {
+                return Ok(0);
+            }
+            if there.len() < ids.len() && submit(&[Item::Ack(there.clone())]).await.is_ok() {
+                with(|core| core.ack_tries = 0);
                 return Ok(1);
+            }
+            // REFUSED, AND THE MAILS ARE STILL IN THE INBOX (seen on a node: an acknowledgement pushed
+            // in the moment its mails arrived came back not applied). The chain's rows are not
+            // forgotten: the acknowledgement stays owed, this flush stops, and a view is asked to
+            // `sync` again a few times; after that it goes with whatever is done next.
+            pcp::log(&format!("chat: the chain refused an acknowledgement of {} mail(s) that are still in the inbox ({}): it stays owed", there.len(), why.text()));
+            let again = with(|core| {
+                core.acks.splice(0..0, there);
+                core.acks_at = pcp::now_ms().max(1);
+                core.stalled = true;
+                core.ack_tries = core.ack_tries.saturating_add(1);
+                core.pending_since = pcp::now_ms().max(1);
+                core.ack_tries <= ACK_TRIES
+            });
+            if again {
+                emit().sync_wanted();
             }
         }
         // A receipt is not owed twice.
@@ -1241,6 +1292,9 @@ pub async fn flush() -> Result<u32> {
         match submit(&items).await {
             Ok(()) => {
                 made += 1;
+                if items.iter().any(|item| matches!(item, Item::Ack(_))) {
+                    with(|core| core.ack_tries = 0);
+                }
                 for item in items {
                     if let Item::Message(id) = item {
                         carried(id, Carried::Sent).await?;
@@ -1274,6 +1328,9 @@ pub async fn flush() -> Result<u32> {
                 status_changed();
                 return Err(error);
             }
+        }
+        if with(|core| std::mem::take(&mut core.stalled)) {
+            break;
         }
     }
     with(|core| core.pending_since = if core.pending() == 0 { 0 } else { core.pending_since });
@@ -1310,6 +1367,7 @@ pub async fn sync() -> Result<u32> {
         if since != 0 && waited < DEBOUNCE_MS {
             let _ = host::sleep((DEBOUNCE_MS - waited) as u32).await;
         }
+        settle().await;
         flush().await
     }
     .await;

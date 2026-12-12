@@ -269,9 +269,10 @@ pub struct Host {
     parked: Vec<(u64, Vec<Action>)>,
     /// The call of the page that is being served; 0: none.
     serving: u64,
-    /// What Contacts' plugin resolves: text -> account. None: it refuses.
+    /// What Contacts' plugin resolves: text -> account. None: the user has not let Chat look names up
+    /// (`resolve_allowed` says no, and `resolve` is refused: Contacts puts its question to the user).
     pub contacts: Option<BTreeMap<String, String>>,
-    /// How often Contacts' plugin was asked.
+    /// How often Contacts' plugin was asked to resolve a name (each one where it is not allowed is a question).
     pub contacts_asked: usize,
     /// What Profiles' plugin says: account -> display name. None: it refuses.
     pub profiles: Option<BTreeMap<String, String>>,
@@ -360,6 +361,10 @@ impl Host {
                         continue;
                     }
                     "contacts" => {
+                        if envelope.method == "resolve_allowed" {
+                            broker::reply(plugin, id, OK, psio::to_pssz(&self.contacts.is_some()));
+                            continue;
+                        }
                         assert_eq!(envelope.method, "resolve");
                         self.contacts_asked += 1;
                         let (text,): (String,) = psio::from_pssz(&envelope.body).unwrap();
@@ -512,6 +517,11 @@ impl Host {
         }
         self.raw("sync", psio::to_pssz(&())).unwrap();
         true
+    }
+
+    /// Time passes on this device.
+    pub fn wait(&mut self, ms: u64) {
+        broker::advance(ms);
     }
 
     pub fn heard(&self, event: &str) -> usize {

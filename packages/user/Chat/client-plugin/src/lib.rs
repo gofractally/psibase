@@ -29,6 +29,56 @@ use store::{code, ConvRow, Msg, CHUNK};
 const NAME_FRESH_MS: u64 = 60_000;
 const REFUSED_MS: u64 = 30_000;
 
+/// Whether Contacts lets Chat look names up (`resolve`), as this instance
+/// knows it. A `resolve` that is not allowed yet makes Contacts put its
+/// question to the user, over Chat's page: so `people`, which a view calls
+/// at every key, resolves only where this says `Allowed`, and what is not
+/// known is asked of Contacts' `resolve_allowed`, which asks nobody. Only
+/// `people_in_contacts` (the user's own press) may raise the question.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    Unknown,
+    Allowed,
+    /// Not allowed (yet), refused, or put off.
+    No,
+}
+
+thread_local! {
+    static LOOKUP: std::cell::Cell<Lookup> = const { std::cell::Cell::new(Lookup::Unknown) };
+}
+
+fn contacts() -> contacts_client_api::api::Proxy<Remote> {
+    contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE))
+}
+
+/// Whether names are looked up in Contacts as the user types. No question is raised.
+async fn lookup_allowed() -> bool {
+    if LOOKUP.get() == Lookup::Unknown {
+        LOOKUP.set(if contacts().resolve_allowed().await.unwrap_or(false) { Lookup::Allowed } else { Lookup::No });
+    }
+    LOOKUP.get() == Lookup::Allowed
+}
+
+/// What `filter` stands for in Contacts. `ask`: the user pressed for it,
+/// so Contacts may put its question to them (the call waits for as long as
+/// they take: no time of the plugin's), and its refusal is the caller's.
+/// Not `ask`: only where Chat is allowed already, and a refusal (the
+/// permission was taken back meanwhile) is nothing found.
+async fn in_contacts(filter: &str, ask: bool) -> Result<Option<String>> {
+    if ask {
+        let resolved = contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE).timeout(0)).resolve(filter.to_string()).await;
+        LOOKUP.set(if resolved.is_ok() { Lookup::Allowed } else { Lookup::No });
+        return resolved;
+    }
+    if !lookup_allowed().await {
+        return Ok(None);
+    }
+    Ok(contacts().resolve(filter.to_string()).await.unwrap_or_else(|_| {
+        LOOKUP.set(Lookup::No);
+        None
+    }))
+}
+
 struct Chat;
 
 /// The user, for this app's own view and nobody else.
@@ -208,6 +258,66 @@ async fn profiles(accounts: &[String]) -> BTreeMap<String, (String, String)> {
     known
 }
 
+/// `people` (not `ask`) and `people_in_contacts` (`ask`: the user's press).
+async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
+    let user = me()?;
+    identity()?;
+    let filter = filter.trim().to_lowercase();
+    if filter.chars().count() > api::MAX_FILTER {
+        return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
+    }
+    // The accounts of the user's own conversations (never of a request):
+    // (account, the nickname it was found by, known to exist).
+    let mut found: Vec<(String, String, bool)> = with(|core| {
+        let mut all: Vec<Account> = Vec::new();
+        for row in core.convs.values().filter(|row| !row.request) {
+            match core.groups.get(&row.id).filter(|_| row.group) {
+                Some(group) => all.extend(group.members().iter().copied()),
+                None => all.push(row.peer),
+            }
+        }
+        all.sort_unstable();
+        all.dedup();
+        all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new(), true)).collect()
+    });
+    found.truncate(api::MAX_PEOPLE - 2);
+    if !filter.is_empty() {
+        // What the text stands for in Contacts (an account's name, or
+        // one of the user's nicknames): only where Chat is allowed to ask
+        // already, or the user pressed for it (`in_contacts`). Typing
+        // never raises Contacts' question.
+        let resolved = in_contacts(&filter, ask).await?;
+        // And the account of exactly that name, if it turns out to have a chat key.
+        let typed = account(&filter).ok().map(|_| filter.clone());
+        for (candidate, exists) in [(resolved, true), (typed, false)] {
+            let Some(candidate) = candidate.filter(|candidate| *candidate != user && account(candidate).is_ok()) else { continue };
+            let nickname = if exists && candidate != filter { filter.clone() } else { String::new() };
+            match found.iter_mut().find(|held| held.0 == candidate) {
+                Some(held) => {
+                    held.2 |= exists;
+                    if held.1.is_empty() {
+                        held.1 = nickname;
+                    }
+                }
+                None => found.push((candidate, nickname, exists)),
+            }
+        }
+    }
+    let numbers: Vec<Account> = found.iter().filter_map(|held| account(&held.0).ok()).collect();
+    let keys = engine::chain_keys(&numbers).await?;
+    // Listed: what is known to exist (a conversation, Contacts' word, or a chat key).
+    let listed: Vec<(String, String, bool)> = found.into_iter().zip(keys).filter(|(held, key)| held.2 || key.is_some()).map(|(held, key)| (held.0, held.1, key.is_some())).collect();
+    let names: Vec<String> = listed.iter().map(|held| held.0.clone()).collect();
+    let said = profiles(&names).await;
+    Ok(listed
+        .into_iter()
+        .map(|(account, nickname, has_chat_key)| {
+            let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
+            api::Person { account, nickname, name, avatar, has_chat_key }
+        })
+        .collect())
+}
+
 // ----------------------------------------------------------- the interface
 
 impl ApiHandler for Chat {
@@ -216,6 +326,9 @@ impl ApiHandler for Chat {
             return Err(Error::new("only the broker signs a plugin in"));
         }
         let first = with(|core| {
+            if core.user != user {
+                LOOKUP.set(Lookup::Unknown);
+            }
             core.me = account(&user).unwrap_or(0);
             core.user = user;
             !std::mem::replace(&mut core.started, true)
@@ -564,6 +677,8 @@ impl ApiHandler for Chat {
             engine::set_state(&identity, &state_key("read", &conv), Some(&row.count.to_le_bytes())).await?;
             changed(&conv);
         }
+        // (A mail that came this moment: its acknowledgement and the receipts go in ONE transaction, a moment later.)
+        engine::settle().await;
         engine::flush().await.map(|_| ())
     }
 
@@ -732,76 +847,19 @@ impl ApiHandler for Chat {
     }
 
     async fn people(&self, filter: String) -> Result<Vec<api::Person>> {
-        let user = me()?;
-        identity()?;
-        let filter = filter.trim().to_lowercase();
-        if filter.chars().count() > api::MAX_FILTER {
-            return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
+        people_of(filter, false).await
+    }
+
+    async fn contacts_lookup(&self) -> Result<bool> {
+        me()?;
+        Ok(lookup_allowed().await)
+    }
+
+    async fn people_in_contacts(&self, filter: String) -> Result<Vec<api::Person>> {
+        if filter.trim().is_empty() {
+            return Err(Error::new("type a name first"));
         }
-        // The accounts of the user's own conversations (never of a request):
-        // (account, the nickname it was found by, known to exist).
-        let mut found: Vec<(String, String, bool)> = with(|core| {
-            let mut all: Vec<Account> = Vec::new();
-            for row in core.convs.values().filter(|row| !row.request) {
-                match core.groups.get(&row.id).filter(|_| row.group) {
-                    Some(group) => all.extend(group.members().iter().copied()),
-                    None => all.push(row.peer),
-                }
-            }
-            all.sort_unstable();
-            all.dedup();
-            all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new(), true)).collect()
-        });
-        found.truncate(api::MAX_PEOPLE - 2);
-        if !filter.is_empty() {
-            // What the text stands for in Contacts (an account's name, or
-            // one of the user's nicknames): Contacts decides whether Chat
-            // may ask, and asks the user, once, in its own view. Whatever
-            // it refuses with, the list is what Chat itself knows.
-            // ASKED ONCE: in the dock a question Contacts must put to the
-            // user is a sheet of Contacts' over this page, and `people` is
-            // called at every key of a search; after one refusal this
-            // instance does not ask again (the next start of Chat does).
-            let resolved = if with(|core| core.contacts_refused) {
-                None
-            } else {
-                match contacts_client_api::api::Proxy(Remote::new(contacts_client_api::SERVICE)).resolve(filter.clone()).await {
-                    Ok(resolved) => resolved,
-                    Err(_) => {
-                        with(|core| core.contacts_refused = true);
-                        None
-                    }
-                }
-            };
-            // And the account of exactly that name, if it turns out to have a chat key.
-            let typed = account(&filter).ok().map(|_| filter.clone());
-            for (candidate, exists) in [(resolved, true), (typed, false)] {
-                let Some(candidate) = candidate.filter(|candidate| *candidate != user && account(candidate).is_ok()) else { continue };
-                let nickname = if exists && candidate != filter { filter.clone() } else { String::new() };
-                match found.iter_mut().find(|held| held.0 == candidate) {
-                    Some(held) => {
-                        held.2 |= exists;
-                        if held.1.is_empty() {
-                            held.1 = nickname;
-                        }
-                    }
-                    None => found.push((candidate, nickname, exists)),
-                }
-            }
-        }
-        let numbers: Vec<Account> = found.iter().filter_map(|held| account(&held.0).ok()).collect();
-        let keys = engine::chain_keys(&numbers).await?;
-        // Listed: what is known to exist (a conversation, Contacts' word, or a chat key).
-        let listed: Vec<(String, String, bool)> = found.into_iter().zip(keys).filter(|(held, key)| held.2 || key.is_some()).map(|(held, key)| (held.0, held.1, key.is_some())).collect();
-        let names: Vec<String> = listed.iter().map(|held| held.0.clone()).collect();
-        let said = profiles(&names).await;
-        Ok(listed
-            .into_iter()
-            .map(|(account, nickname, has_chat_key)| {
-                let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-                api::Person { account, nickname, name, avatar, has_chat_key }
-            })
-            .collect())
+        people_of(filter, true).await
     }
 
     // ---- declared, not built: the direct carrier, introductions, calls ----

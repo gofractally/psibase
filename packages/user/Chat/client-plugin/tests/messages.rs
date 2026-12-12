@@ -64,9 +64,16 @@ fn a_transaction_the_plugin_starts_by_itself_is_never_asked_of_the_host() {
     assert_eq!(bob.texts(&conv), ["one"]);
     assert!(bob.status().pending > 0);
     assert_eq!(world.chain(|chain| (chain.refused.len(), chain.inbox("bob").len())), (0, 1), "nothing was asked that a host refuses");
-    // Any command of the page takes the work with it.
+    // A command of the page IN THE MOMENT THE MAIL CAME takes the receipt with it and leaves the acknowledgement:
+    // a node refuses an `ack` pushed that soon after it told of the mail ("no such mail"), and the message with it.
     bob.send(&conv, "two");
-    assert_eq!(bob.applied().last().unwrap(), &["ack", "send", "send"]);
+    assert_eq!(bob.applied().last().unwrap(), &["send", "send"]);
+    assert!(bob.status().pending > 0);
+    assert_eq!(world.chain(|chain| chain.refused.len()), 0);
+    // A moment later any command takes the work with it.
+    bob.on(|host| host.wait(chat_client_plugin::engine::ACK_SETTLE_MS));
+    bob.send(&conv, "three");
+    assert_eq!(bob.applied().last().unwrap(), &["ack", "send"]);
     assert_eq!(bob.status().pending, 0);
 }
 
@@ -234,6 +241,29 @@ fn a_transaction_the_chain_refuses_fails_the_message_and_retry_sends_it() {
     world.settle(&[&bob, &alice]);
     assert_eq!(bob.texts(&conv), ["hello"]);
     assert_eq!(alice.line(&conv, &id).state, "delivered");
+}
+
+#[test]
+fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed_and_is_made_again() {
+    // (Seen on a node: the acknowledgement pushed in the moment its mail arrived came back not applied; the mail
+    // then stayed in the chain's inbox until the device was started again.)
+    // (A first message from a stranger: no receipt is owed, so the transaction is the acknowledgement alone.)
+    let (world, _alice, bob, _conv) = two();
+    let carol = world.member("carol");
+    let conv = carol.open_dm("bob");
+    carol.send(&conv, "hello");
+    world.chain(|chain| chain.refuse_next = Some("no such mail".to_string()));
+    bob.on(|host| {
+        host.pump();
+        host.page();
+    });
+    assert_eq!(bob.texts(&conv), ["hello"]);
+    assert_eq!(world.chain(|chain| chain.inbox("bob")).len(), 1, "the refused acknowledgement left the mail");
+    assert!(bob.status().pending > 0, "the acknowledgement is still owed");
+    // The view is asked to sync again, and that one is applied: the row goes.
+    world.settle(&[&bob, &carol]);
+    assert!(world.chain(|chain| chain.inbox("bob")).is_empty());
+    assert_eq!(bob.status().pending, 0);
 }
 
 #[test]
