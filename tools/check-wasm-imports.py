@@ -28,7 +28,11 @@ The table (JSON; default doc/consensus/host-api.json of this script's tree; the 
   The rule is the node's. Every import must be a function found by module and name with exactly those types. A
   `local` entry passes only for a node-local service. A `debug` entry passes for a chain service only with
   --debug-chain, for a node-local one always. Every listed export that is present must be a function of that type;
-  an `always` one must be present; `never` and `arguments` ones may be absent. `numbers` and `indexGas` are not read.
+  an `always` one must be present; `never` and `arguments` ones may be absent. Only the members named here are read:
+  `numbers` (a value there may be null), `indexGas`, `arguments` and any other member of an entry are passed over.
+
+  --summary counts the offences per kind (not in the table / another type / debug-gated / local-gated / export)
+  and per import or export, and lists the modules with no offence: the work list of a change of the table.
 
   Which modules are node-local is printed at the end of every run: a package whose meta.json has "scope": "local"
   (so packages/local), a bare .wasm matched by --local-name, or every module with --local.
@@ -185,23 +189,28 @@ def read_table(path):
     return imports, exports
 
 
-def check(mod, table, local, debug):
-    """the offences of one core module, as texts"""
+def check(mod, table, local, debug, kinds=None):
+    """the offences of one core module, as texts; `kinds` collects (kind, name) of each"""
     imports, exports = table
     out = []
+    kinds = [] if kinds is None else kinds
     for module, field, kind, ti in mod['imports']:
         name = '%s.%s' % (module, field)
         if kind != 0:
             out.append('imports %s, a %s: only functions may be imported' % (name, KIND.get(kind, kind)))
+            kinds.append(('import that is not a function', name))
             continue
         e = imports.get((module, field))
         if e is None:
             out.append('imports %s, which is not in the table' % name)
+            kinds.append(('import not in the table', name))
             continue
         params, results, gate = e
         if gate == 'debug' and not debug and not local:
+            kinds.append(('import gated debug', name))
             out.append('imports %s, a debug import (a chain service may import it only on a debug chain: --debug-chain)' % name)
         if gate == 'local' and not local:
+            kinds.append(('import gated local', name))
             out.append('imports %s, which only a node-local service may import' % name)
         if ti is None or ti >= len(mod['types']):
             out.append('imports %s with a type index outside the module' % name)
@@ -209,6 +218,7 @@ def check(mod, table, local, debug):
         have = mod['types'][ti]
         if have[0] != params or have[1] != results:
             out.append('imports %s as %s; the table has %s' % (name, sig(*have), sig(params, results)))
+            kinds.append(('import of another type', name))
     n_imported = sum(1 for i in mod['imports'] if i[2] == 0)
     seen = set()
     for field, kind, index in mod['exports']:
@@ -219,6 +229,7 @@ def check(mod, table, local, debug):
         params, results, _ = e
         if kind != 0:
             out.append('exports %s, a %s: it must be a function %s' % (field, KIND.get(kind, kind), sig(params, results)))
+            kinds.append(('export of another type', field))
             continue
         if index < n_imported:
             ti = [i for i in mod['imports'] if i[2] == 0][index][3]
@@ -229,9 +240,11 @@ def check(mod, table, local, debug):
         have = mod['types'][ti] if ti is not None and ti < len(mod['types']) else None
         if have is None or have[0] != params or have[1] != results:
             out.append('exports %s as %s; the table has %s' % (field, sig(*have) if have else '?', sig(params, results)))
+            kinds.append(('export of another type', field))
     for field, (params, results, required) in sorted(exports.items()):
         if required and field not in seen:
             out.append('does not export %s, a function %s' % (field, sig(params, results)))
+            kinds.append(('export missing', field))
     return out
 
 
@@ -251,6 +264,8 @@ class Run:
         self.skipped = {}
         self.lines = []
         self.used = {}
+        self.kinds = {}
+        self.clean = []
 
     def skip(self, why):
         self.skipped[why] = self.skipped.get(why, 0) + 1
@@ -280,7 +295,12 @@ class Run:
         self.local += 1 if (local or self.args.local) else 0
         for module, field, kind, _ in mod['imports']:
             self.used['%s.%s' % (module, field)] = self.used.get('%s.%s' % (module, field), 0) + 1
-        bad = check(mod, self.table, local or self.args.local, self.args.debug_chain)
+        kinds = []
+        bad = check(mod, self.table, local or self.args.local, self.args.debug_chain, kinds)
+        for k in set(kinds):
+            self.kinds[k] = self.kinds.get(k, 0) + 1
+        if not bad:
+            self.clean.append(label)
         if bad:
             self.offenders += 1
             for b in bad:
@@ -388,6 +408,7 @@ def main():
     ap.add_argument('--list', action='store_true', help='print the modules that pass too, and the imports in use')
     ap.add_argument('--skip', action='append', default=[], metavar='GLOB', help='in a directory walk, leave out the paths that match (counted)')
     ap.add_argument('--local-name', action='append', default=[], metavar='GLOB', help='a bare .wasm whose file name matches is a node-local service')
+    ap.add_argument('--summary', action='store_true', help='counts per kind and per name, and the modules with no offence, instead of the lines')
     ap.add_argument('--strict-named', action='store_true', help='a component named as a service is an offender')
     ap.add_argument('--source', action='append', default=[], metavar='DIR', help='a source tree: report the wasm no build makes')
     ap.add_argument('paths', nargs='*')
@@ -405,8 +426,20 @@ def main():
         run.path(p)
     for d in args.source:
         source(run, d)
-    for l in run.lines:
-        print(l)
+    if not args.summary:
+        for l in run.lines:
+            print(l)
+    else:
+        by_kind = {}
+        for (kind, name), n in run.kinds.items():
+            by_kind.setdefault(kind, []).append((n, name))
+        for kind in sorted(by_kind):
+            print('%s:' % kind)
+            for n, name in sorted(by_kind[kind], key=lambda x: (-x[0], x[1])):
+                print('  %-28s %d modules' % (name, n))
+        print('modules with no offence: %d' % len(run.clean))
+        for label in run.clean:
+            print('  ' + label)
     if args.list:
         for name in sorted(run.used):
             print('in use: %-28s %d modules' % (name, run.used[name]))
