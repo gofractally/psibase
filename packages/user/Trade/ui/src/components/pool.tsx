@@ -115,7 +115,7 @@ const TokenField = ({ id, label, value, onChange, unit, disabled }: { id: string
  * NEW MARKET: two tokens of the person's, two amounts, one press. `onCreated`: the new market's number, once its
  * `marketCreated` event has come. `onPool`: "Add to this market" of a market of the pair that exists already.
  */
-export const NewMarketForm = ({ trade, onCreated, onPool }: { trade: Trade; onCreated: (market: number) => void; onPool: (market: number) => void }) => {
+export const NewMarketForm = ({ trade, onCreated, onPool }: { trade: Trade; onCreated: (market: number, put: string) => void; onPool: (market: number) => void }) => {
     useStorePart(trade.store, (d) => d.funds || d.markets || d.ordersMoved);
     const { store, plugin } = trade;
     const { holdings, read, info, here, wallet } = useHoldings(trade);
@@ -186,14 +186,16 @@ export const NewMarketForm = ({ trade, onCreated, onPool }: { trade: Trade; onCr
         keepNew(null);
         // Its number: the market of this pair that was not there before (its `marketCreated` event brings it).
         const find = () => [...store.markets.values()].find((m) => m.id > before && m.base === b && m.quote === q)?.id ?? 0;
+        // (What the person put in, as typed: said over the new market's view. Later additions by others change the share, not this.)
+        const put = `${amountWords(`${ax}`, tb.precision)} ${tb.label} and ${amountWords(`${ay}`, tq.precision)} ${tq.label}`;
         const found = find();
-        if (found) return onCreated(found);
+        if (found) return onCreated(found, put);
         let frames = 0;
         const off = store.onFlush(() => {
             const id = find();
             if (id || ++frames > 120) {
                 off();
-                if (id) onCreated(id);
+                if (id) onCreated(id, put);
             }
         });
     };

@@ -49,7 +49,7 @@ const bestWords = (trade: Trade, m: Market): { bid: string; ask: string; spread:
     return { bid: bid > 0 ? priceWords(bid) : "—", ask: ask > 0 ? priceWords(ask) : "—", spread: bid > 0 && ask > 0 ? percentWords(((ask - bid) / ((ask + bid) / 2)) * 100) : "—" };
 };
 
-export const MarketsView = ({ trade, onOpen, onPool, onCreated }: { trade: Trade; onOpen: (market: number) => void; onPool: (market: number) => void; onCreated: (market: number) => void }) => {
+export const MarketsView = ({ trade, onOpen, onPool, onCreated }: { trade: Trade; onOpen: (market: number) => void; onPool: (market: number) => void; onCreated: (market: number, put: string) => void }) => {
     useStorePart(trade.store, (d) => d.markets || d.pool || d.funds || d.levelsMoved[0] || d.levelsMoved[1]);
     const { store, plugin } = trade;
     const [state, setState] = useState<{ read: boolean; noBest: boolean; more: boolean; failure: string }>({ read: false, noBest: false, more: false, failure: "" });

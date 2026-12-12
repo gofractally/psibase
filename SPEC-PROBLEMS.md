@@ -415,3 +415,101 @@ Points the text leaves open for the page (the nearest reading is built):
    one balance already counts it). "Cancelled" is never shown on a row: a cancelled order is not listed; the
    history has the entry.
 
+
+## P21. A take's history entry does not say whether it was a buy or a sell
+
+W1 says "for `take`, `traded` and the `take` activity `0` = buy, `1` = sell", but the `activity` record (W3, A10)
+has no `side`: `activity(account, market, kind, token, amount, base, quote, fee, order)`, and for a take "the result's
+four figures". So a history table cannot say Bought or Sold from the entry, nor which amount was paid.
+BUILT TO (`ui/src/lib/history.ts`, `takeSide`): the fee is in the asset PAID (R7), a thousandth of it rounded up leg by
+leg, so `fee` fits `quote` for a buy and `base` for a sell. Where it fits exactly one, the line says Bought or Sold with
+the fee beside what was paid; where it fits both (the two amounts are alike, or a take of a few atoms) the line says
+"Traded" and names both amounts with no direction. PROPOSED (one of): the entry gains `side`; or kind 8 is a buy and a
+new kind 9 a sell. Until then the table is right except for takes at a price near one atom for one atom.
+
+## P22. A second market of the same pair is allowed (A9); the page steers to the first and does not refuse
+
+The owner asked that the New market form show a market of the pair that exists already (either orientation) with its
+price and offer "Add to this market" in its place. BUILT: the form shows every such market (`lib/pool.ts`,
+`marketsOfPair`), offers the addition first, and says "You can still open a second market of the same pair": the
+button stays live, because A9 allows it. FOR THE STANDARD'S OWNER: is a second market of a pair (and one in the other
+orientation) wanted? If not, `create` needs a refusal (`market exists`) and the page will say it; nothing in the page
+has to change otherwise.
+
+## P23. How the plugin knows a build has Amendment 16, R1 (the orders of every market)
+
+`orders(market: 0)` on a build from before R1 is an EMPTY LIST, the same as "this account has no order": it cannot be
+told by asking it. CHOSEN: the account's first read also asks one entry of R3's `activity`
+(`me(user) { balances poolShares orders(market: 0, …) activity(first: 1) { edges { node { kind } } } }`). A build that
+refuses the field `activity` has no R1 either and is asked the open market's orders; a build that refuses `page` has
+neither (R8: 16 is built in the same change as 15). SO: A BUILD MUST ANSWER `activity` IN THE SAME CHANGE AS
+`orders(market: 0)`. A build with 15 and without 16 costs one refused request at the page's first load, as a build
+from before 15 does.
+
+What the page does for a build WITHOUT R1 (the demo's is one): after the page is shown it asks the orders of each OTHER
+market in turn (`other_orders`: one personal request a market, at most 8 markets), and from then on holds and follows
+them all; with more markets than that it asks nothing more and says, where a figure would otherwise be wrong, that the
+orders counted and listed are the open market's ("with orders in another market you have more than is shown").
+
+## P24. R4: what "kept current where `levelChanged` suffices" is built to
+
+The best prices are asked in a text of their own when the Markets view is opened (the subscription's text stays the
+first standard's, which every build answers; a build that refuses `bestBid` is told from one that is not there by a
+second, smallest question, and the view then says once that this exchange does not say them). After the read, for a
+market that is not open: a `levelChanged` of a better level is the new best; one that empties the best level leaves the
+side NOT KNOWN (a dash, and no spread) until the view is opened again; a level that comes while a side is not known does
+not make it known; a market created after the read has both sides known to be empty. For the open market the page uses
+its own book, which is exact.
+
+## P25. A market, or an addition to a pool, funded from the wallet in ONE transaction: what the text leaves to the page
+
+1. WHAT IS MOVED FROM THE WALLET is what the person's balance at the exchange does not cover of each token. Under a
+   build with Amendment 15 that balance is the one balance (stored, plus what the orders earned: `create` and `join` are
+   among the actions P3 settles for). Under a build from before it only the STORED balance is counted for these two
+   steps (nothing is put in front of them): the wallet then covers a little more than strictly needed, never less.
+2. THE WALLET ASKS ONCE FOR EACH TRANSFER (`request_payment` is one token, one amount), on its own page at the app's own
+   address: a market of two tokens from an empty balance is up to two visits to the wallet (and one more, before, to let
+   Trade see the wallet's tokens), the form kept each time; in the dock the approvals come up over the page. A request
+   for SEVERAL payments in one question would make it one visit: a note for the Tokens app, not for `trade`.
+3. THE NEW MARKET'S NUMBER is not returned to the page (P17: an action's return value does not come back through the
+   host). The page opens the market of that pair whose `marketCreated` came after the press.
+4. ROUNDING: adding by an amount of one token takes the most shares whose cost of that token is not more than the amount
+   typed (so never more of it than typed; of the other token what the same shares cost, rounded up as rule 4 has it,
+   the fees earned by the pool included as A1 has them). Taking out by an amount gives the most shares that give no more
+   of that token than typed.
+
+## P26. What a token needs before it can be put in a market: found in the walk
+
+The token service lets nothing land in a balance without its account's act: a payment of a token the receiver has not
+accepted WAITS in the wallet ("held for you"), and is not a balance. So:
+- the New market form lists a token only once the person has ACCEPTED it in the wallet (the wallet's
+  `balances_of_user` gives accepted balances). The form says so where fewer than two tokens are listed, and under "A
+  token that is not in the list";
+- Trade must be allowed to see the wallet's balances once (the wallet's own question, on its own page) before the
+  form can list them or say what is in the wallet; until then the form offers it, and a token can still be named by
+  its number;
+- nothing else was needed of a FRESH token (made by an account a minute before, no symbol, no setting changed): the
+  transfer into the set-aside {user, trade, 16}, the deposit, `create`, `join`, `leave` and the withdrawal all went
+  through for it in the walk. A withdrawal of a token to an account that has not accepted it waits in the wallet, as
+  P12 has it.
+
+## P27. (RESOLVES P17 and P20, point 3) What a take did, and a rest that was not placed
+
+The page now says what a take did in the service's own figures: it reads the account's `activity` entry of kind take
+that came in the block the command was applied in (base, quote, fee, order), waiting up to a second for the event if
+the command's answer came first. A take whose rest was asked for and not placed (note 3 to Amendment 15, point 66) is
+said as done, "The rest, X, was not placed as an order and was not charged"; one whose rest waits says at which price.
+Where the entry does not come in that second the general sentence stays.
+
+## P28. Passing lines (toasts) are made from the events the page already has
+
+"Your order was filled" is worked out from the order's own figures moving (its `claimable + taken` grew by a
+`levelChanged` of somebody's trade): the standard sends a maker no personal event on a fill, and none is asked. A
+settling by the exchange (the same sum, moved from one to the other) is no news. A cancel, a deposit and a withdrawal
+are the account's own `activity` entries.
+
+## P29. The history over every market from a build WITHOUT R3 has no sure order within a second
+
+Such a build is asked `history` of market 0 and of each market in turn (at most 8 markets: the newest 20 entries of
+each); the lists are put together by `time`. Entries of one second of two markets may stand either way (they have no
+block and no key: G7). With R3 and R2 the list is the service's own, newest first, with each entry's block.

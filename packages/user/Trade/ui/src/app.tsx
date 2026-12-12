@@ -18,9 +18,7 @@ import { ActivityPanel, OrderTicket, OrdersPanel } from "@/components/tickets";
 import { Footer, Toasts } from "@/components/toasts";
 import { AccountDialog, AccountView, MarketsView } from "@/components/views";
 import { type Trade, useStorePart, useTrade } from "@/hooks/use-trade";
-import { amountWords } from "@/lib/num";
 import type { TradePlugin } from "@/lib/plugin";
-import { leaveGets, poolOf, shareWords } from "@/lib/pool";
 
 import "./trade.css";
 
@@ -63,7 +61,7 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
     // here after its question about the transfers of an addition to market N's pool.)
     const [pool, setPool] = useState<{ market: number; tab: "add" | "out" }>(() => ({ market: Number(new URLSearchParams(location.search).get("pool")) || 0, tab: "add" }));
     // The market this person opened a moment ago: said in a line over its view.
-    const [created, setCreated] = useState(0);
+    const [created, setCreated] = useState<{ market: number; put: string }>({ market: 0, put: "" });
     const [picked, setPicked] = useState<{ m: number; x: number; n: number } | null>(null);
     const onPick = useCallback((m: number, x: number) => setPicked((p) => ({ m, x, n: (p?.n ?? 0) + 1 })), []);
     const setView = useCallback((next: View) => {
@@ -96,20 +94,15 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
     const openFunds = useCallback((token?: number) => (setPool((p) => ({ ...p, market: 0 })), setFunds({ open: true, token })), []);
     const openPool = useCallback((market: number, tab: "add" | "out" = "add") => setPool({ market, tab }), []);
     const onCreated = useCallback(
-        (market: number) => {
-            setCreated(market);
+        (market: number, put: string) => {
+            setCreated({ market, put });
             openMarket(market);
         },
         [openMarket],
     );
-    const made = created !== 0 && created === store.marketId ? store.market() : undefined;
-    const madeWords = () => {
-        if (!made) return "";
-        const [tb, tq] = [store.tokens.get(made.base), store.tokens.get(made.quote)];
-        const mine = BigInt(store.shares.get(made.id) ?? "0");
-        const worth = leaveGets(poolOf(made), mine);
-        return `Your market ${marketName(store, made.id)} is open. You provided ${shareWords(mine, BigInt(made.shares))} of its pool: ${amountWords(`${worth.base}`, tb?.precision ?? 0)} ${tb?.label ?? ""} and ${amountWords(`${worth.quote}`, tq?.precision ?? 0)} ${tq?.label ?? ""}.`;
-    };
+    const made = created.market !== 0 && created.market === store.marketId ? store.market() : undefined;
+    // (What the person did, as it was done: the whole pool was theirs. What the share is NOW is in the strip.)
+    const madeWords = () => (made ? `Your market ${marketName(store, made.id)} is open. You provided 100% of its pool: ${created.put}.` : "");
 
     return (
         <div className="trade-page">
