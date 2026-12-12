@@ -396,10 +396,11 @@ impl ApiHandler for Trade {
         if id == 0 {
             return Ok(with(|s| Entered { block: s.state.head, markets: Vec::new(), ..Entered::default() }));
         }
+        let timed = query::asks_time();
         let (first, block) = match read(query::market(id)).await {
             Ok(read) => read,
             // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
-            Err(_) if query::without_time() => read(query::market(id)).await?,
+            Err(_) if timed && query::without_time(timed) => read(query::market(id)).await?,
             Err(refused) => return Err(refused),
         };
         let (second, asks_block) = read(query::levels(id, 1, "")).await?;
@@ -484,9 +485,10 @@ impl ApiHandler for Trade {
                 Err(refused) => Err(refused),
             }
         };
+        let timed = newest && query::asks_time();
         let asked = match ask().await {
             // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
-            Err(refused) if newest && !refused.to_string().contains("bad interval") && query::without_time() => ask().await,
+            Err(refused) if timed && !refused.to_string().contains("bad interval") && query::without_time(timed) => ask().await,
             other => other,
         };
         let (data, block) = match asked {
@@ -523,10 +525,12 @@ impl ApiHandler for Trade {
         own_view_only()?;
         let user = signed_in()?;
         start();
+        let open = query::ORDER_OPEN.with(|o| o.get());
         let (data, block) = match read(query::own(&user, market)).await {
             Ok(read) => read,
-            // A build from before Amendment 7 has no `open` in an order: asked once more without it.
-            Err(_) if query::ORDER_OPEN.with(|o| o.replace(false)) => read(query::own(&user, market)).await?,
+            // A build from before Amendment 7 has no `open` in an order: asked once more without it (also
+            // when another call on its way was refused first and turned the asking off).
+            Err(_) if open && { query::ORDER_OPEN.with(|o| o.set(false)); true } => read(query::own(&user, market)).await?,
             Err(refused) => return Err(refused),
         };
         let me = &data["me"];
@@ -591,10 +595,11 @@ impl ApiHandler for Trade {
     async fn history(&self, market: u32, after: String) -> Result<History> {
         own_view_only()?;
         let user = signed_in()?;
+        let timed = query::asks_time();
         let (data, block) = match read(query::history(&user, market, &after)).await {
             Ok(read) => read,
             // A build from before Amendment 12 has no `time` in an entry: asked once more without it.
-            Err(_) if query::without_time() => read(query::history(&user, market, &after)).await?,
+            Err(_) if timed && query::without_time(timed) => read(query::history(&user, market, &after)).await?,
             Err(refused) => return Err(refused),
         };
         let (nodes, more, cursor) = query::connection(&data["me"]["history"]);

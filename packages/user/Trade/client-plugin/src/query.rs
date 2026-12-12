@@ -48,10 +48,20 @@ fn activity_fields() -> String {
     if ENTRY_TIME.with(|t| t.get()) { format!("{ACTIVITY_BEFORE_D1} time") } else { ACTIVITY_BEFORE_D1.to_string() }
 }
 
-/// After a refusal of a text that asked an entry's `time`: whether it is
-/// to be asked ONCE more without it (true the first time only).
-pub fn without_time() -> bool {
-    ENTRY_TIME.with(|t| t.replace(false))
+/// Whether the texts made now ask an entry's `time`. Read BEFORE a text
+/// is made: a refusal of that text is then asked once more without it
+/// ([`without_time`]), also when another call, on its way at the same
+/// time, was refused first and has already turned the asking off.
+pub fn asks_time() -> bool {
+    ENTRY_TIME.with(|t| t.get())
+}
+
+/// After a refusal of a text that asked an entry's `time` (`asked`: what
+/// [`asks_time`] said before the text was made): from now on it is not
+/// asked, and the text is to be sent ONCE more, without it.
+pub fn without_time(asked: bool) -> bool {
+    ENTRY_TIME.with(|t| t.set(false));
+    asked
 }
 
 fn after(cursor: &str) -> String {
