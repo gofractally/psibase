@@ -58,6 +58,13 @@ squares a large `n`.
 - The numbers 12, 256 and 136 are in the code of the node. No row of the
   chain holds them and no action changes them. A chain that needs other
   numbers needs another node.
+- A config row with `storageRowOverhead` or `storageMinObject` set (the two
+  optional members the row had at its end before gofractally/psibase#2509)
+  is refused where it is written, by a service or in a state delta, with
+  `ConfigRow has invalid format`; where such a row is already stored the two
+  members are skipped and the rest of the row is read as before, so the
+  curve is for fresh chains only and nothing is migrated (Rust
+  `rust/node/psinode-native/src/native_functions.rs`, `config_row_tests`).
 
 The function is one function of two lengths, `storage_cost(key_len,
 value_len)` (Rust: `psibase::storage_cost`). The node calls it for every
