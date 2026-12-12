@@ -1,0 +1,37 @@
+# Every source file of the crates that are compiled INTO a service (or that
+# write code into one: the proc-macro crates) in which CARGO_MANIFEST_DIR
+# appears, with the number of lines it appears on, and why that is harmless.
+# rs-reproducible-wasm (reproducible-wasm.sh) fails when the tree differs
+# from this list: a new file, or another count in a listed one.
+#
+# Why it matters: `env!("CARGO_MANIFEST_DIR")` puts the crate's ABSOLUTE
+# directory into the compiled code as a string. No --remap-path-prefix
+# reaches it (it is not a path rustc wrote), so a service that holds one
+# differs from one checkout to the next (gofractally/psibase#2518). The
+# same goes for a proc-macro that reads the variable while it expands and
+# writes the value into its output.
+#
+# The scope is the `src` directories of rust/psibase, rust/psibase_names,
+# rust/psibase_service, rust/psibase_macros and external/psio/rust. Tests
+# under `tests/` are not part of a service and are not listed.
+#
+# Format: <lines>:<file>, after the reason.
+
+# Three unit tests read a test vector file (doc/consensus/vectors/...). All
+# three are inside `#[cfg(test)] mod tests` (from line 659 to the end of the
+# file), which is not compiled into a service.
+3:rust/psibase/src/block_id.rs
+
+# `component_name!()`, a proc-macro: reads the crate's Cargo.toml while it
+# expands and writes out only the component's NAME from it
+# ([package.metadata.component] package), never the directory.
+1:rust/psibase_macros/psibase-macros-derive/src/component_name_macro.rs
+
+# `pql_query!`, a proc-macro: one line is documentation. The other finds the
+# schema file relative to the crate. It writes the absolute path into its
+# output, but only as the argument of an `include_bytes!` bound to `const _`
+# (so that cargo rebuilds when the schema changes): the FILE'S BYTES are
+# what the compiler sees, the constant is unused, and neither the path nor
+# the bytes are in the module. Its error messages name the path, at compile
+# time only.
+2:external/psio/rust/psio-pql-macros/src/lib.rs
