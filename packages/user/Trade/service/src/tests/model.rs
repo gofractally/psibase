@@ -59,21 +59,31 @@ impl Big {
         self.0[n / 64] >> (n % 64) & 1 == 1
     }
     pub fn shl(self, n: u32) -> Big {
-        let mut out = Big([0; 5]);
-        for i in 0..320usize {
-            if i + (n as usize) < 320 && self.bit(i) {
-                let at = i + n as usize;
-                out.0[at / 64] |= 1 << (at % 64);
+        let (words, bits) = ((n / 64) as usize, n % 64);
+        let mut out = [0u64; 5];
+        for i in (words..5).rev() {
+            let from = i - words;
+            out[i] = self.0[from] << bits;
+            if bits > 0 && from > 0 {
+                out[i] |= self.0[from - 1] >> (64 - bits);
             }
         }
-        out
+        Big(out)
     }
-    /// (quotient, remainder)
+    fn top_bit(self) -> usize {
+        for i in (0..5).rev() {
+            if self.0[i] != 0 {
+                return i * 64 + 64 - self.0[i].leading_zeros() as usize;
+            }
+        }
+        0
+    }
+    /// (quotient, remainder), by long division a bit at a time from the dividend's top bit.
     pub fn div(self, d: Big) -> (Big, Big) {
         assert!(d != Big::of(0));
         let mut q = Big([0; 5]);
         let mut r = Big([0; 5]);
-        for i in (0..320usize).rev() {
+        for i in (0..self.top_bit()).rev() {
             r = r.shl(1);
             if self.bit(i) {
                 r.0[0] |= 1;
@@ -232,6 +242,20 @@ impl Market {
             // quote_ceil(X + dx, B) <= Y - dy, with X + dx as wide as it is
             Some(b) => xn.mul(value(b)).ceil_div(Big::of(1 << 64)) <= rest,
         }
+    }
+}
+
+/// The pool leg of the text, by bisection: for the test of the service's own search.
+pub fn pool_leg(x: u64, y: u64, left: u64, bound: Option<Px>, buy: bool) -> u64 {
+    let m = Market { x, y, ..Default::default() };
+    if buy {
+        let most = left.min(x - MIN_POOL);
+        match bound {
+            None => most,
+            Some(b) => bisect(most, |dx| m.buy_fits(dx, b)),
+        }
+    } else {
+        bisect(left.min(u64::MAX - x), |dx| m.sell_fits(dx, bound))
     }
 }
 

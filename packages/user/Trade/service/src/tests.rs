@@ -1251,3 +1251,42 @@ fn a_sell_leg_that_would_pay_nothing_is_not_made(chain: psibase::Chain) -> Resul
     w.audit_lists("the sells");
     Ok(())
 }
+
+/// The service finds a pool leg by false position; the text's own
+/// condition, bisected in wide numbers, gives the same leg: pools of
+/// every size, prices near the pool's and anywhere on the grid, amounts
+/// small and vast, with and without a bound. (30,000 pools, a buy and a
+/// sell each.)
+#[test]
+fn the_pool_leg_is_the_largest_that_fits() {
+    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    let mut bounded = 0;
+    for case in 0..30_000 {
+        let size = |rng: &mut Rng| {
+            let bits = 20 + rng.below(43);
+            model::MIN_POOL + rng.below(1 << bits)
+        };
+        let (x, y) = (size(&mut rng), size(&mut rng));
+        let left = match rng.below(4) {
+            0 => 1 + rng.below(1000),
+            1 => 1 + rng.below(x / 50 + 1),
+            2 => 1 + rng.below(x),
+            _ => rng.next() | 1,
+        };
+        let bound = match rng.below(8) {
+            0 => None,
+            1 => Some((512 + rng.below(512) as u16, rng.below(129) as i8 - 64)),
+            _ => Some(near(x, y, rng.below(81) as i32 - 40)),
+        };
+        let price = bound.map(|(m, x)| crate::math::Price { m, x });
+        for buy in [true, false] {
+            let got = if buy { crate::math::buy_pool_leg(x, y, left, price) } else { crate::math::sell_pool_leg(x, y, left, price) };
+            let want = model::pool_leg(x, y, left, bound, buy);
+            assert_eq!(got, want, "case {case}: x {x} y {y} left {left} bound {bound:?} buy {buy}");
+            if want > 0 && want < left.min(x - model::MIN_POOL) {
+                bounded += 1;
+            }
+        }
+    }
+    assert!(bounded > 5_000, "only {bounded} legs were cut by their bound");
+}

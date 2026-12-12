@@ -205,21 +205,71 @@ pub fn acc_step(paid: u64, total: u128) -> u128 {
     ((paid as u128) << 64) / total
 }
 
-/// The largest `v` in `0..=hi` for which `ok(v)` holds, `ok` being true up
-/// to some point and false after it; 0 when it holds nowhere (`ok(0)` is
-/// not asked).
-fn largest(hi: u64, ok: impl Fn(u64) -> bool) -> u64 {
-    if hi == 0 || ok(hi) {
+/// `a - b`, held to what a signed 128-bit number can say.
+fn diff(a: u128, b: u128) -> i128 {
+    const MOST: u128 = i128::MAX as u128;
+    if a >= b {
+        (a - b).min(MOST) as i128
+    } else {
+        -((b - a).min(MOST) as i128)
+    }
+}
+
+/// The largest `v` in `0..=hi` with `room(v) >= 0`, `room` never rising
+/// with `v`; 0 when there is none.
+///
+/// `room` is close to a straight line near where it crosses zero (it is
+/// the pool's curve against a price), so the crossing is looked for where
+/// the line through the two ends puts it (false position, with the stale
+/// end's weight halved when the same end moves twice), and after 16 such
+/// steps by halving, which bounds the work whatever `room` is. The answer
+/// is exact either way: the loop ends with `room(lo) >= 0 > room(lo + 1)`.
+/// A pool leg is found in about 4 to 6 evaluations of `room` instead of
+/// one for each bit of the amount.
+fn largest(hi: u64, room: impl Fn(u64) -> i128) -> u64 {
+    if hi == 0 {
+        return 0;
+    }
+    let mut above = room(hi);
+    if above >= 0 {
         return hi;
     }
-    // ok(lo) holds or lo = 0; ok(hi) does not.
+    let mut below = room(0);
+    if below < 0 {
+        return 0;
+    }
     let (mut lo, mut hi) = (0u64, hi);
+    let mut moved = 0i8;
+    let mut guesses = 0;
     while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if ok(mid) {
+        let span = hi - lo;
+        let mid = if guesses < 16 {
+            guesses += 1;
+            // lo + span * below / (below - above), on 64 bits of each.
+            let (mut a, mut d) = (below as u128, below as u128 + above.unsigned_abs());
+            let wide = 64u32.saturating_sub(d.leading_zeros());
+            a >>= wide;
+            d >>= wide;
+            let step = (span as u128 * a / d.max(1)) as u64;
+            lo + step.clamp(1, span - 1)
+        } else {
+            lo + span / 2
+        };
+        let at = room(mid);
+        if at >= 0 {
             lo = mid;
+            below = at;
+            if moved == 1 {
+                above = (above / 2).min(-1);
+            }
+            moved = 1;
         } else {
             hi = mid;
+            above = at;
+            if moved == -1 {
+                below /= 2;
+            }
+            moved = -1;
         }
     }
     lo
@@ -230,9 +280,10 @@ pub fn buy_cost(x: u64, y: u64, dx: u64) -> u128 {
     mul_div_ceil64(y, dx, x - dx)
 }
 
-/// Whether a buy of `dx >= 1` leaves the pool not dearer than `bound`.
-fn buy_ok(x: u64, y: u64, dx: u64, bound: Price) -> bool {
-    quote_floor_wide(x - dx, bound) >= y as u128 + buy_cost(x, y, dx)
+/// How far a buy of `dx` leaves the pool from being dearer than `bound`:
+/// `quote_floor(x - dx, bound) - (y + cost)`; the leg fits when it is not negative.
+fn buy_room(x: u64, y: u64, dx: u64, bound: Price) -> i128 {
+    diff(quote_floor_wide(x - dx, bound), y as u128 + buy_cost(x, y, dx))
 }
 
 /// The pool leg of a buy: the largest `dx <= left`, `dx <= x - MIN_POOL`,
@@ -241,7 +292,7 @@ pub fn buy_pool_leg(x: u64, y: u64, left: u64, bound: Option<Price>) -> u64 {
     let hi = left.min(x.saturating_sub(MIN_POOL));
     match bound {
         None => hi,
-        Some(b) => largest(hi, |dx| buy_ok(x, y, dx, b)),
+        Some(b) => largest(hi, |dx| buy_room(x, y, dx, b)),
     }
 }
 
@@ -250,19 +301,19 @@ pub fn sell_proceeds(x: u64, y: u64, dx: u64) -> u64 {
     (y as u128 * dx as u128 / (x as u128 + dx as u128)) as u64
 }
 
-fn sell_ok(x: u64, y: u64, dx: u64, bound: Option<Price>) -> bool {
+/// How far a sell of `dx` is from leaving less than `MIN_POOL` of quote
+/// or the pool cheaper than `bound`: the smaller of the two margins.
+fn sell_room(x: u64, y: u64, dx: u64, bound: Option<Price>) -> i128 {
     let rest = y - sell_proceeds(x, y, dx);
-    if rest < MIN_POOL {
-        return false;
-    }
+    let floor = rest as i128 - MIN_POOL as i128;
     match bound {
-        None => true,
+        None => floor,
         Some(b) => {
             let xn = x as u128 + dx as u128;
             if xn > u64::MAX as u128 {
-                return false;
+                return -1;
             }
-            quote_ceil_wide(xn as u64, b) <= rest as u128
+            floor.min(diff(rest as u128, quote_ceil_wide(xn as u64, b)))
         }
     }
 }
@@ -272,17 +323,17 @@ fn sell_ok(x: u64, y: u64, dx: u64, bound: Option<Price>) -> bool {
 pub fn sell_pool_leg(x: u64, y: u64, left: u64, bound: Option<Price>) -> u64 {
     // The reserve cannot pass `u64`.
     let hi = left.min(u64::MAX - x);
-    largest(hi, |dx| sell_ok(x, y, dx, bound))
+    largest(hi, |dx| sell_room(x, y, dx, bound))
 }
 
 /// Amendment 1, A2: a bid at `p` crosses the pool when a buy of one atom
 /// bounded by `p` is possible.
 pub fn bid_crosses_pool(x: u64, y: u64, p: Price) -> bool {
-    x - 1 >= MIN_POOL && buy_ok(x, y, 1, p)
+    x - 1 >= MIN_POOL && buy_room(x, y, 1, p) >= 0
 }
 
 /// An ask at `p` crosses the pool when a sell of one atom bounded by `p`
 /// is possible.
 pub fn ask_crosses_pool(x: u64, y: u64, p: Price) -> bool {
-    x < u64::MAX && sell_ok(x, y, 1, Some(p))
+    x < u64::MAX && sell_room(x, y, 1, Some(p)) >= 0
 }

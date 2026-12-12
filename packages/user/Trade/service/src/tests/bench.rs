@@ -194,6 +194,8 @@ fn throughput(orders: usize, chain: Chain) {
     let w = book(chain, orders);
     let [alice, bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
     let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    // The measured actions are put 100 to a block (a block may emit 8,192
+    // UI events: about 1,600 takes of the pool, or 200 takes of 16 levels).
     const PER_BLOCK: usize = 100;
     let n = 10_000;
 
@@ -205,19 +207,20 @@ fn throughput(orders: usize, chain: Chain) {
     let idle = spread(&mut idle).1;
 
     // TAKE, THE POOL ALONE: buys and sells of 100,000 base in turn (0.00001% of the pool).
-    let mut stat = Stat::default();
+    let mut sides = [Stat::default(), Stat::default()];
     let mut ends = Vec::new();
     let mut events = 0;
-    for i in 0..n + 200 {
-        let _ = timed!(stat, i >= 200, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
+    for i in 0..2 * n + 200 {
+        let _ = timed!(sides[i % 2], i >= 200, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
         if i % PER_BLOCK == PER_BLOCK - 1 {
             let (took, count) = finish(&w);
             ends.push(took);
             events = count;
         }
     }
-    stat.report(orders, "take pool only");
-    println!("BENCH book {orders:>6} | take pool only: {PER_BLOCK} takes a block, {events} UI events a block ({} a take), block end median {:.1} us (an idle block's: {:.1} us)", events / PER_BLOCK, spread(&mut ends).1 as f64 / 1000.0, idle as f64 / 1000.0);
+    sides[0].report(orders, "take BUY pool alone");
+    sides[1].report(orders, "take SELL pool alone");
+    println!("BENCH book {orders:>6} | take pool alone: {PER_BLOCK} takes a block, {events} UI events a block ({} a take), block end median {:.1} us (an idle block's: {:.1} us)", events / PER_BLOCK, spread(&mut ends).1 as f64 / 1000.0, idle as f64 / 1000.0);
     // THE INDEX SERVICE'S WORK is done when the block is finished: blocks
     // of 1,000 takes (1,000 index requests, each two rows) against blocks
     // with no transaction.
@@ -248,15 +251,16 @@ fn throughput(orders: usize, chain: Chain) {
 
     // TAKE THROUGH k LEVELS: k asks of 10,000 on the k grid prices above
     // the pool (placed, not measured), one buy through all of them
-    // (measured: k pool legs and k level legs); then the same downward
-    // with bids and a sell, which brings the pool back.
-    for (k, n) in [(1usize, 10_000usize), (4, 5_000), (16, 2_000)] {
-        let mut stat = Stat::default();
-        let mut legs = 0u64;
+    // (measured: a pool leg up to each level and the level's leg, 2k legs);
+    // then the same downward with bids and a sell, which brings the pool
+    // back. BUY and SELL are kept apart. 16 levels are 32 legs, the most a
+    // take makes: with 20 offered the take is cut by MAX_LEGS at 16.
+    for (k, n) in [(1usize, 10_000usize), (4, 5_000), (16, 2_000), (20, 2_000)] {
+        let mut stats = [Stat::default(), Stat::default()];
+        let mut taken = [0u64; 2];
         for i in 0..n + 20 {
             let side = (i % 2) as u8;
             let (x, y) = pool(&w);
-            let mut total = 0u64;
             let mut last = (0, 0);
             let mut made = Vec::new();
             for step in 1..=k as i32 {
@@ -264,21 +268,22 @@ fn throughput(orders: usize, chain: Chain) {
                 // A bid offers quote: what buys about 10,000 base.
                 let amount = if side == 0 { 10_000 } else { crate::math::quote_ceil(10_000, crate::math::Price { m: p.0, x: p.1 }).unwrap() };
                 made.push(trade(alice).place(1, side ^ 1, p.0, p.1, amount).get().unwrap());
-                total += 10_000;
                 last = p;
             }
-            let _ = finish(&w);
-            // Enough to pass the last level; the limit stops it there.
-            let r = timed!(stat, i >= 20, trade(dave).take(1, side, total + POOL_X / 20, Some(Price { m: last.0, x: last.1 }), false));
-            legs = legs.max(r.get().unwrap().base);
             finish(&w);
-            // The makers take their proceeds (not measured), so the book does not grow.
+            // More than all of them: the limit (the last level's price) or MAX_LEGS stops it.
+            let r = timed!(stats[side as usize], i >= 20, trade(dave).take(1, side, POOL_X / 20, Some(Price { m: last.0, x: last.1 }), false));
+            taken[side as usize] = r.get().unwrap().base;
+            finish(&w);
+            // The maker takes everything back (not measured), so the book does not grow.
             for id in made {
-                let _ = trade(alice).claim(id).get();
+                trade(alice).cancel(id).get().unwrap();
             }
         }
-        let _ = legs;
-        stat.report(orders, &format!("take through {k} levels"));
+        let name = if k == 20 { "20 levels, cut at 32 legs".to_string() } else { format!("{k} levels ({} legs)", 2 * k) };
+        stats[0].report(orders, &format!("take BUY {name}"));
+        stats[1].report(orders, &format!("take SELL {name}"));
+        let _ = taken;
     }
 
     // PLACE: orders joining the levels of the book; CANCEL: the same orders.
@@ -411,7 +416,7 @@ fn throughput(orders: usize, chain: Chain) {
 }
 
 #[psibase::test_case(packages("Tokens", "Trade"))]
-fn bench_throughput_book_10(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn bench_throughput_book_10_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
     if enabled() {
         throughput(10, chain);
     }
@@ -419,7 +424,7 @@ fn bench_throughput_book_10(chain: psibase::Chain) -> Result<(), psibase::Error>
 }
 
 #[psibase::test_case(packages("Tokens", "Trade"))]
-fn bench_throughput_book_1000(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn bench_throughput_book_1000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
     if enabled() {
         throughput(1_000, chain);
     }
@@ -427,7 +432,7 @@ fn bench_throughput_book_1000(chain: psibase::Chain) -> Result<(), psibase::Erro
 }
 
 #[psibase::test_case(packages("Tokens", "Trade"))]
-fn bench_throughput_book_100000(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn bench_throughput_book_100000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
     if enabled() {
         throughput(100_000, chain);
     }
@@ -468,5 +473,163 @@ fn bench_probe(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let t = Instant::now();
     w.chain.start_block();
     println!("BENCH block finish {:?}", t.elapsed());
+    Ok(())
+}
+
+/// What each action writes, on a small state: rows, bytes, what storage
+/// bills, the UI events, and the index request.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_rows_and_events(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let mut w = funded(chain, 2, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    let (base, quote) = (w.tokens[0], w.tokens[1]);
+    w.create(carol, base, quote, 1_000_000_000, 100_000_000_000).unwrap();
+    w.events();
+    macro_rules! see {
+        ($name:expr, $act:expr) => {{
+            let before = rows_of_trade(&w.chain);
+            let out = $act;
+            let after = rows_of_trade(&w.chain);
+            let events = w.events();
+            let bytes: usize = w.model.events.iter().map(|e| match e.split(' ').next().unwrap() {
+                "traded" => 42, "activity" => 58, "marketCreated" => 13, "poolChanged" => 45, "levelChanged" => 54, "balanceChanged" => 21, "orderChanged" => 70, _ => 21,
+            }).sum();
+            println!("BENCH rows | {:<34} | {} | UI events {} ({} bytes of data)", $name, row_change(&before, &after), events.len(), bytes);
+            out
+        }};
+    }
+    w.set_aside(alice, base, 1000);
+    see!("deposit (a token held already)", { Wrapper::push_from(&w.chain, alice).deposit(base, 1000).get().unwrap(); w.model.deposit(alice.value, base, 1000).unwrap() });
+    see!("withdraw", w.withdraw(alice, base, 1000).unwrap());
+    see!("create", w.create(alice, base, quote, 1_000_000, 100_000_000).unwrap());
+    see!("join", w.join(bob, 1, 1_000_000).unwrap());
+    see!("leave (part)", w.leave(bob, 1, 400_000).unwrap());
+    see!("leave (all: the share row goes)", w.leave(bob, 1, 600_000).unwrap());
+    let p = near(1_000_000_000, 100_000_000_000, 2);
+    let a = see!("place (opens a level)", w.place(alice, 1, 1, p, 300_000_000).unwrap());
+    let b = see!("place (joins a level)", w.place(bob, 1, 1, p, 300_000_000).unwrap());
+    see!("take pool alone (buy)", w.take(carol, 1, 0, 1_000, None, false).unwrap());
+    see!("take pool alone (sell)", w.take(carol, 1, 1, 1_000, None, false).unwrap());
+    see!("take: pool leg + part of a level", w.take(carol, 1, 0, 2_100_000, Some(p), false).unwrap());
+    see!("claim (order stays)", w.claim(alice, a).unwrap());
+    see!("cancel (order of an open level)", w.cancel(bob, b).unwrap());
+    see!("take: buys the level out", w.take(carol, 1, 0, 400_000_000, Some(p), false).unwrap());
+    see!("claim (closed level, last order)", w.claim(alice, a).unwrap());
+    let q = near(1_000_000_000, 100_000_000_000, -6);
+    see!("take with rest (no leg, rests a bid)", w.take(carol, 1, 0, 50_000, Some(q), true).unwrap());
+    println!("BENCH rows | (a row that is rewritten with the same size shows as no change of bytes: the market row in every take, join and leave; the level row in a fill; the order row in a claim; the counter row in a place)");
+    println!("BENCH rows | index request: no key; value 57 bytes (70 for a take that traded); gas stated {}", crate::index::GAS);
+    Ok(())
+}
+
+/// The time and the size of every query of section 4, at pages of 10
+/// and of 100, as pql and as GraphQL text, against a book.
+fn queries(orders: usize, chain: Chain) {
+    let mut w = book(chain, orders);
+    let [alice, _bob, carol, _dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let issuer = w.issuer;
+    // 120 markets (alice's, with a share in each), 110 tokens on the issuer's balance, 300 trades, carol's history.
+    for _ in 0..119 {
+        Wrapper::push_from(&w.chain, alice).create(w.tokens[0], w.tokens[1], 1_000_000, 100_000_000).get().unwrap();
+    }
+    let t = Tokens::push_from(&w.chain, issuer);
+    for _ in 0..110 {
+        let id = t.create(Precision::new(4).unwrap(), u64::MAX.into()).get().unwrap();
+        t.mint(id, 1_000_000u64.into(), memo()).get().unwrap();
+        w.set_aside(issuer, id, 1_000);
+        Wrapper::push_from(&w.chain, issuer).deposit(id, 1_000).get().unwrap();
+    }
+    for i in 0..300 {
+        Wrapper::push_from(&w.chain, carol).take(1, (i % 2) as u8, 100_000, None, false).get().unwrap();
+        if i % 100 == 99 {
+            w.chain.start_block();
+        }
+    }
+    w.chain.start_block();
+    w.chain.start_block();
+    let users = [("alice", w.login(alice)), ("carol", w.login(carol)), ("mint", w.chain.login(issuer, TRADE).unwrap())];
+    let login = |name: &str| users.iter().find(|(n, _)| *n == name).map(|(_, l)| l.clone()).unwrap_or_default();
+    let list = |root: &str, call: &str, fields: &str, size: usize| {
+        let args = if call.contains('(') { format!("{}, first: {size})", call.trim_end_matches(')')) } else { format!("{call}(first: {size})") };
+        format!("query {{ {root} {{ {args} {{ edges {{ cursor node {{ {fields} }} }} pageInfo {{ hasNextPage endCursor }} }} }} }}")
+    };
+    let mut cases: Vec<(String, String, String)> = Vec::new(); // name, who, query
+    cases.push(("market(id)".into(), "".into(), "query { public { market(id: 1) { id base quote poolBase poolQuote shares feeBase feeQuote } } }".into()));
+    for size in [10, 100] {
+        cases.push((format!("markets x{size}"), "".into(), list("public", "markets", "id base quote poolBase poolQuote shares feeBase feeQuote", size)));
+        cases.push((format!("levels x{size}"), "".into(), list("public", "levels(market: 1, side: 1)", "m x generation remaining shares acc", size)));
+        cases.push((format!("trades x{size}"), "".into(), list("public", "trades(market: 1)", "market side base quote fee poolBase legs", size)));
+        cases.push((format!("balances x{size}"), "mint".into(), list("me(user: \"mint\")", "balances", "token amount", size)));
+        cases.push((format!("orders x{size}"), "alice".into(), list("me(user: \"alice\")", "orders(market: 1)", "id market side m x generation shares acc0 taken remaining claimable open", size)));
+        cases.push((format!("poolShares x{size}"), "alice".into(), list("me(user: \"alice\")", "poolShares", "market shares", size)));
+        cases.push((format!("history x{size}"), "carol".into(), list("me(user: \"carol\")", "history(market: 1)", "account market kind token amount base quote fee order", size)));
+    }
+    let handlers = psibase::schema_handlers();
+    for (name, who, q) in cases {
+        let login = login(&who);
+        // The compiled query, caught on its way to the door; the JSON the client writes of the answer.
+        let body = std::cell::RefCell::new(Vec::new());
+        let json = psio::graphql::Client::plain_json()
+            .graphql::<String>(&q, &psio::graphql::Variables::new(), Some(&handlers), |post| {
+                if let psio::graphql::Post::Query(b) = &post {
+                    *body.borrow_mut() = b.to_vec();
+                }
+                door(&w.chain, &login, post)
+            })
+            .unwrap();
+        let rows = json.matches("\"cursor\"").count();
+        let body = body.into_inner();
+        let (mut pql, mut text) = (Vec::new(), Vec::new());
+        let (mut pql_bytes, mut text_bytes) = (0, 0);
+        for i in 0..220 {
+            let t = Instant::now();
+            let reply = w.chain.post_auth(TRADE, "/pql", HttpBody { contentType: "application/octet-stream".into(), body: body.clone().into() }, &login).unwrap();
+            let took = t.elapsed().as_nanos() as u64;
+            assert_eq!(reply.status, 200);
+            pql_bytes = reply.body.len();
+            let t = Instant::now();
+            let reply = w.chain.post_auth(TRADE, "/graphql", HttpBody::graphql(&q), &login).unwrap();
+            let took_text = t.elapsed().as_nanos() as u64;
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            text_bytes = reply.body.len();
+            if i >= 20 {
+                pql.push(took);
+                text.push(took_text);
+            }
+        }
+        let (pm, pmed, p99) = spread(&mut pql);
+        let (tm, tmed, t99) = spread(&mut text);
+        let us = |v: u64| v as f64 / 1000.0;
+        println!(
+            "BENCH query book {orders:>6} | {name:<15} | rows {rows:>3} | pql us mean {:>7.1} med {:>7.1} p99 {:>7.1}, request {} bytes, answer {pql_bytes} bytes | GraphQL text us mean {:>7.1} med {:>7.1} p99 {:>7.1}, answer {text_bytes} bytes",
+            us(pm), us(pmed), us(p99), body.len(), us(tm), us(tmed), us(t99)
+        );
+    }
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_queries_book_10_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        queries(10, chain);
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_queries_book_1000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        queries(1_000, chain);
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_queries_book_100000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        queries(100_000, chain);
+    }
     Ok(())
 }
