@@ -71,7 +71,13 @@ const MarketPicker = ({ trade }: { trade: Trade }) => {
 
 const TABS = ["Orders", "Funds", "Pool", "History"] as const;
 
-export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: ReactNode; signIn: () => void }) => {
+/**
+ * `ownTab`: this page is the top of its own tab (common-lib `ownsTab`). False in a frame of the dock
+ * (`home.<network>`), where the dock's bar names the app and the account and the rounds of the account are the
+ * dock's (Supervisor/DOCK-APPS.md, sections 3 and 10): the page then draws NO header and no sign-in control of its
+ * own; its first line is which market is shown.
+ */
+export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePlugin; chrome: ReactNode; signIn: () => void; ownTab?: boolean }) => {
     const trade = useTrade(plugin);
     useStorePart(trade.store, (d) => d.markets && d.pool);
     // (`/?funds=back`: the wallet led back here after its question; the deposit ticket is where the person left it.)
@@ -84,12 +90,20 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
 
     return (
         <div className="trade-page">
-            <header className="trade-header">
-                <h1>Trade</h1>
-                <MarketPicker trade={trade} />
-                <span className="trade-grow" />
-                {chrome}
-            </header>
+            {ownTab ? (
+                <header className="trade-header" id="own-header">
+                    <h1>Trade</h1>
+                    <MarketPicker trade={trade} />
+                    <span className="trade-grow" />
+                    {chrome}
+                </header>
+            ) : (
+                store.marketId !== 0 && (
+                    <div className="trade-first" id="first-line">
+                        <MarketPicker trade={trade} />
+                    </div>
+                )
+            )}
 
             {trade.status !== "live" && trade.status !== "starting" && (
                 <p className="trade-stale" id="stale" role="status">
@@ -108,10 +122,12 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
                     <h2>No market yet</h2>
                     {trade.user ? (
                         <NewMarket trade={trade} />
-                    ) : (
+                    ) : ownTab ? (
                         <button type="button" className="trade-button" onClick={signIn}>
                             Sign in to open one
                         </button>
+                    ) : (
+                        <p className="trade-line">Sign in at the top right to open one.</p>
                     )}
                     {trade.user && <FundsPanel trade={trade} />}
                 </section>
@@ -188,10 +204,19 @@ export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: R
                         ) : (
                             <section className="trade-card" id="signed-out">
                                 <h2>Buy, sell, or earn fees in the pool.</h2>
-                                <p className="trade-line">Anyone can watch. Sign in to trade.</p>
-                                <button type="button" id="sign-in" className="trade-button" onClick={signIn}>
-                                    Sign in
-                                </button>
+                                {ownTab ? (
+                                    <>
+                                        <p className="trade-line">Anyone can watch. Sign in to trade.</p>
+                                        <button type="button" id="sign-in" className="trade-button" onClick={signIn}>
+                                            Sign in
+                                        </button>
+                                    </>
+                                ) : (
+                                    // (In the dock signing in is the dock's: the bar's top right. No control of the page's own.)
+                                    <p className="trade-line" id="sign-in-where">
+                                        Anyone can watch. To trade, sign in at the top right.
+                                    </p>
+                                )}
                             </section>
                         )}
                     </div>

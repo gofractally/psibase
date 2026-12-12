@@ -3,7 +3,7 @@
 // the supervisor's frame.)
 import { QueryClientProvider } from "@tanstack/react-query";
 
-import { clientPlugin } from "@psibase/common-lib";
+import { clientPlugin, ownsTab } from "@psibase/common-lib";
 
 import type { Events, Methods, TradePlugin } from "@/lib/plugin";
 
@@ -20,7 +20,10 @@ const plugin = clientPlugin<Methods, Events>() as unknown as TradePlugin;
 
 const Signed = () => {
     const { mutate: signIn } = useConnectAccount();
-    return <App plugin={plugin} chrome={<AccountMenu />} signIn={() => signIn()} />;
+    // (Whether this page is the top of its tab is the browser's word, never a message's. In the dock the account
+    // menu is not mounted at all: it watches this host's own session, which the dock does not use.)
+    const ownTab = ownsTab();
+    return <App plugin={plugin} ownTab={ownTab} chrome={ownTab ? <AccountMenu /> : null} signIn={() => signIn()} />;
 };
 
 export const Real = () => (

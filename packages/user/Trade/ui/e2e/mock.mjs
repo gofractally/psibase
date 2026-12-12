@@ -138,6 +138,22 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.close();
 }
 
+// ---- in the dock: no header, no sign-in of its own ---------------------------
+{
+    const visitor = await open("dock");
+    check("in the dock a visitor's page has no header and no sign-in control; it says where to sign in", (await visitor.locator("#own-header").count()) === 0 && (await visitor.locator("#sign-in").count()) === 0 && /top right/.test(await text(visitor, "#sign-in-where")));
+    check("its first line is which market is shown", /PSI \/ USD/.test(await text(visitor, "#first-line")) && (await visitor.locator("h1").count()) === 0);
+    await visitor.close();
+    const page = await open("dock&user=alice", { width: 390, height: 844 });
+    await page.waitForSelector("#ticket");
+    check("in the dock, signed in: the ticket and the charts, no header, no account shown by the page", (await page.locator("#own-header").count()) === 0 && (await page.locator("#mock-user").count()) === 0 && (await page.locator("#depth-chart").count()) === 1);
+    await page.screenshot({ path: `${shots}/mock-dock-phone.png`, fullPage: true });
+    await page.close();
+    const own = await open("user=alice");
+    check("at its own address the header stays, with the account as @name", (await own.locator("#own-header").count()) === 1 && (await text(own, "#mock-user [data-account=alice]")) === "@alice");
+    await own.close();
+}
+
 // ---- signed in: every ticket ----------------------------------------------
 {
     const page = await open("user=alice");

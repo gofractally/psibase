@@ -65,7 +65,7 @@ export abstract class Chart {
             this.colours = null;
             this.mark();
         });
-        themed.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+        themed.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-scheme"] });
         const move = (e: PointerEvent) => {
             const box = canvas.getBoundingClientRect();
             this.pointer = { x: e.clientX - box.left, y: e.clientY - box.top };

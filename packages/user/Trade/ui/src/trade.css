@@ -87,6 +87,34 @@ span.trade-market {
     padding: 0;
     color: var(--t-muted);
 }
+.trade-account {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.95em;
+    font-weight: 600;
+    color: var(--t-fg);
+    white-space: nowrap;
+}
+.trade-account-wrap {
+    white-space: nowrap;
+}
+.trade-account-wrap a {
+    color: inherit;
+    text-decoration: none;
+}
+.trade-account-wrap a:hover {
+    text-decoration: underline;
+}
+.trade-account-you {
+    color: var(--t-muted);
+}
+/* In the dock there is no header: the page's first line is its own places (which market). */
+.trade-first {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+    min-height: 32px;
+}
 .trade-grow {
     flex: 1;
 }

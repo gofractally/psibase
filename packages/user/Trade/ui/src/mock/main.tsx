@@ -1,10 +1,12 @@
 // The page over the mock: `?user=alice` signs in, `?bot` keeps somebody
-// trading, `?theme=dark`, `?levels=N` seeds a deeper book. `window.mock`
+// trading, `?theme=dark`, `?levels=N` seeds a deeper book, `?dock` draws
+// the page as in a frame of the dock (no header, no sign-in of its own). `window.mock`
 // is the mock plugin (its `service` is the mock service) and
 // `window.perf` the measurements (./perf.ts).
 import type { Root } from "react-dom/client";
 
 import { App } from "../app";
+import { AccountName } from "../components/account-name";
 import { frames } from "../lib/chart";
 import { measure, measureCharts } from "./perf";
 import { type MockPlugin, bot, seeded } from "./plugin";
@@ -33,8 +35,8 @@ export const start = (root: Root) => {
     const Chrome = () =>
         plugin.user ? (
             <button type="button" className="trade-link" id="mock-user" onClick={() => plugin.signIn("")}>
-                @{plugin.user}
+                <AccountName name={plugin.user} />
             </button>
         ) : null;
-    root.render(<App plugin={plugin} chrome={<Chrome />} signIn={() => plugin.signIn("alice")} />);
+    root.render(<App plugin={plugin} ownTab={!params.has("dock")} chrome={<Chrome />} signIn={() => plugin.signIn("alice")} />);
 };
