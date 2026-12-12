@@ -114,6 +114,8 @@ const toWif = (pair) => {
 /** A device: a browser profile with its own storage and passkeys. What its frames say is kept. */
 const device = async (label) => {
     const p = await person(label, true);
+    // (No step waits for ever: a press on something that is not there fails in the step's own words.)
+    p.context.setDefaultTimeout(45000);
     p.said = [];
     /** The sequences the transact plugin said it signed with, in order: [sequence, account]. */
     p.signed = [];
@@ -123,7 +125,8 @@ const device = async (label) => {
         const text = m.text();
         p.said.push(`console.${m.type()} ${text.slice(0, 240)}`);
         const signed = /Publishing transaction \(sequence (\d+) of ([a-z0-9-]+)\)/.exec(text);
-        if (signed) p.signed.push([Number(signed[1]), signed[2]]);
+        // (A transaction is made twice for one signing: once to ask the vault for its signature, once to send it. Said once here.)
+        if (signed && p.signed[p.signed.length - 1]?.[0] !== Number(signed[1])) p.signed.push([Number(signed[1]), signed[2]]);
         if (text.includes("signed elsewhere; it is signed again") || text.includes("signed elsewhere; the call is made again")) p.resigned += 1;
     });
     return p;
@@ -279,13 +282,21 @@ await step("5", `device B's push is held while device A sends, twice: B's person
     const held = [];
     let arrived = () => {};
     await b.context.route("**/push_transaction*", async (route) => {
+        // (The browser's own question before a request to another origin is not the push.)
+        if (route.request().method() !== "POST") return route.continue();
         await new Promise((go) => {
             held.push(go);
             arrived();
         });
-        await route.continue();
+        // Sent when it is let go, and the node's answer handed on as it came.
+        const response = await route.fetch();
+        await route.fulfill({ response });
     });
-    const nextHeld = () => new Promise((ok) => (held.length ? ok() : (arrived = ok)));
+    const nextHeld = () =>
+        Promise.race([
+            new Promise((ok) => (held.length ? ok() : (arrived = ok))),
+            new Promise((_, no) => setTimeout(() => no(new Error("device B sent no transaction in 60 s")), 60000)),
+        ]);
     const bi = b.signed.length;
     await fillSend(page, R, "0.0302", "replay walk: superseded");
     await pressSend(page);
