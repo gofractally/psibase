@@ -534,6 +534,29 @@ TEST_CASE("verified data replaces the row and reports only a row that does not v
    CHECK(log.count(storedDataOf(4) + replacedLine) == 1);
    CHECK(log.count(replacedLine) == 1);
    CHECK(log.count(removedLine) == 0);
+
+   // The same under a block that is not on the node's best chain (the
+   // data of a block that ends a change of producers is kept on any
+   // fork): a row there that does not pass the check is reported too.
+   // Here it is another block 5 beside the node's blocks 5 and 6.
+   auto block5 = makeBlock(*f.block4, "b", 5);
+   auto block6 = makeBlock(block5, "b", 5);
+   f.node.send(block5);
+   f.node.send(block6);
+   auto five = makeSibling(block5);
+   f.node.send(five);
+   REQUIRE(chain.get_head_state()->blockId() == block6.id());
+   REQUIRE(chain.get_block_id(5) == block5.id());
+   REQUIRE(chain.get_state(five.id()) != nullptr);
+   const auto ofFive = confirm(5, {"b", "c", "d"});
+   chain.setBlockData(five.id(), confirm(5, {"b"}));
+   chain.setVerifiedBlockData(five.id(), std::vector<char>{ofFive});
+   CHECK(chain.getBlockData(five.id()) == ofFive);
+   CHECK(chain.verifiedBlockData.contains(five.id()));
+   CHECK(chain.blockDataRemoved() == 0);
+   CHECK(chain.blockDataReplaced() == 2);
+   CHECK(log.count(storedDataOf(5) + replacedLine) == 1);
+   CHECK(log.count(replacedLine) == 2);
 }
 
 // The node's own count of a block's commits is data the node verified, and
