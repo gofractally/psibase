@@ -108,7 +108,7 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
    const auto signedBlock = unhex(c["signedBlock"]);
    auto       block       = psio::from_pssz<SignedBlock>(std::span<const char>{signedBlock});
    // BlockMessage is unchanged, to the byte
-   CHECK(frame(BlockMessage{block}) == unhex(c["blockMessage"]));
+   CHECK_THAT(frame(BlockMessage{block}), sameBytesAs(unhex(c["blockMessage"])));
 
    // deflated parts, and the parts as they are: the same block
    for (const char* name : {"frame", "framePlain"})
@@ -116,8 +116,8 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
       INFO(name);
       const auto bytes = unhex(c[name]);
       auto       msg   = unframe<BlockPartsMessage>(bytes);
-      CHECK(frame(msg) == bytes);
-      CHECK(psio::to_pssz(blockOfParts(msg)) == signedBlock);
+      CHECK_THAT(frame(msg), sameBytesAs(bytes));
+      CHECK_THAT(psio::to_pssz(blockOfParts(msg)), sameBytesAs(signedBlock));
       CHECK(msg.signature == block.signature);
       auto        parts = storedParts(msg.block);
       std::size_t said  = parts[0].size + parts[1].size + parts[2].size;
@@ -130,7 +130,8 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
    // This node's own parts of the block: sent, and read back
    {
       BlockPartsMessage msg{.block = toStored(block.block), .signature = block.signature};
-      CHECK(psio::to_pssz(blockOfParts(unframe<BlockPartsMessage>(frame(msg)))) == signedBlock);
+      CHECK_THAT(psio::to_pssz(blockOfParts(unframe<BlockPartsMessage>(frame(msg)))),
+                 sameBytesAs(signedBlock));
       CHECK(msg.block.size() < unframe<BlockPartsMessage>(unhex(c["framePlain"])).block.size());
    }
    // without proofs: the row with its last part 00, the other parts the
@@ -143,7 +144,7 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
       CHECK(!bare.block.proofs.has_value());
       auto expected = block;
       expected.block.proofs.reset();
-      CHECK(psio::to_pssz(bare) == psio::to_pssz(expected));
+      CHECK_THAT(psio::to_pssz(bare), sameBytesAs(psio::to_pssz(expected)));
    }
    // refused, each under its limit and with its reason (W5)
    REQUIRE(c["refused"].Size() == 5);
@@ -241,14 +242,19 @@ TEST_CASE("block parts: a node refuses a block with a record of failed events",
           "[parts][failed-events]")
 {
    TEST_START(logger);
-   const std::string why = "the block's record of failed events does not match its index requests";
    // A record of twelve requests of which three failed; the Rust test's
-   // record of one request that failed; bytes that are no record
+   // record of one request that failed; bytes that are no record. The
+   // block makes no index request, so the first two are not its record;
+   // the third is none at all, which is told as the block starts.
    const std::vector<std::vector<char>> records{
        {0, 12, 0, 0b11, 0b0100'0100, 0b0100}, {1, 1, 0, 0, 0}, {7}};
    for (const auto& record : records)
       for (bool inParts : {true, false})
       {
+         const std::string why =
+             record.size() == 1
+                 ? "the block's record of failed events is not valid"
+                 : "the block's record of failed events does not match its index requests";
          INFO("record of " << record.size() << " bytes, " << (inParts ? "in parts" : "whole"));
          SingleNode<bft_node> node({"a", "b", "c", "d"});
          node.nodes[0].network().ask_compressed = inParts;

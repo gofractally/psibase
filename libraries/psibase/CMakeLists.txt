@@ -15,6 +15,7 @@ function(add suffix)
         common/src/blockStore.cpp
         common/src/crypto.cpp
         common/src/db.cpp
+        common/src/indexRequests.cpp
         common/src/KvMerkle.cpp
         common/src/nativeTables.cpp
         common/src/pem.cpp
@@ -41,12 +42,16 @@ function(add suffix)
         target_link_libraries(psibase${suffix} PUBLIC wasm-base${suffix})
         target_mapped_include_directories(psibase${suffix} PUBLIC common/include wasm32-psibase)
 
+        # (The two libraries below are a copy of the SDK's with objects of
+        # the tree put in. They depend on the object files themselves: the
+        # name of an object library alone only orders the build, and the
+        # library was not made again when its object changed.)
         add_library(simple-malloc-objects${suffix} OBJECT service/src/simple_malloc.cpp)
         target_link_libraries(simple-malloc-objects${suffix} PUBLIC wasm-base${suffix})
         add_custom_target(c-simple-malloc${suffix} ALL DEPENDS libc-simple-malloc${suffix}.a)
         add_custom_command(
             OUTPUT libc-simple-malloc${suffix}.a
-            DEPENDS simple-malloc-objects${suffix}
+            DEPENDS simple-malloc-objects${suffix} $<TARGET_OBJECTS:simple-malloc-objects${suffix}>
             COMMAND cp ${WASI_SDK_PREFIX}/share/wasi-sysroot/lib/wasm32-wasip1/libc.a libc-simple-malloc${suffix}.a
             COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar d libc-simple-malloc${suffix}.a dlmalloc.o
             COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar rs libc-simple-malloc${suffix}.a $<TARGET_OBJECTS:simple-malloc-objects${suffix}>
@@ -58,7 +63,7 @@ function(add suffix)
         add_custom_target(c++abi-replacements${suffix} ALL DEPENDS libc++abi-replacements${suffix}.a)
         add_custom_command(
             OUTPUT libc++abi-replacements${suffix}.a
-            DEPENDS c++abi-objects${suffix}
+            DEPENDS c++abi-objects${suffix} $<TARGET_OBJECTS:c++abi-objects${suffix}>
             COMMAND cp ${WASI_SDK_PREFIX}/share/wasi-sysroot/lib/wasm32-wasip1/libc++abi.a libc++abi-replacements${suffix}.a
             COMMAND ${WASI_SDK_PREFIX}/bin/llvm-ar rs libc++abi-replacements${suffix}.a $<TARGET_OBJECTS:c++abi-objects${suffix}>
         )
@@ -229,6 +234,7 @@ function(add suffix)
         target_sources(psibase${suffix} PRIVATE native/src/VmEngine.cpp ${vm_engine_sources})
         target_sources(psibase${suffix} PRIVATE
             native/src/BlockContext.cpp
+            native/src/IndexThreads.cpp
             native/src/ActivityLog.cpp
             native/src/BucketSet.cpp
             native/src/ConfigFile.cpp

@@ -295,6 +295,12 @@ namespace psibase
       void setOwnedWriter(DbId db, std::shared_ptr<storage::owned_writer> writer);
       void deferFold(DbId db);
       void adoptRoot(DbId db, const ConstRevisionPtr& from);
+      // The tree the index work of a block built for the events database
+      // of `thread` (1 and up) becomes this session's: the join at the
+      // close of a block. The chain's thread writes nothing to such a
+      // database, so there is nothing to put on top, and nothing to say
+      // beforehand. Needs the top-level write session.
+      void adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from);
       ConstRevisionPtr getModifiedRevision();
       Session          startRead();
       Session          startWrite(WriterPtr writer);
@@ -357,6 +363,19 @@ namespace psibase
       // from the rows as this session reads them when it is made, so the
       // other writer's rows must be this session's by then.
       void appendWritten(WriteLog&& records);
+
+      // Whether a read or a write of a row through this Database has
+      // ended in an exception of the store since the Database was made:
+      // an I/O error, a damaged file, no room, a budget that ran out.
+      // Such an exception is never the caller's doing: what a caller may
+      // not ask for is refused before the store is asked. For whoever
+      // must tell a failure of the node from a failure of the code it ran
+      // (IndexThreads.hpp, isNodeFailure).
+      bool storeFailed() const;
+      // For a test: the next read or write of a row fails as the store
+      // would (an I/O error), whichever call it is. `on` false: not any
+      // more.
+      void failNextStoreCall(bool on = true);
 
       // TODO: kvPutRaw, kvRemoveRaw: return deltas
       // TODO: getters: pass in input buffers instead of returning KVResult

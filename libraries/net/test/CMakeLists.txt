@@ -20,7 +20,7 @@ target_include_directories(test_shortest_path_routing PUBLIC ../include)
 target_link_libraries(test_shortest_path_routing PUBLIC Catch2::Catch2 psibase Threads::Threads Boost::headers)
 add_test(NAME test_shortest_path_routing COMMAND test_shortest_path_routing --log-filter "Severity >= debug")
 
-add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
+add_executable(test_consensus test_consensus.cpp test_cft_consensus.cpp test_bft_consensus.cpp test_consensus_record.cpp test_signatures.cpp test_block_parts.cpp test_state_deltas.cpp test_delta_join.cpp test_delta_attest.cpp test_exact_bytes.cpp test_claim_without_service.cpp test_consensus_change.cpp test_producer_message_routing.cpp test_producer_message_claim.cpp test_keys_in_running_chain.cpp test_relay_line.cpp test_snapshot_tools.cpp test_candidate_key.cpp test_snapshot_events.cpp test_unasked_headers.cpp test_block_data.cpp test_printed_bytes.cpp connection_pair.cpp mock_timer.cpp test_util.cpp main.cpp)
 target_include_directories(test_consensus PUBLIC ../include)
 # (test_delta_join.cpp gives a joiner the HTTP server's own stream session,
 # websocket_delta_stream_session.hpp, on a socket of the test's)
@@ -52,7 +52,8 @@ target_compile_definitions(test_consensus PRIVATE
     PSIBASE_CLAIM_WITHOUT_SERVICE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/claim-without-service.json"
     PSIBASE_CONSENSUS_CHANGE_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/consensus-change.json"
     PSIBASE_JOIN_FALLBACK_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/join-fallback.json"
-    PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json")
+    PSIBASE_CANDIDATE_KEY_VECTOR="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/candidate-key.json"
+    PSIBASE_SNAPSHOT_OWN_ROWS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/consensus/vectors/snapshot-own-rows.json")
 
 add_test(
     NAME test_consensus-parts
@@ -126,6 +127,13 @@ add_test(
     NAME test_consensus-record
     WORKING_DIRECTORY ${ROOT_BINARY_DIR}
     COMMAND test_consensus "[record]"
+)
+
+# A snapshot between nodes: the sender and the loader
+add_test(
+    NAME test_consensus-snapshot
+    WORKING_DIRECTORY ${ROOT_BINARY_DIR}
+    COMMAND test_consensus "[snapshot]"
 )
 
 set_tests_properties(

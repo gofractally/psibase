@@ -13,12 +13,15 @@
 #include <psibase/UsageMeter.hpp>
 #include <psibase/finally.hpp>
 #include <psibase/headerValidation.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
+#include <limits>
 #include <random>
 
 namespace psibase
@@ -26,8 +29,26 @@ namespace psibase
    // (declared in ExecutionContext.hpp; the comment is where it is used)
    void checkDbAccess(const DbMode& dbMode, DbId db, bool isRead, bool isWrite)
    {
+      // An index request reads and writes the events database of its own
+      // thread and nothing else of the chain's (one writer a database).
+      if (dbMode.indexThread)
+      {
+         check(*dbMode.indexThread != 0 && eventsThread(db) == std::uint32_t{*dbMode.indexThread},
+               "an index service reads and writes the events database of its own thread only");
+         return;
+      }
       switch (db)
       {
+         // The events databases of index threads 1 and up: consensus state
+         // that only its index thread writes. Everything else reads one as
+         // the block before left it, in any mode but a proof's.
+         case DbId::events1:
+         case DbId::events2:
+         case DbId::events3:
+            check(dbMode.isSubjective || dbMode.isSync,
+                  "database access disabled during proof verification");
+            check(!isWrite, "an events database is written by its index thread only");
+            break;
          // Objective databases
          case DbId::native:
          case DbId::service:
@@ -145,6 +166,90 @@ namespace psibase
          checkDbAccess(self.dbMode, bucket.db, false, true);
       }
 
+      // Whether `key` is a key of the table of failed events of an events
+      // database (psibase/indexRequests.hpp)
+      bool inFailedEventsTable(DbId db, std::span<const char> key)
+      {
+         if (!eventsThread(db))
+            return false;
+         auto table = psio::to_key(failedIndexEventPrefix());
+         return key.size() >= table.size() && !std::memcmp(key.data(), table.data(), table.size());
+      }
+
+      // The table of failed events of an events database is the node's: it
+      // says what the block's record says, whatever a service would have it
+      // say.
+      void checkNotFailedEventsTable(DbId db, std::span<const char> key)
+      {
+         check(!inFailedEventsTable(db, key),
+               "the table of failed events is written by the node only");
+      }
+
+      // Whether a row is one of the table of failed events that is erased
+      // for the block this read is made in: more than
+      // failedIndexEventLifetime after its own block. No read returns it,
+      // whether or not this node still stores it, so every node reads the
+      // same.
+      bool erasedFailedEvent(const NativeFunctions& self,
+                             DbId                   db,
+                             std::span<const char>  key,
+                             std::span<const char>  value)
+      {
+         if (!inFailedEventsTable(db, key))
+            return false;
+         FailedIndexEventRow row;
+         try
+         {
+            row = psio::from_pssz<FailedIndexEventRow>(value);
+         }
+         catch (...)
+         {
+            return false;
+         }
+         return row.isErased(self.transactionContext.blockContext.current.header.time);
+      }
+
+      // kvGreaterEqual, past the erased rows of the table of failed events
+      std::optional<Database::KVResult> greaterEqualNotErased(NativeFunctions&      self,
+                                                              DbId                  db,
+                                                              std::span<const char> key,
+                                                              std::size_t           matchSize)
+      {
+         auto result = self.database.kvGreaterEqualRaw(db, key, matchSize);
+         while (result && erasedFailedEvent(self, db, result->key, result->value))
+         {
+            // The next key after it
+            std::vector<char> next(result->key.begin(), result->key.end());
+            next.push_back(0);
+            result = self.database.kvGreaterEqualRaw(db, next, matchSize);
+         }
+         return result;
+      }
+
+      // A row found from above (kvLessThan, kvMax). The table is in the
+      // order of its blocks, so with an erased row every row of the table
+      // below it is erased: what is found is the last row below the table.
+      std::optional<Database::KVResult> belowErased(NativeFunctions&                  self,
+                                                    DbId                              db,
+                                                    std::optional<Database::KVResult> result,
+                                                    std::size_t                       matchSize)
+      {
+         if (!result || !erasedFailedEvent(self, db, result->key, result->value))
+            return result;
+         auto table = psio::to_key(failedIndexEventPrefix());
+         // What was asked for is within the table
+         if (matchSize > table.size())
+            return std::nullopt;
+         return self.database.kvLessThanRaw(db, table, matchSize);
+      }
+
+      // The bytes of a row a range call found, as an index service pays
+      // for them: the key as the service is given it, and the value.
+      std::uint64_t rowBytes(const std::optional<Database::KVResult>& row)
+      {
+         return row ? row->key.size() + row->value.size() : 0;
+      }
+
       bool keyHasServicePrefix(DbId db)
       {
          return db == DbId::service || db == DbId::writeOnly || db == DbId::subjective ||
@@ -174,6 +279,10 @@ namespace psibase
          {
             return {true, true};
          }
+         // Written on an index thread only (checkDbAccess). Not billed:
+         // the bill for index work is not built.
+         if (eventsThread(db))
+            return {false, false};
          if (db == DbId::blockProof || isNodeRecord(db))
             throw std::runtime_error("database is written by the node only");
          throw std::runtime_error("service may not write this db (" +
@@ -614,6 +723,11 @@ namespace psibase
             verifyNotifyTableRow(key, value);
          else if (table == scheduledSnapshotTable)
             verifyScheduledSnapshotRow(key, value);
+         else if (table == indexConfigTable)
+         {
+            if (auto refusal = indexConfigRowRefusal(key, value))
+               throw std::runtime_error(*refusal);
+         }
          else
             throw std::runtime_error("Unrecognized key in nativeConstrained");
       }
@@ -742,7 +856,7 @@ namespace psibase
          return table == statusTable || table == codeTable || table == codeByHashTable ||
                 table == configTable || table == transactionWasmConfigTable ||
                 table == proofWasmConfigTable || table == notifyTable ||
-                table == scheduledSnapshotTable;
+                table == scheduledSnapshotTable || table == indexConfigTable;
       }
 
       // The removal of a row of `native` (of a key with no row nothing is
@@ -850,6 +964,11 @@ namespace psibase
          verifyNotifyTableRow(key, value);
       else if (table == scheduledSnapshotTable)
          verifyScheduledSnapshotRow(key, value);
+      else if (table == indexConfigTable)
+      {
+         if (auto refusal = indexConfigRowRefusal(key, value))
+            throw std::runtime_error(*refusal);
+      }
       else if (table == deltaCommitTable)
          verifyDeltaCommitRow(key, value);
       else if (table == deltaAttestTable)
@@ -868,8 +987,50 @@ namespace psibase
             "Unrecognized key in nativeConstrained");
    }
 
+   // An index service (DbMode::indexThread;
+   // rust/node/psinode-native/INDEX-THREADS.md, "Host calls"): every host
+   // function begins here. A function it may not call fails the event; one
+   // it may call is paid in gas before anything of the call is looked at,
+   // and its bytes inside it (chargeBytes). Nothing for any other
+   // execution: one test of the mode.
+#define INDEX_SERVICE_ENTERS(name)                                       \
+   do                                                                    \
+   {                                                                     \
+      if (dbMode.indexThread) [[unlikely]]                               \
+      {                                                                  \
+         static constexpr index_gas::Rule rule = index_gas::rule(#name); \
+         indexEnter(#name, rule);                                        \
+      }                                                                  \
+   } while (false)
+
+   void NativeFunctions::indexEnter(std::string_view name, index_gas::Rule rule)
+   {
+      if (rule.refused)
+         throw std::runtime_error(name == "call"
+                                      ? std::string("an index service cannot call another service")
+                                      : "an index service cannot call " + std::string(name));
+      chargeGas(rule.gas);
+   }
+
+   void NativeFunctions::chargeGas(std::uint64_t gas)
+   {
+      // A call the event cannot pay for takes all the gas that is left and
+      // fails it. (An engine that counts no gas runs no event that states
+      // any.)
+      if (takeGas && !takeGas(*this, gas))
+         throw std::runtime_error("the event is out of gas");
+   }
+
+   void NativeFunctions::chargeBytes(std::uint64_t bytes)
+   {
+      if (dbMode.indexThread) [[unlikely]]
+         chargeGas(bytes * index_gas::hostByte);
+   }
+
    uint32_t NativeFunctions::getResult(std::span<char> dest, uint32_t offset)
    {
+      INDEX_SERVICE_ENTERS(getResult);
+      chargeBytes(std::min(result_value.size(), dest.size()));
       if (offset < result_value.size() && dest.size())
          memcpy(dest.data(), result_value.data() + offset,
                 std::min(result_value.size() - offset, dest.size()));
@@ -878,6 +1039,8 @@ namespace psibase
 
    uint32_t NativeFunctions::getKey(std::span<char> dest)
    {
+      INDEX_SERVICE_ENTERS(getKey);
+      chargeBytes(std::min(result_key.size(), dest.size()));
       if (!result_key.empty())
          memcpy(dest.data(), result_key.data(), std::min(result_key.size(), dest.size()));
       return result_key.size();
@@ -885,6 +1048,8 @@ namespace psibase
 
    void NativeFunctions::writeConsole(std::span<const char> str)
    {
+      INDEX_SERVICE_ENTERS(writeConsole);
+      chargeBytes(str.size());
       // Console output goes to the trace and nowhere else
       if (!transactionContext.tracing)
          return;
@@ -900,6 +1065,7 @@ namespace psibase
 
    void NativeFunctions::abortMessage(std::span<const char> str)
    {
+      INDEX_SERVICE_ENTERS(abortMessage);
       auto& tc      = transactionContext;
       auto  message = "service '" + code.codeNum.str() +
                       "' aborted with message: " + std::string(str.data(), str.size());
@@ -918,6 +1084,7 @@ namespace psibase
    int32_t NativeFunctions::clockTimeGet(uint32_t                                  id,
                                          psizam::detail::argument_proxy<uint64_t*> time)
    {
+      INDEX_SERVICE_ENTERS(clockTimeGet);
       check(isSubjectiveContext(*this), "clockGetTime cannot be called in a deterministic context");
       clearResult(*this);
       std::chrono::nanoseconds result;
@@ -943,13 +1110,108 @@ namespace psibase
 
    void NativeFunctions::getRandom(std::span<char> dest)
    {
+      INDEX_SERVICE_ENTERS(getRandom);
       check(isSubjectiveContext(*this), "getRandom cannot be called in a deterministic context");
       std::random_device rng;
       std::ranges::generate(dest, [&] { return rng(); });
    }
 
+   void NativeFunctions::sha256(std::span<const char>                        data,
+                                psizam::detail::argument_proxy<Checksum256*> out)
+   {
+      INDEX_SERVICE_ENTERS(sha256);
+      // sha256Byte for each byte of the input, in place of hostByte, and
+      // nothing for the 32 bytes written
+      if (dbMode.indexThread) [[unlikely]]
+      {
+         std::uint64_t gas;
+         if (__builtin_mul_overflow(std::uint64_t{data.size()}, index_gas::sha256Byte, &gas))
+            gas = std::numeric_limits<std::uint64_t>::max();
+         chargeGas(gas);
+      }
+      // No check of the run's mode: the answer depends on the caller's
+      // memory alone. `out` is the proxy's own copy, written back to the
+      // caller's memory when the call returns, so an input that overlaps
+      // the digest is read whole first.
+      *out = psibase::sha256(data.data(), data.size());
+   }
+
+   namespace
+   {
+      // A (pointer, length) pair of the caller's memory that a host
+      // function was given as two integers
+      std::span<const char> callerBytes(NativeFunctions& self, std::uint32_t ptr, std::uint32_t len)
+      {
+         check(self.callerSpan != nullptr,
+               "the engine gives a host function no way to read the caller's memory");
+         return self.callerSpan(self, ptr, len);
+      }
+   }  // namespace
+
+   std::uint32_t NativeFunctions::indexEvent(std::uint64_t gas,
+                                             std::uint32_t thread,
+                                             std::uint64_t service,
+                                             std::uint32_t keyPtr,
+                                             std::uint32_t keyLen,
+                                             std::uint32_t valuePtr,
+                                             std::uint32_t valueLen,
+                                             std::uint32_t flags)
+   {
+      INDEX_SERVICE_ENTERS(indexEvent);
+      // As emitEvent: nothing a service can observe here differs between
+      // nodes. The number returned is the request's place among the
+      // block's index requests.
+      transactionContext.failIfAborting();
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+            "index requests can only be made by a transaction");
+      // The key and the value are spans of the caller's memory, and both
+      // are held to it before the numbers of the call are looked at: the
+      // value's too when the request is a tombstone, whose value is not
+      // read. (The Rust node checks every span argument as a call's
+      // arguments are loaded, before the function is entered. That such a
+      // call is refused is consensus; which of two broken rules it is
+      // refused for is not.)
+      const auto key        = callerBytes(*this, keyPtr, keyLen);
+      const auto valueBytes = callerBytes(*this, valuePtr, valueLen);
+      if (auto refusal = indexRequestRefusal(thread, gas, keyLen, valueLen, flags))
+         throw std::runtime_error(*refusal);
+      std::optional<std::span<const char>> value;
+      if (!(flags & indexTombstone))
+         value = valueBytes;
+      return transactionContext.blockContext.emitIndexEvent(code.codeNum, gas, thread,
+                                                            AccountNumber{service}, key, value);
+   }
+
+   void NativeFunctions::indexSetRoot(std::uint32_t rootPtr, std::uint32_t rootLen)
+   {
+      INDEX_SERVICE_ENTERS(indexSetRoot);
+      auto& block = transactionContext.blockContext;
+      check(dbMode.indexThread.has_value(), "a root is reported on an index thread only");
+      check(block.indexCannotFail, "only an index service that cannot fail reports a root");
+      check(rootLen == 32, "a root is 32 bytes");
+      const auto  root = callerBytes(*this, rootPtr, rootLen);
+      Checksum256 value;
+      std::memcpy(value.data(), root.data(), value.size());
+      // One tree, one root: the chain's root service's. What another
+      // service reports is not kept.
+      if (block.indexRootService == code.codeNum)
+         block.indexRoot = value;
+   }
+
+   std::uint64_t NativeFunctions::indexGasStated()
+   {
+      INDEX_SERVICE_ENTERS(indexGasStated);
+      // The same on every node: it is what the transaction's own
+      // indexEvent calls said.
+      check(!dbMode.isSubjective && dbMode.isSync && !dbMode.indexThread,
+            "the gas of index requests is a transaction's");
+      check(code.flags & CodeRow::isPrivileged, "indexGasStated requires privileges");
+      return transactionContext.blockContext.indexGasStated;
+   }
+
    void NativeFunctions::setMaxCpuTime(uint64_t nanoseconds)
    {
+      INDEX_SERVICE_ENTERS(setMaxCpuTime);
       check(code.flags & CodeRow::isPrivileged, "setMaxCpuTime requires privileges");
       clearResult(*this);
       // Ensure no overflow by capping the value. The exact value is not visible to
@@ -962,11 +1224,75 @@ namespace psibase
 
    uint32_t NativeFunctions::getCurrentAction()
    {
-      return setResult(*this, psio::to_pssz(currentActContext->action));
+      INDEX_SERVICE_ENTERS(getCurrentAction);
+      auto packed = psio::to_pssz(currentActContext->action);
+      chargeBytes(packed.size());
+      return setResult(*this, std::move(packed));
    }
+
+   namespace
+   {
+      // The one call an index service makes, answered by the node
+      // (rust/node/psinode-native/INDEX-THREADS.md, "The standard
+      // database"): the call every service's library makes for its standard
+      // database, db::open. The service does not know what thread it is on;
+      // it sees its standard database as any service does, and only the node
+      // knows that it is the events database of the thread.
+      //
+      // The handle is of the thread's events database, under the prefix the
+      // service asked for, by db's own rule (standardOpenRefusal). The
+      // service takes it with importHandles, as after any call to db::open.
+      // Every other call fails the event: to another service, to another
+      // action of db, as another sender, with flags, or for any database
+      // but `service`.
+      std::uint32_t standardOpen(NativeFunctions&      self,
+                                 std::span<const char> data,
+                                 std::uint64_t         flagsRaw,
+                                 std::uint32_t         thread)
+      {
+         static constexpr const char*   refused   = "an index service cannot call another service";
+         static constexpr AccountNumber dbService = AccountNumber{"db"};
+         auto&                          tc        = self.transactionContext;
+         self.chargeBytes(data.size());
+         check(psio::validate_strict<Action>(psio::pssz{}, data).ok(), "call: invalid data format");
+         auto act = psio::from_pssz<Action>(psio::trusted{data});
+         check(act.service == dbService && act.method == MethodNumber{"open"}, refused);
+         check(static_cast<CallFlags>(flagsRaw) == CallFlags::none, refused);
+         auto caller = self.code.codeNum;
+         check(act.sender == caller, "service is not authorized to call as another sender");
+         std::tuple<std::uint32_t, std::vector<char>, std::uint8_t> args;
+         try
+         {
+            args = psio::from_pssz<std::tuple<std::uint32_t, std::vector<char>, std::uint8_t>>(
+                act.rawData);
+         }
+         catch (...)
+         {
+            throw std::runtime_error("invalid argument encoding for open");
+         }
+         auto& [db, prefix, mode] = args;
+         if (db != static_cast<std::uint32_t>(DbId::service))
+            throw std::runtime_error(caller.str() + " cannot open db " + std::to_string(db) +
+                                     ": an index service has its standard database only");
+         check(prefix.size() <= tc.config.maxKeySize, "key is too big");
+         if (auto refusal = standardOpenRefusal(caller, prefix, mode))
+            throw std::runtime_error(*refusal);
+         // As db would leave it: one exported handle, the caller's to import
+         tc.exportedHandles.clear();
+         tc.importedHandles.clear();
+         tc.importedHandles.push_back(
+             Bucket{eventsDb(thread), std::move(prefix), static_cast<KvMode>(mode)});
+         return setResult(self, psio::to_pssz(std::uint32_t{0}));
+      }
+   }  // namespace
 
    uint32_t NativeFunctions::call(std::span<const char> data, std::uint64_t flagsRaw)
    {
+      INDEX_SERVICE_ENTERS(call);
+      // An index service is alone with its database: its gas is counted in
+      // its own instance, and what it stores depends on nothing else.
+      if (dbMode.indexThread)
+         return standardOpen(*this, data, flagsRaw, *dbMode.indexThread);
       auto& transactionStack = currentActContext->transactionContext.remainingStack;
       auto  saved            = transactionStack;
       auto  restoreStack     = psibase::finally{[&] { transactionStack = saved; }};
@@ -1069,12 +1395,15 @@ namespace psibase
 
    void NativeFunctions::setRetval(std::span<const char> data)
    {
+      INDEX_SERVICE_ENTERS(setRetval);
+      chargeBytes(data.size());
       currentActContext->actionTrace.rawRetval.assign(data.begin(), data.end());
       clearResult(*this);
    }
 
    uint32_t NativeFunctions::kvOpen(uint32_t dbRaw, std::span<const char> prefix, uint32_t mode)
    {
+      INDEX_SERVICE_ENTERS(kvOpen);
       check(prefix.size() <= transactionContext.config.maxKeySize, "key is too big");
 
       auto db = static_cast<DbId>(dbRaw);
@@ -1118,6 +1447,7 @@ namespace psibase
 
    uint32_t NativeFunctions::kvOpenAt(uint32_t handle, std::span<const char> prefix, uint32_t mode)
    {
+      INDEX_SERVICE_ENTERS(kvOpenAt);
       const auto& bucket    = buckets[static_cast<KvHandle>(handle)];
       auto        newPrefix = bucket.key(prefix);
       check(newPrefix.size() <= transactionContext.config.maxKeySize, "key is too big");
@@ -1131,11 +1461,13 @@ namespace psibase
 
    void NativeFunctions::kvClose(uint32_t handle)
    {
+      INDEX_SERVICE_ENTERS(kvClose);
       buckets.close(static_cast<KvHandle>(handle));
    }
 
    void NativeFunctions::exportHandles(std::span<const char> data)
    {
+      INDEX_SERVICE_ENTERS(exportHandles);
       using Handles = std::vector<KvHandle>;
       check(psio::validate_strict<Handles>(psio::pssz{}, data).ok(), "Expected list of handles");
       auto handles = psio::pssz_view<Handles>{data};
@@ -1151,6 +1483,7 @@ namespace psibase
 
    uint32_t NativeFunctions::importHandles()
    {
+      INDEX_SERVICE_ENTERS(importHandles);
       return setResult(*this,
                        psio::to_pssz(buckets.add(std::move(transactionContext.importedHandles),
                                                  transactionContext.getWasmConfig().maxHandles)));
@@ -1160,6 +1493,8 @@ namespace psibase
                                std::span<const char> key,
                                std::span<const char> value)
    {
+      INDEX_SERVICE_ENTERS(kvPut);
+      chargeBytes(key.size() + value.size());
       // Nothing a caller does after an abort can last
       transactionContext.failIfAborting();
       timeDbVoid(
@@ -1175,6 +1510,7 @@ namespace psibase
              auto bucketDb = bucket.db;
              check(fullKey.size() <= transactionContext.config.maxKeySize, "key is too big");
              check(value.size() <= transactionContext.config.maxValueSize, "value is too big");
+             checkNotFailedEventsTable(bucketDb, fullKey);
              auto w = getDbWrite(*this, bucketDb, fullKey);
              if (w.chargeable)
              {
@@ -1230,6 +1566,8 @@ namespace psibase
 
    void NativeFunctions::kvRemove(uint32_t handle, std::span<const char> key)
    {
+      INDEX_SERVICE_ENTERS(kvRemove);
+      chargeBytes(key.size());
       transactionContext.failIfAborting();
       timeDbVoid(*this,
                  [&]
@@ -1241,7 +1579,8 @@ namespace psibase
                     checkHandleWrite(*this, bucket);
                     auto fullKey  = bucket.key(key);
                     auto bucketDb = bucket.db;
-                    auto w        = getDbWrite(*this, bucketDb, fullKey);
+                    checkNotFailedEventsTable(bucketDb, fullKey);
+                    auto w = getDbWrite(*this, bucketDb, fullKey);
                     if (w.refundable)
                     {
                        if (auto existing = database.kvGetRaw(bucketDb, fullKey))
@@ -1264,6 +1603,7 @@ namespace psibase
 
    uint32_t NativeFunctions::kvGet(uint32_t handle, std::span<const char> key)
    {
+      INDEX_SERVICE_ENTERS(kvGet);
       return timeDb(  //
           *this,
           [&]
@@ -1273,7 +1613,13 @@ namespace psibase
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
              checkHandleRead(*this, bucket);
              auto fullKey = bucket.key(key);
-             return setResult(*this, database.kvGetRaw(bucket.db, fullKey));
+             auto result  = database.kvGetRaw(bucket.db, fullKey);
+             if (result && erasedFailedEvent(*this, bucket.db, fullKey, *result))
+                result.reset();
+             auto bytes = key.size() + (result ? result->size() : 0);
+             auto found = setResult(*this, result);
+             chargeBytes(bytes);
+             return found;
           });
    }
 
@@ -1281,6 +1627,7 @@ namespace psibase
                                             std::span<const char> key,
                                             uint32_t              matchKeySize)
    {
+      INDEX_SERVICE_ENTERS(kvGreaterEqual);
       return timeDb(  //
           *this,
           [&]
@@ -1292,8 +1639,12 @@ namespace psibase
              checkHandleRead(*this, bucket);
              auto fullKey       = bucket.key(key);
              auto fullMatchSize = bucket.prefix.size() + matchKeySize;
-             return setResult(*this, bucket.trimResult(database.kvGreaterEqualRaw(
-                                         bucket.db, fullKey, fullMatchSize)));
+             auto result =
+                 bucket.trimResult(greaterEqualNotErased(*this, bucket.db, fullKey, fullMatchSize));
+             auto bytes = key.size() + rowBytes(result);
+             auto found = setResult(*this, result);
+             chargeBytes(bytes);
+             return found;
           });
    }
 
@@ -1301,6 +1652,7 @@ namespace psibase
                                         std::span<const char> key,
                                         uint32_t              matchKeySize)
    {
+      INDEX_SERVICE_ENTERS(kvLessThan);
       return timeDb(  //
           *this,
           [&]
@@ -1312,13 +1664,19 @@ namespace psibase
              checkHandleRead(*this, bucket);
              auto fullKey       = bucket.key(key);
              auto fullMatchSize = bucket.prefix.size() + matchKeySize;
-             return setResult(*this, bucket.trimResult(database.kvLessThanRaw(bucket.db, fullKey,
-                                                                              fullMatchSize)));
+             auto result        = bucket.trimResult(belowErased(
+                 *this, bucket.db, database.kvLessThanRaw(bucket.db, fullKey, fullMatchSize),
+                 fullMatchSize));
+             auto bytes         = key.size() + rowBytes(result);
+             auto found         = setResult(*this, result);
+             chargeBytes(bytes);
+             return found;
           });
    }
 
    uint32_t NativeFunctions::kvMax(uint32_t handle, std::span<const char> key)
    {
+      INDEX_SERVICE_ENTERS(kvMax);
       return timeDb(  //
           *this,
           [&]
@@ -1328,7 +1686,12 @@ namespace psibase
                 abortMessage("Cannot read from this db handle " + bucket.to_string());
              checkHandleRead(*this, bucket);
              auto fullKey = bucket.key(key);
-             return setResult(*this, bucket.trimResult(database.kvMaxRaw(bucket.db, fullKey)));
+             auto result  = bucket.trimResult(belowErased(
+                 *this, bucket.db, database.kvMaxRaw(bucket.db, fullKey), fullKey.size()));
+             auto bytes   = key.size() + rowBytes(result);
+             auto found   = setResult(*this, result);
+             chargeBytes(bytes);
+             return found;
           });
    }
 
@@ -1336,26 +1699,31 @@ namespace psibase
    // (doc/consensus/storage-billing.md)
    uint32_t NativeFunctions::kvGetStorageUsage()
    {
+      INDEX_SERVICE_ENTERS(kvGetStorageUsage);
       check(code.flags & CodeRow::isPrivileged, "kvGetStorageUsage requires privileges");
       return setResult(*this, psio::to_pssz(transactionContext.storageUsage));
    }
 
    void NativeFunctions::checkoutSubjective()
    {
+      INDEX_SERVICE_ENTERS(checkoutSubjective);
       database.checkoutSubjective();
    }
    bool NativeFunctions::commitSubjective()
    {
+      INDEX_SERVICE_ENTERS(commitSubjective);
       return database.commitSubjective(*transactionContext.blockContext.systemContext.sockets,
                                        transactionContext.ownedSockets);
    }
    void NativeFunctions::abortSubjective()
    {
+      INDEX_SERVICE_ENTERS(abortSubjective);
       database.abortSubjective();
    }
 
    int32_t NativeFunctions::socketOpen(std::span<const char> args)
    {
+      INDEX_SERVICE_ENTERS(socketOpen);
       check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to open sockets");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to open sockets");
@@ -1387,6 +1755,7 @@ namespace psibase
 
    int32_t NativeFunctions::socketSend(int32_t fd, std::span<const char> msg, std::uint32_t flags)
    {
+      INDEX_SERVICE_ENTERS(socketSend);
       check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
@@ -1401,6 +1770,7 @@ namespace psibase
 
    int32_t NativeFunctions::socketSetFlags(int32_t fd, std::uint32_t mask, std::uint32_t value)
    {
+      INDEX_SERVICE_ENTERS(socketSetFlags);
       check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to write to socket");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to write to socket");
@@ -1412,6 +1782,7 @@ namespace psibase
 
    void NativeFunctions::emitEvent(std::uint32_t kind, std::span<const char> event)
    {
+      INDEX_SERVICE_ENTERS(emitEvent);
       // Everything a service can observe here is the same on every node:
       // the event is not looked at, and whether it is kept is not visible.
       transactionContext.failIfAborting();
@@ -1438,12 +1809,14 @@ namespace psibase
 
    uint32_t NativeFunctions::eventsRegion(std::span<char> region)
    {
+      INDEX_SERVICE_ENTERS(eventsRegion);
       indexerOf(*this).registerRegion(region.data(), static_cast<std::uint32_t>(region.size()));
       return 0;
    }
 
    uint32_t NativeFunctions::eventsWait(std::span<char> region, uint32_t consumed)
    {
+      INDEX_SERVICE_ENTERS(eventsWait);
       auto result = indexerOf(*this).waitEvents(region.data(), consumed);
       if (result == EventIndexer::finished)
          transactionContext.blockContext.indexerFinished = true;
@@ -1452,6 +1825,7 @@ namespace psibase
 
    int32_t NativeFunctions::socketSubscribe(int32_t fd, std::span<const char> subscription)
    {
+      INDEX_SERVICE_ENTERS(socketSubscribe);
       check(isSubjectiveContext(*this), "Sockets are only available during subjective execution");
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to subscribe a socket");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to subscribe a socket");
@@ -1474,6 +1848,7 @@ namespace psibase
 
    std::uint32_t NativeFunctions::readFile(std::span<const char> filename)
    {
+      INDEX_SERVICE_ENTERS(readFile);
       check(isSubjectiveContext(*this), "Files are only available during subjective execution");
       check(code.flags & CodeRow::isPrivileged, "Service is not allowed to read files");
       check(code.flags & ExecutionContext::isLocal, "Service is not allowed to read files");
@@ -1528,23 +1903,27 @@ namespace psibase
 
    std::int32_t NativeFunctions::fileAppend(std::span<const char> name, std::span<const char> data)
    {
+      INDEX_SERVICE_ENTERS(fileAppend);
       return filesOf(*this).append(code.codeNum, text(name), data) ? 0 : -1;
    }
 
    std::int32_t NativeFunctions::fileCommit(std::span<const char> pending,
                                             std::span<const char> name)
    {
+      INDEX_SERVICE_ENTERS(fileCommit);
       return filesOf(*this).commit(code.codeNum, text(pending), text(name)) ? 0 : -1;
    }
 
    std::int32_t NativeFunctions::fileRemove(std::span<const char> name, std::uint32_t pending)
    {
+      INDEX_SERVICE_ENTERS(fileRemove);
       return filesOf(*this).remove(code.codeNum, text(name), pending != 0) ? 0 : -1;
    }
 
    // The size as 8 bytes, little-endian, in the result buffer
    std::uint32_t NativeFunctions::fileSize(std::span<const char> name, std::uint32_t pending)
    {
+      INDEX_SERVICE_ENTERS(fileSize);
       auto size = filesOf(*this).size(code.codeNum, text(name), pending != 0);
       if (!size)
          return clearResult(*this);
@@ -1558,6 +1937,7 @@ namespace psibase
                                            std::uint64_t         offset,
                                            std::uint32_t         length)
    {
+      INDEX_SERVICE_ENTERS(fileRead);
       // What one call returns is bounded like any other value a service reads.
       constexpr std::uint32_t maxRead = 8 * 1024 * 1024;
       auto data = filesOf(*this).read(code.codeNum, text(name), offset, std::min(length, maxRead));

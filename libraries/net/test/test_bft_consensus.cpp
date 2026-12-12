@@ -8,6 +8,7 @@
 
 #include <boost/asio/io_context.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <random>
 
@@ -787,15 +788,21 @@ TEST_CASE("irreversibility proof with a repeated producer", "[bft][proof]")
    auto forged = makeBlock(
        block1, "b", 5,
        BlockConfirm{block1.info().header.blockNum, confirmsOf({"b", "b", "b"}), std::nullopt});
-   try
-   {
-      node.send(forged);
-   }
-   catch (std::exception&)
-   {
-   }
+   // A block whose proof does not hold is taken without it
+   // (gofractally/psibase#2504): nothing is irreversible by it, and the
+   // copy the node holds has no data. (Until that rule the block was
+   // refused and its peer dropped.)
+   Logged log;
+   CHECK_NOTHROW(node.send(forged));
    CHECK(node.nodes[0].chain().commit_index() == before);
-   CHECK(node.nodes[0].chain().get_state(forged.id()) == nullptr);
+   REQUIRE(node.nodes[0].chain().get_state(forged.id()) != nullptr);
+   CHECK(node.head().blockId == forged.id());
+   const auto held = node.nodes[0].chain().get(forged.id());
+   REQUIRE(held.has_value());
+   CHECK(!(*held)->auxConsensusData());
+   CHECK(log.count("the consensus data of block " +
+                   std::to_string(forged.info().header.blockNum) +
+                   " does not verify and is not used: ") == 1);
 }
 
 TEST_CASE("irreversibility proof with distinct producers", "[bft][proof]")
@@ -922,6 +929,10 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    stays("a block without a proof");
 
    auto num = f.other1->info().header.blockNum;
+   // the children of other1 that the node holds: `plain`, and the blocks
+   // it takes without the proof they came with
+   std::vector<Checksum256> children{plain.id()};
+   Logged                   notUsed;
    for (auto [signers, what] :
         std::vector<std::pair<std::vector<std::string_view>, const char*>>{
             {{"b", "c"}, "two commits"},
@@ -932,11 +943,21 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    {
       auto fake = makeSibling(makeBlock(*f.other1, "c", 5,
                                         BlockConfirm{num, confirmsOf(signers), std::nullopt}));
-      sendRefused(fake);
-      stays(what);
       INFO(what);
-      CHECK(chain.get_state(fake.id()) == nullptr);
+      CHECK_NOTHROW(f.node.send(fake));
+      stays(what);
+      // (The block is taken without the proof, gofractally/psibase#2504;
+      // until that rule it was refused.)
+      REQUIRE(chain.get_state(fake.id()) != nullptr);
+      const auto held = chain.get(fake.id());
+      REQUIRE(held.has_value());
+      CHECK(!(*held)->auxConsensusData());
+      // nothing is stored as consensus data
+      CHECK(!chain.getBlockData(f.other1->id()).has_value());
+      CHECK(!chain.getBlockData(fake.id()).has_value());
+      children.push_back(fake.id());
    }
+   CHECK(notUsed.count(" does not verify and is not used: ") == 5);
 
    // And then the real one moves it
    auto real =
@@ -946,15 +967,21 @@ TEST_CASE("a node on a fork the producers left is not moved without a quorum's p
    // The node left its fork for the chain that won
    CHECK(chain.get_state(f.block2->id()) == nullptr);
    CHECK(f.node.head().header.previous == f.other1->id());
-   // `plain` and `real` are two blocks, not two copies of one: commitNum
-   // is in the header, and `real` says that other1 is committed. Both are
-   // children of other1 in view 5 and the node holds both, so its head is
-   // the one with the greater id (BlockHeaderState::order()). Which that
-   // is depends on the ids, and so on the code in the boot block, which
-   // differs from one build of the services to another.
+   // `plain`, `real` and the five blocks taken without their proofs are
+   // seven blocks, not copies of one (commitNum is in the header, and the
+   // five differ by their time). All are children of other1 in view 5 and
+   // the node holds them all, so its head is one of them: the one with
+   // the greatest id (BlockHeaderState::order()), whichever that is. A
+   // block whose data was dropped is a valid block and can be the head;
+   // what the test holds is that the node stays in the tree of the block
+   // that is irreversible.
    REQUIRE(plain.id() != real.id());
    CHECK(chain.get_state(real.id()) != nullptr);
-   CHECK(f.node.head().blockId == std::max(plain.id(), real.id()));
+   children.push_back(real.id());
+   REQUIRE(children.size() == 7);
+   for (const auto& id : children)
+      CHECK(chain.get_state(id) != nullptr);
+   CHECK(std::ranges::find(children, f.node.head().blockId) != children.end());
 }
 
 // gofractally/psibase#2469. A block's id does not cover its proof of
@@ -1220,6 +1247,44 @@ TEST_CASE("bft a leader that leaves is replaced at once", "[bft]")
    CHECK(after.term > head.term);
    CHECK(after.producer != leader);
    CHECK(after.blockNum > head.blockNum);
+}
+
+// A node that is told to stop waits for nothing: its consensus leaves no
+// timer waiting. psinode's context ends when it has nothing left to wait
+// for, so a timer that is left holds the process until it expires. (Noah's
+// gate, part 4: a node took 7.6 to 10 seconds to exit after it was told to
+// stop while blocks were moving, held by the timer of its view, which is
+// set again at every commit.) What the leader still sends arrives at the
+// nodes that stopped first, and starts no wait again.
+TEST_CASE("bft a node that is told to stop leaves no timer waiting", "[bft][leave]")
+{
+   TEST_START(logger);
+
+   boost::asio::io_context ctx;
+   NodeSet<node_type>      nodes(ctx);
+
+   setup<BftConsensus>(nodes, {"a", "b", "c", "d"});
+   runFor(ctx, 30s);
+
+   auto        head    = nodes[0].chain().get_head_state()->info.header;
+   auto        leader  = head.producer;
+   std::size_t leading = 0;
+   for (std::size_t i = 0; i < 4; ++i)
+      if (nodes[i].consensus().producer_name() == leader)
+         leading = i;
+   REQUIRE(nodes[leading].consensus().producer_name() == leader);
+   // (every node has something to wait for while it runs)
+   ctx.poll();
+   REQUIRE(!ctx.stopped());
+   ctx.restart();
+
+   for (std::size_t i = 0; i < 4; ++i)
+      if (i != leading)
+         nodes[i].async_shutdown();
+   runFor(ctx, 2s);
+   nodes[leading].async_shutdown();
+   ctx.poll();
+   CHECK(ctx.stopped());
 }
 
 // ---- a leave only while a quorum is connected ----

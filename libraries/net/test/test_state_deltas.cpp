@@ -83,7 +83,7 @@ TEST_CASE("state deltas: every header names the delta of the block before", "[de
       {
          auto other = fileOf(nodes[i].chain(), id);
          REQUIRE(other);
-         CHECK(*other == *file);
+         CHECK_THAT(*other, sameBytesAs(*file));
       }
       state_delta::Reader reader{*file};
       CHECK(reader.first() == num);
@@ -595,10 +595,10 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
              checkpoint, [&](std::uint32_t number)
              { return readBytes(sd::blockDeltaFile(deltas, chain.get_block_id(number))); });
          INFO(set.line());
-         CHECK(readBytes(setFile(checkpoint)) == set.directory);
+         CHECK_THAT(readBytes(setFile(checkpoint)), sameBytesAs(set.directory));
          for (const auto& entry : set.entries)
-            CHECK(readBytes(sd::fileOf(sd::mergedDirectory(deltas), entry.file.ref.id)) ==
-                  readBytes(sd::fileOf(reference, entry.file.ref.id)));
+            CHECK_THAT(readBytes(sd::fileOf(sd::mergedDirectory(deltas), entry.file.ref.id)),
+                       sameBytesAs(readBytes(sd::fileOf(reference, entry.file.ref.id))));
          if (checkpoint == expected)
          {
             const auto finished = thread.slot->get();
@@ -637,7 +637,18 @@ TEST_CASE("state deltas: the merge thread makes each checkpoint's set and the pr
          // (a set of a checkpoint the thread finished after the slot was given)
          if (attested && attested->second.through > expected + 8)
             break;
-         std::this_thread::sleep_for(std::chrono::milliseconds(10));
+         // The node reads the slot after each block and never waits for
+         // the thread, and it commits once to each checkpoint it sees
+         // there. A thread that is two checkpoints behind when a block is
+         // made shows the node the later one only, and the count of the
+         // node's commits below would then be the load of the machine. So
+         // the test's clock waits for the thread (real time) before the
+         // next block: the node sees each checkpoint's set.
+         REQUIRE(waitFor([&]
+                         {
+                            auto last = thread.slot->last();
+                            return last && last->first >= lastCheckpoint();
+                         }));
       }
       REQUIRE(attested.has_value());
       const auto [block, set] = *attested;

@@ -4,6 +4,7 @@
 #include <psibase/EventIndexer.hpp>
 #include <psibase/FileStore.hpp>
 #include <psibase/ForkDb.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/NativeAotCache.hpp>
 #include <psibase/NativeFunctions.hpp>
@@ -412,6 +413,10 @@ struct state
    std::vector<file>                        files;
    std::vector<std::shared_ptr<HttpSocket>> sockets;
    psibase::WasmCache                       shared_wasm_cache{128};
+   // The modules of the index services that run under gas (index threads
+   // 2 and 3): compiled to count it, so a cache of their own. Made when a
+   // chain of the program first has a request for such a service.
+   std::optional<psibase::WasmCache>        metered_wasm_cache;
    WasmMemoryCache                          shared_memory_cache;
    std::vector<std::unique_ptr<test_chain>> chains;
    std::shared_ptr<WatchdogManager>         watchdogManager = std::make_shared<WatchdogManager>();
@@ -523,6 +528,31 @@ struct test_chain
       // A test never waits for the indexer for ever: a mistake in the
       // hand-off stops the test with a message that says which wait it was
       sys->eventIndexer->waitLimit = std::chrono::seconds{120};
+      // Index requests (indexEvent) are indexed as on a node, by the
+      // node's own code (psibase/IndexThreads.hpp), on this thread, when
+      // a block is finished: the join in BlockContext::writeRevision. An
+      // index service gets its thread's events database for its standard
+      // database and runs under the gas its request stated; a failed
+      // event is in the block's record and in the table of failed
+      // events; the root service ends every block and gives the header
+      // its root (the Rust node's INDEX-THREADS.md, "The tester"). The
+      // contexts are made when the chain first has work for them. (The
+      // history index stays with the indexer above.)
+      sys->indexPartition = std::make_shared<psibase::IndexPartition>(
+          [this, sockets = sys->sockets](bool metered)
+          {
+             if (metered && !this->state.metered_wasm_cache)
+                this->state.metered_wasm_cache.emplace(psibase::WasmCache::metered(128, nullptr));
+             auto ctx = std::make_unique<psibase::SystemContext>(
+                 psibase::SystemContext{this->db,
+                                        metered ? *this->state.metered_wasm_cache
+                                                : this->state.shared_wasm_cache,
+                                        {},
+                                        this->state.watchdogManager,
+                                        sockets});
+             ctx->trace = false;
+             return ctx;
+          });
    }
 
    test_chain(::state&                         state,
@@ -640,6 +670,9 @@ struct test_chain
           std::make_unique<psibase::BlockContext>(*sys, revisionAtBlockStart, writer, true);
       blockContext->makeDelta     = true;
       blockContext->previousDelta = std::move(previousDelta);
+      // A block of the chain: its index requests are indexed when it is
+      // finished (set before start, as on a node)
+      blockContext->keepUiEvents = true;
 
       blockContext->start(time, producer, term, commitNum);
       // A test can read back what a block emitted (takeEvents). The
@@ -830,6 +863,9 @@ struct test_chain
       psibase::BlockContext ctx{*sys, head, writer, false};
       ctx.makeDelta     = true;
       ctx.previousDelta = std::move(previousDelta);
+      // (a block of the chain, as every block ForkDb::execute_block runs:
+      // it is held to its record of failed events and indexed)
+      ctx.keepUiEvents = true;
       ctx.start(std::move(block));
       // The row that is written is the one that was given
       ctx.storedRow = std::make_shared<const std::vector<char>>(row.begin(), row.end());
@@ -893,7 +929,16 @@ struct test_chain
                                                                      psibase::statusKey());
          psibase::check(status.has_value(), "missing status record");
          auto revision = altBlockContext->session.writeRevision(status->head->blockId, deltaRef);
-         head          = revision;
+         // The session the test's own calls went through has ended with
+         // that. The contexts over it go, and the next call gets new ones
+         // at the head just written, as on the Rust tester: kept, a call
+         // after commitState and before the next block failed with "no
+         // database sessions active".
+         nativeFunctions.reset();
+         nativeFunctionsActionContext.reset();
+         nativeFunctionsTransactionContext.reset();
+         altBlockContext.reset();
+         head = revision;
          db.setHead(*writer, revision);
       }
       else
@@ -925,10 +970,13 @@ struct test_chain
          nativeFunctionsActionContext = std::make_unique<psibase::ActionContext>(
              psibase::ActionContext{*nativeFunctionsTransactionContext, dummyAction,
                                     nativeFunctionsTrace->actionTraces[0]});
+         // (the mode is held by reference: the transaction context's own,
+         // which lives as long as this does. A temporary here is gone
+         // before the first host function reads it.)
          nativeFunctions = std::make_unique<psibase::NativeFunctions>(
              psibase::NativeFunctions{blockContext->db,
                                       *nativeFunctionsTransactionContext,
-                                      psibase::DbMode::rpc(),
+                                      nativeFunctionsTransactionContext->dbMode,
                                       {},
                                       &*nativeFunctionsActionContext});
       }
@@ -2164,6 +2212,12 @@ struct callbacks
          case uint32_t(psibase::DbId::blockLog):
          case uint32_t(psibase::DbId::blockProof):
          case uint32_t(psibase::DbId::prevAuthServices):
+         // The events databases of index threads 1 to 3, by their numbers
+         // (16 and the thread). A test reads them; only an index service
+         // writes them (getDbWrite has no case for them).
+         case uint32_t(psibase::DbId::events1):
+         case uint32_t(psibase::DbId::events2):
+         case uint32_t(psibase::DbId::events3):
             return (psibase::DbId)db;
          case uint32_t(psibase::DbId::subjective):
          case uint32_t(psibase::DbId::nativeSubjective):
@@ -2270,6 +2324,49 @@ struct callbacks
       chain.database().kvRemoveRaw(getDbWrite(chain, db).db, {key.data(), key.size()});
    }
 
+   // The events databases of index threads 1 to 3 for a state that is not
+   // made by running its blocks (the loader of a snapshot file; see
+   // testerApi.hpp). kvPut and kvRemove refuse these databases.
+   void clearEvents(std::uint32_t chain_index)
+   {
+      auto& chain = assert_chain(chain_index);
+      psibase::check(!chain.blockContext, "may not write this db while building a block");
+      state.result_key.clear();
+      state.result_value.clear();
+      auto&             database = chain.database();
+      std::vector<char> key;
+      for (auto db : {psibase::DbId::events1, psibase::DbId::events2, psibase::DbId::events3})
+      {
+         while (auto row = database.kvGreaterEqualRaw(db, {}, 0))
+         {
+            key.assign(row->key.begin(), row->key.end());
+            database.kvRemoveRaw(db, {key.data(), key.size()});
+         }
+      }
+   }
+
+   void putEventsRow(std::uint32_t         chain_index,
+                     uint32_t              db,
+                     std::span<const char> key,
+                     std::span<const char> value)
+   {
+      auto& chain = assert_chain(chain_index);
+      psibase::check(!chain.blockContext, "may not write this db while building a block");
+      switch (db)
+      {
+         case uint32_t(psibase::DbId::events1):
+         case uint32_t(psibase::DbId::events2):
+         case uint32_t(psibase::DbId::events3):
+            break;
+         default:
+            throw std::runtime_error("not the events database of an index thread");
+      }
+      state.result_key.clear();
+      state.result_value.clear();
+      chain.database().kvPutRaw(static_cast<psibase::DbId>(db), {key.data(), key.size()},
+                                {value.data(), value.size()});
+   }
+
    void checkoutSubjective(std::uint32_t chain_index)
    {
       assert_chain(chain_index).native().checkoutSubjective();
@@ -2358,6 +2455,8 @@ void register_callbacks(wt::runtime<callbacks>& rt)
    rt.add<&callbacks::testerFinishBlock>("psibase", "finishBlock");
    rt.add<&callbacks::testerPushStoredBlock>("psibase", "pushStoredBlock");
    rt.add<&callbacks::testerTakeEvents>("psibase", "takeEvents");
+   rt.add<&callbacks::clearEvents>("psibase", "clearEvents");
+   rt.add<&callbacks::putEventsRow>("psibase", "putEventsRow");
    rt.add<&callbacks::checkoutSubjective>("psibase", "checkoutSubjective");
    rt.add<&callbacks::commitSubjective>("psibase", "commitSubjective");
    rt.add<&callbacks::abortSubjective>("psibase", "abortSubjective");

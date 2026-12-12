@@ -535,6 +535,12 @@ namespace psibase
    std::span<const char> packedBlockHeaderBytes(std::span<const char> block);
    std::span<const char> packedSignedBlockBlockBytes(std::span<const char> signedBlock);
    std::span<const char> packedSignedBlockHeaderBytes(std::span<const char> signedBlock);
+   // A packed SignedBlock without its auxConsensusData: the block's bytes
+   // and the signature's bytes as they lie in `signedBlock`, in a record
+   // of those two members (a last member that is absent has no place in
+   // the fixed part). For bytes that are exactly a signed block's packing.
+   // The twin of packed_signed_block_without_data.
+   std::vector<char> packedSignedBlockWithoutData(std::span<const char> signedBlock);
 
    // The head block of a packed StatusRow as it lies in the row's bytes:
    // the header's bytes and the id the row gives it. Nothing: the row has

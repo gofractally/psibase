@@ -8,6 +8,7 @@
 #include <psibase/finally.hpp>
 #include <psibase/BlockContext.hpp>
 #include <psibase/HealthCounters.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/KvMerkle.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/Socket.hpp>
@@ -21,7 +22,9 @@
 #include <psibase/serviceEntry.hpp>
 #include <psibase/stateDelta.hpp>
 #include <psibase/stateDeltaMerger.hpp>
+#include <exception>
 #include <fstream>
+#include <limits>
 #include <psio/to_hex.hpp>
 
 #include <ranges>
@@ -290,6 +293,11 @@ namespace psibase
       }
    };
 
+   // The events databases a state checksum and a snapshot cover: those of
+   // index threads 1 to 3, in this order. Not events0 (writeOnly), which
+   // is not the same on every node.
+   inline constexpr DbId snapshotEventsDbs[] = {DbId::events1, DbId::events2, DbId::events3};
+
    struct BuildStateChecksum
    {
       snapshot::StateChecksum operator()()
@@ -298,13 +306,22 @@ namespace psibase
          auto                    session = db.startRead();
          snapshot::StateChecksum result{.serviceRoot = hash(db, DbId::service),
                                         .nativeRoot  = hash(db, DbId::native)};
-         // eventsRoots is absent: the databases of the index threads have
-         // no row on this node (it runs no index thread), and that is the
-         // form of a state without one
+         // The databases of index threads 1 to 3
+         // (rust/node/psinode-native/INDEX-THREADS.md, "The state
+         // checksum"): the member is there when any of the three has a
+         // row and only then, so a chain that makes no index request
+         // signs the bytes it signed before.
+         bool                  any = false;
+         snapshot::EventsRoots events{.events1 = hash(db, DbId::events1, &any),
+                                      .events2 = hash(db, DbId::events2, &any),
+                                      .events3 = hash(db, DbId::events3, &any)};
+         if (any)
+            result.eventsRoots = events;
          result.headDelta = headDelta;
          return result;
       }
-      Checksum256 hash(Database& database, DbId db)
+      // `any` is set if the database has a row.
+      Checksum256 hash(Database& database, DbId db, bool* any = nullptr)
       {
          KvMerkle       merkle;
          KvMerkle::Item item{{}, {}};
@@ -314,6 +331,8 @@ namespace psibase
             auto kv  = database.kvGreaterEqualRaw(db, key, 0);
             if (!kv)
                return std::move(merkle).root();
+            if (any)
+               *any = true;
             item.from(kv->key, kv->value);
             merkle.push(item);
             item.nextKey();
@@ -656,7 +675,74 @@ namespace psibase
       std::vector<ProducerChangeRecord>     changes;
       // The headers of the change that is pending, by block number
       std::map<BlockNum, std::vector<char>> headers;
+      // Rows of the node's own database (nativeSubjective) that the
+      // headers gave, in order, as key and value: the ConsensusChangeRow
+      // of each change that was verified, and the BlockDataRow of a
+      // header's block. Nothing of them is in the store until what the
+      // headers lead to is verified (ForkDb::writePendingOwnRows): a
+      // transfer that is refused or given up leaves no row
+      // (gofractally/psibase#2503). The twin of
+      // PendingLightRecords::own_rows in
+      // rust/node/psinode-native/src/fork_db_light_records.rs.
+      std::vector<std::pair<std::vector<char>, std::vector<char>>> ownRows;
+      void holdRow(std::span<const char> key, std::span<const char> value)
+      {
+         ownRows.emplace_back(std::vector<char>(key.begin(), key.end()),
+                              std::vector<char>(value.begin(), value.end()));
+      }
    };
+
+   // What a node says of a part of a snapshot that is of its own database
+   // (nativeSubjective, 65): the words of the loader of a snapshot file
+   // (programs/snapshot/load-snapshot.cpp), followed by the key of the
+   // part's first row in hex. Nothing signed covers that database, so no
+   // part of it is a part of a snapshot. The twin of NOT_BLOCK_DATA in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotNotBlockData =
+       "the snapshot holds a row of the node's own database that is not the data of one of its "
+       "blocks: key ";
+
+   // What a node says of a header given with a snapshot (a file's block
+   // log, the headers a peer sends before the parts, the headers of the
+   // proof a join by deltas comes with) that is the neighbour of another
+   // block it was given, or of one the node holds, or of the snapshot's
+   // block, and is not the block before it: the text is followed by the
+   // number of the block that the next one does not build on.
+   //
+   // Only neighbours can be held to this: a header carries the id of the
+   // block before it and nothing of the blocks further back, and the
+   // headers given are not every block (gofractally/psibase#2502). The
+   // twin of HEADER_DOES_NOT_LINK in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotHeaderDoesNotLink =
+       "a header of the snapshot does not link to the block after it: block ";
+
+   // The block of a header given with a snapshot transfer is its header
+   // and nothing else: `transactions` and `subjectiveData` the empty list,
+   // `proofHash` 32 zero bytes, `proofs`, `failedEvents` and
+   // `deltaCommits` absent (not present and empty either). Packed, such a
+   // block is its header and headerOnlyBlockBytes more. Both senders send
+   // exactly that (gofractally/psibase#2503). The twin of
+   // HEADER_CARRIES_BODY in rust/node/psinode-native/src/fork_db_snapshot.rs.
+   inline constexpr std::string_view snapshotHeaderCarriesBody =
+       "a header of a snapshot transfer carries a block's body";
+   // The size of a packed block with nothing but its header, without the
+   // header: the size of its fixed part (4), three offsets (12) and the
+   // hash of the proofs (32).
+   inline constexpr std::size_t headerOnlyBlockBytes = 48;
+
+   // What one light validator may hold for the headers pushed since the
+   // last end of a change it verified
+   // (LightHeaderState::bytesSinceVerified): for each header, its packed
+   // header, its signature, and its consensus data if that is kept (data
+   // that is dropped counts nothing). The twins of
+   // MAX_UNVERIFIED_HEADER_BYTES and HEADERS_OVER_BUDGET in
+   // rust/node/psinode-native/src/fork_db_snapshot.rs
+   // (gofractally/psibase#2503).
+   inline constexpr std::uint64_t    maxUnverifiedHeaderBytes = std::uint64_t{32} << 20;
+   inline constexpr std::string_view snapshotHeadersOverBudget =
+       "the headers of this snapshot transfer since the last verified change are more than a "
+       "transfer may hold";
 
    struct LightHeaderState
    {
@@ -668,7 +754,8 @@ namespace psibase
             nextProducers(base->nextProducers),
             state(base->readState(context)),
             stateHash(sha256(state)),
-            revision(base->revision)
+            revision(base->revision),
+            lastHeader(std::pair{base->blockNum(), base->blockId()})
       {
          if (state.next && base->info.header.commitNum >= state.next->blockNum)
          {
@@ -688,6 +775,28 @@ namespace psibase
 
       ConstRevisionPtr revision;
 
+      // The last block the validator knows the id of (the block it
+      // started from, then the last header pushed): the header of the
+      // next number must build on it (snapshotHeaderDoesNotLink). None:
+      // nothing is known (a validator made for one record).
+      std::optional<std::pair<BlockNum, Checksum256>> lastHeader;
+
+      // What is held for the headers pushed since the last end of a
+      // change that was verified (from the start, before the first): each
+      // one's packed header, signature and kept consensus data. Never
+      // above maxUnverifiedHeaderBytes.
+      std::uint64_t bytesSinceVerified = 0;
+
+      // Holds the header of block `num` whose `previous` is `previous`
+      // to the last block known, if it is the next number.
+      void checkLink(BlockNum num, const Checksum256& previous) const
+      {
+         if (lastHeader && lastHeader->first + 1 == num && lastHeader->first + 1 != 0 &&
+             lastHeader->second != previous)
+            throw std::runtime_error(std::string(snapshotHeaderDoesNotLink) +
+                                     std::to_string(lastHeader->first));
+      }
+
       template <typename Consensus>
       void push(SystemContext*                            systemContext,
                 const WriterPtr&                          writer,
@@ -702,10 +811,27 @@ namespace psibase
          BlockInfo  info;
          info.blockId = packedHeaderBlockId(receivedHeader);
          info.header  = block->block().header().unpack();
+         // The block is its header and nothing else
+         // (snapshotHeaderCarriesBody): held to that before anything of
+         // it is used, whatever its number. Its size is looked at first,
+         // so no body is unpacked for this.
+         {
+            bool headerOnly = packedSignedBlockBlockBytes(psio::bytes(block)).size() ==
+                              receivedHeader.size() + headerOnlyBlockBytes;
+            if (headerOnly)
+            {
+               const Block body = block->block().unpack();
+               headerOnly       = body.transactions.empty() && body.subjectiveData.empty() &&
+                                  body.proofHash == Checksum256{} && !body.proofs &&
+                                  !body.failedEvents && !body.deltaCommits;
+            }
+            check(headerOnly, snapshotHeaderCarriesBody);
+         }
          // The initial state used to contruct the light validator
          // might be ahead of the point that the peer starts sending.
          if (info.header.blockNum <= prevBlockNum)
             return;
+         checkLink(info.header.blockNum, info.header.previous);
          maybeAdvance();
          if (info.header.newConsensus)
          {
@@ -724,10 +850,37 @@ namespace psibase
             pendingBlocks.push_back({info.blockId, info.header.blockNum});
             records.headers[info.header.blockNum] = headerWithoutAuthCode(receivedHeader);
          }
+         // Whether the header's consensus data has passed the check the
+         // data of the end of a change gets: under BFT, a BlockConfirm of
+         // one of the blocks of the pending change by the producers
+         // before and the producers after. Only such data is kept
+         // (below).
+         const bool bft       = producers->algorithm == ConsensusAlgorithm::bft;
+         bool       dataHolds = false;
+         if (state.next && info.header.commitNum < state.next->blockNum)
+         {
+            // A header of a change that is pending and that does not end
+            // it (the block that announces it, the block that is
+            // committed, every block up to a snapshot taken inside the
+            // change): its data is held to the same check, and dropped
+            // if it does not pass. It never refuses the header.
+            if (bft && block->auxConsensusData())
+            {
+               try
+               {
+                  consensus.light_verify(*this, info, block);
+                  dataHolds = true;
+               }
+               catch (std::exception&)
+               {
+               }
+            }
+         }
          if (state.next && info.header.commitNum >= state.next->blockNum)
          {
             auto start           = state.next->blockNum;
             auto commit          = consensus.light_verify(*this, info, block);
+            dataHolds            = bft;
             consensusChangeReady = true;
             // The record of the change, from the headers that were sent
             // and the proof this one came with. (A change whose start or
@@ -762,12 +915,32 @@ namespace psibase
                   records.changes.push_back(std::move(record));
                }
             }
+            // (kept with the validator; written when what the headers
+            // lead to is verified)
             ConsensusChangeRow changeRow{start, commit, info.header.blockNum};
-            systemContext->sharedDatabase.kvPutSubjective(*writer, ConsensusChangeRow::db,
-                                                          psio::to_key(changeRow.key()),
-                                                          psio::to_pssz(changeRow));
+            records.holdRow(psio::to_key(changeRow.key()), psio::to_pssz(changeRow));
+         }
+         // What is held for this header, in memory and on the validator's
+         // own revision: the header, the signature and the data if it is
+         // kept. A verified end starts the count again.
+         if (consensusChangeReady)
+         {
+            bytesSinceVerified = 0;
+         }
+         else
+         {
+            std::uint64_t held = receivedHeader.size();
+            held += std::span<const char>{block->signature()}.size();
+            if (dataHolds && block->auxConsensusData())
+               held += std::span<const char>{*block->auxConsensusData()}.size();
+            bytesSinceVerified =
+                held > std::numeric_limits<std::uint64_t>::max() - bytesSinceVerified
+                    ? std::numeric_limits<std::uint64_t>::max()
+                    : bytesSinceVerified + held;
+            check(bytesSinceVerified <= maxUnverifiedHeaderBytes, snapshotHeadersOverBudget);
          }
          prevBlockNum         = info.header.blockNum;
+         lastHeader           = std::pair{info.header.blockNum, info.blockId};
          auto     blockNumKey = psio::encode(psio::key{}, info.header.blockNum);
          Database database(systemContext->sharedDatabase, revision);
          auto     session = database.startWrite(writer);
@@ -778,11 +951,24 @@ namespace psibase
             database.kvPutRaw(DbId::blockProof, blockNumKey,
                               psio::to_pssz(block->signature().unpack()));
          }
-         if (block->auxConsensusData())
+         // The consensus data of a header is kept only if it passed that
+         // check: the end of a change (verified above, as always), and a
+         // header of a pending change whose data is a confirm of one of
+         // its blocks. A joiner needs the second kind: the block it makes
+         // next carries the data of the block it commits, which after a
+         // snapshot inside a change is the snapshot's block, and a block
+         // that ends the change without it is refused by every node.
+         // Every other header's data is dropped here, when the header is
+         // pushed: nothing a peer sends is held unverified, and what is
+         // held does not grow with the headers it sends
+         // (gofractally/psibase#2502, #2503).
+         if (block->auxConsensusData() && dataHolds)
          {
+            // The data of this header's block, under its key, and no
+            // other row of the node's own database. Kept with the
+            // validator until what the headers lead to is verified.
             BlockDataRow row{info.blockId, *block->auxConsensusData().unpack()};
-            systemContext->sharedDatabase.kvPutSubjective(
-                *writer, BlockDataRow::db, psio::to_key(row.key()), psio::to_pssz(row));
+            records.holdRow(psio::to_key(row.key()), psio::to_pssz(row));
          }
          revision = database.getModifiedRevision();
       }
@@ -884,6 +1070,9 @@ namespace psibase
       ConstRevisionPtr revision;
       KeyRanges        serviceKeys;
       KeyRanges        nativeKeys;
+      // The databases of index threads 1 to 3 (snapshotEventsDbs). One
+      // that is empty has no part.
+      KeyRanges eventsKeys[3];
 
       std::unique_ptr<LightHeaderState> validator;
 
@@ -900,6 +1089,12 @@ namespace psibase
                return &serviceKeys;
             case DbId::native:
                return &nativeKeys;
+            case DbId::events1:
+               return &eventsKeys[0];
+            case DbId::events2:
+               return &eventsKeys[1];
+            case DbId::events3:
+               return &eventsKeys[2];
             default:
                abortMessage("Wrong database in snapshot");
          }
@@ -911,6 +1106,14 @@ namespace psibase
                std::vector<char>                high,
                const std::vector<SnapshotItem>& rows)
       {
+         // A part of the node's own database: no part of it is a part
+         // of a snapshot. Said with the words of the loader of a
+         // snapshot file, of the first row of the part.
+         if (db == DbId::nativeSubjective)
+         {
+            const auto& key = rows.empty() ? low : rows.front().key;
+            throw std::runtime_error(std::string(snapshotNotBlockData) + psio::to_hex(key));
+         }
          // TODO: consider allowing overlapping ranges, but verify that the contents
          // are identical.
          if (!getRanges(db)->add(std::move(low), std::move(high)))
@@ -923,7 +1126,14 @@ namespace psibase
          }
          revision = database.getModifiedRevision();
       }
-      bool complete() const { return serviceKeys.complete() && nativeKeys.complete(); }
+      bool complete() const
+      {
+         // (an events database that is empty is not sent: no part of it,
+         // or all of it. What is missing shows in the checksum.)
+         return serviceKeys.complete() && nativeKeys.complete() &&
+                std::ranges::all_of(eventsKeys, [](const KeyRanges& keys)
+                                    { return keys.ranges.empty() || keys.complete(); });
+      }
    };
 
    struct SnapshotSender
@@ -935,12 +1145,38 @@ namespace psibase
       std::vector<char> currentKey;
       DbId              currentDb = DbId::service;
       Database          database;
+      static constexpr DbId nullDb = static_cast<DbId>(0xffffffffu);
+      // The database after `db`: `service`, `native`, then each database
+      // of index threads 1 to 3 that has a row. (In a read session.)
+      DbId after(DbId db)
+      {
+         std::size_t rest = std::size(snapshotEventsDbs);
+         switch (db)
+         {
+            case DbId::service:
+               return DbId::native;
+            case DbId::native:
+               rest = 0;
+               break;
+            case DbId::events1:
+               rest = 1;
+               break;
+            case DbId::events2:
+               rest = 2;
+               break;
+            default:
+               break;
+         }
+         for (; rest < std::size(snapshotEventsDbs); ++rest)
+            if (database.kvGreaterEqualRaw(snapshotEventsDbs[rest], {}, 0))
+               return snapshotEventsDbs[rest];
+         return nullDb;
+      }
       bool              next(DbId&                      db,
                              std::vector<char>&         low,
                              std::vector<char>&         high,
                              std::vector<SnapshotItem>& rows)
       {
-         static constexpr DbId nullDb = static_cast<DbId>(0xffffffffu);
          if (currentDb == nullDb)
             return false;
          db                              = currentDb;
@@ -962,14 +1198,7 @@ namespace psibase
                else
                {
                   currentKey.clear();
-                  if (currentDb == DbId::service)
-                  {
-                     currentDb = DbId::native;
-                  }
-                  else
-                  {
-                     currentDb = nullDb;
-                  }
+                  currentDb = after(currentDb);
                   break;
                }
                currentKey.push_back(0);
@@ -1094,10 +1323,28 @@ namespace psibase
       void erase(const BlockHeaderState* state)
       {
          assert(!in_best_chain(state->xid()));
+         const Checksum256 id  = state->blockId();
+         const BlockNum    num = state->blockNum();
          byOrderIndex.erase(state->order());
-         blocks.erase(state->blockId());
-         storedRows.erase(state->blockId());
-         states.erase(state->blockId());
+         blocks.erase(id);
+         storedRows.erase(id);
+         states.erase(id);
+         // (The row under its id goes with it, as in gc; never the row
+         // of a block of the node's chain. The Rust node: erase.)
+         const bool marked = verifiedBlockData.erase(id) != 0;
+         if (marked || get_block_id(num) != id)
+         {
+            try
+            {
+               removeBlockData(id);
+            }
+            catch (std::exception& e)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "the consensus data stored under block " << num << " "
+                   << loggers::to_string(id) << " was not removed: " << e.what();
+            }
+         }
       }
       // ---- state deltas (doc/consensus/state-deltas.md) ----
       //
@@ -1868,36 +2115,40 @@ namespace psibase
          // it the snapshot is refused
          if (stateDeltas && !hash.headDelta && getBlockNum(loader.blockId) >= 2)
             throw std::runtime_error("The snapshot does not name the state delta of its head");
-         // The node's light records, made from the headers the snapshot
-         // came with (each passed the light check). The first block that
-         // was sent must be this chain's, and a node must not end up
-         // without one.
+         // The node's light records and the rows of its own database
+         // that the headers the snapshot came with gave (each passed the
+         // light check). The first block that was sent must be this
+         // chain's, and a node must not end up without one. They are
+         // written below, when the snapshot is applied, and not before: a
+         // snapshot that is refused or not needed leaves nothing
+         // (gofractally/psibase#2503).
+         auto records = std::move(loader.validator->records);
+         loader.validator->records = {};
+         // The last header given, if it is the snapshot's block or the
+         // one before it, is that block or the one it builds on.
+         if (const auto status = getStatus(revision);
+             loader.validator->lastHeader && status.head)
          {
-            auto& records = loader.validator->records;
-            if (records.firstBlock)
-            {
-               check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
-                     "The first block that came with the snapshot is not the first block of "
-                     "the chain");
-            }
-            else
-            {
-               check(!!lightRecord(DbId::firstBlock, 2),
-                     "The snapshot came without the first block of the chain");
-            }
-            if (records.firstBlock)
-               putLightRecord(DbId::firstBlock, 2, *records.firstBlock);
-            for (const auto& record : records.changes)
-            {
-               putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
-               if (record.proofKind == ProducerChangeRecord::blockConfirm)
-               {
-                  putLightRecord(DbId::blockConfirm, record.commit, record.proof);
-                  keptConfirms().insert(record.commit);
-               }
-            }
-            awaitingRevealSet.reset();
-            records = {};
+            const auto& [last, lastId] = *loader.validator->lastHeader;
+            const auto& head           = *status.head;
+            const bool  linked =
+                last == head.header.blockNum
+                    ? lastId == head.blockId
+                    : !(last + 1 == head.header.blockNum && lastId != head.header.previous);
+            if (!linked)
+               throw std::runtime_error(std::string(snapshotHeaderDoesNotLink) +
+                                        std::to_string(last));
+         }
+         if (records.firstBlock)
+         {
+            check(readLightHeader(*records.firstBlock).blockId == getStatus(revision).chainId,
+                  "The first block that came with the snapshot is not the first block of "
+                  "the chain");
+         }
+         else
+         {
+            check(!!lightRecord(DbId::firstBlock, 2),
+                  "The snapshot came without the first block of the chain");
          }
          // Load state
          auto id              = loader.blockId;
@@ -1964,7 +2215,37 @@ namespace psibase
          systemContext->sharedDatabase.kvPutSubjective(*writer, LogTruncateRow::db,
                                                        psio::to_key(logTruncateRow.key()),
                                                        psio::to_pssz(logTruncateRow));
+         writePendingLightRecords(records);
          return head;
+      }
+      // Writes PendingLightRecords::ownRows: called when the snapshot the
+      // headers came with is verified and applied (apply_snapshot), or
+      // the proof they are a part of holds (net::verifyDeltaProof). The
+      // twin of write_pending_own_rows in
+      // rust/node/psinode-native/src/fork_db_light_records.rs.
+      void writePendingOwnRows(const PendingLightRecords& records)
+      {
+         for (const auto& [key, value] : records.ownRows)
+            systemContext->sharedDatabase.kvPutSubjective(*writer, DbId::nativeSubjective, key,
+                                                          value);
+      }
+      // The records a light validator derived, written when the snapshot
+      // its headers led to has been verified and applied.
+      void writePendingLightRecords(const PendingLightRecords& records)
+      {
+         writePendingOwnRows(records);
+         if (records.firstBlock)
+            putLightRecord(DbId::firstBlock, 2, *records.firstBlock);
+         for (const auto& record : records.changes)
+         {
+            putLightRecord(DbId::producerChange, record.start, psio::to_pssz(record));
+            if (record.proofKind == ProducerChangeRecord::blockConfirm)
+            {
+               putLightRecord(DbId::blockConfirm, record.commit, record.proof);
+               keptConfirms().insert(record.commit);
+            }
+         }
+         awaitingRevealSet.reset();
       }
       Checksum256 get_last_snapshot_id()
       {
@@ -2050,21 +2331,16 @@ namespace psibase
          auto result         = newCommitIndex != commitIndex;
          if (result)
             PSIBASE_LOG(logger, debug) << "Committing block " << newCommitIndex;
+         if (result)
+            settleBlockDataLeft();
          for (auto i = commitIndex; i < newCommitIndex; ++i)
          {
             auto id    = get_block_id(i);
             auto state = get_state(id);
-            // A block that needs proof of irreversibility is not necessarily
-            // committed itself.
-            if (state->needsIrreversibleSignature() && !getBlockData(id))
-            {
-               auto pos = blocks.find(id);
-               assert(pos != blocks.end());
-               if (pos->second->auxConsensusData())
-               {
-                  setBlockData(id, *pos->second->auxConsensusData().unpack());
-               }
-            }
+            // The block's stored consensus data is settled (for the
+            // block that was irreversible already it was, when it became
+            // so, below: a row that stands is not checked again).
+            settleBlockData(state);
             // C8: the set a block reveals is attested when the block is
             // irreversible
             if (state->info.header.deltaSet)
@@ -2076,10 +2352,27 @@ namespace psibase
          for (auto i = commitIndex + 1; i <= newCommitIndex; ++i)
          {
             if (auto state = get_state(get_block_id(i)))
+            {
+               // The row of the block that becomes irreversible now is
+               // settled before the block's record is written: a record
+               // has a confirm only from a row that passed the check
+               // (recordIrreversible). (The blocks before it were settled
+               // above.)
+               if (i == newCommitIndex)
+                  settleBlockData(state);
                recordIrreversible(state);
+            }
          }
          if (newCommitIndex != commitIndex)
+         {
             pruneConfirms(newCommitIndex);
+            // (Blocks below the irreversible one, and blocks of forks
+            // that were left behind. The mark of the irreversible block
+            // itself stays: its row is looked at once more at the next
+            // commit, and stands.)
+            std::erase_if(verifiedBlockData, [&](const Checksum256& id)
+                          { return getBlockNum(id) < newCommitIndex; });
+         }
          // ensure that only descendants of the committed block
          // are considered when searching for the best block.
          // The subtree should not be changed if it is already ahead
@@ -2112,8 +2405,19 @@ namespace psibase
          auto pos = blocks.find(state->blockId());
          if (pos == blocks.end() || !pos->second->auxConsensusData())
             return;
-         if (!getBlockData(state->blockId()))
-            setBlockData(state->blockId(), *pos->second->auxConsensusData().unpack());
+         // (the data the block came with was verified as it came: this is
+         // called for nothing else)
+         const Checksum256 id  = state->blockId();
+         std::vector<char> aux = *pos->second->auxConsensusData().unpack();
+         auto              row = getBlockData(id);
+         if (!row)
+            setVerifiedBlockData(id, std::move(aux));
+         else if (*row == aux)
+            verifiedBlockData.insert(id);
+         // Another row: left if it passes the check, replaced if not.
+         else if (!verifiedBlockData.contains(id) &&
+                  checkBlockData(state, *row) == RowCheck::fails)
+            setVerifiedBlockData(id, std::move(aux));
       }
 
       // Whether the node holds this block without a proof of
@@ -2135,6 +2439,328 @@ namespace psibase
          pos->second = b;
          keepProof(state);
       }
+
+      // The block the node holds is held, and sent on, without the
+      // consensus data it came with: the block's and the signature's
+      // bytes as they came, in a record of those two
+      // (packedSignedBlockWithoutData). The Rust node: drop_block_data.
+      // (gofractally/psibase#2504)
+      void dropBlockData(const Checksum256& id)
+      {
+         auto pos = blocks.find(id);
+         if (pos == blocks.end() || !pos->second->auxConsensusData())
+            return;
+         pos->second = psio::shared_pssz<SignedBlock>(
+             packedSignedBlockWithoutData(psio::bytes(pos->second)));
+      }
+
+      // ── The consensus data the node stores for its blocks ────────────────
+      // (gofractally/psibase#2503; the Rust node: fork_db.rs,
+      // set_block_data_verify to check_block_data_at_start, and
+      // rust/node/psinode/SNAPSHOT-AND-BLOCKLOG.md, which has the table.)
+
+      // The check a row of consensus data stored under a block's id is
+      // held to (bft.hpp, verifyBlockDataOf): exactly a BlockConfirm; of a
+      // block from the row's block's commitNum to the row's block; signed
+      // by the producers, and the next producers, of the row's block's own
+      // state, over the id of the block of that number in the row's
+      // block's own ancestry. Under CFT no data passes. It throws if the
+      // data does not pass, and returns the number of the block the data
+      // confirms.
+      using BlockDataVerifyFn =
+          std::function<BlockNum(const BlockHeaderState*, std::span<const char>)>;
+      void onBlockDataVerify(BlockDataVerifyFn fn) { blockDataVerifyFn = std::move(fn); }
+
+      // What the check of a row of consensus data answered (checkBlockData)
+      enum class RowCheck
+      {
+         holds,
+         // The check answered no.
+         fails,
+         // This node could not run the check: nothing is known of the row.
+         notRun,
+      };
+
+      // Holds `data`, as the row of the block of `state`, to the check.
+      // Nothing: no check is installed (a fork database without a node),
+      // and rows are left as they are. A row FAILS only where the check
+      // answers no; where this node could not run the check (a failure of
+      // its own: blockDataNotChecked) the answer is notRun. The Rust
+      // node: check_block_data.
+      std::optional<RowCheck> checkBlockData(const BlockHeaderState* state,
+                                             std::span<const char>   data)
+      {
+         if (!blockDataVerifyFn)
+            return {};
+         ++blockDataCheckCount;
+         try
+         {
+            takeBlockDataFault();
+            blockDataVerifyFn(state, data);
+            return RowCheck::holds;
+         }
+         catch (std::exception&)
+         {
+            if (blockDataNotChecked(state, "its stored consensus data was not checked",
+                                    std::current_exception()))
+               return RowCheck::notRun;
+            return RowCheck::fails;
+         }
+      }
+
+      // Whether what a check of the consensus data of the block of `state`
+      // ended with is a failure of this node's own and so no answer about
+      // the data: the engine, a timeout, work put off, memory, the store
+      // (IndexThreads.hpp, isNodeFailure: the closed list). Such a failure
+      // is logged and counted here, and the caller leaves the data as not
+      // checked. The Rust node: block_data_not_checked. There a failure
+      // of the store stops the node, as it does anywhere. This node has
+      // no such stop yet (gofractally/psibase#2500): for it too the data
+      // is left as not checked, and the line is an error.
+      bool blockDataNotChecked(const BlockHeaderState*   state,
+                               std::string_view          what,
+                               const std::exception_ptr& error)
+      {
+         if (!isNodeFailure(error))
+            return false;
+         bool        store = false;
+         std::string why;
+         try
+         {
+            std::rethrow_exception(error);
+         }
+         catch (const StoreFailure& e)
+         {
+            store = true;
+            why   = e.what();
+         }
+         catch (const std::exception& e)
+         {
+            why = e.what();
+         }
+         const std::string line = "block " + std::to_string(state->blockNum()) + " " +
+                                  loggers::to_string(state->blockId()) + ": " +
+                                  std::string(what) +
+                                  ", this node could not run the check: " + why;
+         if (store)
+            PSIBASE_LOG(logger, error) << line;
+         else
+            PSIBASE_LOG(logger, warning) << line;
+         ++blockDataChecksPutOffCount;
+         return true;
+      }
+
+      // Rows that did not pass the check and were replaced by data the
+      // node verified, and rows that did not pass and were removed.
+      std::uint64_t blockDataReplaced() const { return blockDataReplacedCount; }
+      std::uint64_t blockDataRemoved() const { return blockDataRemovedCount; }
+      // How often a row of consensus data stored under a block's id was
+      // held to the check (onBlockDataVerify).
+      std::uint64_t blockDataChecks() const { return blockDataCheckCount; }
+      // How often the node could not run a check of a block's consensus
+      // data (a failure of its own): the row, or the data a block came
+      // with, was left as it was.
+      std::uint64_t blockDataChecksPutOff() const { return blockDataChecksPutOffCount; }
+
+      // For a test: the `n`th check of a block's consensus data from now
+      // on (of a stored row: checkBlockData; of the data a block arrives
+      // with: bft.hpp, validate_aux_consensus_data) ends in a failure of
+      // the node's own, of this kind. The Rust node:
+      // fork_db::block_data_fault.
+      struct BlockDataFault
+      {
+         enum Kind
+         {
+            engine,
+            timeout,
+            deferred,
+            store,
+         };
+         Kind          kind;
+         std::uint64_t n = 1;
+      };
+      std::optional<BlockDataFault> blockDataFault;
+      void                          takeBlockDataFault()
+      {
+         if (!blockDataFault) [[likely]]
+            return;
+         if (blockDataFault->n > 1)
+         {
+            --blockDataFault->n;
+            return;
+         }
+         const auto kind = blockDataFault->kind;
+         blockDataFault.reset();
+         switch (kind)
+         {
+            case BlockDataFault::engine:
+               throw EngineFailure(
+                   "test fault: the engine fails under the check of a block's data");
+            case BlockDataFault::timeout:
+               throw TimeoutException{};
+            case BlockDataFault::deferred:
+               throw TransactionDeferred("test fault: put off under the check of a block's data");
+            case BlockDataFault::store:
+               throw StoreFailure("test fault: the store fails under the check of a block's data");
+         }
+      }
+
+      void removeBlockData(const Checksum256& id)
+      {
+         systemContext->sharedDatabase.kvRemoveSubjective(*writer, BlockDataRow::db,
+                                                          psio::to_key(blockDataKey(id)));
+      }
+
+      // Stores, under the id of a block, consensus data this node has
+      // verified for it: its own count of the block's commits, or data a
+      // block carried that passed the check as it came. It replaces any
+      // row. Two verified confirms of one block are rarely the same bytes
+      // (each holds the commits its maker counted), so a row that differs
+      // is nothing to report; one that does not pass the check is.
+      void setVerifiedBlockData(const Checksum256& id, std::vector<char>&& data)
+      {
+         if (!verifiedBlockData.contains(id))
+         {
+            auto old   = getBlockData(id);
+            auto state = get_state(id);
+            if (old && state && *old != data &&
+                checkBlockData(state, *old) == RowCheck::fails)
+            {
+               PSIBASE_LOG(logger, warning)
+                   << "the stored consensus data of block " << state->blockNum()
+                   << " was not what this node verified; replaced";
+               ++blockDataReplacedCount;
+            }
+         }
+         setBlockData(id, std::move(data));
+         // (The irreversible block's own row is looked at once more, at
+         // the next commit: its mark is kept until then.)
+         if (getBlockNum(id) >= commitIndex)
+            verifiedBlockData.insert(id);
+      }
+
+      // A block becomes irreversible (commit). If the node wrote the row
+      // under its id from data it verified in this run, the row stands
+      // and is not checked. Any other row (one from before a restart, one
+      // that anything else put there) is held to the check: if it passes
+      // it is from then on a row the node verified; if the check answers
+      // no it is removed; if the node could not run the check it is left
+      // as it is, not as a row the node verified, and is checked again at
+      // the next commit (settleBlockDataLeft). Then, for a block that
+      // ends a change of the producers and has no row, the data the block
+      // came with is stored if it passes.
+      //
+      // Called for a block more than once (when it becomes irreversible,
+      // before its light record is written; and at the commit after): a
+      // row that stands is not checked again.
+      void settleBlockData(const BlockHeaderState* state)
+      {
+         const Checksum256 id = state->blockId();
+         if (!verifiedBlockData.contains(id))
+         {
+            if (auto row = getBlockData(id))
+            {
+               const auto answer = checkBlockData(state, *row);
+               if (answer == RowCheck::fails)
+               {
+                  PSIBASE_LOG(logger, warning)
+                      << "the stored consensus data of block " << state->blockNum()
+                      << " does not verify; removed";
+                  ++blockDataRemovedCount;
+                  removeBlockData(id);
+               }
+               else if (answer == RowCheck::notRun)
+               {
+                  if (!std::ranges::any_of(blockDataUnsettled,
+                                           [&](const BlockHeaderState& waiting)
+                                           { return waiting.blockId() == id; }))
+                     blockDataUnsettled.push_back(*state);
+               }
+               else
+               {
+                  verifiedBlockData.insert(id);
+               }
+            }
+         }
+         // A block that needs proof of irreversibility is not necessarily
+         // committed itself.
+         if (state->needsIrreversibleSignature() && !getBlockData(id))
+         {
+            auto pos = blocks.find(id);
+            if (pos != blocks.end() && pos->second->auxConsensusData())
+            {
+               std::vector<char> aux    = *pos->second->auxConsensusData().unpack();
+               const auto        answer = checkBlockData(state, aux);
+               if (!answer || answer == RowCheck::holds)
+               {
+                  setBlockData(id, std::move(aux));
+                  verifiedBlockData.insert(id);
+               }
+            }
+         }
+      }
+
+      // The rows the node could not check when their blocks became
+      // irreversible are checked now (settleBlockData); one that passes
+      // gives its block's light record its confirm. The Rust node:
+      // settle_block_data_left.
+      void settleBlockDataLeft()
+      {
+         for (const BlockHeaderState& state : std::exchange(blockDataUnsettled, {}))
+         {
+            const Checksum256 id = state.blockId();
+            settleBlockData(&state);
+            if (verifiedBlockData.contains(id))
+            {
+               if (auto row = getBlockData(id))
+                  recordLateConfirm(id, *row);
+            }
+         }
+      }
+
+      // At start, once the check is installed: the blocks after the
+      // irreversible one were read with the row under their id as their
+      // data, and are sent from that copy. A row that does not pass the
+      // check is removed and the block is held without it.
+      void checkBlockDataAtStart()
+      {
+         std::vector<const BlockHeaderState*> above;
+         for (const auto& [id, state] : states)
+            if (state.blockNum() > commitIndex)
+               above.push_back(&state);
+         for (const BlockHeaderState* state : above)
+         {
+            const Checksum256 id  = state->blockId();
+            auto              row = getBlockData(id);
+            // (a row the node could not check now stays, and is checked
+            // when its block becomes irreversible)
+            if (!row || checkBlockData(state, *row) != RowCheck::fails)
+               continue;
+            PSIBASE_LOG(logger, warning) << "the stored consensus data of block "
+                                         << state->blockNum() << " does not verify; removed";
+            ++blockDataRemovedCount;
+            removeBlockData(id);
+            if (auto pos = blocks.find(id); pos != blocks.end())
+            {
+               // (the block's and the signature's bytes stay as they
+               // are: dropBlockData)
+               if (auto aux = pos->second->auxConsensusData();
+                   aux && std::ranges::equal(std::span<const char>{*aux}, *row))
+                  dropBlockData(id);
+            }
+         }
+      }
+
+      // The blocks at and above the irreversible one whose row is, in this
+      // run, data this node verified: written from its own count of the
+      // block's commits or from data a block carried that passed the
+      // check as it came, or a row that passed the check when its block
+      // became irreversible. In memory only: after a restart every row is
+      // checked again when its block becomes irreversible.
+      std::set<Checksum256> verifiedBlockData;
+      // Blocks that became irreversible with a row the node could not
+      // check then; checked again at the next commit.
+      std::vector<BlockHeaderState> blockDataUnsettled;
 
       void setBlockData(const Checksum256& id, std::vector<char>&& data)
       {
@@ -2264,7 +2890,14 @@ namespace psibase
                putLightRecord(DbId::firstBlock, num, lightHeaderOfState(state));
             if (state->producers->algorithm == ConsensusAlgorithm::bft)
             {
-               if (auto confirm = getBlockData(state->blockId()))
+               // A confirm is taken only from a row that is settled
+               // (settleBlockData, called for this block before this):
+               // data this node verified in this run, or a row that
+               // passed the check. A row that did not is gone.
+               std::optional<std::vector<char>> confirm;
+               if (verifiedBlockData.contains(state->blockId()))
+                  confirm = getBlockData(state->blockId());
+               if (confirm)
                {
                   if (confirmBlockNum(*confirm) == num)
                   {
@@ -2640,6 +3273,7 @@ namespace psibase
          auto lightState             = [&](std::optional<BlockNum> commit)
          {
             LightHeaderState light{systemContext, state};
+            light.lastHeader.reset();
             light.prevBlockNum = end - 1;
             light.pendingBlocks.push_back(xidOf(start));
             if (commit)
@@ -2789,6 +3423,11 @@ namespace psibase
 
       LightVerifyFn                               lightVerifyFn;
       ConfirmVerifyFn                             confirmVerifyFn;
+      BlockDataVerifyFn                           blockDataVerifyFn;
+      std::uint64_t                               blockDataReplacedCount = 0;
+      std::uint64_t                               blockDataRemovedCount  = 0;
+      std::uint64_t                               blockDataCheckCount    = 0;
+      std::uint64_t                               blockDataChecksPutOffCount = 0;
       std::optional<std::map<BlockNum, BlockNum>> awaitingFinalityMap;
       std::optional<std::set<BlockNum>>           awaitingRevealSet;
       std::uint64_t                               deltaRevealsRecordedCount = 0;
@@ -2814,6 +3453,7 @@ namespace psibase
          {
             auto        blockNum = getBlockNum(iter->first);
             bool        remove   = false;
+            bool        forked   = false;
             const char* msg      = nullptr;
             if (blockNum < commitIndex)
             {
@@ -2827,11 +3467,28 @@ namespace psibase
             {
                msg    = "forked block";
                remove = true;
+               forked = true;
             }
             if (remove)
             {
                PSIBASE_LOG_CONTEXT_BLOCK(blockLogger, iter->second->block().header().unpack(), iter->first);
                PSIBASE_LOG(blockLogger, debug) << "GC " << msg;
+               // A block that never became irreversible takes the row
+               // under its id with it: the row of a block is of a block
+               // the node holds or of a block of its chain, never of a
+               // fork that died (gofractally/psibase#2469). A block
+               // before the irreversible one is such a block when it is
+               // not the chain's block at its number. The Rust node: gc.
+               if (!forked)
+               {
+                  const Checksum256 onChain = get_block_id(blockNum);
+                  forked = onChain != Checksum256{} && onChain != iter->first;
+               }
+               if (forked)
+               {
+                  removeBlockData(iter->first);
+                  verifiedBlockData.erase(iter->first);
+               }
                f(iter->first);
                storedRows.erase(iter->first);
                deltaRefs.erase(iter->first);
@@ -3952,6 +4609,18 @@ namespace psibase
          verify(head->getAuthRevision(producer, claim), data, claim, signature);
       }
 
+      // For a test: under the next call of a verify service (verify,
+      // below) the engine fails (TransactionContext::engineFailsNext), or
+      // the store fails under the first row the call reads
+      // (Database::failNextStoreCall).
+      enum class VerifyFault
+      {
+         none,
+         engine,
+         store,
+      };
+      VerifyFault verifyFault = VerifyFault::none;
+
       void verify(ConstRevisionPtr         revision,
                   std::span<const char>    data,
                   const Claim&             claim,
@@ -3959,7 +4628,44 @@ namespace psibase
       {
          BlockContext verifyBc(*systemContext, std::move(revision));
          VerifyProver prover{verifyBc, signature};
-         prover.prove(data, claim);
+         if (verifyFault != VerifyFault::none) [[unlikely]]
+         {
+            if (verifyFault == VerifyFault::engine)
+               prover.engineFailsNext = true;
+            else
+               verifyBc.db.failNextStoreCall();
+            verifyFault = VerifyFault::none;
+         }
+         try
+         {
+            prover.prove(data, claim);
+         }
+         catch (...)
+         {
+            // What the call ended with, as a caller sees it that must
+            // tell a failure of this node from the verify service's
+            // answer (blockDataNotChecked): a failure of the store as
+            // StoreFailure, the engine's own failure as EngineFailure,
+            // everything else (the service's refusal, a trap, a service
+            // that is not there) as it is.
+            if (verifyBc.db.storeFailed())
+            {
+               std::string what = "the store failed";
+               try
+               {
+                  throw;
+               }
+               catch (const std::exception& e)
+               {
+                  what = e.what();
+               }
+               catch (...)
+               {
+               }
+               throw StoreFailure(what);
+            }
+            rethrowForIndexThread();
+         }
       }
 
       BlockInfo readHead(ConstRevisionPtr revision)

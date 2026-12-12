@@ -511,6 +511,28 @@ namespace
             // (a refusal says why)
             CHECK(!result.refused.empty());
          }
+         // The rows of the node's own database that the proof's headers
+         // gave (the change of consensus each end of a change gives) are
+         // written when the proof holds, and not when it is refused
+         // (gofractally/psibase#2503).
+         {
+            auto&       shared = system->sharedDatabase;
+            Database    database{shared, shared.getHead()};
+            auto        session = database.startRead();
+            const auto  prefix  = psio::to_key(consensusChangePrefix());
+            std::vector<char> from{prefix.begin(), prefix.end()};
+            std::size_t changes = 0;
+            while (auto row = database.kvGreaterEqualRaw(DbId::nativeSubjective, from, prefix.size()))
+            {
+               from.assign(row->key.begin(), row->key.end());
+               from.push_back(0);
+               ++changes;
+            }
+            if (result.found)
+               CHECK(changes >= 1);
+            else
+               CHECK(changes == 0);
+         }
       }
       WasmMemoryCache::instance().cleanup(*system);
       db.sharedState->addSystemContext(std::move(system));
@@ -1744,6 +1766,23 @@ TEST_CASE("delta attest: the proof a node gives a joiner", "[delta-attest][node]
                      " is not after the last change of the producers (block " +
                      std::to_string(changed.end) + ")",
                  "a reveal at the end of the change");
+      }
+      // The revealing block as the next block after the last header of
+      // a change: it builds on that header (gofractally/psibase#2502).
+      // The chain's block there names no delta set; one that does not
+      // build on the header before it is refused for that first.
+      {
+         auto bad           = proof;
+         bad.reveal.reveal  = changed.end + 1;
+         bad.reveal.headers = {lightHeader(nodes[0], changed.end + 1)};
+         refused(bad, "does not name the delta set the proof is for",
+                 "a reveal at the block after the end of the change");
+         auto other     = psio::from_pssz<BlockHeader>(bad.reveal.headers[0]);
+         other.previous = sha256("another block", 13);
+         bad.reveal.headers[0] = psio::to_pssz(other);
+         refused(bad,
+                 std::string(snapshotHeaderDoesNotLink) + std::to_string(changed.end),
+                 "a reveal that does not build on the end of the change");
       }
       // A header of the right number under other producers
       {

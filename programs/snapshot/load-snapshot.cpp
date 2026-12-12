@@ -3,13 +3,17 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <set>
+#include <span>
 #include <string>
 #include <vector>
 
 #include <psibase/KvMerkle.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotOwnRows.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/tester.hpp>
@@ -120,13 +124,31 @@ std::optional<psibase::Block> getBlock(auto& chain, BlockNum num)
    return psibase::fromStored(*row);
 }
 
-int verifyHeaders(psibase::TestChain&          chain,
-                  psibase::LightValidator&     validator,
-                  const std::vector<BlockNum>& blocks,
-                  const psibase::StatusRow&    status)
+// `fileData`: the keys of the rows of the data of blocks (database 65)
+// that this load took from the file (not those the directory had).
+int verifyHeaders(psibase::TestChain&                chain,
+                  psibase::LightValidator&           validator,
+                  const std::vector<BlockNum>&       blocks,
+                  const psibase::StatusRow&          status,
+                  const std::set<std::vector<char>>& fileData)
 {
    psibase::check(!!status.head, "Missing head");
    auto maxNum = status.head->header.blockNum;
+   // The rows of block data the file gave that are kept: those whose
+   // data passed the check of the end of a change (the row of an end,
+   // which `push` verifies; the row of a block of a change that is
+   // pending when it is pushed, or at the snapshot's block). The others
+   // are dropped below: nothing of a file is stored unverified. A node
+   // that joins inside a change needs the second kind (the block it
+   // makes next carries the data of the snapshot's block). The twin of
+   // verify_headers in rust/node/psinode/src/load_snapshot.rs
+   // (gofractally/psibase#2503).
+   std::set<std::vector<char>> kept;
+   auto                        keyOf = [](const psibase::Checksum256& id)
+   {
+      const auto key = psio::to_key(psibase::blockDataKey(id));
+      return std::vector<char>{key.begin(), key.end()};
+   };
    for (BlockNum num : blocks)
    {
       // Skip blocks that are already known
@@ -146,10 +168,14 @@ int verifyHeaders(psibase::TestChain&          chain,
       if (!sig)
          sig.emplace();
       std::optional<std::vector<char>> auxConsensusData;
+      const auto                       ownKey = keyOf(info.blockId);
+      bool                             own    = false;
+      const bool bft = std::holds_alternative<psibase::BftConsensus>(validator.state.current.data);
       if (auto aux = chain.kvGet<psibase::BlockDataRow>(psibase::BlockDataRow::db,
                                                         psibase::blockDataKey(info.blockId)))
       {
          auxConsensusData = std::move(aux->auxConsensusData);
+         own              = true;
       }
       else
       {
@@ -162,11 +188,103 @@ int verifyHeaders(psibase::TestChain&          chain,
             auxConsensusData = psio::from_pssz<psibase::BlockDataRow>(aux).auxConsensusData;
          }
       }
-      if (auto consensusChange = validator.push(psibase::SignedBlock{
-              std::move(*block), std::move(*sig), std::move(auxConsensusData)}))
+      const psibase::SignedBlock signedBlock{std::move(*block), std::move(*sig),
+                                             std::move(auxConsensusData)};
+      if (auto consensusChange = validator.push(signedBlock))
       {
          psibase::ChainHandle{chain.nativeHandle()}.kvPut(psibase::ConsensusChangeRow::db,
                                                           consensusChange->key(), *consensusChange);
+         // (the end of a change: its own row, if that is what was
+         // verified)
+         if (own && bft)
+            kept.insert(ownKey);
+      }
+      else if (own && validator.dataHolds(signedBlock))
+      {
+         kept.insert(ownKey);
+      }
+   }
+   // The snapshot's block, inside a change that is pending: its header is
+   // the state's, and its data is held to the same check.
+   if (validator.state.next && maxNum > validator.current.blockNum)
+   {
+      const auto& head   = *status.head;
+      const auto  ownKey = keyOf(head.blockId);
+      if (fileData.contains(ownKey))
+      {
+         auto row    = chain.kvGet<psibase::BlockDataRow>(psibase::BlockDataRow::db,
+                                                          psibase::blockDataKey(head.blockId));
+         bool pushed = false;
+         if (std::ranges::none_of(validator.pendingBlocks, [&](const auto& pending)
+                                  { return pending.blockId == head.blockId; }))
+         {
+            validator.pendingBlocks.push_back({head.header.blockNum, head.blockId});
+            pushed = true;
+         }
+         std::optional<std::vector<char>> aux;
+         if (row)
+            aux = std::move(row->auxConsensusData);
+         if (validator.dataHolds(
+                 psibase::SignedBlock{psibase::Block{head.header}, {}, std::move(aux)}))
+            kept.insert(ownKey);
+         if (pushed)
+            validator.pendingBlocks.pop_back();
+      }
+   }
+   for (const auto& key : fileData)
+   {
+      if (!kept.contains(key))
+         raw::kvRemove(chain.nativeHandle(), DbId::nativeSubjective, key.data(), key.size());
+   }
+   return 0;
+}
+
+// The blocks the file gives are a chain wherever they are neighbours:
+// each builds on the block before it if the log has that block (one the
+// file gave or one the directory had), and a block at the number of the
+// state's head, or just before it, is that block or the one it builds on.
+// Blocks that are not neighbours cannot be held to one another: a header
+// names only the block before it (gofractally/psibase#2502). The twin of
+// verify_links in rust/node/psinode/src/load_snapshot.rs.
+int verifyLinks(psibase::ChainHandle         chain,
+                const std::vector<BlockNum>& blocks,
+                const psibase::StatusRow&    status)
+{
+   static constexpr std::string_view doesNotLink =
+       "a header of the snapshot does not link to the block after it: block ";
+   for (BlockNum num : blocks)
+   {
+      auto block = getBlock(chain, num);
+      if (!block)
+      {
+         std::cerr << "Missing block " << num << std::endl;
+         return 1;
+      }
+      psibase::BlockInfo info{block->header};
+      if (num > 0)
+      {
+         if (auto before = getBlock(chain, num - 1))
+         {
+            if (psibase::BlockInfo{before->header}.blockId != info.header.previous)
+            {
+               std::cerr << doesNotLink << (num - 1) << std::endl;
+               return 1;
+            }
+         }
+      }
+      if (status.head)
+      {
+         const auto& head   = *status.head;
+         bool        linked = true;
+         if (num == head.header.blockNum)
+            linked = info.blockId == head.blockId;
+         else if (num + 1 == head.header.blockNum && num + 1 != 0)
+            linked = info.blockId == head.header.previous;
+         if (!linked)
+         {
+            std::cerr << doesNotLink << num << std::endl;
+            return 1;
+         }
       }
    }
    return 0;
@@ -299,16 +417,41 @@ int verifySignatures(std::uint32_t                  authServices,
    return result;
 }
 
-int read(std::uint32_t          chain,
-         auto&                  stream,
-         SnapshotFooter&        footer,
-         StateChecksum&         hash,
-         std::vector<BlockNum>& blocks)
+// The id of the block the log holds at this key
+psibase::Checksum256 loggedBlockId(std::uint32_t chain, std::span<const char> key)
+{
+   auto size = raw::kvGet(chain, DbId::blockLog, key.data(), key.size());
+   psibase::check(size != -1, "blockLog: the block is not there");
+   auto row = psibase::getResult(size);
+   return psibase::BlockInfo{psibase::storedHeader(row)}.blockId;
+}
+
+// `fileData`: the keys of the rows of the data of blocks that are taken
+// from the file (those the directory has none under).
+int read(std::uint32_t                chain,
+         auto&                        stream,
+         SnapshotFooter&              footer,
+         StateChecksum&               hash,
+         std::vector<BlockNum>&       blocks,
+         std::set<std::vector<char>>& fileData)
 {
    std::uint32_t  db;
    KvMerkle::Item item;
    std::uint32_t  current_db = 0;
    KvMerkle       merkle;
+   // The rows of the node's own database (65) a file may bring: the data
+   // of the blocks the log holds, once the file's rows of the block log
+   // are handled, at the numbers the file names: their ids. (The
+   // databases come in rising numbers, so the block log is whole when the
+   // first row of 65 is read.)
+   std::set<psibase::Checksum256> loggedBlocks;
+   // The events databases of index threads 1 to 3 (17, 18, 19): the roots
+   // of the rows the file has, and whether it has any
+   // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the signed
+   // state checksum")
+   constexpr std::uint32_t firstEvents = static_cast<std::uint32_t>(DbId::events1);
+   KvMerkle                events[3];
+   bool                    anyEvents = false;
    while (read_u32(db, stream))
    {
       switch (db)
@@ -317,6 +460,9 @@ int read(std::uint32_t          chain,
          case static_cast<std::uint32_t>(DbId::native):
          case static_cast<std::uint32_t>(DbId::blockLog):
          case static_cast<std::uint32_t>(DbId::blockProof):
+         case static_cast<std::uint32_t>(DbId::events1):
+         case static_cast<std::uint32_t>(DbId::events2):
+         case static_cast<std::uint32_t>(DbId::events3):
          case static_cast<std::uint32_t>(DbId::nativeSubjective):
          case SnapshotFooter::id:
             break;
@@ -375,6 +521,9 @@ int read(std::uint32_t          chain,
             raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), row.data(),
                        row.size());
          }
+         // The block that counts is the one the log now holds there: the
+         // directory's own, if it had one.
+         loggedBlocks.insert(loggedBlockId(chain, key));
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
       {
@@ -387,12 +536,41 @@ int read(std::uint32_t          chain,
       }
       else if (db == static_cast<std::uint32_t>(DbId::nativeSubjective))
       {
-         // TODO: validation
+         // The node's own database is under no signature and no checksum.
+         // It also holds the code of the node's local services, what the
+         // node is to run, and its settings: a file that could put a row
+         // there could give the node a program. So a file brings one kind
+         // of row and no other: the data of a block (BlockDataRow), under
+         // the key of a block the log holds at a number the file names,
+         // with a value that is exactly the packing of a row of that
+         // block's id. Any other row refuses the whole file. What such a
+         // row carries (what was committed of a block of a change of
+         // consensus) is read by verifyHeaders alone, through the checks
+         // the light validator has for it; a row those refuse refuses the
+         // file too. (The rule: psibase/SnapshotOwnRows.hpp.)
+         if (!isBlockDataOf(loggedBlocks, key, value))
+         {
+            std::cerr << notBlockData << psio::to_hex(key.begin(), key.end()) << std::endl;
+            return 1;
+         }
+         // A row the directory has under the key is the node's own and is
+         // kept: the file's is checked all the same, above.
          if (raw::kvGet(chain, static_cast<DbId>(db), key.data(), key.size()) == -1)
          {
             raw::kvPut(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
                        value.size());
+            fileData.insert(std::vector<char>{key.begin(), key.end()});
          }
+      }
+      else if (db >= firstEvents && db < firstEvents + 3)
+      {
+         // A row of an index thread's database. Only an index service
+         // writes there in a block, so the tester's kvPut refuses it: a
+         // state that comes from a file has its rows through putEventsRow.
+         events[db - firstEvents].push(item);
+         anyEvents = true;
+         raw::putEventsRow(chain, static_cast<DbId>(db), key.data(), key.size(), value.data(),
+                           value.size());
       }
       else
       {
@@ -401,6 +579,15 @@ int read(std::uint32_t          chain,
                     value.size());
       }
    }
+   // The checksum has the three roots when the file has a row of any of
+   // the three, and only then; the root of a database without a row is 32
+   // zero bytes.
+   if (anyEvents)
+      hash.eventsRoots = EventsRoots{.events1 = std::move(events[0]).root(),
+                                     .events2 = std::move(events[1]).root(),
+                                     .events3 = std::move(events[2]).root()};
+   else
+      hash.eventsRoots.reset();
    return 0;
 }
 
@@ -570,11 +757,16 @@ int main(int argc, const char* const* argv)
    clearDb(handle, DbId::service);
    clearDb(handle, DbId::native);
    clearDb(handle, DbId::writeOnly);
+   // (the events databases of index threads 1 to 3: the state has the rows
+   // of the file and no other)
+   raw::clearEvents(handle);
    SnapshotFooter        footer;
    StateChecksum         hash;
    std::vector<BlockNum> blocks;
+   // (the rows of the data of blocks this load takes from the file)
+   std::set<std::vector<char>> fileData;
    raw::checkoutSubjective(handle);
-   if (int res = read(handle, in, footer, hash, blocks))
+   if (int res = read(handle, in, footer, hash, blocks, fileData))
       return res;
    if (footer.hash)
    {
@@ -615,9 +807,11 @@ int main(int argc, const char* const* argv)
       if (auto res = verifyChainId({handle}, blocks, *newStatus))
          return res;
    }
+   if (int res = verifyLinks({handle}, blocks, *newStatus))
+      return res;
    if (int res = verifyState(handle, *newStatus))
       return res;
-   if (int res = verifyHeaders(chain, validator, blocks, *newStatus))
+   if (int res = verifyHeaders(chain, validator, blocks, *newStatus, fileData))
       return res;
    if (validator.state.current != newStatus->consensus.current)
    {

@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -64,6 +65,27 @@ namespace psibase
       WasmCache(uint32_t cacheSize, std::shared_ptr<NativeAotCache> artifacts);
       /// Tests only: the node's rule over an engine cache the caller made.
       WasmCache(const vm::Engine& engine, std::shared_ptr<vm::Cache> cache);
+      /// A cache whose modules count gas, for what runs services under a
+      /// gas limit (index threads 1 to 3). Gas is the engine's count of the
+      /// wasm operators that run (wasmtime's fuel: one for each operator
+      /// but nop, drop, block and loop, and one for each byte of a bulk
+      /// memory operator), looked at where the engine looks at it (the head
+      /// of a loop, the entry of a function): the vectors both nodes are
+      /// held to are rust/node/psizam/tests/engine-data/gas-vectors.txt. A
+      /// service entered through this cache has the gas its
+      /// TransactionContext holds (TransactionContext::fuel) and stops
+      /// when that is used up.
+      ///
+      /// Such a module is other code than any other cache makes of the
+      /// same service: it is compiled by engines of its own and stored
+      /// under a key of its own. Every other execution (transactions,
+      /// proofs, queries) runs the code it always ran.
+      ///
+      /// Throws if the selected engine cannot count gas (only wasmtime can).
+      static WasmCache metered(uint32_t                        cacheSize,
+                               std::shared_ptr<NativeAotCache> artifacts = nullptr);
+      /// Whether the modules of this cache count gas (WasmCache::metered).
+      bool isMetered() const;
       WasmCache(const WasmCache&);
       WasmCache(WasmCache&&);
       ~WasmCache();
@@ -295,15 +317,59 @@ namespace psibase
       const char* what() const noexcept override { return "transaction timed out"; }
    };
 
+   // The engine itself failed under a call into a service: it could not
+   // make an instance (the module does not link, the pool has no free
+   // slot), or it reported something that is neither a trap, a host
+   // function's failure nor a missing export. Not what the code that ran
+   // did, and not the same on every node. Thrown where the node has to
+   // tell the two apart: for an index service (IndexThreads.hpp,
+   // isNodeFailure). Everywhere else the engine's own exception goes on
+   // as it is.
+   struct EngineFailure : std::runtime_error
+   {
+      using std::runtime_error::runtime_error;
+   };
+   // The store failed under a read or a write of a row that a check made
+   // (Database::storeFailed): the store's own exception, whatever its
+   // type, with its text. Thrown where the node has to tell a failure of
+   // its own from a check's answer and the Database the check ran on is
+   // gone by then: ForkDb::verify.
+   struct StoreFailure : std::runtime_error
+   {
+      using std::runtime_error::runtime_error;
+   };
+   // The exception in flight (call it in a handler), as an index thread
+   // must see what a call into a service ended with: the engine's own
+   // failure as EngineFailure, everything else as it is. A trap, a pointer
+   // outside the service's memory and an export that is missing or is not
+   // the function the node calls are what the code is or did; an exception
+   // of a host function is neither the engine's nor changed here. (Of the
+   // wasmtime engine: no other runs an index service.) ForkDb::verify
+   // calls it too, for a verify service: there the node tells its own
+   // failure from the service's answer.
+   [[noreturn]] void rethrowForIndexThread();
+
    struct DbMode
    {
       bool isSubjective;
       bool isSync;
       bool sockets;
       bool verifyOnly;
+      // The index thread the code runs on for an index request
+      // (IndexThreads.hpp); none everywhere else. On thread n the code
+      // reads and writes the events database of thread n and no other
+      // database of the chain, and its host calls are held to
+      // index_gas::rules.
+      std::optional<std::uint8_t> indexThread = {};
       // If true, a write session for the database is not required
       constexpr bool          isReadOnly() const { return !isSubjective && !isSync && !sockets; }
       static constexpr DbMode transaction() { return {false, true, true, false}; }
+      // An index request on index thread `thread`: deterministic, and the
+      // one mode in which an events database is written.
+      static constexpr DbMode index(std::uint8_t thread)
+      {
+         return {false, true, false, false, thread};
+      }
       static constexpr DbMode speculative() { return {false, true, false, false}; }
       static constexpr DbMode verify() { return {false, false, false, true}; }
       static constexpr DbMode callback() { return {true, true, true, false}; }

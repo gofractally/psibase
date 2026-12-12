@@ -34,7 +34,8 @@ namespace psibase
    static constexpr NativeTableNum usageConfigTable           = 21;  // subjective
    static constexpr NativeTableNum socketIdentityTable        = 22;  // subjective
    static constexpr NativeTableNum runOriginTable             = 23;  // subjective
-   // 24 is the configuration of the index threads (IndexConfigRow)
+   // The settings of index requests (indexRequests.hpp, IndexConfigRow)
+   static constexpr NativeTableNum indexConfigTable = 24;  // objective
    static constexpr NativeTableNum deltaCommitTable = 25;  // objective
    static constexpr NativeTableNum deltaAttestTable = 26;  // objective
 
@@ -297,8 +298,17 @@ namespace psibase
       // property of the service.
       static constexpr uint64_t allowSubjectiveMode = uint64_t(1) << 2;
       static constexpr uint64_t allowCallbackMode   = uint64_t(1) << 3;
+      // An index service that cannot fail: its events are indexed on index
+      // thread 1 (cannotFailIndexThread), state no gas, and are never in a
+      // block's record of failed events
+      // (rust/node/psinode-native/INDEX-THREADS.md, "The cannot-fail thread").
+      static constexpr uint64_t indexCannotFail = uint64_t(1) << 4;
       static constexpr uint64_t isReplacement = uint64_t(1) << 32;
 
+      // The flags a service's code runs with are its row's and one of
+      // these (ExecutionContext, getCode). indexCannotFail is in neither:
+      // no running code is told it cannot fail. The node reads that bit
+      // from the row in native, in the state of the parent block.
       static constexpr auto chainServiceFlags =
           isPrivileged | isVerify | allowSubjectiveMode | allowCallbackMode;
       static constexpr auto localServiceFlags = isPrivileged | isReplacement;

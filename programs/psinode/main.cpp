@@ -4,6 +4,7 @@
 #include <psibase/ConfigFile.hpp>
 #include <psibase/EventIndexer.hpp>
 #include <psibase/HealthSampler.hpp>
+#include <psibase/IndexThreads.hpp>
 #include <psibase/LogSocket.hpp>
 #include <psibase/Mount.hpp>
 #include <psibase/OpenSSLProver.hpp>
@@ -44,6 +45,7 @@
 #include <boost/program_options/parsers.hpp>
 #include <boost/program_options/variables_map.hpp>
 
+#include <boost/asio/signal_set.hpp>
 #include <boost/asio/ssl/host_name_verification.hpp>
 
 #include <charconv>
@@ -52,6 +54,7 @@
 #endif
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -1785,6 +1788,41 @@ struct ShutdownTimer
    std::jthread                                         worker;
 };
 
+// SIGINT and SIGTERM, for as long as this lives: each one is given to
+// `stop`, on a thread of this object's own. Without it either signal ends
+// the process at once, by the signal, with nothing closed.
+struct SignalWatcher
+{
+   explicit SignalWatcher(std::function<void(int)> stop)
+       : signals(context, SIGINT, SIGTERM), stop(std::move(stop))
+   {
+      wait();
+      thread = std::jthread{[this] { context.run(); }};
+   }
+   ~SignalWatcher()
+   {
+      // (the wait is the only thing the context has: stopped, its thread
+      // ends, and the signals have their default action again when the
+      // set is destroyed)
+      context.stop();
+   }
+   void wait()
+   {
+      signals.async_wait(
+          [this](const boost::system::error_code& ec, int signal)
+          {
+             if (ec)
+                return;
+             stop(signal);
+             wait();
+          });
+   }
+   boost::asio::io_context  context;
+   boost::asio::signal_set  signals;
+   std::function<void(int)> stop;
+   std::jthread             thread;
+};
+
 void run(const std::string&              db_path,
          const std::string&              db_template,
          const DbConfig&                 db_conf,
@@ -1844,7 +1882,8 @@ void run(const std::string&              db_path,
    psibase::http::deltaJoin(database, delta_sync);
    // Compiled modules are kept under a root of the node's database that is
    // no part of the chain (PsizamPolicy.hpp).
-   WasmCache wasmCache{128, psibase::nodeNativeAotCache(database.cacheRoot())};
+   auto      moduleArtifacts = psibase::nodeNativeAotCache(database.cacheRoot());
+   WasmCache wasmCache{128, moduleArtifacts};
    // What this run compiled and what it found compiled. Declared before the
    // node's state, so it is reported after everything that executes has gone.
    auto reportModules = psibase::finally{
@@ -1860,6 +1899,30 @@ void run(const std::string&              db_path,
    auto sharedState = std::make_shared<psibase::SharedState>(std::move(database), wasmCache);
    sharedState->setTrace(transaction_traces);
    auto system      = sharedState->getSystemContext();
+   // The index requests of a block are run at the block's join
+   // (BlockContext::writeRevision), on the chain's thread: what the Rust
+   // node does with PSINODE_INDEX_THREADS=inline, which it holds to the
+   // same blocks as index threads of their own (its INDEX-THREADS.md).
+   // The services that run under gas have a module cache of their own, a
+   // metered one, made when a block first has a request for them; the
+   // services that cannot fail run the modules every other execution
+   // runs. PSINODE_INDEX_THREADS=off, as there: index requests are
+   // numbered and none is run, which is a node for a chain that makes
+   // none.
+   if (const char* how = std::getenv("PSINODE_INDEX_THREADS");
+       how && std::string_view{how} == "off")
+   {
+      PSIBASE_LOG(psibase::loggers::generic::get(), info) << "Index requests: off";
+   }
+   else
+   {
+      system->indexPartition = std::make_shared<psibase::IndexPartition>(
+          [sharedState, wasmCache, moduleArtifacts](bool metered)
+          {
+             return sharedState->makeIndexContext(
+                 metered ? WasmCache::metered(128, moduleArtifacts) : wasmCache);
+          });
+   }
    // History events are stored and indexed by a thread of their own, one
    // transaction behind the chain's (gofractally/psibase#2311).
    system->eventIndexer = std::make_shared<psibase::EventIndexer>(
@@ -2345,13 +2408,69 @@ void run(const std::string&              db_path,
               });
        });
 
+   // The node is told to stop: by the admin service (a shutdown row,
+   // below) or by a signal (SIGINT, SIGTERM). Runs on the chain's thread.
+   // It may be asked more than once: a later request replaces the
+   // arguments of the one before.
+   auto beginShutdown = [&chainContext, &node, &system, &http_config, &shutdownTimer, &runResult,
+                         &server_work](ShutdownArgs args)
+   {
+      runResult.args = std::move(args);
+
+      shutdownTimer.setDeadline(chainContext, runResult.args->deadline);
+
+      atomic_set_field(http_config->status, [](auto& status) { status.shutdown = true; });
+      // Production stops first: a leader finishes its open block
+      // here, and the block is with the peers' connections before
+      // they are told to close (a close sends what is queued).
+      node.consensus().async_shutdown();
+      auto close = [&chainContext, &server_work, restart = runResult.args->restart.has_value()]
+      {
+         auto& ectx = static_cast<boost::asio::execution_context&>(chainContext);
+         // (A node without a listener has no server and no connection:
+         // a signal stops it all the same.)
+         if (!boost::asio::has_service<http::server_service>(ectx))
+            return;
+         boost::asio::use_service<http::server_service>(ectx).async_close(
+             restart, [&chainContext, &server_work]()
+             { boost::asio::post(chainContext, [&server_work]() { server_work.reset(); }); });
+      };
+      // The connections stay until every peer has been sent the
+      // head (the block just finished), for at most two seconds.
+      struct WaitForPeers : std::enable_shared_from_this<WaitForPeers>
+      {
+         boost::asio::steady_timer             timer;
+         std::chrono::steady_clock::time_point deadline;
+         std::function<bool()>                 sent;
+         std::function<void()>                 then;
+         explicit WaitForPeers(boost::asio::io_context& ctx)
+             : timer(ctx), deadline(std::chrono::steady_clock::now() + std::chrono::seconds(2))
+         {
+         }
+         void look()
+         {
+            if (sent() || std::chrono::steady_clock::now() >= deadline)
+               return then();
+            timer.expires_after(std::chrono::milliseconds(5));
+            timer.async_wait([self = shared_from_this()](const std::error_code&) { self->look(); });
+         }
+      };
+      auto wait  = std::make_shared<WaitForPeers>(chainContext);
+      wait->sent = [&node] { return node.consensus().peers_have_head(); };
+      wait->then = std::move(close);
+      wait->look();
+      // No speculative run is worth waiting for any more: the
+      // compiles they started are stopped, so that neither a run
+      // waiting for one nor its compile thread holds up the exit.
+      system->wasmCache.abandonSpeculativeCompiles();
+   };
+
    node.chain().onChangeShutdown(
-       [&chainContext, &node, &system, &http_config, &shutdownTimer, &runResult, &server_work]
+       [&chainContext, &system, &beginShutdown]
        {
           boost::asio::post(
               chainContext,
-              [&chainContext, &node, &system, &http_config, &shutdownTimer, &runResult,
-               &server_work]
+              [&system, &beginShutdown]
               {
                  auto writer = system->sharedDatabase.createWriter();
                  auto row    = system->sharedDatabase.kvGetSubjective(
@@ -2369,58 +2488,7 @@ void run(const std::string&              db_path,
                         << status.error().what;
                     return;
                  }
-                 runResult.args = std::move(args);
-
-                 shutdownTimer.setDeadline(chainContext, runResult.args->deadline);
-
-                 atomic_set_field(http_config->status,
-                                  [](auto& status) { status.shutdown = true; });
-                 // Production stops first: a leader finishes its open block
-                 // here, and the block is with the peers' connections before
-                 // they are told to close (a close sends what is queued).
-                 node.consensus().async_shutdown();
-                 auto close = [&chainContext, &server_work,
-                               restart = runResult.args->restart.has_value()]
-                 {
-                    boost::asio::use_service<http::server_service>(
-                        static_cast<boost::asio::execution_context&>(chainContext))
-                        .async_close(restart,
-                                     [&chainContext, &server_work]()
-                                     {
-                                        boost::asio::post(chainContext, [&server_work]()
-                                                          { server_work.reset(); });
-                                     });
-                 };
-                 // The connections stay until every peer has been sent the
-                 // head (the block just finished), for at most two seconds.
-                 struct WaitForPeers : std::enable_shared_from_this<WaitForPeers>
-                 {
-                    boost::asio::steady_timer                          timer;
-                    std::chrono::steady_clock::time_point              deadline;
-                    std::function<bool()>                              sent;
-                    std::function<void()>                              then;
-                    explicit WaitForPeers(boost::asio::io_context& ctx)
-                        : timer(ctx),
-                          deadline(std::chrono::steady_clock::now() + std::chrono::seconds(2))
-                    {
-                    }
-                    void look()
-                    {
-                       if (sent() || std::chrono::steady_clock::now() >= deadline)
-                          return then();
-                       timer.expires_after(std::chrono::milliseconds(5));
-                       timer.async_wait([self = shared_from_this()](const std::error_code&)
-                                        { self->look(); });
-                    }
-                 };
-                 auto wait  = std::make_shared<WaitForPeers>(chainContext);
-                 wait->sent = [&node] { return node.consensus().peers_have_head(); };
-                 wait->then = std::move(close);
-                 wait->look();
-                 // No speculative run is worth waiting for any more: the
-                 // compiles they started are stopped, so that neither a run
-                 // waiting for one nor its compile thread holds up the exit.
-                 system->wasmCache.abandonSpeculativeCompiles();
+                 beginShutdown(std::move(args));
               });
        });
 
@@ -2888,6 +2956,39 @@ void run(const std::string&              db_path,
    {
       atomic_set_field(http_config->status, [](auto& status) { status.startup = false; });
    }
+
+   // SIGINT and SIGTERM stop the node cleanly, as the admin service's
+   // shutdown does without `force`: a leader ends at a block and says that
+   // it is leaving (doc/consensus/leaving.md names a signal as a clean
+   // stop), and the node is given ten seconds to finish. systemd and docker
+   // stop a service with SIGTERM. The Rust node does the same
+   // (rust/node/psinode/src/run.rs). As there, a signal changes nothing
+   // once a stop is under way, whoever asked for it (an earlier signal, the
+   // admin service): the stop goes on as it was asked for, and the signal
+   // does not end the process the hard way either.
+   //
+   // The signals are waited for in a context and a thread of their own: a
+   // wait in the chain's context would be something that context waits
+   // for, and it ends, and with it the node, when it has nothing left to
+   // wait for.
+   SignalWatcher signalWatcher{
+       [&chainContext, &beginShutdown, &runResult](int signal)
+       {
+          boost::asio::post(
+              chainContext,
+              [&beginShutdown, &runResult, signal]
+              {
+                 if (runResult.args)
+                    return;
+                 PSIBASE_LOG(psibase::loggers::generic::get(), info)
+                     << "Shutdown requested by a signal ("
+                     << (signal == SIGINT ? "SIGINT" : "SIGTERM") << ")";
+                 auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+                 beginShutdown(ShutdownArgs{.deadline = std::chrono::duration_cast<MicroSeconds>(
+                                                            deadline.time_since_epoch())
+                                                            .count()});
+              });
+       }};
 
    chainContext.run();
 }

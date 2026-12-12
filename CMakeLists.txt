@@ -3,6 +3,13 @@ cmake_policy(VERSION 3.16.3...3.31.6)
 project(psibase)
 include(ExternalProject)
 
+# No target here uses C++ modules. With the policies of CMake 3.28 and later
+# (cmake_policy above) every source of a target built as C++20 or later is
+# scanned for them before it is compiled: a step for each source, and a step
+# for each such target after every run of CMake. (wasm/CMakeLists.txt has the
+# same line.)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 if(CMAKE_BINARY_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     message(FATAL_ERROR "Building in-source is not supported; create a build dir and remove ${CMAKE_SOURCE_DIR}/CMakeCache.txt and ${CMAKE_SOURCE_DIR}/CMakeFiles")
 endif()
@@ -135,15 +142,102 @@ if(DEFINED WASI_SDK_PREFIX)
     # what an earlier version installed. Botan's makefile adds to an existing
     # libbotan-3.a, so building a new version in the old directory left
     # objects of both versions in the archive (duplicate symbols at link).
+    #
+    # Botan, BearSSL and blst are built by their own build systems or by a
+    # command written here, which CMake's launcher variables do not reach. The
+    # compiler launcher of this build (a compiler cache, if any) is handed to
+    # each of them, as it is to the other wasm projects.
+    set(wasm_botan_compiler_cache)
+    set(wasm_cc ${WASI_SDK_PREFIX}/bin/clang)
+    if(CMAKE_CXX_COMPILER_LAUNCHER)
+        list(JOIN CMAKE_CXX_COMPILER_LAUNCHER " " wasm_cxx_launcher)
+        set(wasm_botan_compiler_cache "--compiler-cache=${wasm_cxx_launcher}")
+    endif()
+    if(CMAKE_C_COMPILER_LAUNCHER)
+        list(JOIN CMAKE_C_COMPILER_LAUNCHER " " wasm_c_launcher)
+        set(wasm_cc "${wasm_c_launcher} ${wasm_cc}")
+    endif()
+    # See wasm/CMakeLists.txt
+    set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
+        "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, and the archives of the other wasm libraries are kept, for every build directory configured with it")
+
+    # wasm_archive(<variable> <url> <file name> <sha256>)
+    #
+    # The archive one of the projects below is made from, as its URL.
+    # Without a shared directory (PSIBASE_WASM_DEPS_DIR) that is the url:
+    # each build directory downloads the archive when it is built, as before.
+    # With one the archive is fetched into it here, when CMake runs, unless
+    # it is there with this hash, and <variable> is that file: every build
+    # directory unpacks its own sources from the one copy, and a new build
+    # directory downloads nothing.
+    #
+    # Two build directories that are configured at once are safe. An archive
+    # is fetched under a lock, under another name, and gets its name when it
+    # is whole and has the hash; a file with the name is never written to, so
+    # a build that unpacks it at that moment reads a whole file.
+    function(wasm_archive variable url name sha256)
+        if(NOT PSIBASE_WASM_DEPS_DIR)
+            set(${variable} ${url} PARENT_SCOPE)
+            return()
+        endif()
+        set(path ${PSIBASE_WASM_DEPS_DIR}/${name})
+        file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
+        file(LOCK ${PSIBASE_WASM_DEPS_DIR}/archives.lock GUARD FUNCTION)
+        set(have)
+        if(EXISTS ${path})
+            file(SHA256 ${path} have)
+        endif()
+        if(NOT have STREQUAL sha256)
+            message(STATUS "Downloading ${url}")
+            file(DOWNLOAD ${url} ${path}.part
+                STATUS status
+                EXPECTED_HASH SHA256=${sha256}
+                TIMEOUT 600
+                TLS_VERIFY ON)
+            list(GET status 0 code)
+            if(NOT code EQUAL 0)
+                list(GET status 1 why)
+                file(REMOVE ${path}.part)
+                message(FATAL_ERROR "Download ${url} failed. ${why}")
+            endif()
+            file(RENAME ${path}.part ${path})
+        endif()
+        set(${variable} ${path} PARENT_SCOPE)
+    endfunction()
+
+    # No path of this machine in the wasm libraries (wasm/CMakeLists.txt,
+    # file_prefix_maps, says why). Of the libraries below, Botan and Catch2
+    # put the names of their source files into their objects.
+    #
+    # Botan's makefile gives the compiler each source file by its absolute
+    # path; a compiler cache with a base directory makes that the path from
+    # Botan's build directory, which lies beside its source directory
+    # (<prefix>/src/wasm-botan-build and <prefix>/src/wasm-botan). Both are
+    # named "botan". Botan's own headers are given by their path in its
+    # build directory (build/include/...), which is the same everywhere.
+    set(wasm_botan_prefix_maps "-ffile-prefix-map=<SOURCE_DIR>/=botan/ -ffile-prefix-map=../wasm-botan/=botan/")
+    # Catch2 names its own files from the top of its source directory
+    # (src/catch2/...): its CMake files map the absolute path. The same is
+    # done here for the path a cache's base directory makes of it, from
+    # Catch2's build directory (<build>/catch2), and for what Catch2
+    # generates in that build directory.
+    file(RELATIVE_PATH wasm_catch2_source ${CMAKE_CURRENT_BINARY_DIR}/catch2 ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2)
+    string(REGEX REPLACE "/+$" "" wasm_catch2_source "${wasm_catch2_source}")
+    set(wasm_catch2_prefix_maps "-ffile-prefix-map=${wasm_catch2_source}/= -ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}/catch2/=")
+
     set(WASM_BOTAN_VERSION 3.14.1)
+    set(WASM_BOTAN_SHA256 5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930)
+    wasm_archive(wasm_botan_archive
+        https://botan.randombit.net/releases/Botan-${WASM_BOTAN_VERSION}.tar.xz
+        Botan-${WASM_BOTAN_VERSION}.tar.xz ${WASM_BOTAN_SHA256})
     ExternalProject_Add(wasm-botan
-        URL https://botan.randombit.net/releases/Botan-${WASM_BOTAN_VERSION}.tar.xz
-        URL_HASH SHA256=5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930
+        URL ${wasm_botan_archive}
+        URL_HASH SHA256=${WASM_BOTAN_SHA256}
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic" --without-stack-protector --prefix=<INSTALL_DIR>
+        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
@@ -170,9 +264,13 @@ if(DEFINED WASI_SDK_PREFIX)
 
     # The verification table is 2^(window-1) * 64 bytes. A window of 8 (8 KiB)
     # is within 10% of the fastest setting and keeps the service in one page.
+    set(WASM_SECP256K1_SHA256 785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1)
+    wasm_archive(wasm_secp256k1_archive
+        https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
+        secp256k1-0.6.0.tar.gz ${WASM_SECP256K1_SHA256})
     ExternalProject_Add(wasm-secp256k1
-        URL https://github.com/bitcoin-core/secp256k1/archive/refs/tags/v0.6.0.tar.gz
-        URL_HASH SHA256=785bb98e7d6705c51c8dfa8ac3af6aa2ccfa3774714d51c0b9e28fac1146e9f1
+        URL ${wasm_secp256k1_archive}
+        URL_HASH SHA256=${WASM_SECP256K1_SHA256}
         DOWNLOAD_NAME secp256k1-0.6.0.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/secp256k1
@@ -211,9 +309,28 @@ if(DEFINED WASI_SDK_PREFIX)
     # server: the code that verifies signatures is then held where the rest
     # of the project's code is, and any change to it is a commit there that
     # can be reviewed. The fork's master is upstream's history, unmodified.
+    #
+    # It is the archive of that commit, pinned by hash, and not a clone: a
+    # project fetched by git has an update step that runs on every build, and
+    # the steps after it with it, so that every build installed the library
+    # again and the services using it were linked again. (The files of the
+    # archive are those of the commit: compared with a clone when the hash
+    # was taken.)
+    set(WASM_BEARSSL_COMMIT 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f)
+    set(wasm_bearssl_headers)
+    foreach(header bearssl bearssl_aead bearssl_block bearssl_ec bearssl_hash
+            bearssl_hmac bearssl_kdf bearssl_pem bearssl_prf bearssl_rand
+            bearssl_rsa bearssl_ssl bearssl_x509)
+        list(APPEND wasm_bearssl_headers <SOURCE_DIR>/inc/${header}.h)
+    endforeach()
+    set(WASM_BEARSSL_SHA256 8f02ff853b88477a760df9c963a3feea8fa057328f50ebdb94a7be6886b862cd)
+    wasm_archive(wasm_bearssl_archive
+        https://github.com/gofractally/BearSSL/archive/${WASM_BEARSSL_COMMIT}.tar.gz
+        BearSSL-${WASM_BEARSSL_COMMIT}.tar.gz ${WASM_BEARSSL_SHA256})
     ExternalProject_Add(wasm-bearssl
-        GIT_REPOSITORY https://github.com/gofractally/BearSSL.git
-        GIT_TAG 7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
+        URL ${wasm_bearssl_archive}
+        URL_HASH SHA256=${WASM_BEARSSL_SHA256}
+        DOWNLOAD_NAME BearSSL-${WASM_BEARSSL_COMMIT}.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/bearssl
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
@@ -221,12 +338,15 @@ if(DEFINED WASI_SDK_PREFIX)
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
         BUILD_COMMAND make -j${NUM_PROCS} lib
-            CC=${WASI_SDK_PREFIX}/bin/clang
+            "CC=${wasm_cc}"
             AR=${WASI_SDK_PREFIX}/bin/llvm-ar
             BUILD=build-wasm
             "CFLAGS=${wasm_crypto_c_flags} -DBR_64=1 -DBR_INT128=1 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_UNIX_TIME=0"
-        INSTALL_COMMAND ${CMAKE_COMMAND} -E copy <SOURCE_DIR>/build-wasm/libbearssl.a <INSTALL_DIR>/lib/libbearssl.a
-        COMMAND ${CMAKE_COMMAND} -E copy_directory <SOURCE_DIR>/inc <INSTALL_DIR>/include/bearssl
+        # Files that did not change keep their time, so that building the
+        # library again to the same bytes does not link its users again.
+        INSTALL_COMMAND ${CMAKE_COMMAND} -E make_directory <INSTALL_DIR>/lib <INSTALL_DIR>/include/bearssl
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different <SOURCE_DIR>/build-wasm/libbearssl.a <INSTALL_DIR>/lib/libbearssl.a
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${wasm_bearssl_headers} <INSTALL_DIR>/include/bearssl/
     )
 
     # blst (BLS12-381 signatures) for verify-bls. A release, pinned by hash,
@@ -238,9 +358,13 @@ if(DEFINED WASI_SDK_PREFIX)
     # configuration blst has for a 32-bit target. Forcing them compiles, and
     # the G2 scalar multiplication then traps, so it is not done.
     set(WASM_BLST_VERSION 0.3.17)
+    set(WASM_BLST_SHA256 c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d)
+    wasm_archive(wasm_blst_archive
+        https://github.com/supranational/blst/archive/refs/tags/v${WASM_BLST_VERSION}.tar.gz
+        blst-${WASM_BLST_VERSION}.tar.gz ${WASM_BLST_SHA256})
     ExternalProject_Add(wasm-blst
-        URL https://github.com/supranational/blst/archive/refs/tags/v${WASM_BLST_VERSION}.tar.gz
-        URL_HASH SHA256=c3fef37b566b67419703b2bbb648e15176276af9a880c22aa8f5f2e8cecc2e4d
+        URL ${wasm_blst_archive}
+        URL_HASH SHA256=${WASM_BLST_SHA256}
         DOWNLOAD_NAME blst-${WASM_BLST_VERSION}.tar.gz
         DEPENDS ${wasm-deps}
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/blst-${WASM_BLST_VERSION}
@@ -248,7 +372,7 @@ if(DEFINED WASI_SDK_PREFIX)
         BUILD_IN_SOURCE 1
         TEST_EXCLUDE_FROM_MAIN 1
         CONFIGURE_COMMAND ""
-        BUILD_COMMAND ${WASI_SDK_PREFIX}/bin/clang
+        BUILD_COMMAND ${CMAKE_C_COMPILER_LAUNCHER} ${WASI_SDK_PREFIX}/bin/clang
             --target=wasm32-wasip1 --sysroot=${WASI_SDK_PREFIX}/share/wasi-sysroot
             -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic
             -ffreestanding -fno-builtin -Wno-unused-function
@@ -276,6 +400,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCATCH_INSTALL_DOCS=OFF
             -DCATCH_INSTALL_EXTRAS=OFF
             -DCATCH_CONFIG_NO_POSIX_SIGNALS=ON
+            "-DCMAKE_CXX_FLAGS=${wasm_catch2_prefix_maps}"
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/wasm/toolchain.cmake
@@ -322,6 +447,9 @@ if(DEFINED WASI_SDK_PREFIX)
         BINARY_DIR wasm
         INSTALL_COMMAND ""
         BUILD_ALWAYS 1
+        # (written when the wasm project is configured; the doc examples are
+        # configured with it and name it as what their configure step needs)
+        BUILD_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/psidk-cmake-args
         TEST_EXCLUDE_FROM_MAIN 1
         STEP_TARGETS configure
         CMAKE_ARGS
@@ -344,6 +472,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCMAKE_INSTALL_LIBDIR=${CMAKE_INSTALL_DATADIR}/wasi-sysroot/lib
             -DPSITEST_EXECUTABLE=$<TARGET_FILE:psitest>
             -DPSIBASE_PSIO_SOURCE_DIR=${PSIBASE_PSIO_SOURCE_DIR}
+            -DPSIBASE_WASM_DEPS_DIR=${PSIBASE_WASM_DEPS_DIR}
             -DUSER_WORKSPACE_TARGET=${USER_WORKSPACE_TARGET}
             -DSYSTEM_WORKSPACE_TARGET=${SYSTEM_WORKSPACE_TARGET}
         BUILD_BYPRODUCTS ${WASM_BYPRODUCTS}

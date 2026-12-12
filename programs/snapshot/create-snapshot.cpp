@@ -9,6 +9,7 @@
 #include <psibase/KvMerkle.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotOwnRows.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/db.hpp>
 #include <psibase/tester.hpp>
@@ -57,19 +58,23 @@ void write_row(std::uint32_t         db,
    stream.write(value.data(), value_size);
 }
 
-void write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
+// Every row of a database, in key order, to the file and to `merkle`.
+// Whether the database has a row.
+bool write_db(std::uint32_t chain, DbId db, auto& stream, KvMerkle& merkle)
 {
+   bool           any = false;
    KvMerkle::Item item{std::span<const char>{}, {}};
    while (true)
    {
       auto          key        = item.key();
       std::uint32_t value_size = raw::kvGreaterEqual(chain, db, key.data(), key.size(), 0);
       if (value_size == 0xffffffffu)
-         return;
+         return any;
       item.fromResult(value_size);
       write_row(static_cast<std::uint32_t>(db), item.key(), item.value(), stream);
       merkle.push(item);
       item.nextKey();
+      any = true;
    }
 }
 
@@ -116,10 +121,17 @@ void write_block_log(std::uint32_t chain, auto& stream)
 // - blockProof
 // - BlockData
 // - ConsensusChange(?) can be reconstructed
+//
+// With `copy` false nothing is written and no signature is asked for: the
+// walk is made for `commit_required` alone, the blocks whose data a loader
+// needs, where the whole block log and every block proof are in the file
+// anyway (--blocks; gofractally/psibase#2505). The twin of
+// write_consensus_change_blocks in rust/node/psinode/src/create_snapshot.rs.
 void write_consensus_change_blocks(std::uint32_t             chain,
                                    const psibase::StatusRow& status,
                                    BlockNum                  start,
                                    BlockNum                  end,
+                                   bool                      copy,
                                    auto&                     stream,
                                    std::vector<BlockNum>&    signatures_required,
                                    std::vector<Checksum256>& commit_required)
@@ -145,11 +157,12 @@ void write_consensus_change_blocks(std::uint32_t             chain,
       // read: nothing is inflated.
       auto header = psibase::storedHeader(block);
       lastId      = psibase::BlockInfo{header}.blockId;
-      // Drop transactions. We don't need them
+      if (copy)
       {
+         // Drop transactions. We don't need them
          block = psio::to_pssz(psibase::Block{header});
+         write_row(static_cast<std::uint32_t>(DbId::blockLog), blockKey, block, stream);
       }
-      write_row(static_cast<std::uint32_t>(DbId::blockLog), blockKey, block, stream);
       last = num;
    };
    auto prefix_size = psio::key_size(psibase::consensusChangePrefix());
@@ -177,7 +190,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          copy_block(item->commit);
          copy_block(item->end);
          commit_required.push_back(lastId);
-         signatures_required.push_back(item->end);
+         if (copy)
+            signatures_required.push_back(item->end);
       }
       else
       {
@@ -185,7 +199,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
          {
             copy_block(i);
             commit_required.push_back(lastId);
-            signatures_required.push_back(i);
+            if (copy)
+               signatures_required.push_back(i);
          }
       }
    }
@@ -195,7 +210,8 @@ void write_consensus_change_blocks(std::uint32_t             chain,
       {
          copy_block(i);
          commit_required.push_back(lastId);
-         signatures_required.push_back(i);
+         if (copy)
+            signatures_required.push_back(i);
       }
    }
 }
@@ -224,21 +240,27 @@ void write_block_data(std::uint32_t                   chain,
                       const std::vector<Checksum256>& commit_required,
                       auto&                           stream)
 {
+   // The only rows of the node's own database (65) a file has: the data
+   // of blocks of which the file has the header. The row under exactly
+   // the key of the block's data, and only if its value is exactly the
+   // packing of a row of that block's id: the loader takes no other row
+   // of this database and refuses the file that has one.
    std::vector<char> key;
    std::vector<char> value;
    for (auto id : commit_required)
    {
       key.clear();
       psio::to_key(psibase::blockDataKey(id), key);
-      auto size =
-          raw::kvGreaterEqual(chain, DbId::nativeSubjective, key.data(), key.size(), key.size());
+      auto size = raw::kvGet(chain, DbId::nativeSubjective, key.data(), key.size());
       if (size != -1)
       {
          value.resize(size);
          raw::getResult(value.data(), value.size(), 0);
-         key.clear();
-         key.resize(raw::getKey(nullptr, 0));
-         raw::getKey(key.data(), key.size());
+         if (!isBlockDataOf({id}, key, value))
+            psibase::abortMessage(
+                "the node's own database has, under the key of a block's data, a row that is "
+                "not the data of that block: key " +
+                psio::to_hex(key.begin(), key.end()));
          write_row(static_cast<std::uint32_t>(DbId::nativeSubjective), key, value, stream);
       }
    }
@@ -436,11 +458,15 @@ int main(int argc, const char* const* argv)
    footer.hash->nativeRoot = std::move(merkle).root();
    std::vector<BlockNum>             need_signatures;
    std::vector<psibase::Checksum256> need_commit;
-   if (!blocks)
-   {
-      write_consensus_change_blocks(handle, *status, 0, status->head->header.blockNum + 1, out,
-                                    need_signatures, need_commit);
-   }
+   // The walk over the changes of producers gives the blocks whose data
+   // the file has (write_block_data). It is made with --blocks too, where
+   // it writes nothing: a file with the whole block log has the same rows
+   // of data, in the same order, as the file without. It used to have
+   // none, and the loader refuses the block that ends a change of BFT
+   // producers without what proves it (gofractally/psibase#2505). A file
+   // without --blocks is the file it was, byte for byte.
+   write_consensus_change_blocks(handle, *status, 0, status->head->header.blockNum + 1, !blocks,
+                                 out, need_signatures, need_commit);
    if (blocks)
    {
       write_block_log(handle, out);
@@ -450,6 +476,27 @@ int main(int argc, const char* const* argv)
    if (blocks)
    {
       write_rows(handle, DbId::blockProof, {}, out);
+   }
+
+   // The events databases of index threads 1 to 3 (17, 18, 19), after the
+   // databases with lower numbers and before the node's own rows: every
+   // row the state holds, an erased row of the table of failed events
+   // like any other. The checksum has their roots when any of the three
+   // has a row, and only then: a database without a row writes nothing,
+   // so a chain that makes no index request has the file it had
+   // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the
+   // signed state checksum").
+   {
+      psibase::snapshot::EventsRoots events;
+      bool                           any = false;
+      any |= write_db(handle, DbId::events1, out, merkle);
+      events.events1 = std::move(merkle).root();
+      any |= write_db(handle, DbId::events2, out, merkle);
+      events.events2 = std::move(merkle).root();
+      any |= write_db(handle, DbId::events3, out, merkle);
+      events.events3 = std::move(merkle).root();
+      if (any)
+         footer.hash->eventsRoots = events;
    }
 
    write_block_data(handle, need_commit, out);

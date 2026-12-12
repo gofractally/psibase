@@ -1,6 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
+#include <ranges>
+#include <span>
+#include <variant>
 #include <psibase/block.hpp>
 #include <psibase/check.hpp>
 #include <psibase/crypto.hpp>
@@ -210,6 +215,137 @@ namespace psibase
          }
          return {};
       }
+      // Whether the consensus data of `block` passes the check the data
+      // of the end of a change gets, while a change is pending: under
+      // BFT, a BlockConfirm of one of the blocks of the change by the
+      // producers before and the producers after. Changes nothing of
+      // the validator and ends nothing: the producers after are verified
+      // on a copy of the verify services (verifying them loads their
+      // services), and what does not hold is `false` here where
+      // verifyIrreversible ends the program. The twin of data_holds in
+      // rust/node/psinode/src/load_snapshot.rs.
+      bool dataHolds(const SignedBlock& block)
+      {
+         const auto* consensus = std::get_if<BftConsensus>(&state.current.data);
+         if (!consensus || !state.next || !block.auxConsensusData)
+            return false;
+         const std::span<const char> aux{*block.auxConsensusData};
+         if (!psibase::isExactPssz<BlockConfirm>(aux))
+            return false;
+         const auto         confirms = psibase::exactPssz<BlockConfirm>(aux);
+         // (the range a block's data is held to as it arrives)
+         if (!(confirms.blockNum >= block.block.header.commitNum &&
+               confirms.blockNum <= block.block.header.blockNum))
+            return false;
+         const Checksum256* blockId  = nullptr;
+         for (const auto& pending : pendingBlocks)
+         {
+            if (pending.blockNum == confirms.blockNum)
+            {
+               blockId = &pending.blockId;
+               break;
+            }
+         }
+         if (!blockId)
+            return false;
+         auto holds = [&](std::uint32_t                       services,
+                          const std::vector<Producer>&        producers,
+                          const std::vector<ProducerConfirm>& commits, std::size_t threshold)
+         {
+            if (commits.size() < threshold)
+               return false;
+            AccountNumber prevAccount{};
+            for (const auto& msg : commits)
+            {
+               if (!(prevAccount < msg.producer))
+                  return false;
+               const auto key = std::ranges::find(producers, msg.producer, &Producer::name);
+               if (key == producers.end())
+                  return false;
+               auto hash = makeSignatureHash(CommitMessage{*blockId, msg.producer, key->auth});
+               if (!signatureHolds(services, hash, key->auth, msg.signature))
+                  return false;
+               prevAccount = msg.producer;
+            }
+            return true;
+         };
+         if (!holds(authServices.id, consensus->producers, confirms.commits,
+                    strongThreshold(*consensus)))
+            return false;
+         const auto& next = state.next->consensus;
+         if (!confirms.nextCommits ||
+             !canUpdateServices(state.current.services, next.services, pendingCode))
+            return false;
+         // The producers after are verified by the verify services of the
+         // consensus after, as updateVerifyState would leave them, on a
+         // chain of their own: the code the validator's services have,
+         // and the code the header that announced the change came with.
+         // (Not a clone of the validator's chain: a clone starts from
+         // what a chain last committed, and these rows never were.)
+         ScopedChain after;
+         {
+            const auto code = psibase::makeCodeIndex(pendingCode);
+            for (const auto& key : psibase::getCodeKeys(next.services))
+            {
+               if (auto row = authServices.kvGet<CodeByHashRow>(CodeByHashRow::db, key))
+               {
+                  after.kvPut(CodeByHashRow::db, key, *row);
+               }
+               else if (auto pos = code.find(key); pos != code.end())
+               {
+                  const auto& [prefix, index, codeHash, vmType, vmVersion] = key;
+                  after.kvPut(CodeByHashRow::db, key,
+                              CodeByHashRow{.codeHash  = codeHash,
+                                            .vmType    = vmType,
+                                            .vmVersion = vmVersion,
+                                            .code      = pos->second->code});
+               }
+               else
+               {
+                  return false;
+               }
+            }
+            psibase::writeCode(after.base(), next.services);
+            psibase::writeWasmConfig(after.base(), next.wasmConfig);
+         }
+         const auto& producers =
+             std::visit([](const auto& c) -> const auto& { return c.producers; }, next.data);
+         return holds(after.id, producers, *confirms.nextCommits, strongThreshold(next));
+      }
+      // Whether updateServices would go through (it ends the program
+      // where the code a header came with is not the code of the
+      // services it announces)
+      static bool canUpdateServices(const std::vector<BlockHeaderAuthAccount>& oldServices,
+                                    const std::vector<BlockHeaderAuthAccount>& newServices,
+                                    const std::vector<BlockHeaderCode>&        authCode)
+      {
+         auto               prevKeys = psibase::getCodeKeys(oldServices);
+         auto               nextKeys = psibase::getCodeKeys(newServices);
+         decltype(prevKeys) added;
+         std::ranges::set_difference(nextKeys, prevKeys, std::back_inserter(added));
+         auto code = psibase::makeCodeIndex(authCode);
+         if (!std::ranges::includes(nextKeys,
+                                    code | std::views::transform([](auto& arg) -> auto&
+                                                                 { return arg.first; })))
+            return false;
+         return std::ranges::all_of(added,
+                                    [&](const auto& key) { return code.find(key) != code.end(); });
+      }
+      // verifySignature that says no where that ends the program
+      static bool signatureHolds(std::uint32_t            services,
+                                 const Checksum256&       hash,
+                                 const Claim&             claim,
+                                 const std::vector<char>& signature)
+      {
+         if (claim.service == psibase::AccountNumber{})
+            return signature.empty();
+         psibase::VerifyArgs args{hash, claim, signature};
+         psibase::Action     act{.service = claim.service,
+                                 .method  = MethodNumber{"verifySys"},
+                                 .rawData = psio::to_pssz(args)};
+         auto trace = tester::runAction(services, RunMode::verify, false, act);
+         return !(trace.error && !trace.error->empty());
+      }
       static const Claim& getProducerKey(const std::vector<Producer>& producers, AccountNumber prod)
       {
          if (producers.empty())
@@ -245,6 +381,11 @@ namespace psibase
          // doc/consensus/header-v2.md)
          auto confirms =
              psibase::exactPssz<BlockConfirm>(std::span<const char>{*block.auxConsensusData});
+         // (the range a block's data is held to as it arrives: the node's
+         // validate_aux_consensus_data)
+         check(confirms.blockNum >= block.block.header.commitNum &&
+                   confirms.blockNum <= block.block.header.blockNum,
+               "blockNum out of range");
          auto blockId  = getBlockId(confirms.blockNum);
 
          check(confirms.commits.size() >= strongThreshold(consensus), "Not enough confirmations");

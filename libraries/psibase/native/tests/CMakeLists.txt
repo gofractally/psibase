@@ -89,6 +89,17 @@ target_link_libraries(HealthTests PRIVATE psibase Catch2::Catch2WithMain Threads
 add_test(NAME HealthTests COMMAND HealthTests)
 set_tests_properties(HealthTests PROPERTIES TIMEOUT 60)
 
+# The byte forms of index requests (indexRequests.hpp) against the vectors
+# the Rust node writes from its own code (INDEX-THREADS.md, "Vectors").
+add_executable(IndexBytesTests IndexBytesTests.cpp)
+target_compile_definitions(IndexBytesTests PRIVATE
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt"
+    PSIBASE_STANDARD_OPEN_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/standard-open-vectors.txt")
+target_link_directories(IndexBytesTests PRIVATE ${ICU_LIBRARY_DIR})
+target_link_libraries(IndexBytesTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
+add_test(NAME IndexBytesTests COMMAND IndexBytesTests)
+set_tests_properties(IndexBytesTests PROPERTIES TIMEOUT 60)
+
 add_executable(UiEventsTests UiEventsTests.cpp)
 target_link_directories(UiEventsTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(UiEventsTests PRIVATE psibase Catch2::Catch2WithMain Threads::Threads)
@@ -107,7 +118,9 @@ set_tests_properties(ExecutionMemoriesTests PROPERTIES TIMEOUT 120 PROCESSORS 6)
 
 add_executable(PsitriDatabaseTests PsitriDatabaseTests.cpp)
 target_compile_definitions(PsitriDatabaseTests PRIVATE PSIBASE_STORAGE_TEST_ROOT="${ROOT_BINARY_DIR}/storage-contract-databases"
-    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json")
+    PSIBASE_STATE_DELTA_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/state-deltas.json"
+    # `events-root`: the rows of an events database and its root
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(PsitriDatabaseTests PRIVATE ${ICU_LIBRARY_DIR})
 # psibase::storage_engine: for the engine's own header with its testing seam
 # (sal::block_allocator::testing_refuse_address_space_above); the library is
@@ -159,7 +172,10 @@ target_compile_definitions(PsizamTests PRIVATE
     PSIBASE_PSIZAM_POLICY_WASM="${PSIZAM_POLICY_WASM}"
     PSIBASE_PSIZAM_SERVICE_WASM="${PSIZAM_SERVICE_WASM}"
     PSIBASE_STORAGE_BILLING_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/storage-billing.json"
-    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json")
+    PSIBASE_DELTA_ATTEST_RULES_VECTORS="${ROOT_SOURCE_DIR}/doc/consensus/vectors/delta-attest-rules.json"
+    # The byte forms of index requests and the known answers of the host
+    # function sha256, written by the Rust node's test index_bytes_vectors.
+    PSIBASE_INDEX_BYTES_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-bytes-vectors.txt")
 target_link_directories(PsizamTests PRIVATE ${ICU_LIBRARY_DIR})
 target_link_libraries(PsizamTests psibase Catch2::Catch2WithMain Threads::Threads)
 add_test(NAME PsizamTests COMMAND PsizamTests "~[limits]~[storage-billing]")
@@ -189,6 +205,59 @@ if(vm_default_engine STREQUAL "WASMTIME")
     target_link_libraries(ServiceDebugTests psibase Catch2::Catch2WithMain Threads::Threads)
     add_test(NAME ServiceDebugTests COMMAND ServiceDebugTests)
     set_tests_properties(ServiceDebugTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Gas (INDEX-THREADS.md, "Gas is the engine's count of operators"): the
+    # node's engine against the vectors the Rust node writes from its own,
+    # and a service run by the node with the gas it is given. Only wasmtime
+    # counts gas.
+    add_executable(GasVectorsTests GasVectorsTests.cpp)
+    target_compile_definitions(GasVectorsTests PRIVATE
+        PSIBASE_GAS_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psizam/tests/engine-data/gas-vectors.txt"
+        PSIBASE_PSIZAM_DEBUG_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-debug-service.wasm")
+    target_link_directories(GasVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(GasVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME GasVectorsTests COMMAND GasVectorsTests)
+    set_tests_properties(GasVectorsTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Index requests (INDEX-THREADS.md, "Index requests"): which indexEvent
+    # calls a node refuses, against the vectors the Rust node writes from
+    # its own rule, and the three host functions as a service calls them.
+    add_executable(IndexRefusalTests IndexRefusalTests.cpp)
+    target_compile_definitions(IndexRefusalTests PRIVATE
+        PSIBASE_INDEX_REFUSAL_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-refusal-vectors.txt"
+        PSIBASE_PSIZAM_INDEX_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-service.wasm"
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm")
+    target_link_directories(IndexRefusalTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexRefusalTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexRefusalTests COMMAND IndexRefusalTests)
+    set_tests_properties(IndexRefusalTests PROPERTIES TIMEOUT 120 PROCESSORS 2)
+
+    # Index events (INDEX-THREADS.md, "Vectors"): the index requests of a
+    # block as an index thread runs them, what each comes to and the gas it
+    # uses, against the vectors the Rust node writes from its own run; and
+    # what the thread does around them (the record and the table of failed
+    # events, its removals, the end of the block, the root).
+    add_executable(IndexEventVectorsTests IndexEventVectorsTests.cpp)
+    target_compile_definitions(IndexEventVectorsTests PRIVATE
+        PSIBASE_INDEX_EVENT_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-event-vectors.txt"
+        PSIBASE_PSIZAM_INDEX_ROOT_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-root-service.wasm"
+        PSIBASE_PSIZAM_INDEX_CALL_SERVICE_WASM="${CMAKE_CURRENT_SOURCE_DIR}/psizam-index-call-service.wasm")
+    target_link_directories(IndexEventVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexEventVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexEventVectorsTests COMMAND IndexEventVectorsTests)
+    set_tests_properties(IndexEventVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
+
+    # Whole blocks with index requests (the join): the chain of five blocks
+    # the Rust node recorded, produced again here and applied to a node
+    # that never saw the producer; and what a node that follows refuses of
+    # a block's record of failed events.
+    add_executable(IndexBlockVectorsTests IndexBlockVectorsTests.cpp)
+    target_compile_definitions(IndexBlockVectorsTests PRIVATE
+        PSIBASE_INDEX_BLOCK_VECTORS="${ROOT_SOURCE_DIR}/rust/node/psinode-native/tests/data/index-block-vectors.txt")
+    target_link_directories(IndexBlockVectorsTests PRIVATE ${ICU_LIBRARY_DIR})
+    target_link_libraries(IndexBlockVectorsTests psibase Catch2::Catch2WithMain Threads::Threads)
+    add_test(NAME IndexBlockVectorsTests COMMAND IndexBlockVectorsTests)
+    set_tests_properties(IndexBlockVectorsTests PROPERTIES TIMEOUT 300 PROCESSORS 2)
 endif()
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

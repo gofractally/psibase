@@ -61,6 +61,13 @@ namespace psibase::vm_wasmtime
          return count;
       }
 
+      // The slots of a pooled engine that counts gas: an index thread has
+      // one instance of each service it has events for in the block.
+      std::uint32_t meteredPooledInstances()
+      {
+         return std::min<std::uint32_t>(pooledInstances(), 64);
+      }
+
       // The innermost frames kept of a failed call's stack. A stack overflow is
       // thousands of frames deep and every one kept is looked up and logged.
       constexpr std::uint32_t backtraceFrames = 128;
@@ -68,9 +75,15 @@ namespace psibase::vm_wasmtime
       // `debug` is vm::serviceDebugging() as the WasmCache found it. It only
       // adds what a developer can observe from outside the chain: the code it
       // compiles differs, what that code computes does not.
+      //
+      // `metered`: the engine counts gas. Its code counts the operators it
+      // runs (wasmtime's fuel) and an instance stops when the gas it was
+      // given is used up. That is other code than an engine without makes
+      // of the same module: what counts gas has engines of its own.
       wt::engine_options engineOptions(psizam::float_profile profile,
                                        bool                  debug,
-                                       bool                  pooled = false)
+                                       bool                  pooled  = false,
+                                       bool                  metered = false)
       {
          wt::engine_options o;
          // Mirrors NativeVMOptions; psizam's validator has the final word.
@@ -87,9 +100,10 @@ namespace psibase::vm_wasmtime
             o.backtrace_max_frames = backtraceFrames;
             o.debug_info           = true;
          }
+         o.fuel = metered;
          if (pooled)
          {
-            o.pool_instances      = pooledInstances();
+            o.pool_instances      = metered ? meteredPooledInstances() : pooledInstances();
             o.pool_table_elements = 65536;
          }
          return o;
@@ -99,22 +113,25 @@ namespace psibase::vm_wasmtime
       // under comes from the version its code was deployed with.
       // Modules are compiled and instantiated here: instances come from the
       // engine's pool of slots.
-      wt::runtime<ExecutionContextImpl> pooledRuntime(psizam::float_profile profile, bool debug)
+      wt::runtime<ExecutionContextImpl> pooledRuntime(psizam::float_profile profile,
+                                                      bool                  debug,
+                                                      bool                  metered)
       {
          try
          {
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, true, metered)};
          }
          catch (const wt::error&)
          {
             // The pool reserves address space for every slot up front. Where
             // the system refuses that, instances are created one at a time.
-            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug)};
+            return wt::runtime<ExecutionContextImpl>{engineOptions(profile, debug, false, metered)};
          }
       }
 
       // The engines of one debugging mode. Debugging is a property of an
-      // engine, so services being debugged run on engines of their own.
+      // engine, so services being debugged run on engines of their own. So is
+      // counting gas: what runs under a gas limit has its own as well.
       struct Runtimes
       {
          wt::runtime<ExecutionContextImpl> pooledStrict;
@@ -125,7 +142,7 @@ namespace psibase::vm_wasmtime
          wt::runtime<ExecutionContextImpl> unpooledPerformance;
 
          // Links the host functions into every engine.
-         explicit Runtimes(bool debug);
+         Runtimes(bool debug, bool metered);
 
          wt::runtime<ExecutionContextImpl>& pooled(psizam::float_profile profile)
          {
@@ -137,9 +154,21 @@ namespace psibase::vm_wasmtime
          }
       };
 
-      // Made at first use, so a node that never debugs has no debugging engines.
-      Runtimes& runtimes(bool debug);
+      // Made at first use, so a node that never debugs has no debugging
+      // engines, and one that counts no gas has none that count it.
+      Runtimes& runtimes(bool debug, bool metered = false);
    }  // namespace
+
+   wt::engine_options serviceEngineOptions(wt::float_profile profile,
+                                           bool              debug,
+                                           bool              pooled,
+                                           bool              metered)
+   {
+      return engineOptions(profile == wt::float_profile::strict
+                               ? psizam::float_profile::strict
+                               : psizam::float_profile::performance,
+                           debug, pooled, metered);
+   }
 
    // Compiled modules, most recently used last. A wasmtime module is shared:
    // any number of transactions run instances of it at once, so entries are
@@ -199,30 +228,52 @@ namespace psibase::vm_wasmtime
       // Whether the services of this cache run with debugging support. Fixed
       // for the cache's lifetime: its modules belong to that mode's engines.
       const bool                                   debug = vm::serviceDebugging();
+      // Whether the modules of this cache count gas (WasmCache::metered).
+      // Fixed for the cache's lifetime, as `debug` is and for the same
+      // reason: such a module is of an engine that counts.
+      const bool metered;
 
-      WasmCacheImpl(std::uint32_t cacheSize, std::shared_ptr<NativeAotCache> store)
+      WasmCacheImpl(std::uint32_t                   cacheSize,
+                    std::shared_ptr<NativeAotCache> store,
+                    bool                            metered = false)
           : cacheSize{cacheSize},
-            artifacts(store ? std::move(store) : nativeAotCacheFromEnvironment())
+            artifacts(store ? std::move(store) : nativeAotCacheFromEnvironment()),
+            metered{metered}
       {
+         // An engine that cannot be made is known here, not at the first
+         // module. (The engines that count no gas are made as the node
+         // starts: registerHostFunctions.)
+         if (metered)
+            engines();
       }
+
+      // The engines the modules of this cache belong to.
+      Runtimes& engines() const { return runtimes(debug, metered); }
+
+      bool isMetered() const override { return metered; }
 
       // Everything that determines the compiled code: the service, the chain
       // limits it was admitted and metered under, the engine's proposal set
       // and float profile, the debugging options that change what is
-      // compiled, and the wasmtime build.
+      // compiled, whether the code counts gas, and the wasmtime build.
       NativeAotCache::Key artifactKey(const Checksum256&    hash,
                                       const VMOptions&      vmOptions,
                                       std::uint8_t          vmVersion,
                                       psizam::float_profile profile) const
       {
-         auto options = engineOptions(profile, debug);
-         auto digest  = sha256(std::tuple{
-             std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions, vmVersion,
-             options.features, std::uint32_t(options.fp),
-             // Service debugging: the two debugging options an artifact is
-             // tied to. A runtime only loads artifacts made with the same.
-             options.backtrace_details, options.debug_info,
-             std::string(wt::build_identity())});
+         auto options = engineOptions(profile, debug, false, metered);
+         auto fields  = std::tuple{std::string("psibase-wasmtime-artifact-v5"), hash, vmOptions,
+                                  vmVersion, options.features, std::uint32_t(options.fp),
+                                  // Service debugging: the two debugging options an artifact is
+                                  // tied to. A runtime only loads artifacts made with the same.
+                                  options.backtrace_details, options.debug_info,
+                                  std::string(wt::build_identity())};
+         // Code that counts gas is other code, and a runtime only loads
+         // what counts as it does. Only its key has the field: the key of
+         // every other module is the bytes it always was.
+         auto                digest = options.fuel
+                                          ? sha256(std::tuple_cat(fields, std::tuple{std::string("fuel")}))
+                                          : sha256(fields);
          NativeAotCache::Key key;
          std::copy(digest.begin(), digest.end(), key.begin());
          return key;
@@ -262,13 +313,13 @@ namespace psibase::vm_wasmtime
                   {
                      try
                      {
-                        return Compiled{runtimes(debug).pooled(profile).load(artifact)};
+                        return Compiled{engines().pooled(profile).load(artifact)};
                      }
                      catch (const std::exception& e)
                      {
                         if (!exceedsPool(e))
                            throw;
-                        return Compiled{runtimes(debug).unpooled(profile).load(artifact), true};
+                        return Compiled{engines().unpooled(profile).load(artifact), true};
                      }
                   }();
                   ++loaded;
@@ -302,7 +353,7 @@ namespace psibase::vm_wasmtime
             try
             {
                return Compiled{
-                   runtimes(debug).pooled(profile).compile_metered(wasm, admitted.costs, cancel)};
+                   engines().pooled(profile).compile_metered(wasm, admitted.costs, cancel)};
             }
             catch (const wt::compile_cancelled&)
             {
@@ -313,8 +364,7 @@ namespace psibase::vm_wasmtime
                if (!exceedsPool(e))
                   throw;
                return Compiled{
-                   runtimes(debug).unpooled(profile).compile_metered(wasm, admitted.costs, cancel),
-                   true};
+                   engines().unpooled(profile).compile_metered(wasm, admitted.costs, cancel), true};
             }
          }();
          auto& module = result.module;
@@ -363,7 +413,7 @@ namespace psibase::vm_wasmtime
                return *it->second->unpooled;
          }
          const auto artifact = module.serialize();
-         auto       loaded   = runtimes(debug).unpooled(profile).load(artifact);
+         auto            loaded   = engines().unpooled(profile).load(artifact);
          std::lock_guard lock{mutex};
          auto            it = index.find(key);
          if (it != index.end() && !it->second->unpooled)
@@ -537,6 +587,26 @@ namespace psibase::vm_wasmtime
             vmOptions{vmOptions},
             cache{cache}
       {
+         // A host function that takes a (pointer, length) pair of the
+         // caller's memory as two integers has it checked by the rule the
+         // engine has for a span argument, and no other.
+         callerSpan = [](NativeFunctions& self, std::uint32_t ptr,
+                         std::uint32_t len) -> std::span<const char>
+         {
+            auto               memory = static_cast<ExecutionContextImpl&>(self).instance->memory();
+            wt::abi::PzwtValue pair[2]{};
+            pair[0].i32 = static_cast<std::int32_t>(ptr);
+            pair[1].i32 = static_cast<std::int32_t>(len);
+            return wt::detail::value_traits<std::span<const char>>::load(
+                pair, wt::detail::memory_view{reinterpret_cast<std::uint8_t*>(memory.data()),
+                                              memory.size()});
+         };
+         // An index service pays for its host calls with the gas of its
+         // instance (psibase/indexGas.hpp). Where no gas is counted (the
+         // thread of the services that cannot fail: an engine that counts
+         // none) nothing is taken.
+         takeGas = [](NativeFunctions& self, std::uint64_t gas)
+         { return static_cast<ExecutionContextImpl&>(self).instance->charge_fuel(gas); };
          auto [ca, db] = getCode(service);
 
          code   = std::move(ca);
@@ -646,8 +716,7 @@ namespace psibase::vm_wasmtime
          {
             try
             {
-               instance.emplace(runtimes(cache.debug).unpooled(floatProfile), *module, *this,
-                                limits);
+               instance.emplace(cache.engines().unpooled(floatProfile), *module, *this, limits);
             }
             catch (const wt::instantiation_error& e)
             {
@@ -661,8 +730,7 @@ namespace psibase::vm_wasmtime
          else
             try
             {
-               instance.emplace(runtimes(cache.debug).pooled(floatProfile), *module, *this,
-                                limits);
+               instance.emplace(cache.engines().pooled(floatProfile), *module, *this, limits);
             }
             catch (const wt::instantiation_error&)
             {
@@ -681,6 +749,10 @@ namespace psibase::vm_wasmtime
                interrupter->fire();
          }
          instance->set_stack_remaining(stack);
+         // The start function and the `start` export run under the gas of
+         // the call that needed the instance.
+         if (transactionContext.fuel)
+            instance->set_fuel(*transactionContext.fuel);
          instance->run_start();
          instance->enter(wt::entry_point::start, currentActContext->action.service.value);
          initialized = true;
@@ -714,13 +786,19 @@ namespace psibase::vm_wasmtime
          // this one finishes, however it finishes.
          const bool          wasInitialized = initialized;
          const std::uint32_t previousStack  = wasInitialized ? instance->stack_remaining() : 0;
-         auto                restore        = psibase::finally{[&]
-                                                            {
-                                                               currentActContext = prev;
-                                                               if (wasInitialized)
-                                                                  instance->set_stack_remaining(
-                                                                      previousStack);
-                                                            }};
+         // Gas (TransactionContext::fuel) is the instance's from where the
+         // node enters the service until that call ends. A call that comes
+         // back into the service while one of its own waits in a host
+         // function goes on with what is left.
+         const bool       entered = prev == nullptr;
+         auto             restore = psibase::finally{[&]
+                                         {
+                                            currentActContext = prev;
+                                            if (wasInitialized)
+                                               instance->set_stack_remaining(previousStack);
+                                            if (entered && transactionContext.fuel && instance)
+                                               transactionContext.fuel = instance->fuel();
+                                         }};
          RecordActionTime timer{actionContext};
          try
          {
@@ -728,7 +806,17 @@ namespace psibase::vm_wasmtime
             if (!initialized)
                init(stack);
             else
+            {
                instance->set_stack_remaining(stack);
+               if (entered && transactionContext.fuel)
+                  instance->set_fuel(*transactionContext.fuel);
+            }
+            // (a test's: TransactionContext::engineFailsNext)
+            if (transactionContext.engineFailsNext) [[unlikely]]
+            {
+               transactionContext.engineFailsNext = false;
+               throw wt::error("the engine failed (as a test asked)");
+            }
             f();
          }
          catch (const accounting::Cancelled&)
@@ -743,6 +831,8 @@ namespace psibase::vm_wasmtime
             logFailureBacktrace();
             if (timedOut)
                throw TimeoutException{};
+            if (dbMode.indexThread)
+               rethrowForIndexThread();
             throw;
          }
       }
@@ -808,11 +898,12 @@ namespace psibase::vm_wasmtime
 
    namespace
    {
-      Runtimes::Runtimes(bool debug)
-          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug)},
-            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug)},
-            unpooledStrict{engineOptions(psizam::float_profile::strict, debug)},
-            unpooledPerformance{engineOptions(psizam::float_profile::performance, debug)}
+      Runtimes::Runtimes(bool debug, bool metered)
+          : pooledStrict{pooledRuntime(psizam::float_profile::strict, debug, metered)},
+            pooledPerformance{pooledRuntime(psizam::float_profile::performance, debug, metered)},
+            unpooledStrict{engineOptions(psizam::float_profile::strict, debug, false, metered)},
+            unpooledPerformance{
+                engineOptions(psizam::float_profile::performance, debug, false, metered)}
       {
          // The list every engine registers and admission checks imports
          // against (NativeHostFunctions.hpp). The signature wasmtime derives
@@ -853,14 +944,24 @@ namespace psibase::vm_wasmtime
          }
       }
 
-      Runtimes& runtimes(bool debug)
+      Runtimes& runtimes(bool debug, bool metered)
       {
+         if (metered)
+         {
+            if (debug)
+            {
+               static Runtimes debugging{true, true};
+               return debugging;
+            }
+            static Runtimes plain{false, true};
+            return plain;
+         }
          if (debug)
          {
-            static Runtimes debugging{true};
+            static Runtimes debugging{true, false};
             return debugging;
          }
-         static Runtimes plain{false};
+         static Runtimes plain{false, false};
          return plain;
       }
    }  // namespace
@@ -944,7 +1045,46 @@ namespace psibase::vm_wasmtime
              return std::make_unique<ExecutionContextImpl>(
                  transactionContext, vmOptions, static_cast<WasmCacheImpl&>(cache), service);
           },
-          true};
+          true,
+          +[](std::uint32_t                   cacheSize,
+              std::shared_ptr<NativeAotCache> artifacts) -> std::shared_ptr<vm::Cache>
+          { return std::make_shared<WasmCacheImpl>(cacheSize, std::move(artifacts), true); }};
       return result;
    }
 }  // namespace psibase::vm_wasmtime
+
+namespace psibase
+{
+   void rethrowForIndexThread()
+   {
+      try
+      {
+         throw;
+      }
+      catch (const wt::trap&)
+      {
+         throw;
+      }
+      catch (const wt::host_memory_error&)
+      {
+         throw;
+      }
+      catch (const wt::instantiation_error& e)
+      {
+         throw EngineFailure(e.what());
+      }
+      catch (const wt::compile_cancelled& e)
+      {
+         throw EngineFailure(e.what());
+      }
+      catch (const wt::error& e)
+      {
+         // (the texts of the wrapper for an export it cannot call:
+         // psizam/wasmtime_backend.hpp)
+         const std::string_view what = e.what();
+         if (what.starts_with("no callable export named ") || what.starts_with("export "))
+            throw;
+         throw EngineFailure(e.what());
+      }
+   }
+}  // namespace psibase

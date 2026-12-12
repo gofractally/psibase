@@ -110,11 +110,78 @@ add_library(wasm-base-debug INTERFACE)
 target_compile_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -mthread-model single -ggdb)
 target_link_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -ggdb -L${ROOT_BINARY_DIR}/wasm/deps/lib)
 
+# No path of this machine in what is compiled.
+#
+# The name of a file is in the code wherever the code asks for it (__FILE__:
+# the message of an assertion, a test's place in Catch2's registry), and it is
+# the name the compiler was given: an absolute path, or what a compiler cache
+# with a base directory made of that path, which is the path from the
+# directory the compiler runs in. So the bytes of a service depended on where
+# the tree is, on where the build directory is and what it is called, and on
+# the cache's settings.
+#
+# file_prefix_maps(<variable> <directory> <name>) gives the options that name
+# a file under <directory> by <name> and its path below <directory>, for both
+# of those forms. <name> is empty or ends in a slash. (The compiler runs in
+# the top directory of this build. A file below that directory is given to it
+# by its path from there when a cache has a base directory: nothing is
+# mapped for that form when <directory> is that directory itself, so its
+# files are named from there, and the absolute form is mapped to the same.)
+#
+# Where several directories match, the compiler takes the longest: an include
+# directory of the tree below is named as it is installed, any other file of
+# the tree from the top of the tree.
+#
+# (ccache files an object under the fact that a -ffile-prefix-map is given,
+# not under its value: an object is still found from another directory, and
+# a change of only a value here does not compile again what a cache holds.)
+function(file_prefix_maps variable directory name)
+    get_filename_component(full ${directory} ABSOLUTE)
+    set(maps -ffile-prefix-map=${full}/=${name})
+    file(RELATIVE_PATH relative ${CMAKE_BINARY_DIR} ${full})
+    # (the path to a directory above ends in a slash: "../../")
+    string(REGEX REPLACE "/+$" "" relative "${relative}")
+    if(NOT relative STREQUAL "")
+        list(APPEND maps -ffile-prefix-map=${relative}/=${name})
+    endif()
+    set(${variable} ${maps} PARENT_SCOPE)
+endfunction()
+
+# Every file of the tree is named from the top of the tree
+# (libraries/psibase/common/src/base64.cpp), every file of this build
+# directory from this build directory (boost/boost/..., deps/include/...),
+# a file of the compiler's from "wasi-sdk" (debug information names the
+# directory of its own headers, wasi-sdk/lib/clang/<version>/include) and a
+# header of the sysroot from "wasi-sysroot".
+#
+# The order is from the outer directory to the inner one, and the include
+# directories of a target come after these: for a file's name in the code
+# the compiler takes the longest directory that matches, for debug
+# information the last one given.
+file_prefix_maps(tree_prefix_maps ${ROOT_SOURCE_DIR} "")
+file_prefix_maps(build_prefix_maps ${CMAKE_BINARY_DIR} "")
+add_compile_options(${tree_prefix_maps} ${build_prefix_maps})
+if(WASI_SDK_PREFIX)
+    file_prefix_maps(sdk_prefix_maps ${WASI_SDK_PREFIX} wasi-sdk/)
+    add_compile_options(${sdk_prefix_maps})
+endif()
+if(CMAKE_SYSROOT)
+    file_prefix_maps(sysroot_prefix_maps ${CMAKE_SYSROOT} wasi-sysroot/)
+    add_compile_options(${sysroot_prefix_maps})
+endif()
+# Debug information also names the directory the compiler ran in, which is
+# this build directory: "." in its place.
+target_compile_options(wasm-base-debug INTERFACE -fdebug-compilation-dir=.)
+
 function(target_mapped_include_directories target type)
-    target_include_directories(${target} ${type} ${ARGN})
     foreach(dir IN LISTS ARGN)
-        get_filename_component(full_path ${dir} ABSOLUTE)
-        target_compile_options(${target} ${type} -ffile-prefix-map=${full_path}=${CMAKE_INSTALL_FULL_INCLUDEDIR})
+        # (The directory is given to the compiler by its own path, with no
+        # ".." in it: a header is named by the path the compiler was given,
+        # and that is the path that is mapped.)
+        get_filename_component(full ${dir} ABSOLUTE)
+        target_include_directories(${target} ${type} ${full})
+        file_prefix_maps(maps ${full} ${CMAKE_INSTALL_FULL_INCLUDEDIR}/)
+        target_compile_options(${target} ${type} ${maps})
     endforeach()
 endfunction()
 
@@ -130,91 +197,222 @@ set(ZLIB_EXTRACTED zlib-1.2.13)
 set(ZLIB_SHA256 b3a24de97a8fdbc835b9833169501030b8977031bcb54b3b3ac13740f846ab30)
 set(DEP_PREFIX ${CMAKE_BINARY_DIR}/deps)
 
+# zlib, gmp and OpenSSL as they are built for wasm, and the sources of Boost,
+# are the same in every build directory of a machine, and making them is most
+# of the time it takes to configure a new one. With a directory given here
+# they are made in it once, and each build directory configured with it takes
+# its copy from there. Without one (the default) each build directory makes
+# its own, in itself.
+#
+# What is in the directory is never changed once it is whole: a library is
+# filed under a hash of what decides its bytes (build_dep below), so another
+# version, flag or compiler is another entry beside it, and the directory can
+# be removed at any time that no cmake is running. Two build directories
+# that are configured at once are safe: whoever makes an entry holds the lock
+# of the directory, and an entry without its mark (a run that was cut short)
+# is made again.
+set(PSIBASE_WASM_DEPS_DIR "" CACHE PATH
+    "A directory outside the build directory where zlib, gmp and OpenSSL for wasm are built and Boost is unpacked once, for every build directory configured with it")
+
 function(download url archive hash)
+    # An archive that is there and has the hash is not fetched again; one that
+    # a download cut short left behind is. (file(DOWNLOAD) looks at the hash.)
     if(NOT EXISTS ${archive})
         message("Downloading ${url}")
-        file(DOWNLOAD ${url} ${archive}
-            STATUS download_status
-            EXPECTED_HASH SHA256=${hash}
-            TIMEOUT 600
-            SHOW_PROGRESS
-            TLS_VERIFY ON)
-        list(POP_BACK download_status BOOST_DOWNLOAD_STATUS_MSG)
-        if(NOT download_status EQUAL 0)
-            file(REMOVE ${archive})
-            message(FATAL_ERROR "Download ${url} failed. ${BOOST_DOWNLOAD_STATUS_MSG}")
-        endif()
+    endif()
+    file(DOWNLOAD ${url} ${archive}
+        STATUS download_status
+        EXPECTED_HASH SHA256=${hash}
+        TIMEOUT 600
+        SHOW_PROGRESS
+        TLS_VERIFY ON)
+    list(POP_BACK download_status BOOST_DOWNLOAD_STATUS_MSG)
+    if(NOT download_status EQUAL 0)
+        file(REMOVE ${archive})
+        message(FATAL_ERROR "Download ${url} failed. ${BOOST_DOWNLOAD_STATUS_MSG}")
     endif()
 endfunction()
 
-# These builds are done at generation time so cmake's find_* commands can find them
-if(NOT EXISTS ${DEP_PREFIX}/lib/libz.a)
-    download(${DEP_URL}/${ZLIB_ARCHIVE} ${DEP_PREFIX}/${ZLIB_ARCHIVE} ${ZLIB_SHA256})
-    message("building zlib")
-    execute_process(
-        WORKING_DIRECTORY ${DEP_PREFIX}
-        COMMAND bash -c "\
-               rm -rf ${ZLIB_EXTRACTED}                                             \
-            && tar xf ${ZLIB_ARCHIVE}                                               \
-            && cd ${ZLIB_EXTRACTED}                                                 \
-            && export CC=\"${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}\"       \
-            && export CXX=\"${CMAKE_CXX_COMPILER_LAUNCHER} ${CMAKE_CXX_COMPILER}\"  \
-            && export AR=${CMAKE_AR}                                                \
-            && export RANLIB=${CMAKE_RANLIB}                                        \
-            && export CFLAGS=\"--sysroot=${CMAKE_SYSROOT} --target=wasm32-wasip1\"  \
-            && export uname=wasi                                                    \
-            && ./configure --prefix=${DEP_PREFIX} --static                          \
-            && make -j                                                              \
-            && make -j install                                                      \
-        "
-    )
+# dep_archive(<variable> <archive> <sha256>)
+#
+# Fetches an archive of DEP_URL unless it is there, and sets <variable> to
+# where it is: in the shared directory if there is one (under its lock), else
+# in DEP_PREFIX.
+function(dep_archive variable archive sha256)
+    if(PSIBASE_WASM_DEPS_DIR)
+        set(path ${PSIBASE_WASM_DEPS_DIR}/${archive})
+        file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
+        file(LOCK ${PSIBASE_WASM_DEPS_DIR} DIRECTORY GUARD FUNCTION)
+    else()
+        set(path ${DEP_PREFIX}/${archive})
+    endif()
+    download(${DEP_URL}/${archive} ${path} ${sha256})
+    set(${variable} ${path} PARENT_SCOPE)
+endfunction()
+
+# The number of jobs of the builds below. "make -j" without a number starts
+# every job that is ready at once, which for OpenSSL is some hundreds of
+# compilers. It is the number a build was asked to keep to
+# (CMAKE_BUILD_PARALLEL_LEVEL), else the number of processors.
+include(ProcessorCount)
+ProcessorCount(DEP_BUILD_JOBS)
+if("$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" MATCHES "^[1-9][0-9]*$")
+    set(DEP_BUILD_JOBS $ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+elseif(DEP_BUILD_JOBS LESS 1)
+    set(DEP_BUILD_JOBS 1)
 endif()
 
-if(NOT EXISTS ${DEP_PREFIX}/lib/libgmp.a)
-    download(${DEP_URL}/${GMP_ARCHIVE} ${DEP_PREFIX}/${GMP_ARCHIVE} ${GMP_SHA256})
-    message("building gmp")
-    execute_process(
-        WORKING_DIRECTORY ${DEP_PREFIX}
-        COMMAND bash -c "\
-               rm -rf ${GMP_EXTRACTED}                                                      \
-            && tar xf ${GMP_ARCHIVE} -I zstd                                                \
-            && cd ${GMP_EXTRACTED}                                                          \
-            && ./configure                                                                  \
-                CC=\"${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}\"                     \
-                CFLAGS=\"--sysroot=${CMAKE_SYSROOT} -D_WASI_EMULATED_SIGNAL --target=wasm32-wasip1\"               \
-                LDFLAGS=-lwasi-emulated-signal                                              \
-                --prefix=${DEP_PREFIX}                                                      \
-                --host none                                                                 \
-                --disable-assembly   \                                                      \
-            && make -j                                                                      \
-            && make -j install                                                              \
-        "
-    )
+# The compiler, as far as a library built in the shared directory is filed
+# under it. Where it is and the sysroot are in the library's script; this is
+# its version, for an SDK that is replaced where it stands.
+set(DEP_COMPILER_VERSION)
+if(PSIBASE_WASM_DEPS_DIR)
+    execute_process(COMMAND ${CMAKE_C_COMPILER} --version OUTPUT_VARIABLE DEP_COMPILER_VERSION)
+    if(EXISTS ${WASI_SDK_PREFIX}/VERSION)
+        file(READ ${WASI_SDK_PREFIX}/VERSION wasi_sdk_version)
+        string(APPEND DEP_COMPILER_VERSION "${wasi_sdk_version}")
+    endif()
 endif()
 
-if(NOT EXISTS ${DEP_PREFIX}/lib/libssl.a)
-    download(${DEP_URL}/${OPENSSL_ARCHIVE} ${DEP_PREFIX}/${OPENSSL_ARCHIVE} ${OPENSSL_SHA256})
-    message("building openssl")
-    set(OPENSSL_BUILD_FLAGS "--sysroot=${CMAKE_SYSROOT} --target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -DNO_SYSLOG -DOPENSSL_NO_SECURE_MEMORY -Wno-error=implicit-function-declaration")
-    execute_process(
-        WORKING_DIRECTORY ${DEP_PREFIX}
-        COMMAND bash -c "\
-               rm -rf ${OPENSSL_EXTRACTED}                                                  \
-            && tar xf ${OPENSSL_ARCHIVE}                                                    \
-            && cd ${OPENSSL_EXTRACTED}                                                      \
-            && ./Configure linux-generic32                                                  \
-                --prefix=${DEP_PREFIX}                                                      \
-                no-afalgeng no-asm no-autoalginit no-autoerrinit no-autoload-config no-dso no-async no-shared no-sock no-tests no-threads no-ui       \
-                CC=\"${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}\"                     \
-                CXX=\"${CMAKE_CXX_COMPILER_LAUNCHER} ${CMAKE_CXX_COMPILER}\"                \
-                AR=${CMAKE_AR}                                                              \
-                RANLIB=${CMAKE_RANLIB}                                                      \
-                CFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                           \
-                CXXFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                         \
-            && make -j install_dev install_engines                                          \
-        "
-    )
-endif()
+# build_dep(<name> <archive> <sha256> <installed file> <script>)
+#
+# Builds a library from an archive of DEP_URL so that <installed file> is in
+# DEP_PREFIX, unless it is there. This is done at generation time so cmake's
+# find_* commands can find the library.
+#
+# <script> is run by bash. In it <ARCHIVE> stands for the archive, <PREFIX>
+# for where the library is installed, <CC> and <CXX> for the compilers with
+# the launcher of the build, and <JOBS> for the number of jobs.
+#
+# Without a shared directory the library is built in DEP_PREFIX and installed
+# there. With one it is built and installed in a directory of its own there,
+# <name>-<hash>, and its lib and include are copied to DEP_PREFIX. The hash
+# is over what decides the result: the hash of the archive, the script as it
+# is run (so the version, every flag, the compilers' paths and the sysroot)
+# apart from the launcher, the number of jobs and the prefix, which is that
+# directory; and the compiler's version. A build directory remembers which
+# entry it has its copy from, and takes the other one when that changes.
+function(build_dep name archive sha256 installed script)
+    string(REPLACE "<CC>" "${CMAKE_C_COMPILER}" decides "${script}")
+    string(REPLACE "<CXX>" "${CMAKE_CXX_COMPILER}" decides "${decides}")
+    string(REPLACE "<CC>" "${CMAKE_C_COMPILER_LAUNCHER} ${CMAKE_C_COMPILER}" script "${script}")
+    string(REPLACE "<CXX>" "${CMAKE_CXX_COMPILER_LAUNCHER} ${CMAKE_CXX_COMPILER}" script "${script}")
+    string(REPLACE "<JOBS>" "${DEP_BUILD_JOBS}" script "${script}")
+
+    if(NOT PSIBASE_WASM_DEPS_DIR)
+        if(NOT EXISTS ${DEP_PREFIX}/${installed})
+            download(${DEP_URL}/${archive} ${DEP_PREFIX}/${archive} ${sha256})
+            message("building ${name}")
+            string(REPLACE "<ARCHIVE>" "${DEP_PREFIX}/${archive}" script "${script}")
+            string(REPLACE "<PREFIX>" "${DEP_PREFIX}" script "${script}")
+            execute_process(WORKING_DIRECTORY ${DEP_PREFIX} COMMAND bash -c "${script}")
+        endif()
+        return()
+    endif()
+
+    string(SHA256 key "${sha256}\n${decides}\n${DEP_COMPILER_VERSION}")
+    string(SUBSTRING ${key} 0 16 key)
+    set(shared ${PSIBASE_WASM_DEPS_DIR}/${name}-${key})
+    set(taken_from)
+    if(EXISTS ${DEP_PREFIX}/${name}.shared)
+        file(READ ${DEP_PREFIX}/${name}.shared taken_from)
+    endif()
+    if(taken_from STREQUAL shared AND EXISTS ${DEP_PREFIX}/${installed})
+        return()
+    endif()
+
+    file(MAKE_DIRECTORY ${PSIBASE_WASM_DEPS_DIR})
+    file(LOCK ${PSIBASE_WASM_DEPS_DIR} DIRECTORY GUARD FUNCTION)
+    if(NOT EXISTS ${shared}/complete)
+        file(REMOVE_RECURSE ${shared})
+        file(MAKE_DIRECTORY ${shared})
+        download(${DEP_URL}/${archive} ${PSIBASE_WASM_DEPS_DIR}/${archive} ${sha256})
+        message("building ${name} in ${shared}")
+        string(REPLACE "<ARCHIVE>" "${PSIBASE_WASM_DEPS_DIR}/${archive}" script "${script}")
+        string(REPLACE "<PREFIX>" "${shared}" script "${script}")
+        execute_process(WORKING_DIRECTORY ${shared} COMMAND bash -c "${script}" RESULT_VARIABLE result)
+        if(NOT result EQUAL 0 OR NOT EXISTS ${shared}/${installed})
+            # (as without a shared directory: what needs the library says so)
+            message(WARNING "${name} was not built in ${shared} (${result}); cmake tries again when it runs again")
+            return()
+        endif()
+        # The mark, with what the entry was filed under for whoever looks
+        file(WRITE ${shared}/complete "${sha256}\n${decides}\n${DEP_COMPILER_VERSION}")
+    endif()
+    message("${name}: from ${shared}")
+    # (copies with the time of the copy: what was compiled against another
+    # entry's headers is compiled again)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_directory ${shared}/lib ${DEP_PREFIX}/lib)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E copy_directory ${shared}/include ${DEP_PREFIX}/include)
+    file(WRITE ${DEP_PREFIX}/${name}.shared "${shared}")
+endfunction()
+
+build_dep(${ZLIB_EXTRACTED} ${ZLIB_ARCHIVE} ${ZLIB_SHA256} lib/libz.a "\
+       rm -rf ${ZLIB_EXTRACTED}                                             \
+    && tar xf <ARCHIVE>                                                     \
+    && cd ${ZLIB_EXTRACTED}                                                 \
+    && export CC=\"<CC>\"                                                   \
+    && export CXX=\"<CXX>\"                                                 \
+    && export AR=${CMAKE_AR}                                                \
+    && export RANLIB=${CMAKE_RANLIB}                                        \
+    && export CFLAGS=\"--sysroot=${CMAKE_SYSROOT} --target=wasm32-wasip1\"  \
+    && export uname=wasi                                                    \
+    && ./configure --prefix=<PREFIX> --static                               \
+    && make -j<JOBS>                                                        \
+    && make -j<JOBS> install                                                \
+")
+
+build_dep(${GMP_EXTRACTED} ${GMP_ARCHIVE} ${GMP_SHA256} lib/libgmp.a "\
+       rm -rf ${GMP_EXTRACTED}                                                      \
+    && tar --zstd -xf <ARCHIVE>                                                     \
+    && cd ${GMP_EXTRACTED}                                                          \
+    && ./configure                                                                  \
+        CC=\"<CC>\"                                                                 \
+        AR=${CMAKE_AR}                                                              \
+        RANLIB=${CMAKE_RANLIB}                                                      \
+        CFLAGS=\"--sysroot=${CMAKE_SYSROOT} -D_WASI_EMULATED_SIGNAL --target=wasm32-wasip1\"               \
+        LDFLAGS=-lwasi-emulated-signal                                              \
+        --prefix=<PREFIX>                                                           \
+        --host none                                                                 \
+        --disable-assembly                                                          \
+    && make -j<JOBS>                                                                \
+    && make -j<JOBS> install                                                        \
+")
+
+# OpenSSL writes into libcrypto.a the place it is installed in (OPENSSLDIR and
+# the like), the command line of its compiler and the time of its build. So
+# that the library is the same bytes wherever and whenever it is built:
+# - it is configured for the place the SDK is installed in, and installed
+#   into <PREFIX> by DESTDIR;
+# - its build information (crypto/buildinf.h, which its makefile makes only
+#   when it is not there) is written here: the flags that name no path, and
+#   the day of the release for the time of the build.
+set(OPENSSL_FLAGS "--target=wasm32-wasip1 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -DNO_SYSLOG -DOPENSSL_NO_SECURE_MEMORY -Wno-error=implicit-function-declaration")
+set(OPENSSL_BUILD_FLAGS "--sysroot=${CMAKE_SYSROOT} ${OPENSSL_FLAGS}")
+get_filename_component(OPENSSL_INSTALLED ${CMAKE_INSTALL_FULL_LIBDIR} DIRECTORY)
+# (2022-11-01, the day of 3.0.7)
+set(OPENSSL_DATE 1667260800)
+build_dep(${OPENSSL_EXTRACTED} ${OPENSSL_ARCHIVE} ${OPENSSL_SHA256} lib/libssl.a "\
+       rm -rf ${OPENSSL_EXTRACTED}                                                  \
+    && tar xf <ARCHIVE>                                                             \
+    && cd ${OPENSSL_EXTRACTED}                                                      \
+    && ./Configure linux-generic32                                                  \
+        --prefix=${OPENSSL_INSTALLED}                                               \
+        --openssldir=${OPENSSL_INSTALLED}/ssl                                       \
+        no-afalgeng no-asm no-autoalginit no-autoerrinit no-autoload-config no-dso no-async no-shared no-sock no-tests no-threads no-ui       \
+        CC=\"<CC>\"                                                                 \
+        CXX=\"<CXX>\"                                                               \
+        AR=${CMAKE_AR}                                                              \
+        RANLIB=${CMAKE_RANLIB}                                                      \
+        CFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                           \
+        CXXFLAGS=\"${OPENSSL_BUILD_FLAGS}\"                                         \
+    && SOURCE_DATE_EPOCH=${OPENSSL_DATE} perl util/mkbuildinf.pl \"clang ${OPENSSL_FLAGS}\" linux-generic32 > crypto/buildinf.h \
+    && make -j<JOBS> DESTDIR=<PREFIX>/openssl-staged install_dev install_engines    \
+    && mkdir -p <PREFIX>/lib <PREFIX>/include                                       \
+    && cp -R <PREFIX>/openssl-staged${OPENSSL_INSTALLED}/lib/. <PREFIX>/lib/        \
+    && cp -R <PREFIX>/openssl-staged${OPENSSL_INSTALLED}/include/. <PREFIX>/include/ \
+    && rm -rf <PREFIX>/openssl-staged                                               \
+")
 
 # For generating the schema
 include(../libraries/psibase/sdk/pack_service.cmake)

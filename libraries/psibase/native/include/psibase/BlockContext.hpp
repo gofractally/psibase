@@ -3,16 +3,18 @@
 #include <array>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <optional>
-#include <stdexcept>
-#include <string>
-#include <psibase/UiEvents.hpp>
 #include <psibase/Prover.hpp>
 #include <psibase/Socket.hpp>
 #include <psibase/SystemContext.hpp>
 #include <psibase/UiEvent.hpp>
+#include <psibase/UiEvents.hpp>
+#include <psibase/indexRequests.hpp>
 #include <psibase/log.hpp>
 #include <psibase/trace.hpp>
+#include <stdexcept>
+#include <string>
 
 namespace psibase
 {
@@ -116,6 +118,77 @@ namespace psibase
       void rollbackEvents(const EventMark& mark, const UiEventBlock::Mark& streamed);
       // Where the ring stands, for a transaction to return to
       UiEventBlock::Mark streamedEvents() const;
+
+      // Index requests (indexEvent; psibase/indexRequests.hpp, the Rust
+      // node's INDEX-THREADS.md, "Index requests"). How many the block has
+      // made: the next one's number. Counted on every node and in every
+      // kind of run, like the other events.
+      std::uint32_t indexEventCount = 0;
+      // What indexEventCount was when the transaction being executed began
+      std::uint32_t indexTxStart = 0;
+      // The sum of the gas stated in the index requests of the transaction
+      // being executed (indexGasStated): what it is billed for them.
+      std::uint64_t indexGasStated = 0;
+      // The block's index requests so far to the thread of the services
+      // that cannot fail, what that was when the transaction being executed
+      // began, and the most a block and a transaction may make
+      // (IndexConfigRow, as the block before left it).
+      std::uint32_t cannotFailCount   = 0;
+      std::uint32_t cannotFailTxStart = 0;
+      // How many transactions the block has applied (IndexRequest::trxNum)
+      std::uint32_t transactionsApplied   = 0;
+      std::uint32_t maxCannotFailPerBlock = IndexConfigRow::defaultCannotFailEventsPerBlock;
+      std::uint32_t maxCannotFailPerTransaction =
+          IndexConfigRow::defaultCannotFailEventsPerTransaction;
+      // Which services were index services that cannot fail when the block
+      // began, as far as this block has asked.
+      std::map<AccountNumber, bool> cannotFailServices;
+      // The block's index requests, those of each index thread in the
+      // order they were made: what the block's index work runs.
+      std::array<std::vector<IndexRequest>, numIndexThreads> indexRequests;
+      // An index request of the transaction being executed (indexEvent):
+      // numbers it and keeps it for its index thread. Returns its number in
+      // the block. Throws if the block cannot take it: the second of the
+      // two parts of the rule of which calls are refused (the first is
+      // indexRequestRefusal). TransactionDeferred where a producer puts the
+      // transaction off instead.
+      std::uint32_t emitIndexEvent(AccountNumber                        emitter,
+                                   std::uint64_t                        gas,
+                                   std::uint32_t                        thread,
+                                   AccountNumber                        service,
+                                   std::span<const char>                key,
+                                   std::optional<std::span<const char>> value);
+      // Where the block's index requests stand, for a transaction to
+      // return to, and the return: a transaction that is not in the block
+      // leaves no request, and its numbers are the next transaction's.
+      struct IndexMark
+      {
+         std::uint32_t                            events     = 0;
+         std::uint32_t                            cannotFail = 0;
+         std::array<std::size_t, numIndexThreads> requests   = {};
+      };
+      IndexMark indexMark() const;
+      void      rollbackIndexRequests(const IndexMark& mark);
+      // The root of the block's index work (indexSetRoot): the chain's
+      // root service as the block before left it (IndexConfigRow; none:
+      // no root), what it has reported in this block, and whether the
+      // index service running now is one that cannot fail.
+      std::optional<AccountNumber> indexRootService;
+      std::optional<Checksum256>   indexRoot;
+      bool                         indexCannotFail = false;
+      // The record of failed events a received block came with
+      // (Block::failedEvents), read before the block's first transaction
+      // and held to at the join: how many index requests it is of, and
+      // one bit a request, set for a failed one. No count: the block came
+      // without the section, which says that none of its events failed.
+      std::optional<std::uint32_t> indexRecordCount;
+      std::vector<std::uint64_t>   indexRecordFailed;
+      // For a test of the rule: the counts a call finds, as if the block
+      // and the transaction had made that many
+      void indexCountsForTest(std::uint32_t events,
+                              std::uint32_t eventsByTransaction,
+                              std::uint32_t cannotFail,
+                              std::uint32_t cannotFailByTransaction);
       // The block is the head: its events, for UiEventHub::publish. Null if
       // none were kept.
       std::unique_ptr<UiEventBlock> takeUiEvents(const Checksum256& blockId);

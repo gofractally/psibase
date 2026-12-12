@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -26,6 +27,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -445,6 +447,30 @@ namespace psibase::net
       BlockNum blockNum;
    };
 
+   // How long a peer this node is receiving a snapshot from may send no
+   // header and no part (gofractally/psibase#2503). The time is the
+   // receiver's idle time: it runs from when the handler of the peer's
+   // last header or part returned, and the time the node spends handling
+   // messages (applying a snapshot is one handler) is not counted. The
+   // node's own sender waits for nothing between headers and parts (each
+   // is sent when the write of the one before completes), so a true
+   // transfer pauses only as long as one turn of the sender's thread: the
+   // one case that can exceed this is a sender that is at that moment
+   // applying a snapshot or a delta-set join itself. The receiver then
+   // drops the peer and joins again later. The twins of RECEIVE_IDLE and
+   // TRANSFER_STOPPED in rust/node/psinode/src/snapshot.rs.
+   inline constexpr std::chrono::seconds snapshotReceiveIdle{30};
+   inline constexpr std::string_view     snapshotTransferStopped =
+       "the snapshot transfer of this peer stopped";
+
+   // How many times a connection may send consensus data that does not
+   // verify (with a block that is taken without it) before it is dropped
+   // (gofractally/psibase#2504). The twins of MAX_DATA_FAILURES and
+   // TOO_MANY_DATA_FAILURES in rust/node/psinode/src/bft.rs.
+   inline constexpr std::uint32_t    maxDataFailures = 16;
+   inline constexpr std::string_view tooManyDataFailures =
+       "this peer sent consensus data that does not verify too many times";
+
    struct ConnectionStateReceiveFastForward
    {
       std::unique_ptr<LightHeaderState> state;
@@ -566,6 +592,7 @@ namespace psibase::net
           : _record_timer(ctx),
             _ioctx(ctx),
             _block_timer(ctx),
+            _receive_idle_timer(ctx),
             prods_socket(std::make_shared<ProducerMulticastSocket>(this))
       {
          logger.add_attribute("Channel",
@@ -584,8 +611,17 @@ namespace psibase::net
          // it has: blocks whole, as BlockMessage.
          bool hasProofs  = true;
          bool wantsParts = false;
+         // How many times this connection sent consensus data that did
+         // not verify (maxDataFailures)
+         std::uint32_t dataFailures = 0;
 
          ConnectionState state;
+
+         // ReceiveFastForward, ReceiveSnapshot: when the handler of the
+         // last header, part or verify message of the peer returned,
+         // moved on by the time the node spent in handlers since
+         // (snapshotReceiveIdle).
+         std::optional<typename Timer::clock_type::time_point> receivingSince;
       };
 
       struct ProducerMulticastSocket : Socket
@@ -944,6 +980,12 @@ namespace psibase::net
 
       boost::asio::io_context&  _ioctx;
       Timer                     _block_timer;
+      // Fires when a peer this node is receiving a snapshot from has sent
+      // nothing for too long (snapshotReceiveIdle)
+      Timer         _receive_idle_timer;
+      bool          _receive_idle_armed = false;
+      // Peers dropped because their snapshot transfer stopped
+      std::uint64_t snapshotTransfersStopped = 0;
       std::chrono::milliseconds _timeout        = std::chrono::seconds(3);
       std::chrono::milliseconds _block_interval = std::chrono::seconds(1);
 
@@ -1009,11 +1051,139 @@ namespace psibase::net
          if ((*pos)->sending)
          {
             (*pos)->closed = true;
+            (*pos)->receivingSince.reset();
          }
          else
          {
             _peers.erase(pos);
          }
+         arm_receive_idle();
+      }
+
+      // ---- the idle time of a peer a snapshot is being received from ----
+      //
+      // The twin of note_receiving, receiving_not_idle_for and
+      // receive_idle_on_deadline in rust/node/psinode/src/snapshot.rs.
+
+      // The handler of a header, a part or the verify message of the peer
+      // returns: the peer's idle time starts again if the node is still
+      // receiving from it.
+      void note_receiving(peer_id id)
+      {
+         for (auto& peer : _peers)
+         {
+            if (peer->id == id)
+            {
+               if (!peer->closed &&
+                   (std::holds_alternative<ConnectionStateReceiveFastForward>(peer->state) ||
+                    std::holds_alternative<ConnectionStateReceiveSnapshot>(peer->state)))
+                  peer->receivingSince = Timer::clock_type::now();
+               else
+                  peer->receivingSince.reset();
+            }
+         }
+         arm_receive_idle();
+      }
+      // The same at the end of a handler's scope, however it is left
+      struct NoteReceiving
+      {
+         blocknet* self;
+         peer_id   peer;
+         // false: only if the handler returns (not if it throws)
+         bool always     = true;
+         int  exceptions = std::uncaught_exceptions();
+         ~NoteReceiving()
+         {
+            if (always || std::uncaught_exceptions() == exceptions)
+               self->note_receiving(peer);
+         }
+      };
+
+      // The time a handler of the node took is not idle time of a peer:
+      // the routing layer holds one of these while it handles a message
+      // (routing_base::try_recv_impl).
+      void receiving_not_idle_for(typename Timer::clock_type::duration took)
+      {
+         for (auto& peer : _peers)
+         {
+            if (peer->receivingSince)
+               *peer->receivingSince += took;
+         }
+      }
+      struct HandlerTime
+      {
+         explicit HandlerTime(blocknet* self) : self(self), began(Timer::clock_type::now()) {}
+         HandlerTime(const HandlerTime&) = delete;
+         ~HandlerTime() { self->receiving_not_idle_for(Timer::clock_type::now() - began); }
+         blocknet*                              self;
+         typename Timer::clock_type::time_point began;
+      };
+      HandlerTime handler_time() { return HandlerTime{this}; }
+
+      // When the first peer's transfer will have stopped, if nothing
+      // comes from it
+      std::optional<typename Timer::clock_type::time_point> receive_idle_deadline() const
+      {
+         std::optional<typename Timer::clock_type::time_point> first;
+         for (const auto& peer : _peers)
+         {
+            if (peer->receivingSince && (!first || *peer->receivingSince < *first))
+               first = peer->receivingSince;
+         }
+         if (first)
+            *first += snapshotReceiveIdle;
+         return first;
+      }
+
+      // The timer waits while a snapshot is being received from any peer.
+      // A time it was set for only moves on (another header, a handler's
+      // time), so a timer that is set is left alone: it fires no later
+      // than it has to, finds nobody, and is set again.
+      void arm_receive_idle()
+      {
+         const auto deadline = receive_idle_deadline();
+         if (!deadline)
+         {
+            if (_receive_idle_armed)
+            {
+               _receive_idle_armed = false;
+               _receive_idle_timer.cancel();
+            }
+            return;
+         }
+         if (_receive_idle_armed)
+            return;
+         _receive_idle_armed = true;
+         _receive_idle_timer.expires_at(*deadline);
+         _receive_idle_timer.async_wait(
+             [this](const std::error_code& ec)
+             {
+                if (ec)
+                   return;
+                _receive_idle_armed = false;
+                on_receive_idle();
+             });
+      }
+
+      // Drops every peer whose transfer has stopped
+      void on_receive_idle()
+      {
+         const auto           now = Timer::clock_type::now();
+         std::vector<peer_id> stopped;
+         for (auto& peer : _peers)
+         {
+            if (peer->receivingSince && *peer->receivingSince + snapshotReceiveIdle <= now)
+            {
+               peer->receivingSince.reset();
+               stopped.push_back(peer->id);
+            }
+         }
+         for (peer_id id : stopped)
+         {
+            ++snapshotTransfersStopped;
+            network().drop_peer(id, snapshotTransferStopped);
+         }
+         arm_receive_idle();
       }
 
       // This should be called by any async callback that is part of a send loop.
@@ -1266,6 +1436,23 @@ namespace psibase::net
          chain().onConfirmVerify(
              [this](const BlockHeaderState* state, std::span<const char> confirm)
              { consensus().verify_block_confirm(state, confirm); });
+         // The consensus data stored under a block's id is held to one
+         // check (gofractally/psibase#2503).
+         chain().onBlockDataVerify(
+             [this](const BlockHeaderState* state, std::span<const char> data)
+             { return consensus().verify_block_data(state, data); });
+         // (the blocks after the irreversible one were read with their
+         // rows before the check was installed)
+         try
+         {
+            chain().checkBlockDataAtStart();
+         }
+         catch (std::exception& e)
+         {
+            PSIBASE_LOG(logger, error)
+                << "the stored consensus data of the blocks read at start was not checked: "
+                << e.what();
+         }
          chain().onCommit(
              [this](BlockHeaderState* state)
              {
@@ -2315,6 +2502,12 @@ namespace psibase::net
          stop_leader();
          drop_deferred_transactions();
          _state = producer_state::shutdown;
+         // No timer of a node that is stopping is left waiting: nothing
+         // it would do is wanted any more (its handler looks at the state
+         // and returns), and a wait that is pending keeps the node's
+         // context running, and so the process, until it expires. The
+         // consensus on top cancels its own in its async_shutdown.
+         _record_timer.cancel();
       }
 
       // Whether every peer that blocks are sent to has been sent this
@@ -2484,9 +2677,33 @@ namespace psibase::net
          recv_block(origin, request.block, nullptr);
       }
 
-      void recv_block(peer_id                                   origin,
-                      const psio::shared_pssz<SignedBlock>&     block,
-                      std::shared_ptr<const std::vector<char>>  row)
+      void recv_block(peer_id                                  origin,
+                      const psio::shared_pssz<SignedBlock>&    block,
+                      std::shared_ptr<const std::vector<char>> row)
+      {
+         try
+         {
+            recv_block_now(origin, block, std::move(row));
+         }
+         catch (...)
+         {
+            consensus().take_data_failures();
+            throw;
+         }
+         // Data that did not verify, with blocks that were taken without
+         // it, is counted against the connection that brought this block.
+         if (auto failures = consensus().take_data_failures())
+         {
+            auto& connection = get_connection(origin);
+            connection.dataFailures += failures;
+            if (connection.dataFailures > maxDataFailures)
+               throw std::runtime_error(std::string(tooManyDataFailures));
+         }
+      }
+
+      void recv_block_now(peer_id                                  origin,
+                          const psio::shared_pssz<SignedBlock>&    block,
+                          std::shared_ptr<const std::vector<char>> row)
       {
          if (auto [state, inserted] = chain().insert(block, std::move(row)); inserted)
          {
@@ -3010,6 +3227,10 @@ namespace psibase::net
          // The signed block the message carries is exactly its packing
          // (L3 of doc/consensus/header-v2.md), before anything is done
          // with it
+         // (whether the header is taken or refused: when this returns
+         // the peer's idle time starts again, if the node is receiving
+         // from it)
+         NoteReceiving note{this, origin};
          if (!isExactPssz(msg.block))
             throw std::runtime_error("block header: " + std::string(notExactPssz));
          auto& connection = get_connection(origin);
@@ -3022,7 +3243,8 @@ namespace psibase::net
 
       void recv(peer_id origin, const SnapshotPartMessage& msg)
       {
-         auto& connection = get_connection(origin);
+         NoteReceiving note{this, origin};
+         auto&         connection = get_connection(origin);
          start_receive_snapshot(connection, msg.blockId);
          if (auto* state = std::get_if<ConnectionStateReceiveSnapshot>(&connection.state))
          {
@@ -3070,6 +3292,7 @@ namespace psibase::net
       {
          if (state.state->prevBlockNum < to.num())
          {
+            connection.receivingSince.reset();
             connection.state = ConnectionStateSendFastForward{state.state->prevBlockNum};
             if (!connection.sending)
                async_send_next(connection);
@@ -3083,6 +3306,7 @@ namespace psibase::net
       {
          if (to.num() > getBlockNum(state.loader->blockId))
          {
+            connection.receivingSince.reset();
             connection.state = ConnectionStateSendFastForward{getBlockNum(state.loader->blockId)};
             if (!connection.sending)
                async_send_next(connection);
@@ -3105,6 +3329,11 @@ namespace psibase::net
       void recv(peer_id origin, const SnapshotVerifyMessage& msg)
       {
          auto& connection = get_connection(origin);
+         // (the time is stopped here, before the snapshot is applied, and
+         // starts again when this returns if the node is still receiving
+         // from the peer; not if it throws)
+         connection.receivingSince.reset();
+         NoteReceiving note{this, origin, false};
          if (auto* state = std::get_if<ConnectionStateReceiveSnapshot>(&connection.state))
          {
             check(msg.blockId == state->loader->blockId, "Unexpected snapshot blockId");
@@ -3392,6 +3621,9 @@ namespace psibase::net
       void                             on_accept_block_header(const BlockHeaderState*) {}
       void                             on_produce_block(const BlockHeaderState*) {}
       void on_block_proof(const BlockHeaderState*, const psio::shared_pssz<SignedBlock>&) {}
+      // Checks of a block's consensus data that failed since the last call
+      // (bft.hpp). Without BFT none is made.
+      std::uint32_t take_data_failures() { return 0; }
       void                             on_accept_block(const BlockHeaderState*) {}
       void                             post_send_block(peer_id peer, const Checksum256& id)
       {
@@ -3413,6 +3645,12 @@ namespace psibase::net
       void verify_block_confirm(const BlockHeaderState* state, std::span<const char> confirm)
       {
          throw std::runtime_error("BlockConfirm: Unknown consensus algorithm");
+      }
+      // The check a row of consensus data stored under a block's id is
+      // held to (bft.hpp, verifyBlockDataOf). Without BFT no data passes.
+      BlockNum verify_block_data(const BlockHeaderState* state, std::span<const char> data)
+      {
+         throw std::runtime_error("a BlockConfirm of a block that is not under BFT");
       }
       BlockNum light_verify(const LightHeaderState&                   state,
                             const BlockInfo&                          info,

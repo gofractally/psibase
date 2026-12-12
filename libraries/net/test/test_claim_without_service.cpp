@@ -258,10 +258,28 @@ TEST_CASE("claim without service: a message's signature and a signature in a Blo
    }
    else
    {
-      CHECK_THROWS_WITH(node.send(block2), ContainsSubstring(std::string(noServiceProof)));
+      // The confirm does not hold, for the rule's reason. The block is
+      // taken without it (gofractally/psibase#2504; until that rule the
+      // block was refused with the same words): nothing is irreversible
+      // by it, and the copy the node holds has no data.
+      Logged log;
+      CHECK_NOTHROW(node.send(block2));
+      const std::string notUsed = "the consensus data of block " + std::to_string(num + 1) +
+                                  " does not verify and is not used: ";
+      CHECK(std::ranges::count_if(log.backend->lines,
+                                  [&](const std::string& line)
+                                  {
+                                     const auto at = line.find(notUsed);
+                                     return at != std::string::npos &&
+                                            line.find(noServiceProof, at) != std::string::npos;
+                                  }) == 1);
+      CHECK(log.count(notUsed) == 1);
       CHECK(chain.commit_index() == before);
-      CHECK(chain.get_state(block2.id()) == nullptr);
-      CHECK(node.head().blockId == block1.id());
+      REQUIRE(chain.get_state(block2.id()) != nullptr);
+      CHECK(node.head().blockId == block2.id());
+      const auto held = chain.get(block2.id());
+      REQUIRE(held.has_value());
+      CHECK(!(*held)->auxConsensusData());
    }
 }
 

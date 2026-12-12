@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -244,6 +245,10 @@ namespace psibase::net
       if (!block->auxConsensusData())
          throw std::runtime_error("Consensus data missing for producer change");
       auto commits = exactPssz<BlockConfirm>(std::span<const char>{*block->auxConsensusData()});
+      // (the range a block's data is held to as it arrives:
+      // validate_aux_consensus_data)
+      check(commits.blockNum >= info.header.commitNum && commits.blockNum <= info.header.blockNum,
+            "blockNum out of range");
 
       const ExtendedBlockId* committed = nullptr;
       for (auto& xid : state.pendingBlocks)
@@ -263,6 +268,204 @@ namespace psibase::net
       verifyMsigOn<CommitMessage>(chain, state.nextProducers->authState->revision, committed->id(),
                                   *commits.nextCommits, *state.nextProducers);
       return commits.blockNum;
+   }
+
+   // What became of the consensus data a block came with
+   // (validate_aux_consensus_data; gofractally/psibase#2504).
+   struct BlockData
+   {
+      enum Kind
+      {
+         // Verified, and used: stored, and what it proves irreversible is.
+         used,
+         // The node does not hold the state of the block it names, or it
+         // could not run a check (a failure of its own, which says
+         // nothing of the data): not looked at further, not used, not
+         // stored.
+         notChecked,
+         // It is not data that holds, and `why`.
+         failed,
+      };
+      Kind        kind = used;
+      std::string why;
+   };
+
+   // The largest consensus data an ordinary block (one that does not end a
+   // change of the producers) is taken with.
+   inline constexpr std::size_t maxRelayedDataBytes = std::size_t{1} << 20;
+
+   // What a BlockConfirm names and how many signatures it lists, read
+   // from its bytes without unpacking them: the block's number, the number
+   // of `commits`, and of `nextCommits` if they are there. The twin of
+   // confirm_counts in rust/node/psinode/src/snapshot.rs.
+   //
+   // It is written out here, by the rules of the checked readers the Rust
+   // function is made of (psio's pssz_checked.rs: field_bytes,
+   // sequence_count; pssz_view.rs: try_has_value), and not on psio's C++
+   // view: that view is safe to read but takes more (a list whose first
+   // offset is 0 or not a multiple of four, an optional whose selector is
+   // neither 0 nor 1), and the two nodes are to refuse the same bytes at
+   // this step.
+   struct ConfirmCounts
+   {
+      BlockNum                   blockNum = 0;
+      std::size_t                commits  = 0;
+      std::optional<std::size_t> nextCommits;
+   };
+   inline ConfirmCounts confirmCounts(std::span<const char> aux)
+   {
+      auto refuse = [](const char* what) -> std::size_t
+      { throw std::runtime_error(std::string("BlockConfirm: ") + what); };
+      auto le32 = [&](std::span<const char> bytes, std::size_t at) -> std::size_t
+      {
+         if (bytes.size() < 4 || at > bytes.size() - 4)
+            return refuse("an offset is cut short");
+         std::uint32_t value;
+         std::memcpy(&value, bytes.data() + at, 4);
+         return value;
+      };
+      // The record: the size of its fixed part; the fixed part (blockNum,
+      // then an offset of four bytes for each member after it, counted
+      // from the start of the fixed part; members at the end that are
+      // absent have none); the members' bytes.
+      const std::size_t fixed = le32(aux, 0);
+      const auto        body  = aux.subspan(4);
+      if (fixed > body.size())
+         refuse("the fixed part is cut short");
+      // blockNum and commits are not optional
+      if (fixed < 8)
+         refuse("a required member is absent");
+      // The bytes of the member whose offset is at `slot`: from there to
+      // where the next member's begin, or to the end of the record.
+      auto member = [&](std::size_t slot) -> std::span<const char>
+      {
+         const std::size_t begin = le32(body, slot);
+         const std::size_t end   = slot + 8 <= fixed ? le32(body, slot + 4) : body.size();
+         if (begin < fixed || begin > end || end > body.size())
+            refuse("a member's offset is not in the record");
+         return body.subspan(begin, end - begin);
+      };
+      // A list of elements of variable size: empty is no bytes; else the
+      // first offset of its table says how many there are.
+      auto count = [&](std::span<const char> list) -> std::size_t
+      {
+         if (list.empty())
+            return 0;
+         const std::size_t first = le32(list, 0);
+         if (first == 0 || first % 4 != 0 || first > list.size())
+            refuse("the offsets of a list are not a table");
+         return first / 4;
+      };
+      ConfirmCounts result;
+      result.blockNum = static_cast<BlockNum>(le32(body, 0));
+      result.commits  = count(member(4));
+      if (fixed > 8)
+      {
+         if (fixed < 12)
+            refuse("a required member is absent");
+         // An optional list: one byte says whether it is there
+         const auto next = member(8);
+         if (!next.empty() && next[0] == 1)
+            result.nextCommits = count(next.subspan(1));
+         else if (!(next.size() == 1 && next[0] == 0))
+            refuse("the selector of an optional member");
+      }
+      return result;
+   }
+
+   inline std::string tooManySignatures(BlockNum blockNum)
+   {
+      return "the consensus data of block " + std::to_string(blockNum) +
+             " has more signatures than the producers it is checked against";
+   }
+
+   // The id of block `num` on the chain that the block of `state` is on:
+   // taken from that block's own ancestry, not from the best chain by
+   // number (a block on a fork names blocks of its fork). The states the
+   // node holds are walked back; below the irreversible block, where it
+   // holds none, the chain is one and the id is the chain's at that
+   // number. It throws if the ancestry cannot be had (a state above the
+   // irreversible block is missing on the way; no block the node holds is
+   // like that: a block is taken only onto a state it holds). The twin of
+   // ancestor_id in rust/node/psinode/src/snapshot.rs.
+   Checksum256 ancestorId(auto& chain, const BlockHeaderState* state, BlockNum num)
+   {
+      check(num <= state->blockNum(), "blockNum out of range");
+      const BlockHeaderState* at = state;
+      while (at->blockNum() > num)
+      {
+         const BlockHeaderState* prev = chain.get_state(at->info.header.previous);
+         if (!prev)
+         {
+            if (at->blockNum() - 1 <= chain.commit_index())
+               return chain.get_block_id(num);
+            throw std::runtime_error("the ancestry of block " +
+                                     std::to_string(state->blockNum()) + " is not held");
+         }
+         at = prev;
+      }
+      return at->blockId();
+   }
+
+   // THE check of consensus data that is stored under a block's id or that
+   // a block carries: exactly a BlockConfirm; of a block from `commitNum`
+   // to `blockNum` (the carrying block's commitNum and its own number,
+   // both inclusive); with no more signatures than `producers`, and
+   // `next`, have producers (looked at before anything is unpacked);
+   // signed by `producers`, and by `next` if a change is pending, over
+   // idOf(the number the confirm names). The number. Under CFT no data
+   // passes. The twin of verify_block_data in
+   // rust/node/psinode/src/snapshot.rs (gofractally/psibase#2503, #2504).
+   BlockNum verifyBlockData(auto&                 chain,
+                            BlockNum              commitNum,
+                            BlockNum              blockNum,
+                            const ProducerSet&    producers,
+                            const ProducerSet*    next,
+                            auto&&                idOf,
+                            std::span<const char> aux)
+   {
+      const auto counts = confirmCounts(aux);
+      check(counts.blockNum >= commitNum && counts.blockNum <= blockNum,
+            "blockNum out of range");
+      check(producers.algorithm == ConsensusAlgorithm::bft,
+            "a BlockConfirm of a block that is not under BFT");
+      if (counts.commits > producers.size() ||
+          counts.nextCommits.value_or(0) > (next ? next->size() : 0))
+         throw std::runtime_error(tooManySignatures(blockNum));
+      auto commits = exactPssz<BlockConfirm>(aux);
+      auto revision = [](const ProducerSet& set)
+      {
+         check(!!set.authState, "Auth services not loaded");
+         return set.authState->revision;
+      };
+      const Checksum256 id = idOf(commits.blockNum);
+      verifyMsigOn<CommitMessage>(chain, revision(producers), id, commits.commits, producers);
+      if (next)
+      {
+         check(!!commits.nextCommits, "nextCommits required during joint consensus");
+         verifyMsigOn<CommitMessage>(chain, revision(*next), id, *commits.nextCommits, *next);
+      }
+      else
+      {
+         check(!commits.nextCommits, "Unexpected nextCommits outside joint consensus");
+      }
+      return commits.blockNum;
+   }
+
+   // verifyBlockData for the data of the block of `state` (what it came
+   // with, or the row under its id): the sets are those of that block's
+   // own state (a block that ends a change holds the set before as current
+   // and the set after as next, so the confirm of an earlier block that it
+   // came with passes), and the id of the block named is taken from that
+   // block's own ancestry (ancestorId).
+   BlockNum verifyBlockDataOf(auto&                   chain,
+                              const BlockHeaderState* state,
+                              std::span<const char>   aux)
+   {
+      return verifyBlockData(
+          chain, state->info.header.commitNum, state->blockNum(), *state->producers,
+          state->nextProducers.get(),
+          [&](BlockNum num) { return ancestorId(chain, state, num); }, aux);
    }
 
    template <typename Base, typename Timer>
@@ -309,6 +512,14 @@ namespace psibase::net
          auto data = exactPssz<BlockConfirm>(confirm);
          check(data.blockNum == state->blockNum(), "BlockConfirm of another block");
          verifyIrreversibleSignature(data, state);
+      }
+
+      // (for the consensus data the node stores under a block's id,
+      // ForkDb::onBlockDataVerify. Whatever the algorithm of the block:
+      // under CFT no data passes.)
+      BlockNum verify_block_data(const BlockHeaderState* state, std::span<const char> data)
+      {
+         return verifyBlockDataOf(chain(), state, data);
       }
 
       void verifyIrreversibleSignature(const BlockConfirm& commits, const BlockHeaderState* state)
@@ -453,6 +664,9 @@ namespace psibase::net
       };
 
       std::map<Checksum256, block_info> confirmations;
+      // Checks of a block's consensus data that failed and have not been
+      // counted against a connection yet (take_data_failures)
+      std::uint32_t dataFailures = 0;
       std::vector<view_info>            producer_views[2];
       // Blocks that are referenced by view change messages
       // When such a block is received, it requires the subtree
@@ -699,6 +913,17 @@ namespace psibase::net
          producer_views[0].clear();
          producer_views[1].clear();
          Base::cancel();
+      }
+      // The node is stopping (blocknet::async_shutdown). It moves no view
+      // from here on, so the timer of the view (10 seconds or more, set
+      // again at every commit) and the timer that announces its view again
+      // are not left waiting: the node's context ends when it has nothing
+      // left to wait for, and would not end before they do.
+      void async_shutdown(bool clean = true)
+      {
+         Base::async_shutdown(clean);
+         _new_term_timer.cancel();
+         _sync_term_timer.cancel();
       }
       void set_producers(
           std::pair<std::shared_ptr<ProducerSet>, std::shared_ptr<ProducerSet>> prods)
@@ -1306,7 +1531,7 @@ namespace psibase::net
             // (A producer that is waiting because it has no record
             // announces its view when the wait is over:
             // on_record_wait_over.)
-            if (is_view_outdated() && !this->_abstain_until)
+            if (is_view_outdated() && !this->_abstain_until && _state != producer_state::shutdown)
             {
                _sync_term_timer.expires_after(std::chrono::seconds(30));
                _sync_term_timer.async_wait(
@@ -1337,7 +1562,8 @@ namespace psibase::net
                    PSIBASE_LOG(logger, warning) << "Failed to send update view: " << e.what();
                 }
              });
-         if (is_view_outdated())
+         // (a node that is stopping waits for nothing: async_shutdown)
+         if (is_view_outdated() && _state != producer_state::shutdown)
          {
             _sync_term_timer.expires_after(std::chrono::seconds(30));
             _sync_term_timer.async_wait(
@@ -2364,7 +2590,8 @@ namespace psibase::net
          {
             std::sort(result.nextCommits->begin(), result.nextCommits->end(), compareProducer);
          }
-         chain().setBlockData(state->blockId(), psio::to_pssz(result));
+         // (the node's own count of the block's commits)
+         chain().setVerifiedBlockData(state->blockId(), psio::to_pssz(result));
       }
       void verify_commit(const BlockHeaderState* state)
       {
@@ -2524,33 +2751,117 @@ namespace psibase::net
          Base::post_send_block(peer, id);
       }
 
-      void validate_aux_consensus_data(const BlockHeaderState*             state,
-                                       psio::pssz_view<std::vector<char>> aux)
+      // The irreversibility proof a block carries for the block named by
+      // its commitNum. What became of the data: used, not checked (the
+      // block it names is irreversible here and its state is gone, or
+      // this node could not run a check: a failure of its own), or
+      // failed. What it throws is the node's own (the store), not the
+      // data's. The Rust node: validate_aux_consensus_data
+      // (gofractally/psibase#2504).
+      BlockData validate_aux_consensus_data(const BlockHeaderState*            state,
+                                            psio::pssz_view<std::vector<char>> aux)
       {
-         // (exactly a packed BlockConfirm: L3 of
-         // doc/consensus/header-v2.md. The bytes are stored and sent on
-         // as they came.)
-         auto        data   = exactPssz<BlockConfirm>(std::span<const char>{aux});
-         const auto& header = state->info.header;
-         check(data.blockNum >= header.commitNum && data.blockNum <= header.blockNum,
-               "blockNum out of range");
+         const std::span<const char> bytes{aux};
+         const auto&                 header = state->info.header;
+         auto failed = [](std::string why) { return BlockData{BlockData::failed, std::move(why)}; };
+         // Whether a step of the check holds: what became of the data, if
+         // not. Data fails only where a check ANSWERS no. A failure of
+         // the node's own under a check (the engine, a timeout, work put
+         // off, the store: ForkDb::blockDataNotChecked) says nothing of
+         // the data or of the peer: the data is not checked, so not used
+         // and not kept, the block is taken as it came, and nothing is
+         // counted against the connection.
+         auto refused = [&](auto&& step) -> std::optional<BlockData>
+         {
+            try
+            {
+               step();
+               return std::nullopt;
+            }
+            catch (std::exception& e)
+            {
+               if (chain().blockDataNotChecked(state,
+                                               "the consensus data it came with was not checked",
+                                               std::current_exception()))
+                  return BlockData{BlockData::notChecked, {}};
+               return BlockData{BlockData::failed, e.what()};
+            }
+         };
+         // L1: the block that ends a change (and is not a one-producer
+         // block) is the one block that needs its data, and the data is
+         // held to the whole check as the block arrives, against the
+         // block's OWN two sets (it holds the set before as current and
+         // the set after as next, and the block its data names is under
+         // the same two): whether or not the node still holds the state
+         // of the block named.
+         const bool end = state->needsIrreversibleSignature() && !state->singleProducer();
+         if (end)
+         {
+            if (auto answer = refused(
+                    [&]
+                    {
+                       chain().takeBlockDataFault();
+                       verifyBlockDataOf(chain(), state, bytes);
+                    }))
+               return std::move(*answer);
+         }
+         // L2, the part that needs no state. First of all, before anything
+         // is unpacked: the data of a block that does not need it is no
+         // larger than a node sends on (data that cannot be checked here
+         // goes on with its block as it came). Not for the end of a
+         // change: its data is bounded by the sets it was checked against.
+         if (!end && bytes.size() > maxRelayedDataBytes)
+            return failed("the consensus data of block " + std::to_string(header.blockNum) +
+                          " is larger than a node sends on");
+         // Then: exactly a BlockConfirm, of a block from the carrier's
+         // commitNum to the carrier.
+         ConfirmCounts counts;
+         if (auto answer = refused([&] { counts = confirmCounts(bytes); }))
+            return std::move(*answer);
+         if (!(counts.blockNum >= header.commitNum && counts.blockNum <= header.blockNum))
+            return failed("blockNum out of range");
          auto committed = state;
-         while (committed->blockNum() > data.blockNum)
+         while (committed->blockNum() > counts.blockNum)
          {
             committed = chain().get_state(committed->info.header.previous);
             if (!committed)
             {
-               // TODO: We can't verify the signatures, but that's okay because
-               // they're proving somthing that we already know. We just
-               // need to remove or replace them for outgoing blocks.
-               return;
+               // The node does not hold the state of the block named (it
+               // is irreversible here and let go). The data of an end
+               // block has been checked above and is kept under the end
+               // block; any other data is not checked, not used and not
+               // kept, and the block goes on with it as it came (no
+               // larger than maxRelayedDataBytes, above).
+               return BlockData{end ? BlockData::used : BlockData::notChecked, {}};
             }
          }
-         verifyIrreversibleSignature(data, committed);
+         // The sets are known: more signatures than they have producers
+         // cannot hold, and nothing is unpacked for them.
+         const std::size_t setsNext =
+             committed->nextProducers ? committed->nextProducers->size() : 0;
+         if (counts.commits > committed->producers->size() ||
+             counts.nextCommits.value_or(0) > setsNext)
+            return failed(tooManySignatures(header.blockNum));
+         // (exactly a packed BlockConfirm: L3 of
+         // doc/consensus/header-v2.md. The bytes are stored and sent on
+         // as they came.)
+         BlockConfirm data;
+         if (auto answer = refused([&] { data = exactPssz<BlockConfirm>(bytes); }))
+            return std::move(*answer);
+         if (!end)
+         {
+            if (auto answer = refused(
+                    [&]
+                    {
+                       chain().takeBlockDataFault();
+                       verifyIrreversibleSignature(data, committed);
+                    }))
+               return std::move(*answer);
+         }
          addBlockConfirm(data, committed);
          if (committed->producers->algorithm == ConsensusAlgorithm::bft)
          {
-            chain().setBlockData(committed->blockId(), aux.unpack());
+            chain().setVerifiedBlockData(committed->blockId(), aux.unpack());
          }
          // Ensure that the committed block is a candidate for the best block
          set_view(committed->info.header.term);
@@ -2581,14 +2892,30 @@ namespace psibase::net
          {
             best_prepared = committed->order();
          }
+         return BlockData{BlockData::used, {}};
       }
+
+      // Data that did not verify, with a block that was taken without it
+      // (or with a copy of a block the node holds): written down, and
+      // counted against the connection that brought the block
+      // (take_data_failures).
+      void note_data_failure(const BlockHeaderState* state, const std::string& why)
+      {
+         PSIBASE_LOG(logger, debug) << "the consensus data of block " << state->blockNum()
+                                    << " does not verify and is not used: " << why;
+         ++dataFailures;
+      }
+
+      // The failures counted since the last call (blocknet: recv_block)
+      std::uint32_t take_data_failures() { return std::exchange(dataFailures, 0); }
 
       // A copy of a block the node holds without a proof of
       // irreversibility arrived with one. The proof is not part of the
       // block's id, so the copy is "already known"; before, what it proved
       // was never looked at. It is verified, acted on as a proof in a new
-      // block is, and kept. A proof that does not verify throws, as for a
-      // new block. (gofractally/psibase#2469)
+      // block is, and kept (gofractally/psibase#2469). A proof that does
+      // not verify is not used: the held copy stays as it is, and the peer
+      // too, but for the count (gofractally/psibase#2504).
       void on_block_proof(const BlockHeaderState*               state,
                           const psio::shared_pssz<SignedBlock>& block)
       {
@@ -2596,8 +2923,18 @@ namespace psibase::net
          {
             if (auto aux = block->auxConsensusData())
             {
-               validate_aux_consensus_data(state, *aux);
-               chain().takeProof(state, block);
+               auto data = validate_aux_consensus_data(state, *aux);
+               switch (data.kind)
+               {
+                  case BlockData::used:
+                     chain().takeProof(state, block);
+                     break;
+                  case BlockData::notChecked:
+                     break;
+                  case BlockData::failed:
+                     note_data_failure(state, data.why);
+                     break;
+               }
             }
          }
          else
@@ -2613,13 +2950,36 @@ namespace psibase::net
             check(
                 is_leader(*state->producers, state->info.header.term, state->info.header.producer),
                 "Wrong producer");
-            auto block = *chain().get(state->blockId());
+            auto       block = *chain().get(state->blockId());
+            const bool end   = state->needsIrreversibleSignature() && !state->singleProducer();
             if (auto aux = block->auxConsensusData())
             {
-               validate_aux_consensus_data(state, *aux);
-               // verified: it stays with the block across a restart
-               // (gofractally/psibase#2469)
-               chain().keepProof(state);
+               auto data = validate_aux_consensus_data(state, *aux);
+               switch (data.kind)
+               {
+                  case BlockData::used:
+                     // verified: it stays with the block across a restart
+                     // (gofractally/psibase#2469)
+                     chain().keepProof(state);
+                     break;
+                  case BlockData::notChecked:
+                     // (L3: nothing is stored from data that was not
+                     // checked)
+                     break;
+                  case BlockData::failed:
+                     // The end of a change whose data does not hold is not
+                     // taken from this peer: the block is not kept and not
+                     // marked invalid (the caller lets go of it), so the
+                     // same block with true data, from another peer, is
+                     // taken.
+                     if (end)
+                        throw std::runtime_error(data.why);
+                     // Any other block is taken without the data: the copy
+                     // the node holds and sends on has none.
+                     note_data_failure(state, data.why);
+                     chain().dropBlockData(state->blockId());
+                     break;
+               }
             }
             else
             {

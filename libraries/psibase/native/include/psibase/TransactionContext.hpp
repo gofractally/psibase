@@ -32,6 +32,20 @@ namespace psibase
       // Counted by kvPut and kvRemove; read by kvGetStorageUsage
       StorageUsage                        storageUsage;
       std::uint32_t                       remainingStack = 0;
+      // Gas: what the service the node enters next may use, counted by the
+      // engine (WasmCache::metered). Set by what runs a service under a gas
+      // limit; the service's instance is given it where the node enters the
+      // service (if the instance is made there: before its start function
+      // and its `start` export, which run under it too), and what is left
+      // is put back here when that call ends, however it ends. Only an
+      // engine that counts gas has anything to put back: after a call
+      // through any other cache this has no value. Without a value nothing
+      // is given and nothing is read. A service that runs under a gas
+      // limit calls no other service.
+      std::optional<std::uint64_t> fuel;
+      // For a test: the engine fails under the next call into a service,
+      // once (the engine's own error, where the node would meet one).
+      bool engineFailsNext = false;
       // How many calls are open below the action the node started
       // (ConfigRow::maxCallDepth, gofractally/psibase#2409)
       std::uint32_t                       callDepth = 0;
@@ -119,6 +133,13 @@ namespace psibase
       void execTransaction();
 
       void execNonTrxAction(uint64_t callerFlags, const Action& act, ActionTrace& atrace);
+      // One more action of the node's own in a context that is kept, with
+      // the instance its service has from the actions before: the events
+      // of one block for an index service (IndexThreads.hpp). `gas`: what
+      // the action may use (`fuel`). The trace is this context's and holds
+      // this action only. If it throws, the caller drops the context: what
+      // the service did to its memory cannot be undone.
+      void execAgain(std::uint64_t gas, const Action& act);
       void execCalledAction(uint64_t callerFlags, const Action& act, ActionTrace& atrace);
       void execCalledAction(uint64_t      callerFlags,
                             const Action& act,
