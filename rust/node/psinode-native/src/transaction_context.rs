@@ -139,8 +139,6 @@ pub struct TransactionContext {
 
     /// Whether this context keeps a trace (`SystemContext::trace`).
     pub tracing: bool,
-    /// `SystemContext::returnAborts`.
-    pub return_aborts: bool,
     /// Set by `abortMessage` as it fails: the failure in flight is a
     /// service's abort and not a failure of the node (a limit, a timeout, a
     /// trap), which is never given to a caller.
@@ -211,7 +209,6 @@ impl TransactionContext {
             instantiate_time: Cell::new(Duration::ZERO),
             start_time: Cell::new(Duration::ZERO),
             tracing: system.trace,
-            return_aborts: system.return_aborts,
             service_abort: Cell::new(false),
             abort_error: RefCell::new(Vec::new()),
             aborting: Cell::new(false),
@@ -253,14 +250,17 @@ impl TransactionContext {
         self.this.upgrade().expect("in use")
     }
 
-    /// Throws the transaction's failure if a service has aborted: for
-    /// whatever would otherwise go on as if nothing had happened.
-    pub fn fail_if_aborting(&self) -> Result<()> {
+    /// The node's own failure for a service that goes on after `call` told
+    /// it of an abort: it made a host call other than `abortMessage` or a
+    /// user interface event, or it returned. No caller runs after this.
+    pub fn fail_if_told(&self) -> Result<()> {
         if self.aborting.get() {
+            const CAUSE: &str = "a service went on after it was told of an abort";
+            // A developer (a trace is kept) also sees where it began
             let first = self.first_abort.borrow();
             return Err(Error::msg(match (&*first, self.tracing) {
-                (Some(first), true) => first.clone(),
-                _ => "the transaction was aborted".to_string(),
+                (Some(first), true) => format!("{CAUSE}: {first}"),
+                _ => CAUSE.to_string(),
             }));
         }
         Ok(())
@@ -503,7 +503,7 @@ impl TransactionContext {
             Ok(ec) => {
                 let (ac, result) = ec.exec_process_transaction(self, ac);
                 // The root returned although a service below it aborted
-                (ac, result.and_then(|()| self.fail_if_aborting()))
+                (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),
         };
@@ -571,7 +571,7 @@ impl TransactionContext {
         {
             Ok(ec) => {
                 let (ac, result) = ec.exec_called(self, caller_flags, ac);
-                (ac, result.and_then(|()| self.fail_if_aborting()))
+                (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),
         };
@@ -742,7 +742,7 @@ impl TransactionContext {
         {
             Ok(ec) => {
                 let (ac, result) = ec.exec_serve(self, ac);
-                (ac, result.and_then(|()| self.fail_if_aborting()))
+                (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),
         };
@@ -760,7 +760,7 @@ impl TransactionContext {
         {
             Ok(ec) => {
                 let (ac, result) = ec.exec(self, ac, name);
-                (ac, result.and_then(|()| self.fail_if_aborting()))
+                (ac, result.and_then(|()| self.fail_if_told()))
             }
             Err(e) => (ac, Err(e)),
         };

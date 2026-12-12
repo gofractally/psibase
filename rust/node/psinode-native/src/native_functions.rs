@@ -35,6 +35,9 @@ const WASI_ERRNO_NOSYS: i32 = 52;
 
 /// C++ `numEventKinds` (`UiEvent.hpp:39`).
 pub const NUM_EVENT_KINDS: u32 = 2;
+/// C++ `EventKind::ui`: the one kind a service can emit while the
+/// transaction is aborting.
+pub const EVENT_KIND_UI: u32 = 0;
 /// C++ `maxUiEventSize` (`UiEvent.hpp:80-82`).
 pub const MAX_UI_EVENT_SIZE: usize = 2 + 2 + 2 + 1 + 2 + 2 + 64 * 8 + (2 + 8 + 8 + 2 + 2048);
 
@@ -725,6 +728,14 @@ impl NativeFunctions {
         self.code.flags & IS_LOCAL != 0
     }
 
+    /// Fails, with the node's cause, if the transaction is aborting.
+    fn told(&self) -> Result<()> {
+        match self.transaction_context.upgrade() {
+            Some(tc) => tc.fail_if_told(),
+            None => Ok(()),
+        }
+    }
+
     /// C++ `NativeFunctions::abortMessage`: the error a service's abort is.
     fn abort(&self, tc: &TransactionContext, text: &[u8]) -> Error {
         let message = format!(
@@ -895,19 +906,11 @@ fn call_impl(
         (act, caller_flags)
     };
 
-    // Once a service has aborted, its callers can read and can replace
-    // the error. They cannot call anything.
-    tc.fail_if_aborting()?;
 
     // Runs the call. True if the called service aborted, or returned after
     // something below it had: the caller is then told, with what the
     // service passed to abortMessage (nothing, if it only returned).
-    let (trace, aborted) = if !tc.return_aborts {
-        let (trace, outcome) = nested(cx, || {
-            tc.exec_called_action_with_flags(caller_flags, act, flags_raw)
-        });
-        (trace, outcome.map(|()| false))
-    } else {
+    let (trace, aborted) = {
         tc.service_abort.set(false);
         let (trace, outcome) = nested(cx, || {
             tc.exec_called_action_with_flags(caller_flags, act, flags_raw)
@@ -926,14 +929,10 @@ fn call_impl(
                     Ok(true)
                 }
             }
-            Ok(()) => {
-                if tc.aborting.get() {
-                    tc.abort_error.borrow_mut().clear();
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
+            // A service that was told of an abort must itself abort. One
+            // that returns instead ends the transaction here, with the
+            // node's cause: no caller above it runs again.
+            Ok(()) => tc.fail_if_told().map(|()| false),
         };
         (trace, aborted)
     };
@@ -1022,7 +1021,7 @@ fn kv_put_impl(
     // `write` false: every check of the arguments is made and nothing is
     // written or counted (a put whose condition does not hold).
     // Nothing a caller does after an abort can last
-    tc.fail_if_aborting()?;
+    tc.fail_if_told()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
     let (bucket_db, full_key, value) = {
@@ -1135,7 +1134,7 @@ fn kv_remove_key(
     handle: u32,
     full_key: &[u8],
 ) -> Result<()> {
-    tc.fail_if_aborting()?;
+    tc.fail_if_told()?;
     let db_mode = db_mode_of(tc);
     let database = tc.block_context.db.clone();
     let bucket_db = {
@@ -1346,6 +1345,12 @@ impl Host for NativeFunctions {
         // call's answer it makes no host call but an abort
         if cx.host().in_alloc && name != "abortMessage" {
             return Err(Error::msg(format!("{name} was called while psibase_alloc runs")).into());
+        }
+        // A service that was told of an abort says what it tells its own
+        // caller and nothing else: abortMessage, and events for the user
+        // interface (emit_event refuses the other kinds).
+        if name != "abortMessage" && name != "emitEvent" {
+            cx.host().told()?;
         }
         if !cx.host().index_service {
             return Ok(());
@@ -1927,7 +1932,9 @@ impl Host for NativeFunctions {
         // Everything a service can observe here is the same on every node:
         // the event is not looked at, and whether it is kept is not visible.
         let tc = tc_of(cx);
-        tc.fail_if_aborting()?;
+        if kind != EVENT_KIND_UI {
+            tc.fail_if_told()?;
+        }
         check(kind < NUM_EVENT_KINDS, "unknown kind of event")?;
         let db_mode = db_mode_of(&tc);
         check(
@@ -1956,7 +1963,7 @@ impl Host for NativeFunctions {
         // between nodes. The number returned is the event's place among
         // the block's index requests.
         let tc = tc_of(cx);
-        tc.fail_if_aborting()?;
+        tc.fail_if_told()?;
         let db_mode = db_mode_of(&tc);
         check(
             !db_mode.is_subjective && db_mode.is_sync && db_mode.index.is_none(),

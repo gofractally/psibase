@@ -779,7 +779,10 @@ impl<T: 'static> Instance<T> {
     pub fn init(&mut self, stack: u32, service: u64) -> Result<(), CallError> {
         self.set_stack_remaining(stack);
         self.run_start()?;
-        self.enter(EntryPoint::Start, &[service])?;
+        // `start` is optional: a module without it is initialised
+        if self.has_entry(EntryPoint::Start) {
+            self.enter(EntryPoint::Start, &[service])?;
+        }
         self.initialized = true;
         Ok(())
     }

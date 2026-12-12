@@ -182,11 +182,12 @@ instance's current action. Database reads never set or clear it.
 - A service's own abort ends its action and returns to its caller: `call` answers
   `-size - 1` and the bytes are written to the caller's `dest` in place of a return value.
 - From then on the transaction is ABORTING: it can never succeed and nothing it wrote is kept.
-  Each caller in turn runs only to say what it tells ITS caller: abort with its own bytes,
-  pass the callee's on, or return (its caller is then told of an abort with EMPTY bytes). It
-  can call nothing and write nothing that lasts. While unwinding ONLY UI EVENTS may be emitted
-  (the owner, 2026-12-12): a history or any other kind of event is refused; the UI events go
-  to the pusher with the failed run's (section 6).
+  Each caller in turn runs only to say what it tells ITS caller, and it MUST itself abort
+  (the owner, 2026-12-12): with its own bytes, or passing the callee's on. Once told, the only
+  host calls it can make are `abort` and a UI event; any other host call, a history or other
+  kind of event, or a return ends the transaction at once with the node's own cause, and no
+  caller above it runs again. The UI events go to the pusher with the failed run's (section 6).
+  This holds through a service that is entered more than once: each entry is told in turn.
 - The transaction's error is what the top-level action's service gave. A release build adds
   nothing: no inner service's name, no inner bytes.
 - A failure the node raises (time, stack, memory, a trap, storage, gas, a refused host call)
@@ -343,9 +344,8 @@ Forms the table states, agreed between the two nodes' lines (2026-12-12):
 Not decided:
 5. What a release answer holds when a transaction has several top-level
    actions (proposed: one return value for each, in order).
-6. Aborts: a caller told of an abort must itself abort (the owner,
-   2026-12-12, relayed); what the node does with one that does not, and how
-   passed-on bytes are typed, are being settled. Section 4 is as approved
-   before that.
+6. Aborts: how bytes a caller passes on are typed (proposed: a reserved
+   alternative 1 of the error variant, {service, bytes}), and whether the
+   SDKs pass on by default.
 7. The node's fixed cause codes (`causes` in the table): proposed, to be
    checked against the failures the C++ node raises.

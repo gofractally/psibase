@@ -387,12 +387,6 @@ impl TestChain {
         if let Some(trace) = std::env::var_os("PSITEST_TRACE") {
             sys.trace = trace != "0";
         }
-        // An abort returns to the caller in tests, so that every suite runs
-        // on that path; PSITEST_RETURN_ABORTS=0 for the path a node takes.
-        sys.return_aborts = true;
-        if let Some(value) = std::env::var_os("PSITEST_RETURN_ABORTS") {
-            sys.return_aborts = value != "0";
-        }
         // A test can read back what a block emitted (takeEvents).
         sys.keep_events = true;
         // Plain files of node-local services live beside the chain's data.

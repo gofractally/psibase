@@ -9,7 +9,7 @@
 //!
 //! A service's own abort (`abortMessage`) is not a variant: as in the C++ it
 //! is an ordinary failure plus the flag `TransactionContext::service_abort`,
-//! which is what `call` reads when `return_aborts` is on.
+//! which is what `call` reads to return it to the caller.
 
 use psizam::engine::{CallError, HostError};
 use std::fmt;
