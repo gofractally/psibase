@@ -10,7 +10,7 @@ import { act } from "react";
 import { type Root, createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { FakeWorker, fakePlugin } from "@/test/fakes";
+import { FakeDrawn, FakeWorker, fakePlugin } from "@/test/fakes";
 
 import { useMiner } from "./use-miner";
 
@@ -37,6 +37,12 @@ const hide = (hidden: boolean) =>
         document.dispatchEvent(new Event("visibilitychange"));
         await vi.advanceTimersByTimeAsync(0);
     });
+/** The browser says whether the page is drawn: false when the dock has another app in front. */
+const drawn = (is: boolean) =>
+    act(async () => {
+        FakeDrawn.say(is);
+        await vi.advanceTimersByTimeAsync(0);
+    });
 /** Every thread says it is loaded, as a real one does. */
 const ready = () => act(async () => FakeWorker.alive().forEach((w) => w.say({ kind: "ready" })));
 const proof = () => new Uint8Array(80).fill(7);
@@ -45,6 +51,8 @@ beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     FakeWorker.reset();
     vi.stubGlobal("Worker", FakeWorker);
+    FakeDrawn.reset();
+    vi.stubGlobal("IntersectionObserver", FakeDrawn);
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
 });
@@ -298,6 +306,82 @@ describe("the page is hidden", () => {
         const work = fake.count("work");
         await pass(3000);
         expect(fake.count("work")).toBe(work + 1);
+    });
+});
+
+describe("in the dock, another app is brought to the front (the page's frame is kept, and not drawn)", () => {
+    it("pauses as a hidden page does: no thread, the work not read, proofs in line dropped", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await act(async () => m.setThreads(4));
+        await press(m.start);
+        await ready();
+        const [running] = FakeWorker.made;
+        await drawn(false);
+        expect(m.phase).toBe("paused");
+        expect(FakeWorker.alive()).toHaveLength(0);
+        await act(async () => running!.say({ kind: "found", id: 1, header: proof() }));
+        const work = fake.count("work");
+        await pass(120_000);
+        expect(fake.count("work")).toBe(work);
+        expect(fake.count("submit")).toBe(0);
+        expect(FakeWorker.alive()).toHaveLength(0);
+    });
+
+    it("and brought back: the work is read anew and the threads start", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await act(async () => m.setThreads(4));
+        await press(m.start);
+        await ready();
+        await drawn(false);
+        await pass(60_000);
+        await drawn(true);
+        await ready();
+        expect(m.phase).toBe("mining");
+        expect(FakeWorker.alive()).toHaveLength(4);
+        expect(FakeWorker.alive()[0]!.given.at(-1)!.id).toBe(2);
+    });
+
+    it("stays paused while either holds: brought back in a tab that is hidden", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        await drawn(false);
+        await hide(true);
+        await drawn(true);
+        expect(m.phase).toBe("paused");
+        expect(FakeWorker.alive()).toHaveLength(0);
+        await hide(false);
+        await ready();
+        expect(m.phase).toBe("mining");
+        expect(FakeWorker.alive().length).toBeGreaterThan(0);
+    });
+
+    it("keeps mining when the person chose that", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await act(async () => m.setKeepGoing(true));
+        await press(m.start);
+        await ready();
+        await drawn(false);
+        expect(m.phase).toBe("mining");
+        expect(FakeWorker.alive().length).toBeGreaterThan(0);
+    });
+
+    it("Stop is still a stop: brought back, nothing starts", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        await drawn(false);
+        await press(m.stop);
+        await drawn(true);
+        await pass(10_000);
+        expect(FakeWorker.alive()).toHaveLength(0);
+        expect(m.phase).toBe("idle");
+        expect(vi.getTimerCount()).toBe(0);
     });
 });
 

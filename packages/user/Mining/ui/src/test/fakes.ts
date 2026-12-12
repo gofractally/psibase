@@ -54,6 +54,30 @@ export class FakeWorker {
     }
 }
 
+/**
+ * The browser's word on whether the page is drawn (IntersectionObserver),
+ * which is how a page in a frame learns that the frame is not shown: the
+ * dock keeps the frame of an app that is not in front, with `display: none`,
+ * and `document.hidden` stays false in it. The test says when.
+ */
+export class FakeDrawn {
+    static watching: FakeDrawn[] = [];
+    static reset() {
+        FakeDrawn.watching = [];
+    }
+    /** The browser says the page is drawn, or is not. */
+    static say(drawn: boolean) {
+        FakeDrawn.watching.forEach((w) => w.callback([{ isIntersecting: drawn } as IntersectionObserverEntry]));
+    }
+    constructor(readonly callback: (entries: IntersectionObserverEntry[]) => void) {}
+    observe() {
+        FakeDrawn.watching.push(this);
+    }
+    disconnect() {
+        FakeDrawn.watching = FakeDrawn.watching.filter((w) => w !== this);
+    }
+}
+
 /** A promise the test settles. */
 export const held = <T>() => {
     let resolve!: (value: T) => void;
