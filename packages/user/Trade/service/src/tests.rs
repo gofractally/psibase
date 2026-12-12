@@ -1290,3 +1290,15 @@ fn the_pool_leg_is_the_largest_that_fits() {
     }
     assert!(bounded > 5_000, "only {bounded} legs were cut by their bound");
 }
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn a_random_sequence_4(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    a_sequence(chain, 0x853C49E6748FEA9B, 600);
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn a_random_sequence_5(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    a_sequence(chain, 0xDA3E39CB94B95BDB, 600);
+    Ok(())
+}

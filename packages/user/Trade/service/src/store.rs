@@ -16,7 +16,7 @@
 //! |-------|---------------------------------------|-----------------------------------------|
 //! | COUNT | (nothing)                             | next order u64, next market u32         |
 //! | TOKEN | token u32                             | (empty: `trade` accepted the token)     |
-//! | MARKET| id u32                                | base, quote u32; X, Y, T, FX, FY u64    |
+//! | MARKET| id u32                                | base, quote u32; X, Y, T, FX, FY u64; the best bid's and ask's price, 3 bytes each |
 //! | BAL   | account u64, token u32                | amount u64 (no row: 0)                  |
 //! | SHARE | account u64, market u32               | pool shares u64 (no row: 0)             |
 //! | BOOK  | market u32, side u8, rank 3           | generation: g, n u32; R u64; S, acc u128|
@@ -28,7 +28,9 @@
 //! BOOK holds a level's open generation while it has `R > 0`, and only
 //! then: the best level of a side is the first row under `market, side`
 //! (a bid's rank is stored inverted, so "first" is the highest bid), found
-//! and read by ONE lookup, and a fill rewrites that one row. No maker's
+//! and read by ONE lookup, and a fill rewrites that one row. The market's
+//! row names the best level of each side, so the book is searched only
+//! when a best level leaves it (to find the next). No maker's
 //! row is touched by a fill: an order's proceeds are `s * (acc - acc0)`.
 //! A generation that closes with orders moves to GEN (frozen) and is
 //! deleted when its last order goes. LAST remembers a level's last
@@ -176,14 +178,28 @@ pub struct Market {
     pub t: u64,
     pub fx: u64,
     pub fy: u64,
+    /// The best level of each side of the book ([bids, asks]): its
+    /// price's rank, 0 for an empty side. Kept here so that a take the
+    /// pool fills, and the crossing test of a new order, need no search
+    /// of the book: the market's row is read by them anyway.
+    pub best: [u32; 2],
 }
 impl Market {
-    pub const SIZE: usize = 48;
-    pub fn decode(b: &[u8; 48]) -> Market {
-        Market { base: rd32(b, 0), quote: rd32(b, 4), x: rd64(b, 8), y: rd64(b, 16), t: rd64(b, 24), fx: rd64(b, 32), fy: rd64(b, 40) }
+    pub const SIZE: usize = 54;
+    pub fn decode(b: &[u8; 54]) -> Market {
+        Market {
+            base: rd32(b, 0),
+            quote: rd32(b, 4),
+            x: rd64(b, 8),
+            y: rd64(b, 16),
+            t: rd64(b, 24),
+            fx: rd64(b, 32),
+            fy: rd64(b, 40),
+            best: [u32::from_le_bytes([b[48], b[49], b[50], 0]), u32::from_le_bytes([b[51], b[52], b[53], 0])],
+        }
     }
-    pub fn encode(&self) -> [u8; 48] {
-        let mut b = [0u8; 48];
+    pub fn encode(&self) -> [u8; 54] {
+        let mut b = [0u8; 54];
         b[0..4].copy_from_slice(&self.base.to_le_bytes());
         b[4..8].copy_from_slice(&self.quote.to_le_bytes());
         b[8..16].copy_from_slice(&self.x.to_le_bytes());
@@ -191,7 +207,25 @@ impl Market {
         b[24..32].copy_from_slice(&self.t.to_le_bytes());
         b[32..40].copy_from_slice(&self.fx.to_le_bytes());
         b[40..48].copy_from_slice(&self.fy.to_le_bytes());
+        b[48..51].copy_from_slice(&self.best[0].to_le_bytes()[..3]);
+        b[51..54].copy_from_slice(&self.best[1].to_le_bytes()[..3]);
         b
+    }
+    /// The best level of a side: the highest bid, the lowest ask.
+    pub fn best_of(&self, side: u8) -> Option<Price> {
+        let rank = self.best[side as usize];
+        (rank != 0).then(|| Price::from_rank(rank))
+    }
+    pub fn set_best(&mut self, side: u8, p: Option<Price>) {
+        self.best[side as usize] = p.map_or(0, |p| p.rank());
+    }
+    /// A level at `p` now stands on `side`: it is the best if it betters what was.
+    pub fn offer(&mut self, side: u8, p: Price) {
+        let now = self.best[side as usize];
+        let better = if side == crate::math::BID { p.rank() > now } else { p.rank() < now };
+        if now == 0 || better {
+            self.best[side as usize] = p.rank();
+        }
     }
 }
 

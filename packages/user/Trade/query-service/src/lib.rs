@@ -232,7 +232,7 @@ mod service {
         /// The markets, by id.
         fn markets(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Market>> {
             let db = Db::open(KvMode::Read);
-            page(&db, &Key::new(MARKET), 4, first, &after, |tail, row: &[u8; 48]| {
+            page(&db, &Key::new(MARKET), 4, first, &after, |tail, row: &[u8; 54]| {
                 Some(market_of(u32::from_be_bytes(tail.try_into().ok()?), &trade::store::Market::decode(row)))
             })
         }

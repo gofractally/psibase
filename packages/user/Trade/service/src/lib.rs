@@ -190,7 +190,7 @@ pub mod service {
         let id = count.next_market;
         count.next_market += 1;
         db.put(&Key::new(COUNT), &count.encode());
-        let m = Market { base, quote, x: x0, y: y0, t: x0, fx: 0, fy: 0 };
+        let m = Market { base, quote, x: x0, y: y0, t: x0, fx: 0, fy: 0, best: [0, 0] };
         events::market_created(id, base, quote);
         put_market(&db, id, &m);
         settle(&db, sender, base, has_base, has_base - x0);
@@ -299,19 +299,20 @@ pub mod service {
     /// The rules of `place`, the market and the balance of the offered
     /// asset being in hand. Nothing is written before every check has
     /// passed. The order's id, or why not.
-    fn rest_order(db: &Db, sender: u64, market: u32, m: &Market, side: u8, p: P, offered: u64, balance: &mut u64) -> Result<u64, &'static str> {
+    fn rest_order(db: &Db, sender: u64, market: u32, m: &mut Market, side: u8, p: P, offered: u64, balance: &mut u64) -> Result<u64, &'static str> {
         if offered < MIN_ORDER {
             return Err(TOO_SMALL);
         }
         if *balance < offered {
             return Err(NO_BALANCE);
         }
-        let other = db.best(market, side ^ 1);
+        // The other side's best level is named by the market's row.
+        let other = m.best_of(side ^ 1);
         if side == BID {
-            if math::bid_crosses_pool(m.x, m.y, p) || other.is_some_and(|(ask, _)| p.rank() >= ask.rank()) {
+            if math::bid_crosses_pool(m.x, m.y, p) || other.is_some_and(|ask| p.rank() >= ask.rank()) {
                 return Err(CROSS);
             }
-        } else if math::ask_crosses_pool(m.x, m.y, p) || other.is_some_and(|(bid, _)| p.rank() <= bid.rank()) {
+        } else if math::ask_crosses_pool(m.x, m.y, p) || other.is_some_and(|bid| p.rank() <= bid.rank()) {
             return Err(CROSS);
         }
         // The generation the order joins.
@@ -371,6 +372,8 @@ pub mod service {
         l.n += 1;
         db.put(&book_key(market, side, p), &l.encode());
         events::level_changed(market, side, p, &l, true);
+        // (The caller writes the market's row if this changed it.)
+        m.offer(side, p);
 
         let mut count = counters(db);
         let id = count.next_order;
@@ -389,7 +392,7 @@ pub mod service {
     fn place(market: u32, side: u8, m: u16, x: i8, amount: u64) -> u64 {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mkt = the_market(&db, market);
+        let mut mkt = the_market(&db, market);
         if side > ASK {
             fail("bad side")
         }
@@ -403,8 +406,13 @@ pub mod service {
         let token = if side == BID { mkt.quote } else { mkt.base };
         let before = db.balance(sender, token);
         let mut balance = before;
-        match rest_order(&db, sender, market, &mkt, side, p, amount, &mut balance) {
+        let best = mkt.best;
+        match rest_order(&db, sender, market, &mut mkt, side, p, amount, &mut balance) {
             Ok(id) => {
+                if mkt.best != best {
+                    // A new best level: the row says so (no reserve changed: no event).
+                    db.put(&market_key(market), &mkt.encode());
+                }
                 settle(&db, sender, token, before, balance);
                 let (base, quote) = if side == BID { (0, amount) } else { (amount, 0) };
                 log(sender, market, kind::PLACE, 0, 0, base, quote, 0, id);
@@ -431,8 +439,7 @@ pub mod service {
     }
 
     /// Pays `offered` of the order's own asset and `proceeds` of the other.
-    fn pay(db: &Db, o: &Order, offered: u64, proceeds: u64) -> (u64, u64) {
-        let m = the_market(db, o.market);
+    fn pay(db: &Db, m: &Market, o: &Order, offered: u64, proceeds: u64) -> (u64, u64) {
         let (base, quote) = if o.side == BID { (proceeds, offered) } else { (offered, proceeds) };
         for (token, plus) in [(m.base, base), (m.quote, quote)] {
             if plus != 0 {
@@ -456,6 +463,7 @@ pub mod service {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
         let mut o = own_order(&db, order, sender);
+        let mut m = the_market(&db, o.market);
         let p = o.price();
         let (left, earned) = match db.book(o.market, o.side, p) {
             Some(mut l) if l.g == o.g => {
@@ -467,14 +475,21 @@ pub mod service {
                 if l.s != 0 {
                     db.put(&book_key(o.market, o.side, p), &l.encode());
                     events::level_changed(o.market, o.side, p, &l, true);
-                } else if l.r != 0 {
-                    // Dust nobody has a share of: closed, and it stays.
-                    close(&db, o.market, o.side, p, &l);
                 } else {
-                    // Open and empty: joined again under the same number.
-                    db.remove(&book_key(o.market, o.side, p));
-                    db.put(&last_key(o.market, o.side, p), &Last { g: l.g, open: true, acc: l.acc }.encode());
-                    events::level_changed(o.market, o.side, p, &l, true);
+                    if l.r != 0 {
+                        // Dust nobody has a share of: closed, and it stays.
+                        close(&db, o.market, o.side, p, &l);
+                    } else {
+                        // Open and empty: joined again under the same number.
+                        db.remove(&book_key(o.market, o.side, p));
+                        db.put(&last_key(o.market, o.side, p), &Last { g: l.g, open: true, acc: l.acc }.encode());
+                        events::level_changed(o.market, o.side, p, &l, true);
+                    }
+                    // The level left the book: if it was the side's best, the next one is.
+                    if m.best_of(o.side) == Some(p) {
+                        m.set_best(o.side, db.best(o.market, o.side).map(|(next, _)| next));
+                        db.put(&market_key(o.market), &m.encode());
+                    }
                 }
                 (left, earned)
             }
@@ -486,7 +501,7 @@ pub mod service {
             }
         };
         o.taken = add(o.taken, earned);
-        let (base, quote) = pay(&db, &o, left, earned);
+        let (base, quote) = pay(&db, &m, &o, left, earned);
         drop_order(&db, order, &o);
         log(sender, o.market, kind::CANCEL, 0, 0, base, quote, 0, order);
     }
@@ -507,7 +522,7 @@ pub mod service {
                 }
                 o.taken = add(o.taken, earned);
                 db.put(&order_key(order), &o.encode());
-                let (base, quote) = pay(&db, &o, 0, earned);
+                let (base, quote) = pay(&db, &the_market(&db, o.market), &o, 0, earned);
                 events::order_changed(order, &o, true);
                 log(sender, o.market, kind::CLAIM, 0, 0, base, quote, 0, order);
             }
@@ -517,7 +532,7 @@ pub mod service {
                 let earned = claimable(&o, l.acc);
                 leave_closed(&db, o.market, o.side, p, &mut l);
                 o.taken = add(o.taken, earned);
-                let (base, quote) = pay(&db, &o, left, earned);
+                let (base, quote) = pay(&db, &the_market(&db, o.market), &o, left, earned);
                 drop_order(&db, order, &o);
                 log(sender, o.market, kind::CLAIM, 0, 0, base, quote, 0, order);
             }
@@ -556,27 +571,39 @@ pub mod service {
         let mut passed = 0u32;
         let mut fees = 0u64;
         let mut pool_base = 0u64;
-        let mut best: Option<Option<(P, Level)>> = None;
+        // The side of the book this take meets, and its best level: its
+        // price (the market's row names it), and its row once it is read.
+        // Nothing here (`None`): to be found in the book.
+        let book_side = if buy { ASK } else { BID };
+        let book_before = m.best;
+        let mut best: Option<Option<(P, Option<Level>)>> = Some(m.best_of(book_side).map(|p| (p, None)));
         // The best level was filled in part and is not written yet.
         let mut unwritten = false;
 
         while left > 0 && legs + passed < MAX_LEGS {
-            let level = match best {
+            let mut level = match best {
                 Some(known) => known,
                 None => {
-                    let found = db.best(market, if buy { ASK } else { BID });
-                    if let (false, Some((p, l))) = (buy, found) {
-                        if !math::can_buy(l.r, p) {
-                            // It cannot buy one atom: closed as it is.
-                            close(&db, market, BID, p, &l);
-                            passed += 1;
-                            continue;
-                        }
-                    }
+                    // The best level left the book: the next one is found there.
+                    let found = db.best(market, book_side);
+                    m.set_best(book_side, found.map(|(p, _)| p));
+                    let found = found.map(|(p, l)| (p, Some(l)));
                     best = Some(found);
                     found
                 }
             };
+            if let (false, Some((p, row))) = (buy, level) {
+                let l = row.unwrap_or_else(|| the_level(&db, market, BID, p));
+                if !math::can_buy(l.r, p) {
+                    // It cannot buy: closed as it is, and passed over.
+                    close(&db, market, BID, p, &l);
+                    passed += 1;
+                    best = None;
+                    continue;
+                }
+                level = Some((p, Some(l)));
+                best = Some(level);
+            }
             // Whether the pool is the better side of a price.
             let pool_beats = |p: P| {
                 if buy {
@@ -644,7 +671,8 @@ pub mod service {
                 }
             }
             // The level leg; a round that makes no leg ends the loop.
-            let Some((p, mut l)) = level else { break };
+            let Some((p, row)) = level else { break };
+            let mut l = row.unwrap_or_else(|| the_level(&db, market, book_side, p));
             let closed;
             if buy {
                 let d = left.min(l.r);
@@ -689,38 +717,44 @@ pub mod service {
                 closed = !math::can_buy(l.r, p);
             }
             legs += 1;
-            let side_of_level = if buy { ASK } else { BID };
             if closed {
-                close(&db, market, side_of_level, p, &l);
+                close(&db, market, book_side, p, &l);
                 best = None;
                 unwritten = false;
             } else {
                 // It stays the best level: written once, when the legs are done.
-                best = Some(Some((p, l)));
+                best = Some(Some((p, Some(l))));
                 unwritten = true;
             }
         }
-        if let (true, Some(Some((p, l)))) = (unwritten, best) {
-            let side_of_level = if buy { ASK } else { BID };
-            db.put(&book_key(market, side_of_level, p), &l.encode());
-            events::level_changed(market, side_of_level, p, &l, true);
+        match best {
+            // The last leg closed the best level: the market's row is told the next.
+            None => m.set_best(book_side, db.best(market, book_side).map(|(p, _)| p)),
+            Some(Some((p, Some(l)))) if unwritten => {
+                db.put(&book_key(market, book_side, p), &l.encode());
+                events::level_changed(market, book_side, p, &l, true);
+            }
+            _ => {}
         }
 
         let done = amount - left;
         let (base, quote) = if buy { (done, quote_before - funds - fees) } else { (done, received) };
-        if legs > 0 {
-            put_market(&db, market, &m);
-            events::traded(market, side, base, quote, fees, pool_base, legs);
-        }
         // The remainder rests at the limit.
         let mut order = 0;
         if let (true, Some(l), true, true) = (rest, limit, left > 0, legs + passed < MAX_LEGS) {
             let offered = if buy { math::quote_ceil(left, l) } else { Some(left) };
             if let Some(offered) = offered {
-                if let Ok(id) = rest_order(&db, sender, market, &m, if buy { BID } else { ASK }, l, offered, &mut funds) {
+                if let Ok(id) = rest_order(&db, sender, market, &mut m, if buy { BID } else { ASK }, l, offered, &mut funds) {
                     order = id;
                 }
             }
+        }
+        if legs > 0 {
+            put_market(&db, market, &m);
+            events::traded(market, side, base, quote, fees, pool_base, legs);
+        } else if m.best != book_before {
+            // Only the book's best levels changed (a level passed over, the order resting).
+            db.put(&market_key(market), &m.encode());
         }
         if legs == 0 && order == 0 {
             fail("nothing done")
@@ -733,6 +767,14 @@ pub mod service {
         let trade = if legs > 0 { Some((side, pool_base, legs)) } else { None };
         crate::index::request(sender, market, kind::TAKE, 0, 0, base, quote, fees, order, trade);
         TakeResult { base, quote, fee: fees, order }
+    }
+
+    /// A level the market's row names: it is in the book.
+    fn the_level(db: &Db, market: u32, side: u8, p: P) -> Level {
+        match db.book(market, side, p) {
+            Some(l) => l,
+            None => fail("book"),
+        }
     }
 
     fn amount_of(v: u128) -> u64 {

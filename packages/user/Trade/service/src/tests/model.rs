@@ -604,6 +604,12 @@ impl Model {
             let was_open = gen.open;
             gen.pot = gen.pot.checked_sub(earned).expect("a level pays out more than it took in");
             gen.orders -= 1;
+            if gen.orders == 0 {
+                // What its orders left unclaimable is nobody's from now on,
+                // also if the generation is joined again (an order that
+                // joins earns from its own `acc0` on).
+                gen.pot = 0;
+            }
             if was_open {
                 gen.r -= left;
                 gen.s -= o.s;
