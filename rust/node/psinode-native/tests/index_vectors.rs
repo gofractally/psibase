@@ -642,7 +642,6 @@ fn run(bench: &Bench, state: &ConstRevisionPtr, thread: usize, events: &[Event])
 fn probe(name: &str) -> (String, String) {
     let function = psizam::admission::HOST_FUNCTIONS
         .iter()
-        .chain(psizam::admission::INDEX_HOST_FUNCTIONS)
         .find(|function| function.name == name)
         .unwrap_or_else(|| panic!("{name} is not a host function"));
     let kind = |code: &u8| match code {
@@ -1032,7 +1031,6 @@ fn cases() -> Vec<Case> {
     for (name, rule) in psinode_native::index_gas::RULES {
         let importable = psizam::admission::HOST_FUNCTIONS
             .iter()
-            .chain(psizam::admission::INDEX_HOST_FUNCTIONS)
             .any(|function| function.name == *name);
         if *rule == psinode_native::index_gas::Rule::Refused && importable {
             let (import, call) = probe(name);

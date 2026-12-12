@@ -2,7 +2,7 @@
 //! native functions plug into.
 //!
 //! The list is `PSIBASE_NATIVE_HOST_FUNCTIONS` and
-//! `PSIBASE_LOCAL_HOST_FUNCTIONS` (`NativeHostFunctions.hpp`), 29 + 8, each
+//! `PSIBASE_LOCAL_HOST_FUNCTIONS` (`NativeHostFunctions.hpp`), 34 + 8, each
 //! with the parameters of the C++ member function of `NativeFunctions`
 //! (`NativeFunctions.hpp:29-79`). In C++ the wasm signature of each is
 //! derived from the C++ one: an integer is `i32` or `i64` by size, a span is
@@ -298,14 +298,10 @@ host_functions! {
     chain fn socket_set_flags = "socketSetFlags" (fd: i32, mask: u32, value: u32) -> i32;
     chain fn read_file = "readFile" (path: Span) -> u32;
     chain fn emit_event = "emitEvent" (kind: u32, event: Span) -> ();
-    local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
-    local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
-    local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;
-    local fn file_size = "fileSize" (name: Span, pending: u32) -> u32;
-    local fn file_read = "fileRead" (name: Span, offset: u64, length: u32) -> u32;
-    local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
-    local fn events_region = "eventsRegion" (region: Span) -> u32;
-    local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+    /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
+    /// of its input alone: the same in every kind of run, and no state is
+    /// kept between calls (the whole input is given in one call).
+    chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
     /// An index request (`psinode-native/INDEX-THREADS.md`): the event
     /// `key` -> `value` (`flags` bit 0: a tombstone, no value) for the
     /// index service `service` on index thread `thread`, with the stated
@@ -319,10 +315,14 @@ host_functions! {
     /// services that cannot fail state none). For the service that bills
     /// it, where it reads the transaction's CPU time.
     chain fn index_gas_stated = "indexGasStated" () -> u64;
-    /// The SHA-256 of `data`, written to the 32 bytes at `out`. A function
-    /// of its input alone: the same in every kind of run, and no state is
-    /// kept between calls (the whole input is given in one call).
-    chain fn sha256 = "sha256" (data: Span, out: Ptr<[u8; 32]>) -> ();
+    local fn file_append = "fileAppend" (name: Span, data: Span) -> i32;
+    local fn file_commit = "fileCommit" (pending: Span, name: Span) -> i32;
+    local fn file_remove = "fileRemove" (name: Span, pending: u32) -> i32;
+    local fn file_size = "fileSize" (name: Span, pending: u32) -> u32;
+    local fn file_read = "fileRead" (name: Span, offset: u64, length: u32) -> u32;
+    local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
+    local fn events_region = "eventsRegion" (region: Span) -> u32;
+    local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
 }
 
 /// The host functions of `T` as an engine registers them, after checking
@@ -338,11 +338,6 @@ pub fn host_imports<T: Host>() -> Result<Vec<Import<T>>, String> {
             crate::admission::LOCAL_HOST_FUNCTIONS
                 .iter()
                 .map(|f| (f, true)),
-        )
-        .chain(
-            crate::admission::INDEX_HOST_FUNCTIONS
-                .iter()
-                .map(|f| (f, false)),
         );
     let mut count = 0;
     for (index, (function, local)) in table.enumerate() {

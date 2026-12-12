@@ -15,20 +15,21 @@
   <link rel="modulepreload" href="./src/host.js">
 </head>
 <body>
-  <header class="top">
+  <!-- THE TITLE AND THE ACCOUNT are the dock's to show where the page is in the dock (its bar names the app and
+       the account): the frame holds the app's content only. Outside the dock the page draws them itself. -->
+  <header class="top" data-dock-hide>
     <div>
       <h1>Symbols</h1>
-      <p class="lead">A symbol is a short name for a token, like PSI.
-        <button class="info" type="button" aria-label="About symbols" data-tip="A symbol is unique on this network: once you have it, nobody else can use it. Without one, a token is shown by its creator's name for it.">i</button></p>
     </div>
-    <!-- The account is the dock's to draw where the page is in the dock. -->
-    <div class="who" data-dock-hide>
+    <div class="who">
       <span id="who"></span>
       <button id="sign-in" class="quiet" type="button" hidden>Sign in</button>
       <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
     </div>
   </header>
   <main>
+    <p class="lead">A symbol is a short name for a token, like PSI.
+        <button class="info" type="button" aria-label="About symbols" data-tip="A symbol is unique on this network: once you have it, nobody else can use it. Without one, a token is shown by its creator's name for it.">i</button></p>
     <section class="card" aria-labelledby="find-title">
       <h2 id="find-title">Get a symbol</h2>
       <form id="find" autocomplete="off">

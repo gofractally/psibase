@@ -992,7 +992,7 @@ writes the service macros on top.
 | `FailedIndexEventRow`, under account 0 in each `events` database | Written and removed by the node only ([the table](#the-table-of-failed-events)) |
 | `StateChecksum::eventsRoots` | [Snapshots](#snapshots-and-the-signed-state-checksum-built) |
 | The record of failed events | The block's section `failedEvents` ([the form](#the-records-form); its place: `doc/consensus/header-v2.md`, section 10) |
-| Admission | A module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` is admitted (`psizam::admission::INDEX_HOST_FUNCTIONS`, a table of its own after the two the C++ derives) |
+| Admission | A module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` is admitted (`psizam::admission::HOST_FUNCTIONS`, the C++ node's `PSIBASE_NATIVE_HOST_FUNCTIONS`, where the four are the last entries) |
 
 ## Vectors
 
@@ -2057,9 +2057,8 @@ merkle service's hashes in wasm are 540, 807 and 4,384 ns):
 - `sha256` in `src/native_functions.rs`: charge on an index thread, hash,
   write. The engine's declaration is one line in
   `psizam/src/engine/host.rs`; admission's is one line in
-  `psizam/src/admission/host.rs`, in the table of functions the C++ node
-  does not have yet (`INDEX_HOST_FUNCTIONS`, whose name is now too
-  narrow). The rule is in `RULES` in `src/index_gas.rs`.
+  `psizam/src/admission/host.rs`, in `HOST_FUNCTIONS` (the C++ node's
+  `PSIBASE_NATIVE_HOST_FUNCTIONS`, which has it too). The rule is in `RULES` in `src/index_gas.rs`.
 - **A new dependency:** `sha2` 0.11 for this function alone, beside the
   0.10 the rest of the node uses (six crates more in `Cargo.lock`).
   **0.10 does not use the SHA instructions on aarch64** without its `asm`

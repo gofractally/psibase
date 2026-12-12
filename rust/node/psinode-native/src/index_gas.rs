@@ -112,7 +112,6 @@ mod tests {
         let names: Vec<&str> = psizam::admission::HOST_FUNCTIONS
             .iter()
             .chain(psizam::admission::LOCAL_HOST_FUNCTIONS)
-            .chain(psizam::admission::INDEX_HOST_FUNCTIONS)
             .map(|function| function.name)
             .collect();
         for name in &names {

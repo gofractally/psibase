@@ -2153,8 +2153,10 @@ load with the file's rows as the state (951 + 306 and 854 + 124 rows), the
 fork database starts at the file's head, and for the file the capture's
 C++ node `e` was loaded from, the node-local rows (snapshot row, three
 consensus changes, block data, log start: 7 rows) are those in `e`'s dump;
-the fifth (`cluster/c.snapshot`, `--blocks`, BFT history) is refused by the
-C++ program and by the port with the same words ("In the C++", 11). 14
+the fifth (`cluster/c.snapshot`, `--blocks`, BFT history) was refused then
+by the C++ program and by the port with the same words; since the C++
+`create-snapshot` writes its block data row it loads as the others
+("In the C++", 11). 14
 corruptions of a capture file, into a new database and over a good one.
 
 **(replay) passed.** `the_recorded_transfer_replays_into_the_receiver`: the
@@ -3066,16 +3068,19 @@ of the loader, the order check of `apply_snapshot`, a use after erase, a
 snapshot loaded on top of old state) are in `../psinode-native/NOTES.md`,
 "In the C++", 7 to 10.
 
-11. **A snapshot file with the whole block log (`create-snapshot --blocks`)
-    of a chain that ever left BFT cannot be loaded into a new database.**
-    `create-snapshot.cpp` writes block data rows (the `BlockConfirm` that
-    proves a change out of BFT) only for the headers it selects itself,
-    which it does only without `--blocks` (`:368-383`); `load-snapshot`
-    then reaches the header that ends the change and stops with "BFT
-    requires auxConsensusData to prove irreversibility". Shown with the C++
-    tool on the capture's `cluster/c.snapshot`; the port refuses the file
-    with the same words (`tests/snapshot.rs`). The file without `--blocks`
-    of the same chain loads.
+11. **Fixed in the C++ (gofractally/psibase#2505, d8462fb1a9): a snapshot
+    file with the whole block log (`create-snapshot --blocks`) of a chain
+    that ever left BFT could not be loaded into a new database.**
+    `create-snapshot.cpp` wrote block data rows (the `BlockConfirm` that
+    proves a change out of BFT) only for the headers it selected itself,
+    which it did only without `--blocks`; `load-snapshot` then reached
+    the header that ends the change and stopped with "BFT requires
+    auxConsensusData to prove irreversibility". Both programs now make
+    the walk over the changes either way and write the same rows with
+    `--blocks` as without. The capture's `cluster/c.snapshot` has the row
+    and loads (`tests/snapshot.rs`,
+    `cpp_snapshot_files_load_into_an_empty_database`); a file without
+    the row is still refused with those words.
 12. **A node that got its state over p2p makes a different snapshot file
     than the node it got it from.** `LightHeaderState::push` stores a block
     proof only for a header with a signature (`ForkDb.hpp:606-610`); a node

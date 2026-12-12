@@ -13,15 +13,18 @@ data = [
     # The page (plain modules; the build copies them into ../ui/dist).
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy, which is a file of the folder: `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may frame
+    # the pages, and the hosts the page shows pictures from).
+    { src = "../site-settings", dst = "/" },
 ]
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs`, which the server serves (`serve_site`). Sites is not used.
+site-store = "files"
 server = "r-symbol"
 plugins = ["symbol-plugin"]
 postinstall = [
     { sender = "symbol", service = "symbol", method = "init" },
-    # The site's policy: the default, with the dock (`home`) allowed to
-    # frame the pages (packages/user/Supervisor/DOCK-APPS.md, 1) and
-    # nobody else.
-    { sender = "symbol", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self';frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 

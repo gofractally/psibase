@@ -157,15 +157,18 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (30 and 8 the C++ node has, and 4 it does not have yet: the three
-    // of index requests and `sha256`)
+    // (34 and 8, the two lists of the C++ node in its order: the chain's
+    // end with `sha256` and the three of index requests)
     assert_eq!(imports.len(), 42);
     assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
     assert_eq!(names[21], "kvGetStorageUsage");
     assert_eq!(names[29], "emitEvent");
-    assert_eq!(names[37], "eventsWait");
+    assert_eq!(names[30], "sha256");
+    assert_eq!(names[33], "indexGasStated");
+    assert_eq!(names[34], "fileAppend");
+    assert_eq!(names[41], "eventsWait");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),

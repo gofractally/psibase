@@ -10,7 +10,7 @@
 //!
 //! What a node does with it, in order:
 //!
-//! 1. [`host_imports`] for its implementation of [`Host`] (the 37 host
+//! 1. [`host_imports`] for its implementation of [`Host`] (the 42 host
 //!    functions), and [`Runtimes::new`]: four engines, strict and performance
 //!    floats, each with and without an instance pool.
 //! 2. For a service's code: [`ModuleCache::get`], or [`ModuleCache::obtain`],

@@ -292,14 +292,17 @@ Quantity Invite::getGiftCost()
    if (!to<VirtualServer>().is_billing_enabled())
       return 0;
    // The transaction that uses a gift invite (`newAccount`), measured in the
-   // tester (Favor/service/src/invite_tests.rs): 4296 billed bytes of disk (the
-   // account, its two keys, the fuel, the gift that waits, and favor's line with
-   // its indexes and two receipts), about 650 bytes of network, a few ms of CPU:
-   // 0.61 PSI at a new chain's prices, nearly all of it disk.
-   //                                        -> 4608 bytes, 1024 bytes, 20 ms
+   // tester (Favor/service/src/invite_tests.rs, which prints every row): 1873
+   // billed bytes of disk (the account, its two keys, the fuel, the gift that
+   // waits, and favor's line with its indexes and two receipts: small rows of
+   // 35 to 446 billed bytes each), about 650 bytes of network, a few
+   // ms of CPU. A row is billed by the node's curve (gofractally/psibase#2509:
+   // a small row is its own size and a little more); the figure was 4296 when
+   // every small row was billed 256.
+   //                                        -> 2048 bytes, 1024 bytes, 20 ms
    const uint64_t GIFT_NET_BYTES  = 1024;
    const uint64_t GIFT_CPU_NS     = 20000000;
-   const uint64_t GIFT_DISK_BYTES = 4608;
+   const uint64_t GIFT_DISK_BYTES = 2048;
 
    auto virtualServer = to<VirtualServer>();
    auto cost          = virtualServer.get_net_cost(GIFT_NET_BYTES) +
