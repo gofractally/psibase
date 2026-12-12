@@ -33,6 +33,7 @@ mod package;
 mod plugin_error;
 #[cfg(not(target_family = "wasm"))]
 mod rpc;
+mod scan_result;
 mod schema;
 pub mod semver;
 mod serve_http;
@@ -68,6 +69,7 @@ pub use auth::*;
 pub use block::*;
 pub use block_id::*;
 pub use block_store::*;
+pub use scan_result::*;
 pub use boot::*;
 pub use crypto::*;
 pub use db::*;
