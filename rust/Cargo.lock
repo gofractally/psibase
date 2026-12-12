@@ -656,6 +656,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
+ "toml 0.8.19",
  "url",
  "walrus",
  "wasm-opt",
