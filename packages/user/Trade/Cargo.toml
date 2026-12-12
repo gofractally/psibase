@@ -1,6 +1,6 @@
 [package]
 name = "trade-pkg"
-description = "Trade: a spot trading core. One pool and one pooled limit book per market"
+description = "Trade: spot trading. Each market has a pool anyone can join and a book of orders at prices"
 version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
