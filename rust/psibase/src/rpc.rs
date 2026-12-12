@@ -166,70 +166,53 @@ pub enum ReplayMode {
     Sequenced,
 }
 
+/// What `/common/tapos/head` answers: the head block's reference, number
+/// and time, all four of one block.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct HeadQueryHeader {
-    block_num: u32,
-    time: BlockTime,
-}
-#[derive(Deserialize)]
-struct HeadQueryNode {
-    id: String,
-    header: HeadQueryHeader,
-}
-#[derive(Deserialize)]
-struct HeadQueryEdge {
-    node: HeadQueryNode,
-}
-#[derive(Deserialize)]
-struct HeadQueryBlocks {
-    edges: Vec<HeadQueryEdge>,
-}
-#[derive(Deserialize)]
-struct HeadQuery {
-    blocks: HeadQueryBlocks,
+struct HeadReply {
+    ref_block_index: u8,
+    ref_block_suffix: u32,
+    block_num: Option<u32>,
+    time: Option<BlockTime>,
 }
 
-const HEAD_QUERY: &str = "query { blocks(last:1) { edges { node { id header { blockNum time } } } } }";
-
-fn head_of_query(reply: HeadQuery) -> Result<HeadTapos, anyhow::Error> {
-    let node = reply
-        .blocks
-        .edges
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("the chain has no block yet"))?
-        .node;
-    let mut id = Checksum256::default();
-    if node.id.len() != 64 || !node.id.is_ascii() {
-        anyhow::bail!("the head block's id is not 64 hex digits: {}", node.id);
+/// The head a reply of `/common/tapos/head` gives, or why it gives none.
+/// There is no other source: a node that does not give the head's time
+/// there is an error, not a reason to use this computer's clock.
+fn head_of_reply(status: u16, body: &str) -> Result<HeadTapos, anyhow::Error> {
+    const NO_TIME: &str = "the node's /common/tapos/head does not give the head's time";
+    if status != 200 {
+        anyhow::bail!("{NO_TIME} (HTTP {status}: {})", body.trim());
     }
-    for (i, byte) in id.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&node.id[2 * i..2 * i + 2], 16)
-            .map_err(|_| anyhow::anyhow!("the head block's id is not 64 hex digits: {}", node.id))?;
-    }
-    Ok(HeadTapos::of_block(node.header.block_num, &id, node.header.time))
+    let reply: HeadReply =
+        serde_json::from_str(body).map_err(|e| anyhow::anyhow!("{NO_TIME} ({e}): {}", body.trim()))?;
+    let (Some(block_num), Some(time)) = (reply.block_num, reply.time) else {
+        anyhow::bail!("{NO_TIME} (no `time` or no `blockNum` in its reply): {}", body.trim());
+    };
+    Ok(HeadTapos {
+        block_num,
+        time: time.floor::<psio::time::Seconds>(),
+        ref_block_suffix: reply.ref_block_suffix,
+        ref_block_index: reply.ref_block_index,
+    })
 }
 
 /// Reads the node's head block: its reference for a transaction and its
-/// time, from one answer, so they are of the same block.
-///
-/// (Asked of the `explorer` service, the one query that gives a block's
-/// time; `/common/tapos/head` gives the reference only.)
+/// time, from one answer (`/common/tapos/head`), so they are of the same
+/// block.
 pub async fn get_tapos_for_head(
     base_url: &Url,
     client: reqwest::Client,
 ) -> Result<HeadTapos, anyhow::Error> {
-    let mut client = client;
-    let reply: HeadQuery = gql_query(
-        base_url,
-        &mut client,
-        AccountNumber::from_str("explorer")?,
-        HEAD_QUERY.to_string(),
-    )
-    .await
-    .context("Failed to get tapos for head block (the head block's number, id and time are asked of the explorer service)")?;
-    head_of_query(reply)
+    let response = client
+        .get(base_url.join("common/tapos/head")?)
+        .send()
+        .await
+        .context("Failed to get tapos for head block")?;
+    let status = response.status().as_u16();
+    let body = response.text().await.context("Failed to get tapos for head block")?;
+    head_of_reply(status, &body).context("Failed to get tapos for head block")
 }
 
 /// Hash-mode tapos from this node's head: what an online tool signs with
@@ -648,10 +631,10 @@ mod tapos_tests {
     use super::*;
 
     fn head_reply(text: &str) -> Result<HeadTapos, anyhow::Error> {
-        head_of_query(serde_json::from_str(text)?)
+        head_of_reply(200, text)
     }
 
-    const HEAD: &str = r#"{"blocks":{"edges":[{"node":{"id":"000001835e1c9e6a4a4ad4b4f0b2a4a0c5a4f8d7e6b5a4c3d2e1f00112233445","header":{"blockNum":387,"time":"2027-01-15T08:00:00.750000Z"}}}]}}"#;
+    const HEAD: &str = r#"{"refBlockIndex":3,"refBlockSuffix":1161044754,"blockNum":387,"time":"2027-01-15T08:00:00.750000Z"}"#;
 
     #[test]
     fn the_head_is_read_from_one_answer() {
@@ -663,15 +646,36 @@ mod tapos_tests {
                 block_num: 387,
                 // whole seconds, rounded down
                 time,
-                // the last four bytes of the id, as stored
-                ref_block_suffix: u32::from_le_bytes([0x12, 0x23, 0x34, 0x45]),
-                // the block's number modulo 128
+                ref_block_suffix: 1161044754,
                 ref_block_index: 3,
             }
         );
-        assert!(head_reply(r#"{"blocks":{"edges":[]}}"#).unwrap_err().to_string().contains("no block"));
-        assert!(head_reply(&HEAD.replace("00000183", "zz000183")).is_err());
-        assert!(head_reply(&HEAD.replace("00000183", "0183")).is_err());
+        // The same block, from its number, id and time
+        let mut id = [0u8; 32];
+        id[28..].copy_from_slice(&1161044754u32.to_le_bytes());
+        assert_eq!(HeadTapos::of_block(387, &id, "2027-01-15T08:00:00.750000Z".parse().unwrap()), head);
+    }
+
+    #[test]
+    fn a_node_that_does_not_give_the_heads_time_is_an_error() {
+        let says = |result: Result<HeadTapos, anyhow::Error>| {
+            let message = result.unwrap_err().to_string();
+            assert!(
+                message.contains("the node's /common/tapos/head does not give the head's time"),
+                "{message}"
+            );
+            message
+        };
+        // Before the first block: 404 with a plain text
+        assert!(says(head_of_reply(404, "The chain has no block yet\n")).contains("HTTP 404: The chain has no block yet"));
+        // A node whose services are older: the reference only
+        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7}"#));
+        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7,"blockNum":387}"#));
+        says(head_reply(r#"{"refBlockIndex":3,"refBlockSuffix":7,"time":"2027-01-15T08:00:00.750000Z"}"#));
+        // Not the reply at all
+        says(head_reply("<html>502</html>"));
+        says(head_reply(&HEAD.replace("2027-01-15T08:00:00.750000Z", "soon")));
+        says(head_of_reply(500, "service unavailable"));
     }
 
     #[test]

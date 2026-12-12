@@ -461,8 +461,6 @@ fn make_client(node: &NodeArgs, connections: usize) -> Result<reqwest::Client, a
         let host = node.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
         builder = builder.resolve(&format!("transact.{}", host), addr);
-        // The head block's time is asked of explorer before signing
-        builder = builder.resolve(&format!("explorer.{}", host), addr);
     }
     Ok(builder.build()?)
 }

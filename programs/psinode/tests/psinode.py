@@ -736,12 +736,33 @@ class API:
     # The last sequence this process signed for each account
     _last_sequence = {}
 
-    def head_time(self):
-        '''The time of this node's head block, in whole seconds since the epoch (rounded down)'''
-        timestamp = self.get_block_header()['time']
+    def head_tapos(self):
+        '''What /common/tapos/head gives of this node's head block:
+        refBlockIndex, refBlockSuffix, blockNum and time, all of one block.
+        An error if the node does not give the head's time there (no block
+        yet, or services that do not have it): nothing else is asked.'''
+        no_time = "the node's /common/tapos/head does not give the head's time"
+        with  self.get('/common/tapos/head') as result:
+            if result.status_code != 200:
+                raise RuntimeError('%s (HTTP %d: %s)' % (no_time, result.status_code, result.text.strip()))
+            try:
+                head = result.json()
+            except ValueError:
+                head = None
+            if not isinstance(head, dict) or 'time' not in head or 'blockNum' not in head:
+                raise RuntimeError('%s (no `time` or no `blockNum` in its reply): %s' % (no_time, result.text.strip()))
+            return head
+
+    @staticmethod
+    def _seconds(timestamp):
+        '''A block's time as text, in whole seconds since the epoch (rounded down)'''
         if timestamp.endswith('Z'):
             timestamp = timestamp[:-1] + '+00:00'
         return int(datetime.datetime.fromisoformat(timestamp).timestamp())
+
+    def head_time(self):
+        '''The time of this node's head block, in whole seconds since the epoch (rounded down)'''
+        return API._seconds(self.head_tapos()['time'])
 
     def get_tapos(self, timeout=None, flags=0):
         '''Returns TaPoS for the current head block, in HASH mode: the
@@ -754,20 +775,20 @@ class API:
         With the do-not-broadcast flag (a login, which is not a chain
         transaction) the expiration is `timeout` seconds (10 unless given)
         after this computer's clock, as /login reads it.'''
-        with  self.get('/common/tapos/head') as result:
-            result.raise_for_status()
-            tapos = result.json()
         if flags & API.DO_NOT_BROADCAST:
+            with  self.get('/common/tapos/head') as result:
+                result.raise_for_status()
+                head = result.json()
             expiration = time.time_ns() // 1000000000 + (10 if timeout is None else timeout)
         else:
             if timeout is None:
                 timeout = API.HASH_SIGN_AHEAD
             if timeout > API.HASH_SIGN_AHEAD:
                 raise ValueError('a transaction may expire at most %d seconds after the head block (asked: %d): use get_sequenced_tapos for one that lives longer' % (API.HASH_SIGN_AHEAD, timeout))
-            expiration = self.head_time() + timeout
-        tapos['expiration'] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expiration))
-        tapos['flags'] = flags
-        return tapos
+            head = self.head_tapos()
+            expiration = API._seconds(head['time']) + timeout
+        return {'refBlockIndex': head['refBlockIndex'], 'refBlockSuffix': head['refBlockSuffix'],
+                'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expiration)), 'flags': flags}
 
     def get_sequenced_tapos(self, account, flags=0):
         '''Returns TaPoS for a SEQUENCED transaction whose first action
@@ -775,14 +796,11 @@ class API:
         sequence is the head's time in seconds, or one above the last this
         process signed for the account, whichever is higher; it travels in
         the expiration field.'''
-        with  self.get('/common/tapos/head') as result:
-            result.raise_for_status()
-            tapos = result.json()
-        sequence = max(self.head_time(), API._last_sequence.get(account, 0) + 1)
+        head = self.head_tapos()
+        sequence = max(API._seconds(head['time']), API._last_sequence.get(account, 0) + 1)
         API._last_sequence[account] = sequence
-        tapos['expiration'] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence))
-        tapos['flags'] = flags | API.SEQUENCED
-        return tapos
+        return {'refBlockIndex': head['refBlockIndex'], 'refBlockSuffix': head['refBlockSuffix'],
+                'expiration': time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence)), 'flags': flags | API.SEQUENCED}
 
     def get_producers(self):
         '''Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.'''

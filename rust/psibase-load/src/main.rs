@@ -226,8 +226,7 @@ fn make_client(args: &Args, forwarded: Option<String>) -> Result<reqwest::Client
     if let Some(addr) = args.connect {
         let host = args.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
-        // (explorer: the head block's time is asked of it before signing)
-        for service in ["transact", "explorer", args.service.as_str()] {
+        for service in ["transact", args.service.as_str()] {
             builder = builder.resolve(&format!("{}.{}", service, host), addr);
         }
     }
