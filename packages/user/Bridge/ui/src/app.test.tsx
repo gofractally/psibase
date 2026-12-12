@@ -636,8 +636,15 @@ describe("in the dock the page does not mount the account menu", () => {
         document.body.innerHTML = "";
         await show(new FakePlugin("alice"), "/", true);
         expect(one("account-menu")).toBeNull();
-        // (Who is signed in is still known to the page; the dock hides the name it shows itself.)
+        // NO BAR OF THE PAGE'S OWN THERE (DOCK-APPS.md, section 10): the dock's bar names the app and the account, so
+        // neither is drawn; the two sections, which a person needs, are the first line of the page.
+        // (Who is signed in is still known to the page, and not drawn.)
         expect(words(one("whoami"))).toBe("alice");
+        expect((one("whoami") as HTMLElement).hidden).toBe(true);
+        expect(one("to-front")).toBeNull();
+        expect(document.querySelector("header")).toBeNull();
+        expect(words(one("nav-send"))).toBe("Send");
+        expect(words(one("nav-history"))).toBe("History");
     });
 });
 

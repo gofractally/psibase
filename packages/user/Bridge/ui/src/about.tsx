@@ -57,7 +57,8 @@ export const AboutPage = ({ plugin, token }: { plugin: BridgePlugin; token: stri
 
     return (
         <div className="min-h-dvh">
-            <header className="flex items-center gap-3 border-b px-4 py-3">
+            {/* (Hidden in the dock, whose bar names the app: DOCK-APPS.md, section 10.) */}
+            <header className="flex items-center gap-3 border-b px-4 py-3" data-dock-hide>
                 <a href="/" className="font-semibold" data-testid="about-home">{BRIDGE_TITLE}</a>
             </header>
             <main className="mx-auto w-full max-w-3xl space-y-3 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="about" data-loaded={about || failed ? "true" : "false"}>
