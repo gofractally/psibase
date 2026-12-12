@@ -13,7 +13,7 @@
 //! a transaction is signed, during a pause, or while another app's plugin
 //! is asked.
 
-use crate::answers::{self, KeyRow};
+use crate::answers::{self, KeyRow, Known};
 use crate::carrier::{self, Carried, Route};
 use crate::rand;
 use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PinRow, Reacted, StateRow, CHUNK};
@@ -335,22 +335,60 @@ async fn safety_changed(identity: &Identity, account: Account) -> Result<()> {
     Ok(())
 }
 
-/// Pins the keys of accounts that have none pinned, from the chain. The
-/// failure names the first account that has no chat key.
-pub async fn ensure_pins(identity: &Identity, accounts: &[Account]) -> Result<()> {
-    let missing: Vec<Account> = with(|core| accounts.iter().copied().filter(|account| core.pin(*account).is_none()).collect());
+/// Pins the keys of accounts that have none pinned, from the chain.
+/// Answers those that still have none: accounts with no chat key (yet).
+pub async fn pin_missing(identity: &Identity, accounts: &[Account]) -> Result<Vec<Account>> {
+    let mut missing: Vec<Account> = with(|core| accounts.iter().copied().filter(|account| core.pin(*account).is_none()).collect());
+    missing.sort_unstable();
+    missing.dedup();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(missing);
     }
     let rows = chain_keys(&missing).await?;
     for (account, row) in missing.iter().zip(&rows) {
-        let taken = match row {
-            Some(row) => take_row(identity, *account, row).await?,
-            None => Pinned::Refused,
-        };
-        if taken == Pinned::Refused && with(|core| core.pin(*account).is_none()) {
-            return Err(Error::new(format!("{} has no chat key yet", name(*account))));
+        if let Some(row) = row {
+            take_row(identity, *account, row).await?;
         }
+    }
+    Ok(with(|core| missing.into_iter().filter(|account| core.pin(*account).is_none()).collect()))
+}
+
+/// For a group's members: every one must have a chat key now. (A message
+/// to one account that has none is HELD, [`send_body`]; a group's log and
+/// what is said in it are not: a member who can open nothing would be
+/// counted as one, so it is added after it has opened Chat.)
+pub async fn ensure_pins(identity: &Identity, accounts: &[Account]) -> Result<()> {
+    match pin_missing(identity, accounts).await?.first() {
+        Some(account) => Err(Error::new(format!("{} has no chat key yet: an account can be added to a group after it has opened Chat", name(*account)))),
+        None => Ok(()),
+    }
+}
+
+/// What the chain says of these names: whether each is an account, and its key row.
+pub async fn chain_accounts(accounts: &[Account]) -> Result<Vec<Known>> {
+    let mut rows = Vec::with_capacity(accounts.len());
+    for some in accounts.chunks(answers::MAX_KEYS) {
+        let names: Vec<String> = some.iter().map(|account| name(*account)).collect();
+        rows.extend(answers::read_accounts(&ask(answers::accounts_of(&names)).await?)?);
+    }
+    if rows.len() != accounts.len() {
+        return Err(Error::new("the chat service's answer: not the accounts that were asked for"));
+    }
+    Ok(rows)
+}
+
+/// For `open_dm`: `account` must be an account of the network. Its keys
+/// are pinned now if it has any; it need not have. Under the lock.
+pub async fn must_exist(identity: &Identity, account: Account) -> Result<()> {
+    if with(|core| core.pin(account).is_some()) {
+        return Ok(());
+    }
+    let known = chain_accounts(&[account]).await?.remove(0);
+    if !known.exists {
+        return Err(Error::new(format!("there is no account named {}", name(account))));
+    }
+    if let Some(row) = known.keys {
+        take_row(identity, account, &row).await?;
     }
     Ok(())
 }
@@ -732,7 +770,8 @@ async fn incoming_text(identity: &Identity, from: Account, message: &Message, te
         reply_to: text.reply_to,
         reply_preview,
         attachments: text.attachments.iter().map(|a| AttMeta { name: a.name.clone(), mime: a.mime.clone(), size: a.bytes.len() as u32 }).collect(),
-        state: code::SENT,
+        // (A note to myself that another device of mine wrote: there is nobody else to read it.)
+        state: if conv == conv::dm(me, me) { code::READ } else { code::SENT },
         ..Msg::default()
     };
     let bytes: Vec<Vec<u8>> = text.attachments.iter().map(|a| a.bytes.clone()).collect();
@@ -956,6 +995,7 @@ pub async fn author(identity: &Identity, conv: &Id, what: What) -> Result<()> {
     // Nobody is added, and nothing is sent, unless every recipient has a chat key.
     ensure_pins(identity, &[&added[..], &others[..]].concat()).await?;
     apply_ops(identity, conv, me, std::slice::from_ref(&op)).await?;
+    // (A group of the user alone: the operation is kept here and there is nobody to send it to.)
     if !others.is_empty() {
         send_body(identity, conv, Body::Group(GroupOps { ops: vec![op] }), others, false).await?;
     }
@@ -1016,28 +1056,63 @@ fn retry_held<'a>(identity: &'a Identity) -> Pin<Box<dyn Future<Output = Result<
 
 // ----------------------------------------------------------------- sending
 
-/// Seals `body` as a message of `conv` to `to` (and to the user's own
-/// slot), keeps it in the outbox and the envelope table, and says which
-/// carrier takes it: its id, its state (`code::SENDING` or `WAITING`) and
-/// a note. Under the lock. `engine::flush` then carries what is `SENDING`.
+/// `message`, sealed to the pinned keys of `to` and to the user's own
+/// (the slot of its other devices), packed.
+fn seal_packed(identity: &Identity, to: &[Account], message: &Message) -> Result<Vec<u8>> {
+    let (me, version) = with(|core| (core.me, core.my_version()));
+    let too_large = || Error::new("that is too large to send: a message and its attachments are at most 256 KiB");
+    let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter(|account| **account != me).filter_map(|account| core.pin(*account)).collect());
+    recipients.push(identity.pinned(me, version));
+    let sealed = seal::seal(identity, me, version, &recipients, message, &rand::bytes::<64>()?).map_err(|error| match error {
+        seal::SealError::TooLarge => too_large(),
+        seal::SealError::BadKey(account) => Error::new(format!("the chat key of {} is not a key", name(account))),
+        _ => Error::new("that cannot be sealed for these recipients"),
+    })?;
+    wire::pack(&sealed).map_err(|_| too_large())
+}
+
+/// Why a held message waits, for the user.
+pub fn held_note(keyless: &[Account]) -> String {
+    let names: Vec<String> = keyless.iter().map(|account| name(*account)).collect();
+    format!("{} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.", names.join(", "))
+}
+
+/// Makes `body` a message of `conv` to `to` (the OTHER accounts of the
+/// conversation) and says what became of it: its id, its line's state and
+/// a note. Under the lock. One of three things:
+///
+/// - NOBODY TO SEND IT TO (`to` is empty: a group whose only member is the
+///   user, or the conversation with oneself): it is sealed to the user's
+///   own key and kept in the envelope table, as every message is, and that
+///   is all. No outbox row, NO TRANSACTION, no fuel. `code::SENT`.
+/// - A RECIPIENT HAS NO CHAT KEY YET (it never opened Chat): nothing can be
+///   sealed to it. The message itself is kept in the outbox (`code::HELD`;
+///   the row is sealed at rest) and [`release_held`] seals and sends it
+///   when the key appears. The line is `code::WAITING`.
+/// - Otherwise it is sealed to `to` and the user's own slot and kept in
+///   the outbox and the envelope table: `code::SENDING`, which
+///   `engine::flush` then carries, or `WAITING` where no carrier takes it.
 pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Account>, shown: bool) -> Result<(Id, u8, String)> {
     let (me, version) = with(|core| (core.me, core.my_version()));
     if version == 0 {
         return Err(Error::new("publish your chat keys first"));
     }
-    if to.is_empty() {
-        return Err(Error::new("nobody to send it to"));
-    }
-    ensure_pins(identity, &to).await?;
-    let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter_map(|account| core.pin(*account)).collect());
-    recipients.push(identity.pinned(me, version));
     let message = Message { id: rand::bytes::<16>()?, conv: *conv, sent_ms: pcp::now_ms(), body };
-    let sealed = seal::seal(identity, me, version, &recipients, &message, &rand::bytes::<64>()?).map_err(|error| match error {
-        seal::SealError::TooLarge => Error::new("that is too large to send: a message and its attachments are at most 256 KiB"),
-        seal::SealError::BadKey(account) => Error::new(format!("the chat key of {} is not a key", name(account))),
-        _ => Error::new("that cannot be sealed for these recipients"),
-    })?;
-    let bytes = wire::pack(&sealed).map_err(|_| Error::new("that is too large to send: a message and its attachments are at most 256 KiB"))?;
+    if to.is_empty() {
+        let bytes = seal_packed(identity, &[], &message)?;
+        store::put::<store::Env>(identity, &store::key_env(me, &message.id), &bytes).await?;
+        return Ok((message.id, code::SENT, String::new()));
+    }
+    let keyless = pin_missing(identity, &to).await?;
+    if !keyless.is_empty() {
+        let bytes = wire::pack(&message).map_err(|_| Error::new("that is too large to send: a message and its attachments are at most 256 KiB"))?;
+        let out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::HELD, shown, at_ms: message.sent_ms };
+        store::put::<store::Outbox>(identity, &out.id, &store::pack(&out)).await?;
+        let id = out.id;
+        with(|core| core.outbox.insert(id, out));
+        return Ok((id, code::WAITING, held_note(&keyless)));
+    }
+    let bytes = seal_packed(identity, &to, &message)?;
     let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
     let note = match carrier::route(&out) {
         Route::Mailbox => String::new(),
@@ -1051,6 +1126,119 @@ pub async fn send_body(identity: &Identity, conv: &Id, body: Body, to: Vec<Accou
     let (id, state) = (out.id, out.state);
     with(|core| core.outbox.insert(id, out));
     Ok((id, state, note))
+}
+
+// ------------------------------------------- held for a key that is not there
+
+/// Whether a message is held for `account`'s first chat key.
+fn held_for(core: &Core, account: Account) -> bool {
+    core.outbox.values().any(|out| out.state == code::HELD && out.to.contains(&account))
+}
+
+/// A held message that will not go: its line says why, and `retry` holds it again.
+async fn fail_held(identity: &Identity, out: OutRow, why: String) -> Result<()> {
+    let failed = OutRow { state: code::HELD_FAILED, ..out };
+    store::put::<store::Outbox>(identity, &failed.id, &store::pack(&failed)).await?;
+    let (id, conv, shown) = (failed.id, failed.conv, failed.shown);
+    with(|core| core.outbox.insert(id, failed));
+    if shown
+        && update(identity, &conv, &id, |msg| {
+            msg.state = code::FAILED;
+            msg.note = why;
+            true
+        })
+        .await?
+    {
+        changed(&conv);
+    }
+    Ok(())
+}
+
+/// THE MESSAGES HELD FOR A CHAT KEY: the chain is asked for the keys of
+/// their recipients; those whose recipients all have one now are sealed
+/// (with the id and the time they were written with) and become
+/// `SENDING`; one that has waited [`api::HELD_MS`] fails. Whether any is
+/// ready to send. Under the lock. It makes no transaction: the caller
+/// flushes (a page's call) or asks a view to `sync`.
+///
+/// Called at start and whenever the events may have been missed
+/// (`catch_up`), by `sync`, when the chain says an account's keys changed
+/// (`KeysChanged`), and when the conversation is opened.
+pub async fn release_held(identity: &Identity) -> Result<bool> {
+    let held: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::HELD).cloned().collect());
+    if held.is_empty() || with(|core| core.my_version()) == 0 {
+        return Ok(false);
+    }
+    let me = with(|core| core.me);
+    let all: Vec<Account> = held.iter().flat_map(|out| out.to.iter().copied()).collect();
+    let keyless = pin_missing(identity, &all).await?;
+    let now = pcp::now_ms();
+    let mut ready = false;
+    for out in held {
+        let waits: Vec<Account> = out.to.iter().copied().filter(|account| keyless.contains(account)).collect();
+        if !waits.is_empty() {
+            if now.saturating_sub(out.at_ms) >= api::HELD_MS {
+                let names: Vec<String> = waits.iter().map(|account| name(*account)).collect();
+                fail_held(identity, out, format!("{} did not open Chat in 30 days, so this was never sent", names.join(", "))).await?;
+            }
+            continue;
+        }
+        let sealed = wire::unpack::<Message>(&out.bytes).map_err(|_| Error::new("the message kept on this device is not what was written")).and_then(|message| seal_packed(identity, &out.to, &message));
+        let bytes = match sealed {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                fail_held(identity, out, error.text().to_string()).await?;
+                continue;
+            }
+        };
+        let mut row = OutRow { bytes, state: code::SENDING, ..out };
+        let note = match carrier::route(&row) {
+            Route::Mailbox => String::new(),
+            Route::Wait(why) => {
+                row.state = code::WAITING;
+                why
+            }
+        };
+        store::put::<store::Env>(identity, &store::key_env(me, &row.id), &row.bytes).await?;
+        store::put::<store::Outbox>(identity, &row.id, &store::pack(&row)).await?;
+        let (id, conv, state, shown) = (row.id, row.conv, row.state, row.shown);
+        with(|core| core.outbox.insert(id, row));
+        ready |= state == code::SENDING;
+        if shown
+            && update(identity, &conv, &id, |msg| {
+                msg.state = state;
+                msg.note = note;
+                true
+            })
+            .await?
+        {
+            changed(&conv);
+        }
+    }
+    Ok(ready)
+}
+
+/// [`release_held`], from anything that is not itself about to flush:
+/// what became ready is said to a view (`sync_wanted`).
+pub async fn recheck_held() -> Result<()> {
+    let Ok(identity) = identity() else { return Ok(()) };
+    if !with(|core| core.outbox.values().any(|out| out.state == code::HELD)) {
+        return Ok(());
+    }
+    let ready = {
+        let _guard = lock().await;
+        release_held(&identity).await?
+    };
+    if ready {
+        status_changed();
+        want_sync();
+    }
+    Ok(())
+}
+
+/// Whether something of `conv` is held for a chat key.
+pub fn holds(conv: &Id) -> bool {
+    with(|core| core.outbox.values().any(|out| out.conv == *conv && out.state == code::HELD))
 }
 
 /// A line of the user's own, appended as it is sent. Under the lock.
@@ -1194,8 +1382,11 @@ async fn take_work(identity: &Identity) -> Result<Vec<Item>> {
             bytes += packed.len();
             items.push(Item::Receipt(row, packed));
         }
+        // In the order they were written (several can wait at once: what was held for a chat key).
         let ready: Vec<(Id, usize, usize)> = with(|core| {
-            core.outbox.values().filter(|out| out.state == code::SENDING && !core.flying.contains(&out.id)).map(|out| (out.id, carrier::mailbox(out).len(), out.bytes.len())).collect()
+            let mut ready: Vec<&OutRow> = core.outbox.values().filter(|out| out.state == code::SENDING && !core.flying.contains(&out.id)).collect();
+            ready.sort_by_key(|out| out.at_ms);
+            ready.into_iter().map(|out| (out.id, carrier::mailbox(out).len(), out.bytes.len())).collect()
         });
         for (id, count, size) in ready {
             if sends > 0 && (sends + count > MAX_SENDS || bytes + size * count > MAX_TX_BYTES) {
@@ -1355,11 +1546,18 @@ async fn put_back(identity: &Identity, items: Vec<Item>, why: &Error) -> Result<
 /// arrived waits a moment for more of its kind, so that several mails cost
 /// one transaction.
 pub async fn sync() -> Result<u32> {
-    let (pending, since, busy) = with(|core| (core.pending(), core.pending_since, std::mem::replace(&mut core.syncing, true)));
-    if busy {
+    if with(|core| std::mem::replace(&mut core.syncing, true)) {
         return Ok(0);
     }
     let result = async {
+        // What is held for a chat key is looked at again: a key that appeared while nothing was heard.
+        if let Ok(identity) = identity() {
+            if with(|core| core.outbox.values().any(|out| out.state == code::HELD)) {
+                let _guard = lock().await;
+                release_held(&identity).await?;
+            }
+        }
+        let (pending, since) = with(|core| (core.pending(), core.pending_since));
         if pending == 0 {
             return Ok(0);
         }
@@ -1503,6 +1701,8 @@ pub async fn catch_up() -> Result<()> {
                 take_row(&identity, *account, row).await?;
             }
         }
+        // And what is held for an account's first key: it may have opened Chat meanwhile.
+        release_held(&identity).await?;
     }
     let mut after: Option<String> = None;
     for _ in 0..MAX_INBOX_PAGES {
@@ -1545,10 +1745,19 @@ pub async fn on_event(body: &[u8]) -> Result<()> {
             status_changed();
         }
         Some(Event::KeysChanged(keys)) => {
-            // Only of an account whose keys are pinned here: the others are pinned when first used.
-            if with(|core| core.pin(keys.account).is_some()) {
-                let _guard = lock().await;
-                take_key(&identity, keys.account, keys.version, &keys.enc_key, &keys.sign_key).await?;
+            // Only of an account whose keys are pinned here (the others are pinned when first used), or
+            // that a message is held for: ITS FIRST KEY IS WHAT THE MESSAGE WAITED FOR, and it goes now.
+            let (pinned, held) = with(|core| (core.pin(keys.account).is_some(), held_for(core, keys.account)));
+            if pinned || held {
+                let ready = {
+                    let _guard = lock().await;
+                    take_key(&identity, keys.account, keys.version, &keys.enc_key, &keys.sign_key).await?;
+                    held && release_held(&identity).await?
+                };
+                if ready {
+                    status_changed();
+                    want_sync();
+                }
             }
         }
         Some(Event::Mail(mail)) => {

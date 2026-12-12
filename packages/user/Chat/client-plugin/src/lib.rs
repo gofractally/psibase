@@ -156,12 +156,22 @@ fn message_line(msg: Msg, me: Account, request: bool) -> api::MessageLine {
     }
 }
 
+/// A conversation's title: a group's name, the other account's name, or,
+/// for the conversation of the user with itself, "Notes to self".
+fn title_of(me: Account, row: &ConvRow) -> String {
+    if !row.group && row.peer == me {
+        api::NOTES_TITLE.to_string()
+    } else {
+        row.title.clone()
+    }
+}
+
 fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
     api::ConvLine {
         conv: hex(&row.id),
         group: row.group,
         peer: (!row.group).then(|| name(row.peer)),
-        title: row.title.clone(),
+        title: title_of(core.me, row),
         last_text: row.last_text.clone(),
         last_at_ms: row.last_at_ms,
         last_from: (row.last_from != 0).then(|| name(row.last_from)),
@@ -169,7 +179,7 @@ fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
         request: row.request,
         safety_changed: row.safety,
         online: false,
-        waiting: core.outbox.values().any(|out| out.conv == row.id && out.state == code::WAITING),
+        waiting: core.outbox.values().any(|out| out.conv == row.id && (out.state == code::WAITING || out.state == code::HELD)),
     }
 }
 
@@ -200,21 +210,20 @@ fn conv_row(conv: &str) -> Result<(Id, ConvRow)> {
     with(|core| core.convs.get(&id).cloned()).map(|row| (id, row)).ok_or_else(|| Error::new("no such conversation"))
 }
 
-/// A conversation something can be sent to: who it goes to.
+/// A conversation something can be sent to: who it goes to, the user
+/// aside. NOBODY, for the conversation with oneself and for a group whose
+/// only member is the user: what is written there is kept on this device
+/// (`engine::send_body`).
 fn recipients(id: &Id, row: &ConvRow) -> Result<Vec<Account>> {
     if row.request {
         return Err(Error::new("accept the request first"));
     }
-    if !row.group {
-        return Ok(vec![row.peer]);
-    }
     with(|core| {
-        let group = core.groups.get(id).filter(|group| group.is_member(core.me)).ok_or_else(|| Error::new("you are not a member of this group any more"))?;
-        let others: Vec<Account> = group.members().iter().copied().filter(|account| *account != core.me).collect();
-        if others.is_empty() {
-            return Err(Error::new("nobody else is in this group"));
+        if !row.group {
+            return Ok(if row.peer == core.me { Vec::new() } else { vec![row.peer] });
         }
-        Ok(others)
+        let group = core.groups.get(id).filter(|group| group.is_member(core.me)).ok_or_else(|| Error::new("you are not a member of this group any more"))?;
+        Ok(group.members().iter().copied().filter(|account| *account != core.me).collect())
     })
 }
 
@@ -279,9 +288,10 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
     if filter.chars().count() > api::MAX_FILTER {
         return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
     }
-    // The accounts of the user's own conversations (never of a request):
-    // (account, the nickname it was found by, known to exist).
-    let mut found: Vec<(String, String, bool)> = with(|core| {
+    // The user's own account ("Notes to self"), first.
+    let own = filter.is_empty() || user.contains(&filter) || api::NOTES_TITLE.to_lowercase().starts_with(&filter);
+    // The accounts of the user's own conversations (never of a request): (account, the nickname it was found by).
+    let mut found: Vec<(String, String)> = with(|core| {
         let mut all: Vec<Account> = Vec::new();
         for row in core.convs.values().filter(|row| !row.request) {
             match core.groups.get(&row.id).filter(|_| row.group) {
@@ -291,42 +301,60 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
         }
         all.sort_unstable();
         all.dedup();
-        all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new(), true)).collect()
+        all.into_iter().filter(|account| *account != core.me).map(name).filter(|name| name.contains(&filter)).map(|name| (name, String::new())).collect()
     });
-    found.truncate(api::MAX_PEOPLE - 2);
+    found.truncate(api::MAX_PEOPLE - 3);
+    // THE NAME THAT WAS TYPED, if it can be an account's: the chain says below what it is.
+    let typed = Some(filter.clone()).filter(|typed| *typed != user && account(typed).is_ok());
+    // (Contacts knows the text as a name for an account: then it is not said to be no account.)
+    let mut stands_for = false;
     if !filter.is_empty() {
         // What the text stands for in Contacts (an account's name, or
         // one of the user's nicknames): only where Chat is allowed to ask
         // already, or the user pressed for it (`in_contacts`). Typing
         // never raises Contacts' question.
-        let resolved = in_contacts(&filter, ask).await?;
-        // And the account of exactly that name, if it turns out to have a chat key.
-        let typed = account(&filter).ok().map(|_| filter.clone());
-        for (candidate, exists) in [(resolved, true), (typed, false)] {
-            let Some(candidate) = candidate.filter(|candidate| *candidate != user && account(candidate).is_ok()) else { continue };
-            let nickname = if exists && candidate != filter { filter.clone() } else { String::new() };
+        let resolved = in_contacts(&filter, ask).await?.filter(|candidate| *candidate != user && account(candidate).is_ok());
+        if let Some(candidate) = resolved {
+            stands_for = true;
+            let nickname = if candidate != filter { filter.clone() } else { String::new() };
             match found.iter_mut().find(|held| held.0 == candidate) {
-                Some(held) => {
-                    held.2 |= exists;
-                    if held.1.is_empty() {
-                        held.1 = nickname;
-                    }
-                }
-                None => found.push((candidate, nickname, exists)),
+                Some(held) if held.1.is_empty() => held.1 = nickname,
+                Some(_) => {}
+                None => found.push((candidate, nickname)),
             }
         }
+        if let Some(typed) = typed.as_ref().filter(|typed| !found.iter().any(|held| held.0 == **typed)) {
+            found.push((typed.clone(), String::new()));
+        }
     }
+    // What the chain says of each: an account with chat keys, an account
+    // without (it never opened Chat), or no account at all. Only the name
+    // that was typed is answered as "no such account" (and not where it is
+    // a nickname of the user's contacts); anything else that is none is
+    // left out.
     let numbers: Vec<Account> = found.iter().filter_map(|held| account(&held.0).ok()).collect();
-    let keys = engine::chain_keys(&numbers).await?;
-    // Listed: what is known to exist (a conversation, Contacts' word, or a chat key).
-    let listed: Vec<(String, String, bool)> = found.into_iter().zip(keys).filter(|(held, key)| held.2 || key.is_some()).map(|(held, key)| (held.0, held.1, key.is_some())).collect();
-    let names: Vec<String> = listed.iter().map(|held| held.0.clone()).collect();
-    let said = profiles(&names, filter.is_empty()).await;
+    let known = engine::chain_accounts(&numbers).await?;
+    let mut listed: Vec<(String, String, &'static str, bool)> = Vec::new();
+    if own {
+        listed.push((user.clone(), String::new(), api::person::READY, true));
+    }
+    for ((candidate, nickname), known) in found.into_iter().zip(known) {
+        let state = match (known.keys.is_some(), known.exists) {
+            (true, _) => api::person::READY,
+            (false, true) => api::person::NO_KEY,
+            (false, false) if Some(&candidate) == typed.as_ref() && !stands_for => api::person::NO_ACCOUNT,
+            (false, false) => continue,
+        };
+        listed.push((candidate, nickname, state, false));
+    }
+    let names: Vec<String> = listed.iter().filter(|held| held.2 != api::person::NO_ACCOUNT).map(|held| held.0.clone()).collect();
+    // (Profiles' question is raised for the people the account talks to, never for its own line alone.)
+    let said = profiles(&names, filter.is_empty() && listed.iter().any(|held| !held.3)).await;
     Ok(listed
         .into_iter()
-        .map(|(account, nickname, has_chat_key)| {
+        .map(|(account, nickname, state, me)| {
             let (name, avatar) = said.get(&account).cloned().unwrap_or_default();
-            api::Person { account, nickname, name, avatar, has_chat_key }
+            api::Person { account, nickname, name, avatar, state: state.to_string(), me }
         })
         .collect())
 }
@@ -465,21 +493,27 @@ impl ApiHandler for Chat {
         me()?;
         identity()?;
         let (id, row) = conv_row(&conv)?;
-        let (members, admin, draft) = with(|core| {
+        // THE CONVERSATION IS OPENED: what waits in it for the other account's first chat key is looked at again.
+        if engine::holds(&id) {
+            if let Err(error) = engine::recheck_held().await {
+                pcp::log(&format!("chat: what is held was not looked at again: {error}"));
+            }
+        }
+        let (members, admin, draft, title) = with(|core| {
             let group = core.groups.get(&id).filter(|_| row.group);
             let members: Vec<String> = match group {
                 Some(group) => group.members().iter().map(|account| name(*account)).collect(),
                 None => vec![name(row.peer)],
             };
             let draft = core.state.as_ref().and_then(|state| state.get(&state_key("draft", &id))).map(|text| String::from_utf8_lossy(text).into_owned());
-            (members, group.and_then(|group| group.admin()).map(name), draft.unwrap_or_default())
+            (members, group.and_then(|group| group.admin()).map(name), draft.unwrap_or_default(), title_of(core.me, &row))
         });
         // (Opening a conversation raises no question of Profiles: the members have their names once it answered the list's read.)
         let said = profiles(&members, false).await;
         Ok(api::ConvInfo {
             conv,
             group: row.group,
-            title: row.title,
+            title,
             admin,
             members: members
                 .into_iter()
@@ -572,6 +606,8 @@ impl ApiHandler for Chat {
             };
             let body = Body::Text(Text { text: text.clone(), reply_to, attachments: attachments.iter().map(|a| Attachment { name: a.name.clone(), mime: a.mime.clone(), bytes: a.bytes.clone() }).collect() });
             let (id, state, note) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
+            // A note to oneself has no other reader: it is read. (In a group of the user alone it is `sent`.)
+            let state = if to.is_empty() && !row.group { code::READ } else { state };
             let line = Msg {
                 id,
                 from: with(|core| core.me),
@@ -719,18 +755,27 @@ impl ApiHandler for Chat {
         {
             let _guard = lock().await;
             let (conv, _) = conv_row(&conv)?;
-            let Some(mut out) = with(|core| core.outbox.get(&id).filter(|out| out.conv == conv && out.state == code::FAILED).cloned()) else {
+            let Some(mut out) = with(|core| core.outbox.get(&id).filter(|out| out.conv == conv && (out.state == code::FAILED || out.state == code::HELD_FAILED)).cloned()) else {
                 return Err(Error::new("that message did not fail"));
             };
-            out.state = code::SENDING;
+            // One that was never sealed (its recipient had no chat key in 30 days) is held again, from now.
+            let held = out.state == code::HELD_FAILED;
+            let note = if held { engine::held_note(&out.to) } else { String::new() };
+            out.state = if held { code::HELD } else { code::SENDING };
+            if held {
+                out.at_ms = pcp::now_ms();
+            }
             store::put::<store::Outbox>(&identity, &id, &store::pack(&out)).await?;
             with(|core| core.outbox.insert(id, out));
             engine::update(&identity, &conv, &id, |msg| {
-                msg.state = code::SENDING;
-                msg.note.clear();
+                msg.state = if held { code::WAITING } else { code::SENDING };
+                msg.note = note;
                 true
             })
             .await?;
+            if held {
+                engine::release_held(&identity).await?;
+            }
             changed(&conv);
         }
         engine::flush().await.map(|_| ())
@@ -742,12 +787,12 @@ impl ApiHandler for Chat {
         let peer = engine::account(&account)?;
         let _guard = lock().await;
         let user = with(|core| core.me);
-        if peer == user {
-            return Err(Error::new("that is you"));
-        }
-        // Its keys are pinned now, at first use.
-        engine::ensure_pins(&identity, &[peer]).await?;
         let conv = ids::dm(user, peer);
+        // ANY ACCOUNT THAT EXISTS, the user's own among them ("Notes to self"). Its keys are pinned
+        // now, at first use, if it has any: to one that has none yet, what is written waits.
+        if peer != user && !with(|core| core.convs.contains_key(&conv)) {
+            engine::must_exist(&identity, peer).await?;
+        }
         engine::ensure_dm(&identity, peer, true).await?;
         // Opening it is accepting it, and takes back a decline.
         if with(|core| core.flag(&state_key("block", &conv))) {
@@ -767,8 +812,9 @@ impl ApiHandler for Chat {
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
             return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
         }
-        if members.is_empty() || members.len() + 1 > wire::MAX_MEMBERS {
-            return Err(Error::new(format!("a group has 2 to {} members", wire::MAX_MEMBERS)));
+        // (No other member: a group of the user alone, which people are added to later.)
+        if members.len() + 1 > wire::MAX_MEMBERS {
+            return Err(Error::new(format!("a group has at most {} members, you included", wire::MAX_MEMBERS)));
         }
         let members = accounts(&members)?;
         let conv = {

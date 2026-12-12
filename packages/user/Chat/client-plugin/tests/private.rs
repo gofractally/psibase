@@ -182,21 +182,23 @@ fn people_are_those_the_user_talks_to_what_contacts_resolves_and_the_account_typ
         host.contacts.as_mut().unwrap().insert("sis".to_string(), "carol".to_string());
         host.profiles.as_mut().unwrap().insert("bob".to_string(), "Bob B.".to_string());
     });
+    // The account itself first ("Notes to self"), then the people it talks to.
     let all: Vec<Person> = alice.call("people", (String::new(),));
-    assert_eq!(all.iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["bob"]);
-    assert_eq!((all[0].name.as_str(), all[0].avatar.as_str(), all[0].has_chat_key), ("Bob B.", "/avatar/bob", true));
+    assert_eq!(all.iter().map(|person| (person.account.as_str(), person.me)).collect::<Vec<_>>(), [("alice", true), ("bob", false)]);
+    assert_eq!((all[1].name.as_str(), all[1].avatar.as_str(), all[1].state.as_str()), ("Bob B.", "/avatar/bob", "ready"));
     let found: Vec<Person> = alice.call("people", ("sis".to_string(),));
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!((found[0].account.as_str(), found[0].nickname.as_str(), found[0].has_chat_key), ("carol", "sis", true));
+    assert_eq!((found[0].account.as_str(), found[0].nickname.as_str(), found[0].state.as_str()), ("carol", "sis", "ready"));
     let typed: Vec<Person> = alice.call("people", ("carol".to_string(),));
-    assert_eq!(typed.iter().map(|person| (person.account.as_str(), person.has_chat_key)).collect::<Vec<_>>(), [("carol", true)]);
+    assert_eq!(typed.iter().map(|person| (person.account.as_str(), person.state.as_str())).collect::<Vec<_>>(), [("carol", "ready")]);
+    // A name nobody has is said to be no account, and is nobody to write to.
     let nobody: Vec<Person> = alice.call("people", ("dave".to_string(),));
-    assert!(nobody.is_empty(), "an account with no chat key is not offered: {nobody:?}");
+    assert_eq!(nobody.iter().map(|person| (person.account.as_str(), person.state.as_str())).collect::<Vec<_>>(), [("dave", "no-account")]);
     // Contacts and Profiles refuse (the user took Chat's permission back): the list is what Chat knows itself,
     // and after that one refusal typing does not ask Contacts again.
     alice.on(|host| (host.contacts, host.profiles) = (None, None));
     let own: Vec<Person> = alice.call("people", ("bo".to_string(),));
-    assert_eq!(own.iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["bob"]);
+    assert_eq!(own.iter().map(|person| (person.account.as_str(), person.state.as_str())).collect::<Vec<_>>(), [("bob", "ready"), ("bo", "no-account")]);
     let asked = alice.on(|host| host.contacts_asked);
     let typed: Vec<Person> = alice.call("people", ("carol".to_string(),));
     assert_eq!(typed.iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["carol"], "the exact name is still found");
@@ -215,24 +217,24 @@ fn contacts_is_asked_to_resolve_only_once_allowed_or_on_the_users_own_press() {
     assert!(!alice.call::<_, bool>("contacts_lookup", ()));
     for typed in ["s", "si", "sis"] {
         let found: Vec<Person> = alice.call("people", (typed.to_string(),));
-        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(found.iter().map(|person| (person.account.as_str(), person.state.as_str())).collect::<Vec<_>>(), [(typed, "no-account")], "only that no account has this name");
     }
     // The exact account name needs no Contacts at all: Chat's own service says whether it has a chat key.
     let exact: Vec<Person> = alice.call("people", ("carol".to_string(),));
-    assert_eq!(exact.iter().map(|person| (person.account.as_str(), person.has_chat_key)).collect::<Vec<_>>(), [("carol", true)]);
+    assert_eq!(exact.iter().map(|person| (person.account.as_str(), person.state.as_str())).collect::<Vec<_>>(), [("carol", "ready")]);
     assert_eq!(alice.on(|host| host.contacts_asked), 0, "typing asked Contacts to resolve a name");
     // Nor does a key raise Profiles' question ("may Chat show names and pictures?"): a new account, which talks
     // to nobody yet, is not asked it on the way to its first message. It is asked for the people the account
     // talks to (the list read with no filter), and once Profiles answered, typed names have their faces too.
     assert_eq!(alice.on(|host| host.profiles_asked), 0, "typing asked Profiles");
-    assert!(alice.call::<_, Vec<Person>>("people", (String::new(),)).is_empty());
-    assert_eq!(alice.on(|host| host.profiles_asked), 0, "nobody to show, and Profiles was asked");
+    assert_eq!(alice.call::<_, Vec<Person>>("people", (String::new(),)).iter().map(|person| person.account.as_str()).collect::<Vec<_>>(), ["alice"], "only the account itself");
+    assert_eq!(alice.on(|host| host.profiles_asked), 0, "nobody else to show, and Profiles was asked");
     alice.open_dm("carol");
     let _: Vec<Person> = alice.call("people", ("carol".to_string(),));
     assert_eq!(alice.on(|host| host.profiles_asked), 0, "typing asked Profiles");
     alice.on(|host| host.profiles = Some([("carol".to_string(), "Carol C.".to_string())].into()));
     let own: Vec<Person> = alice.call("people", (String::new(),));
-    assert_eq!(own.iter().map(|person| (person.account.as_str(), person.name.as_str())).collect::<Vec<_>>(), [("carol", "Carol C.")]);
+    assert_eq!(own.iter().map(|person| (person.account.as_str(), person.name.as_str())).collect::<Vec<_>>(), [("alice", ""), ("carol", "Carol C.")]);
     assert_eq!(alice.on(|host| host.profiles_asked), 1);
 
     // The press: Contacts is asked, and (not allowed) its refusal comes back as it is.

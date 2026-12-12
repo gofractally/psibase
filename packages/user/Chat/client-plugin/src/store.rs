@@ -27,7 +27,7 @@
 //! | `Attach` | conv, message id, index | an attachment's bytes |
 //! | `State` | the entry's key | one entry of the last-writer-wins state map |
 //! | `Held` | SHA-256 of the envelope | an envelope for a group not known yet |
-//! | `Outbox` | message id | a sealed message no carrier has taken yet |
+//! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has a chat key |
 //! | `Meta` | a name | `due`: the receipts owed |
 
 use crate::rand;
@@ -198,6 +198,16 @@ pub mod code {
     pub const DELIVERED: u8 = 3;
     pub const READ: u8 = 4;
     pub const FAILED: u8 = 5;
+
+    // Of a row of the outbox only (never a line's state):
+    /// NOT SEALED YET: a recipient has no chat key. The row's `bytes` are
+    /// the packed `Message` itself (the row is sealed at rest like every
+    /// row), and it is sealed and sent when the key appears. Its line is
+    /// `WAITING`.
+    pub const HELD: u8 = 6;
+    /// A held message whose 30 days ran out, or that could not be sealed:
+    /// still the packed `Message`. Its line is `FAILED`; `retry` holds it again.
+    pub const HELD_FAILED: u8 = 7;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -267,9 +277,10 @@ pub struct OutRow {
     pub conv: Id,
     /// The accounts it goes to (the user aside).
     pub to: Vec<Account>,
-    /// The packed `Sealed`.
+    /// The packed `Sealed`; of a row that is `HELD` or `HELD_FAILED`, the
+    /// packed `Message` that is not sealed yet (NEVER handed to a carrier).
     pub bytes: Vec<u8>,
-    /// `code::SENDING`, `WAITING` or `FAILED`.
+    /// `code::SENDING`, `WAITING`, `FAILED`, `HELD` or `HELD_FAILED`.
     pub state: u8,
     /// It is a line of the conversation (a text): its state is shown there.
     pub shown: bool,

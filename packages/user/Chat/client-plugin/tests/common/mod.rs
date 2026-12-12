@@ -66,6 +66,8 @@ pub struct Mail {
 pub struct Chain {
     /// account -> (version, enc, sign)
     pub keys: BTreeMap<u64, (u32, Vec<u8>, Vec<u8>)>,
+    /// The accounts of the network that have set no chat key (one that has, exists).
+    pub accounts: std::collections::BTreeSet<u64>,
     pub mails: BTreeMap<u64, Mail>,
     pub last: u64,
     /// The live events, in order: who may read (none: everybody), the body a subscriber is sent.
@@ -224,6 +226,27 @@ impl Chain {
                 .collect();
             assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
             return format!("{{\"data\":{{\"keysOf\":[{}]}}}}", rows.join(","));
+        }
+        if let Some(at) = query.find("accountsOf(accounts: [") {
+            let list = &query[at + 22..];
+            let list = &list[..list.find(']').unwrap()];
+            let rows: Vec<String> = list
+                .split(',')
+                .map(|name| name.trim().trim_matches('"'))
+                .filter(|name| !name.is_empty())
+                .map(|name| {
+                    let keys = match self.keys.get(&account(name)) {
+                        Some((version, enc, sign)) => {
+                            format!("{{\"account\":\"{name}\",\"version\":{version},\"encKey\":\"{}\",\"signKey\":\"{}\"}}", psio::hex::to_hex_lower(enc), psio::hex::to_hex_lower(sign))
+                        }
+                        None => "null".to_string(),
+                    };
+                    let exists = self.keys.contains_key(&account(name)) || self.accounts.contains(&account(name));
+                    format!("{{\"account\":\"{name}\",\"exists\":{exists},\"keys\":{keys}}}")
+                })
+                .collect();
+            assert!(rows.len() <= MAX_RECIPIENTS, "at most 32 accounts");
+            return format!("{{\"data\":{{\"accountsOf\":[{}]}}}}", rows.join(","));
         }
         if query.contains("inbox(user: ") {
             let asked = Self::quoted(query, "inbox(user: \"").unwrap();
@@ -702,8 +725,14 @@ impl World {
         World { chain: Arc::new(Mutex::new(Chain::default())) }
     }
 
+    /// An account of the network that never opened Chat: it exists, and has no chat key.
+    pub fn account(&self, user: &str) {
+        self.chain(|chain| chain.accounts.insert(account(user)));
+    }
+
     /// A device of `user` that kept nothing, with its seed opened; not published.
     pub fn device(&self, user: &str) -> Peer {
+        self.account(user);
         let peer = Peer::start(&self.chain, user, Store::default());
         peer.unlock();
         peer

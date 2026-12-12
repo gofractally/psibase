@@ -41,6 +41,11 @@ pub const MAX_FILTER: usize = 64;
 pub const MAX_PEOPLE: usize = 50;
 /// The most conversations kept on a device.
 pub const MAX_CONVERSATIONS: usize = 4096;
+/// The title of the conversation of the account with itself (`open_dm` of one's own account).
+pub const NOTES_TITLE: &str = "Notes to self";
+/// For how long a message to an account that has no chat key yet is held on
+/// the device (`state::WAITING`) before it fails: 30 days, as the mailbox keeps a mail.
+pub const HELD_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// What every method of the carriers and of calls answers today.
 pub const NOT_BUILT: &str = "not built yet";
 
@@ -71,13 +76,19 @@ pub mod group_note {
 pub mod state {
     /// Stored here; its transaction is on its way.
     pub const SENDING: &str = "sending";
-    /// Too large for the mailbox: it goes when a direct channel exists. `note` says so.
+    /// Kept on this device and not sent yet; `note` says why. Either its
+    /// recipient HAS NO CHAT KEY YET (it never opened Chat): the message is
+    /// sealed and sent when the key appears, and fails after 30 days
+    /// ([`super::HELD_MS`]). Or it is too large for the mailbox: it goes
+    /// when a direct channel exists.
     pub const WAITING: &str = "waiting";
-    /// The chain has it (the transaction was applied).
+    /// The chain has it (the transaction was applied). Also a message
+    /// that has NOBODY TO GO TO (a group whose only member is the user):
+    /// it is kept here, sealed to the user's own key, with no transaction.
     pub const SENT: &str = "sent";
     /// Every recipient's device has stored it.
     pub const DELIVERED: &str = "delivered";
-    /// Every recipient has read it.
+    /// Every recipient has read it. A note to oneself is `read` at once.
     pub const READ: &str = "read";
     /// The transaction was refused: `note` is why, in the host's words. See `retry`.
     pub const FAILED: &str = "failed";
@@ -110,9 +121,11 @@ pub struct Status {
 pub struct ConvLine {
     pub conv: String,
     pub group: bool,
-    /// The other account of a conversation of two; none for a group.
+    /// The other account of a conversation of two; none for a group. THE
+    /// USER'S OWN ACCOUNT: the conversation with oneself, "Notes to self".
     pub peer: Option<String>,
-    /// A group's name; for a conversation of two, the other account's name.
+    /// A group's name; for a conversation of two, the other account's
+    /// name; for the conversation with oneself, [`NOTES_TITLE`].
     pub title: String,
     pub last_text: String,
     pub last_at_ms: u64,
@@ -123,7 +136,8 @@ pub struct ConvLine {
     pub safety_changed: bool,
     /// Always false today (presence comes with the direct carrier).
     pub online: bool,
-    /// A message of the user's waits for a direct channel.
+    /// A message of the user's is `waiting`: for its recipient's first
+    /// chat key, or for a direct channel.
     pub waiting: bool,
 }
 
@@ -188,13 +202,31 @@ pub struct MessageLine {
     pub note: String,
 }
 
+/// `Person::state`: what the chain says of the account.
+pub mod person {
+    /// It has chat keys: a message is sealed to it and sent at once.
+    pub const READY: &str = "ready";
+    /// The account EXISTS and has set no chat key (it never opened Chat;
+    /// a service's account never will). A conversation with it can be
+    /// opened and written in: the messages wait on this device
+    /// (`state::WAITING`) and are sent the first time it opens Chat. It
+    /// cannot be put in a group before that.
+    pub const NO_KEY: &str = "no-key";
+    /// The network has no account of this name. Only the name that was
+    /// typed is ever answered so; nothing can be done with it.
+    pub const NO_ACCOUNT: &str = "no-account";
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Person {
     pub account: String,
     pub nickname: String,
     pub name: String,
     pub avatar: String,
-    pub has_chat_key: bool,
+    /// One of [`person`].
+    pub state: String,
+    /// The user's own account: the conversation with it is "Notes to self".
+    pub me: bool,
 }
 
 /// An attachment of a message being sent.
@@ -268,11 +300,24 @@ interface! {
         fn delete_for_me(conv: String, id: String);
         fn mark_read(conv: String);
         fn set_draft(conv: String, text: String);
-        /// Tries a `failed` message again.
+        /// Tries a `failed` message again (one that waited 30 days for a
+        /// chat key waits again).
         fn retry(conv: String, id: String);
-        /// The conversation with an account, made if there is none.
+        /// The conversation with an account, made if there is none. ANY
+        /// ACCOUNT THAT EXISTS: one with no chat key yet can be written
+        /// to, and what is written waits (`state::WAITING`). The user's
+        /// own account: "Notes to self". Refused for a name that is no
+        /// account.
         fn open_dm(account: String) -> String;
+        /// `members`: the OTHERS, none to 31 of them. With none the group
+        /// is its creator alone (no transaction: there is nobody to tell)
+        /// and people are added later (`add_members`). Every member named
+        /// must have a chat key.
         fn create_group(name: String, members: Vec<String>) -> String;
+        /// The added get the group's whole log, and what is written from
+        /// then on: nothing that was written before they joined. Each
+        /// must have a chat key (an account that has not opened Chat yet
+        /// is added after it has).
         fn add_members(conv: String, members: Vec<String>);
         fn remove_members(conv: String, members: Vec<String>);
         fn rename_group(conv: String, name: String);
@@ -282,12 +327,16 @@ interface! {
         /// dropped, until the user opens a conversation with that account.
         fn decline_request(conv: String);
         fn acknowledge_safety(conv: String);
-        /// The accounts the user talks to whose name contains `filter`,
-        /// the account of exactly that name if it has chat keys, and,
-        /// ONLY WHERE THE USER HAS LET CHAT LOOK NAMES UP IN CONTACTS
-        /// (`contacts_lookup`), the account `filter` stands for there.
-        /// It never raises a question of Contacts: a view calls it as
-        /// the user types.
+        /// Who can be written to, at most 50, the user's own account first
+        /// (`me`, where `filter` is empty or is part of its name or of
+        /// "notes to self"): the accounts the user talks to whose name
+        /// contains `filter`; THE ACCOUNT OF EXACTLY THAT NAME, whatever
+        /// it is (`state`: ready, no chat key yet, or no such account:
+        /// Chat's own service says, asking Accounts; Contacts is not
+        /// needed); and, ONLY WHERE THE USER HAS LET CHAT LOOK NAMES UP IN
+        /// CONTACTS (`contacts_lookup`), the account `filter` stands for
+        /// there. It never raises a question of Contacts: a view calls it
+        /// as the user types.
         fn people(filter: String) -> Vec<Person>;
         /// Whether Contacts lets Chat look names up, so that `people`
         /// finds a contact by the user's nickname for it. Asked of

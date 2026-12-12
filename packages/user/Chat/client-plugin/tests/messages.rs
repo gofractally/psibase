@@ -267,11 +267,11 @@ fn an_acknowledgement_the_chain_refuses_while_the_mail_is_still_there_stays_owed
 }
 
 #[test]
-fn an_account_without_chat_keys_cannot_be_written_to() {
+fn a_name_that_is_no_account_cannot_be_written_to() {
     let world = World::new();
     let alice = world.member("alice");
     let error = alice.try_call::<_, String>("open_dm", ("dave".to_string(),)).unwrap_err();
-    assert!(error.contains("no chat key"), "{error}");
-    assert!(alice.try_call::<_, String>("open_dm", ("alice".to_string(),)).is_err(), "nor oneself");
+    assert_eq!(error, "there is no account named dave");
+    assert!(alice.try_call::<_, String>("open_dm", ("Not A Name".to_string(),)).is_err());
     assert!(alice.convs().is_empty());
 }
