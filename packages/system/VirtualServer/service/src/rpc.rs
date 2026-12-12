@@ -833,18 +833,20 @@ impl Query {
         InitRow::used_bytes()
     }
 
-    /// What a stored row is billed as, in force now:
-    /// `rowOverhead + max(key + value, minObject)`, the key with the prefix
-    /// of the service's table. Each root action of a transaction is
-    /// settled for the billed bytes its rows add and remove: `diskQuote`.
+    /// The three numbers of the curve a stored row is counted by, to
+    /// show: a row of `n = key + value` bytes is about
+    /// `n + min(cap, base + n*n/divisor)`. They are informative and do not
+    /// define the figure: ask `rowCost` for what a row costs. Each root
+    /// action of a transaction is settled for the billed bytes its rows
+    /// add and remove: `diskQuote`.
     async fn storage_cost(&self) -> StorageCost {
-        StorageCost::of(&crate::db::chain_config())
+        StorageCost::default()
     }
 
     /// What one row with a stored key of `keyLen` bytes and a value of
-    /// `valueLen` bytes is billed as, in bytes, under `storageCost`.
+    /// `valueLen` bytes is billed as, in bytes (`psibase::storage_cost`).
     async fn row_cost(&self, key_len: u64, value_len: u64) -> u64 {
-        crate::db::chain_config().storage_cost(key_len as usize, value_len as usize)
+        psibase::storage_cost(key_len, value_len)
     }
 
     /// The token resources are billed in: its id, its decimals and its

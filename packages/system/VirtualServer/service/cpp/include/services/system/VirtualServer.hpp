@@ -364,13 +364,16 @@ namespace SystemService
       /// give-back fee, and what the curve releases for them.
       UserService::Quantity disk_ref_quote(uint64_t bytes);
 
-      /// What a stored row is billed as, in force now: the two numbers of the
-      /// chain's `ConfigRow`, `row_overhead + max(key + value, min_object)`.
+      /// The three numbers of the curve a stored row is counted by
+      /// (gofractally/psibase#2509): with `n = key + value`, a row is
+      /// about `n + min(cap, base + n*n/divisor)`. Fixed in the node's code.
+      /// Informative: what a row costs is `psibase::storage_cost`.
       struct StorageCost
       {
-         uint32_t row_overhead;
-         uint32_t min_object;
-         PSIO_REFLECT(StorageCost, row_overhead, min_object)
+         uint32_t base;
+         uint32_t divisor;
+         uint32_t cap;
+         PSIO_REFLECT(StorageCost, base, divisor, cap)
       };
       StorageCost get_storage_cost();
 
