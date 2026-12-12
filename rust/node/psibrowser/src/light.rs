@@ -62,10 +62,14 @@ pub fn start(config: &NodeConfig, options: &LightOptions) -> Result<Arc<Light>, 
 
 /// What a status line says of where the network was followed to.
 pub fn status_line(status: &Status) -> String {
+    // WHOSE WORD FINALITY IS. On a crash-tolerant network a block is
+    // final by ONE producer's signed header (`LIGHT.md`, "A crash-tolerant
+    // chain"): this program knows that a producer of the set vouched for
+    // it, and no more.
     let producers = if status.crash_tolerant {
-        "the producers are crash-tolerant: no block can be proven final".to_string()
+        format!("crash-tolerant network: final by one producer's signature; {} change(s) of producers followed", status.changes)
     } else {
-        format!("{} change(s) of producers followed", status.changes)
+        format!("final by more than two thirds of the producers; {} change(s) of producers followed", status.changes)
     };
     match status.proven {
         Some((block, ago)) => format!("light: block {block} proven final {ago} s ago; {producers}; {} app(s) verified", status.sites),
@@ -76,7 +80,12 @@ pub fn status_line(status: &Status) -> String {
 /// What the window's title says of the page at `host`: whether what it is
 /// made of was checked.
 pub fn title(light: &Light, host: &str, page_title: &str) -> String {
-    let state = if light.verified_host(host) { "light: files verified" } else { "light: UNVERIFIED, on the provider's word" };
+    let state = match (light.verified_host(host), light.status().crash_tolerant) {
+        (true, false) => "light: files verified",
+        // (A crash-tolerant network: the files are the ones ONE producer signed for.)
+        (true, true) => "light: files verified, on one producer's signature",
+        (false, _) => "light: UNVERIFIED, on the provider's word",
+    };
     let page: String = page_title.chars().filter(|c| !c.is_control()).take(60).collect();
     if page.is_empty() {
         format!("{host} · {state}")

@@ -167,6 +167,12 @@ impl Provider {
         proven_of(self.graphql("merkle", &format!("{{checkpoint(number:{number},changesKnown:{changes_known}){{claim proof}}}}"))?.get("checkpoint"))
     }
 
+    /// On a crash-tolerant chain: the claim and proof that block `number`
+    /// is final by its leader's word (`relay_core::LeaderProof`).
+    pub fn leader(&self, number: u32, changes_known: u32) -> Result<Proven, String> {
+        proven_of(self.graphql("merkle", &format!("{{blockSigned(number:{number},changesKnown:{changes_known}){{claim proof}}}}"))?.get("blockSigned"))
+    }
+
     /// The latest event of `emitter` under `key`, the proof that it is in
     /// its block, and (unless the block is among `held`) that the block
     /// is final.

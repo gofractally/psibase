@@ -128,12 +128,87 @@ What the anchor does not give, said plainly:
   as strong as its weakest change. The window says which kind of
   consensus is in force.
 - Under crash-tolerant consensus there is no `BlockConfirm` at all
-  (`LIGHT-RECORDS.md:161`), so **no block can be proven final** and no
-  site can be verified. `merkle` answers "this node holds no proof yet
-  that the block is irreversible". Light mode works on a BFT chain.
+  (`LIGHT-RECORDS.md:161`). A block is then final by ONE producer's
+  signed word, which is what such a chain's own nodes go by: the next
+  section.
+- **A producer without a key signs nothing**, and nothing of its chain
+  can be proven to anyone who does not hold the state (next section).
 - One aggregated signature (`aggregateFinality`, BLS) is refused by
   `relay-core` ("not accepted yet", `lib.rs:656`) and by the node's own
   light check (`LIGHT-RECORDS.md:504`).
+
+## A crash-tolerant chain
+
+The owner asked why a crash-tolerant (CFT) chain cannot work with proofs
+"even if of a slightly different nature". It can, where its producers
+have keys. Two causes were mixed in the first refusal, and only the
+second is fundamental. The node's owners (rust-d9) confirmed the reading
+(2026-12-12).
+
+**1. CFT with keyed producers: proven, by one signature.** A CFT chain
+makes no producers' commits, and the followers' acknowledgements
+(`ConfirmMessage`) are counted by the leader and kept nowhere
+(`rust/node/psinode/src/cft.rs:333-345`). What is recorded and signed is
+the leader's statement of them: `commitNum` in a block's header, the
+highest block a majority confirmed to it
+(`rust/node/psinode-native/src/block_context.rs:604-610`; with one
+producer it is the block itself, `:1177-1181`). A node that follows a CFT
+chain makes block N irreversible exactly when it accepts a signed block
+whose header names `commitNum >= N` (`cft.rs:366-390`), and a snapshot's
+light check under CFT verifies the block signature of the producer the
+header names and takes `header.commitNum` (`snapshot.rs:333-349`). So the
+proof ("leader proof", `relay_core::LeaderProof`) is:
+
+```
+the consensus C in force      its bytes; it hashes to what is held, or follows from it by changes
+headers N, N+1, …, M          each names the one before;  M.consensusState = sha256(C);  M.commitNum >= N
+the block signature of M      by M.producer, a producer of C, with the key C gives that producer
+```
+
+`merkle`'s `blockSigned(number, changesKnown)` serves it (the signature
+is in database 4, which `db` lets a service read, `Db.cpp:65-69`; no node
+change). `chain::leader_final_block` checks it: the kind of consensus is
+read from the verified bytes of C, never taken from the provider, so a
+BFT chain is never accepted on one signature. A change of producers on
+the way is followed header by header as for BFT
+(`relay_core::check_change`): the header that announces the new set, then
+the block whose `commitNum` reaches it, each change proven under the set
+BEFORE it. A "change" signed only by a producer of the new set is refused.
+
+**What it means, said as the node's owners put it.** A follower also
+executed M and so knows M is a valid block. **The light client knows only
+that a producer of the set vouched for it.**
+
+| Chain | The proof | It is false only if |
+|---|---|---|
+| BFT, keyed | commits of more than two thirds of the producers for N or a descendant | a third or more of the producers sign falsely |
+| CFT, keyed | one producer's signed header naming N committed | **any one producer signs falsely** (or its key is taken) |
+| either, keyless | none | nothing is checked |
+
+The CFT line is the chain's own assumption (producers stop, they do not
+lie), not one added here. What a full node has more is the state: it
+cannot be told a false one. A light client can: a lying CFT producer can
+invent a site root. The status line and the window's title say so:
+`final by one producer's signature`, `light: files verified, on one
+producer's signature`.
+
+**The term.** `term` is in the signed header and never goes down along a
+chain. This program keeps the highest block it took on a leader's word,
+with its term (in `chain.json`, beside the consensus held, so a restart
+does not forget it), and refuses a signed header ABOVE that block in a
+LOWER term: a deposed leader's late fork. It never refuses an ancestor of
+what it holds for its lower term (an older block was made in an older
+term), and compares only blocks it was asked to take as final. Confirmed
+by the node's owners with those two conditions.
+
+**2. Producers without keys: nothing, and that is fundamental.** A
+producer whose claim names no service signs nothing
+(`doc/consensus/header-v2.md:372`: "anyone handing on a block of a
+producer without a key could put any bytes there"; `change.rs:176`). A
+full node copes because it executes every block from the chain id. A
+client without state has hashes, and a chain of hashes anyone can extend
+says nothing about who extended it. The minimum is producers with keys:
+`psinode --key` and `psibase boot --block-key` give a dev chain one.
 
 ## Static content: the chain of custody
 
@@ -359,19 +434,28 @@ without a window):
   window (the same proxy, certificate and passkeys; the title says
   `light: files verified` or `light: UNVERIFIED, on the provider's word`),
   `--headless` (`src/light.rs`, `src/shell.rs`);
+- a crash-tolerant chain: `chain::leader_final_block`, the term kept
+  across restarts, the follower asking `blockSigned` for the block the
+  provider says is irreversible; and in `merkle`'s query service the
+  `blockSigned` door (`packages/user/Merkle/query-service/src/lib.rs`);
 - 35 tests, each check with its inputs changed, on proofs recorded from a
   real BFT chain (`light/tests/data/`), and a provider that lies
-  (`light/tests/light.rs`); `dev/light-walk.py` and `dev/tamper-proxy.py`
-  for the same against a running chain. What was run: `README.md`, "Light
-  mode".
+  (`light/tests/light.rs`); 8 for a crash-tolerant chain on chains the
+  test makes with its own keys (`light/tests/leader.rs`: one producer, a
+  later header, a change of producers in the middle and a forged one, a
+  BFT chain offered on one signature, a keyless producer, the term, the
+  term after a restart) and one against a running chain (`--ignored`);
+  `dev/light-walk.py` and `dev/tamper-proxy.py` for the same against a
+  running chain. What was run: `README.md`, "Light mode".
 
 Not built: TLS to a provider (plain HTTP only, as `forward.rs` is today);
 who is signed in, in the title (only a provider could say); a start page
 of this program's own that lists the apps that can be verified (the window
 opens the network's home, which on this head is refused: M1); telling an
 open page its site moved; the storage monitor and Node Settings (there is
-no node); eviction of kept files; the newest head between events (M7);
-anything for a crash-tolerant chain; a download.
+no node); eviction of kept files; the newest head between events on a BFT
+chain (M7; on a crash-tolerant chain any block can be asked for); a
+download.
 
 ## Alternatives not taken
 
@@ -386,6 +470,11 @@ anything for a crash-tolerant chain; a download.
 - **Run the chain's verify services as wasm.** It is the complete answer
   to "which signatures can be checked" and needs an engine and a store;
   native ECDSA covers every chain that exists.
+- **A majority's word on a crash-tolerant chain.** It would need the
+  followers' signed `ConfirmMessage`s kept and served, by both kinds of
+  node. The node's owners will not keep them: confirms are routed to
+  producers only, so a node that is not a producer never sees most of
+  them and could not serve them. One producer's word it is.
 - **Follow every header.** Nothing is gained: a header between two proven
   ones is not itself proven by being received, and what is needed of a
   block (its event root) comes with its proof.
@@ -407,9 +496,9 @@ For the node's owners (rust-d9):
    the two to become the other? A `verify_block_data` that takes its
    producers and a signature checker as arguments, with no `ForkDb`,
    would serve both.
-2. A crash-tolerant chain gives a light client nothing to check a block
-   by. Is a block signature door (`blockProof`, database 4) wanted, or is
-   "light needs BFT" the answer?
+2. (Answered 2026-12-12: a crash-tolerant chain with keyed producers is
+   proven by its leader's signature, "A crash-tolerant chain"; no node
+   change. The followers' confirms will not be kept.)
 3. Should a build embed the code hashes of the verify services it checks
    natively, or run the wasm?
 4. `confirm-retention` (30 days) decides how old a site can be and still

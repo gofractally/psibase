@@ -105,6 +105,134 @@ pub fn final_block(chain: &[u8; 32], held: &Held, claim: &[u8], proof: &[u8]) ->
     Ok((Final { number: claim.checkpoint, id: header.id, event_root: claim.rangeRoot }, after))
 }
 
+pub use relay_core::LeaderProof;
+
+/// The most headers one leader proof may carry (as a block proof).
+pub const MAX_LEADER_HEADERS: usize = 255;
+
+/// A BLOCK IS FINAL ON A CRASH-TOLERANT CHAIN, BY ITS LEADER'S WORD.
+///
+/// What holds when this returns `Ok`: from the consensus held, by the
+/// changes of producers the proof carries (each proven as on any chain,
+/// `relay_core::check_change`), the chain reached a CRASH-TOLERANT
+/// consensus; a producer of that consensus signed, with the key the
+/// consensus gives it, a block that descends from block
+/// `claim.checkpoint` through the headers given and whose `commitNum` is
+/// at or past it; and that block's header carries the event root
+/// `claim.rangeRoot`.
+///
+/// It is the rule a node that follows such a chain makes a block
+/// irreversible by (`rust/node/psinode/src/cft.rs:372`, and the light
+/// check of a snapshot's headers, `snapshot.rs:333`). It is ONE
+/// producer's word that a majority acknowledged the block: false if any
+/// one producer signs falsely, which is what a crash-tolerant chain
+/// itself assumes none does. Whether the chain is crash-tolerant is read
+/// from the consensus bytes that hash to what the signed header names,
+/// never from what a provider says.
+///
+/// THE TERM. A crash-tolerant chain's terms never go down along the
+/// chain (a leader is elected in a term above every term it has seen,
+/// and `term` is in the signed id). `seen` is the highest block this
+/// client took a leader's word at, with that block's term: a proof whose
+/// signed header is above that block in a LOWER term, or below it in a
+/// higher one, is of a chain that is not the one already followed (a
+/// deposed leader's late block), and is refused. Gives the block and
+/// term of the signed header, for the caller to hold. (Awaiting the node
+/// owners' word that this reading of `term` is right.)
+pub fn leader_final_block(chain: &[u8; 32], held: &Held, seen: Option<(u32, u32)>, claim: &[u8], proof: &[u8]) -> Result<(Final, Held, (u32, u32)), Refused> {
+    let RelayClaim::Block(claim) = claim_of(claim)? else {
+        return Err("the provider did not answer with the claim that a block is final".into());
+    };
+    let proof: LeaderProof = psio::from_pssz(proof).map_err(|_| "the provider's proof does not unpack")?;
+    if claim.chain != *chain {
+        return Err("the proof is of another network".into());
+    }
+    if claim.fromConsensus != held.consensus {
+        return Err("the proof does not start from the producers this program has followed the network to".into());
+    }
+    let hold = |why: &'static str| Refused(format!("the proof that block {} is final does not hold: {why}", claim.checkpoint));
+
+    // The changes of producers, in order, from the consensus held (as
+    // `relay_core`'s `check_final`).
+    let mut checks = Vec::new();
+    if proof.changes.len() != claim.changes as usize {
+        return Err(hold("the proof has not the number of producer changes the claim names"));
+    }
+    if proof.changes.is_empty() != proof.from.is_none() {
+        return Err(hold("the proof carries the consensus it starts from when it follows a change, and only then"));
+    }
+    let mut reached = claim.fromConsensus;
+    if let Some(from) = &proof.from {
+        let (state, from) = relay_core::read_consensus(from).map_err(hold)?;
+        if state != claim.fromConsensus || from.next.is_some() {
+            return Err(hold("the consensus the proof starts from is not the one the claim names"));
+        }
+        let mut current = from.current;
+        for change in &proof.changes {
+            current = relay_core::check_change(&current, change, &mut checks).map_err(hold)?;
+        }
+        reached = relay_core::settled(&current);
+    }
+    if reached != claim.toConsensus {
+        return Err(hold("the producer changes do not lead to the consensus the claim names"));
+    }
+    let (state, consensus) = relay_core::read_consensus(&proof.consensus).map_err(hold)?;
+    if relay_core::settled(&consensus.current) != claim.toConsensus {
+        return Err(hold("the consensus given is not the one the claim names"));
+    }
+    let psibase::ConsensusData::CftConsensus(set) = &consensus.current.data else {
+        return Err(hold("the chain is not crash-tolerant there: its blocks are proven final by its producers' commits, and by nothing else"));
+    };
+
+    // The headers: each names the one before; the first is the block.
+    if proof.headers.is_empty() || proof.headers.len() > MAX_LEADER_HEADERS {
+        return Err(hold("the proof has no header, or more than one proof may"));
+    }
+    let mut headers = Vec::with_capacity(proof.headers.len());
+    for bytes in &proof.headers {
+        headers.push(relay_core::read_header(bytes).ok_or_else(|| hold("a header of the proof is not a block header"))?);
+    }
+    let (first, last) = (&headers[0], headers.last().expect("not empty"));
+    if first.blockNum != claim.checkpoint {
+        return Err(hold("the proof's first header is not the block"));
+    }
+    for pair in headers.windows(2) {
+        if pair[1].previous != pair[0].id || pair[1].blockNum != pair[0].blockNum.wrapping_add(1) {
+            return Err(hold("the proof's headers are not a chain: one does not name the one before"));
+        }
+    }
+    if last.consensusState != state {
+        return Err(hold("the last header names another consensus than the one given"));
+    }
+    if last.commitNum < first.blockNum {
+        return Err(hold("the last header does not say the block is committed"));
+    }
+    // (The term is read from the header unpacked: `relay_core` does not
+    // read it.)
+    let term = psio::from_pssz::<psibase::BlockHeader>(proof.headers.last().expect("not empty")).map_err(|_| hold("the last header does not unpack"))?.term;
+    if let Some((block, seen_term)) = seen {
+        if (last.blockNum > block && term < seen_term) || (last.blockNum < block && term > seen_term) || (last.blockNum == block && term != seen_term) {
+            return Err(hold("its signed header is of a term that cannot be on the chain this program has followed"));
+        }
+    }
+    // Its producer's signature, with the key the consensus gives that
+    // producer.
+    let signer = set.producers.iter().find(|producer| producer.name == last.producer).ok_or_else(|| hold("the producer of the last header is not a producer of the consensus"))?;
+    if signer.auth.service == AccountNumber::default() {
+        return Err(hold("a producer of the chain has no key: its blocks are not signed"));
+    }
+    if !consensus.current.services.iter().any(|code| code.codeNum == signer.auth.service) {
+        return Err(hold("a producer's key names a verify service the consensus does not"));
+    }
+    checks.push(relay_core::SignatureCheck { hash: relay_core::block_signing_hash(&last.id), claim: signer.auth.clone(), signature: proof.signature.clone() });
+    sig::verify_all(&checks)?;
+    if first.eventMerkleRoot != claim.rangeRoot {
+        return Err(hold("the block's header does not carry the event root the claim names"));
+    }
+    let changes = held.changes.checked_add(claim.changes).ok_or("too many changes of producers")?;
+    Ok((Final { number: claim.checkpoint, id: first.id, event_root: first.eventMerkleRoot }, Held { consensus: claim.toConsensus, changes, crash_tolerant: true }, (last.blockNum, term)))
+}
+
 /// A CHECKPOINT BLOCK IS FINAL (`relay_core::check_checkpoint`): what the
 /// follower proves the head by, since every checkpoint block has an event
 /// and most blocks have none.

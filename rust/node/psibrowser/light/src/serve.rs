@@ -56,6 +56,11 @@ struct ChainFile {
     changes: u32,
     crash_tolerant: bool,
     proven: Option<(u32, String)>,
+    /// On a crash-tolerant chain: the highest block a leader's word was
+    /// taken at, and its term (`chain::leader_final_block`, "the term").
+    /// Kept, so that a start does not forget it.
+    #[serde(default)]
+    leader: Option<(u32, u32)>,
 }
 
 /// An app's site, as proven.
@@ -78,6 +83,7 @@ impl SiteRoot {
 
 struct State {
     held: Held,
+    leader: Option<(u32, u32)>,
     proven: Option<(Final, u64)>,
     /// `None`: a provider said the account has no site in its files.
     sites: HashMap<String, Option<SiteRoot>>,
@@ -215,11 +221,12 @@ impl Light {
             }
             (None, _) => return Err(format!("the network could not be followed from its chain id: {why}")),
         };
+        let leader = kept.as_ref().and_then(|kept| kept.leader);
         let proven = kept.and_then(|kept| kept.proven).and_then(|(number, id)| Some((Final { number, id: crate::unhex32(&id)?, event_root: [0; 32] }, 0)));
         let store = Store::open(&directory.join("blocks")).map_err(|e| e.to_string())?;
         let mut all: Vec<Box<dyn crate::content::Source>> = sources;
         all.extend(providers.iter().cloned().map(|provider| Box::new(provider) as Box<dyn crate::content::Source>));
-        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, proven, sites: HashMap::new() }), counters: Counters::default() });
+        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default() });
         light.save_chain();
         Ok(light)
     }
@@ -231,6 +238,7 @@ impl Light {
             changes: state.held.changes,
             crash_tolerant: state.held.crash_tolerant,
             proven: state.proven.as_ref().map(|(block, _)| (block.number, crate::hex(&block.id))),
+            leader: state.leader,
         };
         drop(state);
         if let Err(why) = write_json(&self.config.directory.join("chain.json"), &file) {
@@ -268,6 +276,27 @@ impl Light {
         }
     }
 
+    /// THAT A BLOCK IS FINAL, by what the provider can give for it: the
+    /// producers' commits (`given`, a BFT chain's), else a leader's signed
+    /// word (a crash-tolerant chain's, asked for here). Which of the two
+    /// a proof may be is settled by the consensus bytes each check reads,
+    /// not by which the provider chose to send.
+    fn final_by(&self, provider: &Provider, held: &Held, block: u32, given: Result<crate::provider::Proven, String>) -> Result<(Final, Held), Refused> {
+        match given {
+            Ok(proven) => chain::final_block(&self.chain, held, &proven.claim, &proven.proof),
+            Err(why) => {
+                let proven = provider.leader(block, held.changes).map_err(|leader| Refused(format!("The provider {} cannot prove that block {block} is final: {why}; {leader}", provider.address)))?;
+                let seen = self.state.lock().unwrap().leader;
+                let (block, after, leader) = chain::leader_final_block(&self.chain, held, seen, &proven.claim, &proven.proof)?;
+                let mut state = self.state.lock().unwrap();
+                if state.leader.map_or(true, |(seen, _)| leader.0 > seen) {
+                    state.leader = Some(leader);
+                }
+                Ok((block, after))
+            }
+        }
+    }
+
     /// Takes a consensus a proof led to, if it is further than the one held.
     fn follow_to(&self, after: Held) {
         let mut state = self.state.lock().unwrap();
@@ -290,8 +319,7 @@ impl Light {
                 Err(Refused(format!("The provider {} offered an older version of {account} (of block {block}) than the one held. It was not used.", provider.address)))
             }
             EventAnswer::Found { block, value, events, block_final } => {
-                let proven = block_final.map_err(|why| Refused(format!("The provider {} cannot prove that block {block}, where {account}'s site was published, is final: {why}", provider.address)))?;
-                let (block_final, after) = chain::final_block(&self.chain, &held, &proven.claim, &proven.proof)?;
+                let (block_final, after) = self.final_by(provider, &held, block, block_final)?;
                 if block_final.number != block {
                     return Err("the block proven final is not the event's".into());
                 }
@@ -363,12 +391,27 @@ impl Light {
             if identity.chain != self.chain || identity.range == 0 {
                 continue;
             }
-            let number = identity.irreversible / identity.range * identity.range;
             let have = self.state.lock().unwrap().proven.as_ref().filter(|(_, at)| *at > 0).map_or(0, |(block, _)| block.number);
+            let held = self.held();
+            if held.crash_tolerant {
+                // A crash-tolerant chain: any block the provider says is
+                // irreversible can be asked for, and is its leader's word.
+                if identity.irreversible > have {
+                    match self.final_by(provider, &held, identity.irreversible, Err("it is a crash-tolerant chain".to_string())) {
+                        Ok((block, after)) => {
+                            self.follow_to(after);
+                            self.proved(&block);
+                            self.save_chain();
+                        }
+                        Err(refused) => eprintln!("psibrowser: light: block {} from {}: {refused}", identity.irreversible, provider.address),
+                    }
+                }
+                break;
+            }
+            let number = identity.irreversible / identity.range * identity.range;
             if number == 0 || number <= have {
                 break;
             }
-            let held = self.held();
             // A checkpoint block carries a range root only if a block of
             // its range had an event (`packages/user/Merkle/core/src/range.rs`):
             // on a quiet network there is none to prove, and that is not
