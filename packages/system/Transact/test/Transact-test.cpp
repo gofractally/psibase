@@ -2824,3 +2824,206 @@ TEST_CASE("RTransact: a sequenced transaction is known once its sequence is used
       CHECK(*answer->error == "The transaction expired before it was in a block.");
    }
 }
+
+// THE SAME STATES FOR A SEQUENCED TRANSACTION (gofractally/psibase#2511,
+// gofractally/psibase#2512): this node knows the transaction to be in a
+// block and has no record of its application. The chain keeps nothing of a
+// sequenced transaction but its account's last sequence, so what the node
+// knows is that the sequence is used: by this transaction, or by another of
+// the account with the same sequence. It says that, at once, and holds
+// nobody until the reference block is too old.
+namespace
+{
+   // A push of a sequenced transaction whose sequence is used and of which
+   // this node has no record: refused before anything is kept for it.
+   void checkSequenceUsed(TestChain& t, AsyncHttpReply reply, std::uint32_t sequence)
+   {
+      runQueue(t);
+      auto got = reply.poll();
+      REQUIRE(!!got);
+      CHECK(got->status == HttpStatus::internalServerError);
+      INFO(textOf(*got));
+      CHECK(textOf(*got).contains("transaction sequence " + std::to_string(sequence) +
+                                  " is not above the last of alice, " + std::to_string(sequence)));
+      CHECK(textOf(*got).contains("this or a later transaction of the account was applied"));
+      // Nothing is kept for it: no block is offered it again.
+      t.startBlock();
+      CHECK(!t.pushNextTransaction());
+   }
+}  // namespace
+
+TEST_CASE("push_transaction: a sequenced transaction this node knows to be in a block is answered at once")
+{
+   ReplayChain c;
+   auto&       t = c.t;
+   t.setAutoBlockStart(true);
+   // (A push is looked at in the state of the head block.)
+   t.startBlock();
+   t.finishBlock();
+   const auto       sequence = secondsOf(t) + 10;
+   auto             trx      = sequencedTrx(t, {nopOf(c.alice, 1)}, sequence);
+   const auto       reference = headNumOf(t);
+   std::string_view level    = GENERATE("block", "final");
+   INFO("wait_for=" << level);
+   t.setAutoRun(false);
+
+   auto handedOver = [&]
+   {
+      auto trace = recvFromProducer(t, trx);
+      INFO(trace.error.value_or(""));
+      REQUIRE(!trace.error);
+      runQueue(t);
+   };
+
+   SECTION("handed over by a producer, in an irreversible block: its sequence is used")
+   {
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      for (int i = 0; i < 3; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+      }
+      CHECK(accountRow(t, c.alice).txSequence == sequence);
+      checkSequenceUsed(t, pushAt(t, level, PsszBody{trx}), sequence);
+   }
+   SECTION("handed over by a producer, in the block that has just ended: its sequence is used")
+   {
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      checkSequenceUsed(t, pushAt(t, level, PsszBody{trx}), sequence);
+   }
+   SECTION("handed over by a producer, applied in the block being built: answered when it ends")
+   {
+      // The push arrives after the transaction was applied and before its
+      // block has ended: what the push reads is the block before, where
+      // the sequence is not used yet.
+      t.setAutoBlockStart(false);
+      handedOver();
+      t.startBlock();
+      applyNext(t);
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      CHECK(!reply.poll());
+      t.finishBlock();
+      runQueue(t);
+      auto answer = reply.poll<PushReply>();
+      REQUIRE(!!answer);
+      CHECK(answer->level == "block");
+      CHECK(answer->outcome == "expired");
+      CHECK(answer->id == idOf(trx));
+      CHECK(!answer->block);
+      CHECK(!answer->trace);
+      REQUIRE(!!answer->error);
+      CHECK(*answer->error ==
+            "This transaction, or another of its account with the same sequence, was applied.");
+      // It is not handed to the node any more.
+      t.startBlock();
+      CHECK(!t.pushNextTransaction());
+   }
+   SECTION("first pushed here at `speculative`, then applied: its sequence is used")
+   {
+      auto first = pushAt(t, "speculative", PsszBody{trx});
+      runQueue(t);
+      REQUIRE(first.get<PushReply>().outcome == "ok");
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      checkSequenceUsed(t, pushAt(t, level, PsszBody{trx}), sequence);
+   }
+
+   // The states beside those.
+   SECTION("handed over by a producer and in no block yet: waits, and is told of the block")
+   {
+      handedOver();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      CHECK(!reply.poll());
+      // A block ends without it: still waiting
+      t.startBlock();
+      t.finishBlock();
+      runQueue(t);
+      CHECK(!reply.poll());
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto                     in     = headOf(t);
+      std::optional<PushReply> answer = reply.poll<PushReply>();
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      INFO(answer->error.value_or(""));
+      CHECK(answer->level == level);
+      CHECK(answer->outcome == "ok");
+      REQUIRE(!!answer->block);
+      CHECK(*answer->block == in);
+      REQUIRE(!!answer->trace);
+      CHECK(!answer->trace->error);
+   }
+   SECTION("in a block of which this node has the record: answered from the record")
+   {
+      auto first = pushAt(t, "block", PsszBody{trx});
+      runQueue(t);
+      t.startBlock();
+      applyNext(t);
+      t.finishBlock();
+      auto in = headOf(t);
+      REQUIRE(first.get<PushReply>().outcome == "ok");
+      // (Its sequence is used, and the record says by which transaction.)
+      CHECK(accountRow(t, c.alice).txSequence == sequence);
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      std::optional<PushReply> answer = reply.poll<PushReply>();
+      if (level == "block")
+         REQUIRE(!!answer);
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      INFO(answer->error.value_or(""));
+      CHECK(answer->level == level);
+      CHECK(answer->outcome == "ok");
+      REQUIRE(!!answer->block);
+      CHECK(*answer->block == in);
+   }
+   SECTION("handed over by a producer and never in a block: `expired` when its reference block is too old")
+   {
+      handedOver();
+      auto reply = pushAt(t, level, PsszBody{trx});
+      runQueue(t);
+      CHECK(!reply.poll());
+      // While a block could still hold it, nobody is told it expired.
+      std::optional<PushReply> answer;
+      while (headNumOf(t) < reference + sequencedLifetimeBlocks && !answer)
+      {
+         t.startBlock();
+         t.finishBlock();
+         runQueue(t);
+         answer = reply.poll<PushReply>();
+      }
+      CHECK(!answer);
+      for (int i = 0; i < 8 && !answer; ++i)
+      {
+         t.startBlock();
+         t.finishBlock();
+         runQueue(t);
+         answer = reply.poll<PushReply>();
+      }
+      REQUIRE(!!answer);
+      CHECK(answer->level == "block");
+      CHECK(answer->outcome == "expired");
+      REQUIRE(!!answer->error);
+      CHECK(*answer->error == "The transaction expired before it was in a block.");
+   }
+}

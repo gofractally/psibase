@@ -1060,6 +1060,16 @@ namespace
    //
    // (isApplied answers by 64 bits of the id: one time in 2^64 this is
    // said of a transaction that is not in the chain, as in `next`.)
+   //
+   // THIS IS THE ANSWER FOR A TRANSACTION THAT IS NOT SEQUENCED
+   // (gofractally/psibase#2512): its row in transact's table says that it,
+   // and no other, was applied. The chain keeps nothing of a sequenced
+   // transaction itself, only its account's last sequence, and the same
+   // state there (in the chain, no record here) is a sequence that is
+   // used up: a push of it is refused before anything is kept
+   // (`refuseSuperseded`), and one that waits when the block ends is told
+   // then (`answerSuperseded`), both in words that say what the node
+   // knows. Asked about a sequenced transaction this is false.
    template <typename Applied, typename Success>
    bool appliedUnrecorded(const Applied&        applied,
                           const Success&        success,
@@ -1471,6 +1481,9 @@ namespace
       auto applied  = Transact::Tables{Transact::service}.open<AppliedTrxTable>();
       for (const auto& id : ids)
       {
+         // (A sequenced transaction has no row in `applied`, and what is
+         // kept as its expiration is a time, not its sequence: nothing is
+         // found for it here. It is `answerSuperseded`'s, which runs next.)
          if (auto row = clients.get(id);
              row && appliedUnrecorded(applied, success, id, row->expiration))
             sendDuplicate(id);
@@ -2095,8 +2108,10 @@ namespace
       }
       // This node has it, and it is in the chain this run reads with no
       // record of that here: nothing is left to wait for, and whoever
-      // waits is told now (appliedUnrecorded).
-      if (!result)
+      // waits is told now (appliedUnrecorded). (Not sequenced: a
+      // sequenced transaction in that state was refused before it came
+      // here, `refuseSuperseded`.)
+      if (!result && !isSequenced(*trx.transaction()))
       {
          auto state = WriteOnly{RTransact::service, KvMode::read};
          if (appliedUnrecorded(Transact::Tables{Transact::service}.open<AppliedTrxTable>(),
