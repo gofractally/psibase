@@ -194,6 +194,42 @@ namespace UserService
       };
       PSIO_REFLECT(PoolShareChanged, account, market, shares)
 
+      /// One candle of a market's trades, which the query `candles` answers
+      /// with (it is no event; the index service keeps it, TradeCandles.hpp):
+      /// the trades of the `interval` seconds from `start`, seconds since
+      /// 1970 and a multiple of the interval. A trade's price is quote /
+      /// base of its `traded` record; open, high, low and close are each the
+      /// pair of the trade that set it. The two volumes and the count hold
+      /// at their maximum.
+      struct Candle
+      {
+         std::uint32_t start       = 0;
+         std::uint64_t openQuote   = 0;
+         std::uint64_t openBase    = 0;
+         std::uint64_t highQuote   = 0;
+         std::uint64_t highBase    = 0;
+         std::uint64_t lowQuote    = 0;
+         std::uint64_t lowBase     = 0;
+         std::uint64_t closeQuote  = 0;
+         std::uint64_t closeBase   = 0;
+         std::uint64_t volumeBase  = 0;
+         std::uint64_t volumeQuote = 0;
+         std::uint32_t trades      = 0;
+      };
+      PSIO_REFLECT(Candle,
+                   start,
+                   openQuote,
+                   openBase,
+                   highQuote,
+                   highBase,
+                   lowQuote,
+                   lowBase,
+                   closeQuote,
+                   closeBase,
+                   volumeBase,
+                   volumeQuote,
+                   trades)
+
       class Trade : public psibase::Service
       {
         public:

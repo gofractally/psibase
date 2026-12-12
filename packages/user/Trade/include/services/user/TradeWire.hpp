@@ -224,7 +224,8 @@ namespace UserService
       //   trades    [2][market 4][~block 4][~request 4]              the trade record
       //
       // (`~`: every bit inverted; all big-endian; `request` is the number
-      // the node gives the request in its block.) The rows are under the
+      // the node gives the request in its block.) A trade also enters four
+      // candles, rows [3]... of TradeCandles.hpp. The rows are under the
       // index service's own account in the thread's database, which is the
       // platform's rule for who may read them: the query service, `trade+1`.
       namespace Index
@@ -238,9 +239,11 @@ namespace UserService
          /// request: for an activity alone, and for one with a trade. It is
          /// what the first request of a block needs, which also opens the
          /// rows, and a little more (measured by the test "what an index
-         /// request needs", which holds these two to it)
+         /// request needs", which holds these two to it). A trade's is the
+         /// trade's row and its four candles, each read and written: the
+         /// most where all four are there already.
          inline constexpr std::uint64_t gas          = 9'600;
-         inline constexpr std::uint64_t gasWithTrade = 15'300;
+         inline constexpr std::uint64_t gasWithTrade = 63'900;
 
          inline constexpr std::uint32_t requestSize      = Wire::activitySize;
          inline constexpr std::uint32_t requestWithTrade = Wire::activitySize + Wire::tradedSize;

@@ -2,7 +2,7 @@
 // pql on `/pql` and `/pql-schema`, from one root with two halves that are
 // kept apart:
 //
-//    public { markets, market, levels, trades }       the same for everybody
+//    public { markets, market, levels, trades, candles }   the same for everybody
 //    me(user) { balances, orders, poolShares, history }   for `user` alone
 //
 // Nothing under `public` looks at who asks, so one answer serves every caller
@@ -10,10 +10,11 @@
 // signed-in user is `user`.
 //
 // The rows are the action service's own (TradeTables.hpp), read as they lie;
-// `trades` and `history` are read from the rows the index service keeps in
-// its index thread's database (TradeWire.hpp). Every list is a page of at
-// most 100 rows, walked in key order from a cursor: no query reads more rows
-// than it returns, plus one to know whether there are more.
+// `trades`, `candles` and `history` are read from the rows the index service
+// keeps in its index thread's database (TradeWire.hpp, TradeCandles.hpp).
+// Every list is a page of at most 100 rows, walked in key order from a
+// cursor: no query reads more rows than it returns, plus one to know whether
+// there are more.
 
 #include <psibase/Rpc.hpp>
 #include <psibase/dispatch.hpp>
@@ -23,6 +24,7 @@
 #include <psio/graphql/pql.hpp>
 #include <services/system/HttpServer.hpp>
 #include <services/user/Trade.hpp>
+#include <services/user/TradeCandles.hpp>
 #include <services/user/TradeChain.hpp>
 #include <services/user/TradeWire.hpp>
 
@@ -222,7 +224,7 @@ namespace UserService
             }
             psio::graphql::connection_builder<Node> out;
             out.reserve(limit);
-            char value[80];
+            char value[96];  // (the longest row read here: a candle, 89 bytes)
             bool more = false;
             for (;;)
             {
@@ -306,12 +308,36 @@ namespace UserService
                                                          t.fee,    t.poolBase, t.legs};
                                     });
          }
+         /// The candles of one series of a market, newest first: `interval`
+         /// is 60, 300, 3600 or 86400 seconds. A candle with no trade is not
+         /// there.
+         auto candles(std::uint32_t               market,
+                      std::uint32_t               interval,
+                      std::optional<std::int32_t> first,
+                      std::optional<std::string>  after) const
+             -> psio::graphql::result<psio::graphql::connection<Candle>>
+         {
+            const std::uint32_t series = Candles::seriesOf(interval);
+            if (series == Candles::series)
+               return psio::graphql::fail("bad interval");
+            return page<Candle>(indexed(), Index::candlesPrefix(market, series), 4, first, after,
+                                [](const std::uint8_t*, const char* value, std::uint32_t size)
+                                {
+                                   CandleRec c;
+                                   Wire::readCandle(value, size, c);
+                                   return Candle{c.start,      c.openQuote,  c.openBase,
+                                                 c.highQuote,  c.highBase,   c.lowQuote,
+                                                 c.lowBase,    c.closeQuote, c.closeBase,
+                                                 c.volumeBase, c.volumeQuote, c.trades};
+                                });
+         }
       };
       PSIO_REFLECT(Public,
                    method(markets, first, after),
                    method(market, id),
                    method(levels, market, side, first, after),
-                   method(trades, market, first, after))
+                   method(trades, market, first, after),
+                   method(candles, market, interval, first, after))
 
       // ── personal ────────────────────────────────────────────────────────
 

@@ -54,6 +54,7 @@ namespace
       std::vector<u64>  readers;
       unsigned          bit = 0;
       std::vector<char> data;
+      std::int64_t      time = 0;  // its block's: microseconds since 1970
    };
 
    template <typename T>
@@ -317,6 +318,39 @@ namespace
       }
       u64 holding(u32 token) { return outside(Trade::service, token); }
 
+      /// The time of the chain's head and of any block of it (read from
+      /// the block log: blockStore.hpp), in microseconds since 1970
+      std::int64_t headTime()
+      {
+         return t.kvGet<StatusRow>(StatusRow::db, statusKey())
+             .value()
+             .head.value()
+             .header.time.time_since_epoch()
+             .count();
+      }
+      std::int64_t timeOf(u32 blockNum)
+      {
+         const auto row = t.kvGetRaw(DbId::blockLog, psio::encode(psio::key{}, blockNum));
+         REQUIRE(!!row);
+         REQUIRE(row->size() > 5);
+         REQUIRE((*row)[0] == 1);
+         const u32 size = load<u32>(*row, 1);
+         REQUIRE(5 + std::size_t{size} <= row->size());
+         const auto header =
+             psio::from_pssz<BlockHeader>(std::span<const char>(row->data() + 5, size));
+         REQUIRE(header.blockNum == blockNum);
+         return header.time.time_since_epoch().count();
+      }
+      /// A block of this time is begun: what is pushed next is in it
+      void blockAt(std::int64_t time) { t.startBlock(BlockTime{MicroSeconds{time}}); }
+      /// ... of a time this many seconds after the head's
+      void later(std::int64_t seconds)
+      {
+         REQUIRE(seconds >= 2);
+         t.startBlock();
+         blockAt(headTime() + seconds * 1'000'000);
+      }
+
       std::string query(std::string_view text)
       {
          auto reply = t.post(Trade::service, "/graphql", GraphQLBody{text});
@@ -338,7 +372,10 @@ namespace
          std::vector<Seen> out;
          for (const auto& e : t.takeEvents())
             if (e.service == Trade::service)
+            {
                out.push_back(decode(e));
+               out.back().time = timeOf(e.blockNum);
+            }
          return out;
       }
       /// ... as text, in an order that does not matter (A10)
@@ -554,6 +591,69 @@ namespace
       }
    };
 
+   struct QCandle
+   {
+      u32 start     = 0;
+      u64 openQuote = 0, openBase = 0, highQuote = 0, highBase = 0, lowQuote = 0, lowBase = 0;
+      u64 closeQuote = 0, closeBase = 0, volumeBase = 0, volumeQuote = 0;
+      u32 trades = 0;
+      static constexpr const char* fields =
+          "start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase "
+          "volumeBase volumeQuote trades";
+      static QCandle read(const Json& n)
+      {
+         return {n32(n, "start"),      n64(n, "openQuote"), n64(n, "openBase"),   n64(n, "highQuote"),
+                 n64(n, "highBase"),   n64(n, "lowQuote"),  n64(n, "lowBase"),    n64(n, "closeQuote"),
+                 n64(n, "closeBase"),  n64(n, "volumeBase"), n64(n, "volumeQuote"), n32(n, "trades")};
+      }
+      std::string text() const
+      {
+         return std::format(
+             "candle {} open {} / {} high {} / {} low {} / {} close {} / {} volume {} / {} trades {}",
+             start, openQuote, openBase, highQuote, highBase, lowQuote, lowBase, closeQuote,
+             closeBase, volumeBase, volumeQuote, trades);
+      }
+   };
+
+   // Candles (amendment 11), as the tests have the rule: written from the
+   // text of the amendment, not taken from the service's header.
+   constexpr u32 intervals[] = {60, 300, 3'600, 86'400};
+
+   /// A trade of a block of this time enters the candles of one series of
+   /// its market, which lie the newest first
+   void enter(std::vector<QCandle>& rows, u32 interval, std::int64_t time, u64 base, u64 quote)
+   {
+      REQUIRE(time >= 0);
+      const u64 seconds = static_cast<u64>(time) / 1'000'000;
+      const u32 start   = static_cast<u32>(seconds - seconds % interval);
+      if (rows.empty() || rows.front().start != start)
+      {
+         REQUIRE((rows.empty() || rows.front().start < start));
+         rows.insert(rows.begin(),
+                     QCandle{start, quote, base, quote, base, quote, base, quote, base, base, quote, 1});
+         return;
+      }
+      QCandle& c = rows.front();
+      // a / b is above c / d where a * d is above c * b
+      if (u128{quote} * c.highBase > u128{c.highQuote} * base)
+      {
+         c.highQuote = quote;
+         c.highBase  = base;
+      }
+      if (u128{quote} * c.lowBase < u128{c.lowQuote} * base)
+      {
+         c.lowQuote = quote;
+         c.lowBase  = base;
+      }
+      c.closeQuote = quote;
+      c.closeBase  = base;
+      const u128 sumBase = u128{c.volumeBase} + base, sumQuote = u128{c.volumeQuote} + quote;
+      c.volumeBase  = sumBase > ~u64{0} ? ~u64{0} : static_cast<u64>(sumBase);
+      c.volumeQuote = sumQuote > ~u64{0} ? ~u64{0} : static_cast<u64>(sumQuote);
+      if (c.trades != ~u32{0})
+         ++c.trades;
+   }
+
    Json answer(const std::string& body)
    {
       INFO(body);
@@ -619,6 +719,7 @@ namespace
       std::map<u32, QMarket>                             market;  // `market(id)`
       std::map<std::pair<u32, u32>, std::vector<QLevel>> levels;  // by market and side
       std::map<u32, std::vector<QTrade>>                 trades;
+      std::map<std::pair<u32, u32>, std::vector<QCandle>> candles;  // by market and interval
       std::map<u64, Person>                              people;
    };
 
@@ -636,6 +737,9 @@ namespace
                 f, {}, "levels", std::format("market: {}, side: {}", mk.id, side), pageSize);
          w.trades[mk.id] =
              list<QTrade>(f, {}, "trades", std::format("market: {}", mk.id), pageSize);
+         for (u32 interval : intervals)
+            w.candles[{mk.id, interval}] = list<QCandle>(
+                f, {}, "candles", std::format("market: {}, interval: {}", mk.id, interval), pageSize);
       }
       for (auto a : {f.alice, f.bob, f.carol})
       {
@@ -678,6 +782,8 @@ namespace
          section(s, std::format("levels(market {}, side {})", key.first, key.second), rows);
       for (const auto& [id, rows] : w.trades)
          section(s, std::format("trades(market {})", id), rows);
+      for (const auto& [key, rows] : w.candles)
+         section(s, std::format("candles(market {}, interval {})", key.first, key.second), rows);
       for (const auto& [who, p] : w.people)
       {
          const std::string name = AccountNumber{who}.str();
@@ -769,6 +875,10 @@ namespace
                auto&      rows = w.trades[r.market];
                rows.insert(rows.begin(),
                            QTrade{r.market, r.side, r.base, r.quote, r.fee, r.poolBase, r.legs});
+               // ... and it enters the newest candle of each interval, or
+               // begins one (C3)
+               for (u32 interval : intervals)
+                  enter(w.candles[{r.market, interval}], interval, e.time, r.base, r.quote);
                break;
             }
             case EventBit::activity:
@@ -940,6 +1050,9 @@ namespace
          REQUIRE(s.count("markets"));
          REQUIRE(s.count("levels(market 1, side 1)"));
          REQUIRE(s.at("trades(market 1)").size() == 2);
+         for (u32 interval : intervals)
+            REQUIRE(s.at(std::format("candles(market 1, interval {})", interval)).size() == 1);
+         REQUIRE(page.w.candles[{1, 60}].at(0).trades == 2);
          REQUIRE(s.count("carol orders(market 1)"));
          REQUIRE(s.count("alice poolShares"));
          REQUIRE(s.count("bob history(market 0)"));
@@ -982,9 +1095,10 @@ namespace
       const u64 carolsRest = order;
       step("a claim of a generation closed with dust",
            [&] { REQUIRE(f.as(bob).claim(bobsBid).succeeded()); });
-      step("a buy from the level alone",
+      step("a buy from the level alone, minutes later",
            [&]
            {
+              f.later(400);
               const auto out = f.as(bob).take(1, buy, 300'000, std::nullopt, false).returnVal();
               REQUIRE(out.base == 300'000);
            });
@@ -1001,9 +1115,10 @@ namespace
       step("a bid at a price below one",
            [&] { order = f.as(bob).place(2, bid, 1000, -12, 500'000).returnVal(); });
       const u64 lowBid = order;
-      step("a sell that takes all of the bid",
+      step("a sell that takes all of the bid, hours later",
            [&]
            {
+              f.later(7'300);
               const auto out =
                   f.as(carol).take(2, sell, 100'000'000, Price{1000, -12}, false).returnVal();
               REQUIRE(out.order == 0);
@@ -1020,9 +1135,10 @@ namespace
       step("an ask at the bound",
            [&] { order = f.as(carol).place(2, ask, 1001, -12, 10'000'000).returnVal(); });
       const u64 nearlyTaken = order;
-      step("a buy of all but 100 of it",
+      step("a buy of all but 100 of it, a day later",
            [&]
            {
+              f.later(90'000);
               const auto out = f.as(bob).take(2, buy, 9'999'900, std::nullopt, false).returnVal();
               REQUIRE(out.base == 9'999'900);
            });
@@ -1067,6 +1183,41 @@ namespace
       step("a cancel in a level others are in",
            [&] { REQUIRE(f.as(carol).cancel(first).succeeded()); });
       step("leave, all but the least", [&] { REQUIRE(f.as(alice).leave(3, 1).succeeded()); });
+      step("a buy in the first market, days later",
+           [&]
+           {
+              f.later(200'000);
+              REQUIRE(f.as(bob).take(1, buy, 1'000, std::nullopt, false).returnVal().base == 1'000);
+           });
+      step("two takes of one block",
+           [&]
+           {
+              f.later(2);
+              REQUIRE(f.as(carol).take(1, sell, 2'000, std::nullopt, false).succeeded());
+              REQUIRE(f.as(bob).take(1, buy, 500, std::nullopt, false).succeeded());
+           });
+      {
+         // The candles the page made of the events were of more than one
+         // block, and of more than one minute, hour and day
+         auto&      c    = page.w.candles;
+         const auto many = [](const std::vector<QCandle>& rows)
+         { return std::any_of(rows.begin(), rows.end(), [](const QCandle& r) { return r.trades > 2; }); };
+         REQUIRE(c[{1, 60}].size() >= 3);
+         REQUIRE(c[{1, 300}].size() >= 3);
+         REQUIRE(c[{1, 86'400}].size() >= 2);
+         REQUIRE(c[{2, 3'600}].size() >= 2);
+         REQUIRE(c[{2, 86'400}].size() >= 2);
+         REQUIRE(many(c[{1, 86'400}]));
+         REQUIRE(c[{1, 60}].at(0).trades >= 2);
+         // ... and every trade is in one candle of each series
+         for (const auto& [key, rows] : c)
+         {
+            u64 count = 0;
+            for (const auto& r : rows)
+               count += r.trades;
+            CHECK(count == page.w.trades[key.first].size());
+         }
+      }
 
       // The same answers, however small the pages they are read in
       f.t.startBlock();
@@ -1581,6 +1732,11 @@ TEST_CASE("chain: a page is at most 100 rows, and pages follow one another", "[c
    // A side there is not has no levels
    CHECK(list<QLevel>(f, {}, "levels", "market: 1, side: 2").empty());
    CHECK(list<QLevel>(f, {}, "levels", "market: 7, side: 1").empty());
+   // A market nobody took in has no candles, and neither has no market
+   for (u32 interval : intervals)
+      for (u32 market : {1u, 7u, 0u})
+         CHECK(list<QCandle>(f, {}, "candles", std::format("market: {}, interval: {}", market, interval))
+                   .empty());
    CHECK(contains(f.query("{ public { market(id: 7) { id } } }"), "null"));
 
    // Pages of seven say the same as pages of a hundred
@@ -1783,6 +1939,24 @@ namespace
    {
       return transactor<TradeProbe>{f.alice, service}.request(gas, account.value, market, trade);
    }
+   /// ... with a trade of this base and this quote
+   Action priced_(Fixture& f, AccountNumber service, u64 gas, AccountNumber account, u32 market, u64 base,
+                  u64 quote)
+   {
+      return transactor<TradeProbe>{f.alice, service}.priced(gas, account.value, market, base, quote);
+   }
+   std::vector<QCandle> candlesOf(Fixture& f, u32 market, u32 interval, int pageSize = 100)
+   {
+      return list<QCandle>(f, {}, "candles", std::format("market: {}, interval: {}", market, interval),
+                           pageSize);
+   }
+   std::vector<std::string> texts(const std::vector<QCandle>& rows)
+   {
+      std::vector<std::string> out;
+      for (const auto& r : rows)
+         out.push_back(r.text());
+      return out;
+   }
 }  // namespace
 
 TEST_CASE("chain: the index service keeps nothing that trade did not ask for", "[chain][senders]")
@@ -1814,10 +1988,332 @@ TEST_CASE("chain: the index service keeps nothing that trade did not ask for", "
    REQUIRE(f.as(f.alice).take(1, buy, 1'000, std::nullopt, false).succeeded());
    f.t.startBlock();
    f.t.startBlock();
-   const auto after = sections(look(f));
+   const World now   = look(f);
+   const auto  after = sections(now);
    CHECK(after.at("trades(market 1)").size() == 2);
    CHECK(after.at("alice history(market 1)").size() == 3);
    CHECK(after.count("bob history(market 1)") == 0);
+   // ... and the candles are of trade's two takes, at the pool's price
+   for (u32 interval : intervals)
+   {
+      u64 kept = 0;
+      for (const auto& c : now.candles.at({1, interval}))
+      {
+         kept += c.trades;
+         CHECK(c.lowQuote > c.lowBase * 50);
+      }
+      CHECK(kept == 2);
+   }
+}
+
+// ── candles (amendment 11) ────────────────────────────────────────────────
+
+namespace
+{
+   /// The one error of a reply
+   std::string errorOf(const std::string& body)
+   {
+      INFO(body);
+      const Json  doc    = psio::from_ijson<Json>(body);
+      const Json* errors = doc.find("errors");
+      REQUIRE(errors);
+      const auto* all = errors->as_array();
+      REQUIRE((all && all->size() == 1));
+      const auto* message = member(all->at(0), "message").as_string();
+      REQUIRE(message);
+      return *message;
+   }
+}  // namespace
+
+// The stand-in is installed as `trade`: the tests say what was traded, in
+// which block and of what time, and the candles are worked out by hand.
+TEST_CASE("chain: the candles of trades, block by block", "[chain][candles]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   Fixture            f{false, probe};
+   const std::int64_t usec = 1'000'000;
+   // A day that has not begun: every time below is in seconds from it
+   const std::int64_t day   = (f.headTime() / usec / 86'400 + 2) * 86'400;
+   u64                nonce = 0;
+   const auto         trade = [&](u32 market, u64 base, u64 quote)
+   { return priced_(f, Trade::service, 1'000'000, f.alice, market, base, quote); };
+   const auto push = [&](std::vector<Action> actions)
+   {
+      // (no two transactions are the same)
+      actions.push_back(transactor<TradeProbe>{f.alice, Trade::service}.idle(++nonce, 0, 0, false));
+      REQUIRE(show(false, f.t.pushTransaction(f.t.makeTransaction(std::move(actions)))) == "");
+   };
+   const auto at = [&](std::int64_t seconds, std::int64_t micro = 0)
+   { f.blockAt((day + seconds) * usec + micro); };
+   const auto candle = [&](std::int64_t start, u64 oq, u64 ob, u64 hq, u64 hb, u64 lq, u64 lb, u64 cq,
+                           u64 cb, u64 vb, u64 vq, u32 n)
+   { return QCandle{static_cast<u32>(day + start), oq, ob, hq, hb, lq, lb, cq, cb, vb, vq, n}.text(); };
+   /// A candle of one trade
+   const auto one = [&](std::int64_t start, u64 base, u64 quote)
+   { return candle(start, quote, base, quote, base, quote, base, quote, base, base, quote, 1); };
+   const auto read = [&](u32 market, u32 interval) { return texts(candlesOf(f, market, interval)); };
+   using Lines     = std::vector<std::string>;
+
+   // 00:59:00, one block: two transactions, and among the trades of the
+   // first market one of the second. Prices 2, 3, 3, 1, 1, 2.5: the high
+   // and the low are of the earlier of two equal prices.
+   at(3'540);
+   push({trade(1, 100, 200), trade(2, 1, 1'000), trade(1, 3, 9)});
+   push({trade(1, 2, 6), trade(1, 7, 7), trade(1, 5, 5), trade(1, 4, 10)});
+   // The last microsecond of that minute, of its five minutes and its hour
+   at(3'599, 999'999);
+   push({trade(1, 1, 10)});
+   // ... and the first of the next. (The tester's own transaction of a
+   // block is the same for two times that round up to one second, so no
+   // block of 01:00:00 itself can follow: a day begins on its second
+   // below.)
+   at(3'600, 1);
+   push({trade(1, 10, 1), trade(2, 2, 1'000)});
+   REQUIRE(f.timeOf(f.t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum) ==
+           (day + 3'599) * usec + 999'999);
+   f.t.startBlock();
+   f.t.startBlock();
+   {
+      const auto seven = [&](std::int64_t start) { return candle(start, 200, 100, 10, 1, 7, 7, 10, 1, 122, 247, 7); };
+      CHECK(read(1, 60) == Lines{one(3'600, 10, 1), seven(3'540)});
+      CHECK(read(1, 300) == Lines{one(3'600, 10, 1), seven(3'300)});
+      CHECK(read(1, 3'600) == Lines{one(3'600, 10, 1), seven(0)});
+      CHECK(read(1, 86'400) == Lines{candle(0, 200, 100, 10, 1, 1, 10, 1, 10, 132, 248, 8)});
+      CHECK(read(2, 60) == Lines{one(3'600, 2, 1'000), one(3'540, 1, 1'000)});
+      CHECK(read(2, 300) == Lines{one(3'600, 2, 1'000), one(3'300, 1, 1'000)});
+      CHECK(read(2, 3'600) == Lines{one(3'600, 2, 1'000), one(0, 1, 1'000)});
+      CHECK(read(2, 86'400) == Lines{candle(0, 1'000, 1, 1'000, 1, 1'000, 2, 1'000, 2, 3, 2'000, 2)});
+   }
+   // Later in that hour: its candle and the day's are brought up to date
+   // where they are. Then the last second of the next day, and the first
+   // of the day after: the minutes, hours and the day between have none.
+   at(7'000);
+   push({trade(1, 6, 12)});
+   at(2 * 86'400 - 1);
+   push({trade(1, 8, 8)});
+   at(2 * 86'400);
+   push({trade(1, 9, 18)});
+   // A request without a trade is in no candle
+   push({ask_(f, Trade::service, 1'000'000, f.alice, 4, false)});
+   f.t.startBlock();
+   f.t.startBlock();
+   {
+      const auto seven = [&](std::int64_t start) { return candle(start, 200, 100, 10, 1, 7, 7, 10, 1, 122, 247, 7); };
+      CHECK(read(1, 60) == Lines{one(172'800, 9, 18), one(172'740, 8, 8), one(6'960, 6, 12), one(3'600, 10, 1),
+                                 seven(3'540)});
+      CHECK(read(1, 300) == Lines{one(172'800, 9, 18), one(172'500, 8, 8), one(6'900, 6, 12), one(3'600, 10, 1),
+                                  seven(3'300)});
+      CHECK(read(1, 3'600) == Lines{one(172'800, 9, 18), one(169'200, 8, 8),
+                                    candle(3'600, 1, 10, 12, 6, 1, 10, 12, 6, 16, 13, 2), seven(0)});
+      CHECK(read(1, 86'400) == Lines{one(172'800, 9, 18), one(86'400, 8, 8),
+                                     candle(0, 200, 100, 10, 1, 1, 10, 12, 6, 138, 260, 9)});
+      CHECK(read(2, 86'400) == Lines{candle(0, 1'000, 1, 1'000, 1, 1'000, 2, 1'000, 2, 3, 2'000, 2)});
+      for (u32 interval : intervals)
+      {
+         CHECK(read(4, interval).empty());
+         CHECK(read(77, interval).empty());
+      }
+      CHECK(list<QHistory>(f, f.alice, "history", "market: 4").size() == 1);
+   }
+
+   // Prices that only the whole products tell apart: (2^62 + 1) / 2^62 is
+   // below 2^62 / (2^62 - 1) by one part in 2^124. In one order, and a
+   // minute later in the other; then amounts that fill the volumes.
+   const u64 q = u64{1} << 62, most = ~u64{0};
+   at(3 * 86'400);
+   push({trade(3, q, q + 1), trade(3, q - 1, q)});
+   at(3 * 86'400 + 60);
+   push({trade(3, q - 1, q), trade(3, q, q + 1)});
+   at(3 * 86'400 + 120);
+   push({trade(3, most, 1)});
+   f.t.startBlock();
+   f.t.startBlock();
+   CHECK(read(3, 60) == Lines{one(259'320, most, 1),
+                              candle(259'260, q, q - 1, q, q - 1, q + 1, q, q + 1, q, 2 * q - 1, 2 * q + 1, 2),
+                              candle(259'200, q + 1, q, q, q - 1, q + 1, q, q, q - 1, 2 * q - 1, 2 * q + 1, 2)});
+   CHECK(read(3, 86'400) == Lines{candle(259'200, q + 1, q, q, q - 1, 1, most, 1, most, most, most, 5)});
+}
+
+TEST_CASE("chain: candles in pages, and what is no interval", "[chain][candles][pages]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   Fixture            f{false, probe};
+   const std::int64_t usec = 1'000'000;
+   const std::int64_t day  = (f.headTime() / usec / 86'400 + 2) * 86'400;
+   // 103 minutes from the beginning of a day, a trade in each
+   for (u32 i = 0; i < 103; ++i)
+   {
+      f.blockAt((day + 60 * i) * usec);
+      REQUIRE(show(false, f.t.pushTransaction(f.t.makeTransaction(
+                              {priced_(f, Trade::service, 1'000'000, f.alice, 9, 1 + i, 1'000)}))) == "");
+   }
+   f.t.startBlock();
+   f.t.startBlock();
+   const auto minutes = candlesOf(f, 9, 60);
+   REQUIRE(minutes.size() == 103);
+   for (u32 i = 0; i < 103; ++i)
+   {
+      // the newest first
+      CHECK(minutes[i].start == day + 60 * (102 - i));
+      CHECK(minutes[i].volumeBase == 103 - i);
+      CHECK(minutes[i].trades == 1);
+   }
+   const auto fives = candlesOf(f, 9, 300);
+   REQUIRE(fives.size() == 21);
+   CHECK((fives[0].start == day + 6'000 && fives[0].trades == 3 && fives[0].volumeBase == 101 + 102 + 103));
+   for (u32 i = 1; i < 21; ++i)
+      CHECK((fives[i].start == day + 300 * (20 - i) && fives[i].trades == 5));
+   const auto hours = candlesOf(f, 9, 3'600);
+   REQUIRE(hours.size() == 2);
+   CHECK((hours[0].start == day + 3'600 && hours[0].trades == 43 && hours[1].start == day && hours[1].trades == 60));
+   CHECK(texts(candlesOf(f, 9, 86'400)) ==
+         std::vector<std::string>{
+             QCandle{static_cast<u32>(day), 1'000, 1, 1'000, 1, 1'000, 103, 1'000, 103, 5'356, 103'000, 103}.text()});
+   // Pages of seven say the same as pages of a hundred
+   for (u32 interval : intervals)
+      CHECK(texts(candlesOf(f, 9, interval, 7)) == texts(candlesOf(f, 9, interval)));
+
+   const auto count = [&](u32 interval, std::string_view args) -> std::pair<std::size_t, bool>
+   {
+      const Json doc = answer(f.query(std::format(
+          "{{ public {{ candles(market: 9, interval: {}{}) {{ edges {{ cursor }} pageInfo {{ hasNextPage }} }} }} }}",
+          interval, args)));
+      const Json& conn = member(member(member(doc, "data"), "public"), "candles");
+      return {member(conn, "edges").as_array()->size(), flag(member(conn, "pageInfo"), "hasNextPage")};
+   };
+   CHECK(count(60, "") == std::pair{std::size_t{100}, true});
+   CHECK(count(60, ", first: 1000") == std::pair{std::size_t{100}, true});
+   CHECK(count(60, ", first: 103") == std::pair{std::size_t{100}, true});
+   CHECK(count(60, ", first: 0") == std::pair{std::size_t{0}, true});
+   CHECK(count(60, ", first: 5") == std::pair{std::size_t{5}, true});
+   CHECK(count(300, "") == std::pair{std::size_t{21}, false});
+   CHECK(count(3'600, ", first: 2") == std::pair{std::size_t{2}, false});
+   CHECK(count(3'600, ", first: 1") == std::pair{std::size_t{1}, true});
+   CHECK(count(86'400, "") == std::pair{std::size_t{1}, false});
+   // What is not a page is an error
+   for (std::string_view args : {", first: -1", ", after: \"zz\"", ", after: \"00\""})
+   {
+      const auto reply = f.query(std::format(
+          "{{ public {{ candles(market: 9, interval: 60{}) {{ edges {{ cursor }} }} }} }}", args));
+      INFO(reply);
+      CHECK(contains(reply, "errors"));
+   }
+   // ... and what is none of the four intervals is refused in these words
+   for (std::string_view interval : {"0", "1", "59", "61", "120", "299", "301", "3599", "3601", "86399", "86401",
+                                     "604800", "4294967295"})
+   {
+      INFO("interval " << interval);
+      CHECK(errorOf(f.query(std::format(
+                "{{ public {{ candles(market: 9, interval: {}) {{ edges {{ node {{ start }} }} }} }} }}",
+                interval))) == "bad interval");
+      CHECK(errorOf(f.query(std::format(
+                "{{ public {{ candles(market: 9, interval: {}, first: 0) {{ pageInfo {{ hasNextPage }} }} }} }}",
+                interval))) == "bad interval");
+   }
+}
+
+// The rule as the tests have it (`enter`), against the index service: blocks
+// seconds, minutes, hours and days apart, some at a time that is no whole
+// second, each of a few transactions of a few trades in three markets, of
+// amounts small, large, and next to one another.
+TEST_CASE("chain: the candles of many trades are the rule's", "[chain][candles]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   Fixture    f{false, probe};
+   u64        state = 20261212;
+   const auto next  = [&]
+   {
+      state += 0x9e3779b97f4a7c15ull;
+      u64 z = state;
+      z     = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+      z     = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+      return z ^ (z >> 31);
+   };
+   const u64  most   = ~u64{0};
+   const auto amount = [&]() -> u64
+   {
+      switch (next() % 8)
+      {
+         case 0:
+            return next() % 4;
+         case 1:
+            return 1 + next() % 20;
+         case 2:
+            return 1'000 * (1 + next() % 5);
+         case 3:
+            return (u64{1} << 62) - 1 + next() % 3;
+         case 4:
+            return most - next() % 2;
+         case 5:
+            return u64{1} << (next() % 64);
+         default:
+            return next();
+      }
+   };
+   static constexpr std::int64_t gaps[] = {1,   1,   3,     7,     59,     60,     61,
+                                           299, 300, 3'000, 3'601, 50'000, 86'400, 200'000};
+   std::map<std::pair<u32, u32>, std::vector<QCandle>> want;
+   std::int64_t now   = (f.headTime() / 60'000'000 + 2) * 60'000'000;
+   u64          nonce = 0;
+   unsigned     trades = 0;
+   for (int block = 0; block < 160; ++block)
+   {
+      // (A time that is no whole second only after three seconds or more:
+      // the tester's own transaction of a block is the same for two times
+      // that round up to one second.)
+      const std::int64_t gap = gaps[next() % std::size(gaps)];
+      if (gap == 1)
+         now += 1'000'000;
+      else
+         now = (now / 1'000'000 + gap) * 1'000'000 +
+               (next() % 3 == 0 ? static_cast<std::int64_t>(next() % 1'000'000) : 0);
+      f.blockAt(now);
+      for (u64 tx = 1 + next() % 3; tx-- > 0;)
+      {
+         std::vector<Action> actions;
+         for (u64 n = 1 + next() % 4; n-- > 0;)
+         {
+            const u32 market = 11 + static_cast<u32>(next() % 3);
+            const u64 base = amount(), quote = amount();
+            actions.push_back(priced_(f, Trade::service, 1'000'000, f.alice, market, base, quote));
+            for (u32 interval : intervals)
+               enter(want[{market, interval}], interval, now, base, quote);
+            ++trades;
+         }
+         actions.push_back(transactor<TradeProbe>{f.alice, Trade::service}.idle(++nonce, 0, 0, false));
+         REQUIRE(show(false, f.t.pushTransaction(f.t.makeTransaction(std::move(actions)))) == "");
+      }
+   }
+   REQUIRE(f.timeOf(f.t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().head.value().header.blockNum) < now);
+   f.t.startBlock();
+   f.t.startBlock();
+   REQUIRE(want.size() == 12);
+   std::size_t rows = 0, busy = 0;
+   for (const auto& [key, model] : want)
+   {
+      INFO("market " << key.first << ", interval " << key.second);
+      CHECK(texts(candlesOf(f, key.first, key.second)) == texts(model));
+      if (key.second == 300)
+         CHECK(texts(candlesOf(f, key.first, key.second, 7)) == texts(model));
+      rows += model.size();
+      for (const auto& c : model)
+         busy += c.trades > 1;
+   }
+   std::printf("candles: %u trades in 160 blocks: %zu candles, %zu of them of more than one trade\n", trades, rows,
+               busy);
+   CHECK(busy >= 100);
 }
 
 TEST_CASE("chain: what an index request needs, and what trade states", "[chain][gas]")
@@ -1830,15 +2326,47 @@ TEST_CASE("chain: what an index request needs, and what trade states", "[chain][
    // The stand-in is installed as `trade`, so what it asks for is kept
    Fixture f{false, probe};
    u32     market = 1000;
+   // What a trade finds of its four candles: none of them, or all four,
+   // and it is their new high, their new low, neither, or the amounts
+   // that fill the volumes
+   enum Into
+   {
+      fresh,
+      high,
+      low,
+      within,
+      full
+   };
+   const u64 most = ~u64{0};
    // Whether a request that states this much is indexed. `first`: it is
    // the first of its block, which opens the rows
-   const auto indexed = [&](u64 gas, bool trade, bool first)
+   const auto indexed = [&](u64 gas, bool trade, bool first, Into into)
    {
       ++market;
+      // The trade before it, that makes the candles: of the same block, or
+      // of the block before in the same minute
+      const bool          before = trade && into != fresh;
+      const u64           b0     = into == full ? most : 10, q0 = into == full ? most : 20;
       std::vector<Action> actions;
-      if (!first)
+      if (before)
+      {
+         f.t.startBlock();
+         f.blockAt((f.headTime() / 60'000'000 + 2) * 60'000'000);
+         actions.push_back(priced_(f, Trade::service, 1'000'000, f.bob, market, b0, q0));
+         if (first)
+         {
+            REQUIRE(show(false, f.t.pushTransaction(f.t.makeTransaction(std::move(actions)))) == "");
+            actions.clear();
+            f.t.startBlock();
+         }
+      }
+      else if (!first)
          actions.push_back(ask_(f, Trade::service, 1'000'000, f.bob, market, false));
-      actions.push_back(ask_(f, Trade::service, gas, f.alice, market, trade));
+      if (!trade)
+         actions.push_back(ask_(f, Trade::service, gas, f.alice, market, false));
+      else
+         actions.push_back(priced_(f, Trade::service, gas, f.alice, market, b0,
+                                   into == high ? 30 : into == low ? 10 : q0));
       if (f.t.pushTransaction(f.t.makeTransaction(std::move(actions))).error)
          return false;
       f.t.startBlock();
@@ -1847,26 +2375,46 @@ TEST_CASE("chain: what an index request needs, and what trade states", "[chain][
       const auto history = list<QHistory>(f, f.alice, "history", arg);
       const auto trades  = list<QTrade>(f, {}, "trades", arg);
       REQUIRE(history.size() <= 1);
-      REQUIRE(trades.size() == (trade ? history.size() : 0));
+      REQUIRE(trades.size() == (trade ? history.size() : 0) + before);
+      // All of a request is kept or none of it: the candles are of the
+      // trades that are kept
+      for (u32 interval : intervals)
+      {
+         const auto candles = candlesOf(f, market, interval);
+         REQUIRE(candles.size() == (trades.empty() ? 0 : 1));
+         if (!candles.empty())
+            REQUIRE(candles[0].trades == trades.size());
+      }
       return history.size() == 1;
    };
-   const auto least = [&](bool trade, bool first)
+   const auto least = [&](bool trade, bool first, Into into = fresh)
    {
       u64 no = 0, yes = 200'000;
-      REQUIRE(indexed(yes, trade, first));
+      REQUIRE(indexed(yes, trade, first, into));
       while (yes - no > 1)
       {
          const u64 mid = no + (yes - no) / 2;
-         (indexed(mid, trade, first) ? yes : no) = mid;
+         (indexed(mid, trade, first, into) ? yes : no) = mid;
       }
       return yes;
    };
    const u64 plain = least(false, false), plainFirst = least(false, true);
-   const u64 traded = least(true, false), tradedFirst = least(true, true);
-   std::printf("index gas: an activity %llu (the first of a block %llu); with a trade %llu (%llu); stated %llu and %llu\n",
+   std::printf("index gas: an activity %llu (the first of a block %llu); stated %llu\n",
                static_cast<unsigned long long>(plain), static_cast<unsigned long long>(plainFirst),
+               static_cast<unsigned long long>(Index::gas));
+   u64 traded = 0, tradedFirst = 0;
+   for (auto [into, name] : {std::pair{fresh, "new candles"}, std::pair{high, "a new high"},
+                             std::pair{low, "a new low"}, std::pair{within, "neither"},
+                             std::pair{full, "full volumes"}})
+   {
+      const u64 later = least(true, false, into), opening = least(true, true, into);
+      std::printf("index gas: with a trade, %-12s %llu (the first of a block %llu)\n", name,
+                  static_cast<unsigned long long>(later), static_cast<unsigned long long>(opening));
+      traded      = std::max(traded, later);
+      tradedFirst = std::max(tradedFirst, opening);
+   }
+   std::printf("index gas: with a trade, the most %llu (%llu); stated %llu\n",
                static_cast<unsigned long long>(traded), static_cast<unsigned long long>(tradedFirst),
-               static_cast<unsigned long long>(Index::gas),
                static_cast<unsigned long long>(Index::gasWithTrade));
    // What trade states is enough for the first of a block, and not much more
    CHECK(plainFirst <= Index::gas);
@@ -2124,6 +2672,8 @@ TEST_CASE("bench: what a query costs", "[.qbench]")
    {
       REQUIRE(f.as(alice).place(1, ask, static_cast<std::uint16_t>(820 + i), -3, 1'000'000).succeeded());
       REQUIRE(f.as(alice).place(1, bid, static_cast<std::uint16_t>(780 - i), -3, 100'000'000).succeeded());
+      // (a minute apart: 110 candles of a minute)
+      f.later(60);
       REQUIRE(f.as(bob).take(1, i % 2 ? buy : sell, 1'000, std::nullopt, false).succeeded());
    }
    f.t.startBlock();
@@ -2173,6 +2723,8 @@ TEST_CASE("bench: what a query costs", "[.qbench]")
            pub(std::format("levels(market: 1, side: 1, first: {})", n) + conn(QLevel::fields)));
       time(tag("trades").c_str(), {},
            pub(std::format("trades(market: 1, first: {})", n) + conn(QTrade::fields)));
+      time(tag("candles").c_str(), {},
+           pub(std::format("candles(market: 1, interval: 60, first: {})", n) + conn(QCandle::fields)));
       time(tag("balances").c_str(), alice, me(std::format("balances(first: {})", n) + conn(QBalance::fields)));
       time(tag("orders").c_str(), alice,
            me(std::format("orders(market: 1, first: {})", n) + conn(QOrder::fields)));
@@ -2195,7 +2747,11 @@ TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
    Fixture    f{false, probe};
    u32        market = 5000;
    const int  txs    = 20;
-   const auto finish = [&](int each, bool trade)
+   // `same`: every request is of one market (and of an account of its
+   // own), so all but the first trade of a minute find their four candles;
+   // otherwise each is of a market of its own and makes four
+   u64        who    = 1'000'000;
+   const auto finish = [&](int each, bool trade, bool same = false)
    {
       std::vector<long long> ns;
       for (int rep = 0; rep < 40; ++rep)
@@ -2204,8 +2760,8 @@ TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
          {
             std::vector<Action> actions;
             for (int j = 0; j < each; ++j)
-               actions.push_back(ask_(f, Trade::service, trade ? Index::gasWithTrade : Index::gas, f.alice,
-                                      ++market, trade));
+               actions.push_back(ask_(f, Trade::service, trade ? Index::gasWithTrade : Index::gas,
+                                      same ? AccountNumber{++who} : f.alice, same ? 4'999 : ++market, trade));
             REQUIRE(!f.t.pushTransaction(f.t.makeTransaction(std::move(actions))).error);
          }
          const auto t0 = std::chrono::steady_clock::now();
@@ -2238,9 +2794,12 @@ TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
    {
       const long long one = finish(1, false), many = finish(21, false);
       const long long oneT = finish(1, true), manyT = finish(21, true);
+      const long long oneS = finish(1, true, true), manyS = finish(21, true, true);
       std::printf("ibench finishing a block of %d transactions: 1 request each %lld ns, 21 each %lld ns: %lld ns a "
-                  "request; with a trade %lld and %lld: %lld ns a request\n",
-                  txs, one, many, (many - one) / (20 * txs), oneT, manyT, (manyT - oneT) / (20 * txs));
+                  "request; with a trade %lld and %lld: %lld ns a request; with a trade into candles that are there "
+                  "%lld and %lld: %lld ns a request\n",
+                  txs, one, many, (many - one) / (20 * txs), oneT, manyT, (manyT - oneT) / (20 * txs), oneS, manyS,
+                  (manyS - oneS) / (20 * txs));
    }
    // every one of them was kept
    f.t.startBlock();
@@ -2312,6 +2871,9 @@ TEST_CASE("chain: every query answers by pql what it answers as text", "[chain][
          same({}, std::format("levels(market: {}, side: 0, {})", market, page) + conn(QLevel::fields));
          same({}, std::format("levels(market: {}, side: 1, {})", market, page) + conn(QLevel::fields));
          same({}, std::format("trades(market: {}, {})", market, page) + conn(QTrade::fields));
+         for (u32 interval : intervals)
+            same({}, std::format("candles(market: {}, interval: {}, {})", market, interval, page) +
+                         conn(QCandle::fields));
       }
       for (auto user : {f.alice, f.bob, f.carol})
       {
@@ -2326,6 +2888,17 @@ TEST_CASE("chain: every query answers by pql what it answers as text", "[chain][
    }
    std::printf("pql: %u rows read both ways; %u answers differ in how a number is written\n", rows, wide);
    CHECK(rows >= 50);
+   // What is no interval is refused in the same words both ways
+   {
+      const std::string bad =
+          "{ public { candles(market: 1, interval: 61, first: 5)" + conn(QCandle::fields) + " } }";
+      const auto        a = f.query(bad), b = pql.ask({}, bad);
+      INFO(a);
+      INFO(b);
+      CHECK(contains(a, "bad interval"));
+      CHECK(contains(b, "bad interval"));
+      CHECK(!contains(b, "\"start\""));
+   }
    // Another account's, and nobody's: refused both ways
    const std::string hers = std::format("{{ me(user: \"alice\") {{ balances(first: 5){} }} }}", conn(QBalance::fields));
    for (std::optional<AccountNumber> who : {std::optional<AccountNumber>{f.bob}, std::optional<AccountNumber>{}})

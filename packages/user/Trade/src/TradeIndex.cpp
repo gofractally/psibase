@@ -3,7 +3,10 @@
 // answer from. The node gives it one action, `index`, for every request
 // `trade` made (TradeWire.hpp, "the index service"): the account's activity
 // and, for a take that traded, the trade. Each is stored as it came, the
-// packed record, under a key that puts the newest first.
+// packed record, under a key that puts the newest first. A trade also enters
+// the candle of its block's time in each of the four series the query
+// `candles` answers from (TradeCandles.hpp): one row a candle, read, brought
+// up to date and written back.
 //
 // It is an ordinary service: no flag, no privilege. Anybody may make a
 // request that names it, so it looks at who made the request and keeps
@@ -15,6 +18,7 @@
 
 #include <psibase/AccountNumber.hpp>
 #include <psibase/api.hpp>
+#include <services/user/TradeCandles.hpp>
 #include <services/user/TradeChain.hpp>
 #include <services/user/TradeWire.hpp>
 
@@ -109,9 +113,31 @@ extern "C" void called(psibase::AccountNumber receiver, psibase::AccountNumber s
    psibase::raw::kvPut(rows, reinterpret_cast<const char*>(hk.b), hk.n, value, Wire::activitySize);
    if (n == Index::requestWithTrade)
    {
-      const Key tk = Index::tradesKey(a.market, block, request);
-      psibase::raw::kvPut(rows, reinterpret_cast<const char*>(tk.b), tk.n, value + Wire::activitySize,
-                          Wire::tradedSize);
+      const char* traded = value + Wire::activitySize;
+      const Key   tk     = Index::tradesKey(a.market, block, request);
+      psibase::raw::kvPut(rows, reinterpret_cast<const char*>(tk.b), tk.n, traded, Wire::tradedSize);
+
+      // The candles the trade is in: of the block's time, which the node
+      // gives with the request
+      const std::uint64_t base  = load<std::uint64_t>(traded + Wire::tradedBaseAt);
+      const std::uint64_t quote = load<std::uint64_t>(traded + Wire::tradedQuoteAt);
+      const std::int64_t  time  = load<std::int64_t>(action + Index::blockTimeAt);
+      for (std::uint32_t s = 0; s < Candles::series; ++s)
+      {
+         const std::uint32_t start = Candles::startOf(time, Candles::intervals[s]);
+         const Key           ck    = Index::candleKey(a.market, s, start);
+         const char*         key   = reinterpret_cast<const char*>(ck.b);
+         char                row[Wire::candleSize];
+         CandleRec           c;
+         if (psibase::raw::kvGet(rows, key, ck.n) == Wire::candleSize &&
+             psibase::raw::getResult(row, sizeof(row), 0) == Wire::candleSize &&
+             Wire::readCandle(row, Wire::candleSize, c))
+            Candles::fold(c, base, quote);
+         else
+            c = Candles::opened(start, base, quote);
+         Wire::candle(row, c);
+         psibase::raw::kvPut(rows, key, ck.n, row, Wire::candleSize);
+      }
    }
 }
 
