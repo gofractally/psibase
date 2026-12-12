@@ -64,6 +64,12 @@ pub const HOST_FUNCTIONS: &[HostFunction] = &[
     env("socketSetFlags", &[I32, I32, I32], &[I32]),
     env("readFile", &[I32, I32], &[I32]),
     env("emitEvent", &[I32, I32, I32], &[]),
+    // Every service, in every kind of run.
+    env("sha256", &[I32, I32, I32], &[]),
+    // Index threads (`psinode-native/INDEX-THREADS.md`).
+    env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
+    env("indexSetRoot", &[I32, I32], &[]),
+    env("indexGasStated", &[], &[I64]),
 ];
 
 /// `PSIBASE_LOCAL_HOST_FUNCTIONS`: what a node-local service may import in
@@ -77,21 +83,6 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("socketSubscribe", &[I32, I32, I32], &[I32]),
     env("eventsRegion", &[I32, I32], &[I32]),
     env("eventsWait", &[I32, I32, I32], &[I32]),
-];
-
-/// The host functions of the index threads prototype
-/// (`psinode-native/INDEX-THREADS.md`): what a service on chain may import
-/// besides [`HOST_FUNCTIONS`]. A consensus rule the C++ node does not have
-/// yet, so it is a table of its own, after the two the C++ derives: their
-/// order, and the recorded C++ tables, are as they were.
-pub const INDEX_HOST_FUNCTIONS: &[HostFunction] = &[
-    env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
-    env("indexSetRoot", &[I32, I32], &[]),
-    env("indexGasStated", &[], &[I64]),
-    // Not of index threads only: every service, in every kind of run
-    // (the owner, 2026-12-09: "sha256 host call for all contexts is
-    // approved"). Here because the C++ node does not have it yet.
-    env("sha256", &[I32, I32, I32], &[]),
 ];
 
 /// The functions the node calls a service through, as the module exports
@@ -124,10 +115,7 @@ pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<()
             function.module.as_bytes() == import.module && function.name.as_bytes() == import.field
         };
         // The last entry of that name, as the C++ loop leaves it.
-        let mut found = HOST_FUNCTIONS
-            .iter()
-            .chain(INDEX_HOST_FUNCTIONS)
-            .rfind(matches);
+        let mut found = HOST_FUNCTIONS.iter().rfind(matches);
         if found.is_none() && allow_local {
             found = LOCAL_HOST_FUNCTIONS.iter().rfind(matches);
         }

@@ -78,7 +78,8 @@ pub fn update(account: AccountNumber, f: impl FnOnce(&mut DiskAccountRow)) {
 
 /// Writes the account's row if it differs from what the database has.
 ///
-/// [DB WRITE] A new row is 256 billed bytes, once per account. With
+/// [DB WRITE] A new row is 206 billed bytes (a key of 19 bytes and a value
+/// of 110: 129 + 12 + 129 * 129 / 256), once per account. With
 /// `system`, a new row is bracketed as the system's own
 /// (`Transact::systemWrite`): for a write inside a user's action. At
 /// settlement everything is the system's already.

@@ -403,7 +403,7 @@ const draw = () => {
     document.body.dataset.signed = who ? "in" : "out";
     document.body.dataset.view = active ? "app" : "desktop";
     document.body.dataset.device = who && apart !== undefined ? "apart" : "";
-    pwa.seen({ who, active, welcome: !!desk.welcome, network: networkLabel() });
+    pwa.seen({ who, active, network: networkLabel() });
     drawTop();
     drawPanels();
 
@@ -749,6 +749,8 @@ const stepWelcome = () => {
     const step = welcomeStep();
     if (step) return show(step.app, step.path, true);
     endWelcome();
+    // (Where the welcome ends: the invitation to install is there, once. pwa.ts.)
+    pwa.welcomed();
     drawDesktop();
     showDesktop(true);
 };
@@ -1186,6 +1188,8 @@ const mePanel = (): (Node | string)[] => {
             appearanceRow(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "net-all" }, el("div", {}, "Favourite apps", el("small", {}, "Which apps the network's button lists first"))),
+            // (The web, the installed app, the program: what each gives and whose word each takes. A document of its own: ways.ts.)
+            el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the app: what each gives"))),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
         ];

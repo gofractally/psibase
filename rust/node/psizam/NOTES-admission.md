@@ -244,7 +244,7 @@ Admission's code writer (`writer.rs`; PP:734-915):
 
 | Rule | Source |
 |---|---|
-| every import is `env.<name>` of `PSIBASE_NATIVE_HOST_FUNCTIONS` (29 functions) with exactly that signature; with `allowLocal`, also `PSIBASE_LOCAL_HOST_FUNCTIONS` (8) | PP:625, NativeHostFunctions.hpp |
+| every import is `env.<name>` of `PSIBASE_NATIVE_HOST_FUNCTIONS` (34 functions) with exactly that signature; with `allowLocal`, also `PSIBASE_LOCAL_HOST_FUNCTIONS` (8) | PP:625, NativeHostFunctions.hpp |
 | an export named `start`, `called`, `serve` or `processTransaction` is a function `(i64)`, `(i64, i64)`, `()`, `()` with no result | PP:657 |
 | `start` and `called` are exported | PP:700 |
 
