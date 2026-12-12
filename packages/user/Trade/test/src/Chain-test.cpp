@@ -23,6 +23,8 @@
 #include <services/user/TradeChain.hpp>
 #include <services/user/TradeWire.hpp>
 
+#include "Probe.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <format>
@@ -218,14 +220,14 @@ namespace
       /// the query service is installed privileged and opens the index
       /// thread's database itself: an arrangement for a chain whose `db`
       /// does not have the rule yet, and nothing to ship.
-      explicit Fixture(bool designed = false)
+      explicit Fixture(bool designed = false, const char* actions = "Trade.wasm")
       {
          using namespace SystemService;
          if (designed)
             REQUIRE(show(false, t.pushTransaction(t.makeTransaction(
                                     {transactor<SetCode>{Db::service, SetCode::service}.setCode(
                                         Db::service, 0, 0, readWholeFile(dbWithTheRule))}))) == "");
-         install(Trade::service, "Trade.wasm", 0);
+         install(Trade::service, actions, 0);
          install(Trade::queryService, "RTrade.wasm", designed ? 0 : CodeRow::isPrivileged);
          install(Trade::indexService, "TradeIndex.wasm", 0);
          REQUIRE(t.from(Trade::service)
@@ -242,10 +244,11 @@ namespace
 
       /// An account and its code. A sub-account (`trade+1`, `trade+2`) is
       /// created by its primary account.
-      void install(AccountNumber account, const char* file, u64 flags)
+      void install(AccountNumber account, const char* file, u64 flags = 0)
       {
          using namespace SystemService;
-         const auto creator = account == Trade::service ? Accounts::service : Trade::service;
+         const bool own     = account == Trade::queryService || account == Trade::indexService;
+         const auto creator = own ? Trade::service : Accounts::service;
          REQUIRE(show(false, t.pushTransaction(t.makeTransaction(
                                  {transactor<Accounts>{creator, Accounts::service}.newAccount(
                                      account, AuthAny::service, NewAccountMode::requireNew)}))) == "");
@@ -1764,4 +1767,106 @@ TEST_CASE("bench: what an action costs", "[.bench]")
       }
       buys.print(std::format("buy through {} levels", levels).c_str());
    }
+}
+
+// ── the index service, asked by others and measured ───────────────────────
+
+namespace
+{
+   constexpr const char* probe = "TradeProbe.wasm";
+
+   Action ask_(Fixture& f, AccountNumber service, u64 gas, AccountNumber account, u32 market, bool trade)
+   {
+      return transactor<TradeProbe>{f.alice, service}.request(gas, account.value, market, trade);
+   }
+}  // namespace
+
+TEST_CASE("chain: the index service keeps nothing that trade did not ask for", "[chain][senders]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   Fixture f;
+   f.fund(f.alice, f.base, 2'000'000'000);
+   f.fund(f.alice, f.quote, 200'000'000'000);
+   REQUIRE(f.as(f.alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+   REQUIRE(f.as(f.alice).take(1, buy, 1'000, std::nullopt, false).succeeded());
+   // Another service makes requests shaped as trade's own are, in alice's
+   // name: with a trade and without
+   const AccountNumber other{"mallory"};
+   f.install(other, probe);
+   f.t.startBlock();
+   f.t.startBlock();
+   const auto before = sections(look(f));
+   REQUIRE(before.at("trades(market 1)").size() == 1);
+   REQUIRE(before.at("alice history(market 1)").size() == 2);
+   REQUIRE(show(false, f.t.pushTransaction(f.t.makeTransaction(
+                           {ask_(f, other, 1'000'000, f.alice, 1, true),
+                            ask_(f, other, 1'000'000, f.alice, 1, false),
+                            ask_(f, other, 1'000'000, f.bob, 1, true)}))) == "");
+   // ... and trade's own go on being kept in the same blocks
+   REQUIRE(f.as(f.alice).take(1, buy, 1'000, std::nullopt, false).succeeded());
+   f.t.startBlock();
+   f.t.startBlock();
+   const auto after = sections(look(f));
+   CHECK(after.at("trades(market 1)").size() == 2);
+   CHECK(after.at("alice history(market 1)").size() == 3);
+   CHECK(after.count("bob history(market 1)") == 0);
+}
+
+TEST_CASE("chain: what an index request needs, and what trade states", "[chain][gas]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   // The stand-in is installed as `trade`, so what it asks for is kept
+   Fixture f{false, probe};
+   u32     market = 1000;
+   // Whether a request that states this much is indexed. `first`: it is
+   // the first of its block, which opens the rows
+   const auto indexed = [&](u64 gas, bool trade, bool first)
+   {
+      ++market;
+      std::vector<Action> actions;
+      if (!first)
+         actions.push_back(ask_(f, Trade::service, 1'000'000, f.bob, market, false));
+      actions.push_back(ask_(f, Trade::service, gas, f.alice, market, trade));
+      if (f.t.pushTransaction(f.t.makeTransaction(std::move(actions))).error)
+         return false;
+      f.t.startBlock();
+      f.t.startBlock();
+      const auto arg     = std::format("market: {}", market);
+      const auto history = list<QHistory>(f, f.alice, "history", arg);
+      const auto trades  = list<QTrade>(f, {}, "trades", arg);
+      REQUIRE(history.size() <= 1);
+      REQUIRE(trades.size() == (trade ? history.size() : 0));
+      return history.size() == 1;
+   };
+   const auto least = [&](bool trade, bool first)
+   {
+      u64 no = 0, yes = 200'000;
+      REQUIRE(indexed(yes, trade, first));
+      while (yes - no > 1)
+      {
+         const u64 mid = no + (yes - no) / 2;
+         (indexed(mid, trade, first) ? yes : no) = mid;
+      }
+      return yes;
+   };
+   const u64 plain = least(false, false), plainFirst = least(false, true);
+   const u64 traded = least(true, false), tradedFirst = least(true, true);
+   std::printf("index gas: an activity %llu (the first of a block %llu); with a trade %llu (%llu); stated %llu and %llu\n",
+               static_cast<unsigned long long>(plain), static_cast<unsigned long long>(plainFirst),
+               static_cast<unsigned long long>(traded), static_cast<unsigned long long>(tradedFirst),
+               static_cast<unsigned long long>(Index::gas),
+               static_cast<unsigned long long>(Index::gasWithTrade));
+   // What trade states is enough for the first of a block, and not much more
+   CHECK(plainFirst <= Index::gas);
+   CHECK(tradedFirst <= Index::gasWithTrade);
+   CHECK(Index::gas <= plainFirst + plainFirst / 4);
+   CHECK(Index::gasWithTrade <= tradedFirst + tradedFirst / 4);
 }

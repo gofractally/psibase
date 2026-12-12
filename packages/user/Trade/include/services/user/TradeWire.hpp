@@ -234,10 +234,13 @@ namespace UserService
          inline constexpr std::uint32_t database = 16 + thread;
          inline constexpr std::uint8_t  history  = 1;
          inline constexpr std::uint8_t  trades   = 2;
-         /// What a request may use on the index thread: stated with every
-         /// request and billed whatever it uses (the measurement is in the
-         /// report)
-         inline constexpr std::uint64_t gas = 40'000;
+         /// What a request may use on the index thread, stated with every
+         /// request: for an activity alone, and for one with a trade. It is
+         /// what the first request of a block needs, which also opens the
+         /// rows, and a little more (measured by the test "what an index
+         /// request needs", which holds these two to it)
+         inline constexpr std::uint64_t gas          = 9'600;
+         inline constexpr std::uint64_t gasWithTrade = 15'300;
 
          inline constexpr std::uint32_t requestSize      = Wire::activitySize;
          inline constexpr std::uint32_t requestWithTrade = Wire::activitySize + Wire::tradedSize;

@@ -152,7 +152,8 @@ namespace
          char* data = Wire::personal(buf, a.account, EventBit::activity);
          std::memcpy(data, request, Wire::activitySize);
          emit(buf, data + Wire::activitySize);
-         raw::indexEvent(Index::gas, Index::thread, Trade::indexService.value, nullptr, 0, request,
+         raw::indexEvent(t ? Index::gasWithTrade : Index::gas, Index::thread,
+                         Trade::indexService.value, nullptr, 0, request,
                          static_cast<std::uint32_t>(end - request), 0);
       }
    };
