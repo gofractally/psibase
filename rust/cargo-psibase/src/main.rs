@@ -157,6 +157,38 @@ fn note_build_packages(metadata: &Metadata, target_dir: &Path) -> Result<(), Err
     Ok(())
 }
 
+/// What the rustc wrapper left beside the crates this run's builds used:
+/// each is a crate that could not be given a path-free `-C metadata`
+/// (`rustc_wrapper`). Gathered from every artifact cargo reports, compiled
+/// in this run or found up to date, and printed when the run ends
+/// (`print_notices`): cargo shows what a compiler printed only when it
+/// runs the compiler.
+static NOTICES: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn gather_notices(artifact: &cargo_metadata::Artifact) {
+    let notices =
+        rustc_wrapper::notices_beside(artifact.filenames.iter().map(|file| file.as_std_path()));
+    if !notices.is_empty() {
+        NOTICES.lock().unwrap().extend(notices);
+    }
+}
+
+/// Prints the notices gathered so far, once each. Called at the end of
+/// every run, however it ends.
+fn print_notices() {
+    let notices = std::mem::take(&mut *NOTICES.lock().unwrap());
+    for notice in notices {
+        println!("{}: {}", style("warning").bold().yellow(), notice);
+    }
+}
+
+/// Ends the run after a failed build, with what there is to say.
+fn exit_with_notices(code: i32) -> ! {
+    print_notices();
+    exit(code)
+}
+
 const SERVICE_POLYFILL: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/service_wasi_polyfill.wasm"));
 
@@ -528,6 +560,7 @@ async fn get_files(
                 print!("{}", msg.message.rendered.unwrap());
             }
             Message::CompilerArtifact(artifact) => {
+                gather_notices(&artifact);
                 // The directory rustc must search for this crate. With
                 // per-package build directories every library, including a
                 // procedural macro (a dylib with no .rmeta), is in its own.
@@ -619,6 +652,7 @@ async fn get_wasm_files(
                 print!("{}", msg.message.rendered.unwrap());
             }
             Message::CompilerArtifact(artifact) => {
+                gather_notices(&artifact);
                 result.extend(
                     artifact
                         .filenames
@@ -819,7 +853,7 @@ async fn wait_for_child(
 
     let status = status.with_context(|| format!("Failed to wait for child"))?;
     if !status.success() {
-        exit(status.code().unwrap());
+        exit_with_notices(status.code().unwrap_or(1));
     }
 
     files
@@ -878,21 +912,41 @@ async fn build_service_impl(
         .arg("--")
         .args(rustc_args);
 
+    // What cargo says of this build is the same for every service (the
+    // generated crate's progress, the flag's warning) and is not shown;
+    // but it is kept, and shown if the build fails: a compiler that could
+    // not be started, or the rustc wrapper refusing the crate, says why
+    // there and nowhere else.
     let mut command = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
 
     let stdout = tokio::io::BufReader::new(command.stdout.take().unwrap()).lines();
+    let stderr = tokio::io::BufReader::new(command.stderr.take().unwrap()).lines();
     let status = command.wait();
-    let (status, files) = tokio::join!(status, get_wasm_files(stdout));
+    let (status, files, said) =
+        tokio::join!(status, get_wasm_files(stdout), collect_lines(stderr));
 
     let status = status?;
     if !status.success() {
-        exit(status.code().unwrap());
+        for line in said? {
+            eprintln!("{}", line);
+        }
+        exit_with_notices(status.code().unwrap_or(1));
     }
 
     files
+}
+
+async fn collect_lines(
+    mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStderr>>,
+) -> Result<Vec<String>, Error> {
+    let mut result = Vec::new();
+    while let Some(line) = lines.next_line().await? {
+        result.push(line);
+    }
+    Ok(result)
 }
 
 async fn build_service(
@@ -986,7 +1040,7 @@ async fn build_service(
         }
         Ok(status) => {
             let _ = std::fs::remove_file(&partial);
-            exit(status.code().unwrap_or(1));
+            exit_with_notices(status.code().unwrap_or(1));
         }
         Err(e) => {
             let _ = std::fs::remove_file(&partial);
@@ -1114,7 +1168,7 @@ async fn build_plugins(args: &Args, packages: &[&Package]) -> Result<Vec<Artifac
 
     let status = status?;
     if !status.success() {
-        exit(status.code().unwrap());
+        exit_with_notices(status.code().unwrap_or(1));
     }
 
     Ok(files?)
@@ -1567,7 +1621,9 @@ fn main() -> ExitCode {
     if rustc_wrapper::is_wrapper_call(&args) {
         rustc_wrapper::run(&args[1..]);
     }
-    if let Err(e) = main2(unsafe { jobserver::Client::from_env_ext(false) }) {
+    let result = main2(unsafe { jobserver::Client::from_env_ext(false) });
+    print_notices();
+    if let Err(e) = result {
         println!("{:}: {:?}", style("error").bold().red(), e);
         ExitCode::FAILURE
     } else {

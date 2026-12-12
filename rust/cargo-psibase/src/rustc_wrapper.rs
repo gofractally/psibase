@@ -46,9 +46,12 @@
 //! A crate of the service target that CANNOT be given a value (it is not
 //! in the table, cargo did not say what it is, a crate it is built
 //! against has no value) keeps cargo's, and the build is then not
-//! reproducible. That is never silent: the wrapper says so on every such
-//! call, and with `STRICT` set (the reproducibility test sets it) the call
-//! fails.
+//! reproducible. That is never silent, and stays said: the wrapper says so
+//! on the call and leaves the notice in a file beside the crate's output
+//! (`...psibase-not-reproducible`), and cargo-psibase prints the notice of
+//! every crate a build used at the end of that build, also when cargo did
+//! not compile the crate again (cargo replays nothing the wrapper printed).
+//! With `STRICT` set (the reproducibility test sets it) the call fails.
 //!
 //! What is left alone:
 //! - Every compiler call that is not for the service target: host tools,
@@ -227,6 +230,37 @@ fn remap_list(
 }
 
 const SIDECAR_EXTENSION: &str = "psibase-metadata";
+
+/// Beside a crate's output, under the same name as its value would have:
+/// why the crate has none (`notices_beside`).
+const NOTICE_EXTENSION: &str = "psibase-not-reproducible";
+
+/// `<out-dir>/lib<crate><extra-filename>.<extension>`: the name of a
+/// library's `.rmeta` with another extension, which is how the file is
+/// found again from the artifacts cargo reports (and from an `--extern`).
+/// `None` if the call does not say where its output goes or what it is.
+fn beside_output(args: &[OsString], extension: &str) -> Option<PathBuf> {
+    let (_, out_dir) = *option_values(args, "--out-dir").first()?;
+    let (_, crate_name) = *option_values(args, "--crate-name").first()?;
+    let codegen = option_values(args, "-C");
+    let extra_filename = codegen
+        .iter()
+        .find_map(|(_, value)| value.strip_prefix("extra-filename="))
+        .unwrap_or_default();
+    Some(Path::new(out_dir).join(format!("lib{crate_name}{extra_filename}.{extension}")))
+}
+
+/// The notices left beside the files of one artifact cargo reported (its
+/// `filenames`: for a library the `.rmeta` is always the one in the
+/// crate's own output directory, where the notice is).
+pub fn notices_beside<'a>(filenames: impl Iterator<Item = &'a Path>) -> Vec<String> {
+    let mut notices: Vec<String> = filenames
+        .filter_map(|file| std::fs::read_to_string(file.with_extension(NOTICE_EXTENSION)).ok())
+        .map(|notice| notice.trim().to_string())
+        .collect();
+    notices.dedup();
+    notices
+}
 
 /// Whether this process was started by cargo as its rustc wrapper: the
 /// variable is set and the first argument is a compiler, not one of this
@@ -526,9 +560,6 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
     .map(|(from, to)| format!("{}={to}", from.display()))
     .collect();
 
-    let out_dir = option_values(args, "--out-dir")
-        .first()
-        .map(|(_, dir)| PathBuf::from(dir));
     let mut externs = Vec::new();
     for (_, value) in option_values(args, "--extern") {
         externs.push(match value.split_once('=') {
@@ -580,16 +611,11 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
         ),
         externs: sorted(externs),
     };
-    let extra_filename = codegen
-        .iter()
-        .find_map(|(_, value)| value.strip_prefix("extra-filename="))
-        .unwrap_or_default();
     Rewrite::Metadata {
         index,
         value: metadata_key(&inputs),
         remap,
-        sidecar: out_dir
-            .map(|dir| dir.join(format!("lib{crate_name}{extra_filename}.{SIDECAR_EXTENSION}"))),
+        sidecar: beside_output(args, SIDECAR_EXTENSION),
     }
 }
 
@@ -674,6 +700,10 @@ pub fn wrapped_command(
             if let Some(sidecar) = sidecar {
                 write_sidecar(&sidecar, &value)?;
             }
+            // (it has its value now: what an earlier call said of it is over)
+            if let Some(notice) = beside_output(&rustc_args, NOTICE_EXTENSION) {
+                let _ = std::fs::remove_file(notice);
+            }
             let joined = rustc_args[index].to_str().is_some_and(|arg| arg.starts_with("-C"));
             rustc_args[index] = format!("{}metadata={value}", if joined { "-C" } else { "" }).into();
             rustc_args.extend(
@@ -701,6 +731,11 @@ pub fn wrapped_command(
             );
             if strict {
                 return Err(std::io::Error::other(message));
+            }
+            // For every later build that uses this crate without compiling
+            // it: the same words, beside its output.
+            if let Some(notice) = beside_output(&rustc_args, NOTICE_EXTENSION) {
+                let _ = std::fs::write(notice, format!("{message}\n"));
             }
             warning = Some(message);
             rustc_args = given_args.to_vec();
@@ -1405,6 +1440,46 @@ mod tests {
         assert!(wrapped_command(&unreadable, &env, None, false).unwrap().warning.is_some());
         // And the ordinary call has nothing to say.
         assert!(wrapped_command(&call, &env, None, true).unwrap().warning.is_none());
+    }
+
+    #[test]
+    fn the_notice_stays_beside_the_crate_until_it_has_a_value() {
+        // First build: the crate cannot be given a value, and is compiled.
+        let (root, dir) = tree("rust/psibase");
+        let out = root.path().join("target/wasm32-wasip1/release/build/psibase/0123456789abcdef/out");
+        std::fs::create_dir_all(&out).unwrap();
+        let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
+        let mut call = os(&["rustc"]);
+        call.extend(lib_args("psibase", "0123456789abcdef", &[]));
+        call.extend([OsString::from("--out-dir"), out.clone().into()]);
+        let failing = CrateEnv { packages: None, ..env.clone() };
+        let said = wrapped_command(&call, &failing, None, false).unwrap().warning.unwrap();
+
+        // What cargo reports of the crate, in that build and in every
+        // later one that finds it up to date: the library lifted to the
+        // top of the target directory and the .rmeta beside the output.
+        let artifact = [
+            root.path().join("target/wasm32-wasip1/release/libpsibase.rlib"),
+            out.join("libpsibase-0123456789abcdef.rmeta"),
+        ];
+        let notices = || notices_beside(artifact.iter().map(|file| file.as_path()));
+        assert_eq!(notices(), [said.clone()]);
+        assert_eq!(notices(), [said], "the notice is there for a second build too");
+        assert!(notices()[0].contains("NOT REPRODUCIBLE"));
+        assert!(notices()[0].contains("no table of packages"), "the reason is in it");
+
+        // Under the test's variable nothing is recorded: the call fails.
+        std::fs::remove_file(out.join("libpsibase-0123456789abcdef.psibase-not-reproducible")).unwrap();
+        assert!(wrapped_command(&call, &failing, None, true).is_err());
+        assert!(notices().is_empty());
+
+        // Compiled again with a value: the notice is gone.
+        wrapped_command(&call, &failing, None, false).unwrap();
+        assert_eq!(notices().len(), 1);
+        wrapped_command(&call, &env, None, false).unwrap();
+        assert!(notices().is_empty());
+        // And a crate with a value never had one.
+        assert!(notices_beside([out.join("libserde-1.rmeta").as_path()].into_iter()).is_empty());
     }
 
     #[test]
