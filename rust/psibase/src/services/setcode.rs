@@ -14,10 +14,12 @@ mod service {
 
     /// The sender's consent, for the rest of this transaction, to one
     /// `setCode` of `service` (the sender, or one of its numbered
-    /// sub-accounts) by any sender, with code whose SHA256 is `codeHash`.
+    /// sub-accounts) by any sender, with code whose SHA256 is `codeHash`,
+    /// under exactly this `vmType` and `vmVersion` (0: the chain's default
+    /// version, as in `setCode`).
     /// Held in the service's memory; the `setCode` that uses it removes it.
     #[action]
-    fn authCode(service: AccountNumber, codeHash: Checksum256) {
+    fn authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8) {
         unimplemented!()
     }
 

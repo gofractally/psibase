@@ -92,6 +92,10 @@ namespace SystemService
    /// bytes as `setCode` was given them. Whoever holds a proof of this event
    /// can check a wasm it is served for the account against it.
    ///
+   /// `vmType` and `vmVersion` are what the code row records: the version is
+   /// the execution policy the code runs under (a `setCode` that asked for
+   /// 0 got the chain's default, and that is what is here).
+   ///
    /// Emitted only where a merkle event can be: the `merkle` and `events`
    /// services are installed (they are user packages, installed after this
    /// one) and `events` has opened its tree (`events.merkleOpen`). So the
@@ -103,8 +107,10 @@ namespace SystemService
    {
       psibase::AccountNumber account;
       /// All zeros: the account no longer has code
-      psibase::Checksum256 codeHash = {};
-      PSIO_REFLECT(CodeSet, definitionWillNotChange(), account, codeHash)
+      psibase::Checksum256 codeHash  = {};
+      std::uint8_t         vmType    = 0;
+      std::uint8_t         vmVersion = 0;
+      PSIO_REFLECT(CodeSet, definitionWillNotChange(), account, codeHash, vmType, vmVersion)
    };
    /// How long the proof of a CodeSet event is kept: the most `merkle` keeps one.
    inline constexpr std::uint16_t codeSetDays = 30;
@@ -137,8 +143,9 @@ namespace SystemService
       /// Uploaded code is automatically uploaded to the account that calls the action.
       ///
       /// * `service`   - The account the code is for. Either the sender itself, or an
-      ///                 account that pre-authorised exactly this code in this
-      ///                 transaction (`authCode`); the authorisation is used up.
+      ///                 account that pre-authorised exactly this code, VM type and
+      ///                 version in this transaction (`authCode`); the authorisation
+      ///                 is used up.
       /// * `vmType`    - Specifies the type of the WebAssembly VM. Currently must be equal to 0.
       /// * `vmVersion` - The execution policy version the code runs under until it is next
       ///                 deployed. 0 asks for the chain's default (see `defaultVmVersion`),
@@ -150,8 +157,13 @@ namespace SystemService
                    std::vector<char>      code);
 
       /// An account's consent, for the rest of this transaction, to ONE `setCode`
-      /// of `service` by any sender, with code whose SHA256 is `codeHash`
-      /// (gofractally/psibase#2482). The `setCode` that uses it removes it.
+      /// of `service` by any sender, with code whose SHA256 is `codeHash`, under
+      /// exactly this `vmType` and `vmVersion` (gofractally/psibase#2482). The
+      /// `setCode` that uses it removes it.
+      ///
+      /// The version is compared as it is recorded: 0 here is the chain's
+      /// default (`defaultVmVersion`), and so is 0 in `setCode`. A `setCode`
+      /// under another type or version than the consent names is refused.
       ///
       /// The sender must be `service` or, where `service` is a numbered
       /// sub-account (`app+1`), its primary account (`app`).
@@ -162,7 +174,12 @@ namespace SystemService
       ///
       /// * `service`   - The account whose code may be set
       /// * `codeHash`  - SHA256 of the compiled code, as `setCode` records it
-      void authCode(psibase::AccountNumber service, psibase::Checksum256 codeHash);
+      /// * `vmType`    - The type of the WebAssembly VM, as for `setCode`
+      /// * `vmVersion` - The execution policy version, as for `setCode`
+      void authCode(psibase::AccountNumber service,
+                    psibase::Checksum256   codeHash,
+                    uint8_t                vmType,
+                    uint8_t                vmVersion);
 
       /// This action is called in order to upload compiled service code to the chain
       ///
@@ -214,7 +231,7 @@ namespace SystemService
    PSIO_REFLECT(SetCode,
                 method(init),
                 method(setCode, service, vmType, vmVersion, code),
-                method(authCode, service, codeHash),
+                method(authCode, service, codeHash, vmType, vmVersion),
                 method(stageCode, service, id, vmType, vmVersion, code),
                 method(unstageCode, service, id),
                 method(setCodeStaged, from, id, vmType, vmVersion, codeHash),

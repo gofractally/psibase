@@ -99,8 +99,9 @@ pub const UI_SITE_CHANGED: u8 = 1;
 /// (CIDv1, dag-pb, sha2-256) and names, through its links, every file and
 /// folder under it. All zeros: the account has no `/site` folder now.
 ///
-/// THE VALUE'S BYTES are 40 and fixed, as `setcode`'s `CodeSet` is: the
-/// account (u64, little-endian), then the 32 bytes of `folder`.
+/// THE VALUE'S BYTES are 40 and fixed: the account (u64, little-endian),
+/// then the 32 bytes of `folder`. (`setcode`'s `CodeSet` begins the same
+/// way and has two more bytes.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteSet {
     pub account: psibase::AccountNumber,
@@ -371,7 +372,8 @@ pub mod service {
     ///    is read, copied or billed. Otherwise the file's bytes are read
     ///    and `setcode.setCode` is called for the account, which the
     ///    sender must have consented to in this transaction, for exactly
-    ///    that code: `setcode.authCode(account, sha-256 of the file)`.
+    ///    that code: `setcode.authCode(account, sha-256 of the file, 0, 0)`
+    ///    (VM type 0 and the chain's default version, as it is set here).
     /// 2. With `site`: THE FOLDER ITSELF becomes the folder `/site` of the
     ///    sender's files, as `setPath("/site", id)` does: the whole folder
     ///    is the site, its pages are its sub-folder `site`, and its other

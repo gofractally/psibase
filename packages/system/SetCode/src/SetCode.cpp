@@ -169,7 +169,10 @@ namespace SystemService
             return;
          Actor<MerkleService>{SetCode::service, AccountNumber{"merkle"}}.emit(
              std::uint8_t{0}, codeSetKey(row.codeNum),
-             psio::to_pssz(CodeSet{.account = row.codeNum, .codeHash = row.codeHash}),
+             psio::to_pssz(CodeSet{.account   = row.codeNum,
+                                   .codeHash  = row.codeHash,
+                                   .vmType    = row.vmType,
+                                   .vmVersion = row.vmVersion}),
              codeSetDays);
       }
    }  // namespace
@@ -181,19 +184,33 @@ namespace SystemService
       // transaction (TransactionContext owns it), and a transaction in which
       // any call fails is undone whole, so this needs no undoing of its own.
       // Accounts::preapproveAcc keeps its list the same way.
+      //
+      // A consent is for exactly the code that will run: the account, the
+      // hash of the module, and the VM type and execution policy version
+      // it is set under, the version as it is recorded (0 resolved to the
+      // chain's default).
       struct CodeAuth
       {
          AccountNumber service;
          Checksum256   codeHash;
+         std::uint8_t  vmType;
+         std::uint8_t  vmVersion;
       };
+      // RELIED ON: one instance of this service for a whole transaction,
+      // and a new one for the next (a consent must reach the setCode after
+      // it, and no later transaction).
       std::vector<CodeAuth> authorizedCode = {};
 
       // Uses up the consent for exactly this code, if there is one.
-      bool takeCodeAuth(AccountNumber service, const Checksum256& codeHash)
+      bool takeCodeAuth(AccountNumber      service,
+                        const Checksum256& codeHash,
+                        std::uint8_t       vmType,
+                        std::uint8_t       vmVersion)
       {
          for (auto it = authorizedCode.begin(); it != authorizedCode.end(); ++it)
          {
-            if (it->service == service && it->codeHash == codeHash)
+            if (it->service == service && it->codeHash == codeHash && it->vmType == vmType &&
+                it->vmVersion == vmVersion)
             {
                authorizedCode.erase(it);
                return true;
@@ -203,14 +220,17 @@ namespace SystemService
       }
    }  // namespace
 
-   void SetCode::authCode(AccountNumber service, Checksum256 codeHash)
+   void SetCode::authCode(AccountNumber service,
+                          Checksum256   codeHash,
+                          uint8_t       vmType,
+                          uint8_t       vmVersion)
    {
       auto sender = getSender();
       check(sender == service || (service.subaccount() != 0 && sender == service.base()),
             "only the account itself, or the primary account of a sub-account, may "
             "authorise its code");
       check(codeHash != Checksum256{}, "authCode names the hash of the code to be set");
-      authorizedCode.push_back({service, codeHash});
+      authorizedCode.push_back({service, codeHash, vmType, resolveVersion(vmType, vmVersion)});
    }
 
    void SetCode::setCode(AccountNumber     service,
@@ -225,13 +245,14 @@ namespace SystemService
       Checksum256 codeHash = {};
       if (!code.empty())
          codeHash = sha256(code.data(), code.size());
-      // The account itself, or anyone the account gave its consent to for
-      // exactly this code (authCode): the consent is used up here.
-      if (getSender() != service)
-         check(takeCodeAuth(service, codeHash),
-               "sender must match service account, or the account must have authorised "
-               "this code (authCode) in this transaction");
       vmVersion = resolveVersion(vmType, vmVersion);
+      // The account itself, or anyone the account gave its consent to for
+      // exactly this code under exactly this VM type and version
+      // (authCode): the consent is used up here.
+      if (getSender() != service)
+         check(takeCodeAuth(service, codeHash, vmType, vmVersion),
+               "sender must match service account, or the account must have authorised "
+               "this code, with this vmType and vmVersion, (authCode) in this transaction");
 
       auto account = codeTable.get(service);
       if (!account)
