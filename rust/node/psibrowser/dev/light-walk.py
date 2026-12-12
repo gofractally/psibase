@@ -68,7 +68,7 @@ def main():
     verified = refused = total = 0
     wrong = []
     for path, _size in files_under(provider, network, root):
-        if path in ("_spa", "_csp"):
+        if path in ("_spa", "_csp", "_csp-paths"):
             continue  # the site's own rules: read by the server, never served
         target = "/" + path
         status, headers, data = ask(light, host, "GET", target)

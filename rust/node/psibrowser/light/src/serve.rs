@@ -680,10 +680,12 @@ impl Light {
         };
 
         let mut provider = None;
+        let mut asked_as = String::new();
         for candidate in &self.providers {
             if let Ok(mut stream) = candidate.connect() {
                 if stream.write_all(&request_for(candidate)).is_ok() {
                     provider = Some(stream);
+                    asked_as = candidate.network.clone();
                     break;
                 }
             }
@@ -739,10 +741,26 @@ impl Light {
             self.let_through.lock().unwrap().insert(whose);
         }
         let switching = status == 101;
+        let shown_as = {
+            let host = head.header("host").unwrap_or("");
+            match &account {
+                Some(account) => host.strip_prefix(&format!("{account}.")).unwrap_or(host).to_string(),
+                None => host.to_string(),
+            }
+        };
         let mut answer = format!("{first}\r\n");
         for (name, value) in &headers {
             let lower = name.to_ascii_lowercase();
             if lower == "keep-alive" || (lower == "connection" && !switching) || lower == MARK.to_ascii_lowercase() {
+                continue;
+            }
+            // A policy names the network as the provider was asked for it
+            // (its `{{root}}`); the window has it under this program's
+            // name, and a frame of one app in another is allowed by that
+            // name or not at all. Only the name is changed, and only here:
+            // the reply is the provider's word either way.
+            if lower == "content-security-policy" && !asked_as.is_empty() && asked_as != shown_as {
+                answer.push_str(&format!("{name}: {}\r\n", value.replace(&asked_as, &shown_as)));
                 continue;
             }
             answer.push_str(&format!("{name}: {value}\r\n"));
