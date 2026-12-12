@@ -178,6 +178,22 @@ struct LoginReply {
 pub struct TaposHead {
     pub ref_block_suffix: u32,
     pub ref_block_index: u8,
+    /// The head block's number and time, of the same block as the
+    /// reference (gofractally/psibase#2512). A node that does not say them
+    /// gives no head: there is no other source of the chain's time.
+    pub block_num: u32,
+    pub time: psibase::BlockTime,
+}
+
+impl TaposHead {
+    pub fn head(&self) -> psibase::HeadTapos {
+        psibase::HeadTapos {
+            block_num: self.block_num,
+            time: self.time.floor::<psio::time::Seconds>(),
+            ref_block_suffix: self.ref_block_suffix,
+            ref_block_index: self.ref_block_index,
+        }
+    }
 }
 
 /// How the error of a sign-in begins when the node says the key is not the
@@ -315,7 +331,7 @@ impl Node {
 
     pub async fn tapos_head(&self) -> Result<TaposHead> {
         let reply = self.client.get(self.url("transact", "/common/tapos/head")?).send().await?.error_for_status()?;
-        Ok(reply.json().await?)
+        reply.json().await.map_err(|e| anyhow::anyhow!("the node's /common/tapos/head does not give the head's time ({e})"))
     }
 
     /// A GraphQL query of a service, as the signed-in user. The answer's text.

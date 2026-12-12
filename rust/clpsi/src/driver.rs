@@ -145,7 +145,7 @@ pub enum Msg {
     /// A host call's answer from the network.
     Done { id: u64, result: Result<Vec<u8>> },
     /// The tapos a transaction waited for.
-    Tapos { id: u64, result: Result<(u32, u8)> },
+    Tapos { id: u64, result: Result<psibase::HeadTapos> },
     /// A transaction's actions with their arguments decoded, for the
     /// question that is asked before it is signed.
     Described { id: u64, app: String, lines: Vec<String> },
@@ -380,8 +380,54 @@ pub struct LastApplied {
 /// The push waits for `block` (node.rs `PUSH_LEVEL`). Applied is ONLY
 /// `outcome: ok` with a block named: a reply that says less (a trial that
 /// passed) is not a receipt. This host pushes a transaction ONCE.
+/// What a person reads when the account's sequence was used by a
+/// transaction signed somewhere else (gofractally/psibase#2512).
+pub(crate) const SIGNED_ELSEWHERE: &str = "another transaction of this account was signed elsewhere a moment ago: try again";
+
+/// Whether the node's words say that a sequenced transaction's sequence is
+/// not above its account's last: Accounts' refusal of a trial, and
+/// RTransact's two answers for one that was waiting (PUSH-LEVELS.md).
+fn is_sequence_refusal(words: &str) -> bool {
+    words.contains("is not above the last of ")
+        || words.contains("or another of its account with the same sequence, was applied")
+        || words.contains("A later transaction of this account was applied")
+}
+
+/// The account's last sequence, where a push was refused in the words of
+/// Accounts (`transaction sequence S is not above the last of <account>,
+/// L: ...`): `Some(L)`. `Some(0)` for the other refusals of a sequence,
+/// which do not name it; `None` if the push was not refused for its
+/// sequence.
+fn sequence_refusal_of(pushed: &Result<crate::node::PushAnswer>) -> Option<u32> {
+    let words = match pushed {
+        Err(error) => format!("{error:#}"),
+        Ok(crate::node::PushAnswer::NotTried(words)) => words.clone(),
+        Ok(crate::node::PushAnswer::Answered(reply)) if reply.outcome != "ok" => reply.error.clone().unwrap_or_default(),
+        Ok(_) => return None,
+    };
+    if !is_sequence_refusal(&words) {
+        return None;
+    }
+    let named = words
+        .split("is not above the last of ")
+        .nth(1)
+        .and_then(|rest| rest.split(", ").nth(1))
+        .and_then(|rest| rest.split(':').next())
+        .and_then(|last| last.trim().parse::<u32>().ok());
+    Some(named.unwrap_or(0))
+}
+
 fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key: &str) -> (Result<Vec<u8>>, Option<LastApplied>) {
     use crate::node::PushAnswer;
+    // THE ACCOUNT'S SEQUENCE WAS USED: a transaction of the account signed
+    // somewhere else was applied first. This one was not (it was sent
+    // once, and this is the answer to that push). It is NOT signed again
+    // here: a signature is given for one digest, after the person said
+    // yes to it. The person is told, in a plain sentence, and what they
+    // send next has a sequence above the chain's last.
+    if sequence_refusal_of(&pushed).is_some() {
+        return (Err(anyhow!("{}", failure(kind::CHAIN, SIGNED_ELSEWHERE))), None);
+    }
     let refusal = |error: &str| -> anyhow::Error {
         // The account's auth service did not take this terminal's key:
         // the key was replaced since this terminal signed in (that is
@@ -2394,32 +2440,48 @@ impl Driver {
                 });
             }
         }
-        // The chain's head is on the socket with every block: a transaction
-        // then costs one request. Without a socket (nothing subscribed
-        // yet) it is fetched.
+        // The chain's head is on the socket with every block, with its
+        // time: a transaction then costs one request. Without a socket
+        // (nothing subscribed yet) it is fetched.
         match self.head {
             Some(head) => {
                 self.tapos_from_socket = Some(true);
-                self.push(id, (head.ref_block_suffix, head.ref_block_index));
+                self.push(id, psibase::HeadTapos {
+                    block_num: head.block,
+                    time: TimePointSec::from_ticks(head.time),
+                    ref_block_suffix: head.ref_block_suffix,
+                    ref_block_index: head.ref_block_index,
+                });
             }
             None => {
                 self.tapos_from_socket = Some(false);
                 let (node, tx) = (self.node.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = node.tapos_head().await.map(|t| (t.ref_block_suffix, t.ref_block_index));
+                    let result = node.tapos_head().await.map(|t| t.head());
                     let _ = tx.send(Msg::Tapos { id, result });
                 });
             }
         }
     }
 
-    fn push(&mut self, id: u64, (suffix, index): (u32, u8)) {
+    /// Signs the waiting transaction against `head` and sends it.
+    ///
+    /// IT IS SEQUENCED (gofractally/psibase#2512): it is signed after a
+    /// person's confirmation, by a key that may ask for its passphrase,
+    /// and this is reached only when all of that is done; still, it is a
+    /// person's transaction, and every signer of a person's account uses
+    /// the one mode. Its sequence is the HEAD BLOCK'S time in seconds, or
+    /// one above the last this process signed for the first action's
+    /// sender (`psibase::next_sequence`); it is good for 120 blocks after
+    /// `head`. This computer's clock is not read.
+    fn push(&mut self, id: u64, head: psibase::HeadTapos) {
         let Some((seat, _, actions, evidence)) = self.waiting.remove(&id) else { return };
+        // The account the sequence is of.
+        let first = actions.first().map(|action| action.sender);
         let signed = (|| -> Result<(Vec<u8>, String)> {
-            let expiration = TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(30))
-                .ok_or_else(|| anyhow!("the clock is out of range"))?;
+            let first = first.ok_or_else(|| anyhow!("a transaction with no action"))?;
             let transaction = Transaction {
-                tapos: Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                tapos: head.sequenced_tapos(first),
                 actions,
                 // Evidence: its claims, in the plugin's order. The key's
                 // own claim is put before them (`prepare`), and the
@@ -2469,6 +2531,11 @@ impl Driver {
             let pushed = node.push(signed, after).await;
             if let Ok(crate::node::PushAnswer::NotTried(words)) = &pushed {
                 crate::dev_log(&format!("transaction {txid}: NOT TRIED by the node, and not sent again: {words}"));
+            }
+            // Refused for its sequence: this process's next one for the
+            // account is above the chain's last, which the node named.
+            if let (Some(first), Some(last)) = (first, sequence_refusal_of(&pushed)) {
+                psibase::next_sequence(first, TimePointSec::from_ticks(last as i64));
             }
             let (result, applied) = outcome_of(pushed, txid, &refused_key);
             if let Some(applied) = applied {
