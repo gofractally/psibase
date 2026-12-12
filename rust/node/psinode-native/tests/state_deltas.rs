@@ -28,19 +28,18 @@ use std::rc::Rc;
 /// does nothing.
 const TRANSACT: &str = r#"
 (module
-  (import "env" "getCurrentAction" (func $getCurrentAction (result i32)))
-  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i32)))
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
-  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
+  (import "env" "kvPut" (func $put (param i32 i32 i32 i32 i32 i32) (result i64)))
   (import "env" "kvRemove" (func $kvRemove (param i32 i32 i32)))
   (memory (export "memory") 64)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")
-    (local $size i32) (local $p i32) (local $end i32) (local $h i32) (local $op i32)
+  (func $kvPut (param i32 i32 i32 i32 i32)
+    (drop (call $put (local.get 0) (local.get 1) (local.get 2) (local.get 3) (local.get 4) (i32.const 0))))
+  ;; (the transaction is placed at 1024 for processTransaction)
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
+    (local $p i32) (local $end i32) (local $h i32) (local $op i32)
     (local $klen i32) (local $vlen i32) (local $v i32)
-    (local.set $size (call $getCurrentAction))
-    (drop (call $getResult (i32.const 1024) (local.get $size) (i32.const 0)))
     (local.set $end (i32.add (i32.const 1024) (local.get $size)))
     (local.set $p (i32.const 1024))
     (block $found

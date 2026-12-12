@@ -359,8 +359,7 @@ const CONFORMANCE_WASM: &[u8] =
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 struct Chain {

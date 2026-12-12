@@ -189,7 +189,8 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Requests(_, thread, service, gas) => request(gas, thread, service, (32, 2), (40, 5)),
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
-        Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
+        // (zeros, clear of where the transaction is placed)
+        Load::Key(len) => request(second, 3, "idxa", (8192, len), (40, 5)),
         Load::Stated(first, _, _) => request(first, 3, "idxa", (32, 2), (40, 5)),
         Load::Span(ptr, len, flags) => {
             let call = request(second, 3, "idxa", (32, 2), (ptr, len));
@@ -199,12 +200,7 @@ fn transact(load: Load) -> Vec<u8> {
         }
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
-    let (reader, reader_len) = escaped(&psio::to_pssz(&Action {
-        sender: psibase::TRANSACTION_SERVICE,
-        service: beside("idxown", if load == Load::Outside(true) { 2 } else { 1 }),
-        method: psibase::MethodNumber::from("read"),
-        rawData: Vec::new().into(),
-    }));
+    let reader = beside("idxown", if load == Load::Outside(true) { 2 } else { 1 });
     let mut rest = String::new();
     let mut more_data = String::new();
     if let Load::Requests(count, thread, service, gas) = load {
@@ -214,16 +210,19 @@ fn transact(load: Load) -> Vec<u8> {
     } else if load == Load::Expiry {
         // (the table's prefix is 11 zero bytes: at 352; and at 368 ten
         // of them and a 1, the first key above the table)
-        rest += "(i32.store (i32.const 400) (call $kvGreaterEqual (local.get $h) (i32.const 352) (i32.const 11) (i32.const 11)))\n";
-        rest += "(i32.store (i32.const 404) (call $kvMax (local.get $h) (i32.const 352) (i32.const 11)))\n";
-        rest += "(i32.store (i32.const 408) (call $kvLessThan (local.get $h) (i32.const 368) (i32.const 11) (i32.const 10)))\n";
+        // The first row of the table, its last, and the last below the
+        // key above it with ten bytes of the prefix: each by a scan of
+        // one row (`$scan`: the row's size, or -1)
+        rest += "(i32.store (i32.const 400) (call $scan (local.get $h) (i32.const 352) (i32.const 11) (i32.const 368) (i32.const 11) (i32.const 0)))\n";
+        rest += "(i32.store (i32.const 404) (call $scan (local.get $h) (i32.const 352) (i32.const 11) (i32.const 368) (i32.const 11) (i32.const 1)))\n";
+        rest += "(i32.store (i32.const 408) (call $scan (local.get $h) (i32.const 352) (i32.const 10) (i32.const 368) (i32.const 11) (i32.const 1)))\n";
         rest += &format!(
-            "(i32.store (i32.const 412) (call $kvGet (local.get $h) (i32.const 320) (i32.const {})))\n",
+            "(i32.store (i32.const 412) (i32.wrap_i64 (call $kvGet (local.get $h) (i32.const 320) (i32.const {}) (i32.const 5300) (i32.const 600) (i32.const 0))))\n",
             psio::to_key(&psibase::failed_index_event_key(3, 2)).len()
         );
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (48, 1), (400, 16)));
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (drop {})))\n",
             request(second, 3, "idxfail", (48, 1), (40, 5))
         );
     } else if load == Load::Open {
@@ -233,7 +232,10 @@ fn transact(load: Load) -> Vec<u8> {
     } else if let Load::Outside(_) = load {
         // (a call to the service that reads `idxown`'s rows from outside)
         rest += &format!(
-            "(if (i32.lt_s (call $call (i32.const 2100) (i32.const {reader_len}) (i64.const 0)) (i32.const 0)) (then unreachable))\n"
+            "(if (i64.lt_s (call $call (i64.const {}) (i64.const {}) (i64.const {}) (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 5300) (i32.const 64)) (i64.const 0)) (then unreachable))\n",
+            psibase::TRANSACTION_SERVICE.value as i64,
+            reader.value as i64,
+            psibase::MethodNumber::from("read").value as i64,
         );
     } else if load == Load::Recorded {
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
@@ -244,7 +246,7 @@ fn transact(load: Load) -> Vec<u8> {
         let (value, value_len) = escaped(&psio::to_pssz(&row));
         more_data += &format!("(data (i32.const 3000) \"{key}\")\n(data (i32.const 3100) \"{value}\")\n");
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2)) (i32.const 3000) (i32.const {key_len}) (i32.const 3100) (i32.const {value_len}))))\n",
             native = DbId::Native as u32,
         );
     } else if load == Load::Memory {
@@ -253,8 +255,8 @@ fn transact(load: Load) -> Vec<u8> {
         // (a transaction without actions is far smaller)
         // (and one with a larger action never ends: the wall clock of the
         // node that produces stops it, after 1 ms)
-        rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
-        rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
+        rest += "(if (i32.gt_u (local.get $size) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
+        rest += "(if (i32.gt_u (local.get $size) (i32.const 800)) (then unreachable))\n";
     } else if !matches!(load, Load::One | Load::Key(_) | Load::Span(..) | Load::Stated(..) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
@@ -265,7 +267,7 @@ fn transact(load: Load) -> Vec<u8> {
     }
     if load == Load::SlowIfAction {
         rest += &format!(
-            "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
+            "(if (i32.gt_u (local.get $size) (i32.const 800)) (then (drop {})))\n",
             request(20_000_000, 2, "idxslow", (48, 1), (40, 5))
         );
     }
@@ -292,24 +294,27 @@ fn transact(load: Load) -> Vec<u8> {
   (data (i32.const 224) "{count_key}")
   (data (i32.const 320) "{failed_key}")
   (data (i32.const 378) "\01")
-  (data (i32.const 2100) "{reader}")
   {more_data}
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")
+  ;; One row of a range, from its start or (flags 1) from its end: the
+  ;; size of its value, or -1 if the range has no row
+  (func $scan (param $h i32) (param $lo i32) (param $lolen i32) (param $hi i32) (param $hilen i32) (param $flags i32) (result i32)
+    (i32.store align=1 (i32.const 5017) (i32.const -1))
+    (drop (call $kvScan (local.get $h) (local.get $lo) (local.get $lolen) (local.get $hi) (local.get $hilen)
+            (local.get $flags) (i32.const 5000) (i32.const 256) (i32.const 1) (i32.const 0)))
+    (i32.load align=1 (i32.const 5017)))
+  (func $called (param i64 i64 i32))
+  (func (export "processTransaction") (param $at i32) (param $size i32)
     (local $h i32)
     ;; What `events3` holds now: the count of `idxa`, or -1
     (i32.store (i32.const 200) (i32.const -1))
     (local.set $h (call $kvOpen (i32.const {events1}) (i32.const 0) (i32.const 0) (i32.const 1)))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 224) (i32.const 9)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 200) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 224) (i32.const 9) (i32.const 200) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 208) {a})
     {rest}))
 "#,
         events1 = DbId::Events3 as u32,
         // (`idxa`'s count, by the key it has in the database)
         count_key = escaped(&key_of("idxa", b"n")).0,
-        reader = reader,
         failed_key = psio::to_key(&psibase::failed_index_event_key(3, 2))
             .iter()
             .map(|byte| format!("\\{byte:02x}"))
@@ -336,8 +341,7 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
   (global $g (mut i32) (i32.const 0))
   (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "n")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $h i32)
     ;; (opened once: the instance, and the handle with it, is kept for
     ;; the block)
@@ -345,8 +349,7 @@ fn remembering(_db: DbId, fail_at: Option<u32>) -> Vec<u8> {
       (then (global.set $opened (call $own (local.get 0)))))
     (local.set $h (global.get $opened))
     (i32.store (i32.const 24) (i32.const 0))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 24) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 1) (i32.const 24) (i32.const 4) (i32.const 0)))
     (global.set $g (i32.add (global.get $g) (i32.const 1)))
     (i32.store (i32.const 100) (global.get $g))
     (i32.store (i32.const 104) (i32.add (i32.load (i32.const 104)) (i32.const 1)))
@@ -381,7 +384,6 @@ fn remembered(rows: &Map) -> Vec<(u32, u32)> {
 /// 1024 and a value at 65536.
 const BENCH: &[(&str, u32, &str, &str)] = &[
     ("a turn of the loop and nothing else", 200_000, "", ""),
-    ("getCurrentAction", 5_000, "", "(drop (call $getCurrentAction))"),
     ("kvOpenAt and kvClose", 5_000, "", "(call $kvClose (call $kvOpenAt (local.get $h) (i32.const 0) (i32.const 0) (i32.const 1)))"),
     (
         "kvPut, a new key each turn, value of 8 bytes",
@@ -396,43 +398,43 @@ const BENCH: &[(&str, u32, &str, &str)] = &[
         "kvGet, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
         "kvGet, value of 4,096 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
-        "kvGet and getResult, value of 4,096 bytes",
+        "kvGet, value of 4,096 bytes, all of it",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 4096))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8))) (drop (call $getResult (i32.const 65536) (i32.const 4096) (i32.const 0)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 4096) (i32.const 0)))",
     ),
     (
         "kvGet, value of 1 MiB",
         20,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 1048576))",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
         "kvGet, no such key",
         2_000,
         "",
-        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvGet (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 1200000) (i32.const 8) (i32.const 0)))",
     ),
     (
-        "kvGreaterEqual, value of 8 bytes",
+        "kvScan of one row, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvGreaterEqual (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0)))",
+        "(drop (call $kvScan (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 1200000) (i32.const 256) (i32.const 1) (i32.const 8)))",
     ),
     (
-        "kvMax, value of 8 bytes",
+        "kvScan of one row from the end, value of 8 bytes",
         2_000,
         "(call $kvPut (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 65536) (i32.const 8))",
-        "(drop (call $kvMax (local.get $h) (i32.const 1024) (i32.const 8)))",
+        "(drop (call $kvScan (local.get $h) (i32.const 1024) (i32.const 8) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 1200000) (i32.const 256) (i32.const 1) (i32.const 8)))",
     ),
     (
         "kvPut and kvRemove, value of 8 bytes",
@@ -461,8 +463,7 @@ fn bench(_db: DbId, case: usize) -> Vec<u8> {
   {more}
   (memory (export "memory") 32)
   (data (i32.const 1024) "k")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $h i32) (local $i i32)
     (local.set $h (call $own (local.get 0)))
     {before}
@@ -484,8 +485,7 @@ fn slow(_db: DbId) -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 16) "y")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (call $kvPut (call $own (local.get 0))
       (i32.const 16) (i32.const 1) (i32.const 16) (i32.const 1))
     (loop $forever (br $forever))))
@@ -504,8 +504,7 @@ fn spinning(_db: DbId, turns: u64) -> Vec<u8> {
   (memory (export "memory") 1)
   (global $opened (mut i32) (i32.const -1))
   (data (i32.const 16) "s")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $i i64)
     (if (i32.eq (global.get $opened) (i32.const -1))
       (then (global.set $opened (call $own (local.get 0)))))
@@ -531,8 +530,7 @@ fn configuring(row: &psibase::IndexConfigRow) -> Vec<u8> {
   (memory (export "memory") 1)
   (data (i32.const 100) "{key}")
   (data (i32.const 1000) "{value}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (call $kvPut (call $kvOpen (i32.const {native}) (i32.const 0) (i32.const 0) (i32.const 2))
       (i32.const 100) (i32.const {key_len}) (i32.const 1000) (i32.const {value_len}))))
 "#,
@@ -562,11 +560,12 @@ fn querying() -> Vec<u8> {
     let body_at = 1000 + reply.windows(16).position(|bytes| bytes == body).expect("the body");
     let reply: Vec<u8> = reply.iter().map(|byte| if *byte == 0xee { 0xff } else { *byte }).collect();
     let (reply, reply_len) = escaped(&reply);
+    let register_call;
     let (register, register_len) = {
         use psibase::ServiceWrapper;
-        let mut action = psibase::services::http_server::Wrapper::pack().registerServer(account("idxquery"));
-        action.sender = account("idxquery");
-        escaped(&psio::to_pssz(&action))
+        let action = psibase::services::http_server::Wrapper::pack().registerServer(account("idxquery"));
+        register_call = format!("(i64.const {}) (i64.const {})", action.service.value as i64, action.method.value as i64);
+        escaped(&action.rawData)
     };
     let read: String = [
         (DbId::Events1, key_of("idxtree", b"n")),
@@ -596,15 +595,13 @@ fn querying() -> Vec<u8> {
   (func $read (param $db i32) (param $key i32) (param $len i32) (param $to i32)
     (local $h i32)
     (local.set $h (call $kvOpen (local.get $db) (i32.const 0) (i32.const 0) (i32.const 1)))
-    (if (i32.ne (call $kvGet (local.get $h) (local.get $key) (local.get $len)) (i32.const -1))
-      (then (drop (call $getResult (local.get $to) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (local.get $key) (local.get $len) (local.get $to) (i32.const 4) (i32.const 0)))
     (call $kvClose (local.get $h)))
   {read}
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (if (i64.eq (local.get 1) (i64.const {prod}))
       (then
-        (if (i32.lt_s (call $call (i32.const 3000) (i32.const {register_len}) (i64.const 0)) (i32.const 0)) (then unreachable))
+        (if (i64.lt_s (call $call (local.get 0) {register_call} (i32.const 3000) (i32.const {register_len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
         (return)))
     (call $read0) (call $read1) (call $read2) (call $read3)
     (call $setRetval (i32.const 1000) (i32.const {reply_len}))))
@@ -687,19 +684,19 @@ fn write_live_services() {
 /// service's library makes (`db::open`). `db`: the database it names.
 fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
     use psibase::ServiceWrapper;
-    let mut action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), 3);
-    action.sender = account(caller);
-    let (bytes, len) = escaped(&psio::to_pssz(&action));
+    let action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), 3);
+    let _ = caller;
+    let (bytes, len) = escaped(&action.rawData);
+    let to = format!("(i64.const {}) (i64.const {})", action.service.value as i64, action.method.value as i64);
     assemble(format!(
         r#"
 (module
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 2000) "{bytes}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)))
-    (drop (call $importHandles))
+  (func $called (param i64 i64 i32)
+    (drop (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)))
+    (drop (call $importHandles (i32.const 61000) (i32.const 256)))
     (call $kvPut (i32.const 0) (i32.const 2000) (i32.const 1) (i32.const 2000) (i32.const 1))))
 "#,
     ))
@@ -707,22 +704,18 @@ fn opening(caller: &str, db: DbId, prefix: &[u8]) -> Vec<u8> {
 
 /// An index service that calls another service (`idxa`).
 fn calling(caller: &str) -> Vec<u8> {
-    let (bytes, len) = escaped(&psio::to_pssz(&Action {
-        sender: account(caller),
-        service: account("idxa"),
-        method: psibase::MethodNumber::from("index"),
-        rawData: Vec::new().into(),
-    }));
+    let _ = caller;
     assemble(format!(
         r#"
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (data (i32.const 2000) "{bytes}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)))))
+  (func $called (param i64 i64 i32)
+    (drop (call $call (local.get 0) (i64.const {idxa}) (i64.const {index})
+            (i32.const 0) (i32.const 0) (i64.const 0) (i32.const 61000) (i32.const 64)))))
 "#,
+        idxa = account("idxa").value as i64,
+        index = psibase::MethodNumber::from("index").value as i64,
     ))
 }
 
@@ -733,8 +726,7 @@ fn numbering(db: DbId) -> Vec<u8> {
 (module
   {IMPORTS}
   (memory (export "memory") 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (drop (call $kvOpen (i32.const {db}) (i32.const 0) (i32.const 0) (i32.const 3)))))
 "#,
         db = db as u32,
@@ -747,14 +739,7 @@ fn numbering(db: DbId) -> Vec<u8> {
 /// fails, after it has stored the new count and reported it. Its
 /// `endBlock` does nothing.
 fn rooting(fails_at: u32) -> Vec<u8> {
-    let marker = psibase::MethodNumber::new(0x0123_4567_89ab_cdef);
-    let packed = psio::to_pssz(&Action {
-        sender: AccountNumber::default(),
-        service: AccountNumber::default(),
-        method: marker,
-        rawData: Vec::new().into(),
-    });
-    let method_at = 1024 + packed.windows(8).position(|bytes| bytes == marker.value.to_le_bytes()).expect("the method");
+    let method_at = method_at();
     assemble(format!(
         r#"
 (module
@@ -763,16 +748,13 @@ fn rooting(fails_at: u32) -> Vec<u8> {
   (global $opened (mut i32) (i32.const -1))
   (global $seen (mut i32) (i32.const 0))
   (data (i32.const 16) "n")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
-    (drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))
+  (func $called (param i64 i64 i32)
     (if (i64.eq (i64.load (i32.const {method_at})) (i64.const {end_block})) (then (return)))
     (if (i32.eq (global.get $opened) (i32.const -1))
       (then (global.set $opened (call $own (local.get 0)))))
     (global.set $seen (i32.add (global.get $seen) (i32.const 1)))
     (i32.store (i32.const 64) (i32.const 0))
-    (if (i32.ne (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 64) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4) (i32.const 0)))
     (i32.store (i32.const 64) (i32.add (i32.load (i32.const 64)) (i32.const 1)))
     (call $kvPut (global.get $opened) (i32.const 16) (i32.const 1) (i32.const 64) (i32.const 4))
     (call $indexSetRoot (i32.const 64) (i32.const 32))
@@ -802,8 +784,7 @@ fn opener() -> Vec<u8> {
   {IMPORTS}
   (memory (export "memory") 1)
   (data (i32.const 400) "{list}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     {key}
     (i32.store (i32.const {handle_at})
       (call $kvOpen (i32.const {db}) (i32.const 100) (i32.const 7)
@@ -822,9 +803,10 @@ fn opener() -> Vec<u8> {
 fn reading(me: AccountNumber) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let own = psio::to_key(&account("idxown"));
-    let mut action = psibase::services::db::Wrapper::pack().open(DbId::Events3, own[..7].to_vec(), 1);
-    action.sender = me;
-    let (bytes, len) = escaped(&psio::to_pssz(&action));
+    let action = psibase::services::db::Wrapper::pack().open(DbId::Events3, own[..7].to_vec(), 1);
+    let _ = me;
+    let (bytes, len) = escaped(&action.rawData);
+    let to = format!("(i64.const {}) (i64.const {})", action.service.value as i64, action.method.value as i64);
     let (key, _) = escaped(&[own[7], b'n']);
     assemble(format!(
         r#"
@@ -834,16 +816,13 @@ fn reading(me: AccountNumber) -> Vec<u8> {
   (data (i32.const 32) "k1")
   (data (i32.const 2000) "{bytes}")
   (data (i32.const 2300) "{key}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $size i32) (local $h i32)
-    (if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable))
-    (local.set $size (call $importHandles))
-    (drop (call $getResult (i32.const 61000) (local.get $size) (i32.const 0)))
+    (if (i64.lt_s (call $call (local.get 0) {to} (i32.const 2000) (i32.const {len}) (i64.const 0) (i32.const 61000) (i32.const 64)) (i64.const 0)) (then unreachable))
+    (local.set $size (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256))))
     (local.set $h (i32.load (i32.add (i32.const 60996) (local.get $size))))
     (i32.store (i32.const 200) (i32.const -1))
-    (if (i32.ne (call $kvGet (local.get $h) (i32.const 2300) (i32.const 2)) (i32.const -1))
-      (then (drop (call $getResult (i32.const 200) (i32.const 4) (i32.const 0)))))
+    (drop (call $kvGet (local.get $h) (i32.const 2300) (i32.const 2) (i32.const 200) (i32.const 4) (i32.const 0)))
     (drop (call $indexEvent (i64.const 1000000000) (i32.const 2) (i64.const {idxb}) (i32.const 32) (i32.const 2) (i32.const 200) (i32.const 4) (i32.const 0)))))
 "#,
         idxb = account("idxb").value as i64,
@@ -2670,7 +2649,7 @@ fn a_failed_event_is_read_for_an_hour() {
     // and it is not on a node that has dropped it
     blocks.push(producer.produce_at(failed_at + minutes(62), vec![transaction(4)]));
 
-    // What each transaction read: by kvGreaterEqual, kvMax, kvLessThan
+    // What each transaction read: by a scan from the start, from the end, below a key
     // and kvGet
     let read = |node: &Node| -> Vec<[i32; 4]> {
         stored(&node.rows(DbId::Events2))
@@ -3013,7 +2992,7 @@ fn erased_rows_are_removed_by_blocks_the_same_on_every_node() {
     // Removed from the start of the table: what is left is the last row
     assert_eq!(failed_rows(&producer), [(6, 2, account("idxfail"))]);
 
-    // What the transactions read by kvGreaterEqual, kvMax, kvLessThan
+    // What the transactions read by a scan from the start, from the end, below a key
     // (the table's range) and kvGet (the row of block 3, event 2): the
     // size of a row, or -1
     let size = psio::to_pssz(&psibase::FailedIndexEventRow {

@@ -207,6 +207,7 @@ impl ExecutionContext {
         // The bytes are read out before the instance runs: the action
         // context is the instance's while it does.
         let args: Vec<u8> = ac.action.rawData.to_vec();
+        let index_service = tc.db_mode.get().index.is_some();
         let enter_instance = |instance: &mut Instance<NativeFunctions>| match name {
             Some(name) => instance.call_void(name),
             None => {
@@ -215,6 +216,17 @@ impl ExecutionContext {
                 } else {
                     if !instance.has_entry(EntryPoint::Alloc) {
                         return Err(no_alloc());
+                    }
+                    // An index service pays for the bytes of its action
+                    // as it is given them (`index_gas::HOST_BYTE` each),
+                    // as it pays for the bytes of any answer.
+                    // (a thread that counts no gas has no fuel set)
+                    if let (true, Some(left)) = (index_service && tc.fuel.get().is_some(), instance.fuel()) {
+                        let cost = (args.len() as u64).saturating_mul(crate::index_gas::HOST_BYTE);
+                        instance.set_fuel(left.saturating_sub(cost));
+                        if left < cost {
+                            return Err(out_of_gas());
+                        }
                     }
                     let ptr = instance.alloc(args.len() as u32)?;
                     placed(instance.memory_mut(), ptr, &args)?;
@@ -421,6 +433,10 @@ fn no_alloc() -> psizam::engine::CallError {
 }
 
 /// What `psibase_alloc` returned does not lie inside the instance's memory.
+fn out_of_gas() -> psizam::engine::CallError {
+    psizam::engine::CallError::Host(psizam::engine::HostError::msg("the event is out of gas"))
+}
+
 fn outside_memory() -> psizam::engine::CallError {
     psizam::engine::CallError::Host(psizam::engine::HostError::msg(
         "psibase_alloc returned a range outside the memory",

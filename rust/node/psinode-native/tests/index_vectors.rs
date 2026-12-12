@@ -664,10 +664,10 @@ fn probe(name: &str) -> (String, String) {
 /// A service for a case. `more`: imports, functions, tables and data
 /// besides the usual; `start`: the body of its `start` export; `body`:
 /// what it does with an action. Its memory has `k1` at 16, `k2` at 20,
-/// `hello` at 32, 64 bytes of `K` at 100, and a packed action at 2000 when
-/// `more` puts one there.
+/// `hello` at 32, 64 bytes of `K` at 100, and a call at 3000 when `more`
+/// puts one there.
 fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
-    let imports: String = ["getKey", "writeConsole"].iter().map(|name| probe(name).0).collect();
+    let imports: String = ["writeConsole"].iter().map(|name| probe(name).0).collect();
     let (more_imports, more_rest): (Vec<&str>, Vec<&str>) =
         more.lines().partition(|line| line.trim_start().starts_with("(import"));
     assemble(format!(
@@ -693,7 +693,7 @@ fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
         (br $turn))))
   (func (export "start") (param i64)
     {start})
-  (func (export "called") (param i64 i64)
+  (func $called (param i64 i64 i32)
     (local $h i32) (local $n i32)
     {body}))
 "#,
@@ -702,25 +702,34 @@ fn service(more: &str, start: &str, body: &str) -> Vec<u8> {
     ))
 }
 
-/// A packed call of `service::method(data)` as `sender`, as a data segment
-/// at 2000, and its length.
-fn call_at_2000(sender: AccountNumber, service: AccountNumber, method: &str, data: Vec<u8>) -> (String, usize) {
-    let (bytes, len) = escaped(&psio::to_pssz(&Action {
-        sender,
-        service,
-        method: psibase::MethodNumber::from(method),
-        rawData: data.into(),
-    }));
-    (format!("(data (i32.const 2000) \"{bytes}\")"), len)
+/// A call of `service::method(data)` as `sender`: its three numbers as a
+/// data segment at 3000 and its arguments as one at 3100 (clear of the
+/// action the service is given, which is at 1024), and the length
+/// of the arguments. [`CALL`] makes it.
+fn call_at_2000(sender: AccountNumber, service: AccountNumber, method: psibase::MethodNumber, data: &[u8]) -> (String, usize) {
+    let mut words = Vec::new();
+    for word in [sender.value, service.value, method.value] {
+        words.extend(word.to_le_bytes());
+    }
+    let (words, _) = escaped(&words);
+    let (bytes, len) = escaped(data);
+    (format!("(data (i32.const 3000) \"{words}\")\n(data (i32.const 3100) \"{bytes}\")"), len)
 }
 
-/// A packed `db::open(db, prefix, mode)` by the service itself.
+/// `db::open(db, prefix, mode)` by the service itself.
 fn open_at_2000(db: DbId, prefix: &[u8], mode: u8) -> (String, usize) {
     use psibase::ServiceWrapper;
-    let mut action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), mode);
-    action.sender = account("idxvec");
-    let (bytes, len) = escaped(&psio::to_pssz(&action));
-    (format!("(data (i32.const 2000) \"{bytes}\")"), len)
+    let action = psibase::services::db::Wrapper::pack().open(db, prefix.to_vec(), mode);
+    call_at_2000(account("idxvec"), action.service, action.method, &action.rawData)
+}
+
+/// The call [`call_at_2000`] put in memory, with these flags and this
+/// many bytes of arguments: what `call` answered, an `i64`.
+fn call_made(len: usize, flags: u64) -> String {
+    format!(
+        "(call $call (i64.load (i32.const 3000)) (i64.load (i32.const 3008)) (i64.load (i32.const 3016)) \
+         (i32.const 3100) (i32.const {len}) (i64.const {flags}) (i32.const 61000) (i32.const 64))"
+    )
 }
 
 struct Case {
@@ -744,7 +753,7 @@ fn cases() -> Vec<Case> {
         });
     };
     const OPEN: &str = "(local.set $h (call $own (local.get 0)))";
-    const PUT: &str = "(call $kvPut (local.get $h) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5))";
+    const PUT: &str = "(drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))";
 
     // What an event costs before it does anything, and its `start`
     one("empty", "", "", "");
@@ -754,47 +763,49 @@ fn cases() -> Vec<Case> {
     one("1000-turns", "", "", "(call $spin (i32.const 1000))");
 
     // Each host function an index service may call
-    one("getCurrentAction", "", "", "(drop (call $getCurrentAction))");
-    one("getResult-all", "", "", "(drop (call $getResult (i32.const 1024) (call $getCurrentAction) (i32.const 0)))");
-    one("getResult-4-bytes", "", "", "(drop (call $getCurrentAction)) (drop (call $getResult (i32.const 1024) (i32.const 4) (i32.const 0)))");
+    one("getResult-none", "", "", "(drop (call $getResult (i32.const 8192) (i32.const 4) (i32.const 0)))");
     one("setRetval-10-bytes", "", "", "(call $setRetval (i32.const 100) (i32.const 10))");
     one("writeConsole-10-bytes", "", "", "(call $probe_writeConsole (i32.const 100) (i32.const 10))");
-    one("importHandles-none", "", "", "(drop (call $importHandles))");
+    one("importHandles-none", "", "", "(drop (call $importHandles (i32.const 61000) (i32.const 256)))");
     one("open", "", "", OPEN);
     one("kvOpenAt", "", "", &format!("{OPEN} (drop (call $kvOpenAt (local.get $h) (i32.const 16) (i32.const 2) (i32.const 3)))"));
     one("kvClose", "", "", &format!("{OPEN} (call $kvClose (local.get $h))"));
     one("kvPut-2-5", "", "", &format!("{OPEN} {PUT}"));
-    one("kvPut-64-1000", "", "", &format!("{OPEN} (call $kvPut (local.get $h) (i32.const 100) (i32.const 64) (i32.const 4096) (i32.const 1000))"));
+    one("kvPut-64-1000", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 100) (i32.const 64) (i32.const 4096) (i32.const 1000) (i32.const 0)))"));
     one("kvPut-twice", "", "", &format!("{OPEN} {PUT} {PUT}"));
-    one("kvGet-none", "", "", &format!("{OPEN} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2)))"));
-    one("kvGet-5", "", "", &format!("{OPEN} {PUT} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2)))"));
+    one("kvGet-none", "", "", &format!("{OPEN} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
+    one("kvGet-5", "", "", &format!("{OPEN} {PUT} (drop (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)))"));
     one("kvRemove-none", "", "", &format!("{OPEN} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"));
     one("kvRemove", "", "", &format!("{OPEN} {PUT} (call $kvRemove (local.get $h) (i32.const 16) (i32.const 2))"));
-    one("kvGreaterEqual-none", "", "", &format!("{OPEN} (drop (call $kvGreaterEqual (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0)))"));
-    one("kvGreaterEqual", "", "", &format!("{OPEN} {PUT} (drop (call $kvGreaterEqual (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0)))"));
-    one("kvLessThan-none", "", "", &format!("{OPEN} (drop (call $kvLessThan (local.get $h) (i32.const 20) (i32.const 2) (i32.const 0)))"));
-    one("kvLessThan", "", "", &format!("{OPEN} {PUT} (drop (call $kvLessThan (local.get $h) (i32.const 20) (i32.const 2) (i32.const 0)))"));
-    one("kvMax-none", "", "", &format!("{OPEN} (drop (call $kvMax (local.get $h) (i32.const 16) (i32.const 1)))"));
-    one("kvMax", "", "", &format!("{OPEN} {PUT} (drop (call $kvMax (local.get $h) (i32.const 16) (i32.const 1)))"));
+    // A scan of the service's rows from `k1` on, one row at most, with
+    // its value; the same from the end; and the removal of that range
+    const SCAN: &str = "(drop (call $kvScan (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
+    const SCAN_BACK: &str = "(drop (call $kvScan (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8192) (i32.const 256) (i32.const 1) (i32.const 64)))";
+    const REMOVE_RANGE: &str = "(drop (call $kvRemoveRange (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 8)))";
+    one("kvScan-none", "", "", &format!("{OPEN} {SCAN}"));
+    one("kvScan", "", "", &format!("{OPEN} {PUT} {SCAN}"));
+    one("kvScan-from-the-end-none", "", "", &format!("{OPEN} {SCAN_BACK}"));
+    one("kvScan-from-the-end", "", "", &format!("{OPEN} {PUT} {SCAN_BACK}"));
+    one("kvRemoveRange-none", "", "", &format!("{OPEN} {REMOVE_RANGE}"));
+    one("kvRemoveRange", "", "", &format!("{OPEN} {PUT} {REMOVE_RANGE}"));
     for len in [0usize, 55, 64, 65, 170, 1100] {
         let expected: [u8; 32] = psibase::sha256(&vec![0u8; len]).into();
         one(&format!("sha256-{len}-bytes"), SHA256_IMPORT, "", &sha256_check(4096, len as u32, 8192, &expected));
     }
-    one("getKey", "", "", &format!("{OPEN} {PUT} (drop (call $kvGreaterEqual (local.get $h) (i32.const 16) (i32.const 2) (i32.const 0))) (drop (call $probe_getKey (i32.const 1024) (i32.const 64)))"));
     // (more memory than a module may have: -1, and the event goes on)
     one("memory-grow-refused", "", "", "(drop (memory.grow (i32.const 65536)))");
     drop(one);
 
-    // The request's own bytes are paid for when the action is read
+    // The request's own bytes are paid for as the service is given them
     for (name, key, value) in [
-        ("getCurrentAction-tombstone", KEY.to_vec(), None),
-        ("getCurrentAction-value-1000", KEY.to_vec(), Some(vec![0x61; 1000])),
-        ("getCurrentAction-key-64", vec![0x4b; 64], Some(VALUE.to_vec())),
+        ("action-tombstone", KEY.to_vec(), None),
+        ("action-value-1000", KEY.to_vec(), Some(vec![0x61; 1000])),
+        ("action-key-64", vec![0x4b; 64], Some(VALUE.to_vec())),
     ] {
         cases.push(Case {
             name: name.to_string(),
             thread: 3,
-            code: Code::Module(service("", "", "(drop (call $getCurrentAction))")),
+            code: Code::Module(service("", "", "")),
             events: vec![Event { key, value, gas: AMPLE }],
             edge: true,
         });
@@ -855,12 +866,12 @@ fn cases() -> Vec<Case> {
     fails("fails-trap-in-start", "", "unreachable", "", AMPLE);
     fails("fails-trap-in-start-function", "(func $init unreachable)\n(start $init)", "", "", AMPLE);
     // A host function's refusal of what it was given
-    fails("fails-host-pointer-out-of-memory", "", "", &format!("{OPEN} (call $kvPut (local.get $h) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5))"), AMPLE);
-    fails("fails-host-no-such-handle", "", "", "(call $kvPut (i32.const 99) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5))", AMPLE);
-    fails("fails-host-key-too-long", "", "", &format!("{OPEN} (call $kvPut (local.get $h) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5))"), AMPLE);
+    fails("fails-host-pointer-out-of-memory", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 0x7ffffff0) (i32.const 16) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
+    fails("fails-host-no-such-handle", "", "", "(drop (call $kvPutFlags (i32.const 99) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", AMPLE);
+    fails("fails-host-key-too-long", "", "", &format!("{OPEN} (drop (call $kvPutFlags (local.get $h) (i32.const 4096) (i32.const 100000) (i32.const 32) (i32.const 5) (i32.const 0)))"), AMPLE);
     // A value of more bytes than the chain's maxValueSize (8 MiB): the
     // service first grows its memory to hold it (129 pages more)
-    let big = |bytes: u32| format!("{OPEN} (drop (memory.grow (i32.const 129))) (call $kvPut (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}))");
+    let big = |bytes: u32| format!("{OPEN} (drop (memory.grow (i32.const 129))) (drop (call $kvPutFlags (local.get $h) (i32.const 16) (i32.const 2) (i32.const 65536) (i32.const {bytes}) (i32.const 0)))");
     fails("kvPut-value-of-maxValueSize", "", "", &big(8 << 20), 1 << 40);
     fails("fails-host-value-too-big", "", "", &big((8 << 20) + 1), 1 << 40);
     // Handles: 64 at one time (MAX_HANDLES); the 65th open fails
@@ -894,7 +905,7 @@ fn cases() -> Vec<Case> {
     // 100,000 bytes are 2,000,000 gas and the call's 500: with a million
     // the event is out of gas in the call, before a byte is hashed
     fails("fails-out-of-gas-in-sha256", SHA256_IMPORT, "", "(call $sha256 (i32.const 4096) (i32.const 100000) (i32.const 8192))", 1_000_000);
-    fails("fails-host-getResult-out-of-memory", "", "", "(drop (call $getCurrentAction)) (drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))", AMPLE);
+    fails("fails-host-getResult-out-of-memory", "", "", "(drop (call $getResult (i32.const 0x7ffffff0) (i32.const 64) (i32.const 0)))", AMPLE);
     let me = account("idxvec");
     let own = psio::to_key(&me);
     // The standard open, and every call that is not it
@@ -903,10 +914,10 @@ fn cases() -> Vec<Case> {
         "fails-write-through-a-handle-to-read",
         &data,
         "",
-        &format!("(drop (call $call (i32.const 2000) (i32.const {len}) (i64.const 0))) (drop (call $importHandles)) (call $kvPut (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5))"),
+        &format!("(drop {}) (drop (call $importHandles (i32.const 61000) (i32.const 256))) (drop (call $kvPutFlags (i32.const 0) (i32.const 16) (i32.const 2) (i32.const 32) (i32.const 5) (i32.const 0)))", call_made(len, 0)),
         AMPLE,
     );
-    let calling = |len: usize, flags: u64| format!("(drop (call $call (i32.const 2000) (i32.const {len}) (i64.const {flags})))");
+    let calling = |len: usize, flags: u64| format!("(drop {})", call_made(len, flags));
     let (data, len) = open_at_2000(DbId::Service, &psio::to_key(&account("idxa")), 3);
     fails("fails-open-another-services-rows", &data, "", &calling(len, 0), AMPLE);
     let (data, len) = open_at_2000(DbId::Service, &[0u8; 8], 1);
@@ -929,21 +940,20 @@ fn cases() -> Vec<Case> {
     fails("fails-open-with-call-flags", &data, "", &calling(len, 1), AMPLE);
     let (data, len) = {
         use psibase::ServiceWrapper;
-        let mut action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
-        action.sender = account("idxa");
-        let (bytes, len) = escaped(&psio::to_pssz(&action));
-        (format!("(data (i32.const 2000) \"{bytes}\")"), len)
+        let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
+        call_at_2000(account("idxa"), action.service, action.method, &action.rawData)
     };
     fails("fails-open-as-another-sender", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, "close", Vec::new());
+    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("close"), &Vec::new());
     fails("fails-call-another-action-of-db", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, account("idxa"), "index", Vec::new());
+    let (data, len) = call_at_2000(me, account("idxa"), psibase::MethodNumber::from("index"), &Vec::new());
     fails("fails-call-another-service", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, me, "index", Vec::new());
+    let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("index"), &Vec::new());
     fails("fails-call-itself", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, "open", vec![1, 2, 3]);
+    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("open"), &vec![1, 2, 3]);
     fails("fails-open-with-arguments-that-do-not-unpack", &data, "", &calling(len, 0), AMPLE);
-    fails("fails-call-that-is-not-an-action", "(data (i32.const 2000) \"\\ff\\ff\\ff\")", "", &calling(3, 0), AMPLE);
+    // (no numbers at 3000: service 0)
+    fails("fails-call-of-no-service", "(data (i32.const 3100) \"\\ff\\ff\\ff\")", "", &calling(3, 0), AMPLE);
     // The same three calls that are not the open, each with the arguments
     // of an open that is allowed: the arguments do not make it one
     let good = {
@@ -951,11 +961,11 @@ fn cases() -> Vec<Case> {
         let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
         action.rawData.to_vec()
     };
-    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, "close", good.clone());
+    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, psibase::MethodNumber::from("close"), &good);
     fails("fails-call-another-action-of-db-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, account("idxa"), "open", good.clone());
+    let (data, len) = call_at_2000(me, account("idxa"), psibase::MethodNumber::from("open"), &good);
     fails("fails-call-another-service-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
-    let (data, len) = call_at_2000(me, me, "open", good);
+    let (data, len) = call_at_2000(me, me, psibase::MethodNumber::from("open"), &good);
     fails("fails-call-itself-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
     // The prefix of an open is held to maxKeySize (128: these chains have
     // the default configuration). One of 128 bytes opens, and the event
@@ -971,10 +981,10 @@ fn cases() -> Vec<Case> {
         &data,
         "",
         &format!(
-                "(if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable)) \
-                 (local.set $n (call $importHandles)) \
-                 (drop (call $getResult (i32.const 61000) (local.get $n) (i32.const 0))) \
-                 (call $kvPut (i32.load (i32.add (i32.const 60996) (local.get $n))) (i32.const 16) (i32.const 0) (i32.const 32) (i32.const 5))"
+                "(if (i64.lt_s {} (i64.const 0)) (then unreachable)) \
+                 (local.set $n (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256)))) \
+                 (drop (call $kvPutFlags (i32.load (i32.add (i32.const 60996) (local.get $n))) (i32.const 16) (i32.const 0) (i32.const 32) (i32.const 5) (i32.const 0)))",
+            call_made(len, 0)
         ),
         AMPLE,
     );
@@ -985,7 +995,7 @@ fn cases() -> Vec<Case> {
     // action: the first has a value of 1000 bytes, the second `hello`.
     let mut two = Vec::new();
     let long = || Event { key: KEY.to_vec(), value: Some(vec![0x5a; 1000]), gas: AMPLE };
-    const IS_FIRST: &str = "(i32.gt_u (call $getCurrentAction) (i32.const 500))";
+    const IS_FIRST: &str = "(i32.gt_u (local.get 2) (i32.const 500))";
     // An event that writes and then fails: its write is taken back. The
     // first event writes a row and fails; the second fails if it finds
     // the row, and ends.
@@ -997,7 +1007,7 @@ fn cases() -> Vec<Case> {
             "",
             &format!(
                 "{OPEN} (if {IS_FIRST} (then {PUT} unreachable)) \
-                 (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 2)) (i32.const -1)) (then unreachable))"
+                 (if (i64.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 2) (i32.const 8192) (i32.const 64) (i32.const 0)) (i64.const -1)) (then unreachable))"
             ),
         )),
         events: vec![long(), event(AMPLE)],
@@ -1015,11 +1025,12 @@ fn cases() -> Vec<Case> {
             "",
             &format!(
                 "(if {IS_FIRST} \
-                   (then (if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable)) \
+                   (then (if (i64.lt_s {} (i64.const 0)) (then unreachable)) \
                          (global.set $count (i32.const 1))) \
                    (else (if (i32.ne (global.get $count) (i32.const 1)) (then unreachable)) \
-                         (local.set $n (call $importHandles)) \
-                         (if (i32.ne (local.get $n) (i32.const 0)) (then unreachable))))"
+                         (local.set $n (i32.wrap_i64 (call $importHandles (i32.const 61000) (i32.const 256)))) \
+                         (if (i32.ne (local.get $n) (i32.const 0)) (then unreachable))))",
+                call_made(len, 0)
             ),
         )),
         events: vec![long(), event(AMPLE)],
@@ -1203,20 +1214,40 @@ fn index_event_vectors() {
     // What the vectors say, in the words of the rules
     // (`src/index_gas.rs`). A byte costs HOST_BYTE:
     assert_eq!(used["kvPut-64-1000"] - used["kvPut-2-5"], (62 + 995) * HOST_BYTE);
-    assert_eq!(used["getCurrentAction-value-1000"] - used["getCurrentAction"], 995 * HOST_BYTE);
-    assert_eq!(used["getCurrentAction-key-64"] - used["getCurrentAction"], 62 * HOST_BYTE);
+    // (the action's bytes, as the service is given them)
+    assert_eq!(used["action-value-1000"] - used["empty"], 995 * HOST_BYTE);
+    assert_eq!(used["action-key-64"] - used["empty"], 62 * HOST_BYTE);
     // (a tombstone's action is shorter by the value and its offset)
-    assert!(used["getCurrentAction-tombstone"] < used["getCurrentAction"]);
-    assert_eq!(used["getResult-4-bytes"] - used["getCurrentAction"], HOST_CALL + 4 * HOST_BYTE + 4);
+    assert!(used["action-tombstone"] < used["empty"]);
+    // (nothing to give: the call, and the operators that make it)
+    assert_eq!(used["getResult-none"] - used["empty"], HOST_CALL + 4);
     // a second put costs what the first did: DATABASE_CALL, its bytes,
-    // and the six operators that make the call
-    assert_eq!(used["kvPut-twice"] - used["kvPut-2-5"], DATABASE_CALL + 7 * HOST_BYTE + 6);
-    assert_eq!(used["kvPut-2-5"] - used["open"], DATABASE_CALL + 7 * HOST_BYTE + 6);
+    // and the seven operators that make the call (a `drop` costs nothing)
+    assert_eq!(used["kvPut-twice"] - used["kvPut-2-5"], DATABASE_CALL + 7 * HOST_BYTE + 7);
+    assert_eq!(used["kvPut-2-5"] - used["open"], DATABASE_CALL + 7 * HOST_BYTE + 7);
     // a read pays for the key it gives and for what it finds
-    assert_eq!(used["kvGet-none"] - used["open"], DATABASE_CALL + 2 * HOST_BYTE + 4);
-    assert_eq!(used["kvGet-5"] - used["kvPut-2-5"], DATABASE_CALL + (2 + 5) * HOST_BYTE + 4);
+    assert_eq!(used["kvGet-none"] - used["open"], DATABASE_CALL + 2 * HOST_BYTE + 7);
+    assert_eq!(used["kvGet-5"] - used["kvPut-2-5"], DATABASE_CALL + (2 + 5) * HOST_BYTE + 7);
     assert_eq!(used["kvRemove"] - used["kvPut-2-5"], DATABASE_CALL + 2 * HOST_BYTE + 4);
     assert_eq!(used["kvClose"] - used["open"], HOST_CALL + 2);
+    // a scan pays for the key it starts at, for each row it steps over,
+    // and for the bytes of its answer: the 17 of an answer without rows,
+    // and for a row its value's size (4), its key (2 and the key) and its
+    // value (4 and the value)
+    let scan_row = psinode_native::index_gas::SCAN_ROW;
+    let remove_row = psinode_native::index_gas::REMOVE_ROW;
+    assert_eq!(used["kvScan-none"] - used["open"], DATABASE_CALL + (2 + 17) * HOST_BYTE + 11);
+    assert_eq!(
+        used["kvScan"] - used["kvPut-2-5"],
+        DATABASE_CALL + scan_row + (2 + 17 + 4 + 2 + 2 + 4 + 5) * HOST_BYTE + 11
+    );
+    // (from the end it is the same)
+    assert_eq!(used["kvScan-from-the-end"], used["kvScan"]);
+    assert_eq!(used["kvScan-from-the-end-none"], used["kvScan-none"]);
+    // a removal of a range pays for the key it starts at and, for each
+    // row it removes, REMOVE_ROW and the row's key
+    assert_eq!(used["kvRemoveRange-none"] - used["open"], DATABASE_CALL + 2 * HOST_BYTE + 8);
+    assert_eq!(used["kvRemoveRange"] - used["kvPut-2-5"], DATABASE_CALL + remove_row + (2 + 2) * HOST_BYTE + 8);
     // Data segments cost nothing; `start` is the event's, by either way
     // a module has one
     assert_eq!(used["data-segment-4096"], used["empty"]);
