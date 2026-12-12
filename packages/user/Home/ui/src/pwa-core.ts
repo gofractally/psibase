@@ -1,138 +1,137 @@
 // The dock as an installed app: what is decided without a browser (pwa.ts
 // does the rest). README, "Installed as an app".
 
-/** What is kept on this device about installing: nothing of an account. */
-export const PWA_KEY = "home.pwa.v1";
 /** Where the installed app was when it was last put away: the dock's own address, for the next launch. */
 export const LAST_KEY = "home.pwa.last";
 /** This tab has been started already (the session's storage): a reload is not a launch. */
 export const SESSION_KEY = "home.pwa.session";
 
-/** How long "Not now" keeps the invitation away, on this device: 14 days. The way to install stays in Settings. */
-export const LATER_MS = 14 * 24 * 60 * 60 * 1000;
-
-export interface Kept {
-    /** When "Not now" was pressed on the invitation to install (ms since 1970): it stays away for `LATER_MS` after that. */
-    later?: number;
-}
-
-export const readKept = (text: string | null): Kept => {
-    try {
-        const kept = JSON.parse(text ?? "{}") as { later?: unknown } | null;
-        return kept && typeof kept.later === "number" && Number.isFinite(kept.later) && kept.later > 0 ? { later: kept.later } : {};
-    } catch {
-        return {};
-    }
-};
-
 /**
- * HOW THIS BROWSER INSTALLS A SITE, as far as its own words say.
+ * HOW THIS BROWSER INSTALLS A SITE, as far as its own words say. FEATURES FIRST: that this is the installed app, and
+ * that the browser offered its own install question, are the browser's word. The user agent is read only to choose
+ * WHICH hand-done example is shown (an iPhone's Share sheet, Safari's File menu) or which picture is drawn around the
+ * browser's own question; it never makes a browser one that can install.
  * - `installed`: this IS the installed app (its own window, no browser around it).
- * - `prompt`: the browser has offered its own install question (Chromium's `beforeinstallprompt`); one press asks it.
+ * - `prompt`: the browser has offered its own install question (Chromium's `beforeinstallprompt`) on a computer; one
+ *   press asks it.
+ * - `android`: the same question, offered on Android: the same press, drawn as a phone.
  * - `ios`: Safari and the other browsers of an iPhone or iPad: no question exists; the person does it from the Share
- *   sheet, and is told how.
+ *   sheet, and is shown how.
  * - `mac-safari`: Safari on a Mac (17 and later): File, then "Add to Dock".
- * - `none`: nothing the dock can offer (Firefox; a Chromium that has not offered, or where it is installed already).
+ * - `cannot`: Firefox on a computer: it installs no web app. Said plainly.
+ * - `unoffered`: the browser has not offered (a Chromium where it is installed already or not allowed; Android before
+ *   the browser says anything; an older Safari). NOTHING IS CLAIMED: the person is pointed at the browser's own menu.
  */
-export type Way = "installed" | "prompt" | "ios" | "mac-safari" | "none";
+export type Way = "installed" | "prompt" | "android" | "ios" | "mac-safari" | "cannot" | "unoffered";
 
 export type Device = { userAgent: string; maxTouchPoints: number; standalone: boolean; canPrompt: boolean };
 
 export const isIos = (device: Pick<Device, "userAgent" | "maxTouchPoints">) =>
     /iPad|iPhone|iPod/.test(device.userAgent) || (/Macintosh/.test(device.userAgent) && device.maxTouchPoints > 1);
+const isAndroid = (userAgent: string) => /Android/.test(userAgent);
 
 export const wayOf = (device: Device): Way => {
     if (device.standalone) return "installed";
-    if (device.canPrompt) return "prompt";
-    if (isIos(device)) return "ios";
     const ua = device.userAgent;
-    const safari = /Safari\//.test(ua) && !/Chrome\/|Chromium\/|Edg\/|OPR\/|Firefox\//.test(ua);
+    if (device.canPrompt) return isAndroid(ua) ? "android" : "prompt";
+    if (isIos(device)) return "ios";
+    // (Firefox on Android has a menu entry of its own; on a computer it has nothing.)
+    if (/Firefox\//.test(ua)) return isAndroid(ua) ? "unoffered" : "cannot";
+    const safari = /Safari\//.test(ua) && !/Chrome\/|Chromium\/|Edg\/|OPR\//.test(ua);
     const version = Number(/Version\/(\d+)/.exec(ua)?.[1] ?? 0);
     if (safari && /Macintosh/.test(ua) && version >= 17) return "mac-safari";
-    return "none";
+    return "unoffered";
 };
 
-/** How to install where the browser has no question of its own: the steps, in the browser's own names for them. */
-export const stepsOf = (way: Way, network: string): string[] =>
-    way === "ios"
-        ? ["Tap the Share button of your browser.", "Choose “Add to Home Screen”.", `Open ${network} from your Home Screen and sign in there once more, with the same passkey.`]
-        : way === "mac-safari"
-          ? ["In Safari’s File menu, choose “Add to Dock”.", `Open ${network} from the Dock and sign in there once more, with the same passkey.`]
-          : [];
+/** The ways the dock can install by, or show how: where a row "Install" stands in Settings. */
+export const canInstall = (way: Way) => way === "prompt" || way === "android" || way === "ios" || way === "mac-safari";
 
 /**
- * WHETHER THE INVITATION TO INSTALL IS ON THE LANDING PAGE NOW: for somebody signed in, at the dock's own page, in a
- * browser the dock can install from (its own question, or steps it can tell), and NEVER IN THE INSTALLED APP. After
- * "Not now" it stays away for 14 days on this device (a clock set back does not keep it away for longer); the one
- * exception is the landing page a new account's welcome ends at (`welcomed`), where it is shown once more.
+ * THE EXAMPLE OF HOW TO INSTALL, for one way: what `how.ts` draws, wherever installing is offered (the sheet, the row
+ * in Settings, the page of ways). THE STEPS ARE WRITTEN HERE AND NOWHERE ELSE, in the browser's own names for them.
+ * - `steps`: three drawn scenes with a step each; `button` where the browser has its own question (the press asks it);
+ * - `plain`: a statement, no picture (nothing can be installed, or nothing was offered);
+ * - `done`: installed.
  */
-export const cardDue = (at: { who: string | null; active: string | undefined; offline: boolean; welcomed: boolean }, way: Way, kept: Kept, now: number): boolean => {
-    if (!at.who || at.active || at.offline) return false;
-    if (way !== "prompt" && way !== "ios" && way !== "mac-safari") return false;
-    if (at.welcomed || kept.later === undefined) return true;
-    const since = now - kept.later;
-    return since < 0 || since >= LATER_MS;
-};
-
-/** The small picture beside a line of the invitation (pwa.ts draws it). */
-export type Glyph = "window" | "bolt" | "key" | "renew";
-
-export interface Pitch {
-    /** What is gained, in one line. */
-    headline: string;
-    /** Why: a glyph, a few words, and the sentence under them. Only what is true of this browser and this build. */
-    benefits: { glyph: Glyph; title: string; text: string }[];
-    /** The words of the one button that installs; undefined where the browser has no question (the steps are shown). */
-    install?: string;
+export interface Example {
+    way: Way;
+    kind: "steps" | "plain" | "done";
+    title: string;
+    /** One for each scene. */
     steps: string[];
-    /** Said under the buttons: where installing is found once this card is gone. */
-    after: string;
+    /** The words of the press that asks the browser's own question. */
+    button?: string;
+    /** `plain` and `done`: what is said. */
+    text?: string;
 }
 
-/**
- * WHAT THE INVITATION SAYS. Every line is something this build does in this browser, and a line whose condition is
- * not met is left out:
- * - a window of its own, with the apps inside it: the manifest's `display: standalone`, and the dock frames each app;
- * - starts at once: ONLY when this build's worker keeps the shell on the device (`kept`: a worker controls the page);
- * - signed in: Chromium's installed app shares the browser's storage, so it is signed in as the browser is; Safari's
- *   has storage of its own, and is signed in to once with the same passkey (said as that, not as "stays signed in");
- * - storage: Safari does not clear an installed app's storage after a week unused, and Chromium grants an installed
- *   app's request to keep it (pwa.ts `keepStorage`, asked on install);
- * - nothing from a store, and it updates itself: ONLY with the worker (it fetches each new build).
- */
-export const pitchOf = (way: Way, network: string, has: { kept: boolean }): Pitch => {
-    if (way !== "prompt" && way !== "ios" && way !== "mac-safari") return { headline: "", benefits: [], steps: [], after: "" };
-    const place = way === "ios" ? "Home Screen" : way === "mac-safari" ? "Dock" : "device";
-    const benefits: Pitch["benefits"] = [
-        {
-            glyph: "window",
-            title: "A window of its own",
-            text: `It sits ${way === "prompt" ? "with your other apps" : `on your ${place}`} and opens without the browser's tabs and address bar. Every app you add opens inside it.`,
-        },
-        ...(has.kept ? [{ glyph: "bolt" as const, title: "Starts at once", text: "The app itself is kept on this device, so it is on screen before the network has answered." }] : []),
-        way === "prompt"
-            ? { glyph: "key" as const, title: "Already signed in", text: "It opens as the account you are using now, with the same passkey, and the browser is asked not to clear what it keeps for you." }
-            : { glyph: "key" as const, title: "Your passkey is all it needs", text: "Sign in there once with the same passkey: no new account, no password. Safari does not clear an installed app's storage the way it clears a site's." },
-        has.kept
-            ? { glyph: "renew" as const, title: "No store, no updates to run", text: "It installs from this page in a moment, on a phone or a computer, and keeps itself up to date." }
-            : { glyph: "renew" as const, title: "No store", text: "It installs from this page in a moment, on a phone or a computer." },
-    ];
-    return {
-        headline: way === "ios" ? `Put ${network} on your Home Screen` : way === "mac-safari" ? `Put ${network} in your Dock` : `Install ${network} as an app`,
-        benefits,
-        install: way === "prompt" ? `Install ${network}` : undefined,
-        steps: stepsOf(way, network),
-        after: "You can install any time from the network menu.",
-    };
+export const exampleOf = (way: Way, network: string, device: Pick<Device, "userAgent" | "standalone">): Example => {
+    const ua = device.userAgent;
+    switch (way) {
+        case "ios": {
+            const thing = /iPhone|iPod/.test(ua) ? "iPhone" : "iPad";
+            // (Chrome, Firefox and Edge there have the same Share sheet; only Safari is named when it is Safari.)
+            const safari = !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+            return {
+                way,
+                kind: "steps",
+                title: `On this ${thing}${safari ? ", in Safari" : ""}`,
+                steps: ["Tap the Share button.", "Choose “Add to Home Screen”.", `Open ${network} from your Home Screen and sign in once, with the same passkey.`],
+            };
+        }
+        case "mac-safari":
+            return { way, kind: "steps", title: "On this Mac, in Safari", steps: ["Open Safari’s File menu.", "Choose “Add to Dock”.", `Open ${network} from the Dock and sign in once, with the same passkey.`] };
+        case "prompt":
+            return {
+                way,
+                kind: "steps",
+                title: "In this browser",
+                button: `Install ${network}`,
+                steps: [`Press “Install ${network}” below.`, "Say “Install” when the browser asks.", `${network} opens in a window of its own, signed in as you are now.`],
+            };
+        case "android": {
+            // (Named only when the user agent says Chrome and no other maker's browser.)
+            const chrome = /Chrome\//.test(ua) && !/EdgA\/|SamsungBrowser\/|OPR\/|YaBrowser\//.test(ua);
+            return {
+                way,
+                kind: "steps",
+                title: `On this ${/Mobile/.test(ua) ? "phone" : "tablet"}${chrome ? ", in Chrome" : ""}`,
+                button: `Install ${network}`,
+                steps: [`Press “Install ${network}” below (or the ⋮ menu, “Install app”).`, `Say “Install” when ${chrome ? "Chrome" : "the browser"} asks.`, `Open ${network} from your home screen.`],
+            };
+        }
+        case "cannot":
+            return {
+                way,
+                kind: "plain",
+                title: "This browser cannot install it",
+                steps: [],
+                text: `Firefox on a computer does not install a web app like this one. ${network} works here as a tab. To install it, open this address in Safari, Chrome or Edge.`,
+            };
+        case "unoffered":
+            return {
+                way,
+                kind: "plain",
+                title: "This browser has not offered to install it",
+                steps: [],
+                text: "It may be installed already (this would then be a tab beside it), or the browser may not allow it here. Look in the browser’s menu for “Install” or “Open in app”.",
+            };
+        case "installed":
+            // (Installed a moment ago from this very tab: the tab is still a tab.)
+            return { way, kind: "done", title: "Installed", steps: [], text: device.standalone ? "You are using the installed app." : `${network} is installed on this device. Open it from where your apps are.` };
+    }
 };
 
 /**
  * THE LEVEL (README, decision 39): how this device reaches the network, from the least a person can do to the most.
- * `web`: a tab of a browser. `installed`: the installed web app. `light`, `full`: the program (psibrowser) in one of
- * its two modes. Each step up is offered from the one below, less loudly the higher a person already is.
+ * `web`: a tab of a browser. `installed`: the installed web app (a PWA). `light`, `full`: the desktop app
+ * (psibrowser) in a mode it has today; its `full` runs every block itself, which is the mode named Full Validator.
+ * (The third mode, Full State, is not built into the app, so no device is at it: ways-core.ts `MODES`.)
  */
 export type Level = "web" | "installed" | "light" | "full";
 export const LEVELS: readonly Level[] = ["web", "installed", "light", "full"];
+/** What each level is called, wherever it is said (the sheet, the page of ways and its table). */
+export const LEVEL_NAMES: Readonly<Record<Level, string>> = { web: "Web", installed: "Installed (PWA)", light: "Desktop app, Light", full: "Desktop app, Full Validator" };
 
 /** What a page can tell about how it is being used. */
 export interface LevelSeen {
@@ -162,46 +161,42 @@ export const levelOf = (seen: LevelSeen): Level => {
 /** The level above, or undefined at the top. */
 export const nextLevel = (level: Level): Level | undefined => LEVELS[LEVELS.indexOf(level) + 1];
 
-/** The chooser page, and its part for a level. */
+/** The page of ways, and its part that says how the desktop app is built. */
 export const WAYS_PAGE = "/ways.html";
-export const waysAt = (level?: Level) => (level === "light" || level === "full" ? `${WAYS_PAGE}#way-${level}` : level === "installed" ? `${WAYS_PAGE}#way-installed` : WAYS_PAGE);
+export const WAYS_BUILD = `${WAYS_PAGE}#way-build`;
 
-export interface LevelRow {
-    level: Level;
-    /** Where the person is, in a line. */
-    title: string;
-    /** A quiet check mark: this level is one a person chose to install. */
-    mark: boolean;
-    /** The one-line gain of the next step, or what cannot be done here. */
-    line?: string;
-    /** The press that installs (`install`: the browser's own question) or shows the steps (`how`); only on the web. */
-    install?: { act: "install" | "how"; label: string };
-    /** The steps, where the browser has no question of its own. */
-    steps: string[];
-    /** The way to the chooser page: loud words on the web, calmer ones above. */
-    link?: { label: string; href: string };
-}
+/** The words of the one offer the dock makes of a better way to use the network (the bar's item, the panel's row, the sheet's name). */
+export const IMPROVE = "Improve your experience";
 
 /**
- * THE ROW OF THE NETWORK'S PANEL that says the level and offers the next one. It is always there, and nothing takes
- * it away: it is where installing is found after the landing page's invitation was answered "Not now".
- * HOW HARD EACH STEP IS PUSHED: web to installed, a primary press and the gain in a line; installed to the program,
- * one calm line and a link; light to full, a quiet link; full, nothing. Every line is true of this build (the
- * statements about the program are ways-core.ts's own).
+ * WHERE THE OFFER IS (README, decisions 38 and 39). ONLY AT THE LEVEL `web`, a tab of a browser, and only for
+ * somebody signed in: one quiet item at the top centre of the bar on a wide window (`bar`), the first row of the
+ * network's panel on a narrow one (`row`). In the installed app and in the desktop app there is none.
  */
-export const levelRow = (level: Level, network: string, way: Way, has: { kept: boolean }): LevelRow => {
-    if (level === "full") return { level, title: "Full node: every page and every answer from your own copy", mark: true, steps: [] };
-    if (level === "light") return { level, title: "Light app: pages checked on this device", mark: true, steps: [], link: { label: "Full node: private, and fast queries", href: waysAt("full") } };
-    if (level === "installed")
-        return { level, title: "Installed app", mark: true, line: "Next: the desktop app checks pages against the network itself.", steps: [], link: { label: "The desktop app", href: `${WAYS_PAGE}#way-app` } };
-    const gain = has.kept ? "The installed app has a window of its own and starts at once." : "The installed app has a window of its own, with every app inside it.";
-    const link = { label: "Other ways", href: WAYS_PAGE };
-    const title = `You are using ${network} in a browser tab`;
-    if (way === "prompt") return { level, title, mark: false, line: gain, install: { act: "install", label: "Install the app" }, steps: [], link };
-    if (way === "ios" || way === "mac-safari") return { level, title, mark: false, line: gain, install: { act: "how", label: "Install the app" }, steps: stepsOf(way, network), link };
-    // (Firefox; a Chromium that has not offered, or where it is installed already and this is a tab beside it.)
-    return { level, title, mark: false, line: "This browser has not offered to install it here.", steps: [], link };
+export const improveAt = (at: { level: Level; width: "narrow" | "wide"; who: string | null }): "bar" | "row" | undefined =>
+    at.level !== "web" || !at.who ? undefined : at.width === "narrow" ? "row" : "bar";
+
+/** The room kept clear on each side of the bar's item. */
+export const BAR_GAP = 12;
+/**
+ * WHERE THE BAR'S ITEM GOES, so that it never touches what the bar already holds. `leftEnd`: where the bar's left
+ * part ends (the network, the open app); `rightStart`: where its right part begins (the account, a window's note).
+ * At the bar's centre with its words if that is clear; else at the centre as the glyph alone (its name stays, for a
+ * reader); else the glyph as near the centre as the room allows; with no room for the glyph, nothing.
+ */
+export const fitBar = (bar: { width: number; leftEnd: number; rightStart: number }, item: { full: number; glyph: number }): { mode: "full" | "glyph"; left: number } | undefined => {
+    const from = bar.leftEnd + BAR_GAP;
+    const to = bar.rightStart - BAR_GAP;
+    for (const mode of ["full", "glyph"] as const) {
+        const left = (bar.width - item[mode]) / 2;
+        if (left >= from && left + item[mode] <= to) return { mode, left: Math.round(left) };
+    }
+    if (to - from < item.glyph) return undefined;
+    return { mode: "glyph", left: Math.round(Math.min(Math.max((bar.width - item.glyph) / 2, from), to - item.glyph)) };
 };
+
+/** The second card of the sheet has a press ("How to build it") only on a computer: a wide window that is no phone's or tablet's. */
+export const onComputer = (at: { width: "narrow" | "wide"; userAgent: string; maxTouchPoints: number }) => at.width === "wide" && !isIos(at) && !isAndroid(at.userAgent);
 
 /**
  * WHERE THE INSTALLED APP STARTS: where it was put away, when it is launched at its start address. Only an address of
