@@ -229,6 +229,12 @@ namespace psibase::storage
       // longest unused going first. (Lowered by tests.)
       std::uint32_t remember_after = 32;
       std::uint32_t capacity       = 16;
+      // No end of a stretch is longer than this: the longest key a tree
+      // takes (the engine's limit), and the key after it. A stretch keeps its
+      // ends until the session ends, and the key a search is asked from has
+      // no limit of its own: a search from a longer key is answered and not
+      // remembered, and a put of a longer key forgets the stretch it is in.
+      static constexpr std::size_t longest = 1025;
 
       // For the searches (read_session). A forward search from `key`: true
       // if it is to start from another key, which `key` then is, or, with

@@ -1114,9 +1114,11 @@ namespace psibase
          accounting::check();
          const auto tree    = chainPlace(work, db).tree;
          auto&      changes = pending[tree];
-         changes.put(key, value);
+         // Before the put, so that no stretch says the key is not there
+         // however the put ends
          if (!walked[tree].empty())
             walked[tree].put(key);
+         changes.put(key, value);
          // (Folding early only bounds memory. The trees of a database
          // with a writer of its own are made when its revision is asked
          // for, outside every nested session: an index thread's events
