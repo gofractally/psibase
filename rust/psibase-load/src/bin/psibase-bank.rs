@@ -142,7 +142,10 @@ struct SetupArgs {
     #[clap(long, default_value_t = 16)]
     parallel: usize,
 
-    #[clap(long, default_value_t = 60)]
+    /// Seconds until a transaction expires, counted from the time of the
+    /// chain's head block when it is signed. At most 8: the chain takes no
+    /// transaction that expires more than 10 seconds after its block
+    #[clap(long, default_value_t = 8, value_parser = psibase::parse_hash_lifetime)]
     expire_seconds: i64,
 
     /// Only the chunks this file names, one a line: `create|fuel|fund BEGIN`
@@ -221,7 +224,11 @@ struct ClientArgs {
     #[clap(long, default_value_t = 2048)]
     queue: usize,
 
-    #[clap(long, default_value_t = 30)]
+    /// Seconds until a transaction expires, counted from the time of the
+    /// chain's head block when it is signed (the head is read again every
+    /// second). At most 8: the chain takes no transaction that expires
+    /// more than 10 seconds after its block
+    #[clap(long, default_value_t = 8, value_parser = psibase::parse_hash_lifetime)]
     expire_seconds: i64,
 
     /// Write what every push was answered to this file
@@ -438,13 +445,6 @@ impl Picker {
 
 // ---- pushing ---------------------------------------------------------------
 
-#[derive(serde::Deserialize)]
-#[allow(non_snake_case)]
-struct TaposRefBlock {
-    refBlockSuffix: u32,
-    refBlockIndex: u8,
-}
-
 fn service_url(api: &url::Url, service: &str, path: &str) -> Result<url::Url, anyhow::Error> {
     let mut url = api.clone();
     let host = api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
@@ -461,6 +461,8 @@ fn make_client(node: &NodeArgs, connections: usize) -> Result<reqwest::Client, a
         let host = node.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
         builder = builder.resolve(&format!("transact.{}", host), addr);
+        // The head block's time is asked of explorer before signing
+        builder = builder.resolve(&format!("explorer.{}", host), addr);
     }
     Ok(builder.build()?)
 }
@@ -505,20 +507,11 @@ async fn push(client: &reqwest::Client, url: &url::Url, packed: Vec<u8>) -> Resu
     }
 }
 
-async fn get_tapos(client: &reqwest::Client, url: &url::Url) -> Result<TaposRefBlock, anyhow::Error> {
-    Ok(client
-        .get(url.clone())
-        .send()
-        .await
-        .context("Failed to get tapos")?
-        .error_for_status()?
-        .json()
-        .await
-        .context("Failed to read tapos")?)
-}
-
-fn expiration(seconds: i64) -> psibase::TimePointSec {
-    psibase::TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(seconds)).expect("expiration")
+// Hash mode (gofractally/psibase#2512): the header of a transaction signed
+// now, which expires `expire_seconds` after the time of the node's head
+// block. Many clients send for the same accounts at once, so no sequence.
+async fn get_tapos(client: &reqwest::Client, api: &url::Url, expire_seconds: i64) -> Result<psibase::Tapos, anyhow::Error> {
+    Ok(psibase::get_tapos_for_head(api, client.clone()).await?.hash_tapos_expiring(expire_seconds))
 }
 
 fn wait_for_name(wait_for: WaitFor) -> &'static str {
@@ -543,7 +536,7 @@ fn percentile(sorted: &[Duration], p: f64) -> f64 {
 async fn push_actions(
     client: &reqwest::Client,
     push_url: &url::Url,
-    tapos_url: &url::Url,
+    api: &url::Url,
     actions: Vec<psibase::Action>,
     keys: &[AnyPrivateKey],
     expire_seconds: i64,
@@ -554,7 +547,7 @@ async fn push_actions(
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
         }
-        let tapos = match get_tapos(client, tapos_url).await {
+        let tapos = match get_tapos(client, api, expire_seconds).await {
             Ok(tapos) => tapos,
             Err(e) => {
                 last = format!("tapos: {e}");
@@ -562,12 +555,7 @@ async fn push_actions(
             }
         };
         let trx = psibase::Transaction {
-            tapos: psibase::Tapos {
-                expiration: expiration(expire_seconds),
-                refBlockSuffix: tapos.refBlockSuffix,
-                flags: 0,
-                refBlockIndex: tapos.refBlockIndex,
-            },
+            tapos,
             actions: actions.clone(),
             claims: vec![],
         };
@@ -583,7 +571,7 @@ async fn push_actions(
 async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     let client = make_client(&args.node, args.parallel * 2)?;
     let push_url = service_url(&args.node.api, "transact", "/push_transaction?wait_for=block")?;
-    let tapos_url = service_url(&args.node.api, "transact", "/common/tapos/head")?;
+    let api = args.node.api.clone();
     let started = Instant::now();
     let total = args.accounts - args.first;
     let redo: Option<Vec<(String, u64)>> = match &args.redo {
@@ -606,7 +594,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
     for _ in 0..args.parallel.max(1) {
         let (args, next, done, failed, shares) = (args.clone(), next.clone(), done.clone(), failed.clone(), shares.clone());
         let (redo, redo_next) = (redo.clone(), redo_next.clone());
-        let (client, push_url, tapos_url) = (client.clone(), push_url.clone(), tapos_url.clone());
+        let (client, push_url, api) = (client.clone(), push_url.clone(), api.clone());
         tasks.push(tokio::spawn(async move {
             loop {
                 let (from_step, begin) = match &*redo {
@@ -681,7 +669,7 @@ async fn setup(args: SetupArgs) -> Result<serde_json::Value, anyhow::Error> {
                 steps.push(("fund", fund, vec![args.sign.clone()]));
                 let mut ok = true;
                 for (what, actions, keys) in steps {
-                    if let Err(e) = push_actions(&client, &push_url, &tapos_url, actions, &keys, args.expire_seconds, args.attempts).await {
+                    if let Err(e) = push_actions(&client, &push_url, &api, actions, &keys, args.expire_seconds, args.attempts).await {
                         // (counted by what failed and why; the chunks themselves are on stderr)
                         eprintln!("# {what} from {begin}: {e}");
                         LOWEST_FAILED.fetch_min(begin, Ordering::Relaxed);
@@ -741,10 +729,9 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     let http = make_client(&args.node, args.connections)?;
     let push_url =
         service_url(&args.node.api, "transact", &format!("/push_transaction?wait_for={}", wait_for_name(args.wait_for)))?;
-    let tapos_url = service_url(&args.node.api, "transact", "/common/tapos/head")?;
     let expire_seconds = args.expire_seconds;
-    let first = get_tapos(&http, &tapos_url).await?;
-    let head = Arc::new(std::sync::RwLock::new((first.refBlockSuffix, first.refBlockIndex, expiration(expire_seconds))));
+    // The header every signer uses, replaced every second from the head
+    let head = Arc::new(std::sync::RwLock::new(get_tapos(&http, &args.node.api, expire_seconds).await?));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicU64::new(0));
     let (sender, receiver) = tokio::sync::mpsc::channel::<(u64, Vec<u8>)>(args.queue.max(1));
@@ -760,7 +747,6 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
         Arc::new(move |n: u64| -> Result<Vec<u8>, anyhow::Error> {
             let (from, to) = picker.pair(n);
             let (from, to) = (account_name(from), account_name(to));
-            let (suffix, index, expiration) = *head.read().unwrap();
             let mut memo = format!("bank {:08x} {} {}", run_id, client, n);
             if memo_time {
                 memo.push_str(&format!(" t={}", unix_us()));
@@ -776,7 +762,7 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
                 0,
             );
             let trx = psibase::Transaction {
-                tapos: psibase::Tapos { expiration, refBlockSuffix: suffix, flags: 0, refBlockIndex: index },
+                tapos: head.read().unwrap().clone(),
                 actions: vec![action],
                 claims: vec![],
             };
@@ -800,12 +786,12 @@ async fn client(args: ClientArgs) -> Result<serde_json::Value, anyhow::Error> {
     drop(sender);
 
     let refresher = {
-        let (head, stop, http, url) = (head.clone(), stop.clone(), http.clone(), tapos_url.clone());
+        let (head, stop, http, api) = (head.clone(), stop.clone(), http.clone(), args.node.api.clone());
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Ok(tapos) = get_tapos(&http, &url).await {
-                    *head.write().unwrap() = (tapos.refBlockSuffix, tapos.refBlockIndex, expiration(expire_seconds));
+                if let Ok(tapos) = get_tapos(&http, &api, expire_seconds).await {
+                    *head.write().unwrap() = tapos;
                 }
             }
         })
@@ -1289,4 +1275,28 @@ fn main() -> Result<(), anyhow::Error> {
     };
     println!("{}", result);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn expire_seconds_is_at_most_the_margin_of_the_hash_mode() {
+        // What setup (60) and client (30) had as their defaults: refused,
+        // and the message names the limit
+        for command in ["setup", "client"] {
+            for refused in ["9", "30", "60", "0"] {
+                let error =
+                    Args::try_parse_from(["psibase-bank", command, "--expire-seconds", refused]).unwrap_err().to_string();
+                assert!(error.contains("--expire-seconds"), "{error}");
+                assert!(error.contains("1 to 8 seconds"), "{error}");
+            }
+            // In range: the option is accepted (what is refused then is
+            // the rest of the command line, which names no key)
+            let error = Args::try_parse_from(["psibase-bank", command, "--expire-seconds", "8"]).unwrap_err().to_string();
+            assert!(!error.contains("1 to 8 seconds"), "{error}");
+        }
+    }
 }

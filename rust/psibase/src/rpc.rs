@@ -113,6 +113,15 @@ impl HeadTapos {
         Tapos::hash(self.time, self.ref_block_index, self.ref_block_suffix)
     }
 
+    /// [`hash_tapos`](Self::hash_tapos) with a shorter life: `seconds`
+    /// after this head's time, as [`parse_hash_lifetime`] accepts them.
+    pub fn hash_tapos_expiring(&self, seconds: i64) -> Tapos {
+        Tapos {
+            expiration: self.time + crate::Seconds::from_ticks(seconds),
+            ..self.hash_tapos()
+        }
+    }
+
     /// The header of a SEQUENCED transaction of `account` (the sender of
     /// its first action) signed now ([`Tapos::sequenced`]). The sequence
     /// is this head's time in seconds, or one above the last this process
@@ -237,6 +246,25 @@ pub async fn get_sequenced_tapos(
     account: AccountNumber,
 ) -> Result<Tapos, anyhow::Error> {
     Ok(get_tapos_for_head(base_url, client).await?.sequenced_tapos(account))
+}
+
+/// The value of a tool's option that gives the life of its hash-mode
+/// transactions in seconds after the head block's time: 1 to
+/// [`Tapos::HASH_SIGN_AHEAD_SECONDS`]. More is refused, with the limit
+/// and the reason: the chain accepts an expiration at most
+/// [`Tapos::HASH_WINDOW_SECONDS`] after the time of the block that takes
+/// the transaction, which is later than the head the tool read.
+pub fn parse_hash_lifetime(text: &str) -> Result<i64, String> {
+    let limit = Tapos::HASH_SIGN_AHEAD_SECONDS;
+    let seconds: i64 = text.parse().map_err(|_| format!("{text} is not a number of seconds"))?;
+    if (1..=limit).contains(&seconds) {
+        Ok(seconds)
+    } else {
+        Err(format!(
+            "a transaction may expire 1 to {limit} seconds after the head block's time, not {seconds}: the chain accepts an expiration at most {} seconds after its block's time (gofractally/psibase#2512), and the transactions are signed again as the head moves",
+            Tapos::HASH_WINDOW_SECONDS
+        ))
+    }
 }
 
 /// Whether a refusal says that a hash-mode transaction's expiration is
@@ -716,6 +744,24 @@ mod tapos_tests {
         // Any other refusal: not signed again
         let (result, calls) = run(&[Err("duplicate transaction"), Ok(1)]).await;
         assert_eq!((result.unwrap_err().contains("duplicate transaction"), calls), (true, 1));
+    }
+
+    #[test]
+    fn a_life_longer_than_the_margin_is_refused_with_the_limit() {
+        assert_eq!(parse_hash_lifetime("8"), Ok(8));
+        assert_eq!(parse_hash_lifetime("1"), Ok(1));
+        for refused in ["9", "10", "30", "60", "3600", "0", "-1"] {
+            let message = parse_hash_lifetime(refused).unwrap_err();
+            assert!(message.contains("1 to 8 seconds"), "{message}");
+            assert!(message.contains(&format!("not {refused}")), "{message}");
+            assert!(message.contains("at most 10 seconds"), "{message}");
+        }
+        assert!(parse_hash_lifetime("soon").unwrap_err().contains("not a number"));
+        let head = head_reply(HEAD).unwrap();
+        assert_eq!(head.hash_tapos_expiring(8), head.hash_tapos());
+        let short = head.hash_tapos_expiring(3);
+        assert_eq!(short.expiration, head.time + crate::Seconds::from_ticks(3));
+        assert_eq!((short.flags, short.refBlockIndex, short.refBlockSuffix), (0, head.ref_block_index, head.ref_block_suffix));
     }
 
     #[test]

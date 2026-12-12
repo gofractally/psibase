@@ -10,8 +10,14 @@
 //         keep-alive HTTP
 //         connections, as fast as the node answers or at a fixed offered
 //         rate. Transactions are prepared in batches, each with the tapos
-//         and expiration of the moment it is prepared, so a run can last
-//         as long as it likes; only the time spent pushing is counted.
+//         of the moment it is prepared, so a run can last as long as it
+//         likes; only the time spent pushing is counted. A transaction
+//         expires --expire-seconds (at most 8) after the time of the head
+//         block its batch was prepared at (gofractally/psibase#2512: the
+//         chain keeps its id until then, and takes none that expires more
+//         than 10 seconds after its block): a batch must be signed and
+//         sent within that, so keep --batch small enough, or use
+//         --duration, which signs as it sends.
 //   get   Repeats one cheap query.
 //
 // The node answers a push at the level asked for (--wait-for: none,
@@ -27,7 +33,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context};
+use anyhow::anyhow;
 use psibase::services::token_types::Quantity;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::{AnyPrivateKey, ServiceWrapper};
@@ -118,8 +124,10 @@ struct Args {
     #[clap(long, default_value_t = 2000)]
     batch: usize,
 
-    /// push: seconds until a transaction expires, from when its batch is prepared
-    #[clap(long, default_value_t = 30)]
+    /// push: seconds until a transaction expires, counted from the time of
+    /// the chain's head block when it is signed. At most 8: the chain takes
+    /// no transaction that expires more than 10 seconds after its block
+    #[clap(long, default_value_t = 8, value_parser = psibase::parse_hash_lifetime)]
     expire_seconds: i64,
 
     /// get: the service whose subdomain is queried
@@ -152,13 +160,6 @@ struct Args {
     /// A label copied into the output
     #[clap(long, default_value = "")]
     label: String,
-}
-
-#[derive(serde::Deserialize)]
-#[allow(non_snake_case)]
-struct TaposRefBlock {
-    refBlockSuffix: u32,
-    refBlockIndex: u8,
 }
 
 #[derive(Default)]
@@ -225,7 +226,8 @@ fn make_client(args: &Args, forwarded: Option<String>) -> Result<reqwest::Client
     if let Some(addr) = args.connect {
         let host = args.api.host_str().ok_or_else(|| anyhow!("--api has no host"))?;
         builder = builder.resolve(host, addr);
-        for service in ["transact", args.service.as_str()] {
+        // (explorer: the head block's time is asked of it before signing)
+        for service in ["transact", "explorer", args.service.as_str()] {
             builder = builder.resolve(&format!("{}.{}", service, host), addr);
         }
     }
@@ -385,7 +387,8 @@ struct Sustained {
 }
 
 // Pushes for `duration` without a pause. Signer threads build and sign
-// transactions (tapos and expiration of the last second) into a bounded
+// transactions (hash mode: the reference and the time of the head as it
+// was read within the last second, + --expire-seconds) into a bounded
 // queue; every connection takes the next one, sends it and waits for the
 // reply. So the load offered is `connections` transactions in flight at all
 // times, as long as the queue is not empty; `queue_wait` says whether it was.
@@ -393,36 +396,16 @@ async fn sustained(
     args: &Args,
     client: &reqwest::Client,
     push_url: url::Url,
-    tapos_url: url::Url,
     run_id: u32,
 ) -> Result<(Stats, Sustained), anyhow::Error> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let get_tapos = |client: reqwest::Client, url: url::Url| async move {
-        let tapos: TaposRefBlock = client
-            .get(url)
-            .send()
-            .await
-            .context("Failed to get tapos")?
-            .error_for_status()?
-            .json()
-            .await
-            .context("Failed to read tapos")?;
-        Ok::<_, anyhow::Error>(tapos)
-    };
     let expire_seconds = args.expire_seconds;
-    let expiration = move || {
-        psibase::TimePointSec::from_chrono_floor(
-            chrono::Utc::now() + chrono::Duration::seconds(expire_seconds),
-        )
-        .expect("expiration")
-    };
-    let first = get_tapos(client.clone(), tapos_url.clone()).await?;
-    // (refBlockSuffix, refBlockIndex, expiration), replaced every second
-    let head = Arc::new(std::sync::RwLock::new((
-        first.refBlockSuffix,
-        first.refBlockIndex,
-        expiration(),
-    )));
+    // The header every signer uses, replaced every second from the head
+    let head = Arc::new(std::sync::RwLock::new(
+        psibase::get_tapos_for_head(&args.api, client.clone())
+            .await?
+            .hash_tapos_expiring(expire_seconds),
+    ));
     let stop = Arc::new(AtomicBool::new(false));
     let sequence = Arc::new(AtomicUsize::new(0));
     let (sender, receiver) = tokio::sync::mpsc::channel::<Vec<u8>>(args.queue.max(1));
@@ -455,14 +438,8 @@ async fn sustained(
                     0,
                     0,
                 );
-                let (suffix, index, expiration) = *head.read().unwrap();
                 let trx = psibase::Transaction {
-                    tapos: psibase::Tapos {
-                        expiration,
-                        refBlockSuffix: suffix,
-                        flags: 0,
-                        refBlockIndex: index,
-                    },
+                    tapos: head.read().unwrap().clone(),
                     actions: vec![action],
                     claims: vec![],
                 };
@@ -477,13 +454,12 @@ async fn sustained(
     drop(sender);
 
     let refresher = {
-        let (head, stop, client, url) = (head.clone(), stop.clone(), client.clone(), tapos_url);
+        let (head, stop, client, api) = (head.clone(), stop.clone(), client.clone(), args.api.clone());
         tokio::spawn(async move {
             while !stop.load(Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Ok(tapos) = get_tapos(client.clone(), url.clone()).await {
-                    *head.write().unwrap() =
-                        (tapos.refBlockSuffix, tapos.refBlockIndex, expiration());
+                if let Ok(now) = psibase::get_tapos_for_head(&api, client.clone()).await {
+                    *head.write().unwrap() = now.hash_tapos_expiring(expire_seconds);
                 }
             }
         })
@@ -632,11 +608,10 @@ async fn main() -> Result<(), anyhow::Error> {
                 "transact",
                 &format!("/push_transaction?wait_for={}", wait_for),
             )?;
-            let tapos_url = service_url(&args.api, "transact", "/common/tapos/head")?;
             let mut sequence = 0usize;
             if args.duration > 0.0 {
                 let (stats, more) =
-                    sustained(&args, &client, push_url.clone(), tapos_url.clone(), run_id).await?;
+                    sustained(&args, &client, push_url.clone(), run_id).await?;
                 pushing = stats.busy;
                 total.merge(stats);
                 sustained_result = Some(more);
@@ -645,19 +620,9 @@ async fn main() -> Result<(), anyhow::Error> {
             while sequence < args.count {
                 // Prepare a batch: nothing is sent while it is signed
                 let started = Instant::now();
-                let tapos: TaposRefBlock = client
-                    .get(tapos_url.clone())
-                    .send()
-                    .await
-                    .context("Failed to get tapos")?
-                    .error_for_status()?
-                    .json()
-                    .await
-                    .context("Failed to read tapos")?;
-                let expiration = psibase::TimePointSec::from_chrono_floor(
-                    chrono::Utc::now() + chrono::Duration::seconds(args.expire_seconds),
-                )
-                .ok_or_else(|| anyhow!("bad expiration"))?;
+                let tapos = psibase::get_tapos_for_head(&args.api, client.clone())
+                    .await?
+                    .hash_tapos_expiring(args.expire_seconds);
                 let n = std::cmp::min(args.batch.max(1), args.count - sequence);
                 let mut requests = Vec::with_capacity(n);
                 for k in 0..n {
@@ -675,12 +640,7 @@ async fn main() -> Result<(), anyhow::Error> {
                         0,
                     );
                     let trx = psibase::Transaction {
-                        tapos: psibase::Tapos {
-                            expiration,
-                            refBlockSuffix: tapos.refBlockSuffix,
-                            flags: 0,
-                            refBlockIndex: tapos.refBlockIndex,
-                        },
+                        tapos: tapos.clone(),
                         actions: vec![action],
                         claims: vec![],
                     };
@@ -701,6 +661,13 @@ async fn main() -> Result<(), anyhow::Error> {
                 };
                 pushing += stats.busy;
                 total.merge(stats);
+                if started.elapsed().as_secs_f64() > args.expire_seconds as f64 {
+                    eprintln!(
+                        "psibase-load: a batch of {n} took {:.1} s to sign and send, longer than its transactions live ({} s after the head's time): the last of them will have been refused as expired. Use a smaller --batch, or --duration.",
+                        started.elapsed().as_secs_f64(),
+                        args.expire_seconds
+                    );
+                }
             }
         }
     }
@@ -749,4 +716,24 @@ async fn main() -> Result<(), anyhow::Error> {
     }
     println!("{}", result);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn expire_seconds_is_at_most_the_margin_of_the_hash_mode() {
+        // The default, and anything up to it
+        assert_eq!(Args::try_parse_from(["psibase-load"]).unwrap().expire_seconds, 8);
+        assert_eq!(Args::try_parse_from(["psibase-load", "--expire-seconds", "3"]).unwrap().expire_seconds, 3);
+        // What the option was given before the window (30, 60): refused,
+        // and the message names the limit
+        for refused in ["9", "30", "60", "0"] {
+            let error = Args::try_parse_from(["psibase-load", "--expire-seconds", refused]).unwrap_err().to_string();
+            assert!(error.contains("--expire-seconds"), "{error}");
+            assert!(error.contains("1 to 8 seconds"), "{error}");
+        }
+    }
 }
