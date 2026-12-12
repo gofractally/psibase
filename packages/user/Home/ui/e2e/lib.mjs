@@ -13,7 +13,8 @@ if (!/^\d+$/.test(port ?? "")) {
 }
 export const rand = () => Array.from({ length: 6 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join("");
 export const root = `${process.env.PSIBASE_HOST ?? "psibase.localhost"}:${port}`;
-export const originOf = (app) => `https://${app}.${root}`;
+// (PSIBASE_SCHEME=http: a chain that listens in plain HTTP on *.localhost, as dock-apps.mjs takes it.)
+export const originOf = (app) => `${process.env.PSIBASE_SCHEME ?? "https"}://${app}.${root}`;
 export const WWW = originOf("www");
 export const HOME = originOf("home");
 export const shots = process.env.SHOTS ?? "/tmp/home-dock/shots";
