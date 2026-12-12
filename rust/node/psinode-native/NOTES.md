@@ -45,9 +45,9 @@ open. `writeOnly` differs, and has to: see "What differs".
 | `src/fork_db_snapshot.rs` | added by T26: `LightHeaderState`, `SnapshotLoader`, `SnapshotSender`, `apply_snapshot` and the rest of the snapshot side of `ForkDb` (see "Snapshots in the fork database" below) | `ForkDb.hpp:539-812`, `:1306-1493`, `ForkDb.cpp:6-21` |
 | `src/error.rs` | `Error { Timeout, Deferred, Other }` | the exception types the C++ tells apart |
 | `src/db.rs` | added: `OwnedSession`, `Database::start_read_owned` / `start_write_owned` | (see "Changes to earlier work") |
-| `tests/native_functions.rs`, `tests/data/conformance-cases.json` | 117 native-function cases against recorded C++ answers, 23 cases for the modes a chain service cannot reach | |
+| `tests/native_functions.rs`, `tests/data/conformance-scripts.json` | 157 host-function scripts held to `doc/consensus/host-api-vectors/conformance.json` (written by this node, `PSIBASE_WRITE_VECTORS=1`), and the cases for the modes a chain service cannot reach | |
 | `../psinode-replay/` | the replay library and the `psinode-replay` binary; `tests/replay.rs` | plan T13 |
-| `../psinode-replay/conformance/` | the conformance service (Rust, `no_std`, 5.7 KB of wasm), its build script, the fixture extractor | plan W2 |
+| `../conformance/` | the conformance service (Rust, `no_std`, 10 KB of wasm; the operations are in the head of its `src/lib.rs`), its build script | plan W2 |
 | `../psinode-difftest/capture/capture_chain.py` | extended: records the node's answer to every pushed transaction; failing transactions; the conformance cases | |
 
 ## Workspaces (what changed in the layout, and why)
@@ -402,9 +402,9 @@ perl -e 'alarm 880; exec @ARGV' python3 rust/node/psinode-difftest/capture/captu
     --scenario single --time-limit 820 --follow-seconds 15 --transfers 6
 for d in 0 1 2 3 4 5; do perl -e 'alarm 100; exec @ARGV' /Users/dlarimer/psibase-cpp-reference/psitest \
     <state-dump.wasm> $C/work/single/a $C/out/single/a.db$d.statedump $d; done
-# the fixture of the offline test
-python3 rust/node/psinode-replay/conformance/extract_cases.py $C/out/single \
-    > rust/node/psinode-native/tests/data/conformance-cases.json
+# (the offline test's fixture was extracted from this capture then; with
+# the host API of doc/consensus/host-api.md its answers are written by this
+# node: doc/consensus/host-api-vectors/conformance.json)
 ```
 
 **1. Replay of `single`: equal.** Three captures of the scenario:
@@ -507,7 +507,7 @@ flipped bits of a transaction's proof, and the proof removed. The unmutated
 block is accepted in the same test.
 
 **4. Native-function conformance: equal.** The service
-(`../psinode-replay/conformance/src/lib.rs`) runs a script of native calls
+(`../conformance/src/lib.rs`) runs a script of native calls
 given in its action's data and returns what each call returned and left in
 the result and key buffers. The capture deploys it on the C++ chain
 (`setcode`), runs 63 cases unprivileged, makes it privileged, and runs 51

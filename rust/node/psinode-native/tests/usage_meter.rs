@@ -353,7 +353,7 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
 // ── Through kvPut ───────────────────────────────────────────────────────────
 
 const CONFORMANCE_WASM: &[u8] =
-    include_bytes!("../../psinode-replay/conformance/native-conformance.wasm");
+    include_bytes!("../../conformance/native-conformance.wasm");
 
 /// A `transact` that accepts every call and does nothing.
 const TRANSACT_WAT: &str = r#"
@@ -498,9 +498,9 @@ enum Arg {
 }
 use Arg::*;
 
-/// A script of the conformance service (`psinode-replay/conformance`).
+/// A script of the conformance service (`rust/node/conformance`).
 fn script(ops: &[(u32, Vec<Arg>)]) -> Vec<u8> {
-    let mut data = b"PSICONF\x01".to_vec();
+    let mut data = b"PSICONF\x02".to_vec();
     for (op, args) in ops {
         data.extend_from_slice(&op.to_le_bytes());
         for arg in args {
@@ -545,6 +545,7 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
                 U32(0),
                 Bytes(psio::to_key(&psibase::run_key(run))),
                 Bytes(psio::to_pssz(&run_row(run))),
+                U32(0),
             ],
         ));
     }
@@ -555,9 +556,10 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
             U32(1),
             Bytes(psio::to_key(&row.key())),
             Bytes(psio::to_pssz(&row)),
+            U32(0),
         ],
     ));
-    ops.push((KV_GET, vec![U32(1), Bytes(psio::to_key(&row.key()))]));
+    ops.push((KV_GET, vec![U32(1), Bytes(psio::to_key(&row.key())), U32(64), U32(0)]));
     ops.push((COMMIT_SUBJECTIVE, vec![]));
     script(&ops)
 }
@@ -581,6 +583,7 @@ fn identify(fd: i32, name: &str) -> Vec<u8> {
                 U32(0),
                 Bytes(psio::to_key(&row.key())),
                 Bytes(psio::to_pssz(&row)),
+                U32(0),
             ],
         ),
     ])

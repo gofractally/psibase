@@ -746,7 +746,7 @@ class Capture:
             {'service': 'bobbycapa', 'vmType': 0, 'vmVersion': 0, 'code': big}), fails=True)
 
     def conformance(self, a):
-        """The native-function conformance service (rust/node/psinode-replay/conformance):
+        """The native-function conformance service (rust/node/conformance):
         each case is one transaction with one action whose data is a script
         of native calls; the action's return value is what the calls
         returned. Run again by the Rust node, the trace must be the same."""

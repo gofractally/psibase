@@ -6,7 +6,7 @@
 //! `BlockHeaderState::next` makes of a header.
 //!
 //! The chain: a genesis block with a `transact` that does nothing and the
-//! conformance service (`psinode-replay/conformance`), privileged, which
+//! conformance service (`rust/node/conformance`), privileged, which
 //! writes the native rows a script names as `setcode` and `producers` do on
 //! a chain: the status row with a pending consensus, a code row with the
 //! verify flag, the code itself. The writes go through the native functions
@@ -33,16 +33,16 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
 
 const CONFORMANCE_WASM: &[u8] =
-    include_bytes!("../../psinode-replay/conformance/native-conformance.wasm");
+    include_bytes!("../../conformance/native-conformance.wasm");
 
 /// A `transact` that accepts every call and does nothing (the `startBlock`
 /// transaction of each block included).
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param i32 i32)))
 "#;
 
 fn account(name: &str) -> AccountNumber {
@@ -57,7 +57,7 @@ fn conf() -> AccountNumber {
 /// for each `tag`.
 fn verify_code(tag: u32) -> Vec<u8> {
     wat::parse_str(format!(
-        r#"(module (memory 1) (func (export "start") (param i64)) (func (export "called") (param i64 i64)) (func (export "tag") (result i32) (i32.const {tag})))"#
+        r#"(module (memory 1) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
     ))
     .unwrap()
 }
@@ -201,7 +201,7 @@ impl Producing {
             data.extend_from_slice(b);
         };
         // kvOpen(native, no prefix, read and write)
-        let mut open = b"PSICONF\x01".to_vec();
+        let mut open = b"PSICONF\x02".to_vec();
         open.extend_from_slice(&u32le(11));
         open.extend_from_slice(&u32le(DbId::Native as u32));
         bytes(&mut open, &[]);
@@ -228,6 +228,7 @@ impl Producing {
             data.extend_from_slice(&u32le(self.handle));
             bytes(&mut data, &key);
             bytes(&mut data, &value);
+            data.extend_from_slice(&u32le(0));
         }
         self.try_run(bc, data).map(|_| ())
     }
