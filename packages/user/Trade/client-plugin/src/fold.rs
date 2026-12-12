@@ -519,8 +519,19 @@ pub const INDEX_LAG: u32 = 2;
 /// is by content and position. SPEC-PROBLEMS P14.)
 pub fn joined<T>(answer: Vec<T>, recent: Vec<T>, same: impl Fn(&T, &T) -> bool) -> Vec<T> {
     let n = recent.len();
-    let within = (0..=n.min(answer.len())).rev().find(|k| recent[n - k..].iter().zip(answer.iter()).all(|(a, b)| same(a, b))).unwrap_or(0);
+    let within = within(&answer, &recent, same);
     let mut out: Vec<T> = recent.into_iter().take(n - within).collect();
     out.extend(answer);
     out
+}
+
+/// How many of `recent` (events of the last blocks, newest first) are
+/// already in `answer` (a list read from the index, newest first): the
+/// longest run of the oldest of them that equals the answer's first
+/// rows. The other `recent.len() - within` came after the index's
+/// answer: for a list they go before it ([`joined`]); for the candles
+/// they are the trades a view folds onto the answer.
+pub fn within<T>(answer: &[T], recent: &[T], same: impl Fn(&T, &T) -> bool) -> usize {
+    let n = recent.len();
+    (0..=n.min(answer.len())).rev().find(|k| recent[n - k..].iter().zip(answer.iter()).all(|(a, b)| same(a, b))).unwrap_or(0)
 }

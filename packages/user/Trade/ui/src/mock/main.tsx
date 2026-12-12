@@ -8,6 +8,7 @@ import type { Root } from "react-dom/client";
 import { App } from "../app";
 import { AccountName } from "../components/account-name";
 import { frames } from "../lib/chart";
+import { Store } from "../lib/store";
 import { measure, measureCharts } from "./perf";
 import { type MockPlugin, bot, seeded } from "./plugin";
 
@@ -17,12 +18,15 @@ declare global {
         perf: typeof measure;
         perfCharts: typeof measureCharts;
         chartFrames: typeof frames;
+        store: () => Store;
     }
 }
 
 export const start = (root: Root) => {
     const params = new URLSearchParams(location.search);
-    const plugin = seeded(Number(params.get("levels") ?? 12));
+    // (`?history=N`: N candles' worth of past trades at one minute, with gaps; `?no-candles`: a service without the query.)
+    const plugin = seeded(Number(params.get("levels") ?? 12), Number(params.get("history") ?? 240));
+    plugin.noCandles = params.has("no-candles");
     plugin.user = params.get("user") ?? "";
     plugin.walletAsksOnce = params.has("wallet-asks");
     const theme = params.get("theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
@@ -32,6 +36,7 @@ export const start = (root: Root) => {
     window.perf = measure;
     window.perfCharts = measureCharts;
     window.chartFrames = frames;
+    window.store = () => Store.last!;
     const Chrome = () =>
         plugin.user ? (
             <button type="button" className="trade-link" id="mock-user" onClick={() => plugin.signIn("")}>

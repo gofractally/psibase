@@ -11,6 +11,14 @@ export type Market = { id: number; base: number; quote: number; pool_base: strin
 export type Level = { market: number; side: number; m: number; x: number; generation: number; remaining: string; gone: boolean };
 /** side: 0 buy, 1 sell (the taker's). `at`: the PAGE's own note of when its event arrived (ms of this device's clock); absent for a trade read from the list (the standard gives a trade no time: SPEC-PROBLEMS P18). */
 export type Trade = { market: number; side: number; base: string; quote: string; fee: string; pool_base: string; legs: number; block: number; at?: number };
+/** A candle of one interval (Amendment 11, C1): each of the four prices as the (quote, base) of the trade that set it. Newest first in an answer. */
+export type Candle = { start: number; open_quote: string; open_base: string; high_quote: string; high_base: string; low_quote: string; low_base: string; close_quote: string; close_base: string; volume_base: string; volume_quote: string; trades: number };
+/**
+ * `next`: the cursor for older candles ("": none). `pending`: how many of the newest trades that came by events
+ * are NOT in these candles yet (the index trails the events by a block). `unavailable`: this build of the service
+ * has no `candles` query.
+ */
+export type Candles = { block: number; rows: Candle[]; next: string; pending: number; unavailable: boolean };
 export type Balance = { token: number; amount: string };
 export type Share = { market: number; shares: string };
 export type Order = { id: number; market: number; side: number; m: number; x: number; generation: number; taken: string; remaining: string; claimable: string; closed: boolean; gone: boolean };
@@ -25,6 +33,7 @@ export type Wallet = { token: number; state: string; balance: string; waiting: {
 export type Methods = {
     enter: { args: { market: number }; result: Entered };
     more_levels: { args: { side: number }; result: { levels: Level[]; more: boolean } };
+    candles: { args: { market: number; interval: number; first: number; after: string }; result: Candles };
     mine: { args: { market: number }; result: Mine };
     more_orders: { args: Record<string, never>; result: { orders: Order[]; more: boolean } };
     history: { args: { market: number; after: string }; result: { rows: Activity[]; next: string } };

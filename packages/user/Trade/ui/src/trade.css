@@ -205,6 +205,36 @@ span.trade-market {
     height: 290px;
     touch-action: pan-y;
 }
+.trade-chart-switch {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.trade-chart-view[hidden] {
+    display: none;
+}
+.trade-pills {
+    display: inline-flex;
+    gap: 4px;
+}
+.trade-chart-wrap {
+    position: relative;
+}
+.trade-chart-note {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    padding: 0 16px;
+    text-align: center;
+    color: var(--t-muted);
+    pointer-events: none;
+}
+#price-chart {
+    cursor: grab;
+    touch-action: pan-y;
+}
 .trade-chart-controls {
     display: flex;
     flex-wrap: wrap;
