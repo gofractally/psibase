@@ -100,7 +100,7 @@ pub struct BucketSet {
 impl BucketSet {
     /// Reuses the lowest-numbered free slot, otherwise appends.
     pub fn open(&mut self, db: DbId, prefix: Vec<u8>, mode: KvMode, limit: u32) -> Result<KvHandle> {
-        check_as(mode != KvMode::None, Cause::Refused, "Invalid mode")?;
+        check_as(mode != KvMode::None, Cause::Argument, "Invalid mode")?;
         for (index, bucket) in self.buckets.iter_mut().enumerate() {
             if !bucket.is_open() {
                 *bucket = Bucket { db, prefix, mode };

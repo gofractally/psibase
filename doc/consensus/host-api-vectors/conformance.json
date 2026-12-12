@@ -61,7 +61,7 @@
       "name": "kvOpen: invalid mode before privilege",
       "privileged": false,
       "data": "505349434F4E46020B000000000000000000000000000000",
-      "cause": 7,
+      "cause": 8,
       "error": "invalid mode",
       "retval": ""
     },
@@ -69,7 +69,7 @@
       "name": "kvOpen: mode 4",
       "privileged": false,
       "data": "505349434F4E46020B000000000000000000000004000000",
-      "cause": 7,
+      "cause": 8,
       "error": "invalid mode",
       "retval": ""
     },
@@ -925,7 +925,7 @@
       "name": "kvOpenAt: mode 0",
       "privileged": true,
       "data": "505349434F4E46020B000000000000000A00000005D4E2F4E0CC7C000001010000000C000000000000000000000000000000",
-      "cause": 7,
+      "cause": 8,
       "error": "Invalid mode",
       "retval": ""
     },
@@ -1205,7 +1205,7 @@
       "name": "unknown database, invalid mode first",
       "privileged": true,
       "data": "505349434F4E46020B000000630000000000000000000000",
-      "cause": 7,
+      "cause": 8,
       "error": "invalid mode",
       "retval": ""
     },

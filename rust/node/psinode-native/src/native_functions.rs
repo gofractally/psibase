@@ -863,6 +863,8 @@ fn check_handle_write(bucket: &Bucket, db_mode: &DbMode) -> Result<()> {
 fn refuse_open(host: &NativeFunctions, tc: &TransactionContext, refused: OpenRefused) -> Error {
     match refused {
         // (the node's refusal: it returns to no service)
+        // (a number that is no mode is the argument's content)
+        OpenRefused::Abort(text @ "invalid mode") => Error::caused(Cause::Argument, text),
         OpenRefused::Abort(text) => Error::caused(Cause::Refused, text),
         OpenRefused::Fail(text) => Error::caused(Cause::Refused, text),
     }
