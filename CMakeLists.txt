@@ -435,7 +435,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PSubjectiveService CounterService AsyncQueryService
         SubjectiveCounterService KeepSocketService Loop
         XPackages XPeers XProxy XSignup XUsage XIpfs XEvents XIndex XSocketListService WSEcho XDelay ServerId
-        UiEmitter VerifyMirror Nest Calls)
+        UiEmitter VerifyMirror Nest Calls GraphqlProxy)
     set(WASM_BYPRODUCTS)
     foreach(s ${SERVICES})
         list(APPEND WASM_BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/${s}.wasm ${CMAKE_CURRENT_BINARY_DIR}/${s}-schema.json)
