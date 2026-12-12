@@ -185,6 +185,10 @@ pub(crate) enum BlockData {
     NotChecked,
     /// It is not data that holds, and why.
     Failed(String),
+    /// The data of a block that ends a change of the producers, and this
+    /// node could not check it (a failure of its own): the block is not
+    /// taken yet.
+    CheckNotRun(psinode_native::Error),
 }
 
 /// How many times a connection may send consensus data that does not
@@ -199,6 +203,10 @@ pub struct BftState {
     /// Checks of a block's consensus data that failed and have not been
     /// counted against a connection yet (`Node::count_data_failures`).
     pub data_failures: u32,
+    /// Set by `on_accept_block_header` for a block that ends a change of
+    /// the producers when the check of its data could not run: the block
+    /// is not taken yet (`blocknet::accept_block_header`).
+    pub end_block_not_taken: Option<psinode_native::Error>,
     pub confirmations: BTreeMap<Checksum256, BlockConfirmations>,
     pub producer_views: [Vec<ViewInfo>; 2],
     /// Blocks that are referenced by view change messages. When such a
@@ -262,6 +270,7 @@ impl Default for BftState {
     fn default() -> BftState {
         BftState {
             data_failures: 0,
+            end_block_not_taken: None,
             confirmations: BTreeMap::new(),
             producer_views: [Vec::new(), Vec::new()],
             pending_blocks: Vec::new(),
@@ -1524,8 +1533,14 @@ impl Node {
             match e {
                 psinode_native::Error::Other(_) => Ok(BlockData::Failed(e.to_string())),
                 e => {
-                    chain.block_data_not_checked(state, "the consensus data it came with was not checked", e)?;
-                    Ok(BlockData::NotChecked)
+                    chain.block_data_not_checked(state, "the consensus data it came with was not checked", e.clone())?;
+                    // The one block that needs its data is never held
+                    // without a checked proof: it is not taken yet.
+                    if state.needs_irreversible_signature() && !state.single_producer() {
+                        Ok(BlockData::CheckNotRun(e))
+                    } else {
+                        Ok(BlockData::NotChecked)
+                    }
                 }
             }
         }
@@ -1661,6 +1676,14 @@ impl Node {
                     // (L3: nothing is stored from data that was not
                     // checked)
                     BlockData::NotChecked => {}
+                    // The end of a change whose data this node could not
+                    // check: nothing its header asks for is done, here or
+                    // below; the caller leaves the block untaken and has
+                    // this run again (gofractally/psibase#2500).
+                    BlockData::CheckNotRun(e) => {
+                        self.bft.end_block_not_taken = Some(e);
+                        return Ok(());
+                    }
                     // The end of a change whose data does not hold is not
                     // taken from this peer: the block is not kept and not
                     // marked invalid, so the same block with true data,

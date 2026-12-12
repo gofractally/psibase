@@ -771,7 +771,12 @@ impl Node {
                 }
             }
             if self.chain.signature_settled(&id) && self.catch_up_unsettled.is_empty() {
-                self.accept_block_header(&id)?;
+                if !self.accept_block_header(&id, &id)? {
+                    // Not taken yet (the end of a change whose data this
+                    // node could not check): it waits as below, and what
+                    // comes after it behind it.
+                    self.catch_up_unsettled.push(id);
+                }
             } else {
                 // Taken on its hash link: nothing its header asks for is
                 // done before its signature is settled
@@ -823,7 +828,9 @@ impl Node {
                 self.chain.set_produced_block_data(id, Some(aux))?;
                 self.switch_fork()?;
             }
-            crate::bft::BlockData::NotChecked => {}
+            // (A block that ends a change is never held without its
+            // proof, so the last is not met here.)
+            crate::bft::BlockData::NotChecked | crate::bft::BlockData::CheckNotRun(_) => {}
             // The held copy stays as it is, and the peer too (but for
             // the count).
             crate::bft::BlockData::Failed(e) => {
@@ -836,7 +843,17 @@ impl Node {
 
     /// What the header of a block that was inserted asks of the consensus
     /// (C++ `on_accept_block_header`); the block is erased if that fails.
-    fn accept_block_header(&mut self, id: &Checksum256) -> ForkResult<()> {
+    ///
+    /// False: the block is not taken yet. It ends a change of the
+    /// producers and this node could not check the data it came with (a
+    /// failure of the node's own, not of the data or of the peer). The
+    /// block is kept, nothing its header asks for was done, it is not
+    /// executed, and it is the block the node could not take
+    /// (`ForkDb::note_data_untaken`): the caller keeps it in
+    /// `catch_up_unsettled`, from where this is called again when a block
+    /// arrives (`target`: the last block that waits) and on the schedule
+    /// of a block that could not be executed.
+    fn accept_block_header(&mut self, id: &Checksum256, target: &Checksum256) -> ForkResult<bool> {
         // (Catch-up: `ForkDb::commit` keeps what the header asks to
         // commit, for when the block has been executed.)
         self.chain.inserting = Some(*id);
@@ -848,7 +865,18 @@ impl Node {
             // nothing behind it yet).
             self.chain.erase_with_descendants(id);
         }
-        accepted
+        let not_taken = self.bft.end_block_not_taken.take();
+        accepted?;
+        match not_taken {
+            Some(e) => {
+                self.chain.note_data_untaken(id, target, e);
+                Ok(false)
+            }
+            None => {
+                self.chain.data_taken(id);
+                Ok(true)
+            }
+        }
     }
 
     /// Catch-up (Rust only; `psinode_native::fork_db`, "Catch-up"): whether
@@ -932,19 +960,38 @@ impl Node {
             // (a block this node could not check, and what came after
             // it: again at the next call, before whatever comes then)
             self.catch_up_unsettled = again;
-            for id in settled {
+            let target = unsettled.last().copied().unwrap_or_default();
+            let mut settled = settled.into_iter();
+            // A block that is not taken yet (`accept_block_header`), and
+            // what came after it: again at the next call, in order.
+            let mut held: Vec<Checksum256> = Vec::new();
+            while let Some(id) = settled.next() {
                 if self.chain.get_state(&id).is_none() {
                     // went with a block before it whose header was refused
                     continue;
                 }
-                if let Err(e) = self.accept_block_header(&id) {
-                    match e {
-                        // (The node stops on this: what is left of the
-                        // queue does not matter any more.)
-                        psinode_native::fork_db::ForkError::ConsensusFailure => return Err(e),
-                        psinode_native::fork_db::ForkError::Other(e) => log::warn!(target: "p2p", "{e}"),
-                    }
+                if self.chain.data_untaken_waits(&id, &target) {
+                    // (too soon after the last attempt)
+                    held.push(id);
+                    held.extend(settled);
+                    break;
                 }
+                match self.accept_block_header(&id, &target) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        held.push(id);
+                        held.extend(settled);
+                        break;
+                    }
+                    // (The node stops on this: what is left of the
+                    // queue does not matter any more.)
+                    Err(e @ psinode_native::fork_db::ForkError::ConsensusFailure) => return Err(e),
+                    Err(psinode_native::fork_db::ForkError::Other(e)) => log::warn!(target: "p2p", "{e}"),
+                }
+            }
+            if !held.is_empty() {
+                held.append(&mut self.catch_up_unsettled);
+                self.catch_up_unsettled = held;
             }
         }
         // The pace is that of the run before this one.

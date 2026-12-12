@@ -2437,7 +2437,8 @@ fn a_row_the_node_could_not_check_is_left_and_checked_again() {
 /// The same where a block arrives: data the node could not check is not
 /// data that does not hold. The block is taken as it came, nothing is
 /// stored or used from its data, the peer is not counted against and
-/// stays; for the block that ends a change too.
+/// stays. (The block that ends a change is not taken yet:
+/// `an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet`.)
 #[cfg(feature = "crash-points")]
 #[test]
 fn data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data() {
@@ -2454,16 +2455,88 @@ fn data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data() {
         assert_eq!(s.harness.node.peers[0].data_failures, 0, "{kind}");
         assert_eq!(s.chain().get_block_data(&id4).unwrap(), None, "{kind}: a row from data that was not checked");
         assert_eq!(s.chain().commit_index(), 3, "{kind}");
-        // the block that ends a change
+    }
+}
+
+/// The block that ends a change of the producers is never held without a
+/// checked proof. When the node could not check the data it came with (a
+/// failure of the node's own) the block is not taken yet: kept, not
+/// executed, nothing stored from its data, the block the node's status
+/// names as not executed; the peer is not counted against and stays. The
+/// check is run again on the schedule of a block that could not be
+/// executed, and when a block that builds on it arrives; once it has run
+/// and holds the block is taken, with its data stored.
+#[cfg(feature = "crash-points")]
+#[test]
+fn an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet() {
+    use psinode_native::fork_db::block_data_fault;
+    let old = ["a", "b", "c"];
+    let new = ["a", "b", "e"];
+    let _clock = psinode::clock::mock::install(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap(), 1);
+    let seconds = |n| psinode::clock::mock::advance(std::time::Duration::from_secs(n));
+    for (kind, faults, by_a_child) in [
+        ("engine", 1, false),
+        ("timeout", 1, false),
+        ("deferred", 1, false),
+        ("engine", 2, false),
+        ("timeout", 2, false),
+        ("engine", 1, true),
+    ] {
+        let what = format!("{kind}, {faults} failures, retried by a child: {by_a_child}");
         let mut s = bft_chain_with_a_change_pending();
+        let id6 = psibase::block_id(s.header(6));
         let of_6 = confirm(6, &old, Some(&new));
+        let not_taken = |s: &mut Script, id7: &Checksum256, attempts: u64| {
+            assert!(s.harness.disconnected.is_empty(), "{what}: the peer is dropped: {:?}", s.harness.node.stats.last_peer_error);
+            assert_eq!(s.harness.node.peers[0].data_failures, 0, "{what}");
+            assert!(s.chain().get_state(id7).is_some(), "{what}: the block is not kept");
+            assert_eq!(*s.chain().get_head_state().block_id(), id6, "{what}: the head");
+            assert_eq!(s.chain().get_block_data(id7).unwrap(), None, "{what}: a row from data that was not checked");
+            assert!(!s.chain().verified_block_data.contains(id7), "{what}");
+            let untaken = s.chain().untaken().map(|untaken| (untaken.id, untaken.attempts));
+            assert_eq!(untaken, Some((*id7, attempts)), "{what}: the block the status names as not executed");
+            assert_eq!(s.chain().commit_index(), 4, "{what}");
+        };
         block_data_fault::arm(kind, 1);
-        let end = s.try_block(Next { aux: Some(of_6.clone()), ..commit(6) }).unwrap_or_else(|e| panic!("{kind}: the end of a change: {e}"));
-        let id7 = psibase::block_id(&end.block.header);
-        assert!(s.chain().get_state(&id7).is_some(), "{kind}: the end of a change is not held");
-        assert_eq!(s.harness.node.peers[0].data_failures, 0, "{kind}");
-        assert_eq!(s.chain().get_block_data(&id7).unwrap(), None, "{kind}: a row from data that was not checked");
-        assert!(!s.chain().verified_block_data.contains(&id7), "{kind}");
+        // (the script takes a block that is not the head for a refusal)
+        let refused = s.try_block(Next { aux: Some(of_6.clone()), ..commit(6) }).err();
+        assert_eq!(refused.as_deref(), Some("block 7 is not the head"), "{what}");
+        let id7 = *s.chain().untaken().map(|untaken| &untaken.id).unwrap_or_else(|| panic!("{what}: no block is named as not executed"));
+        assert_eq!(s.chain().get_state(&id7).unwrap().block_num(), 7, "{what}");
+        not_taken(&mut s, &id7, 1);
+        // Too soon: nothing is tried.
+        s.harness.node.on_deadline().unwrap();
+        not_taken(&mut s, &id7, 1);
+        if faults == 2 {
+            block_data_fault::arm(kind, 1);
+            seconds(2);
+            s.harness.node.on_deadline().unwrap();
+            not_taken(&mut s, &id7, 2);
+        }
+        // Whatever else asks for a fork switch, and whenever (a message
+        // of a producer, a view change): the block is not executed
+        // before the check of its data has run.
+        seconds(3);
+        s.chain().async_switch_fork(&mut |_, _| Ok(())).unwrap();
+        not_taken(&mut s, &id7, faults);
+        if by_a_child {
+            // A block that builds on it arrives, a second after: the
+            // check is run again, the block is taken, and then its child.
+            seconds(1);
+            s.previous = id7;
+            s.previous_commit = 6;
+            let child = s.try_block(commit(6)).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(*s.chain().get_head_state().block_id(), psibase::block_id(&child.block.header), "{what}");
+        } else {
+            seconds(5);
+            s.harness.node.on_deadline().unwrap();
+            assert_eq!(*s.chain().get_head_state().block_id(), id7, "{what}: the block is not taken when the check can run");
+        }
+        assert!(s.harness.disconnected.is_empty(), "{what}");
+        assert_eq!(s.harness.node.peers[0].data_failures, 0, "{what}");
+        assert!(s.chain().untaken().is_none(), "{what}: still named as not executed");
+        assert_eq!(s.chain().get_block_data(&id7).unwrap(), Some(of_6.clone()), "{what}: the row of the block");
+        assert!(s.chain().get_state(&id7).is_some_and(|state| state.revision.is_some()), "{what}: not executed");
     }
 }
 
