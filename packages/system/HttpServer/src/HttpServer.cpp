@@ -1105,8 +1105,21 @@ namespace SystemService
                ask.host   = vaultService.str() + "." + root;
                ask.method = "HEAD";
                ask.target = std::string{vaultFrame};
+               // Asked as `serve` would answer it (the order stated at
+               // siteFallbackApplies): `sites`, then the vault's `site`
+               // folder in the file store. The vault's pages are kept
+               // there now; asking `sites` alone said "no entering page"
+               // on every chain whose vault is in Files, and sent every
+               // signed-out visitor to the sign-in page as before #2380.
                auto reply = recurse().to<ServerInterface>("sites"_a).serveSys(
                    ask, std::optional<std::int32_t>{}, std::optional<AccountNumber>{});
+               if (siteFallbackApplies(std::nullopt, reply, ask))
+               {
+                  if (auto site = recurse()
+                                      .to<IpfsSiteInterface>(IpfsSiteInterface::service)
+                                      .serveSite(vaultService, std::string{IpfsSiteInterface::siteFolder}, ask))
+                     reply = std::move(site);
+               }
                return reply && reply->status == HttpStatus::ok;
             };
             std::string loc;
