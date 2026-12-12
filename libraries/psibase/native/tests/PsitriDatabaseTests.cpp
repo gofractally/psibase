@@ -776,13 +776,20 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
    // for the row there and its removal, over and over: a run of removals in
    // front of the next search), whole prefixes removed, nested sessions that
    // commit or are abandoned, folds while they are open, and blocks that are
-   // written or abandoned. Four databases at once, three of them in one tree:
-   // there the keys of `native` follow those of `service` and those of
-   // `blockLog` follow `native`'s, as a service's rows follow another's.
+   // written or abandoned. Seven databases at once, three of them in one
+   // tree: there the keys of `native` follow those of `service` and those of
+   // `blockLog` follow `native`'s, as a service's rows follow another's. The
+   // others are a tree each: writeOnly and the three events databases.
    //
    // A search may answer nothing but what the model answers. What it costs
    // to step over removals is not this case's business
    // (packages/psibase_tests/test/test_removed_rows.cpp prints that).
+   //
+   // The stream runs three times: as the node has it, where a search that
+   // stepped over removals is remembered once it went far (storage::walked);
+   // with every search remembered; and with every search remembered and room
+   // for two stretches a tree, so that they are dropped and made all the
+   // time.
    //
    // PSIBASE_SEARCH_MODEL_SEED and PSIBASE_SEARCH_MODEL_OPERATIONS choose
    // another stream and another length; a failure names the seed.
@@ -799,9 +806,10 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
    std::mt19937_64 rng(seed);
    auto            below = [&](std::uint64_t n) { return static_cast<unsigned>(rng() % n); };
 
-   // service, native and blockLog are one tree; writeOnly is a tree by itself
-   const DbId    ids[]   = {DbId::service, DbId::native, DbId::blockLog, DbId::writeOnly};
-   constexpr int numIds  = 4;
+   // service, native and blockLog are one tree; the others a tree each
+   const DbId    ids[]   = {DbId::service, DbId::native, DbId::blockLog, DbId::writeOnly,
+                            DbId::events1, DbId::events2,  DbId::events3};
+   constexpr int numIds  = 7;
    constexpr int native  = 1;
    // Keys of no to four bytes out of five, 0x00 and 0xff among them: 781
    // keys, so that every key has neighbours, is a prefix of others, is hit
@@ -847,6 +855,7 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
    };
 
    std::uint64_t block = 0, step = 0;
+   const char*   pass  = "";
    std::uint64_t puts = 0, removes = 0, searches = 0, opened = 0, committed = 0, abandoned = 0,
                  folds = 0, written = 0, dropped = 0;
    // The key a search found, if the model has that and nothing else there
@@ -863,7 +872,8 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
           (!found || (*result == it->first &&
                       std::string_view(found->value.data(), found->value.size()) == it->second));
       if (!same)
-         FAIL("seed " << seed << ", block " << block << ", step " << step << ": " << what
+         FAIL("seed " << seed << ", " << pass << ", block " << block << ", step " << step << ": "
+                      << what
                       << " of database " << which << " from " << hex(key) << " matching " << match
                       << " bytes found " << (found ? hex(*result) : "nothing") << ", the model has "
                       << (expected ? hex(it->first) : "nothing") << " (" << model.size()
@@ -917,13 +927,32 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
       ++removes;
    };
 
-   using Models          = std::array<Model, numIds>;
+   using Models = std::array<Model, numIds>;
+   struct Pass
+   {
+      const char*   name;
+      bool          asTheNode;
+      std::uint32_t after, capacity;
+   };
+   auto operations = [&]
+   { return puts + removes + searches + opened + committed + abandoned + folds; };
+   for (const Pass& limits : {Pass{"as the node has it", true, 0, 0},
+                              Pass{"every search remembered", false, 0, 16},
+                              Pass{"every search remembered, two stretches a tree", false, 0, 2}})
+   {
+   pass                  = limits.name;
+   const auto before     = operations();
    ConstRevisionPtr base = shared.emptyRevision();
    Models           kept;
-   while (puts + removes + searches + opened + committed + abandoned + folds < wanted)
+   // One Database for all the blocks of a pass: a block that is written
+   // leaves it on the new state, one that is abandoned on the old one, and
+   // nothing a block's searches remembered may outlive the block.
+   Database db(shared, base);
+   if (!limits.asTheNode)
+      db.testingRemembered(limits.after, limits.capacity);
+   while (operations() - before < wanted)
    {
       ++block;
-      Database                       db(shared, base);
       std::vector<Database::Session> sessions;
       std::vector<Models>            levels{kept};
       sessions.push_back(db.startWrite(writer));
@@ -1042,18 +1071,193 @@ TEST_CASE("ordered searches agree with a plain model through removals kept aside
          for (int i = 0; i < 8; ++i)
             search(again, which, kept[which]);
    }
-   std::printf("search model: seed %llu: %llu searches, %llu puts, %llu removals, nested sessions"
-               " %llu opened %llu committed %llu abandoned, %llu folds, blocks %llu written %llu"
-               " abandoned\n",
+   }
+   std::printf("search model: seed %llu, three passes: %llu searches, %llu puts, %llu removals,"
+               " nested sessions %llu opened %llu committed %llu abandoned, %llu folds, blocks %llu"
+               " written %llu abandoned\n",
                static_cast<unsigned long long>(seed), static_cast<unsigned long long>(searches),
                static_cast<unsigned long long>(puts), static_cast<unsigned long long>(removes),
                static_cast<unsigned long long>(opened), static_cast<unsigned long long>(committed),
                static_cast<unsigned long long>(abandoned), static_cast<unsigned long long>(folds),
                static_cast<unsigned long long>(written), static_cast<unsigned long long>(dropped));
-   CHECK(searches >= wanted / 2);
+   CHECK(operations() >= 3 * wanted);
+   CHECK(searches >= wanted);
    CHECK(removes > 0);
    CHECK(abandoned > 0);
    CHECK(folds > 0);
+}
+
+TEST_CASE("a tree replaced or edited in place takes what its searches remembered with it",
+          "[storage][psitri][pending][walked]")
+{
+   // The searches through a tree's changes remember the stretches of keys
+   // they found nothing in (storage::walked). A put inside one and an
+   // abandoned nested session are in the stream of the model case above.
+   // Here the three ways a tree changes under its changes without a put:
+   // the history index adopted (adoptRoot), an events database adopted
+   // (adoptEvents), and the light tree edited in place (setPrevAuthServices).
+   // After each a search has to find the rows that came with it.
+   SharedDatabase shared(directory("walked"), config, psibase::storage::open_mode::create_new);
+   auto           writer = shared.createWriter();
+   auto           first  = [](Database& db, DbId id, std::string_view from)
+   {
+      auto found = db.kvGreaterEqualRaw(id, span(from), 0);
+      return found ? std::string(found->key.begin(), found->key.end()) : std::string("<none>");
+   };
+   auto before = [](Database& db, DbId id, std::string_view bound)
+   {
+      auto found = db.kvLessThanRaw(id, span(bound), 0);
+      return found ? std::string(found->key.begin(), found->key.end()) : std::string("<none>");
+   };
+   const std::vector<std::string> rows{"a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"};
+   // A state with rows a1 to a9 and z in two databases, and a light tree
+   ConstRevisionPtr base;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     session = db.startWrite(writer);
+      for (DbId id : {DbId::writeOnly, DbId::events1})
+      {
+         for (const auto& key : rows)
+            put(db, id, "old", key);
+         put(db, id, "old", "z");
+      }
+      StatusRow status{};
+      status.head = BlockInfo{};
+      db.kvPut(StatusRow::db, statusKey(), status);
+      base = session.writeRevision(blockId(1));
+   }
+   // The state after it: a row before them all in both, and a row of `native`
+   ConstRevisionPtr next;
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      put(db, DbId::writeOnly, "new", "a0");
+      put(db, DbId::events1, "new", "a0");
+      put(db, DbId::native, "new", "k1");
+      next = session.writeRevision(blockId(2));
+   }
+   SECTION("what is remembered, as the node has it")
+   {
+      // A hundred rows r000 to r099 that stand in the tree, and one after
+      std::vector<std::string> many;
+      for (int i = 0; i < 100; ++i)
+         many.push_back("r" + std::to_string(1000 + i).substr(1));
+      ConstRevisionPtr standing;
+      {
+         Database db(shared, base);
+         auto     session = db.startWrite(writer);
+         for (const auto& key : many)
+            put(db, DbId::service, "old", key);
+         put(db, DbId::service, "old", "s");
+         standing = session.writeRevision(blockId(3));
+      }
+      Database db(shared, standing);
+      {
+         auto session = db.startWrite(writer);
+         // Three removals stepped over are not worth remembering
+         for (int i = 0; i < 3; ++i)
+            db.kvRemoveRaw(DbId::service, span(many[i]));
+         CHECK(first(db, DbId::service, "r") == "r003");
+         CHECK(db.testingRemembered(DbId::service) == 0);
+         // a hundred are: nothing from "r" up to "s"
+         for (const auto& key : many)
+            db.kvRemoveRaw(DbId::service, span(key));
+         CHECK(first(db, DbId::service, "r") == "s");
+         CHECK(db.testingRemembered(DbId::service) == 1);
+         CHECK(first(db, DbId::service, "r0") == "s");
+         CHECK(before(db, DbId::service, "s") != "r099");
+         CHECK(db.testingRemembered(DbId::service) == 1);
+         // A row put inside it splits it, and is found from either side
+         put(db, DbId::service, "new", "r050");
+         CHECK(db.testingRemembered(DbId::service) == 2);
+         CHECK(first(db, DbId::service, "r") == "r050");
+         CHECK(before(db, DbId::service, "s") == "r050");
+         CHECK(first(db, DbId::service, "r051") == "s");
+         {
+            // Removed again in a nested session that is abandoned: it is back
+            auto nested = db.startWrite(writer);
+            db.kvRemoveRaw(DbId::service, span("r050"));
+            CHECK(first(db, DbId::service, "r") == "s");
+            CHECK(db.testingRemembered(DbId::service) == 1);
+         }
+         CHECK(first(db, DbId::service, "r") == "r050");
+         CHECK(before(db, DbId::service, "s") == "r050");
+         // The changes become trees: what was remembered is as true as before
+         const auto remembered = db.testingRemembered(DbId::service);
+         db.getModifiedRevision();
+         CHECK(db.testingRemembered(DbId::service) == remembered);
+         put(db, DbId::service, "new", "t");
+         CHECK(first(db, DbId::service, "r") == "r050");
+         CHECK(first(db, DbId::service, "r051") == "s");
+         // Rows that were never in the tree, put and removed after every other
+         // row of the database: remembered too, up to the next database's rows
+         for (const auto& key : many)
+            put(db, DbId::service, "new", "u" + key);
+         for (const auto& key : many)
+            db.kvRemoveRaw(DbId::service, span("u" + key));
+         const auto was = db.testingRemembered(DbId::service);
+         CHECK(first(db, DbId::service, "u") == "<none>");
+         CHECK(db.testingRemembered(DbId::service) == was + 1);
+         CHECK(first(db, DbId::service, "u") == "<none>");
+         CHECK(before(db, DbId::service, "v") == "t");
+      }
+      // The end of the session leaves nothing
+      CHECK(db.testingRemembered(DbId::service) == 0);
+   }
+   // In the rest every search is remembered, so that nine removals are enough
+   SECTION("the history index adopted")
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      db.testingRemembered(0, 16);
+      db.deferFold(DbId::writeOnly);
+      for (const auto& key : rows)
+         db.kvRemoveRaw(DbId::writeOnly, span(key));
+      // nothing from "a" up to "z", nothing before "z"
+      REQUIRE(first(db, DbId::writeOnly, "a") == "z");
+      REQUIRE(first(db, DbId::writeOnly, "a") == "z");
+      REQUIRE(before(db, DbId::writeOnly, "z") == "<none>");
+      REQUIRE(before(db, DbId::writeOnly, "z") == "<none>");
+      // The tree of `next` under the same nine removals
+      db.adoptRoot(DbId::writeOnly, next);
+      CHECK(first(db, DbId::writeOnly, "a") == "a0");
+      CHECK(before(db, DbId::writeOnly, "z") == "a0");
+   }
+   SECTION("an events database adopted")
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      db.testingRemembered(0, 16);
+      for (const auto& key : rows)
+         db.kvRemoveRaw(DbId::events1, span(key));
+      REQUIRE(first(db, DbId::events1, "a") == "z");
+      REQUIRE(before(db, DbId::events1, "z") == "<none>");
+      // The changes become the tree, which is then replaced by the one of
+      // `next`: all ten rows and a0
+      db.getModifiedRevision();
+      db.adoptEvents(1, next);
+      // (through changes again: a search of a tree alone looks nothing up)
+      put(db, DbId::events1, "new", "zz");
+      CHECK(first(db, DbId::events1, "a") == "a0");
+      CHECK(before(db, DbId::events1, "z") == "a9");
+   }
+   SECTION("the light tree edited in place")
+   {
+      Database db(shared, base);
+      auto     session = db.startWrite(writer);
+      db.testingRemembered(0, 16);
+      put(db, DbId::prevAuthServices, "old", "a1");
+      db.kvRemoveRaw(DbId::prevAuthServices, span("a1"));
+      REQUIRE(first(db, DbId::prevAuthServices, "a") == "<none>");
+      REQUIRE(before(db, DbId::prevAuthServices, "z") == "<none>");
+      // The changes become the tree, and the rows of `next`'s native
+      // database are written into it: k1 among them
+      db.getModifiedRevision();
+      db.setPrevAuthServices(next);
+      put(db, DbId::prevAuthServices, "new", "zz");
+      CHECK(first(db, DbId::prevAuthServices, "a") == "k1");
+      CHECK(before(db, DbId::prevAuthServices, "z") == "k1");
+   }
 }
 
 TEST_CASE("a fold interrupted at any point leaves every nested session as it was",

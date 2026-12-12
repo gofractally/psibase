@@ -944,6 +944,9 @@ namespace psibase
       {
          storage::shared_root  roots[numTrees];
          storage::delta::mark  marks[numTrees];
+         // Where `walked` stood: what was remembered since goes with the
+         // nested session's changes if it is abandoned
+         std::uint64_t         walked[numTrees] = {};
          std::size_t           written = 0;
       };
       // The keys the open write session wrote or removed in the databases
@@ -958,6 +961,14 @@ namespace psibase
       // One set of changes per tree; a database's keys are in it as they
       // are in the tree, with the database's byte.
       std::array<storage::delta, numTrees>           pending;
+      // What the ordered searches through a tree's changes found empty, so
+      // that the next one does not step over the same removals again
+      // (storage::walked, which says what keeps it true). Here: put() tells
+      // it of a row; a nested session that is abandoned takes back what was
+      // remembered since it began (abort()); the end of the write session,
+      // a tree replaced (adoptRoot, adoptEvents) and a tree edited in place
+      // (light()) clear it. A removal and a fold need nothing.
+      std::array<storage::walked, numTrees>          walked;
       std::vector<Frame>                             frames;
       // The changes of one database are folded into its tree early once they
       // hold this much; their memory is one region of at most 4 GiB. The most
@@ -1089,6 +1100,8 @@ namespace psibase
          const auto& changes = pending[chainPlace(work, db).tree];
          return changes.empty() ? nullptr : &changes;
       }
+      // What the searches through pendingFor(db) have found empty
+      storage::walked* walkedFor(DbId db) { return &walked[chainPlace(work, db).tree]; }
       // `key` is the key in the tree (DatabaseImpl::key).
       void put(storage::write_session& session,
                DbId                    db,
@@ -1102,6 +1115,8 @@ namespace psibase
          const auto tree    = chainPlace(work, db).tree;
          auto&      changes = pending[tree];
          changes.put(key, value);
+         if (!walked[tree].empty())
+            walked[tree].put(key);
          // (Folding early only bounds memory. The trees of a database
          // with a writer of its own are made when its revision is asked
          // for, outside every nested session: an index thread's events
@@ -1204,6 +1219,8 @@ namespace psibase
          written.clear();
          for (auto& changes : pending)
             changes.clear();
+         for (auto& stretches : walked)
+            stretches.clear();
          for (auto& root : work.roots)
             root.reset();
       }
@@ -1270,8 +1287,9 @@ namespace psibase
             auto& frame = frames.emplace_back();
             for (std::size_t i = 0; i < numTrees; ++i)
             {
-               frame.roots[i] = work.roots[i];
-               frame.marks[i] = pending[i].save();
+               frame.roots[i]  = work.roots[i];
+               frame.marks[i]  = pending[i].save();
+               frame.walked[i] = walked[i].now();
             }
             frame.written = written.size();
          }
@@ -1311,6 +1329,7 @@ namespace psibase
       storage::shared_root& light()
       {
          check(pending[lightTree].empty(), "the light tree has pending changes");
+         walked[lightTree].clear();
          return work.roots[lightTree];
       }
       // The rows of a set of auth services, as a revision whose `native`
@@ -1370,6 +1389,8 @@ namespace psibase
             {
                work.roots[i] = std::move(frame.roots[i]);
                pending[i].restore(frame.marks[i]);
+               // Rows removed since the nested session began are back
+               walked[i].rollback(frame.walked[i]);
             }
             written.resize(frame.written);
             frames.pop_back();
@@ -1581,6 +1602,7 @@ namespace psibase
       const auto tree = chainPlace(impl->work, db).tree;
       check(impl->deferred[tree], "adoptRoot needs deferFold");
       impl->work.roots[tree] = from->roots[tree];
+      impl->walked[tree].clear();  // another tree under the same changes
    }
 
    void Database::adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from)
@@ -1591,11 +1613,26 @@ namespace psibase
       const auto tree = chainPlace(impl->work, eventsDb(thread)).tree;
       check(impl->pending[tree].empty(), "an events database has one writer");
       impl->work.roots[tree] = from->roots[tree];
+      impl->walked[tree].clear();
    }
 
    ConstRevisionPtr Database::getModifiedRevision()
    {
       return impl->modifiedRevision();
+   }
+
+   std::size_t Database::testingRemembered(DbId db) const
+   {
+      return impl->walked[chainPlace(impl->work, db).tree].size();
+   }
+
+   void Database::testingRemembered(std::uint32_t after, std::uint32_t capacity)
+   {
+      for (auto& stretches : impl->walked)
+      {
+         stretches.remember_after = after;
+         stretches.capacity       = capacity;
+      }
    }
 
    Database::Session Database::startRead()
@@ -1901,7 +1938,8 @@ namespace psibase
                      [&]
                      {
                         return pending ? session.get_greater_equal(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer)
+                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    impl->walkedFor(db))
                                        : session.get_greater_equal(impl->db(revision, db), k,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
@@ -1928,7 +1966,8 @@ namespace psibase
                      [&]
                      {
                         return pending ? session.get_less_than(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer)
+                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    impl->walkedFor(db))
                                        : session.get_less_than(impl->db(revision, db), k,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
@@ -1953,7 +1992,8 @@ namespace psibase
                      [&]
                      {
                         return pending ? session.get_max(impl->db(revision, db), *pending, k,
-                                                         &impl->keyBuffer, &impl->valueBuffer)
+                                                         &impl->keyBuffer, &impl->valueBuffer,
+                                                         impl->walkedFor(db))
                                        : session.get_max(impl->db(revision, db), k,
                                                          &impl->keyBuffer, &impl->valueBuffer,
                                                          nullptr);

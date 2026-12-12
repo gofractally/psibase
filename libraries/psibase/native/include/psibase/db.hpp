@@ -302,6 +302,13 @@ namespace psibase
       // beforehand. Needs the top-level write session.
       void adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from);
       ConstRevisionPtr getModifiedRevision();
+      // For tests of the ordered searches through changes kept aside: how far
+      // a search has to go to be remembered, and how many stretches are kept
+      // for a tree (storage::walked::remember_after, capacity). With (0, n)
+      // every search is.
+      void testingRemembered(std::uint32_t after, std::uint32_t capacity);
+      // How many stretches are remembered for the tree of `db` now
+      std::size_t testingRemembered(DbId db) const;
       Session          startRead();
       Session          startWrite(WriterPtr writer);
       void             commit(Session& session);
