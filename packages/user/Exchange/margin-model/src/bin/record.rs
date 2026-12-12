@@ -1,0 +1,202 @@
+//! Writes the recorded runs the page shows: runs/<scenario>.json.
+//!   scripts/cargo-host.sh run --release --bin record
+//! then scripts/inline-runs.py puts them into page/market.html.
+use exchange_margin_model::gen;
+use exchange_margin_model::model::*;
+use exchange_margin_model::params::Params;
+use exchange_margin_model::record::Recorder;
+
+const LP: Acct = 0;
+const ALICE: Acct = 1;
+const BOB: Acct = 2;
+const CAROL: Acct = 3;
+const DAVE: Acct = 4;
+const MALLORY: Acct = 5;
+
+fn market(p: Params) -> Recorder {
+    Recorder::new(Market::genesis(p, &["lp", "alice", "bob", "carol", "dave", "mallory"], &[[100_000_000; 2]; 6], LP, 1_000_000, 1_000_000))
+}
+/// Borrow at the lowest ratio level the creation bound admits, plus `extra` grid steps.
+fn borrow(r: &mut Recorder, acct: Acct, debt: usize, amount: u64, extra: i32) -> i32 {
+    let st = r.m.p.ratio_stride;
+    let mut level = r.m.min_creation_level(debt).unwrap();
+    while r.m.clone().apply(&Action::Borrow { acct, debt, amount, level }).is_err() {
+        level += st;
+    }
+    level += extra * st;
+    assert!(r.act(Action::Borrow { acct, debt, amount, level }));
+    level
+}
+/// Several borrowers on one side, none displacing another: the lowest
+/// ratio level at which ALL the debt meets the creation bound is found
+/// first; each then borrows at that level plus its own number of grid
+/// steps, the safest first.
+fn borrowers(r: &mut Recorder, debt: usize, who: &[(Acct, u64, i32)]) {
+    let st = r.m.p.ratio_stride;
+    let mut level = r.m.min_creation_level(debt).unwrap();
+    loop {
+        let mut t = r.m.clone();
+        let ok = who.iter().all(|(a, amount, _)| t.apply(&Action::Borrow { acct: *a, debt, amount: *amount, level }).is_ok() && !t.events.iter().any(|e| matches!(e, Event::Batch(_))));
+        if ok {
+            break;
+        }
+        level += st;
+    }
+    let mut order = who.to_vec();
+    order.sort_by_key(|w| -w.2);
+    for (acct, amount, extra) in order {
+        assert!(r.act(Action::Borrow { acct, debt, amount, level: level + extra * st }));
+    }
+}
+fn bid(r: &mut Recorder, acct: Acct, below: i32, amount: u64) -> i32 {
+    let tick = r.m.spot_tick() - below;
+    assert!(r.act(Action::Post { acct, hold: QUOTE, tick, amount }));
+    tick
+}
+fn ask(r: &mut Recorder, acct: Acct, above: i32, amount: u64) -> i32 {
+    let tick = r.m.spot_tick() + above;
+    assert!(r.act(Action::Post { acct, hold: BASE, tick, amount }));
+    tick
+}
+fn quiet(r: &mut Recorder, blocks: u64, dt: u64) {
+    for _ in 0..blocks {
+        r.block(dt);
+        r.act(Action::Poke { acct: LP });
+    }
+}
+
+fn drift() -> String {
+    let mut r = market(Params::default());
+    borrowers(&mut r, QUOTE, &[(ALICE, 40_000, 0), (BOB, 40_000, 3), (CAROL, 40_000, 8)]);
+    bid(&mut r, DAVE, 3, 30_000);
+    bid(&mut r, DAVE, 9, 30_000);
+    bid(&mut r, DAVE, 16, 30_000);
+    ask(&mut r, DAVE, 5, 30_000);
+    for _ in 0..90 {
+        r.block(600);
+        r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 2_500, min_out: 0 });
+    }
+    r.finish("drift", "A slow drift down", "Watch the relay price sink towards the longs' maintenance line: each ratio level is covered, alone, in the block where the line reaches it, and the line then steps away because debt left.")
+}
+fn crash() -> String {
+    let mut r = market(Params::default());
+    borrowers(&mut r, QUOTE, &[(ALICE, 30_000, 0), (BOB, 30_000, 2), (CAROL, 30_000, 4), (DAVE, 30_000, 12)]);
+    bid(&mut r, LP, 4, 40_000);
+    bid(&mut r, LP, 12, 40_000);
+    quiet(&mut r, 6, 600);
+    r.block(600);
+    r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 160_000, min_out: 0 });
+    quiet(&mut r, 6, 600);
+    r.block(600);
+    r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 250_000, min_out: 0 });
+    quiet(&mut r, 6, 600);
+    r.finish("crash", "A crash through several ratio levels", "One large sale puts several ratio levels under the line at once: they are covered together as ONE batch at ONE price, bought before the sale from the relay and the resting bids; the seller then trades against what the cover left.")
+}
+fn band() -> String {
+    let mut r = market(Params::default());
+    borrow(&mut r, ALICE, QUOTE, 80_000, 0);
+    quiet(&mut r, 3, 600);
+    r.block(600);
+    let tick = bid(&mut r, DAVE, 1, 200_000);
+    quiet(&mut r, 2, 600);
+    r.block(600);
+    borrow(&mut r, BOB, QUOTE, 90_000, 14);
+    quiet(&mut r, 5, 600);
+    r.block(600);
+    r.act(Action::Cancel { acct: DAVE, hold: QUOTE, tick });
+    quiet(&mut r, 4, 600);
+    r.finish("band", "A large band order posted, then cancelled", "After dave's bid enters the band the maintenance line drops below the creation line; bob's borrow then leaves alice alive only by that bid; when dave cancels, alice is covered FIRST and the cover fills part of dave's own order at its own price, so he leaves partly in base.")
+}
+fn redemption() -> String {
+    let mut r = market(Params::default());
+    borrowers(&mut r, QUOTE, &[(ALICE, 60_000, 1), (BOB, 60_000, 9)]);
+    borrow(&mut r, CAROL, BASE, 30_000, 4);
+    bid(&mut r, DAVE, 6, 50_000);
+    quiet(&mut r, 2, 1800);
+    r.block(1800);
+    let half = r.m.eq[LP] / 2;
+    r.act(Action::RequestRedeem { acct: LP, shares: half });
+    quiet(&mut r, 27, 3600);
+    r.finish("redemption", "An equity redemption taking effect", "From the notice on, the panel at the bottom right shows the lines the smaller relay will bring 24 hours later; nothing happens to the positions above them until the hour comes, when they are covered first and the shares are then paid from the reserves as they stood before the cover, which is why the relay price steps down at that moment.")
+}
+fn quiet_market() -> String {
+    let mut r = market(Params::default());
+    borrowers(&mut r, QUOTE, &[(ALICE, 90_000, 6), (BOB, 70_000, 12)]);
+    borrow(&mut r, CAROL, BASE, 40_000, 8);
+    bid(&mut r, DAVE, 4, 60_000);
+    bid(&mut r, MALLORY, 70, 60_000);
+    ask(&mut r, DAVE, 6, 30_000);
+    quiet(&mut r, 240, 3600);
+    r.act(Action::ClaimInterest { acct: DAVE, token: QUOTE });
+    r.finish("quiet", "A quiet market: interest only", "Nothing trades for ten days: quote debt sits above its target so its rate climbs 5% an hour until it stands at the ceiling (nobody here reacts), base debt sits below and its rate falls to the floor; dave's orders inside the band are paid interest, mallory's far bid lends but earns nothing, and relay equity takes its quarter and the relay's own lending.")
+}
+fn random(seed: u64) -> String {
+    let m = gen::start(Params::default(), seed);
+    let mut rng = gen::Rng::new(seed);
+    let mut r = Recorder::new(m);
+    let mut n = 0;
+    while n < 260 {
+        for a in gen::next_actions(&r.m, &mut rng) {
+            r.act(a);
+            n += 1;
+        }
+    }
+    r.finish(&format!("random-{seed}"), &format!("Random actions, seed {seed}"), "Six accounts act at random, one of them adversarially; refused actions are shown struck through and change nothing.")
+}
+fn attack(id: &str, pays_trades: bool) -> String {
+    let p = Params { displacer_pays_trades: pays_trades, ..Params::default() };
+    let mut r = market(p);
+    match id {
+        "attack-2d" => {
+            borrow(&mut r, ALICE, QUOTE, 100_000, 1);
+            r.block(60);
+            r.act(Action::Borrow { acct: MALLORY, debt: QUOTE, amount: 100_000, level: 60 });
+            r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: 100_000, min_out: 0 });
+            r.act(Action::Repay { acct: MALLORY, debt: QUOTE, ppm: 1_000_000 });
+            r.finish(id, "Attack: a heavy borrow displaces the weakest (first review 2d)", "Mallory's borrow raises the bound and alice is covered, but alice is charged only spot and mallory pays what the cover cost above it: trading back returns her exactly what she paid.")
+        }
+        "attack-b1" => {
+            r.act(Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 26 });
+            r.block(60);
+            r.act(Action::Post { acct: MALLORY, hold: QUOTE, tick: -25, amount: 100_000 });
+            r.act(Action::Borrow { acct: MALLORY, debt: QUOTE, amount: 100_000, level: 60 });
+            r.block(60);
+            r.act(Action::Cancel { acct: MALLORY, hold: QUOTE, tick: -25 });
+            r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: 100_000, min_out: 0 });
+            r.act(Action::Repay { acct: MALLORY, debt: QUOTE, ppm: 1_000_000 });
+            r.finish(id, "Attack: borrow, then cancel one's own band order (review r3 B1)", "Mallory's own bid keeps alice alive through mallory's borrow; pulling it covers alice, at spot for alice and at mallory's cost for the rest.")
+        }
+        _ => {
+            r.act(Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
+            r.block(60);
+            let q0 = r.m.wallet[MALLORY][QUOTE];
+            r.act(Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
+            let got = r.m.wallet[MALLORY][QUOTE] - q0;
+            r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: got, min_out: 0 });
+            r.act(Action::Trade { acct: MALLORY, sell: QUOTE, amount: 100_000, min_out: 0 });
+            r.finish(id, "Attack: push the price and trade back (review r3 C3)", "Alice holds five times her debt; mallory's huge sale would still put her under, so she is covered first at the batch price and mallory buys back the difference: with displacement OFF for trades (the default) this pays mallory about 11% of alice's debt.")
+        }
+    }
+}
+
+fn main() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let runs = [
+        ("drift", drift()),
+        ("crash", crash()),
+        ("band", band()),
+        ("redemption", redemption()),
+        ("quiet", quiet_market()),
+        ("random-3", random(3)),
+        ("random-11", random(11)),
+        ("attack-2d", attack("attack-2d", false)),
+        ("attack-b1", attack("attack-b1", false)),
+        ("attack-c3", attack("attack-c3", false)),
+    ];
+    for (id, json) in runs {
+        let path = dir.join(format!("{id}.json"));
+        std::fs::write(&path, &json).unwrap();
+        println!("{} ({} bytes)", path.display(), json.len());
+    }
+}

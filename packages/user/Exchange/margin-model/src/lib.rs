@@ -7,3 +7,5 @@ pub mod wide;
 pub mod text;
 pub mod check;
 pub mod gen;
+pub mod record;
+pub mod settings;

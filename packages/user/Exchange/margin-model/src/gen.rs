@@ -1,5 +1,5 @@
 //! Random action sequences from a seed, and the shrinking of a failing one.
-use crate::check::{apply_checked, Found};
+use crate::check::{apply_checked, Depth, Found};
 use crate::model::*;
 use crate::params::Params;
 
@@ -49,6 +49,51 @@ fn stride(m: &Market, level: i32) -> i32 {
 /// The next one or more actions, drawn against the live state so that most
 /// of them are admissible. Accounts 4 and 5 are one adversary.
 pub fn next_actions(m: &Market, r: &mut Rng) -> Vec<Action> {
+    next_actions_in(m, r, Mix::Usual)
+}
+
+/// What a run leans towards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mix {
+    Usual,
+    /// Gaps of days to years between blocks.
+    LongGaps,
+    /// Every order cancelled in a row, often.
+    CancelStorms,
+    /// Amounts of a few atoms.
+    Dust,
+}
+
+pub fn next_actions_in(m: &Market, r: &mut Rng, mix: Mix) -> Vec<Action> {
+    if mix == Mix::CancelStorms && r.chance(4) {
+        let mut v = vec![];
+        for h in 0..2 {
+            for (t, l) in &m.book[h] {
+                for a in l.makers.keys() {
+                    v.push(Action::Cancel { acct: *a, hold: h, tick: *t });
+                }
+            }
+        }
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    if mix == Mix::LongGaps && r.chance(8) {
+        return vec![Action::NewBlock { dt: 86_400 * (1 + r.n(3650)) }];
+    }
+    let mut v = next_actions_raw(m, r);
+    if mix == Mix::Dust && r.chance(60) {
+        for a in v.iter_mut() {
+            match a {
+                Action::Trade { amount, .. } | Action::Post { amount, .. } | Action::Borrow { amount, .. } => *amount = 1 + r.n(300),
+                _ => {}
+            }
+        }
+    }
+    v
+}
+
+fn next_actions_raw(m: &Market, r: &mut Rng) -> Vec<Action> {
     let acct = r.n(6) as Acct;
     let d = r.n(2) as usize;
     let spot = m.spot_tick();
@@ -166,23 +211,27 @@ pub struct Report {
     /// (property, detail, index of the action in `actions`)
     pub hard: Option<(String, usize)>,
     pub soft: Vec<(&'static str, String, usize)>,
-    /// Accruals that charged interest, and those that met a cap:
-    /// (debt, asked, formula cap, break-even cap), fp.
+    /// Time steps that charged interest, and the virtual-time
+    /// liquidations among them: (seconds into the gap, the gap, when the
+    /// note's formula would have capped).
     pub accruals: u64,
-    pub capped: Vec<(u128, u128, u128, u128)>,
+    pub virtual_liq: Vec<(u64, u64, u64)>,
 }
 
 /// A random run of `steps` actions with every check. Stops at the first
 /// property that must hold and does not.
-pub fn random_run(p: Params, seed: u64, steps: usize, deep_every: usize) -> Report {
+pub fn random_run(p: Params, seed: u64, steps: usize, claims_every: usize) -> Report {
+    random_run_in(p, seed, steps, claims_every, Mix::Usual)
+}
+pub fn random_run_in(p: Params, seed: u64, steps: usize, claims_every: usize, mix: Mix) -> Report {
     let mut m = start(p, seed);
     let mut r = Rng::new(seed);
-    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, capped: vec![] };
+    let mut rep = Report { actions: vec![], applied: 0, refused: 0, batches: 0, hard: None, soft: vec![], accruals: 0, virtual_liq: vec![] };
     while rep.actions.len() < steps {
-        for a in next_actions(&m, &mut r) {
+        for a in next_actions_in(&m, &mut r, mix) {
             let i = rep.actions.len();
-            let deep = deep_every > 0 && i % deep_every == 0;
-            let f = apply_checked(&mut m, &a, deep);
+            let depth = if claims_every > 0 && i % claims_every == 0 { Depth::Claims } else { Depth::Solvency };
+            let f = apply_checked(&mut m, &a, depth);
             rep.actions.push(a);
             if f.refused.is_some() {
                 rep.refused += 1;
@@ -193,7 +242,7 @@ pub fn random_run(p: Params, seed: u64, steps: usize, deep_every: usize) -> Repo
                 match e {
                     Event::Batch(_) => rep.batches += 1,
                     Event::Interest { .. } => rep.accruals += 1,
-                    Event::InterestCap { debt, asked, formula, break_even, .. } => rep.capped.push((*debt, *asked, *formula, *break_even)),
+                    Event::VirtualLiquidation { at, gap, formula_at, .. } => rep.virtual_liq.push((*at, *gap, *formula_at)),
                     _ => {}
                 }
             }
@@ -212,11 +261,15 @@ pub fn random_run(p: Params, seed: u64, steps: usize, deep_every: usize) -> Repo
 /// Replay a list from the seed's starting market; the first finding whose
 /// name starts with `prefix` (hard findings are named before the colon).
 pub fn replay_finds(p: &Params, seed: u64, actions: &[Action], prefix: &str, deep: bool) -> Option<String> {
-    let mut m = start(p.clone(), seed);
+    replay_finds_from(start(p.clone(), seed), actions, prefix, deep)
+}
+pub fn replay_finds_from(mut m: Market, actions: &[Action], prefix: &str, deep: bool) -> Option<String> {
     for (i, a) in actions.iter().enumerate() {
-        // The deep checks run on the last action only: that is where the
-        // finding was made.
-        let f: Found = apply_checked(&mut m, a, deep && i + 1 == actions.len());
+        // The simulations run on the last action only: that is where the
+        // finding was made. Losses in real batches are seen at any action.
+        let last = i + 1 == actions.len();
+        let depth = if !last { Depth::Plain } else if deep { Depth::Claims } else { Depth::Solvency };
+        let f: Found = apply_checked(&mut m, a, depth);
         if let Some(h) = f.hard {
             if h.starts_with(prefix) {
                 return Some(h);
@@ -235,9 +288,13 @@ pub fn replay_finds(p: &Params, seed: u64, actions: &[Action], prefix: &str, dee
 /// Delta debugging over the action list: drop chunks, halving the chunk
 /// size, while the same property still fails.
 pub fn shrink(p: &Params, seed: u64, actions: &[Action], prefix: &str, deep: bool) -> Vec<Action> {
+    shrink_from(&start(p.clone(), seed), actions, prefix, deep)
+}
+pub fn shrink_from(m0: &Market, actions: &[Action], prefix: &str, deep: bool) -> Vec<Action> {
     let mut cur = actions.to_vec();
     let mut chunk = (cur.len() / 2).max(1);
-    let mut budget = 4000;
+    // The budget is in actions replayed, so a long sequence gets fewer tries.
+    let mut budget: i64 = 5_000_000;
     loop {
         let mut i = 0;
         let mut changed = false;
@@ -245,15 +302,15 @@ pub fn shrink(p: &Params, seed: u64, actions: &[Action], prefix: &str, deep: boo
             let end = (i + chunk).min(cur.len());
             let mut cand = cur[..i].to_vec();
             cand.extend_from_slice(&cur[end..]);
-            budget -= 1;
-            if replay_finds(p, seed, &cand, prefix, deep).is_some() {
+            budget -= cand.len() as i64 + 1;
+            if replay_finds_from(m0.clone(), &cand, prefix, deep).is_some() {
                 cur = cand;
                 changed = true;
             } else {
                 i = end;
             }
         }
-        if budget == 0 || (chunk == 1 && !changed) {
+        if budget <= 0 || (chunk == 1 && !changed) {
             return cur;
         }
         if !changed {

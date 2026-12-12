@@ -1,0 +1,155 @@
+//! The property test: random action sequences from seeds, every invariant
+//! after every action (src/check.rs), a failing sequence shrunk and printed
+//! replayable.
+//!
+//! Two kinds of finding. A property that MUST hold (conservation, the
+//! balance sheet, no negative balance, a refusal changes nothing, the
+//! maintenance bound after every action, creation at admission, the rate's
+//! bounds, the interest split, one price in a batch, a cancel paid in
+//! full) fails the test. A design claim that turns out not to hold under
+//! some rule is a "witness": it is shrunk, written to
+//! target/findings/<setting>--<name>.txt and listed, and the test goes on,
+//! because which rule to change is the owner's decision, not the model's.
+use exchange_margin_model::gen::*;
+use exchange_margin_model::model::*;
+use exchange_margin_model::params::*;
+use exchange_margin_model::settings::{setting, SETTINGS};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+const DEEP: [&str; 3] = ["one-at-a-time", "all-at-once", "band-cancel"];
+
+fn findings_dir() -> std::path::PathBuf {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/findings");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn settings() -> Vec<(&'static str, Params, u64, usize)> {
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" || *n == "repaired" { 60 } else { 8 }, if *n == "default" || *n == "repaired" { 5000 } else { 3000 })).collect()
+}
+
+fn median(v: &mut Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    if v.is_empty() {
+        0.0
+    } else {
+        v[v.len() / 2]
+    }
+}
+
+#[test]
+fn random_sequences_hold_every_property() {
+    let dir = findings_dir();
+    let started = std::time::Instant::now();
+    let mut summary = String::new();
+    let (mut steps, mut applied, mut batches) = (0u64, 0u64, 0u64);
+    let only = std::env::var("ONLY").ok();
+    for (name, p, seeds, len) in settings() {
+        if only.as_ref().map_or(false, |o| o != name) {
+            continue;
+        }
+        // per claim: (count, seed and index of its earliest occurrence, detail)
+        let mut soft: BTreeMap<&'static str, (u64, u64, usize, String)> = BTreeMap::new();
+        let mut runs: BTreeMap<u64, Vec<Action>> = BTreeMap::new();
+        let (mut accruals, mut virt) = (0u64, vec![]);
+        for seed in 0..seeds {
+            let r = random_run(p.clone(), seed, len, 37);
+            steps += r.actions.len() as u64;
+            applied += r.applied;
+            batches += r.batches;
+            accruals += r.accruals;
+            virt.extend(r.virtual_liq);
+            if let Some((what, i)) = r.hard {
+                let prefix = what.split(':').next().unwrap().to_string();
+                let small = shrink(&p, seed, &r.actions[..=i], &prefix, false);
+                let w = witness(&p, seed, &what, "a property that must hold", &small);
+                std::fs::write(dir.join(format!("FAILED--{name}--{prefix}.txt")), &w).unwrap();
+                panic!("setting {name}, seed {seed}: {what}\nsmallest sequence found ({} actions):\n{w}", small.len());
+            }
+            for (n, detail, i) in r.soft {
+                let e = soft.entry(n).or_insert((0, seed, i, detail.clone()));
+                e.0 += 1;
+                if i < e.2 {
+                    *e = (e.0, seed, i, detail);
+                }
+            }
+            runs.insert(seed, r.actions);
+        }
+        for (n, (count, seed, i, detail)) in &soft {
+            let deep = DEEP.iter().any(|d| n.starts_with(d));
+            let small = shrink(&p, *seed, &runs[seed][..=*i], n, deep);
+            writeln!(summary, "{name:<30} {n:<42} {count:>6} times; smallest {:>3} actions (seed {seed})", small.len()).unwrap();
+            std::fs::write(dir.join(format!("{name}--{n}.txt")), format!("# setting: {name}\n{}", witness(&p, *seed, n, detail, &small))).unwrap();
+        }
+        if soft.is_empty() {
+            writeln!(summary, "{name:<30} no design claim failed").unwrap();
+        }
+        if name == "default" || name == "catch-up-at-maintenance" {
+            // How early the note's constant-time formula would have fired.
+            let mut early: Vec<f64> = virt.iter().filter(|v| v.0 > 0).map(|v| v.2 as f64 / v.0 as f64).collect();
+            let before = early.iter().filter(|e| **e < 1.0).count();
+            let least = early.iter().cloned().fold(f64::MAX, f64::min);
+            writeln!(
+                summary,
+                "{name:<30} virtual time: {accruals} interest segments, {} liquidations at a virtual time. The note's constant-time formula (growth 1/(1-d+d^2)) would have fired before the rule did in {before} of them; formula time over rule time: median {:.3}, least {:.3}",
+                virt.len(),
+                median(&mut early),
+                if early.is_empty() { 0.0 } else { least }
+            )
+            .unwrap();
+        }
+    }
+    let head = format!("{steps} actions ({applied} applied, {batches} batches) in {:?}\n", started.elapsed());
+    println!("{head}{summary}");
+    std::fs::write(dir.join("summary.txt"), format!("{head}{summary}")).unwrap();
+    assert!(steps >= 20_000);
+}
+
+/// Section 9: the catch-up over n periods equals n single steps. True up
+/// to `max_catchup_steps`; beyond it the catch-up stops short, which is
+/// what makes it constant time.
+#[test]
+fn rate_catch_up_equals_single_steps() {
+    let m = start(Params::default(), 1);
+    let p = &m.p;
+    let mut r = Rng::new(7);
+    let mut longest = 0;
+    for _ in 0..20_000 {
+        let rate = p.rate_floor + (r.next() as u128) % (p.rate_ceiling - p.rate_floor + 1);
+        let util = r.n(600_000);
+        let periods = r.n(2 * p.max_catchup_steps);
+        let (fast, steps) = m.catch_up(rate, util, periods);
+        let mut slow = rate;
+        for _ in 0..periods.min(p.max_catchup_steps) {
+            slow = m.rate_step(slow, util);
+        }
+        assert_eq!(fast, slow, "rate {rate} util {util} periods {periods}");
+        assert!(fast >= p.rate_floor && fast <= p.rate_ceiling);
+        longest = longest.max(steps);
+    }
+    // The note: "the number of steps is bounded by how many it takes to go
+    // from floor to ceiling". At the largest step, yes:
+    let (_, up) = m.catch_up(p.rate_floor, 10 * p.util_target_ppm, u64::MAX);
+    // Just off target the factor is nearly 1 and the count is not bounded
+    // by that: without the cap it would run for as many periods as passed.
+    let just_above = p.util_target_ppm + p.util_target_ppm / 100;
+    let mut rate = p.rate_floor;
+    let mut n = 0u64;
+    while rate < p.rate_ceiling && n < 1_000_000 {
+        let next = m.rate_step(rate, just_above);
+        if next == rate {
+            break;
+        }
+        rate = next;
+        n += 1;
+    }
+    let text = format!(
+        "rate catch-up: floor to ceiling takes {up} steps at the largest step; at utilisation 1% over target it takes {n} single steps, so the note's bound holds only with the cap of {} steps a catch-up (a decision the model forced)\n",
+        p.max_catchup_steps
+    );
+    println!("{text}");
+    std::fs::write(findings_dir().join("rate-catch-up.txt"), text).unwrap();
+    assert!(up < p.max_catchup_steps && n > up);
+}
+

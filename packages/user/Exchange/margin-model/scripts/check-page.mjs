@@ -1,0 +1,68 @@
+// Opens page/market.html from the file system in Chromium, steps through
+// every scenario and takes screenshots in light and dark.
+//   PATH=/opt/homebrew/opt/node@22/bin:$PATH node scripts/check-page.mjs [dir for the shots]
+// Uses the Playwright install the other apps' e2e scripts use
+// (PLAYWRIGHT_CORE, CHROME as in packages/user/Bridge/ui/e2e/bridge.mjs).
+// It fails if the page logs an error, makes any network request, or a
+// panel that should have content is empty.
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const page_file = path.join(here, "../page/market.html");
+const shots = process.argv[2] ?? "/tmp/exchange-model/shots";
+fs.mkdirSync(shots, { recursive: true });
+const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "agents/psibase-page-load/tools/page-load");
+const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
+const exe = process.env.CHROME ?? path.join(os.homedir(), "Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64", "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing");
+const browser = await chromium.launch({ executablePath: exe, headless: true });
+let bad = 0;
+const fail = m => { bad++; console.error("FAIL " + m); };
+for (const scheme of ["light", "dark"]) {
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 }, colorScheme: scheme });
+    const page = await ctx.newPage();
+    page.on("console", m => { if (m.type() === "error") fail(`console: ${m.text()}`); });
+    page.on("pageerror", e => fail(`page error: ${e.message}`));
+    page.on("request", r => { if (!r.url().startsWith("file:")) fail(`network request: ${r.url()}`); });
+    await page.goto(pathToFileURL(page_file).href);
+    const n = await page.locator("#pick option").count();
+    if (n < 5) fail(`only ${n} scenarios`);
+    for (let i = 0; i < n; i++) {
+        await page.selectOption("#pick", String(i));
+        const id = await page.evaluate(() => run.id);
+        const frames = await page.evaluate(() => run.frames.length);
+        // Step through all of it: every frame must draw.
+        for (let f = 0; f < frames; f += Math.max(1, Math.floor(frames / 40))) await page.evaluate(k => go(k), f);
+        // Rest on the step with the most to show: the last batch, else two thirds in.
+        const at = await page.evaluate(() => { let b = -1; run.frames.forEach((f, i) => { if (f.ev.some(e => e.k === "batch")) b = i; }); return b >= 0 ? b : Math.floor(run.frames.length * 2 / 3); });
+        await page.evaluate(k => go(k), at);
+        for (const sel of ["#main path", "#ladder line", "#small svg path", "#events li"]) if (!(await page.locator(sel).count())) fail(`${id}: nothing drawn for ${sel}`);
+        const where = await page.locator("#where").textContent();
+        await page.screenshot({ path: path.join(shots, `${id}-${scheme}.png`), fullPage: true });
+        console.log(`${scheme} ${id}: ${frames} steps, shot at ${where}`);
+    }
+    // The controls.
+    await page.selectOption("#pick", "0");
+    await page.click("#ns"); await page.click("#nb"); await page.click("#pb");
+    await page.click("#play"); await page.waitForTimeout(700); await page.click("#play");
+    if ((await page.evaluate(() => cur)) < 1) fail("play did not advance");
+    await ctx.close();
+}
+// A narrow laptop.
+{
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 760 }, colorScheme: "light" });
+    const page = await ctx.newPage();
+    await page.goto(pathToFileURL(page_file).href);
+    await page.selectOption("#pick", "1");
+    await page.evaluate(() => go(Math.floor(run.frames.length / 2)));
+    await page.screenshot({ path: path.join(shots, `narrow-crash-light.png`), fullPage: true });
+    const over = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
+    if (over) fail("the page scrolls sideways at 1180 px");
+    await ctx.close();
+}
+await browser.close();
+console.log(bad ? `${bad} problem(s)` : `ok: shots in ${shots}`);
+process.exit(bad ? 1 : 0);

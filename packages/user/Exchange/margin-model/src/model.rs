@@ -113,6 +113,8 @@ pub struct Batch {
     pub written_off: u64,
     /// What the levels were charged in all, and what the causer paid on top.
     pub charged: u64,
+    /// The most that integer rounding alone could leave this batch short.
+    pub dust_allowance: u64,
     /// The taker fee on the market part of the cover, in the collateral token; it is inside `sold`.
     pub fee: u64,
     pub displacer: Option<Acct>,
@@ -122,8 +124,10 @@ pub struct Batch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Interest { side: usize, charged: u128, to_band: u128, to_equity: u128, residual: u128 },
-    /// One gap's interest met a cap: what the rate asked, and both caps (fp).
-    InterestCap { side: usize, debt: u128, asked: u128, formula: u128, break_even: u128 },
+    /// A level reached the catch-up's trigger `at` seconds into a gap of
+    /// `gap` and was liquidated there. `formula_at`: when the note's
+    /// constant-time growth cap would have been reached.
+    VirtualLiquidation { side: usize, levels: Vec<i32>, at: u64, gap: u64, formula_at: u64 },
     Rate { side: usize, old: u128, new: u128, periods: u64, steps: u64 },
     Batch(Batch),
     /// A loss nobody in the level can pay; `bearer` names who carries it.
@@ -142,7 +146,20 @@ pub enum Event {
     InterestClaimed { acct: Acct, token: usize, amount: u64 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct Lv {
+    tick: i32,
+    units: u128,
+    locked: u64,
+    members: Vec<(Acct, u128)>,
+    debt: u64,
+}
+#[derive(Default)]
+struct Detached {
+    sides: [Vec<Lv>; 2],
+    want: [u64; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct PriceLevel {
     pub out: u64,
     pub shares: u128,
@@ -153,18 +170,18 @@ impl PriceLevel {
         muldiv(self.out as u128, shares, self.shares) as u64
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
 pub struct RatioLevel {
     pub units: u128,
     pub locked: u64,
     pub members: BTreeSet<Acct>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pos {
     pub level: i32,
     pub units: u128,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Debt {
     /// Total debt, interest included, fp.
     pub sd: u128,
@@ -219,6 +236,9 @@ pub struct Market {
     pub surplus_dust: [u128; 2],
     /// Shortfalls and written-off debt, carried by relay equity.
     pub loss: [u128; 2],
+    /// The part of `loss` that is integer rounding of batches (within each
+    /// batch's dust allowance).
+    pub dust_lost: [u128; 2],
     /// Taker fees: relay equity's, kept outside the curve.
     pub fees: [u128; 2],
     pub events: Vec<Event>,
@@ -265,6 +285,7 @@ impl Market {
             fill_dust: [0, 0],
             surplus_dust: [0, 0],
             loss: [0, 0],
+            dust_lost: [0, 0],
             fees: [0, 0],
             events: vec![],
             p,
@@ -278,6 +299,22 @@ impl Market {
         m.wallet[lp][0] -= x;
         m.wallet[lp][1] -= y;
         m
+    }
+
+    /// A key of the whole state (events, names and parameters aside), for
+    /// the exhaustive search's deduplication. 128 bits from two hashes.
+    pub fn state_key(&self) -> u128 {
+        use std::hash::{Hash, Hasher};
+        let mut out = 0u128;
+        for salt in [0x51u64, 0xA7] {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            salt.hash(&mut h);
+            (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending).hash(&mut h);
+            (&self.wallet, self.cash, &self.book, &self.debt, &self.claims, self.claims_paid).hash(&mut h);
+            (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees).hash(&mut h);
+            out = (out << 64) | h.finish() as u128;
+        }
+        out
     }
 
     // ---------------------------------------------------------------- grid
@@ -330,12 +367,13 @@ impl Market {
             BandEdge::RMin => {
                 let pj = self.price(*db.levels.keys().next().unwrap());
                 let r = db.shares * pj; // ratio = r / (sd * 2^32)
+                let f = self.fee_factor();
                 if d == QUOTE {
-                    // bid asks 2^48/pt base per quote <= ratio
-                    mul(db.sd, 1 << 80) <= mul(r, pt)
+                    // bid asks 2^48/pt base per quote (and the fee) <= ratio
+                    mul(db.sd * f, 1 << 80) <= mul(r, pt * PPM)
                 } else {
-                    // ask asks pt/2^48 quote per base <= ratio
-                    mul(pt, db.sd) <= mul(r, 1 << 16)
+                    // ask asks pt/2^48 quote per base (and the fee) <= ratio
+                    mul(pt * f, db.sd) <= mul(r, PPM << 16)
                 }
             }
             BandEdge::RelayCover => {
@@ -376,7 +414,11 @@ impl Market {
         }
         let db = &self.debt[d];
         let z2 = (z as u128) * (z as u128);
-        mul(db.shares * self.price(level), z2) >= mul(self.k << FP, db.sd)
+        mul(db.shares * self.price(level), z2 * PPM) >= mul(self.k * self.fee_factor(), db.sd << FP)
+    }
+    /// 1 + fee in parts per million where the bounds allow for the fee, else 1.
+    pub fn fee_factor(&self) -> u128 {
+        PPM + if self.p.fee_in_bounds { self.p.taker_fee_ppm as u128 } else { 0 }
     }
     /// The creation bound: against the relay alone, sign condition first.
     pub fn creation_ok(&self, d: usize, level: i32) -> bool {
@@ -494,10 +536,12 @@ impl Market {
 
     /// Buy up to `want` of token `d`, paying the other token, relay and
     /// orders together, best price first. Returns (paid, got, from relay,
-    /// from orders). The relay part is exact-output, rounded to the relay.
-    fn buy_exact(&mut self, d: usize, want: u64) -> (u64, u64, u64, u64) {
+    /// from orders, the number of separate fills). The relay part is
+    /// exact-output, rounded to the relay.
+    fn buy_exact(&mut self, d: usize, want: u64) -> (u64, u64, u64, u64, u64) {
         let s = 1 - d;
         let (mut paid, mut got, mut fr, mut fo) = (0u64, 0u64, 0u64, 0u64);
+        let mut fills = 0u64;
         let mut relay_dead = false;
         while got < want {
             let left = want - got;
@@ -518,6 +562,7 @@ impl Market {
                 paid += nu - u;
                 got += take;
                 fr += take;
+                fills += 1;
                 continue;
             }
             match best {
@@ -528,11 +573,12 @@ impl Market {
                     paid += inp;
                     got += take;
                     fo += take;
+                    fills += 1;
                 }
                 None => break,
             }
         }
-        (paid, got, fr, fo)
+        (paid, got, fr, fo, fills)
     }
 
     fn do_trade(&mut self, acct: Acct, s: usize, amount: u64, min_out: u64) -> Res {
@@ -903,51 +949,120 @@ impl Market {
             self.events.push(Event::Rate { side: d, old, new: rate, periods, steps });
         }
     }
-    /// The most interest one gap may add to side `d`, in both forms:
-    /// (formula, break-even). Y = reserve + band as it stands now.
-    ///
-    /// Formula: growth at most 1/(1 - d + d^2), d = SD/Y, so the addition
-    /// is at most SD * SD*(Y-SD) / (Y^2 - Y*SD + SD^2).
-    /// Break-even: growth at most r*Y^2/(K + r*Y*SD) for the worst level's
-    /// ratio r, so the addition is at most SD * (r*Y*(Y-SD) - K) / (K + r*Y*SD).
-    /// Both are rounded DOWN: numerators from values rounded down,
-    /// denominators from values rounded up, the division floored.
-    pub fn interest_caps(&self, d: usize) -> (u128, u128) {
-        let db = &self.debt[d];
-        let sd = db.sd;
-        let y_atoms = self.res[d] + self.band(d).0;
-        let y = fp(y_atoms);
+    /// Interest for `secs` seconds on side `d` at the stored rate (floor).
+    fn interest_for(&self, d: usize, secs: u64) -> u128 {
+        muldiv(self.debt[d].sd, self.debt[d].rate * secs as u128, 1 << 64)
+    }
+    /// The seconds after which the constant-time formula of the note would
+    /// have capped interest: growth 1/(1 - d + d^2), d = SD/(reserve + band).
+    /// Only reported, to compare with the virtual-time rule.
+    fn formula_seconds(&self, d: usize) -> u64 {
+        let sd = self.debt[d].sd;
+        let y = fp(self.res[d] + self.band(d).0);
         let (s_lo, s_hi) = (sd >> 12, (sd + 4095) >> 12);
         let (y_lo, y_hi) = (y >> 12, (y + 4095) >> 12);
-        if db.shares == 0 || y_lo <= s_hi {
-            return (0, 0);
+        if y_lo <= s_hi {
+            return 0;
         }
-        let formula = muldiv(sd, s_lo * (y_lo - s_hi), y_hi * y_hi - y_lo * s_lo + s_hi * s_hi);
-        // r as an integer over 2^24, down and up.
-        let pj = self.price(*db.levels.keys().next().unwrap());
-        let r_lo = muldiv(db.shares, pj, sd << 8);
-        let r_hi = r_lo + 1;
-        let (ya, sa) = (y_atoms as u128, ceil_atoms(sd) as u128);
-        let gain = r_lo * ya * (ya - sa);
-        let k24 = self.k << 24;
-        let break_even = if gain <= k24 { 0 } else { muldiv(sd, gain - k24, k24 + r_hi * ya * sa) };
-        (formula, break_even)
+        let add = muldiv(sd, s_lo * (y_lo - s_hi), y_hi * y_hi - y_lo * s_lo + s_hi * s_hi);
+        (mul(add, 1 << 64).div(sd).0 / self.debt[d].rate).min(u64::MAX as u128) as u64
+    }
+    /// The levels of side `d` past break-even: those that could not pay
+    /// their part of a cover of ALL debt at once (a level's cover may be
+    /// joined with every other level's in one batch at one price). With Y
+    /// the reserve plus band less the level's own orders, buying SD costs
+    /// K / (Y*(Y-SD)) per unit, and the taker fee on top.
+    fn cannot_pay(&self, d: usize) -> Vec<i32> {
+        let db = &self.debt[d];
+        let (b, by) = self.band(d);
+        let all = ceil_atoms(db.sd) as u128;
+        let mut bad = vec![];
+        for (j, lvl) in &db.levels {
+            let own: u64 = lvl.members.iter().map(|m| by.get(m).copied().unwrap_or(0)).sum();
+            let y = (self.res[d] + b - own) as u128;
+            let q = ceil_atoms(muldiv_ceil(lvl.units, db.sd, db.shares)) as u128;
+            if y <= all || mul(lvl.locked as u128 * y, (y - all) * PPM) < mul(self.k, q * (PPM + self.p.taker_fee_ppm as u128)) {
+                bad.push(*j);
+            }
+        }
+        bad
+    }
+    /// The levels of side `d` that have reached the catch-up's trigger
+    /// `secs` seconds on, nothing else having changed.
+    fn triggered(&mut self, d: usize, secs: u64) -> Vec<i32> {
+        if self.debt[d].shares == 0 {
+            return vec![];
+        }
+        let add = self.interest_for(d, secs);
+        self.debt[d].sd += add;
+        let v = match self.p.catch_up_trigger {
+            CatchUpTrigger::BreakEven => self.cannot_pay(d),
+            CatchUpTrigger::Maintenance => self.failing_levels(d, false),
+            CatchUpTrigger::Off => vec![],
+        };
+        self.debt[d].sd -= add;
+        v
+    }
+    /// The catch-up over a gap in virtual time (section 8): interest runs
+    /// to the moment the first level reaches the trigger, that level is
+    /// liquidated there, and the rest go on from that moment.
+    fn catch_up_gap(&mut self, dt: u64) {
+        let mut left = dt;
+        let mut held = Detached::default();
+        loop {
+            let mut first: Option<(u64, usize, Vec<i32>)> = None;
+            for d in 0..2 {
+                if self.triggered(d, left).is_empty() {
+                    continue;
+                }
+                let (mut lo, mut hi) = (0, left);
+                if !self.triggered(d, 0).is_empty() {
+                    hi = 0;
+                }
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if self.triggered(d, mid).is_empty() {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                if first.as_ref().map_or(true, |f| hi < f.0) {
+                    let levels = self.triggered(d, hi);
+                    first = Some((hi, d, levels));
+                }
+            }
+            let Some((secs, d, levels)) = first else {
+                for d in 0..2 {
+                    self.accrue(d, left);
+                }
+                break;
+            };
+            // Break-even: the last second at which it still pays.
+            let at = if self.p.catch_up_trigger == CatchUpTrigger::BreakEven { secs.saturating_sub(1) } else { secs };
+            let formula_at = self.formula_seconds(d);
+            for side in 0..2 {
+                self.accrue(side, at);
+            }
+            left -= at;
+            self.events.push(Event::VirtualLiquidation { side: d, levels: levels.clone(), at: dt - left, gap: dt, formula_at: (dt - left - at) + formula_at });
+            let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
+            sets[d] = levels;
+            match self.p.catch_up_cover {
+                CatchUpCover::Separate => self.cover(&sets, "interest", None).unwrap(),
+                CatchUpCover::Joined => self.detach(&sets, &mut held),
+            }
+        }
+        if !held.sides[0].is_empty() || !held.sides[1].is_empty() {
+            self.settle(held, "interest", None).unwrap();
+        }
     }
     fn accrue(&mut self, d: usize, dt: u64) {
         let sd0 = self.debt[d].sd;
         if sd0 == 0 || dt == 0 {
             return;
         }
-        let mut charged = muldiv(sd0, self.debt[d].rate * dt as u128, 1 << 64);
-        let (formula, break_even) = self.interest_caps(d);
-        if charged > formula.min(break_even) {
-            self.events.push(Event::InterestCap { side: d, debt: sd0, asked: charged, formula, break_even });
-        }
-        charged = match self.p.interest_cap {
-            CapForm::Formula => charged.min(formula),
-            CapForm::BreakEven => charged.min(break_even),
-            CapForm::Off => charged,
-        };
+        let charged = self.interest_for(d, dt);
         if charged == 0 {
             return;
         }
@@ -1023,9 +1138,7 @@ impl Market {
         self.step_due = false;
         let dt = self.now - self.last_step;
         self.last_step = self.now;
-        for d in 0..2 {
-            self.accrue(d, dt);
-        }
+        self.catch_up_gap(dt);
         if !self.p.rate_after_covers {
             for d in 0..2 {
                 self.rate_steps(d);
@@ -1054,16 +1167,13 @@ impl Market {
         if sets[0].is_empty() && sets[1].is_empty() {
             return Ok(());
         }
-        struct Lv {
-            tick: i32,
-            units: u128,
-            locked: u64,
-            members: Vec<(Acct, u128)>,
-            debt: u64,
-        }
-        let spot = self.res;
-        let mut sides: [Vec<Lv>; 2] = [vec![], vec![]];
-        let mut want = [0u64; 2];
+        let mut det = Detached::default();
+        self.detach(sets, &mut det);
+        self.settle(det, cause, displacer)
+    }
+    /// Take levels out of the debt pool with their debt as it stands.
+    fn detach(&mut self, sets: &[Vec<i32>; 2], into: &mut Detached) {
+        let Detached { sides, want } = into;
         for d in 0..2 {
             let (sd0, sh0) = (self.debt[d].sd, self.debt[d].shares);
             let mut ticks = sets[d].clone();
@@ -1084,6 +1194,11 @@ impl Market {
                 sides[d].push(Lv { tick: t, units: lvl.units, locked: lvl.locked, members, debt });
             }
         }
+    }
+    /// Buy the detached levels' debt as one batch per side and settle them.
+    fn settle(&mut self, det: Detached, cause: &'static str, displacer: Option<Acct>) -> Res {
+        let Detached { sides, want } = det;
+        let spot = self.res;
         // Both sides at once: cross the two covers at the opening spot.
         let mut cross = [0u64; 2];
         if self.p.side_rule == SideRule::Crossed && want[0] > 0 && want[1] > 0 {
@@ -1099,18 +1214,18 @@ impl Market {
         let order = if self.p.side_rule == SideRule::BaseFirst { [BASE, QUOTE] } else { [QUOTE, BASE] };
         let mut sold = [0u64; 2];
         let mut fees = [0u64; 2];
-        let mut stats = [(0u64, 0u64, 0u64, 0u64); 2];
+        let mut stats = [(0u64, 0u64, 0u64, 0u64, 0u64); 2];
         for d in order {
             if want[d] == 0 {
                 continue;
             }
-            let (paid, got, fr, fo) = self.buy_exact(d, want[d] - cross[d]);
+            let (paid, got, fr, fo, fills) = self.buy_exact(d, want[d] - cross[d]);
             // The cover's market order is a taker: its fee comes on top.
             fees[d] = self.fee_on(paid + if self.p.fee_on_crossed { cross[1 - d] } else { 0 });
             self.fees[1 - d] += fp(fees[d]);
             sold[d] = paid + cross[1 - d] + fees[d];
             let written_off = want[d] - cross[d] - got;
-            stats[d] = (got + cross[d], fr, fo, written_off);
+            stats[d] = (got + cross[d], fr, fo, written_off, fills);
             if written_off > 0 {
                 self.loss[d] += fp(written_off);
                 self.events.push(Event::Loss { token: d, amount: written_off, side: d, why: "the market could not supply the cover", bearer: "relay equity" });
@@ -1159,7 +1274,16 @@ impl Market {
                 self.cash[c] += owed as i128;
             }
             self.residual[c] += fp(collected + owed - sold[d]);
-            let (bought, fr, fo, written_off) = stats[d];
+            let (bought, fr, fo, written_off, fills) = stats[d];
+            // What integer rounding alone can cost a batch, in collateral
+            // atoms: each level's debt and charge round up once, each fill
+            // and the fee round up once, and an atom of debt costs the
+            // batch's price in collateral.
+            let dust_allowance = (levels.len() as u64 + fills + 3) * (1 + ceil_div(sold[d] as u128, bought.max(1) as u128) as u64);
+            let short: u64 = levels.iter().map(|l| l.shortfall).sum();
+            if written_off == 0 && short <= dust_allowance {
+                self.dust_lost[c] += fp(short);
+            }
             self.events.push(Event::Batch(Batch {
                 cause,
                 side: d,
@@ -1171,6 +1295,7 @@ impl Market {
                 crossed: cross[d],
                 written_off,
                 charged: collected,
+                dust_allowance,
                 fee: fees[d],
                 displacer,
                 displacer_paid: owed,

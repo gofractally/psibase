@@ -111,7 +111,7 @@ pub fn maintenance(m: &Market) -> Result<(), String> {
                 }
                 let inside = match m.p.band_edge {
                     // worst ratio = shares * price(worst) / (sd * 2^32)
-                    BandEdge::RMin => mul(asked_num << FP, db.sd) <= mul(db.shares * m.price(*worst), asked_den),
+                    BandEdge::RMin => mul((asked_num * m.fee_factor()) << FP, db.sd) <= mul(db.shares * m.price(*worst), asked_den * PPM),
                     BandEdge::RelayCover => {
                         let z = m.res[d] as i128 - debt;
                         z <= 0 || mul(asked_num, (z * z) as u128) <= mul(m.k, asked_den)
@@ -123,7 +123,7 @@ pub fn maintenance(m: &Market) -> Result<(), String> {
                 }
             }
             let z = m.res[d] as i128 + band - debt;
-            let ok = z > 0 && mul(db.shares * m.price(*j), (z * z) as u128) >= mul(m.k << FP, db.sd);
+            let ok = z > 0 && mul(db.shares * m.price(*j), (z * z) as u128 * PPM) >= mul(m.k * m.fee_factor(), db.sd << FP);
             if !ok {
                 return Err(format!("maintenance: {} debt level {j} is below the bound after the action", tok(d)));
             }
@@ -136,11 +136,24 @@ pub fn maintenance(m: &Market) -> Result<(), String> {
 #[derive(Default, Debug)]
 pub struct Found {
     pub refused: Option<&'static str>,
-    /// A property that must hold and did not.
+    /// A rule of the model itself that did not hold (a refusal that changed
+    /// something, an admission below creation, a batch at two prices, a
+    /// position left below maintenance) or S1. The run stops here.
     pub hard: Option<String>,
-    /// Design claims that did not hold here: (name, detail). These are
-    /// reported with a smallest sequence; they do not stop the run.
+    /// Solvency violations S2..S4 and design claims that did not hold:
+    /// (name, detail). The name starts with S2, S3 or S4 for solvency.
     pub soft: Vec<(&'static str, String)>,
+}
+
+/// How much checking one action gets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Depth {
+    /// S1 and the model's own rules only (used inside the simulations).
+    Plain,
+    /// S1 to S4 in full: the simulations too.
+    Solvency,
+    /// And the design-claim comparisons.
+    Claims,
 }
 
 fn same_but_search(a: &Market, b: &Market) -> bool {
@@ -150,9 +163,83 @@ fn same_but_search(a: &Market, b: &Market) -> bool {
     *a == b2
 }
 
-/// Apply one action with every before-and-after check. `deep` adds the
-/// checks that need extra copies of the state.
-pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
+/// S2: a simulated liquidation of ALL positions from this state, as one
+/// batch (crossed where both sides owe), repays every unit of debt and no
+/// level's collateral runs out. Returns the state after it.
+pub fn s2_liquidate_all(m: &Market) -> (Market, Option<String>) {
+    let mut all = m.clone();
+    all.force_cover_all();
+    let mut bad = None;
+    for e in &all.events {
+        if let Event::Batch(b) = e {
+            let short: u64 = b.levels.iter().map(|l| l.shortfall).sum();
+            if short > b.dust_allowance || b.written_off > 0 {
+                bad = Some(format!("liquidating every position at once: {} debt, {} of collateral short, {} of debt the market could not supply", tok(b.side), short, b.written_off));
+            }
+        }
+    }
+    if all.debt[0].sd != 0 || all.debt[1].sd != 0 {
+        bad = Some("liquidating every position at once left debt".into());
+    }
+    (all, bad)
+}
+
+/// S3: every resting order can leave in full now, each one alone and all
+/// of them one after another: in cash, or filled at its own price by the
+/// cover its leaving causes.
+pub fn s3_orders_leave(m: &Market) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    let orders: Vec<(usize, i32, Acct)> = (0..2).flat_map(|h| m.book[h].iter().flat_map(move |(t, l)| l.makers.keys().map(move |a| (h, *t, *a)))).collect();
+    for (h, tick, acct) in &orders {
+        let mut c = m.clone();
+        let act = Action::Cancel { acct: *acct, hold: *h, tick: *tick };
+        let g = apply_checked(&mut c, &act, Depth::Plain);
+        if let Some(e) = g.hard {
+            out.push(("S3-order-alone", format!("{act}: {e}")));
+        } else if let Some(why) = g.refused {
+            out.push(("S3-order-alone-refused", format!("{act}: {why}")));
+        }
+    }
+    let mut c = m.clone();
+    for (h, tick, acct) in &orders {
+        if c.order_size(*acct, *h, *tick).is_none() {
+            continue; // a cover caused by an earlier cancel filled it whole
+        }
+        let act = Action::Cancel { acct: *acct, hold: *h, tick: *tick };
+        let g = apply_checked(&mut c, &act, Depth::Plain);
+        if let Some(e) = g.hard {
+            out.push(("S3-orders-all-at-once", format!("{act}: {e}")));
+            break;
+        } else if let Some(why) = g.refused {
+            out.push(("S3-orders-all-at-once-refused", format!("{act}: {why}")));
+            break;
+        }
+    }
+    out
+}
+
+/// S4 (second half): after covering everything, all relay equity is
+/// redeemable: the contract holds the curve's reserves on top of everything
+/// it owes to others. Equivalently, the losses carried by relay equity do
+/// not exceed its balances outside the curve.
+pub fn s4_equity_redeemable(after_cover_all: &Market) -> Option<(&'static str, String)> {
+    let m = after_cover_all;
+    for t in 0..2 {
+        let orders: u64 = m.book[t].values().map(|l| l.out).sum();
+        let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
+        let others = fp(orders) + claims;
+        let have = (m.cash[t] as u128) << FP;
+        if have < others + fp(m.res[t]) {
+            // Short by no more than the rounding dust relay equity has carried?
+            let name = if others + fp(m.res[t]) - have <= m.dust_lost[t] { "S4-short-by-rounding-dust-only" } else { "S4-equity-not-redeemable" };
+            return Some((name, format!("after covering everything the contract holds {} {} but owes {} to others and {} to the curve; losses carried {}, of which rounding dust {}", m.cash[t], tok(t), others >> FP, m.res[t], m.loss[t] >> FP, m.dust_lost[t] >> FP)));
+        }
+    }
+    None
+}
+
+/// Apply one action with the checks its depth asks for.
+pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
     let mut f = Found::default();
     let before = m.clone();
     let r = m.apply(a);
@@ -169,7 +256,6 @@ pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
         f.hard = Some(e);
         return f;
     }
-    let actor = Market::actor(a);
     // Admission: a borrow or a withdrawal leaves the account at or above creation.
     match *a {
         Action::Borrow { acct, debt, .. } => {
@@ -200,22 +286,30 @@ pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
                 }
                 if b.displacer.is_none() {
                     // One price: every level pays the same per unit of debt, to the rounding.
+                    let total: u128 = b.levels.iter().map(|l| l.debt as u128).sum();
                     for l in &b.levels {
-                        let fair = muldiv_ceil(l.debt as u128, b.sold as u128, b.levels.iter().map(|l| l.debt as u128).sum()) as u64;
-                        if l.charge != fair {
+                        if l.charge != muldiv_ceil(l.debt as u128, b.sold as u128, total) as u64 {
                             f.hard = Some("batch: levels were charged different prices".into());
                         }
                     }
                 }
                 displaced_paid[c] += b.displacer_paid;
-                if b.levels.iter().any(|l| l.shortfall > 0) || b.written_off > 0 {
+                // S2 as it really happened: a level's collateral ran out, or
+                // debt was written off. Named by what caused the batch.
+                let short: u64 = b.levels.iter().map(|l| l.shortfall).sum();
+                // Stated dust: what integer rounding alone can leave a batch
+                // short (Batch::dust_allowance says how it is reckoned).
+                if b.written_off == 0 && short > 0 && short <= b.dust_allowance {
+                    f.soft.push(("dust-shortfall", format!("{short} atom(s) short on a {} cover of {} {} (allowance {})", b.cause, b.bought, tok(b.side), b.dust_allowance)));
+                } else if short > 0 || b.written_off > 0 {
                     let name = match b.cause {
-                        "time" => "loss-after-time",
-                        "redemption" => "loss-at-redemption",
-                        "trade" => "loss-in-trade-batch",
-                        _ => "loss-in-displacement",
+                        "time" => "S2-loss-in-time-step-batch",
+                        "interest" => "S2-loss-at-virtual-time-liquidation",
+                        "redemption" => "S2-loss-at-redemption",
+                        "trade" => "S2-loss-in-trade-batch",
+                        _ => "S2-loss-in-displacement",
                     };
-                    f.soft.push((name, format!("{} batch on {} debt: sold {}, bought {}, written off {}", b.cause, tok(b.side), b.sold, b.bought, b.written_off)));
+                    f.soft.push((name, format!("{} batch on {} debt {}: sold {}, collateral short {}, debt written off {}", b.cause, tok(b.side), b.bought + b.written_off, b.sold, short, b.written_off)));
                 }
             }
             Event::Redeemed { fallback: true, .. } if m.p.redemption_pay == RedemptionPay::OpeningReserves => {
@@ -230,9 +324,9 @@ pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
                 }
                 let o = 1 - hold;
                 let got = (m.wallet[*acct][o] + displaced_paid[o]) as i128 - before.wallet[*acct][o] as i128;
-                // What the fill owes at the order's own price, less the
-                // rounding of a shared level (one atom a maker, kept in fill dust).
-                let due = if filled > 0 { m.lvl_in(*hold, *tick, filled) as i128 - 2 } else { 0 };
+                // Due at the order's own price, to one atom of the order's
+                // own token and one of the proceeds (a shared level's rounding).
+                let due = if filled > 1 { m.lvl_in(*hold, *tick, filled - 1) as i128 - 2 } else { 0 };
                 if got < due {
                     f.hard = Some(format!("cancel: {filled} was filled by the cover but only {got} came for it, {due} due"));
                 }
@@ -240,54 +334,36 @@ pub fn apply_checked(m: &mut Market, a: &Action, deep: bool) -> Found {
             _ => {}
         }
     }
-    let _ = actor;
-    if f.hard.is_some() || !deep {
+    // Between a new block and its first action the time step is still
+    // owed; the simulations are made on states that have done it.
+    if f.hard.is_some() || depth == Depth::Plain || m.step_due {
         return f;
     }
-    // The batch does not depend on the order in which levels are visited.
+    // ---- S2, S3, S4: the simulations, after every action ----
+    let (covered, bad) = s2_liquidate_all(m);
+    if let Some(e) = bad {
+        f.soft.push(("S2-liquidate-all", e));
+    }
+    if let Some(e) = s4_equity_redeemable(&covered) {
+        f.soft.push(e);
+    }
+    f.soft.extend(s3_orders_leave(m));
+    if depth != Depth::Claims {
+        return f;
+    }
+    // One level at a time: does the result depend on the order of visiting,
+    // and does it differ from taking every failing level at once?
     {
         let mut alt = before.clone();
         alt.p.plan_search = PlanSearch::WorstFirst;
         let mut alt2 = before.clone();
         alt2.p.plan_search = PlanSearch::BestFirst;
         let (ok, ok2) = (alt.apply(a).is_ok(), alt2.apply(a).is_ok());
-        if ok != ok2 || alt.p.plan_search == alt2.p.plan_search || !same_but_search(&alt, &alt2) {
+        if ok != ok2 || !same_but_search(&alt, &alt2) {
             f.soft.push(("one-at-a-time-depends-on-visiting-order", "adding one level at a time, worst-first and best-first give different results".into()));
         }
         if !ok || !same_but_search(m, &alt) {
             f.soft.push(("all-at-once-differs-from-one-at-a-time", "taking every failing level at once covers levels that one at a time would spare".into()));
-        }
-        if before.p.side_rule != SideRule::Crossed {
-            let mut alt = before.clone();
-            alt.p.side_rule = if before.p.side_rule == SideRule::QuoteFirst { SideRule::BaseFirst } else { SideRule::QuoteFirst };
-            let ok = alt.apply(a).is_ok();
-            if !ok || !same_but_search(m, &alt) {
-                f.soft.push(("batch-depends-on-side-order", "quote-first and base-first give different results".into()));
-            }
-        }
-    }
-    // Covering every position at once from the whole market: every debt is
-    // repaid and no level runs out of collateral.
-    {
-        let mut all = m.clone();
-        all.force_cover_all();
-        if all.events.iter().any(|e| matches!(e, Event::Loss { .. })) {
-            f.soft.push(("full-cover-shortfall", "covering every position at once leaves a loss".into()));
-        }
-    }
-    // Every order's cancel pays out in full at once and leaves the contract solvent.
-    for h in 0..2 {
-        for (tick, lvl) in &m.book[h] {
-            for acct in lvl.makers.keys() {
-                let mut c = m.clone();
-                let act = Action::Cancel { acct: *acct, hold: h, tick: *tick };
-                let g = apply_checked(&mut c, &act, false);
-                if let Some(e) = g.hard {
-                    f.soft.push(("cancel-pays-in-full", format!("{act}: {e}")));
-                } else if let Some(why) = g.refused {
-                    f.soft.push(("cancel-refused", format!("{act}: {why}")));
-                }
-            }
         }
     }
     // Cancelling every order in the band at once covers no position that

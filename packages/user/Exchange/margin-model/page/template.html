@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange margin model: one market over time</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f6f5f2; --surface: #fcfcfb; --rule: #e3e1da; --grid: #eceae4;
+  --ink: #0b0b0b; --ink2: #52514e; --ink3: #8a887f;
+  --price: #2a78d6; --long: #eb6834; --short: #1baf7a; --event: #0b0b0b;
+  --band: #2a78d6; --off: #b9b7ae;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111110; --surface: #1a1a19; --rule: #33322f; --grid: #262624;
+    --ink: #f0efec; --ink2: #c3c2b7; --ink3: #8f8e85;
+    --price: #3987e5; --long: #d95926; --short: #199e70; --event: #f0efec;
+    --band: #3987e5; --off: #5d5c56;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { padding: 12px 16px 8px; }
+h1 { font-size: 16px; margin: 0 0 2px; font-weight: 650; }
+.sub { color: var(--ink2); max-width: 1100px; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+select, button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 4px 9px; }
+button { cursor: pointer; min-width: 34px; }
+button:hover { border-color: var(--ink3); }
+input[type=range] { flex: 1 1 260px; min-width: 200px; accent-color: var(--price); }
+.where { color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.look { margin-top: 8px; padding: 7px 10px; background: var(--surface); border: 1px solid var(--rule); border-left: 3px solid var(--price); border-radius: 6px; max-width: 1180px; }
+.now { margin-top: 6px; min-height: 20px; font-weight: 600; }
+.now.refused .what { text-decoration: line-through; color: var(--ink2); font-weight: 400; }
+.now .why { color: var(--ink); font-weight: 650; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 4px 16px 24px; max-width: 1500px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; }
+.card h2 { font-size: 13px; margin: 0 0 2px; font-weight: 650; }
+.card .note { color: var(--ink2); font-size: 12px; margin-bottom: 4px; }
+.top { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(330px, 1fr); gap: 10px; }
+.small { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.two { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px; }
+@media (max-width: 1000px) { .top, .two { grid-template-columns: minmax(0, 1fr); } .small { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--ink2); }
+svg .t1 { fill: var(--ink); }
+svg .t3 { fill: var(--ink3); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--ink2); font-size: 12px; margin: 2px 0 4px; }
+.legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
+.legend i.dash { border-top-style: dashed; }
+.legend i.dot { width: 8px; height: 8px; border: 0; border-radius: 50%; }
+.legend i.box { width: 10px; height: 10px; border: 0; border-radius: 2px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th { text-align: right; font-weight: 600; color: var(--ink2); border-bottom: 1px solid var(--rule); padding: 3px 6px; white-space: nowrap; }
+td { text-align: right; padding: 3px 6px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th:first-child, td:first-child, th.l, td.l { text-align: left; }
+tr.jump { cursor: pointer; }
+tr.jump:hover td { background: var(--grid); }
+tr.cur td { background: color-mix(in srgb, var(--event) 14%, transparent); }
+.scroll { max-height: 250px; overflow: auto; }
+.scroll td, .scroll th { padding: 3px 4px; }
+ul.ev { margin: 4px 0 0; padding-left: 18px; }
+ul.ev li { margin: 2px 0; }
+ul.ev li.hot { color: var(--ink); }
+ul.ev li.hot::marker { color: var(--event); }
+.empty { color: var(--ink3); padding: 6px 0; }
+.switches { color: var(--ink3); font-size: 11px; margin-top: 6px; }
+#drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: color-mix(in srgb, var(--page) 85%, transparent); font-size: 18px; border: 3px dashed var(--price); z-index: 9; }
+#tip { position: fixed; pointer-events: none; display: none; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.18); z-index: 8; max-width: 320px; }
+#tip b { font-weight: 650; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Exchange margin model: one market over time</h1>
+  <div class="sub">A host-only model of the paper design for margin positions, lending and liquidation (gofractally/psibase#2508). Recorded runs, replayed step by step. Prices are quote per base. Amounts are token atoms. Drop another run file (runs/*.json) on the page to load it.</div>
+  <div class="bar">
+    <label>Scenario <select id="pick"></select></label>
+    <button id="play" title="Play or pause (space)">Play</button>
+    <button id="pb" title="Previous block">&#171; block</button>
+    <button id="ps" title="Previous step (left arrow)">&#8249; step</button>
+    <button id="ns" title="Next step (right arrow)">step &#8250;</button>
+    <button id="nb" title="Next block">block &#187;</button>
+    <input id="slide" type="range" min="0" max="0" value="0" aria-label="Step">
+    <span class="where" id="where"></span>
+  </div>
+  <div class="look" id="look"></div>
+  <div class="now" id="now"></div>
+</header>
+<main>
+  <div class="top">
+    <div class="card">
+      <h2>Relay price and the liquidation lines, over the run</h2>
+      <div class="note">A long is covered when its level (a dot: the price at which its collateral equals its debt) is above the longs' maintenance line; a short when its level is below the shorts' line. The lines move with total debt, relay depth and the band; a level has no fixed liquidation price.</div>
+      <div class="legend">
+        <span><i style="border-color:var(--price)"></i>relay price</span>
+        <span><i style="border-color:var(--long)"></i>longs: maintenance line</span>
+        <span><i class="dash" style="border-color:var(--long)"></i>longs: creation line</span>
+        <span><i style="border-color:var(--short)"></i>shorts: maintenance line</span>
+        <span><i class="dash" style="border-color:var(--short)"></i>shorts: creation line</span>
+        <span><i class="dot" style="background:var(--long)"></i>long ratio level</span>
+        <span><i class="dot" style="background:var(--short)"></i>short ratio level</span>
+        <span><i class="dot" style="background:var(--event);border-radius:0;transform:rotate(45deg)"></i>liquidation batch, at its one price</span>
+      </div>
+      <svg id="main" viewBox="0 0 760 380" role="img" aria-label="Relay price and liquidation lines over the run"></svg>
+    </div>
+    <div class="card">
+      <h2>The market at this step</h2>
+      <div class="note">Same price axis as the chart on the left. Left: resting orders by price (bar = size, valued in quote). Right: debt by ratio level, drawn at the level's price.</div>
+      <div class="legend">
+        <span><i class="box" style="background:var(--band)"></i>order in the band (paid interest)</span>
+        <span><i class="box" style="background:var(--off)"></i>order outside the band (lends, unpaid)</span>
+        <span><i class="box" style="background:var(--long)"></i>longs' debt</span>
+        <span><i class="box" style="background:var(--short)"></i>shorts' debt</span>
+      </div>
+      <svg id="ladder" viewBox="0 0 460 380" role="img" aria-label="Depth ladder and ratio levels at this step"></svg>
+    </div>
+  </div>
+  <div class="small" id="small"></div>
+  <div class="two">
+    <div class="card">
+      <h2>Liquidation batches in this run</h2>
+      <div class="note">Each batch is one purchase at one price; q = quote atoms, b = base atoms. "Causer paid": under the displacement rule the covered are charged spot and the account whose action caused the cover pays the rest. Click a row to go to its step.</div>
+      <div class="scroll" id="batches"></div>
+    </div>
+    <div class="card">
+      <h2>Pending equity redemptions</h2>
+      <div class="note">Shares under notice, when they leave, and where the maintenance lines will then be with today's reserves, band and debt. A long between "now" and "then" is alive today and covered at that hour unless it adds collateral.</div>
+      <div id="pending" style="overflow-x:auto"></div>
+      <h2 style="margin-top:10px">What happened at this step</h2>
+      <ul class="ev" id="events"></ul>
+    </div>
+  </div>
+  <div class="switches" id="switches"></div>
+</main>
+<div id="drop">Drop a run file to load it</div>
+<div id="tip"></div>
+<script>
+"use strict";
+const RUNS = /*__RUNS__*/[];
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num = v => v == null ? "–" : Math.abs(v) >= 1000 ? Math.round(v).toLocaleString("en-US") : (+v.toFixed(2)).toLocaleString("en-US");
+const px = v => v == null ? "–" : v.toFixed(4);
+const pct = v => v == null ? "–" : v.toFixed(2) + "%";
+function dur(s) {
+  if (s < 120) return s + " s";
+  if (s < 7200) return (s / 60).toFixed(0) + " min";
+  if (s < 172800) return (s / 3600).toFixed(1) + " h";
+  return (s / 86400).toFixed(1) + " d";
+}
+let run = null, cur = 0, timer = null, scale = null;
+const M = { l: 52, r: 112, t: 10, b: 30, w: 760, h: 380 };
+
+function yScale(frames) {
+  // A log price axis that holds the relay price and whatever lines and levels are near it.
+  let lo = Infinity, hi = 0;
+  for (const f of frames) { lo = Math.min(lo, f.price); hi = Math.max(hi, f.price); }
+  const near = v => v != null && v > lo / 4 && v < hi * 4;
+  let a = lo, b = hi;
+  for (const f of frames) {
+    for (const s of f.sides) {
+      for (const v of [s.creation, s.maint]) if (near(v)) { a = Math.min(a, v); b = Math.max(b, v); }
+      for (const l of s.levels) if (near(l[1])) { a = Math.min(a, l[1]); b = Math.max(b, l[1]); }
+    }
+    for (const o of f.book) if (near(o[1])) { a = Math.min(a, o[1]); b = Math.max(b, o[1]); }
+  }
+  a = Math.log(a) - 0.04; b = Math.log(b) + 0.04;
+  if (b - a < 0.12) { const m = (a + b) / 2; a = m - 0.06; b = m + 0.06; }
+  const y = p => M.t + (b - Math.log(p)) / (b - a) * (M.h - M.t - M.b);
+  // ticks: about six, at round prices
+  const ticks = [];
+  const span = Math.exp(b) - Math.exp(a);
+  let step = Math.pow(10, Math.floor(Math.log10(span / 5)));
+  for (const m of [5, 2, 1]) if (span / (step * m) >= 4) { step *= m; break; }
+  for (let v = Math.ceil(Math.exp(a) / step) * step; v <= Math.exp(b); v += step) ticks.push(+v.toFixed(8));
+  return { y, ticks, lo: Math.exp(a), hi: Math.exp(b), ok: p => p != null && p >= Math.exp(a) && p <= Math.exp(b) };
+}
+// A maintenance line cannot bite beyond the relay price: when the band
+// alone outweighs the debt it is drawn at the price.
+const capL = f => f.sides[1].maint == null ? null : Math.min(f.sides[1].maint, f.price);
+const capS = f => f.sides[0].maint == null ? null : Math.max(f.sides[0].maint, f.price);
+function stepPath(frames, get, x, y, ok) {
+  let d = "", open = false, last = null;
+  frames.forEach((f, i) => {
+    const v = get(f);
+    if (v == null || !ok(v)) { open = false; return; }
+    const X = x(i).toFixed(1), Y = y(v).toFixed(1);
+    d += open ? `H${X}V${Y}` : `M${X} ${Y}`;
+    open = true; last = [x(i), y(v), v];
+  });
+  return { d, last };
+}
+
+function drawMain() {
+  const F = run.frames, n = F.length;
+  const x = i => M.l + (n <= 1 ? 0 : i / (n - 1) * (M.w - M.l - M.r));
+  const { y, ticks, ok } = scale;
+  let s = "";
+  for (const t of ticks) s += `<line x1="${M.l}" x2="${M.w - M.r}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${M.l - 6}" y="${y(t) + 4}" text-anchor="end">${t}</text>`;
+  s += `<text x="${M.l - 44}" y="${M.t + 2}" class="t3" transform="rotate(-90 ${M.l - 44} ${M.t + 2})" text-anchor="end">price, quote per base (log scale)</text>`;
+  // x axis: steps, with the time at a few places
+  const xt = Math.max(1, Math.round(n / 6));
+  for (let i = 0; i < n && x(i) < M.w - M.r - 34; i += xt) s += `<text x="${x(i)}" y="${M.h - M.b + 14}" text-anchor="middle">${i}</text><text x="${x(i)}" y="${M.h - M.b + 26}" text-anchor="middle" class="t3">${dur(F[i].t - F[0].t)}</text>`;
+  s += `<text x="${M.w - M.r + 6}" y="${M.h - M.b + 14}" class="t3">step</text><text x="${M.w - M.r + 6}" y="${M.h - M.b + 26}" class="t3">time since start</text>`;
+  // ratio levels as dots
+  F.forEach((f, i) => f.sides.forEach((sd, d) => sd.levels.forEach(l => { if (ok(l[1])) s += `<circle cx="${x(i).toFixed(1)}" cy="${y(l[1]).toFixed(1)}" r="1.6" fill="var(--${d ? "long" : "short"})" opacity=".55"/>`; })));
+  const labels = [];
+  const line = (get, color, dash, name, w) => {
+    const p = stepPath(F, get, x, y, ok);
+    if (!p.d) return;
+    s += `<path d="${p.d}" fill="none" stroke="var(--${color})" stroke-width="${w || 1.5}" ${dash ? 'stroke-dasharray="5 4"' : ""} stroke-linejoin="round"/>`;
+    if (p.last && p.last[0] > M.w - M.r - 2) labels.push({ y: p.last[1], name, color });
+  };
+  line(f => f.sides[1].creation, "long", true, "longs: creation");
+  line(f => capL(f), "long", false, "longs: maintenance");
+  line(f => f.sides[0].creation, "short", true, "shorts: creation");
+  line(f => capS(f), "short", false, "shorts: maintenance");
+  line(f => f.price, "price", false, "relay price", 2);
+  // direct labels at the right edge, pushed apart
+  labels.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < labels.length; i++) if (labels[i].y - labels[i - 1].y < 12) labels[i].y = labels[i - 1].y + 12;
+  for (const l of labels) s += `<text x="${M.w - M.r + 6}" y="${l.y + 4}"><tspan fill="var(--${l.color})">&#9644; </tspan>${l.name}</text>`;
+  // liquidation batches: the one accent colour
+  F.forEach((f, i) => f.ev.forEach(e => {
+    if (e.k !== "batch") return;
+    s += `<line x1="${x(i)}" x2="${x(i)}" y1="${M.t}" y2="${M.h - M.b}" stroke="var(--event)" stroke-width="1" opacity=".35"/>`;
+    if (e.price != null && ok(e.price)) s += `<path d="M${x(i)} ${y(e.price) - 6}l6 6l-6 6l-6 -6z" fill="var(--event)" stroke="var(--surface)" stroke-width="2"/>`;
+  }));
+  s += `<line id="cursor" x1="0" x2="0" y1="${M.t}" y2="${M.h - M.b}" stroke="var(--ink)" stroke-width="1"/>`;
+  s += `<rect id="hit" x="${M.l}" y="${M.t}" width="${M.w - M.l - M.r}" height="${M.h - M.t - M.b}" fill="transparent" style="cursor:crosshair"/>`;
+  $("main").innerHTML = s;
+  const hit = $("hit");
+  const at = ev => { const r = $("main").getBoundingClientRect(); const X = (ev.clientX - r.left) / r.width * M.w; return Math.max(0, Math.min(n - 1, Math.round((X - M.l) / (M.w - M.l - M.r) * (n - 1)))); };
+  hit.onmousemove = ev => { const i = at(ev), f = F[i]; tip(ev, `<b>step ${i}</b>, block ${f.block}, ${dur(f.t - F[0].t)}<br>${esc(f.act)}<br>relay price ${px(f.price)}<br>longs: maintenance ${px(capL(f))}, creation ${px(f.sides[1].creation)}<br>shorts: maintenance ${px(capS(f))}, creation ${px(f.sides[0].creation)}${f.ev.some(e => e.k === "batch") ? "<br><b>liquidation batch here</b>" : ""}`); };
+  hit.onmouseleave = () => tip();
+  hit.onclick = ev => go(at(ev));
+}
+
+function drawLadder() {
+  const f = run.frames[cur], { y, ticks, ok } = scale;
+  const W = 460, L = 46, mid = 236, R = 452;
+  let s = "";
+  for (const t of ticks) s += `<line x1="${L}" x2="${R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--grid)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${t}</text>`;
+  s += `<text x="${L}" y="${M.h - 12}" class="t3">resting orders, quote value</text><text x="${mid + 8}" y="${M.h - 12}" class="t3">debt by ratio level, quote value</text>`;
+  s += `<line x1="${mid}" x2="${mid}" y1="${M.t}" y2="${M.h - M.b}" stroke="var(--rule)"/>`;
+  // where positions are covered
+  const zone = (a, b, color, label, below) => {
+    if (a == null || b == null) return;
+    const y1 = y(Math.min(Math.max(a, b), scale.hi)), y2 = y(Math.max(Math.min(a, b), scale.lo));
+    if (y2 - y1 < 1) return;
+    s += `<rect x="${mid}" y="${y1}" width="${R - mid}" height="${y2 - y1}" fill="var(--${color})" opacity=".10"/>`;
+    s += `<text x="${R - 4}" y="${below ? Math.min(y2 + 12, M.h - M.b - 2) : Math.max(y1 - 4, M.t + 9)}" text-anchor="end">${label}</text>`;
+  };
+  zone(capL(f), f.price, "long", "longs covered in this zone", true);
+  zone(f.price, capS(f), "short", "shorts covered in this zone", false);
+  const rule = (v, color, dash, label, x1, x2, anchorRight) => {
+    if (!ok(v)) return;
+    s += `<line x1="${x1}" x2="${x2}" y1="${y(v)}" y2="${y(v)}" stroke="var(--${color})" stroke-width="1.5" ${dash ? 'stroke-dasharray="5 4"' : ""}/>`;
+    if (label) labels.push({ y: y(v), label, x: anchorRight ? x2 - 4 : x1 + 4, right: anchorRight });
+  };
+  const labels = [];
+  rule(f.sides[1].creation, "long", true, "", mid, R);
+  rule(capL(f), "long", false, "", mid, R);
+  rule(f.sides[0].creation, "short", true, "", mid, R);
+  rule(capS(f), "short", false, "", mid, R);
+  // band edges across the order column
+  if (f.sides[1].edge != null && f.sides[1].band > 0) rule(f.sides[1].edge, "ink3", true, "band edge (bids)", L, mid, false);
+  if (f.sides[0].edge != null && f.sides[0].band > 0) rule(f.sides[0].edge, "ink3", true, "band edge (asks)", L, mid, false);
+  // orders
+  const val = o => o[0] ? o[2] : o[2] * o[1];
+  let maxO = 1, maxD = 1;
+  for (const o of f.book) if (ok(o[1])) maxO = Math.max(maxO, val(o));
+  f.sides.forEach((sd, d) => sd.levels.forEach(l => { if (ok(l[1])) maxD = Math.max(maxD, d ? l[2] : l[2] * f.price); }));
+  for (const o of f.book) {
+    if (!ok(o[1])) continue;
+    const w = Math.max(2, val(o) / maxO * (mid - L - 70));
+    s += `<rect x="${L}" y="${y(o[1]) - 2.5}" width="${w}" height="5" rx="1.5" fill="var(--${o[3] ? "band" : "off"})"><title>${o[0] ? "bid" : "ask"} at ${px(o[1])}: ${num(o[2])} ${o[0] ? "quote" : "base"}, ${o[4]} maker(s), ${o[3] ? "in the band: paid interest" : "outside the band: lends, unpaid"}</title></rect>`;
+  }
+  f.sides.forEach((sd, d) => sd.levels.forEach(l => {
+    if (!ok(l[1])) return;
+    const v = d ? l[2] : l[2] * f.price;
+    const w = Math.max(2, v / maxD * (R - mid - 90));
+    s += `<rect x="${mid + 1}" y="${y(l[1]) - 3}" width="${w}" height="6" rx="1.5" fill="var(--${d ? "long" : "short"})"><title>${d ? "longs" : "shorts"}, ratio level ${l[0]} at ${px(l[1])}: debt ${num(l[2])} ${d ? "quote" : "base"}, collateral ${num(l[3])} ${d ? "base" : "quote"}, ${l[4]} account(s)</title></rect>`;
+    s += `<text x="${mid + w + 5}" y="${y(l[1]) + 4}" class="t1">${num(l[2])}</text>`;
+  }));
+  // the relay price across both
+  if (ok(f.price)) {
+    s += `<line x1="${L}" x2="${R}" y1="${y(f.price)}" y2="${y(f.price)}" stroke="var(--price)" stroke-width="2"/>`;
+    s += `<text x="${mid - 4}" y="${y(f.price) - 4}" text-anchor="end" class="t1">relay price ${px(f.price)}</text>`;
+  }
+  labels.sort((a, b) => a.y - b.y);
+  for (const l of labels) s += `<text x="${l.x}" y="${l.y - 3}" ${l.right ? 'text-anchor="end"' : ""}>${l.label}</text>`;
+  if (!f.book.length) s += `<text x="${L + 6}" y="${M.t + 14}" class="t3">no resting orders</text>`;
+  if (!f.sides[0].levels.length && !f.sides[1].levels.length) s += `<text x="${mid + 8}" y="${M.t + 14}" class="t3">no debt</text>`;
+  $("ladder").innerHTML = s;
+}
+
+// ---- small time series: one measure each, its own axis ----
+const SMALL = [
+  ["Longs: total quote debt", "quote atoms, interest included", f => f.sides[1].sd, "long", num],
+  ["Longs: utilisation of the relay", "% of the relay's quote reserve; the rule is the target", f => f.sides[1].util, "long", pct, true],
+  ["Longs: borrowing rate", "% a year", f => f.sides[1].rate, "long", pct],
+  ["Interest on quote debt, cumulative", "quote atoms", f => f.sides[1].cumBand, "price", num, false, f => f.sides[1].cumEq],
+  ["Shorts: total base debt", "base atoms, interest included", f => f.sides[0].sd, "short", num],
+  ["Shorts: utilisation of the relay", "% of the relay's base reserve; the rule is the target", f => f.sides[0].util, "short", pct, true],
+  ["Shorts: borrowing rate", "% a year", f => f.sides[0].rate, "short", pct],
+  ["Interest on base debt, cumulative", "base atoms", f => f.sides[0].cumBand, "price", num, false, f => f.sides[0].cumEq],
+];
+function drawSmall() {
+  const F = run.frames, n = F.length, W = 300, H = 120, l = 8, r = 8, t = 8, b = 16;
+  const x = i => l + (n <= 1 ? 0 : i / (n - 1) * (W - l - r));
+  $("small").innerHTML = SMALL.map((c, k) => {
+    const a = F.map(c[2]), a2 = c[6] ? F.map(c[6]) : null;
+    let hi = Math.max(1e-9, ...a, ...(a2 || [0]));
+    if (c[5]) hi = Math.max(hi, run.target * 1.3);
+    hi *= 1.08;
+    const y = v => t + (1 - v / hi) * (H - t - b);
+    const path = arr => arr.map((v, i) => (i ? `H${x(i).toFixed(1)}V` : `M${x(i).toFixed(1)} `) + y(v).toFixed(1)).join("");
+    let s = `<line x1="${l}" x2="${W - r}" y1="${y(0)}" y2="${y(0)}" stroke="var(--rule)"/>`;
+    s += `<text x="${l}" y="${H - 3}" class="t3">0</text><text x="${W - r}" y="${H - 3}" text-anchor="end" class="t3">step ${n - 1}</text><text x="${l}" y="${t + 8}" class="t3">${c[4](hi / 1.08)}</text>`;
+    if (c[5]) s += `<line x1="${l}" x2="${W - r}" y1="${y(run.target)}" y2="${y(run.target)}" stroke="var(--ink3)" stroke-dasharray="4 3"/><text x="${W - r}" y="${y(run.target) - 3}" text-anchor="end" class="t3">target ${pct(run.target)}</text>`;
+    F.forEach((f, i) => { if (f.ev.some(e => e.k === "batch")) s += `<line x1="${x(i)}" x2="${x(i)}" y1="${t}" y2="${H - b}" stroke="var(--event)" opacity=".3"/>`; });
+    if (a2) s += `<path d="${path(a2)}" fill="none" stroke="var(--ink3)" stroke-width="2"/>`;
+    s += `<path d="${path(a)}" fill="none" stroke="var(--${c[3]})" stroke-width="2"/>`;
+    s += `<line class="cur" x1="0" x2="0" y1="${t}" y2="${H - b}" stroke="var(--ink)"/><circle class="dot" r="3.5" fill="var(--${c[3]})" stroke="var(--surface)" stroke-width="2"/>`;
+    if (a2) s += `<circle class="dot2" r="3.5" fill="var(--ink3)" stroke="var(--surface)" stroke-width="2"/>`;
+    const legend = a2 ? `<div class="legend"><span><i style="border-color:var(--price)"></i>to orders in the band</span><span><i style="border-color:var(--ink3)"></i>to relay equity</span></div>` : "";
+    return `<div class="card" data-k="${k}"><h2>${c[0]}</h2><div class="note">${c[1]}: <b class="val"></b></div>${legend}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${c[0]}">${s}</svg></div>`;
+  }).join("");
+  $("small").querySelectorAll(".card").forEach(card => {
+    const svg = card.querySelector("svg");
+    svg.style.cursor = "crosshair";
+    svg.onclick = ev => { const rc = svg.getBoundingClientRect(); const X = (ev.clientX - rc.left) / rc.width * W; go(Math.max(0, Math.min(n - 1, Math.round((X - l) / (W - l - r) * (n - 1))))); };
+  });
+  drawSmall.place = () => {
+    $("small").querySelectorAll(".card").forEach(card => {
+      const c = SMALL[+card.dataset.k], f = F[cur];
+      let hi = Math.max(1e-9, ...F.map(c[2]), ...(c[6] ? F.map(c[6]) : [0]));
+      if (c[5]) hi = Math.max(hi, run.target * 1.3);
+      hi *= 1.08;
+      const y = v => t + (1 - v / hi) * (H - t - b);
+      const X = x(cur);
+      const ln = card.querySelector(".cur"); ln.setAttribute("x1", X); ln.setAttribute("x2", X);
+      const d = card.querySelector(".dot"); d.setAttribute("cx", X); d.setAttribute("cy", y(c[2](f)));
+      const d2 = card.querySelector(".dot2"); if (d2) { d2.setAttribute("cx", X); d2.setAttribute("cy", y(c[6](f))); }
+      card.querySelector(".val").textContent = c[6] ? `${c[4](c[2](f))} to the band, ${c[4](c[6](f))} to relay equity` : c[4](c[2](f));
+    });
+  };
+}
+
+function drawBatches() {
+  const rows = [];
+  run.frames.forEach((f, i) => f.ev.forEach(e => { if (e.k === "batch") rows.push([i, f, e]); }));
+  if (!rows.length) { $("batches").innerHTML = `<div class="empty">No position was liquidated in this run.</div>`; return; }
+  $("batches").innerHTML = `<table><thead><tr><th>step</th><th class="l">cause</th><th class="l">side</th><th>levels</th><th>one price</th><th>debt bought</th><th>from orders</th><th>from relay</th><th>crossed</th><th>sold</th><th>causer paid</th></tr></thead><tbody>` +
+    rows.map(([i, f, e]) => `<tr class="jump" data-i="${i}"><td>${i}</td><td class="l">${esc(e.cause)}</td><td class="l">${e.side ? "longs" : "shorts"}</td><td title="ratio levels ${e.levels.map(l => l[0]).join(", ")}">${e.levels.length}</td><td>${px(e.price)}</td><td>${num(e.bought)} ${e.side ? "q" : "b"}</td><td>${num(e.fromOrders)}</td><td>${num(e.fromRelay)}</td><td>${num(e.crossed)}</td><td>${num(e.sold)} ${e.side ? "b" : "q"}</td><td>${e.displacer ? num(e.displacerPaid) + " " + esc(e.displacer) : "–"}</td></tr>`).join("") + `</tbody></table>`;
+  $("batches").querySelectorAll("tr.jump").forEach(tr => tr.onclick = () => go(+tr.dataset.i));
+}
+
+function drawStep() {
+  const F = run.frames, f = F[cur], n = F.length;
+  $("slide").value = cur;
+  $("where").textContent = `step ${cur} of ${n - 1} · block ${f.block} · ${dur(f.t - F[0].t)} since start`;
+  $("now").className = "now" + (f.refused ? " refused" : "");
+  $("now").innerHTML = `<span class="what">${esc(f.act)}</span>` + (f.refused ? ` <span class="why">refused: ${esc(f.refused)}. Nothing changed.</span>` : "");
+  const c = $("cursor"), X = M.l + (n <= 1 ? 0 : cur / (n - 1) * (M.w - M.l - M.r));
+  c.setAttribute("x1", X); c.setAttribute("x2", X);
+  drawLadder();
+  drawSmall.place();
+  $("events").innerHTML = f.ev.length ? f.ev.map(e => `<li class="${e.k === "batch" || e.k === "loss" ? "hot" : ""}">${esc(e.txt)}</li>`).join("") : `<li class="empty" style="list-style:none;margin-left:-18px">Nothing beyond the action itself.</li>`;
+  $("batches").querySelectorAll("tr.jump").forEach(tr => tr.classList.toggle("cur", +tr.dataset.i === cur));
+  $("pending").innerHTML = f.pending.length ? `<table><thead><tr><th>leaves in</th><th>shares</th><th>relay left</th><th>longs' maintenance line: now, then</th><th>shorts' maintenance line: now, then</th></tr></thead><tbody>` +
+    f.pending.map(p => `<tr><td>${dur(Math.max(0, p.at - f.t))}</td><td>${num(p.shares)}</td><td>${pct(p.keep * 100)}</td><td>${px(f.sides[1].maint)}, ${px(p.longMaint)}</td><td>${px(f.sides[0].maint)}, ${px(p.shortMaint)}</td></tr>`).join("") + `</tbody></table>` : `<div class="empty">No shares are under notice at this step.</div>`;
+}
+function go(i) { cur = Math.max(0, Math.min(run.frames.length - 1, i)); drawStep(); }
+function block(dir) {
+  const F = run.frames, b = F[cur].block;
+  let i = cur;
+  while (i + dir >= 0 && i + dir < F.length && F[i].block === b) i += dir;
+  if (dir < 0) { const nb = F[i].block; while (i > 0 && F[i - 1].block === nb) i--; }
+  go(i);
+}
+function play(on) {
+  clearInterval(timer); timer = null;
+  if (on) {
+    if (cur >= run.frames.length - 1) cur = 0;
+    timer = setInterval(() => { if (cur >= run.frames.length - 1) play(false); else go(cur + 1); }, 220);
+  }
+  $("play").textContent = timer ? "Pause" : "Play";
+}
+function load(r) {
+  run = r; cur = 0; play(false);
+  scale = yScale(run.frames);
+  $("look").innerHTML = `<b>${esc(run.title)}.</b> What to look for: ${esc(run.look)}`;
+  $("switches").textContent = "Settings of this run: " + run.switches + ". Accounts: " + run.accounts.join(", ") + ".";
+  $("slide").max = run.frames.length - 1;
+  drawMain(); drawSmall(); drawBatches(); drawStep();
+}
+function fill() {
+  $("pick").innerHTML = RUNS.map((r, i) => `<option value="${i}">${esc(r.title)}</option>`).join("");
+}
+function tip(ev, html) {
+  const t = $("tip");
+  if (!html) { t.style.display = "none"; return; }
+  t.innerHTML = html; t.style.display = "block";
+  const w = t.offsetWidth, h = t.offsetHeight;
+  t.style.left = Math.min(innerWidth - w - 8, ev.clientX + 14) + "px";
+  t.style.top = Math.max(8, Math.min(innerHeight - h - 8, ev.clientY + 14)) + "px";
+}
+$("pick").onchange = e => load(RUNS[+e.target.value]);
+$("play").onclick = () => play(!timer);
+$("ps").onclick = () => go(cur - 1);
+$("ns").onclick = () => go(cur + 1);
+$("pb").onclick = () => block(-1);
+$("nb").onclick = () => block(1);
+$("slide").oninput = e => go(+e.target.value);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowRight") { go(cur + 1); e.preventDefault(); }
+  if (e.key === "ArrowLeft") { go(cur - 1); e.preventDefault(); }
+  if (e.key === " ") { play(!timer); e.preventDefault(); }
+});
+let depth = 0;
+addEventListener("dragenter", e => { e.preventDefault(); depth++; $("drop").style.display = "flex"; });
+addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").style.display = "none"; } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", async e => {
+  e.preventDefault(); depth = 0; $("drop").style.display = "none";
+  for (const file of e.dataTransfer.files) {
+    try {
+      const r = JSON.parse(await file.text());
+      if (!r.frames || !r.frames.length) throw new Error("no frames");
+      RUNS.push(r); fill(); $("pick").value = RUNS.length - 1; load(r);
+    } catch (err) { alert("Not a run file: " + file.name + " (" + err.message + ")"); }
+  }
+});
+if (RUNS.length) { fill(); load(RUNS[0]); } else { $("look").textContent = "No runs are embedded. Drop a run file (runs/*.json) on the page."; }
+</script>
+</body>
+</html>

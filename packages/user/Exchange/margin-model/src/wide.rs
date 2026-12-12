@@ -84,7 +84,9 @@ mod tests {
         assert_eq!(mul(1 << 100, 1 << 100), U256 { hi: 1 << 72, lo: 0 });
         assert_eq!(muldiv(1 << 100, 1 << 100, 1 << 90), 1 << 110);
         assert_eq!(muldiv(m, m - 1, m), m - 1);
-        assert_eq!(muldiv_ceil(m, 3, 2), m + m / 2 - m + m / 2 + 2 - 1 + 0);
+        assert_eq!(muldiv_ceil(m, 2, 4), m / 2 + 1);
+        assert_eq!(muldiv_ceil(10, 3, 5), 6);
+        assert_eq!(muldiv_ceil(10, 3, 4), 8);
         let mut s = 0x9e3779b97f4a7c15u128;
         for _ in 0..2000 {
             s = s.wrapping_mul(0x2545F4914F6CDD1D0123456789ABCDEF).wrapping_add(1442695040888963407);

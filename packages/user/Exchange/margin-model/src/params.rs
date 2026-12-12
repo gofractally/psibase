@@ -55,18 +55,29 @@ pub enum PlanSearch {
     BestFirst,
 }
 
-/// The form of the cap on one gap's interest.
+/// The catch-up over a gap (section 8, owner): interest runs until the
+/// level that is worst off reaches "the cap"; that level is liquidated at
+/// that virtual time, and the rest go on accruing. What "the cap" is:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CapForm {
-    /// Growth at most 1/(1 - d + d^2), d = SD/Y: the worst case of all debt
-    /// in one level exactly at the bound. Constant time; may cap early.
-    Formula,
-    /// Growth at most r*Y^2/(K + r*Y*SD) for the actual worst level's ratio r:
-    /// the point at which that level just pays a cover of all debt.
+pub enum CatchUpTrigger {
+    /// The break-even point: the last second at which the level's
+    /// collateral still pays its part of a cover of all debt at once
+    /// (relay plus band as the reserve, taker fee included).
     BreakEven,
-    /// No cap. Not a design option (the owner ruled the cap); kept so the
-    /// test can show the smallest gap that then produces a shortfall.
+    /// The second it crosses the maintenance bound. It keeps the cushion.
+    Maintenance,
+    /// No virtual-time liquidation: interest for the whole gap, then one
+    /// ordinary batch. Not a design option; kept so the test can show the
+    /// smallest gap that then leaves a shortfall.
     Off,
+}
+/// How the liquidations of one catch-up are bought.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatchUpCover {
+    /// Each is its own cover, in time order.
+    Separate,
+    /// All of one catch-up are joined into one batch at one price.
+    Joined,
 }
 
 pub const PPM: u128 = 1_000_000;
@@ -120,14 +131,19 @@ pub struct Params {
     pub plan_search: PlanSearch,
     /// Whether the part of two covers that is crossed pays the taker fee.
     pub fee_on_crossed: bool,
-    /// One gap's interest is capped at the break-even point (owner); the
-    /// excess is not charged. Which form of the cap is a choice.
-    pub interest_cap: CapForm,
+    pub catch_up_trigger: CatchUpTrigger,
+    pub catch_up_cover: CatchUpCover,
     /// Section 8 sets the rate before the step's covers. True moves it after.
     pub rate_after_covers: bool,
     /// The taker's fee on every trade and every cover's market order
     /// (section 7a, owner). All of it goes to relay equity.
     pub taker_fee_ppm: u64,
+    /// Whether the bounds and the band's edge allow for the taker fee a
+    /// cover pays: ratio * z^2 >= K * (1 + fee), and an order is in the band
+    /// only if its price with the fee on top is within the worst ratio.
+    /// The note's bounds have no fee in them (false). The model's finding
+    /// is that S2 then fails by up to the fee; true is the repair it tried.
+    pub fee_in_bounds: bool,
     /// Displacement (section 0): the positions an action puts below
     /// maintenance are charged spot as it stood, the causer pays the rest.
     /// For a BORROW this is the owner's rule and not a switch. This switch
@@ -170,9 +186,11 @@ impl Default for Params {
             side_rule: SideRule::Crossed,
             plan_search: PlanSearch::All,
             fee_on_crossed: false,
-            interest_cap: CapForm::Formula,
+            catch_up_trigger: CatchUpTrigger::BreakEven,
+            catch_up_cover: CatchUpCover::Separate,
             rate_after_covers: false,
             taker_fee_ppm: 1_000,
+            fee_in_bounds: false,
             displacer_pays: true,
             displacer_pays_cover_fee: true,
             displacer_pays_trades: false,
