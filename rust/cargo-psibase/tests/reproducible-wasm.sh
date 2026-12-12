@@ -37,7 +37,9 @@
 #                                service target. Strict: the build fails and
 #                                shows why. Not strict: it passes and says
 #                                NOT REPRODUCIBLE, and says it again in a
-#                                build that compiles nothing.
+#                                build that compiles nothing. Strict again,
+#                                in that target directory, where everything
+#                                is now up to date: it fails all the same.
 #   a cargo that fails on the crate cargo-psibase generates around a
 #   service: what it printed is shown.
 #
@@ -98,6 +100,7 @@ clean()
         "$work/previous-wrapper" "$work/previous-wrapper.log" \
         "$work/first.log" "$work/second.log" "$work/again.log" \
         "$work/nested-strict.log" "$work/nested-1.log" "$work/nested-2.log" \
+        "$work/nested-strict-2.log" \
         "$work/failing-cargo" "$work/failing-cargo.log"
 }
 clean
@@ -280,6 +283,21 @@ if (unset PSIBASE_RUSTC_WRAPPER_STRICT; nested > "$work/nested-1.log" 2>&1) &&
     else
         expect "$work/nested-2.log" "warning.*NOT REPRODUCIBLE: .repro-inner." \
             "not strict: a build that compiles nothing says it again"
+    fi
+    # Strict after not strict, in the same target directory: cargo compiles
+    # nothing (the variable is not a reason for it to), so the wrapper is
+    # never asked; cargo-psibase must refuse what the build uses.
+    if nested > "$work/nested-strict-2.log" 2>&1; then
+        cat "$work/nested-strict-2.log"
+        echo "FAILED: strict passed with a crate an earlier build left unreproducible" >&2
+        status=1
+    elif grep -q "Compiling" "$work/nested-strict-2.log"; then
+        cat "$work/nested-strict-2.log"
+        echo "FAILED: the strict build after the others compiled something (it was to find all up to date)" >&2
+        status=1
+    else
+        expect "$work/nested-strict-2.log" "error.*NOT REPRODUCIBLE: .repro-inner." \
+            "strict after not strict, nothing compiled: it fails, and the reason is shown"
     fi
 else
     cat "$work/nested-1.log" "$work/nested-2.log" 2>/dev/null || true

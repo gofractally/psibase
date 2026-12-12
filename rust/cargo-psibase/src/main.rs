@@ -251,7 +251,7 @@ fn package_table() -> Option<&'static Path> {
 /// each is a crate that could not be given a path-free `-C metadata`
 /// (`rustc_wrapper`). Gathered from every artifact cargo reports, compiled
 /// in this run or found up to date, and printed when the run ends
-/// (`print_notices`): cargo shows what a compiler printed only when it
+/// (`settle_notices`): cargo shows what a compiler printed only when it
 /// runs the compiler.
 static NOTICES: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -264,23 +264,60 @@ fn gather_notices(artifact: &cargo_metadata::Artifact) {
     }
 }
 
-/// Prints the notices gathered so far, once each. Called at the end of
-/// every run, however it ends.
-fn print_notices() {
+/// What `settle_notices` does with the notices, by whether the strict
+/// variable is set: said as warnings and the run goes on, or said as
+/// errors and the run is to fail.
+fn notices_outcome(notices: &std::collections::BTreeSet<String>, strict: bool) -> Result<(), String> {
+    if strict && !notices.is_empty() {
+        return Err(format!(
+            "{} is set and the build uses {} that cargo-psibase could not make reproducible \
+             (above). A crate cargo found up to date counts as one that was compiled: remove \
+             the cause and build it again",
+            rustc_wrapper::STRICT,
+            if notices.len() == 1 { "a crate" } else { "crates" },
+        ));
+    }
+    Ok(())
+}
+
+/// Prints the notices gathered so far, once each, with those of the crates
+/// a build script's own cargo compiled, which are in no artifact this
+/// program is told of (kept in the target directory). Called after every
+/// cargo run that passed and at the end of every run, however it ends.
+///
+/// Under the strict variable a notice is an error wherever it comes from:
+/// the wrapper refuses a crate only when it is COMPILED, the variable is
+/// not something cargo rebuilds for, and so a crate left unreproducible by
+/// an earlier build without the variable would be used by a strict build
+/// that compiles nothing. `Err` then; the caller ends the run.
+fn settle_notices() -> Result<(), ()> {
     let mut notices = std::mem::take(&mut *NOTICES.lock().unwrap());
-    // And of the crates a build script's own cargo compiled, which are in
-    // no artifact this program is told of: kept in the target directory.
     if let Some(table) = PACKAGE_TABLE.get() {
         notices.extend(rustc_wrapper::nested_notices(table));
     }
-    for notice in notices {
-        println!("{}: {}", style("warning").bold().yellow(), notice);
+    let outcome = notices_outcome(&notices, env::var_os(rustc_wrapper::STRICT).is_some());
+    let label = if outcome.is_ok() {
+        style("warning").bold().yellow()
+    } else {
+        style("error").bold().red()
+    };
+    for notice in &notices {
+        println!("{}: {}", label, notice);
+    }
+    outcome.map_err(|why| println!("{}: {}", style("error").bold().red(), why))
+}
+
+/// After a cargo run that passed: the run ends here if what it used is
+/// refused.
+fn refuse_notices_if_strict() {
+    if settle_notices().is_err() {
+        exit(1)
     }
 }
 
 /// Ends the run after a failed build, with what there is to say.
 fn exit_with_notices(code: i32) -> ! {
-    print_notices();
+    let _ = settle_notices();
     exit(code)
 }
 
@@ -950,6 +987,7 @@ async fn wait_for_child(
     if !status.success() {
         exit_with_notices(status.code().unwrap_or(1));
     }
+    refuse_notices_if_strict();
 
     files
 }
@@ -1030,6 +1068,7 @@ async fn build_service_impl(
         }
         exit_with_notices(status.code().unwrap_or(1));
     }
+    refuse_notices_if_strict();
 
     files
 }
@@ -1764,6 +1803,23 @@ checksum = "abcdef01"
     }
 
     #[test]
+    fn under_strict_a_notice_fails_the_run_whoever_compiled_the_crate() {
+        let none = std::collections::BTreeSet::new();
+        let one: std::collections::BTreeSet<String> =
+            ["cargo-psibase: NOT REPRODUCIBLE: `x` ...".to_string()].into();
+        // Without the variable they are warnings.
+        assert!(notices_outcome(&none, false).is_ok());
+        assert!(notices_outcome(&one, false).is_ok());
+        // With it, a notice found beside an artifact (which cargo may have
+        // found up to date: this function is not told, and must not care)
+        // is the end of the run, and says which variable did it.
+        assert!(notices_outcome(&none, true).is_ok());
+        let refusal = notices_outcome(&one, true).unwrap_err();
+        assert!(refusal.contains(rustc_wrapper::STRICT), "{refusal}");
+        assert!(refusal.contains("up to date"), "{refusal}");
+    }
+
+    #[test]
     fn the_linked_binaryen_is_the_version_of_record() {
         // If this fails the `wasm-opt` dependency moved: decide whether
         // the version of record moves with it.
@@ -1787,9 +1843,11 @@ fn main() -> ExitCode {
         rustc_wrapper::run(&args[1..]);
     }
     let result = main2(unsafe { jobserver::Client::from_env_ext(false) });
-    print_notices();
+    let refused = settle_notices().is_err();
     if let Err(e) = result {
         println!("{:}: {:?}", style("error").bold().red(), e);
+        ExitCode::FAILURE
+    } else if refused {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
