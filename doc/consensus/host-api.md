@@ -327,16 +327,24 @@ wasm resources; an engine-level range removal; signature checks as host function
 Numbers (`status: proposed` in the table): `SCAN_ROW`, `REMOVE_ROW`,
 `MAX_REMOVE_ROWS`, `MAX_ABORT_BYTES`, `MAX_ARGS_BYTES`, the handle limit.
 
-Forms the table states and no ruling has confirmed:
+Forms the table states, agreed between the two nodes' lines (2026-12-12):
 1. `getResult(dest, destSize, offset)` returns i64 (it follows section 1).
 2. The import of section 4's `abort` keeps the name `abortMessage`.
-3. The node's other entries take their bytes as `called` does: `serve(argsPtr,
-   argsLen)` and `processTransaction(argsPtr, argsLen)`, placed through
-   `psibase_alloc`; `start(i64)` stays and is optional.
+3. The node's other entries take their bytes as `called` does, placed through
+   `psibase_alloc`: `serve`, `processTransaction`, and x-http's `recv` and
+   `close`, each `(argsPtr, argsLen)` and optional. `start(i64)` stays and is
+   optional: a module without it is initialised.
 4. `fileRead(name, nameLen, offset, dest, destSize)`: the length asked for is
-   the destination's size. `fileSize` and the events wait answer with a number
-   or write into the caller's own region already, and keep their types.
+   the destination's size, at most `MAX_FILE_READ` a call; -1 for no file.
+   `fileSize(name, nameLen, pending)` answers the size itself, -1 for no
+   file. The events wait writes into the caller's own region and keeps its
+   type.
+
+Not decided:
 5. What a release answer holds when a transaction has several top-level
    actions (proposed: one return value for each, in order).
-6. What an SDK does by default when a callee aborts (pass the bytes on, or
-   abort with none).
+6. Aborts: a caller told of an abort must itself abort (the owner,
+   2026-12-12, relayed); what the node does with one that does not, and how
+   passed-on bytes are typed, are being settled. Section 4 is as approved
+   before that.
+7. The node's fixed cause codes, one for each failure the node raises.

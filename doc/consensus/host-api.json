@@ -60,6 +60,10 @@
   "MAX_OPEN_HANDLES": {
    "value": null,
    "status": "proposed"
+  },
+  "MAX_FILE_READ": {
+   "value": 8388608,
+   "status": "set"
   }
  },
  "imports": [
@@ -535,10 +539,11 @@
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "local",
-   "indexGas": "refused"
+   "indexGas": "refused",
+   "arguments": "(name, nameLen, pending): the size itself, -1 for no file"
   },
   {
    "module": "env",
@@ -555,7 +560,7 @@
    ],
    "gate": "local",
    "indexGas": "refused",
-   "arguments": "(name, nameLen, offset, dest, destSize)"
+   "arguments": "(name, nameLen, offset, dest, destSize): at most MAX_FILE_READ bytes a call; -1 for no file"
   },
   {
    "module": "env",
@@ -641,6 +646,24 @@
   },
   {
    "name": "processTransaction",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "recv",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "close",
    "params": [
     "i32",
     "i32"
