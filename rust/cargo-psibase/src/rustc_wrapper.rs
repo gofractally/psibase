@@ -928,15 +928,23 @@ fn wrapper_program(value: &str, base: &Path) -> Option<OsString> {
 /// Where a directory has both files cargo reads the one WITHOUT the
 /// extension and ignores the other (The Cargo Book, "Configuration":
 /// "If a file exists both with and without the extension, Cargo will use
-/// the file without the extension"). A path in a file is relative to the
-/// directory that holds `.cargo`.
+/// the file without the extension"). A value with a directory in it is a
+/// path relative to the PARENT of the directory the file is in (The Cargo
+/// Book, "Config-relative paths": "paths in config files ... are relative
+/// to the parent directory of the directory where the config file is
+/// located"): for `D/.cargo/config.toml` that is `D`, and for the file in
+/// cargo's home (`~/.cargo/config.toml`) it is the directory cargo's home
+/// is IN (`~`), not cargo's home. A value with no directory in it is a
+/// program's name, looked up in PATH.
 /// (Not read: `include` and `--config`; cargo-psibase passes no
 /// `--config`.)
 fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<OsString> {
     let config_dirs = cwd
         .ancestors()
         .map(|dir| (dir.join(".cargo"), dir.to_path_buf()))
-        .chain(cargo_home.map(|home| (home.to_path_buf(), home.to_path_buf())));
+        .chain(cargo_home.map(|home| {
+            (home.to_path_buf(), home.parent().unwrap_or(home).to_path_buf())
+        }));
     for (config_dir, base) in config_dirs {
         for name in ["config", "config.toml"] {
             let Ok(text) = std::fs::read_to_string(config_dir.join(name)) else {
@@ -1920,9 +1928,18 @@ mod tests {
 
         assert_eq!(find(&none), None);
 
-        // cargo's home
+        // cargo's home: a program's name is looked up in PATH; a path is
+        // relative to the directory cargo's home is in, as a path in
+        // `D/.cargo/config.toml` is relative to `D`.
         std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n").unwrap();
         assert_eq!(find(&none), Some("sccache".into()));
+        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"bin/wrap\"\n").unwrap();
+        assert_eq!(find(&none), Some(dir.path().join("bin/wrap").into_os_string()));
+        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"./wrap\"\n").unwrap();
+        assert_eq!(find(&none), Some(dir.path().join("./wrap").into_os_string()));
+        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"/opt/bin/wrap\"\n").unwrap();
+        assert_eq!(find(&none), Some("/opt/bin/wrap".into()));
+        std::fs::write(home.join("config.toml"), "[build]\nrustc-wrapper = \"sccache\"\n").unwrap();
 
         // A directory above the working directory goes before it; a path
         // is relative to the directory holding `.cargo`.
