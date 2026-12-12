@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 
 import { account } from "@psibase/common-lib";
 
+import { toVaultPage } from "@/slots";
+
 import { useWallet } from "@/hooks/use-wallet";
 
 import { Skeleton } from "@shared/shadcn/ui/skeleton";
@@ -63,7 +65,8 @@ export const Gate = (): ReactNode => {
             </div>
         );
 
-    const unlock = () => window.location.assign(status.unlockUrl(window.location.href));
+    // (The vault's page is at the top of a tab only: from the dock's frame the way there is slots.tsx `toVaultPage`.)
+    const unlock = () => void toVaultPage((returnTo) => status.unlockUrl(returnTo));
 
     if (!status.account)
         return (
