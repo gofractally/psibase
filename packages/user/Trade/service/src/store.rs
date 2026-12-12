@@ -1,0 +1,414 @@
+//! The service's rows, as bytes it lays out itself.
+//!
+//! WHY NOT THE TABLE MACROS: the rows of an action are read into and
+//! written from the stack (no allocation), keys are as short as the data
+//! allows, and every row is stored WITHOUT ITS TRAILING ZERO BYTES (a row
+//! is read into a zeroed record, so the bytes come back). Storage is
+//! billed by `key + value` and more than linearly, and most 128-bit
+//! figures here are small most of the time.
+//!
+//! Keys are big-endian so that they sort by value; values little-endian.
+//! Every key starts with the service's account (the database's rule),
+//! then one byte for the table:
+//!
+//! | table | key after the byte                    | value                                   |
+//! |-------|---------------------------------------|-----------------------------------------|
+//! | COUNT | (nothing)                             | next order u64, next market u32         |
+//! | TOKEN | token u32                             | (empty: `trade` accepted the token)     |
+//! | MARKET| id u32                                | base, quote u32; X, Y, T, FX, FY u64    |
+//! | BAL   | account u64, token u32                | amount u64 (no row: 0)                  |
+//! | SHARE | account u64, market u32               | pool shares u64 (no row: 0)             |
+//! | BOOK  | market u32, side u8, rank 3           | generation: g, n u32; R u64; S, acc u128|
+//! | GEN   | market u32, side u8, rank 3, g u32    | a CLOSED generation, same record        |
+//! | LAST  | market u32, side u8, rank 3           | g u32, open u8, acc u128                |
+//! | ORDER | id u64                                | the order                               |
+//! | MINE  | account u64, market u32, id u64       | (empty: an index for `orders`)          |
+//!
+//! BOOK holds a level's open generation while it has `R > 0`, and only
+//! then: the best level of a side is the first row under `market, side`
+//! (a bid's rank is stored inverted, so "first" is the highest bid), found
+//! and read by ONE lookup, and a fill rewrites that one row. No maker's
+//! row is touched by a fill: an order's proceeds are `s * (acc - acc0)`.
+//! A generation that closes with orders moves to GEN (frozen) and is
+//! deleted when its last order goes. LAST remembers a level's last
+//! generation number when neither BOOK nor GEN does, and an open
+//! generation that became empty (`R = S = 0`: it is joined again under
+//! the same number, with its `acc`).
+
+use crate::math::Price;
+use psibase::native_raw as raw;
+use psibase::{DbId, KvMode};
+
+pub const COUNT: u8 = 0;
+pub const TOKEN: u8 = 1;
+pub const MARKET: u8 = 2;
+pub const BAL: u8 = 3;
+pub const SHARE: u8 = 4;
+pub const BOOK: u8 = 5;
+pub const GEN: u8 = 6;
+pub const LAST: u8 = 7;
+pub const ORDER: u8 = 8;
+pub const MINE: u8 = 9;
+
+/// The account's number, big-endian: what every key starts with.
+pub const SERVICE_KEY: [u8; 8] = crate::SERVICE.value.to_be_bytes();
+pub const MISSING: u32 = u32::MAX;
+
+/// A key, built on the stack.
+#[derive(Clone, Copy)]
+pub struct Key {
+    pub bytes: [u8; 32],
+    pub len: usize,
+}
+
+impl Key {
+    pub fn new(table: u8) -> Key {
+        let mut bytes = [0u8; 32];
+        bytes[..8].copy_from_slice(&SERVICE_KEY);
+        bytes[8] = table;
+        Key { bytes, len: 9 }
+    }
+    pub fn u8(mut self, v: u8) -> Key {
+        self.bytes[self.len] = v;
+        self.len += 1;
+        self
+    }
+    pub fn u32(mut self, v: u32) -> Key {
+        self.bytes[self.len..self.len + 4].copy_from_slice(&v.to_be_bytes());
+        self.len += 4;
+        self
+    }
+    pub fn u64(mut self, v: u64) -> Key {
+        self.bytes[self.len..self.len + 8].copy_from_slice(&v.to_be_bytes());
+        self.len += 8;
+        self
+    }
+    /// A price's three bytes; inverted, so that a higher price sorts first.
+    pub fn rank(mut self, p: Price, inverted: bool) -> Key {
+        let r = if inverted { !p.rank() } else { p.rank() };
+        self.bytes[self.len..self.len + 3].copy_from_slice(&r.to_be_bytes()[1..]);
+        self.len += 3;
+        self
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+pub fn market_key(id: u32) -> Key {
+    Key::new(MARKET).u32(id)
+}
+pub fn balance_key(account: u64, token: u32) -> Key {
+    Key::new(BAL).u64(account).u32(token)
+}
+pub fn share_key(account: u64, market: u32) -> Key {
+    Key::new(SHARE).u64(account).u32(market)
+}
+pub fn book_prefix(market: u32, side: u8) -> Key {
+    Key::new(BOOK).u32(market).u8(side)
+}
+pub fn book_key(market: u32, side: u8, p: Price) -> Key {
+    book_prefix(market, side).rank(p, side == crate::math::BID)
+}
+/// The price of a BOOK key.
+pub fn book_price(key: &[u8]) -> Price {
+    let side = key[13];
+    let r = u32::from_be_bytes([0, key[14], key[15], key[16]]);
+    Price::from_rank(if side == crate::math::BID { !r & 0x00ff_ffff } else { r })
+}
+pub fn gen_prefix(market: u32, side: u8, p: Price) -> Key {
+    Key::new(GEN).u32(market).u8(side).rank(p, false)
+}
+pub fn gen_key(market: u32, side: u8, p: Price, g: u32) -> Key {
+    gen_prefix(market, side, p).u32(g)
+}
+pub fn last_key(market: u32, side: u8, p: Price) -> Key {
+    Key::new(LAST).u32(market).u8(side).rank(p, false)
+}
+pub fn order_key(id: u64) -> Key {
+    Key::new(ORDER).u64(id)
+}
+pub fn mine_prefix(account: u64, market: u32) -> Key {
+    Key::new(MINE).u64(account).u32(market)
+}
+pub fn mine_key(account: u64, market: u32, id: u64) -> Key {
+    mine_prefix(account, market).u64(id)
+}
+
+fn rd32(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+fn rd64(b: &[u8], at: usize) -> u64 {
+    let mut v = [0u8; 8];
+    v.copy_from_slice(&b[at..at + 8]);
+    u64::from_le_bytes(v)
+}
+fn rd128(b: &[u8], at: usize) -> u128 {
+    let mut v = [0u8; 16];
+    v.copy_from_slice(&b[at..at + 16]);
+    u128::from_le_bytes(v)
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Counters {
+    pub next_order: u64,
+    pub next_market: u32,
+}
+impl Counters {
+    pub const SIZE: usize = 12;
+    pub fn decode(b: &[u8; 12]) -> Counters {
+        Counters { next_order: rd64(b, 0), next_market: rd32(b, 8) }
+    }
+    pub fn encode(&self) -> [u8; 12] {
+        let mut b = [0u8; 12];
+        b[..8].copy_from_slice(&self.next_order.to_le_bytes());
+        b[8..].copy_from_slice(&self.next_market.to_le_bytes());
+        b
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Market {
+    pub base: u32,
+    pub quote: u32,
+    pub x: u64,
+    pub y: u64,
+    pub t: u64,
+    pub fx: u64,
+    pub fy: u64,
+}
+impl Market {
+    pub const SIZE: usize = 48;
+    pub fn decode(b: &[u8; 48]) -> Market {
+        Market { base: rd32(b, 0), quote: rd32(b, 4), x: rd64(b, 8), y: rd64(b, 16), t: rd64(b, 24), fx: rd64(b, 32), fy: rd64(b, 40) }
+    }
+    pub fn encode(&self) -> [u8; 48] {
+        let mut b = [0u8; 48];
+        b[0..4].copy_from_slice(&self.base.to_le_bytes());
+        b[4..8].copy_from_slice(&self.quote.to_le_bytes());
+        b[8..16].copy_from_slice(&self.x.to_le_bytes());
+        b[16..24].copy_from_slice(&self.y.to_le_bytes());
+        b[24..32].copy_from_slice(&self.t.to_le_bytes());
+        b[32..40].copy_from_slice(&self.fx.to_le_bytes());
+        b[40..48].copy_from_slice(&self.fy.to_le_bytes());
+        b
+    }
+}
+
+/// A generation of a level: `n` orders, `r` remaining, `s` shares, `acc`
+/// proceeds per share scaled by 2^64.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Level {
+    pub g: u32,
+    pub n: u32,
+    pub r: u64,
+    pub s: u128,
+    pub acc: u128,
+}
+impl Level {
+    pub const SIZE: usize = 48;
+    pub fn decode(b: &[u8; 48]) -> Level {
+        Level { g: rd32(b, 0), n: rd32(b, 4), r: rd64(b, 8), s: rd128(b, 16), acc: rd128(b, 32) }
+    }
+    pub fn encode(&self) -> [u8; 48] {
+        let mut b = [0u8; 48];
+        b[0..4].copy_from_slice(&self.g.to_le_bytes());
+        b[4..8].copy_from_slice(&self.n.to_le_bytes());
+        b[8..16].copy_from_slice(&self.r.to_le_bytes());
+        b[16..32].copy_from_slice(&self.s.to_le_bytes());
+        b[32..48].copy_from_slice(&self.acc.to_le_bytes());
+        b
+    }
+}
+
+/// What is remembered of a level that has no BOOK row.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Last {
+    pub g: u32,
+    /// The generation `g` is open and empty (`R = S = 0`).
+    pub open: bool,
+    pub acc: u128,
+}
+impl Last {
+    pub const SIZE: usize = 21;
+    pub fn decode(b: &[u8; 21]) -> Last {
+        Last { g: rd32(b, 0), open: b[4] != 0, acc: rd128(b, 5) }
+    }
+    pub fn encode(&self) -> [u8; 21] {
+        let mut b = [0u8; 21];
+        b[0..4].copy_from_slice(&self.g.to_le_bytes());
+        b[4] = self.open as u8;
+        b[5..21].copy_from_slice(&self.acc.to_le_bytes());
+        b
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Order {
+    pub owner: u64,
+    pub market: u32,
+    pub side: u8,
+    pub x: i8,
+    pub m: u16,
+    pub g: u32,
+    pub taken: u64,
+    pub s: u128,
+    pub acc0: u128,
+}
+impl Order {
+    pub const SIZE: usize = 60;
+    pub fn price(&self) -> Price {
+        Price { m: self.m, x: self.x }
+    }
+    pub fn decode(b: &[u8; 60]) -> Order {
+        Order {
+            owner: rd64(b, 0),
+            market: rd32(b, 8),
+            side: b[12],
+            x: b[13] as i8,
+            m: u16::from_le_bytes([b[14], b[15]]),
+            g: rd32(b, 16),
+            taken: rd64(b, 20),
+            s: rd128(b, 28),
+            acc0: rd128(b, 44),
+        }
+    }
+    pub fn encode(&self) -> [u8; 60] {
+        let mut b = [0u8; 60];
+        b[0..8].copy_from_slice(&self.owner.to_le_bytes());
+        b[8..12].copy_from_slice(&self.market.to_le_bytes());
+        b[12] = self.side;
+        b[13] = self.x as u8;
+        b[14..16].copy_from_slice(&self.m.to_le_bytes());
+        b[16..20].copy_from_slice(&self.g.to_le_bytes());
+        b[20..28].copy_from_slice(&self.taken.to_le_bytes());
+        b[28..44].copy_from_slice(&self.s.to_le_bytes());
+        b[44..60].copy_from_slice(&self.acc0.to_le_bytes());
+        b
+    }
+}
+
+/// The service's database.
+pub struct Db(raw::KvHandle);
+
+impl Db {
+    pub fn open(mode: KvMode) -> Db {
+        // Through the platform's `db` service, as every service's tables are.
+        Db(unsafe { psibase::native::psibase_proxy_kv_open(DbId::Service, SERVICE_KEY.as_ptr(), 8, mode) })
+    }
+
+    /// Reads a row into `out`, which is zeroed first (a row is stored
+    /// without its trailing zeros). Whether the row exists.
+    pub fn get(&self, key: &Key, out: &mut [u8]) -> bool {
+        let size = unsafe { raw::kvGet(self.0, key.bytes.as_ptr(), key.len as u32) };
+        Self::result(size, out)
+    }
+
+    fn result(size: u32, out: &mut [u8]) -> bool {
+        out.fill(0);
+        if size == MISSING {
+            return false;
+        }
+        if size != 0 {
+            unsafe { raw::getResult(out.as_mut_ptr(), out.len() as u32, 0) };
+        }
+        true
+    }
+
+    pub fn has(&self, key: &Key) -> bool {
+        unsafe { raw::kvGet(self.0, key.bytes.as_ptr(), key.len as u32) != MISSING }
+    }
+
+    /// Writes a row without its trailing zero bytes.
+    pub fn put(&self, key: &Key, value: &[u8]) {
+        let mut len = value.len();
+        while len > 0 && value[len - 1] == 0 {
+            len -= 1;
+        }
+        unsafe { raw::kvPut(self.0, key.bytes.as_ptr(), key.len as u32, value.as_ptr(), len as u32) }
+    }
+
+    pub fn remove(&self, key: &Key) {
+        unsafe { raw::kvRemove(self.0, key.bytes.as_ptr(), key.len as u32) }
+    }
+
+    /// The first row at or after `from` whose key starts with the first
+    /// `prefix` bytes of it: its key and its value.
+    pub fn next(&self, from: &Key, prefix: usize, out: &mut [u8]) -> Option<Key> {
+        let size = unsafe { raw::kvGreaterEqual(self.0, from.bytes.as_ptr(), from.len as u32, prefix as u32) };
+        self.found(size, out)
+    }
+
+    /// The last row before `before` whose key starts with its first `prefix` bytes.
+    pub fn prev(&self, before: &Key, prefix: usize, out: &mut [u8]) -> Option<Key> {
+        let size = unsafe { raw::kvLessThan(self.0, before.bytes.as_ptr(), before.len as u32, prefix as u32) };
+        self.found(size, out)
+    }
+
+    /// The last row whose key starts with `prefix`.
+    pub fn last(&self, prefix: &Key, out: &mut [u8]) -> Option<Key> {
+        let size = unsafe { raw::kvMax(self.0, prefix.bytes.as_ptr(), prefix.len as u32) };
+        self.found(size, out)
+    }
+
+    fn found(&self, size: u32, out: &mut [u8]) -> Option<Key> {
+        if !Self::result(size, out) {
+            return None;
+        }
+        let mut key = Key { bytes: [0u8; 32], len: 0 };
+        key.len = unsafe { raw::getKey(key.bytes.as_mut_ptr(), 32) } as usize;
+        Some(key)
+    }
+
+    pub fn market(&self, id: u32) -> Option<Market> {
+        let mut b = [0u8; Market::SIZE];
+        self.get(&market_key(id), &mut b).then(|| Market::decode(&b))
+    }
+    pub fn balance(&self, account: u64, token: u32) -> u64 {
+        let mut b = [0u8; 8];
+        self.get(&balance_key(account, token), &mut b);
+        u64::from_le_bytes(b)
+    }
+    pub fn share(&self, account: u64, market: u32) -> u64 {
+        let mut b = [0u8; 8];
+        self.get(&share_key(account, market), &mut b);
+        u64::from_le_bytes(b)
+    }
+    pub fn order(&self, id: u64) -> Option<Order> {
+        let mut b = [0u8; Order::SIZE];
+        self.get(&order_key(id), &mut b).then(|| Order::decode(&b))
+    }
+    /// A level's open generation with `R > 0`.
+    pub fn book(&self, market: u32, side: u8, p: Price) -> Option<Level> {
+        let mut b = [0u8; Level::SIZE];
+        self.get(&book_key(market, side, p), &mut b).then(|| Level::decode(&b))
+    }
+    /// The best level of a side: the lowest ask, the highest bid.
+    pub fn best(&self, market: u32, side: u8) -> Option<(Price, Level)> {
+        let mut b = [0u8; Level::SIZE];
+        let prefix = book_prefix(market, side);
+        let key = self.next(&prefix, prefix.len, &mut b)?;
+        Some((book_price(key.as_slice()), Level::decode(&b)))
+    }
+    pub fn closed(&self, market: u32, side: u8, p: Price, g: u32) -> Option<Level> {
+        let mut b = [0u8; Level::SIZE];
+        self.get(&gen_key(market, side, p, g), &mut b).then(|| Level::decode(&b))
+    }
+    pub fn last_of(&self, market: u32, side: u8, p: Price) -> Option<Last> {
+        let mut b = [0u8; Last::SIZE];
+        self.get(&last_key(market, side, p), &mut b).then(|| Last::decode(&b))
+    }
+    /// The highest generation number GEN holds for a level.
+    pub fn last_closed(&self, market: u32, side: u8, p: Price) -> Option<u32> {
+        let mut b = [0u8; 0];
+        let key = self.last(&gen_prefix(market, side, p), &mut b)?;
+        let k = key.as_slice();
+        Some(u32::from_be_bytes([k[k.len() - 4], k[k.len() - 3], k[k.len() - 2], k[k.len() - 1]]))
+    }
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        unsafe { raw::kvClose(self.0) }
+    }
+}
