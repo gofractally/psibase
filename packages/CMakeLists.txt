@@ -80,6 +80,7 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Chainmail)
     add_usr_cargo_psibase_test(DiffAdjust)
     add_usr_cargo_psibase_test(Escrow)
+    add_usr_cargo_psibase_test(Mining)
     # The bridge on tester chains, with a stand-in for relay (its test package).
     add_usr_cargo_psibase_test(Bridge)
     add_usr_cargo_psibase_test(Evaluations)

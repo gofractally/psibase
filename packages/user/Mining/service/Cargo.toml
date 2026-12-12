@@ -1,0 +1,48 @@
+[package]
+name = "mining"
+description = "Takes proofs of work that commit to this chain's blocks and pays a pot per window"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-mining"
+# The site: the page (../ui/dist), and the client plugin with the page's
+# miner (`/client-plugin.wasm`, `/miner.wasm`), which the build puts in
+# ../client-plugin/dist.
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+]
+postinstall = [
+    # THE QUERIES ARE ANSWERED WITH NO SESSION: the pool-facing program
+    # (rust/psibase_mining_proxy) asks them and cannot sign in, and all
+    # they answer is in the service's public actions and events. So this
+    # account's host is public (as relay's).
+    { sender = "mining", service = "http", method = "setPublic", data = { isPublic = true } },
+    # The page's background threads load `/miner.wasm`: `script-src` allows
+    # compiling WebAssembly ('wasm-unsafe-eval'), and `worker-src` this
+    # site's own worker file. The pages may hold the key vault's frame and
+    # be held by the home dock, as the other apps' pages. Every other line
+    # is the default policy (Sites), word for word: a policy is set whole.
+    { sender = "mining", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self' 'wasm-unsafe-eval';worker-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}} tokens.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
+]
+
+[dependencies]
+mining-core = { path = "../core", version = "0.29.0" }
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+async-graphql.workspace = true
+serde.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+mining-pkg = { path = "..", version = "0.29.0" }
+tokens-pkg = { path = "../../Tokens", version = "0.29.0" }
+tokens = { path = "../../Tokens/service", version = "0.29.0" }
+mining-test-pkg = { path = "../test", version = "0.29.0" }
+mining-test-btcrelay = { path = "../test/btcrelay", version = "0.29.0" }
+serde_json.workspace = true

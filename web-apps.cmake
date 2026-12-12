@@ -116,6 +116,7 @@ set(UI_PROJECTS
     user/Relay/ui:Relay_js
     user/Contacts/ui:Contacts_js
     user/Invite/ui:Invite_js
+    user/Mining/ui:Mining_js
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js

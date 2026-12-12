@@ -1,0 +1,24 @@
+[package]
+name = "mining-test-pkg"
+description = "For mining's tests only: a stand-in for the bitcoin relay, on the account btcrelay. Never installed on a chain that has the relay."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[package.metadata.psibase]
+package-name = "MiningTest"
+services = ["mining-test-btcrelay"]
+
+[package.metadata.psibase.dependencies]
+Accounts = "0.29.0"
+Transact = "0.29.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+mining-test-btcrelay = { path = "btcrelay", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

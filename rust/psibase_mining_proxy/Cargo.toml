@@ -1,0 +1,27 @@
+[package]
+name = "psibase-mining-proxy"
+description = "Beside a node: the calls pool software makes for an auxiliary chain, answered from the mining service"
+version = "0.29.0"
+edition = "2021"
+publish = false
+
+# A program for a pool operator's machine, not a service: its own
+# workspace, so that neither the services' workspace nor the node's is
+# built for it (as packages/user/Relay/carrier).
+[workspace]
+
+[[bin]]
+name = "psibase-mining-proxy"
+path = "src/main.rs"
+
+[dependencies]
+mining = { path = "../../packages/user/Mining/service" }
+mining-core = { path = "../../packages/user/Mining/core" }
+psibase = { path = "../psibase" }
+psio = { path = "../../external/psio/rust/psio" }
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time", "net", "io-util"] }
