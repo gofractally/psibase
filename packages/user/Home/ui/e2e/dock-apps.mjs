@@ -114,6 +114,18 @@ const APPS = {
                     await sleep(20);
                 }
             };
+            // (On background threads, which the browser lists: the graphics processor's work cannot be seen from here.)
+            await frame.locator("#graphics").waitFor({ state: "attached", timeout: 20000 });
+            const graphics = frame.locator("#use-graphics");
+            if ((await graphics.count()) && (await graphics.getAttribute("aria-checked")) === "true") await graphics.click();
+            const says = async (pattern, what) => {
+                const end = Date.now() + 15000;
+                let status = "";
+                while (!pattern.test((status = (await frame.locator("#status").textContent().catch(() => "")) ?? ""))) {
+                    if (Date.now() > end) throw new Error(`${what}; its status line reads ${JSON.stringify(status)}`);
+                    await sleep(50);
+                }
+            };
             await frame.locator("#start").click({ timeout: 15000 });
             const began = await until(frame, /Mining for|has not been started/, "Start neither started mining nor said why");
             if (/has not been started/.test(began)) return "the miner's figures are read (mining is not started on this chain: Start says so)";
@@ -129,14 +141,15 @@ const APPS = {
             await page.locator("#desktop:not([hidden])").waitFor({ timeout: 15000 });
             if (appFrame("mining") !== frame) throw new Error("going back to the dock's own page took the miner's frame away: the walk meant to leave it behind another view");
             await none("the dock's own page came to the front");
+            await says(/Paused/, "behind the dock's own page the miner does not say it is paused");
             await sleep(2000);
             if (threads() > 0) throw new Error(`${threads()} background thread(s) of the miner behind the dock's own page`);
             await page.goForward();
+            await says(/Mining for/, "brought back, the page does not say it mines");
             await some("when Mining was brought back to the front");
-            await until(frame, /Mining for/, "brought back, the page does not say it mines");
             await frame.locator("#stop").click({ timeout: 15000 });
             await none("Stop");
-            return "the miner's figures are read; Start mines; behind the dock's own page no thread is left; brought back it mines again; Stop leaves none";
+            return "the miner's figures are read; Start mines; behind the dock's own page it says it is paused and no thread is left; brought back it mines again; Stop leaves none";
         },
     },
     // gofractally/psibase#2514, the two the owner named.
