@@ -86,11 +86,13 @@
     </head>
     <body>
         <main>
+            <!-- In the dock (a frame of home.<network>) the dock's one bar names the app and the account: what is
+                 marked data-dock-hide is not drawn again there (Supervisor/DOCK-APPS.md, sections 3 and 10). -->
             <header>
-                <h1>Profile</h1>
+                <h1 data-dock-hide>Profile</h1>
                 <!-- The way back to the network's front page (gofractally/psibase#2438); main.ts says where it is. -->
                 <a id="home-link" href="/" data-dock-hide>Network home</a>
-                <span id="who" aria-live="polite">Connecting</span>
+                <span id="who" aria-live="polite" data-dock-hide>Connecting</span>
             </header>
             <div id="banner" role="status" hidden></div>
 
