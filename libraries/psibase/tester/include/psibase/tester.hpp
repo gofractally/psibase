@@ -567,6 +567,14 @@ namespace psibase
        */
       void fillTapos(Transaction& t, uint32_t expire_sec = 2) const;
 
+      /// Makes `t` a sequenced transaction (gofractally/psibase#2512): its
+      /// `expiration` carries `sequence`, a number of the account that
+      /// sends its first action, and it names the head as its reference
+      /// block.
+      ///
+      /// TEMPORARY for #2512, to be replaced by the SDK view of Tapos.
+      void fillTaposSequenced(Transaction& t, uint32_t sequence) const;
+
       /*
        * Creates a transaction.
        */
