@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""A check of compare.py's own rule for a case whose report holds the size
+of a stored block (`STORED_BYTES_DIFFER`), by a run of the rule on reports
+made here. No tester is run.
+
+On a chain the rule is consulted only when the two C++ runs of the case
+agree, and for "pages of large blocks are cut short" they mostly do not
+(the C++ number moves with the times in the block), so the comparison of
+the build's modules does not show whether the line for that case is there
+and does what it says. This does: the case's report with the C++ size the
+same in both runs and the Rust size another (the left side of
+`> 7340032`, Explorer-test.cpp:410) is
+
+  * equal, and listed as allowed, with the line;
+  * different without the line;
+  * varying (and not looked up) when the two C++ runs differ.
+
+    compare_selftest.py
+
+Exit status: 0 if all of it holds, 1 otherwise.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import compare  # noqa: E402
+
+MODULE = "Explorer-test.wasm"
+CASE = "pages of large blocks are cut short"
+
+
+def report(size):
+    """What a tester writes for the case (Catch2's XML reporter with
+    successes shown), with `size` the stored size of the large block."""
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<Catch2TestRun name="Explorer-test.wasm">
+  <TestCase name="{CASE}" tags="[explorer]" filename="Explorer-test.cpp" line="372">
+    <Expression success="true" type="CHECK" filename="Explorer-test.cpp" line="410">
+      <Original>
+        huge.edges.front().node.size &gt; 7 * payloadSize
+      </Original>
+      <Expanded>
+        {size} &gt; 7340032
+      </Expanded>
+    </Expression>
+    <OverallResult success="true"/>
+  </TestCase>
+</Catch2TestRun>
+"""
+
+
+def classify(cpp, cpp2, rs, stored_bytes_differ=None):
+    by_name = {}
+    order = []
+    for tester, size in (("cpp", cpp), ("cpp2", cpp2), ("rs", rs)):
+        for name, verdict, lines in compare.cases(report(size)):
+            if name not in by_name:
+                by_name[name] = {}
+                order.append(name)
+            by_name[name][tester] = (verdict, lines)
+    assert order == [CASE], order
+    return compare.classify(MODULE, order, by_name, stored_bytes_differ)
+
+
+def main():
+    failures = []
+
+    def check(ok, text):
+        print(("ok    " if ok else "FAIL  ") + text, flush=True)
+        if not ok:
+            failures.append(text)
+
+    # the reports are read as different where the sizes are
+    same = classify(7340930, 7340930, 7340930)
+    check(same == (1, [], [], 0), f"the same size under every tester: equal, nothing allowed ({same})")
+
+    equal, different, allowed, varying = classify(7340930, 7340930, 7341010)
+    check((MODULE, CASE) in compare.STORED_BYTES_DIFFER, "STORED_BYTES_DIFFER has the line for the case")
+    check(equal == 1 and different == [] and varying == 0 and [a["case"] for a in allowed] == [CASE],
+          f"C++ 7340930 twice, Rust 7341010, with the line: equal and allowed (equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+    check(bool(allowed) and "7340930" in allowed[0]["first"]["cpp"] and "7341010" in allowed[0]["first"]["rs"],
+          "and what is allowed is the line of the two sizes")
+
+    without = compare.STORED_BYTES_DIFFER - {(MODULE, CASE)}
+    equal, different, allowed, varying = classify(7340930, 7340930, 7341010, without)
+    check(equal == 0 and allowed == [] and varying == 0 and [d["case"] for d in different] == [CASE],
+          f"the same without the line: different (equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+
+    for stored in (None, without):
+        equal, different, allowed, varying = classify(7340930, 7340941, 7341010, stored)
+        check(varying == 1 and equal == 1 and different == [] and allowed == [],
+              f"the two C++ runs differ ({'with' if stored is None else 'without'} the line): varying, the line that varies is not compared "
+              f"(equal {equal}, different {different}, allowed {allowed}, varying {varying})")
+
+    print("PASSED" if not failures else f"FAILED: {len(failures)}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

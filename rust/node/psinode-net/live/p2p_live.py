@@ -493,7 +493,7 @@ def main():
 
     if args.work is None:
         args.work = tempfile.mkdtemp(prefix='psinode-rs-p2p-', dir='/tmp')
-    args.work = os.path.realpath(args.work)
+    args.work = capture_chain.socket_paths.work_path(args.work)
     args.out = os.path.join(args.work, 'out')
     # The compiled-service cache lives in the scratch directory too.
     cache = os.path.join(args.work, 'native-aot')

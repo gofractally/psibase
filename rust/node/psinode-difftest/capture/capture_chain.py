@@ -59,6 +59,8 @@ import name as names  # noqa: E402
 import psio         # noqa: E402
 import struct       # noqa: E402
 from services import transfer_args  # noqa: E402
+sys.path.insert(0, os.path.join(REPO, 'rust', 'node', 'psinode', 'live'))
+import socket_paths  # noqa: E402
 
 
 def record_reply(entry, reply):
@@ -1060,7 +1062,9 @@ def main():
 
     if args.work is None:
         args.work = tempfile.mkdtemp(prefix='psinode-rs-fixtures-', dir='/tmp')
-    args.work = os.path.realpath(args.work)
+    # (the real path, unless a unix socket's path would not fit under it
+    # and the path as given is a shorter link: psinode/live/socket_paths.py)
+    args.work = socket_paths.work_path(args.work)
     os.makedirs(args.aot_cache, exist_ok=True)
     os.environ['PSIBASE_NATIVE_AOT_CACHE'] = args.aot_cache
     capture = Capture(args)

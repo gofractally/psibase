@@ -1004,3 +1004,53 @@ fn a_tree_built_by_an_owned_writer_is_adopted_into_the_block() {
     assert_eq!(value_at(&read, DbId::WriteOnly, b"own"), b"block");
     assert_eq!(value_at(&read, DbId::Service, b"row"), b"block");
 }
+
+/// An entry of the fork database written again under the same block id
+/// is the state it was written with last: an `events` database of an
+/// index thread that had rows and has none now has none when the state is
+/// read by the block's id.
+#[test]
+fn an_entry_written_again_loses_the_part_of_an_events_database_that_has_no_row() {
+    for emptied in [false, true] {
+        let scratch = Scratch::new(if emptied { "entry-again-emptied" } else { "entry-again-new" });
+        let shared = SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+        let writer = shared.create_writer();
+        let id = block_id(7, 0);
+        let first = {
+            let db = Database::new(shared.clone(), shared.empty_revision());
+            let session = db.start_write(writer.clone()).unwrap();
+            put(&db, DbId::Service, b"one");
+            for events in [DbId::Events1, DbId::Events2, DbId::Events3] {
+                db.kv_put_raw(events, b"row", b"old").unwrap();
+            }
+            session.write_revision(&id).unwrap()
+        };
+        {
+            let read = shared.get_revision(&writer, &id).unwrap().expect("the entry");
+            let reader = Database::new(shared.clone(), read);
+            let _read = reader.start_read().unwrap();
+            assert_eq!(value_at(&reader, DbId::Events2, b"row"), b"old");
+        }
+        // Written again: either the same state with the rows of the
+        // three removed (what the loader of a snapshot file does), or a
+        // state that never had any.
+        let base = if emptied { first } else { shared.empty_revision() };
+        let db = Database::new(shared.clone(), base);
+        let session = db.start_write(writer.clone()).unwrap();
+        put(&db, DbId::Service, b"two");
+        if emptied {
+            for events in [DbId::Events1, DbId::Events2, DbId::Events3] {
+                db.kv_remove_raw(events, b"row").unwrap();
+            }
+        }
+        let second = session.write_revision(&id).unwrap();
+        shared.set_head(&writer, second).unwrap();
+        let read = shared.get_revision(&writer, &id).unwrap().expect("the entry");
+        let reader = Database::new(shared.clone(), read);
+        let _read = reader.start_read().unwrap();
+        assert_eq!(value(&reader, DbId::Service), b"two", "emptied: {emptied}");
+        for events in [DbId::Events1, DbId::Events2, DbId::Events3] {
+            assert_eq!(value_at(&reader, events, b"row"), b"<missing>", "{events:?}, emptied: {emptied}: the old rows came back");
+        }
+    }
+}

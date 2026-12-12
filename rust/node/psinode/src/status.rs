@@ -35,6 +35,11 @@ pub struct Status {
     /// (`producer::StartFailure`): the error of the last attempt, when
     /// the first one failed (seconds since 1970), how many failed.
     pub block_start_failure: Option<(String, u64, u64)>,
+    /// A block this node could not execute for a cause of its own
+    /// (`ForkDb::untaken`): the block's number and id, the error of the
+    /// last attempt, when the first one failed (seconds since 1970), how
+    /// many failed. The block is not invalid; it is tried again.
+    pub block_not_executed: Option<(u32, Checksum256, String, u64, u64)>,
     pub blocks_received: u64,
     pub blocks_executed: u64,
     pub messages_received: u64,
@@ -54,6 +59,9 @@ pub struct Status {
     /// T26: where the block log starts, and the snapshot counters.
     pub log_start: u32,
     pub snapshot: crate::snapshot::SnapshotStats,
+    /// Rows of consensus data stored for a block that did not pass their
+    /// check: replaced by data the node verified, removed.
+    pub block_data: [u64; 2],
 }
 
 fn json_string(text: &str) -> String {
@@ -98,6 +106,10 @@ impl Status {
                 let since = failure.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 (failure.error.clone(), since, failure.attempts)
             }),
+            block_not_executed: node.chain.untaken().map(|untaken| {
+                let since = untaken.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                (untaken.block_num, untaken.id, untaken.error.clone(), since, untaken.attempts)
+            }),
             algorithm,
             producers,
             peers: node.peers.len(),
@@ -126,6 +138,7 @@ impl Status {
             last_peer_error: node.stats.last_peer_error.clone(),
             log_start: node.chain.get_log_start(),
             snapshot: node.snapshot.stats.clone(),
+            block_data: [node.chain.block_data_replaced, node.chain.block_data_removed],
         }
     }
 
@@ -167,7 +180,7 @@ impl Status {
                 "{{\"implementation\":\"psinode-rs\",",
                 "\"head\":{{\"blockNum\":{},\"id\":\"{}\"}},",
                 "\"irreversible\":{{\"blockNum\":{},\"id\":\"{}\"}},",
-                "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"algorithm\":{},\"producers\":{},",
+                "\"term\":{},\"termAhead\":{},\"blockStartFailure\":{},\"blockNotExecuted\":{},\"algorithm\":{},\"producers\":{},",
                 "\"peers\":{},\"readyPeers\":{},",
                 "\"blocksReceived\":{},\"blocksExecuted\":{},",
                 "\"messagesReceived\":{},\"messagesSent\":{},",
@@ -177,7 +190,7 @@ impl Status {
                 "\"producerMessages\":{{\"received\":{},\"sent\":{},\"unrouted\":{},\"notReturned\":{}}},",
                 "\"peersDisconnectedForError\":{},",
                 "\"lastRejected\":{},\"lastPeerError\":{},",
-                "\"logStart\":{},\"snapshot\":{}}}"
+                "\"logStart\":{},\"snapshot\":{},\"blockData\":{{\"replaced\":{},\"removed\":{}}}}}"
             ),
             self.head_num,
             hex(&self.head_id),
@@ -194,6 +207,14 @@ impl Status {
             match &self.block_start_failure {
                 Some((error, since, attempts)) => format!(
                     "{{\"error\":{},\"since\":{since},\"attempts\":{attempts}}}",
+                    json_string(error)
+                ),
+                None => "null".to_string(),
+            },
+            match &self.block_not_executed {
+                Some((num, id, error, since, attempts)) => format!(
+                    "{{\"blockNum\":{num},\"id\":\"{}\",\"error\":{},\"since\":{since},\"attempts\":{attempts}}}",
+                    hex(id),
                     json_string(error)
                 ),
                 None => "null".to_string(),
@@ -223,6 +244,8 @@ impl Status {
             },
             self.log_start,
             self.snapshot.json(),
+            self.block_data[0],
+            self.block_data[1],
         )
     }
 }

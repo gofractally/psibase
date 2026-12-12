@@ -614,6 +614,11 @@ fn offer_proof(who: &[&str]) -> (bool, u32) {
         .unwrap();
     let taken = script.node.chain.get_state(&id2).is_some();
     assert_eq!(taken, script.node.stats.peers_disconnected_for_error == 0);
+    // A block whose proof does not hold is taken without it
+    // (gofractally/psibase#2504): the copy the node holds has no data.
+    // (Until that rule the block was refused and its peer dropped.)
+    let held = script.node.chain.get(&id2).unwrap().map(|stored| stored.block.auxConsensusData.is_some());
+    assert_eq!(held, Some(script.node.chain.commit_index() == 3), "the data the node holds with the block");
     (taken, script.node.chain.commit_index())
 }
 
@@ -621,15 +626,15 @@ fn offer_proof(who: &[&str]) -> (bool, u32) {
 /// the block's signature. One producer's commit, repeated, is not a proof.
 #[test]
 fn a_proof_of_one_commit_repeated_is_refused() {
-    assert_eq!(offer_proof(&["a", "a", "a"]), (false, 1));
-    assert_eq!(offer_proof(&["a", "a", "a", "a"]), (false, 1));
+    assert_eq!(offer_proof(&["a", "a", "a"]), (true, 1));
+    assert_eq!(offer_proof(&["a", "a", "a", "a"]), (true, 1));
     // two producers are not three
-    assert_eq!(offer_proof(&["a", "a", "c"]), (false, 1));
+    assert_eq!(offer_proof(&["a", "a", "c"]), (true, 1));
     // a producer twice next to a threshold of others: never in a proof
-    assert_eq!(offer_proof(&["a", "a", "c", "d"]), (false, 1));
+    assert_eq!(offer_proof(&["a", "a", "c", "d"]), (true, 1));
     // out of order: no honest node sends this
-    assert_eq!(offer_proof(&["c", "a", "d"]), (false, 1));
-    assert_eq!(offer_proof(&["a", "c", "a", "d"]), (false, 1));
+    assert_eq!(offer_proof(&["c", "a", "d"]), (true, 1));
+    assert_eq!(offer_proof(&["a", "c", "a", "d"]), (true, 1));
 }
 
 #[test]

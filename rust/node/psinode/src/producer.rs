@@ -162,7 +162,8 @@ impl StartFailure {
 }
 
 pub struct ProductionState {
-    /// Set while the leader cannot start a block.
+    /// Set while this node is the leader and cannot start a block; `None`
+    /// from where it stops leading ([`Node::drop_deferred_transactions`]).
     pub start_failure: Option<StartFailure>,
     /// C++ `_block_timer`: when the block being built is finished. `None`:
     /// not waiting (C++ `_leader_cancel` tells a cancelled wait from a live
@@ -573,11 +574,19 @@ impl Node {
             // start_leader. Here the block timer stays armed and
             // `on_block_timer` tries again; see NOTES.md, "Production".)
             //
-            // Whatever the error: no block, the node stays up, and the
-            // next block time tries again (state-deltas.md, section 1,
-            // rule 6). Logged at the first failure and then at
-            // lengthening intervals, and in the status.
+            // Whatever the error but one: no block, the node stays up,
+            // and the next block time tries again (state-deltas.md,
+            // section 1, rule 6). Logged at the first failure and then
+            // at lengthening intervals, and in the status.
             self.chain.abort_block();
+            // The one: the store failed, and not for lack of room. The
+            // fork database has noted what it failed under and the run
+            // loop stops the node at the end of this turn (`run.rs`,
+            // `Exit::StoreFailed`): a bad disk is not tried again.
+            if self.chain.store_failed().is_some() {
+                log::error!(target: "consensus", "Failed to start a block: {e}. The store failed: the node stops");
+                return Ok(());
+            }
             let now = crate::clock::now();
             if StartFailure::note(&mut self.production.start_failure, e.to_string(), now, crate::clock::system_now()) {
                 let failure = self.production.start_failure.as_ref().expect("noted");
@@ -694,7 +703,13 @@ impl Node {
     /// Called where this node stops producing (not where it only abandons
     /// a block and opens the next one). What was deferred is forgotten: see
     /// the C++ (`blocknet.hpp:819-836`).
+    ///
+    /// And a failure to start a block is no longer this node's to report:
+    /// `start_failure` says that this node is the leader and cannot start
+    /// a block. Should it lead again and fail again, that is a new
+    /// failure, counted and logged from its start.
     pub(crate) fn drop_deferred_transactions(&mut self) {
+        self.production.start_failure = None;
         self.production.deferred_transactions.clear();
         self.production.retry_transactions.clear();
         self.production.deferred_ids.clear();
@@ -1106,11 +1121,27 @@ impl Node {
         // Catch-up (`blocknet::recv_block`): blocks of the past that wait
         // for more of them, or for the rest of their run.
         take(self.catch_up_deadline());
+        // A block this node could not execute for a cause of its own is
+        // tried again (`ForkDb::untaken`).
+        take(self.chain.untaken_retry_at());
+        // A peer this node is receiving a snapshot from has sent nothing
+        // for too long (`snapshot::RECEIVE_IDLE`).
+        take(self.receive_idle_deadline());
         next
     }
 
     /// Runs every timer that is due.
     pub fn on_deadline(&mut self) -> ForkResult<()> {
+        self.receive_idle_on_deadline();
+        if self.chain.untaken_retry_at().is_some_and(|at| at <= crate::clock::now()) {
+            // (Whatever the call did, the time that has passed is not
+            // asked for again: the next attempt is a wait away.)
+            // (with blocks whose signatures are not settled: those first,
+            // and what their headers ask for)
+            let result = if self.catch_up_unsettled.is_empty() { self.switch_fork() } else { self.execute_what_waits() };
+            self.chain.untaken_retry_done();
+            result?;
+        }
         if self.catch_up_deadline().is_some_and(|at| at <= crate::clock::now()) {
             self.execute_what_waits()?;
         }
@@ -1353,7 +1384,7 @@ pub fn install_native_endpoints(http: &mut psinode_http::handle_request::HttpCon
         prover.get_claims(&mut claims);
         psio::to_ijson(&claims).into_bytes()
     }));
-    // Rust only.
+    // `POST /native/admin/keys/prove` (the C++ node's twin has it too).
     let prover = hooks.prover.clone();
     http.prove_key = Some(Box::new(move |_, json| prove_key_answer(&*prover, &json)));
     // main.cpp:2157-2254

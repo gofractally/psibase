@@ -529,6 +529,10 @@ pub struct BlockShared {
     pub engine_fails_at: Option<u32>,
     /// For a test: the store fails under the first write of this event.
     pub storage_fails_at: Option<u32>,
+    /// For a test: the store has no room under this event.
+    pub store_full_at: Option<u32>,
+    /// For a test: the thread cannot begin the block.
+    pub begin_fails: bool,
     /// The chain's root service when the block began
     /// (`IndexConfigRow::eventRootService`): thread 1 calls its `endBlock`
     /// after the block's last event, and its root is the header's.
@@ -707,6 +711,9 @@ pub struct PartitionResult {
     /// The block cannot be valid (its record marks an event of a service
     /// that cannot fail).
     pub invalid: Option<String>,
+    /// The thread could not do the block's work, which says nothing of
+    /// the block ([`thread_failure`]).
+    pub node_failure: Option<Error>,
     pub events: u32,
     pub failed: u32,
     /// Time the thread worked on the block, not counting waits.
@@ -803,10 +810,33 @@ fn log_failed(
 /// Everything else is the event's failure, the same on every node: a
 /// trap (out of gas and stack overflow are traps), `abortMessage`, a host
 /// function's refusal, a missing export, no such service.
+///
+/// [`thread_failure`] is how such a failure of a thread goes to the chain
+/// thread, and `fork_db.rs` (`execute_block`) what a node that follows
+/// does with each kind.
 pub fn is_node_failure(error: &Error) -> bool {
     match error {
         Error::StorageFull(_) | Error::Storage(_) | Error::Engine(_) | Error::Timeout | Error::Deferred(_) => true,
         Error::Other(_) => false,
+    }
+}
+
+/// An index thread could not do a block's work: the error the block's
+/// execution ends with on the chain thread. It keeps its kind, which is
+/// what the fork database reads (never the text):
+///
+/// * no room stays [`Error::StorageFull`];
+/// * another error of the store stays [`Error::Storage`];
+/// * everything else is [`Error::Engine`]: the engine's failure under an
+///   event, this node's clock or queue, and a thread that could not begin
+///   the block at all (no context, no storage session, a thread that is
+///   gone; kind 6 of the closed list). None of them is the block's.
+pub fn thread_failure(thread: usize, error: Error) -> Error {
+    let text = format!("index thread {thread} could not run: {error}");
+    match error {
+        Error::StorageFull(_) => Error::StorageFull(text),
+        Error::Storage(_) => Error::Storage(text),
+        Error::Engine(_) | Error::Timeout | Error::Deferred(_) | Error::Other(_) => Error::Engine(text),
     }
 }
 
@@ -896,6 +926,7 @@ impl Partition {
             revision: None,
             root: None,
             invalid: None,
+            node_failure: None,
             events: 0,
             failed: 0,
             busy: Duration::ZERO,
@@ -912,6 +943,9 @@ impl Partition {
         let (log_sender, log_receiver) = mpsc::channel();
         let mut log_sender = Some(log_sender);
         let outcome = (|| -> Result<()> {
+            if shared.begin_fails {
+                return Err(Error::msg("no context (as a test asked)"));
+            }
             let context = self.context(make, thread != CANNOT_FAIL_THREAD)?;
             let writer = context.shared_database.create_writer();
             let block = BlockContext::new(&context, shared.base.for_thread(), writer.clone(), true)?;
@@ -1007,6 +1041,9 @@ impl Partition {
                         };
                         if shared.storage_fails_at == Some(request.event_num) {
                             block.db.fail_next_put.set(true);
+                        }
+                        if shared.store_full_at == Some(request.event_num) {
+                            return Err(Error::StorageFull("the store has no room (as a test asked)".into()));
                         }
                         if shared.engine_fails_at == Some(request.event_num) {
                             return Err(Error::Engine("the engine failed (as a test asked)".into()));
@@ -1162,9 +1199,11 @@ impl Partition {
         })();
         if let Err(e) = outcome {
             // Not an event's failure: the thread itself could not work
-            // (no storage session, no context). The block is not valid
-            // here, because its index would not be every node's.
-            out.invalid = Some(format!("index thread {thread} could not run: {e}"));
+            // (no storage session, no context, a store or an engine that
+            // failed under an event). The block is not taken here,
+            // because its index would not be every node's; the error
+            // keeps its kind.
+            out.node_failure = Some(thread_failure(thread, e));
         }
         out
     }
@@ -1198,6 +1237,7 @@ impl Partition {
             revision,
             root: None,
             invalid: None,
+            node_failure: None,
             events: log.shared.mark.load(Ordering::Acquire) as u32,
             failed: 0,
             // (includes the waits inside `eventsWait`: the service's run
@@ -1365,6 +1405,13 @@ pub struct IndexThreads {
     /// this number, in every block begun from now on.
     #[doc(hidden)]
     pub storage_fails_at: Cell<Option<u32>>,
+    /// For a test: the store has no room under the event of this number,
+    /// in every block begun from now on.
+    #[doc(hidden)]
+    pub store_full_at: Cell<Option<u32>>,
+    /// For a test: no thread can begin a block begun from now on.
+    #[doc(hidden)]
+    pub begin_fails: Cell<bool>,
     stats: Cell<IndexStats>,
     /// Each index service's record on this node.
     reputation: RefCell<BTreeMap<AccountNumber, ServiceStats>>,
@@ -1392,6 +1439,8 @@ impl IndexThreads {
             inline: RefCell::new(Partition::new()),
             engine_fails_at: Cell::new(None),
             storage_fails_at: Cell::new(None),
+            store_full_at: Cell::new(None),
+            begin_fails: Cell::new(false),
             stats: Cell::new(IndexStats::default()),
             reputation: RefCell::default(),
             estimates: Arc::default(),
@@ -1487,6 +1536,8 @@ impl IndexThreads {
             progress: std::array::from_fn(|_| AtomicU32::new(0)),
             engine_fails_at: None,
             storage_fails_at: None,
+            store_full_at: None,
+            begin_fails: false,
             // (the end of a block is no part of a transaction's trial)
             root_service: None,
         };
@@ -1506,6 +1557,9 @@ impl IndexThreads {
             writer.publish();
             writer.close();
             let result = self.trial.borrow_mut().run_requests(make, thread, &shared, &reader);
+            if let Some(failure) = result.node_failure {
+                return Err(failure);
+            }
             if let Some(invalid) = result.invalid {
                 return Err(Error::msg(invalid));
             }
@@ -1543,7 +1597,7 @@ impl IndexThreads {
                         partition.run(&*factory, job);
                     }
                 })
-                .map_err(|e| Error::msg(format!("index thread {thread}: {e}")))?;
+                .map_err(|e| thread_failure(thread, Error::msg(format!("the thread was not started: {e}"))))?;
             workers[thread] = Some(Worker { jobs, handle: Some(handle) });
         }
         workers[thread]
@@ -1551,7 +1605,7 @@ impl IndexThreads {
             .expect("made")
             .jobs
             .send(job)
-            .map_err(|_| Error::msg(format!("index thread {thread} is gone")))
+            .map_err(|_| thread_failure(thread, Error::msg("the thread is gone")))
     }
 }
 
@@ -1643,6 +1697,8 @@ impl BlockIndex {
                 progress: std::array::from_fn(|_| AtomicU32::new(0)),
                 engine_fails_at: threads.engine_fails_at.get(),
                 storage_fails_at: threads.storage_fails_at.get(),
+                store_full_at: threads.store_full_at.get(),
+                begin_fails: threads.begin_fails.get(),
                 root_service,
             }),
             requests: std::array::from_fn(|_| None),
@@ -1852,7 +1908,7 @@ impl BlockIndex {
             results.push(
                 result
                     .recv()
-                    .map_err(|_| Error::msg(format!("index thread {thread} ended without its result")))?,
+                    .map_err(|_| thread_failure(thread, Error::msg("the thread ended without its result")))?,
             );
         }
         let waited = began.elapsed();
@@ -1897,6 +1953,11 @@ impl BlockIndex {
                 stats.history_events += u64::from(result.events);
             } else {
                 stats.requests += u64::from(result.events);
+            }
+            if let Some(failure) = result.node_failure {
+                self.threads.stats.set(stats);
+                self.threads.publish_perf();
+                return Err(failure);
             }
             if let Some(invalid) = result.invalid {
                 self.threads.stats.set(stats);

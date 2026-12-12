@@ -629,7 +629,7 @@ pub struct AggregateConfirm {
 /// the two last members absent (and the bytes those the record had before
 /// they existed). Or one signature in all: `aggregate` and `nextAggregate`,
 /// `commits` empty.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack)]
+#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView)]
 pub struct BlockConfirm {
     pub blockNum: BlockNum,
     pub commits: Vec<ProducerConfirm>,

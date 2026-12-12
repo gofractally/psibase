@@ -231,6 +231,55 @@ fn rs_create(dir: &Path, options: Options) -> Vec<u8> {
     bytes
 }
 
+/// The program gives the data of a block only if the node's row under
+/// that block's key is that block's data: a file with any other row there
+/// would be refused by every loader, so none is made.
+#[test]
+fn a_row_under_the_key_of_a_blocks_data_that_is_not_its_data_makes_no_file() {
+    let Some(corpus) = corpus() else { return };
+    let path = corpus.join("cluster/c.light.snapshot");
+    let bytes = read_input("c.light.snapshot", std::fs::File::open(&path).unwrap()).unwrap();
+    let file = SnapshotFile::parse(&bytes).unwrap();
+    let own: Vec<_> = file.rows.iter().filter(|row| row.db == DbId::NativeSubjective as u32).collect();
+    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    let key = own[0].key.clone();
+    let row: psibase::BlockDataRow = psibase::exact_pssz(&own[0].value).unwrap();
+    let other = {
+        let mut id = row.blockId;
+        id[31] ^= 1;
+        id
+    };
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let mut notes = Vec::new();
+        load_snapshot(&system_context, &bytes, &mut notes).unwrap();
+        // as loaded, the directory gives the file again
+        let mut again = Vec::new();
+        create_snapshot(&shared, Options { blocks: false, gzip: false }, &mut again).unwrap();
+        assert_same_file("before the row is changed", &again, &bytes);
+        // the row under the key of the block's data becomes the data of
+        // another block
+        shared
+            .kv_put_subjective(
+                &shared.create_writer(),
+                DbId::NativeSubjective,
+                &key,
+                &psio::to_pssz(&psibase::BlockDataRow { blockId: other, auxConsensusData: row.auxConsensusData.clone() }),
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        let failed = create_snapshot(&shared, Options { blocks: false, gzip: false }, &mut out).unwrap_err();
+        assert_eq!(
+            failed.0,
+            format!(
+                "the node's own database has, under the key of a block's data, a row that is not the data of that block: key {}",
+                key.iter().map(|b| format!("{b:02X}")).collect::<String>()
+            )
+        );
+    }
+}
+
 /// Where two files first differ, by row.
 fn first_difference(ours: &[u8], theirs: &[u8]) -> String {
     let (Ok(a), Ok(b)) = (SnapshotFile::parse(ours), SnapshotFile::parse(theirs)) else {
@@ -366,6 +415,43 @@ fn the_rust_made_file_loads_in_both_nodes() {
             eprintln!("blocks={blocks}: the Rust-made file loads in both, and both make it again");
         }
     }
+}
+
+/// With `--blocks` the file has the data of the blocks whose data proves
+/// that a change of producers was irreversible, as the file without
+/// `--blocks` has: a BFT chain after a change is loaded from either
+/// (gofractally/psibase#2505).
+#[test]
+fn a_file_with_blocks_of_a_bft_chain_after_a_change_has_the_data_of_its_blocks() {
+    let Some(corpus) = corpus() else { return };
+    let path = corpus.join("cluster/c.light.snapshot");
+    let bytes = read_input("c.light.snapshot", std::fs::File::open(&path).unwrap()).unwrap();
+    let light = SnapshotFile::parse(&bytes).unwrap();
+    let own = |file: &SnapshotFile| -> Vec<(Vec<u8>, Vec<u8>)> {
+        file.rows.iter().filter(|row| row.db == DbId::NativeSubjective as u32).map(|row| (row.key.clone(), row.value.clone())).collect()
+    };
+    assert_eq!(own(&light).len(), 1, "the capture's file has the data of one block");
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        load_snapshot(&system_context, &bytes, &mut Vec::new()).unwrap();
+    }
+    let whole = rs_create(dir.path(), Options { blocks: true, gzip: false });
+    let file = SnapshotFile::parse(&whole).unwrap();
+    // And the file loads.
+    let again = tempfile::tempdir().unwrap();
+    {
+        let (system_context, _shared) = open(again.path(), OpenMode::CreateNew);
+        load_snapshot(&system_context, &whole, &mut Vec::new()).unwrap_or_else(|e| panic!("the file with blocks: {e}"));
+    }
+    // The same rows of the node's own database, and they are the last
+    // rows before the footer, as in the file without `--blocks`.
+    assert_eq!(own(&file), own(&light));
+    let at = file.rows.iter().position(|row| row.db == DbId::NativeSubjective as u32).unwrap();
+    assert!(file.rows[at + 1..].iter().all(|row| row.db == psibase::snapshot::SNAPSHOT_FOOTER_ID), "rows after the data of a block");
+    // The file without `--blocks` is the capture's, byte for byte.
+    assert_same_file("without --blocks", &rs_create(dir.path(), Options { blocks: false, gzip: false }), &bytes);
+    assert_same_file("with --blocks, from what the file with blocks left", &rs_create(again.path(), Options { blocks: true, gzip: false }), &whole);
 }
 
 /// `programs/psinode/tests/test_snapshot.py`: "loading from a snapshot

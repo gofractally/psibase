@@ -11,8 +11,10 @@ node. The detail of each stays in its own file.
 
 **State:** the Rust node implements it, together with index threads
 (branch `claude/rs-index-v2`; section 10 is where the two meet). The
-C++ node has `trxMerkleRoot` and no `previousDelta`: no block of one node is
-a block of the other until it has both. There are no chains of an earlier
+C++ node has the header too, in its twin (`trxHash`, `previousDelta`,
+`deltaSet`, the id, the vectors of section 3), and does not yet run index
+requests: section 12 says what a C++ node does on a chain that makes
+them. There are no chains of an earlier
 form to carry over: a node accepts this header and no other.
 
 Owner, 2026-12-09, on landing index threads and this header as one change:
@@ -956,7 +958,6 @@ from BFT to CFT stopped at the block that ends the joint consensus
 | Test | Why | What unblocks it |
 |---|---|---|
 | `psinode-config`, `tests/cpp_log_lines.rs`: `every_format_gives_the_line_the_cpp_node_wrote`, `every_filter_passes_the_records_the_cpp_node_passed` | The fixture (`psinode-config/fixtures/log`) is the log of a C++ node. Some of its records hold a block header as JSON without `trxHash`. It was **not** made again by the Rust node: `log_capture.py --psinode-rs` runs, but the Rust node writes no record with `TransactionId` in that workload (the C++ node logs `Transaction succeeded` on the `transaction` channel; the Rust node logs only failures, on `chain`) and no record with console output (`flt-console`), so the test's "every attribute is in some record" fails. Passing it would take removing checks. | Either a C++ node with the header (then the capture is made again as it was), or the owner's word that the Rust node's log is the reference, with the two kinds of record either added to the node or taken out of the test. |
-| `psibase`, `tests/psio_twins.rs`: `rust_and_cpp_declare_the_same_types` | Stops at `StateChecksum: schema`: the C++ type has two members, the Rust type four (`eventsRoots`, `headDelta`). `DbId` passes since the C++ header has `events1` to `events3`. 3 of 4 tests pass. ctest's `rs-tests` fails with it and does not run the test files after it. | The C++ `StateChecksum` twin (C++ node work). |
 
 Not red any more: the `verify_schema` tests of the `psibase` crate (43 of
 43 with `PSIBASE_DATADIR` naming the packages of a build of this branch).
@@ -967,7 +968,11 @@ of them are red: `services::db`, `services::x_db` (`DbId` has
 They pass against packages built from this branch (43 of 43, the
 services' own tree).
 
-### 11.3 `ctest -L rust-node` entries that are red because the C++ side does not have the header
+### 11.3 `ctest -L rust-node` entries that were red with a C++ build that did not have the header
+
+The C++ node's twin has the header now. The table is the run named
+below, made with C++ programs built before the twin; it has not been made
+again with the twin's programs.
 
 Run on 2026-12-10 with the services of `claude/header-v2-services-2`
 (84a15b375). 40 entries ran; 27 passed (28 with the storage-full script's fix, below). Each red one below has a C++
@@ -984,3 +989,24 @@ limit out from every file under a follower's `state/` (386 MiB). The
 engine holds `database-max-size` against the segment file alone
 (`state/segs`, 224 MiB), so no node reached the limit. The script now
 takes the segment file's size (`sync_live.py`, `segment_bytes`).
+
+## 12. A C++ node at header-v2 and index requests
+
+The C++ node's twin has this header and everything in sections 1 to 9.
+It does not yet run index requests (section 10, `INDEX-THREADS.md`). On a
+chain where nothing asks for them the two kinds of node make and accept
+the same blocks. Where something does, a C++ node refuses, at the first
+place the difference could reach its state:
+
+| What a chain does | A C++ node |
+|---|---|
+| `setCode` of a module that imports `indexEvent`, `indexSetRoot`, `indexGasStated` or `sha256` | refuses the action: the transaction fails on it |
+| A block with a `failedEvents` section | refuses the block |
+| A write to native table 24 (`IndexConfigRow`) | refuses the write |
+
+So a network of both kinds does not go on past such a block as one
+network: it stops, or it splits by the kind of node at that block (the
+Rust nodes take it, the C++ nodes do not). A C++ node never computes
+another state silently: it holds no state that a Rust node would not
+hold for the same blocks, because it holds no block that needed an index
+request run.

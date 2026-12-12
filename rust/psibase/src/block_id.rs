@@ -121,6 +121,31 @@ pub fn packed_signed_block_block_bytes(signed: &[u8]) -> Result<&[u8], PackedHea
     variable_member(signed, 0, "the bytes are not those of a signed block")
 }
 
+/// A packed [`crate::SignedBlock`] without its `auxConsensusData`: the
+/// block's bytes and the signature's bytes as they lie in `signed`, in a
+/// record of those two members (a last member that is absent has no
+/// place in the fixed part). For bytes that are exactly a signed block's
+/// packing ([`exact_pssz`]).
+pub fn packed_signed_block_without_data(signed: &[u8]) -> Result<Vec<u8>, PackedHeaderError> {
+    const NOT: PackedHeaderError = PackedHeaderError("the bytes are not those of a signed block");
+    let le32 = |at: usize| signed.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let fixed = le32(0).ok_or(NOT)?;
+    let body = signed.get(4..).ok_or(NOT)?;
+    let block = packed_signed_block_block_bytes(signed)?;
+    let start = le32(8).ok_or(NOT)?;
+    // (the signature ends where the data begins, or where the record
+    // does if it has no data)
+    let end = if fixed >= 12 { le32(12).ok_or(NOT)? } else { body.len() };
+    let signature = body.get(start..end).ok_or(NOT)?;
+    let mut packed = Vec::with_capacity(12 + block.len() + signature.len());
+    packed.extend_from_slice(&8u32.to_le_bytes());
+    packed.extend_from_slice(&8u32.to_le_bytes());
+    packed.extend_from_slice(&((8 + block.len()) as u32).to_le_bytes());
+    packed.extend_from_slice(block);
+    packed.extend_from_slice(signature);
+    Ok(packed)
+}
+
 /// The header's bytes as they lie in a packed [`crate::SignedBlock`].
 pub fn packed_signed_block_header_bytes(signed: &[u8]) -> Result<&[u8], PackedHeaderError> {
     packed_block_header_bytes(packed_signed_block_block_bytes(signed)?)

@@ -136,6 +136,12 @@ enum Load {
     Three,
     /// A request to `idxa` alone, with a key of this many bytes.
     Key(u32),
+    /// A request to `idxa` alone whose value argument is this pointer and
+    /// this length, with these flags (`transact` has one page of memory).
+    Span(u32, u32, u32),
+    /// Two requests to `idxa` on thread 3 with this gas each; the
+    /// transaction then fails unless `indexGasStated` says the third.
+    Stated(u64, u64, u64),
     /// A request to `idxforge` on thread 1, which writes to the table of
     /// failed events.
     Forge,
@@ -184,6 +190,13 @@ fn transact(load: Load) -> Vec<u8> {
         Load::Bench(_) => request(1 << 50, 3, "idxbench", (32, 2), (40, 5)),
         Load::SlowIfAction => request(0, 1, "idxroot", (32, 2), (40, 5)),
         Load::Key(len) => request(second, 3, "idxa", (1024, len), (40, 5)),
+        Load::Stated(first, _, _) => request(first, 3, "idxa", (32, 2), (40, 5)),
+        Load::Span(ptr, len, flags) => {
+            let call = request(second, 3, "idxa", (32, 2), (ptr, len));
+            let end = "(i32.const 0))";
+            assert!(call.ends_with(end));
+            format!("{}(i32.const {flags}))", &call[..call.len() - end.len()])
+        }
         _ => request(second, 3, "idxa", (32, 2), (40, 5)),
     };
     let (reader, reader_len) = escaped(&psio::to_pssz(&Action {
@@ -242,7 +255,7 @@ fn transact(load: Load) -> Vec<u8> {
         // node that produces stops it, after 1 ms)
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 1800)) (then (call $setMaxCpuTime (i64.const 1000000)) (loop $l (br $l))))\n";
         rest += "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then unreachable))\n";
-    } else if !matches!(load, Load::One | Load::Key(_) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
+    } else if !matches!(load, Load::One | Load::Key(_) | Load::Span(..) | Load::Stated(..) | Load::Forge | Load::Slow | Load::Calls | Load::Expiry | Load::Fails(_) | Load::RootValue(_) | Load::Tree(..) | Load::Rooting(_) | Load::Open | Load::Outside(_) | Load::Requests(..) | Load::Bench(_) | Load::SlowIfAction) {
         // B: its key is A's event number, its value what was read
         rest += &format!("(drop {})\n", request(second, 2, "idxb", (208, 4), (200, 4)));
         if load != Load::Three {
@@ -255,6 +268,10 @@ fn transact(load: Load) -> Vec<u8> {
             "(if (i32.gt_u (call $getCurrentAction) (i32.const 800)) (then (drop {})))\n",
             request(20_000_000, 2, "idxslow", (48, 1), (40, 5))
         );
+    }
+    if let Load::Stated(_, gas, sum) = load {
+        rest += &format!("(drop {})\n", request(gas, 3, "idxa", (32, 2), (40, 5)));
+        rest += &format!("(if (i64.ne (call $indexGasStated) (i64.const {})) (then unreachable))\n", sum as i64);
     }
     if load == Load::Billed {
         rest += "(i64.store (i32.const 400) (call $indexGasStated))\n";
@@ -1210,6 +1227,19 @@ impl Node {
         })
     }
 
+    /// Applies a block, with the error as the node's fork database is
+    /// given it.
+    fn apply_typed(&mut self, block: &Block) -> Result<Checksum256, psinode_native::error::Error> {
+        let bc = self.context(false, Some(block));
+        bc.start_block(block.clone())?;
+        bc.exec_all_in_block()?;
+        let (revision, id) = bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)?;
+        self.revision = revision;
+        self.head_id = Some(id);
+        self.last_root = bc.index_result.borrow().as_ref().and_then(|(root, _)| *root);
+        Ok(id)
+    }
+
     /// Applies a block at whose start `change` was made to the chain's
     /// state (as the node, not by a transaction).
     fn apply_changing(&mut self, block: &Block, change: &dyn Fn(&BlockContext)) -> Result<Checksum256, String> {
@@ -2078,6 +2108,58 @@ fn a_failure_of_the_node_is_not_the_events() {
         assert!(error.contains("index thread 2 could not run") && error.contains("the store failed"), "{error}");
         follower.threads().storage_fails_at.set(None);
         assert_eq!(follower.apply(&block).unwrap(), id);
+        assert_eq!(follower.events(), producer.events());
+    }
+}
+
+/// What an index thread's own failure is when it reaches the chain thread
+/// (gofractally/psibase#2500): it keeps its kind. The fork database tells
+/// the kinds apart by the error's type, not by its text: no room, another
+/// error of the store, and everything else of the closed list
+/// (`fork_db.rs`, `execute_block`). The block is taken when the cause is
+/// gone.
+#[test]
+fn a_threads_failure_keeps_its_kind_through_the_join() {
+    use psinode_native::error::Error;
+    use psinode_native::index_threads::is_node_failure;
+    for mode in [Mode::Threads, Mode::Inline] {
+        let mut producer = Node::new("kind", mode);
+        let mut follower = Node::new("kind-follower", mode);
+        let (genesis_block, _) = producer.produce_genesis(Load::Standard);
+        follower.apply(&genesis_block).unwrap();
+        let (block, id) = producer.produce(1);
+        let before = follower.events();
+
+        // The store has no room under an event's write
+        follower.threads().store_full_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().store_full_at.set(None);
+        assert!(error.is_storage_full(), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+
+        // The store fails otherwise (an I/O error)
+        follower.threads().storage_fails_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().storage_fails_at.set(None);
+        assert!(matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("index thread 2 could not run"), "{error}");
+
+        // The engine fails under an event
+        follower.threads().engine_fails_at.set(Some(1));
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().engine_fails_at.set(None);
+        assert!(matches!(error, Error::Engine(_)), "{mode:?}: {error:?}");
+
+        // A thread cannot begin the block
+        follower.threads().begin_fails.set(true);
+        let error = follower.apply_typed(&block).unwrap_err();
+        follower.threads().begin_fails.set(false);
+        assert!(is_node_failure(&error) && !error.is_storage_full() && !matches!(error, Error::Storage(_)), "{mode:?}: {error:?}");
+        assert!(error.to_string().contains("could not run"), "{error}");
+
+        // Nothing was marked or written, and the block is taken
+        assert_eq!(follower.events(), before);
+        assert_eq!(follower.apply_typed(&block).unwrap(), id);
         assert_eq!(follower.events(), producer.events());
     }
 }
@@ -3551,6 +3633,8 @@ fn index_refusal_vectors() {
 
     let mut text = String::new();
     let (mut calls, mut refused, mut postponed) = (0, 0, 0);
+    let mut spans = 0;
+    let (mut stated, mut numbered) = (0, 0);
     for (at, line) in recorded.lines().enumerate() {
         let at = at + 1;
         if line.starts_with('#') || line.is_empty() {
@@ -3609,6 +3693,80 @@ fn index_refusal_vectors() {
                     assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
                 }
             }
+            "span" => {
+                // The host function itself, in a transaction of a block:
+                // `transact` has one page of memory and makes the call.
+                assert_eq!(f.len(), 8, "line {at}");
+                let n = |i: usize| -> u32 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                assert_eq!(n(1), 65536, "line {at}: the test's transact has one page");
+                assert_eq!((n(2), n(3)), (32, 2), "line {at}: the test's key");
+                let mut node = Node::new(&format!("refusal-span-{at}"), Mode::None);
+                node.produce_genesis(Load::Span(n(4), n(5), n(6)));
+                let bc = node.begin();
+                let (_, result) = bc.push_transaction(transaction(1), true, true);
+                let (applies, error) = match result {
+                    Ok(_) => ("accept", String::new()),
+                    Err(e) => ("refuse", e.to_string().lines().next().unwrap_or("").to_string()),
+                };
+                assert_eq!(applies, f[7], "line {at}: {line}\n{error}");
+                spans += 1;
+                if write {
+                    text += fields;
+                    if !error.is_empty() {
+                        text += "\t# ";
+                        text += &error;
+                    }
+                    text.push('\n');
+                } else {
+                    assert_eq!(comment.unwrap_or(""), error, "line {at}: the error's text (PSINODE_WRITE_INDEX_VECTORS=1 writes it)");
+                }
+            }
+            "stated" => {
+                // Two requests of a transaction and what `indexGasStated`
+                // says after them: the transaction fails on any other sum.
+                assert_eq!(f.len(), 4, "line {at}");
+                let n = |i: usize| -> u64 { f[i].parse().unwrap_or_else(|_| panic!("line {at}, field {}", i + 1)) };
+                let run = |name: &str, sum: u64| {
+                    let mut node = Node::new(&format!("refusal-stated-{at}-{name}"), Mode::None);
+                    node.produce_genesis(Load::Stated(n(1), n(2), sum));
+                    let bc = node.begin();
+                    bc.push_transaction(transaction(1), true, true).1.map_err(|e| e.to_string())
+                };
+                run("sum", n(3)).unwrap_or_else(|e| panic!("line {at}: {line}\n{e}"));
+                // (the test can tell: any other number fails it)
+                assert!(run("other", n(1).wrapping_add(n(2)).wrapping_add(u64::from(n(1).checked_add(n(2)).is_some()))).is_err(), "line {at}");
+                stated += 1;
+                text += line;
+                text.push('\n');
+            }
+            "trx" => {
+                // The number each request carries in the node, in a
+                // block begun as the node begins one: the start-of-block
+                // call, then the block's transactions.
+                assert_eq!(f.len(), 3, "line {at}");
+                let mut node = Node::new(&format!("refusal-trx-{at}"), Mode::None);
+                let block: u32 = f[1].parse().unwrap();
+                if block != 2 {
+                    assert_eq!(block, 3, "line {at}: block 2 or 3");
+                    node.produce_genesis(Load::One);
+                }
+                let bc = node.begin();
+                assert_eq!(bc.current.borrow().header.blockNum, block, "line {at}");
+                *bc.trial_index.borrow_mut() = Some(Vec::new());
+                bc.call_start_block().unwrap();
+                if block == 2 {
+                    bc.push_transaction(genesis(Load::One), false, true).1.unwrap();
+                }
+                for n in 1..=2 {
+                    bc.push_transaction(transaction(n), true, true).1.unwrap();
+                }
+                let requests = bc.trial_index.borrow_mut().take().unwrap();
+                let numbers: Vec<String> = requests.iter().map(|(_, request)| request.trx_num.to_string()).collect();
+                assert_eq!(numbers.join(","), f[2], "line {at}: {line}");
+                numbered += 1;
+                text += line;
+                text.push('\n');
+            }
             "code" => {
                 match f[1] {
                     "row" => {
@@ -3651,5 +3809,7 @@ fn index_refusal_vectors() {
     }
     // (the file has every rule: see its sections)
     assert!(calls >= 140 && refused >= 60 && postponed >= 10, "{calls} calls, {refused} refused, {postponed} postponed");
+    assert!(spans >= 4, "{spans} span lines");
+    assert!(stated >= 3 && numbered == 2, "{stated} stated lines, {numbered} trx lines");
     println!("index-refusal-vectors: {calls} calls, {refused} refused on every node, {postponed} postponed by a producer");
 }

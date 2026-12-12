@@ -1315,7 +1315,7 @@ store itself did not fail.
 | 3 | `Error::Engine` | The engine could not make an instance (the module does not link, the pool has no free slot), or it reported something that is neither a trap, a host function's failure nor a missing export (the engine's `Instantiation` and `Engine` errors) |
 | 4 | `Error::Timeout` | This node's clock. Nothing raises it for an index event: threads 1 to 3 have no watchdog |
 | 5 | `Error::Deferred` | This node's queue. Nothing raises it for an index event |
-| 6 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..." |
+| 6 | The thread could not begin the block at all: no context, no storage session, a thread that is gone | "index thread N could not run: ..."; it reaches the chain thread as `Error::Engine` (`index_threads::thread_failure`), as kinds 3 to 5 from a thread do |
 
 Then: the thread stops, no event is marked, no row is written, and the
 block is not valid **on this node**. A producer does not produce it. A
@@ -1331,6 +1331,123 @@ later. The same test holds each kind of storage error to the node's
 list, and the database's own refusal (`Message`) to the event's. In the
 vector file such an outcome would be the word `node`; no case has it (a
 second implementation cannot be handed a broken disk by a file).
+
+**What a node does with each kind when the block is one it received**
+([issue 2500](https://github.com/gofractally/psibase/issues/2500);
+`fork_db.rs`, `execute_block` and `execute_fork`). The rule is the same
+for a failure on the chain thread (a transaction of the block, the
+check of the block's signature in catch-up) and for one that comes back
+from an index thread: the thread's error keeps its kind through the join
+(`index_threads::thread_failure`; its text begins "index thread N could
+not run:"), and the fork database reads the kind, never the text. None of
+them marks the block invalid, puts it in `lastRejected`, or makes the
+node try another fork: nothing is known about the block.
+
+| Kind | The node |
+|---|---|
+| 1, no room | Stops, as before: the block is named in the log at severity `critical`, the run loop is left at the end of the turn, everything is stopped in order, the store is closed, exit status 1 (`psinode/src/storage_full.rs`). The block is executed after the restart with room |
+| 2, another error of the store | **Stops the same way** (the owner's rule: a node with a bad disk must stop): `The store failed (<error>); block N ID: not executed. Stopping: a node whose store fails does not go on.` at severity `critical`, then `Stopped because the store failed; see the error above`, exit status 1. A producer stops the same way when the store fails under the block it is making, on the chain thread or under an index thread's write (`block N: not produced`), and when it fails under the start of a block (`block N: not started`; `doc/consensus/state-deltas.md`, section 1, rule 6: the one error of starting a block that is not tried again) |
+| 3 to 6: the engine, the node's clock or queue, a thread that could not begin the block | **The block is left untaken.** The call ends with the head on the block before, and the node goes on (it answers peers, takes blocks that build on the untaken one into the fork database, and, if it is a producer, is one whose head is behind). The block is executed again: when a block that builds on it has arrived, a second after the last attempt at the soonest; and whether or not anything arrives, after 1 s, then 2 s, 4 s and so on, doubling up to 60 s (the schedule of a block that cannot be started, `doc/consensus/state-deltas.md`, section 1, rule 6). Never twice in one turn of the node's loop, and a call that comes sooner executes nothing. The block stays in the fork database, so it is not asked for again from peers. There is no count after which the block becomes invalid: an engine that fails every time on an admitted module is a defect of this node, to be seen in its status, not a reason to call a valid block invalid |
+
+What is promised of the log and the status for kinds 3 to 6:
+
+- the log has `block N ID: not executed, this node could not run it: <error>`
+  at the first failure and then at the lengthening intervals above, each
+  later line with `(<K> attempts failed in <S> s; the block is not invalid and is tried again)`;
+  and `block N ID: executed, after <K> attempts failed in <S> s. The last error was: <error>`
+  when it is taken;
+- the node's status (`/native/admin/rs/status`) has
+  `"blockNotExecuted": {"blockNum": N, "id": "<ID>", "error": "<the last error>", "since": <seconds since 1970 of the first failure>, "attempts": <K>}`
+  while it lasts and `"blockNotExecuted": null` otherwise; `lastRejected`
+  does not name the block. It lasts while the node waits for the block:
+  when the head is at the block's height or above (it is then on another
+  branch, and that covers a block the irreversible chain leaves out,
+  which is never above the head) the member is `null` at once, no retry
+  is asked for, and the log has one line that says so; the block need
+  not have been pruned. If its branch becomes the best again it is
+  executed as any block is, and a failure then is a new one.
+
+A block whose signature cannot be checked for one of these causes when
+the signatures of blocks taken on their hash links are settled
+(`settle_signatures`) stays as it is, not settled, and is the block the
+node could not take (`untaken`), with that block's waits: the check is
+made again when the wait has passed and when a path through the block is
+executed, and nothing its header asks for is done before; the blocks that
+came after it wait behind it. A block the store had no room for there is
+dropped without a mark and comes again from a peer. For kind 2 the node
+stops there too, and also when the store fails under the check
+of the signature of a block as it arrives (`insert`; `block N ID: its
+signature was not checked`). At arrival the other kinds are classified
+too (`insert`): where the engine could not run the check, or it timed
+out or was deferred, the block is taken on its hash link as a block of
+the past is, its peer is not dropped, and the signature is checked
+before the block is executed (by `settle_signatures`, or by
+`verify_path`, which leaves a block it cannot check untaken and tries
+again); where the store had no room the node is told so and stops as it
+does for a block it had no room to execute, and the block is not kept
+and not rejected. (Until this the block was not taken and the peer that
+sent it was dropped, for a failure that was the node's.) Test:
+`psinode/tests/arrival_fault.rs` (feature `crash-points`; the fault
+places `signature-arrival` and `signature-settle` with the kinds
+`!engine`, `!timeout`, `!deferred`, and `signature-arrival!full`).
+
+**Under the check of a block's consensus data** (the `BlockConfirm` a
+block arrives with, and the row stored under a block's id;
+`psinode/SNAPSHOT-AND-BLOCKLOG.md`, "The consensus data stored under a
+block of the node's own chain"). The same list, and the same rule: data
+is bad only where the check ANSWERS no. For kinds 3 to 6 nothing is
+known of the data:
+
+| Where | The node |
+|---|---|
+| A block arrives with data (`validate_aux_consensus_data`), any block, the end of a change too | The data is not checked: not used, not stored, the block is taken as it came (with its data, which an ordinary block may carry on, within the bound), the peer stays and nothing is counted against its connection. The end of a change whose data was not checked has its data checked when the block becomes irreversible |
+| A stored row is checked (`ForkDb::check_block_data`: at a commit, at start, where verified data or a kept proof meets a row) | The row is left as it is, not as one the node verified; no light record takes its confirm; it is checked again at the next commit (a block that became irreversible) or when its block becomes irreversible. Never removed and never reported as not verifying |
+
+For kinds 1 and 2 the node stops as it does anywhere (`block N ID: its
+stored consensus data was not checked` / `the consensus data it came
+with was not checked`). Tests, with a fault put under the check
+(`fork_db::block_data_fault`, of the test's thread):
+`psinode/tests/light_records.rs`,
+`a_row_the_node_could_not_check_is_left_and_checked_again` and
+`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data`.
+
+**What a C++ node takes from this:** the classification (a failure of
+its own while it executes a received block is never `invalid`), the two
+outcomes (stop for the store, with a line that names the block; leave
+the block and try again for the rest), the retry bound (no second
+attempt in the same turn; lengthening waits of 60 s at most), and the
+status member `blockNotExecuted` with its five members. The exact
+instants and the wording of the log lines are not promised.
+
+Tests: `psinode-native/tests/fork_db_node_failure.rs` (each kind at the
+fork database; the schedule), `tests/index_threads.rs`,
+`a_threads_failure_keeps_its_kind_through_the_join` (no room, an I/O
+error, the engine, a thread that cannot begin: on threads and on the chain
+thread), and `psinode/tests/consensus_sim`,
+`cft::a_follower_that_cannot_run_a_block_leaves_it_and_takes_it_later`
+and `cft::a_follower_whose_store_fails_under_a_block_names_it_for_the_stop`.
+`fork_db_node_failure.rs` also has the block that leaves the status when
+the head passes it on another branch, and `consensus_sim` the leader
+whose store fails at the start of a block
+(`cft::a_leader_whose_store_fails_at_the_start_of_a_block_names_it_for_the_stop`).
+
+The stop itself, on real nodes: `psinode/live/delta_join_live.py`, phase
+`s` (ctest `rust-node-live-delta-join`). The store is made to fail once
+at a named place by `PSINODE_RS_STORE_FAULT=<place>:<n>`
+(`fork_db::store_fault`; compiled only with psinode-native's feature
+`test-faults`, which psinode's `crash-points` turns on, as the CI's test
+build of the node has): under a node that follows while it executes a
+block, while it checks the signature of a block that arrives, and while
+it checks those of blocks taken on their hash links (two places: when
+catch-up ends, which the runs made reached, and before a path is
+executed, which they did not; the script says which were reached and
+asks for one of the two); under a producer while it finishes a block and
+while it starts one. Each time: the
+critical line, the final line, exit status 1, and the node started again
+on the same directory follows or produces with the other node's state.
+Not tested: a store that fails under an index thread's write on a real
+node (the fault places are on the chain thread), and kinds 3 to 6 on a
+real node.
 
 ### Trial runs, records and the budget (steps C and D)
 
@@ -2319,15 +2436,13 @@ the tests, not a leak in the node.
     state delta too ([With header v2](#with-header-v2)).
 30. **No package can name a root service.** The live run uses a test-only
     privileged service to write `eventRootService`.
-32. **`rust/psibase/tests/psio_twins.rs` fails on this branch, at `DbId`
-    and at `StateChecksum`.** Rust declares `events1` to `events3` (17,
-    18, 19) in `DbId` and the member `eventsRoots` in `StateChecksum`; the
-    C++ declarations have neither, so the schemas differ. The test has no
-    list of expected differences, and I did not weaken it. It stops at the
-    first difference (`StateChecksum`; `DbId` is the next). It passes when
-    the C++ twin has both and `rust-twins.json` is written again.
-    `IndexConfigRow` and `EventsRoots` are not in the C++ fixture, so the
-    test does not see them until C++ declares them.
+32. **`rust/psibase/tests/psio_twins.rs`: closed by the C++ twin.** The
+    test failed at `DbId` and at `StateChecksum` while the C++
+    declarations had neither `events1` to `events3` (17, 18, 19) nor the
+    member `eventsRoots`. The C++ node's twin of header v2 declares both
+    (`db.hpp`, `SnapshotHeader.hpp`: `serviceRoot`, `nativeRoot`,
+    `eventsRoots`, `headDelta`) and brings `rust-twins.json` written
+    again.
 31. **The tester (`psitest-rs`) indexes** (built 2026-12-09; see
     [The tester](#the-tester-psitest-rs-built)). It works at the join, on
     one thread, as a node with `PSINODE_INDEX_THREADS=inline`. A test

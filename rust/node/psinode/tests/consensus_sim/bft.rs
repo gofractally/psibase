@@ -244,6 +244,49 @@ fn commit_before_prepare() {
     }
 }
 
+/// The node's own count of a block's commits is data the node verified,
+/// and goes the way such data goes (`bft::save_commit_data`): a row that
+/// does not pass the check lies under the id of the block when the node
+/// has three commits of it; the row is the node's count afterwards, and
+/// the row it wrote over is reported, once. (C++: `test_block_data.cpp`,
+/// "the node's own count of a block's commits replaces the row and
+/// reports it".)
+#[test]
+fn the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it() {
+    let mut node = single();
+    let boot = node.head_arg();
+    let block = make_block(&boot, "b", 5);
+    node.send_block(&block);
+    let id = block.id();
+    let num = block.num();
+    assert!(node.node().chain.commit_index() < num);
+    let planted = psio::to_pssz(&make_block_confirm(&block, &["b"], None));
+    {
+        let chain = &mut node.sim.nodes[0].node_mut().chain;
+        assert_eq!(chain.get_block_data(&id).unwrap(), None);
+        chain.set_block_data(&id, planted.clone()).unwrap();
+        assert_eq!(chain.block_data_replaced, 0);
+    }
+    for producer in ["b", "c", "d"] {
+        node.send(make_commit(&block, producer));
+    }
+    assert_eq!(node.head_id(), id);
+    let chain = &node.node().chain;
+    assert_eq!(chain.commit_index(), num, "{}", node.sim.describe());
+    let row = chain.get_block_data(&id).unwrap().expect("the row under the block");
+    assert_ne!(row, planted);
+    let counted: BlockConfirm = psio::from_pssz(&row).unwrap();
+    assert_eq!(counted.blockNum, num);
+    let producers: Vec<String> = counted.commits.iter().map(|commit| commit.producer.to_string()).collect();
+    for producer in ["b", "c", "d"] {
+        assert!(producers.iter().any(|p| p == producer), "{producers:?}");
+    }
+    assert!(counted.nextCommits.is_none());
+    assert_eq!((chain.block_data_replaced, chain.block_data_removed), (1, 0));
+    assert_eq!(chain.light_record(psibase::DbId::BlockConfirm, num).unwrap(), Some(row));
+    assert_eq!(chain.light_record_errors, 0);
+}
+
 /// C++ "view change update head".
 #[test]
 fn view_change_update_head() {
@@ -660,6 +703,11 @@ fn offer_proof(who: &[&str]) -> (bool, bool) {
     let taken = node.node().chain.get_state(&block2.id()).is_some();
     let commit = node.node().chain.commit_index();
     assert!(commit == before || commit == block1.num());
+    // A block whose proof does not hold is taken without it
+    // (gofractally/psibase#2504): the copy the node holds has no data.
+    // (Until that rule the block was refused and its peer dropped.)
+    let held = node.node().chain.get(&block2.id()).unwrap().map(|stored| stored.block.auxConsensusData.is_some());
+    assert_eq!(held, Some(commit == block1.num()), "the data the node holds with the block");
     (taken, commit == block1.num())
 }
 
@@ -668,7 +716,7 @@ fn offer_proof(who: &[&str]) -> (bool, bool) {
 /// signature. One producer's commit, repeated, is not a proof.
 #[test]
 fn irreversibility_proof_with_a_repeated_producer() {
-    assert_eq!(offer_proof(&["b", "b", "b"]), (false, false));
+    assert_eq!(offer_proof(&["b", "b", "b"]), (true, false));
 }
 
 /// C++ "irreversibility proof with distinct producers".
@@ -684,22 +732,22 @@ fn irreversibility_proof_with_distinct_producers() {
 #[test]
 fn verify_msig_counts_distinct_producers() {
     // One producer, as many times as the threshold asks for
-    assert_eq!(offer_proof(&["b", "b", "b", "b"]), (false, false));
+    assert_eq!(offer_proof(&["b", "b", "b", "b"]), (true, false));
     // Two producers are still not three
-    assert_eq!(offer_proof(&["b", "b", "c"]), (false, false));
-    assert_eq!(offer_proof(&["b", "c", "c", "c"]), (false, false));
+    assert_eq!(offer_proof(&["b", "b", "c"]), (true, false));
+    assert_eq!(offer_proof(&["b", "c", "c", "c"]), (true, false));
     // Too few, not a producer, the null account
-    assert_eq!(offer_proof(&["b", "c"]), (false, false));
-    assert_eq!(offer_proof(&["b", "c", "x"]), (false, false));
-    assert_eq!(offer_proof(&["", "b", "c"]), (false, false));
+    assert_eq!(offer_proof(&["b", "c"]), (true, false));
+    assert_eq!(offer_proof(&["b", "c", "x"]), (true, false));
+    assert_eq!(offer_proof(&["", "b", "c"]), (true, false));
     // Out of order: no honest node sends this
-    assert_eq!(offer_proof(&["c", "b", "d"]), (false, false));
-    assert_eq!(offer_proof(&["b", "c", "b", "d"]), (false, false));
+    assert_eq!(offer_proof(&["c", "b", "d"]), (true, false));
+    assert_eq!(offer_proof(&["b", "c", "b", "d"]), (true, false));
     // A threshold of distinct producers, in order
     assert_eq!(offer_proof(&["a", "b", "c", "d"]), (true, true));
     // A producer listed twice with a threshold of others: never in a
     // proof of irreversibility
-    assert_eq!(offer_proof(&["b", "b", "c", "d"]), (false, false));
+    assert_eq!(offer_proof(&["b", "b", "c", "d"]), (true, false));
 }
 
 /// C++ "snapshot signatures count distinct producers".

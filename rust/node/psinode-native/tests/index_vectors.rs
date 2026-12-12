@@ -945,6 +945,87 @@ fn cases() -> Vec<Case> {
     let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, "open", vec![1, 2, 3]);
     fails("fails-open-with-arguments-that-do-not-unpack", &data, "", &calling(len, 0), AMPLE);
     fails("fails-call-that-is-not-an-action", "(data (i32.const 2000) \"\\ff\\ff\\ff\")", "", &calling(3, 0), AMPLE);
+    // The same three calls that are not the open, each with the arguments
+    // of an open that is allowed: the arguments do not make it one
+    let good = {
+        use psibase::ServiceWrapper;
+        let action = psibase::services::db::Wrapper::pack().open(DbId::Service, own.clone(), 3);
+        action.rawData.to_vec()
+    };
+    let (data, len) = call_at_2000(me, psibase::services::db::SERVICE, "close", good.clone());
+    fails("fails-call-another-action-of-db-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
+    let (data, len) = call_at_2000(me, account("idxa"), "open", good.clone());
+    fails("fails-call-another-service-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
+    let (data, len) = call_at_2000(me, me, "open", good);
+    fails("fails-call-itself-with-the-arguments-of-an-open", &data, "", &calling(len, 0), AMPLE);
+    // The prefix of an open is held to maxKeySize (128: these chains have
+    // the default configuration). One of 128 bytes opens, and the event
+    // writes a row under it with an empty key; one of 129 does not.
+    let prefix = |len: usize| {
+        let mut prefix = own.clone();
+        prefix.resize(len, 0x5a);
+        prefix
+    };
+    let (data, len) = open_at_2000(DbId::Service, &prefix(128), 3);
+    fails(
+        "open-prefix-of-maxKeySize",
+        &data,
+        "",
+        &format!(
+                "(if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable)) \
+                 (local.set $n (call $importHandles)) \
+                 (drop (call $getResult (i32.const 61000) (local.get $n) (i32.const 0))) \
+                 (call $kvPut (i32.load (i32.add (i32.const 60996) (local.get $n))) (i32.const 16) (i32.const 0) (i32.const 32) (i32.const 5))"
+        ),
+        AMPLE,
+    );
+    let (data, len) = open_at_2000(DbId::Service, &prefix(129), 3);
+    fails("fails-open-prefix-longer-than-maxKeySize", &data, "", &calling(len, 0), AMPLE);
+
+    // Two events of one case tell each other apart by the size of their
+    // action: the first has a value of 1000 bytes, the second `hello`.
+    let mut two = Vec::new();
+    let long = || Event { key: KEY.to_vec(), value: Some(vec![0x5a; 1000]), gas: AMPLE };
+    const IS_FIRST: &str = "(i32.gt_u (call $getCurrentAction) (i32.const 500))";
+    // An event that writes and then fails: its write is taken back. The
+    // first event writes a row and fails; the second fails if it finds
+    // the row, and ends.
+    two.push(Case {
+        name: "the-write-of-a-failed-event-is-taken-back".to_string(),
+        thread: 3,
+        code: Code::Module(service(
+            "",
+            "",
+            &format!(
+                "{OPEN} (if {IS_FIRST} (then {PUT} unreachable)) \
+                 (if (i32.ne (call $kvGet (local.get $h) (i32.const 16) (i32.const 2)) (i32.const -1)) (then unreachable))"
+            ),
+        )),
+        events: vec![long(), event(AMPLE)],
+        edge: false,
+    });
+    // What an open leaves to be imported is the event's: the first event
+    // opens and does not call importHandles; the second, of the same
+    // instance, calls it and is given no handle (it fails otherwise).
+    let (data, len) = open_at_2000(DbId::Service, &own, 3);
+    two.push(Case {
+        name: "an-open-is-not-left-for-the-next-event-to-import".to_string(),
+        thread: 3,
+        code: Code::Module(service(
+            &data,
+            "",
+            &format!(
+                "(if {IS_FIRST} \
+                   (then (if (i32.lt_s (call $call (i32.const 2000) (i32.const {len}) (i64.const 0)) (i32.const 0)) (then unreachable)) \
+                         (global.set $count (i32.const 1))) \
+                   (else (if (i32.ne (global.get $count) (i32.const 1)) (then unreachable)) \
+                         (local.set $n (call $importHandles)) \
+                         (if (i32.ne (local.get $n) (i32.const 0)) (then unreachable))))"
+            ),
+        )),
+        events: vec![long(), event(AMPLE)],
+        edge: false,
+    });
     // The root is reported on the thread of the services that cannot fail
     fails("fails-indexSetRoot-on-a-thread-that-counts-gas", "", "", "(call $indexSetRoot (i32.const 100) (i32.const 32))", AMPLE);
     // Every host function an index service is refused
@@ -999,6 +1080,7 @@ fn cases() -> Vec<Case> {
     first("thread-1-fails-trap", "", "unreachable");
     first("thread-1-fails-refused-clockTimeGet", &probe("clockTimeGet").0, &probe("clockTimeGet").1);
     drop(first);
+    cases.extend(two);
     cases
 }
 
@@ -1028,6 +1110,18 @@ fn index_event_vectors() {
         "# the block time 1700000000000000 microseconds, and every events database is empty when the block begins.",
         "# The node gives the service the action index (index-bytes-vectors.txt, index-action) as sender 0.",
         "# A case named X/least states the least gas with which the event of case X ends, and X/short one less.",
+        "# The chain has no configuration row: maxKeySize is 128.",
+        "#",
+        "# Cases whose outcome needs a word (the events of a case with two tell each other apart by their value):",
+        "#   open-prefix-of-maxKeySize  the service opens its database with a prefix of 128 bytes and writes a row",
+        "#       under it with an empty key; with one byte more the open is refused (fails-open-prefix-longer-...).",
+        "#   fails-call-...-with-the-arguments-of-an-open  a call to another action of db, to another service and",
+        "#       to the service itself, each with the packed arguments of an open that is allowed.",
+        "#   the-write-of-a-failed-event-is-taken-back  event 0 writes a row and fails; event 1 fails if it finds",
+        "#       the row, and ends.",
+        "#   an-open-is-not-left-for-the-next-event-to-import  event 0 opens and does not call importHandles;",
+        "#       event 1, of the same instance (it fails if its global is not what event 0 left), calls",
+        "#       importHandles and fails unless the list it is given is empty (no bytes).",
     ]
     .iter()
     .map(|line| line.to_string())
@@ -1153,6 +1247,9 @@ fn index_event_vectors() {
         ]
     );
     assert_eq!(outcomes["start-out-of-gas"], [Outcome::Fails; 3]);
+    assert!(matches!(outcomes["open-prefix-of-maxKeySize"][..], [Outcome::Ends(_)]));
+    assert!(matches!(outcomes["the-write-of-a-failed-event-is-taken-back"][..], [Outcome::Fails, Outcome::Ends(_)]));
+    assert!(matches!(outcomes["an-open-is-not-left-for-the-next-event-to-import"][..], [Outcome::Ends(_), Outcome::Ends(_)]));
     // The thread of the services that cannot fail counts nothing
     for name in ["thread-1-1000-turns", "thread-1-kvPut", "thread-1-indexSetRoot"] {
         assert_eq!(outcomes[name], [Outcome::Ends(0)], "{name}");

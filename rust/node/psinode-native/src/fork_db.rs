@@ -33,8 +33,9 @@ use std::rc::Rc;
 #[path = "fork_db_snapshot.rs"]
 mod snapshot;
 pub use snapshot::{
-    consensus_state_hash, KeyRange, KeyRanges, LightHeaderState, LightVerify, SnapshotLoader,
-    SnapshotPart, SnapshotSender,
+    consensus_state_hash, is_block_data_of, KeyRange, KeyRanges, LightHeaderState, LightVerify, SnapshotLoader,
+    SnapshotPart, SnapshotSender, HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, HEADER_DOES_NOT_LINK, MAX_UNVERIFIED_HEADER_BYTES,
+    NOT_BLOCK_DATA,
 };
 
 // The node's records for a light client (`LIGHT-RECORDS.md`). A child
@@ -43,7 +44,7 @@ pub use snapshot::{
 mod light_records;
 pub use light_records::{
     check_producer_change_shape, confirm_block_num, light_header_bytes, light_header_of, read_light_header,
-    AggregateConfirmBytes, BlockConfirmBytes, ConfirmVerifyFn, LightVerifyFn, PendingLightRecords,
+    AggregateConfirmBytes, BlockConfirmBytes, BlockDataVerifyFn, ConfirmVerifyFn, LightVerifyFn, PendingLightRecords,
     ProducerConfirmBytes, DEFAULT_CONFIRM_RETENTION_SECS, MAX_FINALITY_DISTANCE,
 };
 
@@ -1097,6 +1098,131 @@ fn execute_checked_block_state(
     result.map_err(|error| BlockFailure { error, traces })
 }
 
+/// Test only (the feature `test-faults`, which `psinode`'s `crash-points`
+/// turns on; a build without it has no trace of this): the store fails
+/// once, not for lack of room, at a named place of the fork database.
+/// `PSINODE_RS_STORE_FAULT=<where>:<n>`: the `n`th time the place `where`
+/// is reached. The places: `start` (a leader starts a block), `produce`
+/// (a leader finishes one), `execute` (a received block is executed),
+/// `signature-arrival` (the signature of a block that arrives),
+/// `signature-path` and `signature-settle` (those of blocks taken on
+/// their hash links: before a path is executed, and when catch-up ends).
+#[cfg(feature = "test-faults")]
+pub mod store_fault {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    /// What is armed: the place (with its kind), the number of the visit
+    /// that fails, the visits so far.
+    static ARMED: Mutex<Vec<(String, u64, u64)>> = Mutex::new(Vec::new());
+    pub fn arm(place: &str, n: u64) {
+        *ARMED.lock().unwrap() = vec![(place.to_string(), n, 0)];
+    }
+    /// One more place, beside what is armed.
+    pub fn arm_also(place: &str, n: u64) {
+        ARMED.lock().unwrap().push((place.to_string(), n, 0));
+    }
+    pub fn arm_from_env() {
+        if let Ok(value) = std::env::var("PSINODE_RS_STORE_FAULT") {
+            if let Some((place, n)) = value.split_once(':') {
+                if let Ok(n) = n.parse() {
+                    arm(place, n);
+                }
+            }
+        }
+    }
+    /// (`<where>!engine`, `<where>!timeout`, `<where>!deferred` and
+    /// `<where>!full` arm the same place with another failure of the
+    /// node's own: the engine could not run, the time ran out, the work
+    /// was put off, the store had no room.)
+    pub(super) fn take(place: &str) -> super::Result<()> {
+        let mut armed = ARMED.lock().unwrap();
+        for i in 0..armed.len() {
+            let text = armed[i].0.clone();
+            let (at, kind) = text.split_once('!').map_or((text.as_str(), ""), |(at, kind)| (at, kind));
+            if at != place {
+                continue;
+            }
+            armed[i].2 += 1;
+            if armed[i].2 == armed[i].1 {
+                let error = match kind {
+                    "engine" => super::Error::Engine(format!("test fault: the engine fails at {place}")),
+                    "full" => super::Error::StorageFull(format!("test fault: the store has no room at {place}")),
+                    "timeout" => super::Error::Timeout,
+                    "deferred" => super::Error::Deferred(format!("test fault: put off at {place}")),
+                    _ => super::Error::Storage(format!("test fault: the store fails at {place}")),
+                };
+                armed.remove(i);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the check of a row of consensus data answered
+/// (`ForkDb::check_block_data`).
+enum RowCheck {
+    Holds,
+    /// The check answered no.
+    Fails,
+    /// This node could not run the check: nothing is known of the row.
+    NotRun,
+}
+
+/// A test's fault under the check of a block's consensus data
+/// (`ForkDb::set_block_data_verify`, and psinode's check of the data a
+/// block arrives with): the `n`th check on this thread fails with a
+/// failure of the node's own, of the kind `engine`, `timeout`, `deferred`,
+/// `full`, or (any other word) the store's. Of the thread, not of the
+/// process: tests of one binary run side by side.
+pub mod block_data_fault {
+    #[cfg(feature = "test-faults")]
+    thread_local! {
+        static ARMED: std::cell::RefCell<Option<(String, u64)>> = const { std::cell::RefCell::new(None) };
+    }
+    #[cfg(feature = "test-faults")]
+    pub fn arm(kind: &str, n: u64) {
+        ARMED.with(|armed| *armed.borrow_mut() = Some((kind.to_string(), n)));
+    }
+    /// Nothing in a build without the feature.
+    #[inline(always)]
+    pub fn take() -> super::Result<()> {
+        #[cfg(feature = "test-faults")]
+        {
+            let due = ARMED.with(|armed| {
+                let mut armed = armed.borrow_mut();
+                match armed.as_mut() {
+                    Some((_, n)) if *n > 1 => {
+                        *n -= 1;
+                        None
+                    }
+                    Some(_) => armed.take().map(|(kind, _)| kind),
+                    None => None,
+                }
+            });
+            if let Some(kind) = due {
+                return Err(match kind.as_str() {
+                    "engine" => super::Error::Engine("test fault: the engine fails under the check of a block's data".into()),
+                    "timeout" => super::Error::Timeout,
+                    "deferred" => super::Error::Deferred("test fault: put off under the check of a block's data".into()),
+                    "full" => super::Error::StorageFull("test fault: the store has no room under the check of a block's data".into()),
+                    _ => super::Error::Storage("test fault: the store fails under the check of a block's data".into()),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The place `place` of [`store_fault`]; nothing in a build without the
+/// feature.
+#[inline(always)]
+fn store_fault_at(_place: &str) -> Result<()> {
+    #[cfg(feature = "test-faults")]
+    store_fault::take(_place)?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // ForkDb (`ForkDb.hpp:824-2374`), validation side
 // ---------------------------------------------------------------------------
@@ -1229,6 +1355,53 @@ enum Executed {
     /// ([`Error::StorageFull`]), carried here by the block's failure
     /// ([`BlockFailure`]). Nothing is known about the block.
     NoRoom(Error),
+    /// The store failed under this block's own execution, and not for lack
+    /// of room ([`Error::Storage`]: an I/O error, a damaged file). Nothing
+    /// is known about the block; a node with a bad disk stops.
+    StoreFailed(Error),
+    /// This node could not run the block for another cause of its own
+    /// ([`Error::Engine`], which is also how an index thread that could
+    /// not do its work comes back, [`Error::Timeout`],
+    /// [`Error::Deferred`]). Nothing is known about the block: it is left
+    /// as it was and tried again ([`Untaken`]).
+    Untaken(Error),
+}
+
+/// A block this node could not execute for a cause that is the node's
+/// and not the store's ([`Executed::Untaken`]). It is not invalid and is
+/// not in `last_rejected`; the head stays on the block before it. It is
+/// executed again by a later `async_switch_fork`: when a block has
+/// arrived that builds on it (no sooner than [`Untaken::FIRST_WAIT`] after
+/// the last attempt), and when [`ForkDb::untaken_retry_at`] has passed,
+/// which whoever runs the fork database waits for. The waits are the
+/// block-start failure's (psinode `StartFailure`): 1 s, then twice the
+/// wait before, 60 s at most. There is no count after which the block
+/// becomes invalid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untaken {
+    pub id: Checksum256,
+    pub block_num: BlockNum,
+    /// The error of the last attempt.
+    pub error: String,
+    /// When the first attempt failed.
+    pub since: std::time::SystemTime,
+    /// Attempts that failed, one after another.
+    pub attempts: u64,
+    /// Lines logged for them.
+    pub logged: u64,
+    first: std::time::Instant,
+    last_attempt: std::time::Instant,
+    /// The time from the last line to the next, and to the next attempt
+    /// that nothing else causes.
+    wait: std::time::Duration,
+    retry_at: std::time::Instant,
+    /// The end of the path the last attempt was made for.
+    target: Checksum256,
+}
+
+impl Untaken {
+    pub const FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+    pub const LONGEST_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 }
 
 /// C++ `ForkDb`. Block production (plan T23) is the section "Block
@@ -1281,7 +1454,11 @@ pub struct ForkDb {
     /// (no commit, no reveal).
     pub delta_attest_left_out: bool,
     /// For tests: starting a block fails with this error.
-    pub start_block_fails: Option<String>,
+    pub start_block_fails: Option<Error>,
+    /// For a test: the execution of a received block fails with this
+    /// error, as this node's own execution would give it.
+    #[doc(hidden)]
+    pub execute_block_fails: Option<Error>,
     /// Commits in a producer's name that came and did not verify since
     /// the last block (`delta_attest::MAX_UNVERIFIED_A_BLOCK`).
     delta_commits_unverified: Vec<(AccountNumber, u32)>,
@@ -1324,6 +1501,17 @@ pub struct ForkDb {
     /// whoever runs the fork database stops (psinode `storage_full.rs`).
     /// Read with [`ForkDb::refused_for_space`].
     refused_for_space: Option<(Checksum256, String)>,
+    /// What the store last failed under, not for lack of room
+    /// (`Error::Storage`): the execution of a received block, the check
+    /// of its signature, or the block this node was producing ("block N
+    /// ID was not executed", "block N was not produced"), and the store's
+    /// text. A received block is not invalid for it; the node does not go
+    /// on: whoever runs the fork database stops (psinode `run.rs`). Read
+    /// with [`ForkDb::store_failed`].
+    store_failed: Option<(String, String)>,
+    /// The block this node could not execute for a cause of its own, if
+    /// there is one. Read with [`ForkDb::untaken`].
+    untaken: Option<Untaken>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
     /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
@@ -1348,6 +1536,10 @@ pub struct ForkDb {
     /// they arrived (R7)
     pub bodies_checked: u64,
     pub signatures_by_link: u64,
+    /// Signatures of blocks that arrived which this node could not check
+    /// at that moment for a failure of its own (the engine, a time-out):
+    /// the block was taken on its hash link and the check made later.
+    pub signature_checks_put_off: u64,
     /// Blocks executed without their state being stored, for the status
     /// report and the tests.
     pub blocks_not_stored: u64,
@@ -1395,6 +1587,29 @@ pub struct ForkDb {
     /// The light check a producer change record is passed through.
     light_verify: Option<LightVerifyFn>,
     confirm_verify: Option<ConfirmVerifyFn>,
+    // ---- the consensus data the node stores for its blocks ----
+    /// The check a stored `BlockDataRow` is held to
+    /// ([`ForkDb::set_block_data_verify`]).
+    block_data_verify: Option<BlockDataVerifyFn>,
+    /// The blocks above the irreversible one whose row was written, in
+    /// this run, from data this node verified (its own count of the
+    /// block's commits; data a block carried that passed the check as it
+    /// came). In memory only: after a restart every row is checked again
+    /// when its block becomes irreversible.
+    pub verified_block_data: BTreeSet<Checksum256>,
+    /// Rows that did not pass the check and were replaced by data the
+    /// node verified, and rows that did not pass and were removed.
+    pub block_data_replaced: u64,
+    pub block_data_removed: u64,
+    /// How often a row of consensus data stored under a block's id was
+    /// held to the check ([`ForkDb::set_block_data_verify`]).
+    pub block_data_checks: std::cell::Cell<u64>,
+    /// How often the node could not run that check (a failure of its
+    /// own): the row was left as it was, to be checked again.
+    pub block_data_checks_put_off: u64,
+    /// Blocks that became irreversible with a row the node could not
+    /// check then; checked again at the next commit.
+    block_data_unsettled: Vec<BlockHeaderState>,
     awaiting_finality: Option<BTreeMap<BlockNum, BlockNum>>,
     /// The revealing blocks whose record has no proof yet
     /// (`fork_db_light_records`). Read once, then kept up to date.
@@ -1449,6 +1664,7 @@ impl ForkDb {
             delta_within_change_said: Vec::new(),
             delta_attest_left_out: false,
             start_block_fails: None,
+            execute_block_fails: None,
             delta_commits_unverified: Vec::new(),
             delta_attest_of_head: RefCell::new(None),
             delta_sets_known: Vec::new(),
@@ -1461,6 +1677,8 @@ impl ForkDb {
             block_id_cache: RefCell::new(BTreeMap::new()),
             last_rejected: None,
             refused_for_space: None,
+            store_failed: None,
+            untaken: None,
             blocks_executed: 0,
             catch_up: true,
             unstored: BTreeSet::new(),
@@ -1469,6 +1687,7 @@ impl ForkDb {
             signatures_verified: 0,
             bodies_checked: 0,
             signatures_by_link: 0,
+            signature_checks_put_off: 0,
             blocks_not_stored: 0,
             execute_time: std::time::Duration::ZERO,
             slice_end: None,
@@ -1487,6 +1706,13 @@ impl ForkDb {
             state_signatures: 0,
             light_verify: None,
             confirm_verify: None,
+            block_data_verify: None,
+            block_data_checks: std::cell::Cell::new(0),
+            block_data_checks_put_off: 0,
+            block_data_unsettled: Vec::new(),
+            verified_block_data: BTreeSet::new(),
+            block_data_replaced: 0,
+            block_data_removed: 0,
             awaiting_finality: None,
             awaiting_reveal: None,
             delta_reveals_recorded: 0,
@@ -1698,9 +1924,44 @@ impl ForkDb {
             if self.catch_up && self.follows && link_suffices(prev, &info) && of_the_past(&info) {
                 // not settled
             } else {
-                validate_block_signature(&self.system_context, prev, &info, &block.signature)?;
-                self.signatures_verified += 1;
-                self.signature_settled.insert(id);
+                let checked = store_fault_at("signature-arrival")
+                    .and_then(|()| validate_block_signature(&self.system_context, prev, &info, &block.signature));
+                // A failure of the node's own under the check says
+                // nothing of the signature, as under a block's execution
+                // (`execute_fork`):
+                match checked {
+                    Ok(_) => {
+                        self.signatures_verified += 1;
+                        self.signature_settled.insert(id);
+                    }
+                    // The store failed, and not for lack of room: the
+                    // node stops (`ForkDb::store_failed`).
+                    Err(e @ Error::Storage(_)) => {
+                        self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                        return Err(e);
+                    }
+                    // The store had no room: the node is told so and
+                    // stops as it does for a block it had no room to
+                    // execute (`ForkDb::refused_for_space`). The block is
+                    // not kept and not rejected.
+                    Err(e @ Error::StorageFull(_)) => {
+                        self.refused_for_space = Some((id, e.to_string()));
+                        return Err(e);
+                    }
+                    // This node could not run the check (the engine, a
+                    // time-out, a deferral): the block is taken on its
+                    // hash link, as a block of the past is, and its
+                    // signature is checked before it is executed
+                    // (`settle_signatures`, `verify_path`, which leave a
+                    // block they cannot check for the same cause untaken
+                    // or let it come again). Its peer is not dropped.
+                    Err(e @ (Error::Engine(_) | Error::Timeout | Error::Deferred(_))) => {
+                        log::warn!(target: "block", "{text}: the signature could not be checked as the block arrived ({e}); it is checked before the block is executed");
+                        self.signature_checks_put_off += 1;
+                    }
+                    // The signature is not the producer's.
+                    Err(e @ Error::Other(_)) => return Err(e),
+                }
             }
         }
         // (C++: the block is in `blocks` from here on, also if making the
@@ -1738,6 +1999,13 @@ impl ForkDb {
         }
         self.blocks.remove(id);
         self.signature_settled.remove(id);
+        // (The row under its id goes with it, as in `gc`; never the row
+        // of a block of the node's chain.)
+        if self.verified_block_data.remove(id) || self.get_block_id(get_block_num(id)).map_or(true, |on_chain| on_chain != *id) {
+            if let Err(e) = self.remove_block_data(id) {
+                log::warn!(target: "chain", "the consensus data stored under block {} {} was not removed: {e}", get_block_num(id), id_text(id));
+            }
+        }
     }
 
     /// Rust only (catch-up): [`ForkDb::erase`] for a block that other
@@ -2189,6 +2457,7 @@ impl ForkDb {
                     // executed: `execute_fork`.)
                     self.head = self.slice_end.take().unwrap_or(new_head);
                     debug_assert!(self.head_state().revision.is_some());
+                    self.forget_untaken_the_head_passed();
                     self.commit_what_the_run_asked_for()?;
                     Ok(true)
                 } else {
@@ -2319,6 +2588,8 @@ impl ForkDb {
         };
         let started = std::time::Instant::now();
         let result: Result<BlockHeaderState> = match &self.test_executor {
+            _ if self.execute_block_fails.is_some() => Err(self.execute_block_fails.clone().expect("checked")),
+            _ if store_fault_at("execute").is_err() => Err(Error::Storage("test fault: the store fails at execute".to_string())),
             Some(executor) => executor(&prev_state, &stored.block).map(|revision| {
                 let mut state = state.clone();
                 // (a state a test made, of this block from here on: the
@@ -2367,6 +2638,12 @@ impl ForkDb {
                 }
                 self.states.get_mut(id).expect("state").revision = executed.revision.clone();
                 self.blocks_executed += 1;
+                if self.untaken.as_ref().is_some_and(|untaken| untaken.id == *id) {
+                    let untaken = self.untaken.take().expect("checked");
+                    log::info!(target: "block",
+                        "{text}: executed, after {} attempts failed in {} s. The last error was: {}",
+                        untaken.attempts, crate::clock::now().saturating_duration_since(untaken.first).as_secs(), untaken.error);
+                }
                 self.execute_time += started.elapsed();
                 if !store_revision && self.test_executor.is_none() {
                     // A block with a scheduled snapshot is kept after
@@ -2410,17 +2687,31 @@ impl ForkDb {
                 Ok(Executed::Accepted)
             }
             Err(e) => {
-                log::warn!(target: "block", "{text}: {e}");
                 // The error is this block's own (`BlockFailure::error`, or
-                // the test executor's), and whether the store had no room
-                // is its type: not a flag of the store, which a refused
+                // the test executor's), and what it says of the block is
+                // its type: not a flag of the store, which a refused
                 // write of anything else on any thread would set, and not
-                // its text, which a service can make.
-                if e.is_storage_full() {
-                    return Ok(Executed::NoRoom(e));
+                // its text, which a service can make. Every kind of the
+                // node's own failures (`index_threads::is_node_failure`,
+                // the closed list) is kept apart from a block's failure:
+                // such an error says nothing of the block.
+                match e {
+                    Error::StorageFull(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        Ok(Executed::NoRoom(e))
+                    }
+                    Error::Storage(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        Ok(Executed::StoreFailed(e))
+                    }
+                    // (logged where it is counted: `note_untaken`)
+                    Error::Engine(_) | Error::Timeout | Error::Deferred(_) => Ok(Executed::Untaken(e)),
+                    Error::Other(_) => {
+                        log::warn!(target: "block", "{text}: {e}");
+                        self.last_rejected = Some((*id, e.to_string()));
+                        Ok(Executed::Invalid)
+                    }
                 }
-                self.last_rejected = Some((*id, e.to_string()));
-                Ok(Executed::Invalid)
             }
         }
     }
@@ -2472,11 +2763,16 @@ impl ForkDb {
                     stood_for.push(id);
                 } else {
                     let signature = &self.blocks[&id].block.signature;
-                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                    if let Err(e) = store_fault_at("signature-path")
+                        .and_then(|()| validate_block_signature(&self.system_context, prev, &state.info, signature))
+                    {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, &id));
                         // What was to be stood for by this block or what
                         // follows it is not settled.
-                        if !e.is_storage_full() {
+                        // (Only a failure of the block's own is a
+                        // rejection: the caller keeps the node's own
+                        // failures apart, as for an execution.)
+                        if matches!(e, Error::Other(_)) {
                             self.last_rejected = Some((id, e.to_string()));
                         }
                         return Some((num, id, e));
@@ -2509,11 +2805,21 @@ impl ForkDb {
     /// is stood for by a settled block that builds on it if neither
     /// changes the consensus; every other block is verified. A block whose
     /// signature does not verify is erased with the blocks of `ids` that
-    /// build on it. Returns the blocks that are settled, in order.
-    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> Vec<Checksum256> {
+    /// build on it.
+    ///
+    /// A block whose check this node could not run (the engine, a
+    /// timeout, work put off) is neither: it stays as it is, not settled,
+    /// and is the block this node could not take ([`Untaken`]), tried
+    /// again on that schedule, here and where a path is executed
+    /// ([`ForkDb::verify_path`]). Returns the blocks that are settled, in
+    /// order, up to the first such block, and then that block and what
+    /// came after it, which the caller gives again: what a header asks
+    /// for is done in the order the blocks came.
+    pub fn settle_signatures(&mut self, ids: &[Checksum256]) -> (Vec<Checksum256>, Vec<Checksum256>) {
         // Blocks that a settled block builds on without changing anything.
         let mut stood_for_by_a_child: BTreeSet<Checksum256> = BTreeSet::new();
         let mut bad: BTreeSet<Checksum256> = BTreeSet::new();
+        let mut put_off: BTreeSet<Checksum256> = BTreeSet::new();
         for id in ids.iter().rev() {
             let Some(state) = self.states.get(id) else { continue };
             let previous = state.info.header.previous;
@@ -2523,17 +2829,37 @@ impl ForkDb {
                 if quiet && stood_for_by_a_child.contains(id) {
                     log::debug!(target: "block", "{}: the producer's signature is not verified: the settled block that builds on it stands for it", block_text(&state.info.header, id));
                     self.signatures_by_link += 1;
+                } else if self.untaken_waits(id, id) {
+                    // (too soon after the last attempt)
+                    put_off.insert(*id);
+                    continue;
                 } else {
                     let signature = &self.blocks[id].block.signature;
-                    if let Err(e) = validate_block_signature(&self.system_context, prev, &state.info, signature) {
+                    if let Err(e) = store_fault_at("signature-settle")
+                        .and_then(|()| validate_block_signature(&self.system_context, prev, &state.info, signature))
+                    {
                         log::warn!(target: "block", "{}: {e}", block_text(&state.info.header, id));
-                        if e.is_storage_full() {
+                        match &e {
                             // Not a bad signature: the block goes (it is
                             // not marked, and comes again from a peer) and
                             // the node is told that it has no room.
-                            self.refused_for_space = Some((*id, e.to_string()));
-                        } else {
-                            self.last_rejected = Some((*id, e.to_string()));
+                            Error::StorageFull(_) => self.refused_for_space = Some((*id, e.to_string())),
+                            // The same for a store that failed otherwise:
+                            // the node stops.
+                            Error::Storage(_) => {
+                                let text = block_text(&state.info.header, id);
+                                self.store_failed = Some((format!("{text}: its signature was not checked"), e.to_string()));
+                            }
+                            // This node could not run the check: the block
+                            // stays, not settled, and is tried again as a
+                            // block that could not be executed is.
+                            Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {
+                                self.signature_checks_put_off += 1;
+                                self.note_untaken(id, id, e);
+                                put_off.insert(*id);
+                                continue;
+                            }
+                            Error::Other(_) => self.last_rejected = Some((*id, e.to_string())),
                         }
                         bad.insert(*id);
                         continue;
@@ -2569,8 +2895,12 @@ impl ForkDb {
                 self.erase(id);
             }
         }
-        let settled: Vec<Checksum256> = ids.iter().filter(|id| !bad.contains(*id) && self.states.contains_key(*id)).copied().collect();
-        settled
+        let mut left: Vec<Checksum256> = ids.iter().filter(|id| !bad.contains(*id) && self.states.contains_key(*id)).copied().collect();
+        let again = match left.iter().position(|id| put_off.contains(id)) {
+            Some(at) => left.split_off(at),
+            None => Vec::new(),
+        };
+        (left, again)
     }
 
     // TODO (C++): run this in a separate thread and make it interruptable
@@ -2606,11 +2936,23 @@ impl ForkDb {
             return Ok(true);
         };
         debug_assert!(self.states[&prev].revision.is_some());
-        let path: Vec<(BlockNum, Checksum256)> = self
+        let mut path: Vec<(BlockNum, Checksum256)> = self
             .by_blocknum_index
             .range(from + 1..)
             .map(|(num, id)| (*num, *id))
             .collect();
+        // The end of the path: a block this node could not execute is
+        // tried again when the path has grown ([`Untaken`]).
+        let target = path.last().map_or(prev, |(_, id)| *id);
+        // The path ends before a block this node could not run and that
+        // it is too soon to try again: `cut` is that block's number. What
+        // is before it is executed as always, and the call ends with the
+        // head there, as the end of a slice does.
+        let mut cut: Option<BlockNum> = None;
+        if let Some(at) = path.iter().position(|(_, id)| self.untaken_waits(id, &target)) {
+            cut = Some(path[at].0);
+            path.truncate(at);
+        }
         // The last block of the path that is irreversible by the path's own
         // last header. Catch-up is for a run of them, not for the one block
         // a node at the head executes.
@@ -2637,14 +2979,32 @@ impl ForkDb {
         let last_moving = if moving >= CATCH_UP_MIN { irreversible } else { 0 };
         // Signatures (catch-up): settled for the whole path before any of
         // it is executed.
-        if let Some((num, id, error)) = self.verify_path(&prev, &path) {
-            self.by_blocknum_index.split_off(&num);
-            if error.is_storage_full() {
-                // (nothing of the path was executed: the head is as it was)
-                return Err(self.no_room(&id, error));
+        while let Some((num, id, error)) = self.verify_path(&prev, &path) {
+            // (nothing of the path was executed: the head is as it was)
+            match error {
+                Error::StorageFull(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    return Err(self.no_room(&id, error));
+                }
+                Error::Storage(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    return Err(self.store_failed_under(&id, "its signature was not checked", error));
+                }
+                // This node could not run the check: the block is left
+                // as an execution that failed so leaves it, and the path
+                // before it is settled without it.
+                Error::Engine(_) | Error::Timeout | Error::Deferred(_) => {
+                    self.note_untaken(&id, &target, error);
+                    let at = path.iter().position(|(_, on_path)| *on_path == id).expect("a block of the path");
+                    cut = Some(num);
+                    path.truncate(at);
+                }
+                Error::Other(_) => {
+                    self.by_blocknum_index.split_off(&num);
+                    self.blacklist_subtree(&id);
+                    return Ok(false);
+                }
             }
-            self.blacklist_subtree(&id);
-            return Ok(false);
         }
         let mut events: Vec<(Checksum256, Vec<crate::block_context::EmittedEvent>)> = Vec::new();
         let run = self.catch_up && self.test_executor.is_none() && path.len() > 1;
@@ -2671,6 +3031,34 @@ impl ForkDb {
             self.stream_executed = store && prev_published;
             match self.execute_block(&prev, &id, on_accept_block, store)? {
                 Executed::Accepted => {}
+                // The store failed under the block's own execution, and
+                // not for lack of room: as for no room, the block is not
+                // marked and no other fork is tried; the typed error goes
+                // back to the node, which stops (psinode `run.rs`).
+                Executed::StoreFailed(error) => {
+                    self.by_blocknum_index.split_off(&num);
+                    self.head = prev;
+                    if !prev_published {
+                        let _ = self.publish_unstored(&prev, &mut events);
+                    }
+                    return Err(self.store_failed_under(&id, "not executed", error));
+                }
+                // This node could not run the block, for a cause that is
+                // neither the block's nor the store's: the block is left
+                // as it is (not invalid, not rejected, no other fork
+                // tried) and the call ends with the head on the block
+                // before, as the end of a slice does. The node goes on;
+                // the block is tried again later ([`Untaken`]).
+                Executed::Untaken(error) => {
+                    if !prev_published {
+                        self.publish_unstored(&prev, &mut events)?;
+                    }
+                    self.by_blocknum_index.split_off(&num);
+                    self.note_untaken(&id, &target, error);
+                    self.executing = None;
+                    self.slice_end = Some(prev);
+                    return Ok(true);
+                }
                 // A block whose own execution the store refused for lack
                 // of room is not known to be a bad block: it is not marked
                 // invalid and no other fork is tried; the typed error goes
@@ -2729,7 +3117,26 @@ impl ForkDb {
             prev = id;
             prev_published = store;
         }
+        if let Some(num) = cut {
+            // The path was ended before a block that waits to be tried
+            // again: the head is the block before it.
+            if !prev_published {
+                self.publish_unstored(&prev, &mut events)?;
+            }
+            self.by_blocknum_index.split_off(&num);
+            self.executing = None;
+            self.slice_end = Some(prev);
+        }
         Ok(true)
+    }
+
+    /// The end of a call that met a block the store failed under (not for
+    /// lack of room): what failed is remembered ([`ForkDb::store_failed`])
+    /// and the error that goes back is typed ([`Error::Storage`]).
+    fn store_failed_under(&mut self, id: &Checksum256, what: &str, error: Error) -> ForkError {
+        let text = block_text(&self.states[id].info.header, id);
+        self.store_failed = Some((format!("{text}: {what}"), error.to_string()));
+        ForkError::Other(Error::Storage(format!("{text}: {what}, the store failed: {error}")))
     }
 
     /// The end of a call that met a block the store had no room for: the
@@ -2748,6 +3155,112 @@ impl ForkDb {
     /// stops.
     pub fn refused_for_space(&self) -> Option<&(Checksum256, String)> {
         self.refused_for_space.as_ref()
+    }
+
+    /// What the store last failed under (not for lack of room), and the
+    /// store's text. A received block it failed under is not invalid and
+    /// is not skipped: a node with a bad disk stops.
+    pub fn store_failed(&self) -> Option<&(String, String)> {
+        self.store_failed.as_ref()
+    }
+
+    /// The block this node could not execute for a cause of its own, while
+    /// the fork database still holds it as a block that is not invalid
+    /// and the head is below its height. (A head at its height or above
+    /// is on another branch, the block not being executed: the node is
+    /// not waiting for it any more, and nothing of it is reported. That
+    /// covers a block the irreversible chain leaves out: the last
+    /// irreversible block is never above the head.)
+    pub fn untaken(&self) -> Option<&Untaken> {
+        self.untaken.as_ref().filter(|untaken| {
+            self.head_state().block_num() < untaken.block_num
+                && self.states.get(&untaken.id).is_some_and(|state| !state.invalid && state.revision.is_none())
+        })
+    }
+
+    /// The head has moved: a block this node could not execute that the
+    /// head has passed on another branch is forgotten, with one line. If
+    /// its branch becomes the best again it is executed as any block is,
+    /// and a failure then is a new one.
+    fn forget_untaken_the_head_passed(&mut self) {
+        let head = self.head_state().block_num();
+        if let Some(untaken) = self.untaken.take_if(|untaken| head >= untaken.block_num) {
+            log::info!(target: "block",
+                "block {} {}: not executed by this node ({} attempts failed; the last error was: {}); the head is block {head} on another branch, and the block is not waited for any more",
+                untaken.block_num, id_text(&untaken.id), untaken.attempts, untaken.error);
+        }
+    }
+
+    /// When `async_switch_fork` is to be called for [`ForkDb::untaken`]
+    /// whether or not anything else asks for it.
+    pub fn untaken_retry_at(&self) -> Option<std::time::Instant> {
+        self.untaken().map(|untaken| untaken.retry_at)
+    }
+
+    /// The caller has called `async_switch_fork` because
+    /// [`ForkDb::untaken_retry_at`] had passed. If that made no attempt
+    /// (the block is not on the best chain now), the next call is a wait
+    /// away: the time that has passed is never asked for again.
+    pub fn untaken_retry_done(&mut self) {
+        let now = crate::clock::now();
+        if let Some(untaken) = &mut self.untaken {
+            if untaken.retry_at <= now {
+                untaken.retry_at = now + untaken.wait;
+            }
+        }
+    }
+
+    /// Whether `id` is the block this node could not execute and it is
+    /// too soon to try it again for the path that ends in `target`.
+    fn untaken_waits(&self, id: &Checksum256, target: &Checksum256) -> bool {
+        let now = crate::clock::now();
+        self.untaken.as_ref().is_some_and(|untaken| {
+            untaken.id == *id
+                && now < untaken.retry_at
+                && !(untaken.target != *target && now >= untaken.last_attempt + Untaken::FIRST_WAIT)
+        })
+    }
+
+    /// Counts a failed attempt to execute `id`, and logs it at the first
+    /// and then at lengthening intervals.
+    fn note_untaken(&mut self, id: &Checksum256, target: &Checksum256, error: Error) {
+        let now = crate::clock::now();
+        let state = &self.states[id];
+        let text = block_text(&state.info.header, id);
+        let block_num = state.block_num();
+        match &mut self.untaken {
+            Some(untaken) if untaken.id == *id => {
+                untaken.error = error.to_string();
+                untaken.attempts += 1;
+                untaken.last_attempt = now;
+                untaken.target = *target;
+                if now >= untaken.retry_at {
+                    untaken.logged += 1;
+                    untaken.wait = (untaken.wait * 2).min(Untaken::LONGEST_WAIT);
+                    untaken.retry_at = now + untaken.wait;
+                    log::error!(target: "block",
+                        "{text}: not executed, this node could not run it: {error} ({} attempts failed in {} s; the block is not invalid and is tried again)",
+                        untaken.attempts, now.saturating_duration_since(untaken.first).as_secs());
+                }
+            }
+            _ => {
+                log::error!(target: "block",
+                    "{text}: not executed, this node could not run it: {error}. The block is not invalid; it is tried again when a block that builds on it arrives and at lengthening intervals");
+                self.untaken = Some(Untaken {
+                    id: *id,
+                    block_num,
+                    error: error.to_string(),
+                    since: crate::clock::system_now(),
+                    attempts: 1,
+                    logged: 1,
+                    first: now,
+                    last_attempt: now,
+                    wait: Untaken::FIRST_WAIT,
+                    retry_at: now + Untaken::FIRST_WAIT,
+                    target: *target,
+                });
+            }
+        }
     }
 
     /// Block `head` has just been published as the head: what its
@@ -2870,20 +3383,18 @@ impl ForkDb {
         if result {
             log::debug!(target: "chain", "Committing block {new_commit_index}");
         }
+        if result {
+            self.settle_block_data_left()?;
+        }
         for i in self.commit_index..new_commit_index {
             let id = self.get_block_id(i)?;
             let Some(state) = self.states.get(&id).cloned() else {
                 return Err(Error::msg(format!("the state of block {i} is missing")).into());
             };
-            // A block that needs proof of irreversibility is not necessarily
-            // committed itself.
-            if state.needs_irreversible_signature() && self.get_block_data(&id)?.is_none() {
-                if let Some(block) = self.blocks.get(&id) {
-                    if let Some(aux) = block.block.auxConsensusData.clone() {
-                        self.set_block_data(&id, aux)?;
-                    }
-                }
-            }
+            // The block's stored consensus data is settled (for the
+            // block that was irreversible already it was, when it became
+            // so, below: a row that stands is not checked again).
+            self.settle_block_data(&state)?;
             // (What committing costs is part of what a block costs: a
             // block with a scheduled snapshot has its state checksum
             // computed here. The node sizes its runs by this.)
@@ -2900,6 +3411,14 @@ impl ForkDb {
             let Some(state) = self.states.get(&id).cloned() else {
                 continue;
             };
+            // The row of the block that becomes irreversible now is
+            // settled before the block's record is written: a record
+            // has a confirm only from a row that passed the check
+            // (`record_irreversible`). (The blocks before it were
+            // settled above.)
+            if i == new_commit_index {
+                self.settle_block_data(&state)?;
+            }
             let recorded = self.record_irreversible(&state).and_then(|()| {
                 if i == new_commit_index {
                     self.prune_confirms(&state).map(|_| ())
@@ -2912,6 +3431,13 @@ impl ForkDb {
                 self.light_record_errors += 1;
                 self.last_light_record_error = Some(e.to_string());
             }
+        }
+        if result {
+            // (Blocks below the irreversible one, and blocks of forks
+            // that were left behind. The mark of the irreversible block
+            // itself stays: its row is looked at once more at the next
+            // commit, and stands.)
+            self.verified_block_data.retain(|id| get_block_num(id) >= new_commit_index);
         }
         // ensure that only descendants of the committed block
         // are considered when searching for the best block.
@@ -2987,6 +3513,188 @@ impl ForkDb {
         Ok(())
     }
 
+    /// The check a row of consensus data stored under a block's id is
+    /// held to (`psinode::snapshot::verify_block_data_of`): exactly a
+    /// `BlockConfirm`; of a block from the row's block's `commitNum` to
+    /// the row's block; signed by the producers, and the next producers,
+    /// of the row's block's own state, over the id of the block of that
+    /// number in the row's block's own ancestry. Under CFT no data passes.
+    pub fn set_block_data_verify(&mut self, verify: BlockDataVerifyFn) {
+        self.block_data_verify = Some(verify);
+    }
+
+    /// Holds `data`, as the row of the block of `state`, to the check.
+    /// `None`: no check is installed (a fork database without a node),
+    /// and rows are left as they are. A row FAILS only where the check
+    /// answers no ([`Error::Other`]); where this node could not run the
+    /// check the answer is [`RowCheck::NotRun`], and a failure of the
+    /// store is an error, with the node told to stop
+    /// ([`ForkDb::block_data_not_checked`]).
+    fn check_block_data(&mut self, state: &BlockHeaderState, data: &[u8]) -> Result<Option<RowCheck>> {
+        let Some(verify) = self.block_data_verify else {
+            return Ok(None);
+        };
+        self.block_data_checks.set(self.block_data_checks.get() + 1);
+        match block_data_fault::take().and_then(|()| verify(self, state, data)) {
+            Ok(_) => Ok(Some(RowCheck::Holds)),
+            Err(Error::Other(_)) => Ok(Some(RowCheck::Fails)),
+            Err(e) => {
+                self.block_data_not_checked(state, "its stored consensus data was not checked", e)?;
+                Ok(Some(RowCheck::NotRun))
+            }
+        }
+    }
+
+    /// A check of the consensus data of the block of `state` ended with
+    /// `error`, which is a failure of this node's own and no answer about
+    /// the data: the engine, a timeout or work put off is logged and
+    /// counted, and the caller leaves the data as not checked; a failure
+    /// of the store is returned, with the node told to stop as it stops
+    /// for any failure of its store.
+    pub fn block_data_not_checked(&mut self, state: &BlockHeaderState, what: &str, error: Error) -> Result<()> {
+        let text = block_text(&state.info.header, state.block_id());
+        match error {
+            Error::Storage(_) => {
+                self.store_failed = Some((format!("{text}: {what}"), error.to_string()));
+                Err(error)
+            }
+            Error::StorageFull(_) => {
+                self.refused_for_space = Some((*state.block_id(), error.to_string()));
+                Err(error)
+            }
+            error => {
+                log::warn!(target: "chain", "{text}: {what}, this node could not run the check: {error}");
+                self.block_data_checks_put_off += 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_block_data(&mut self, id: &Checksum256) -> Result<()> {
+        self.system_context.shared_database.kv_remove_subjective(
+            &self.writer,
+            nt::BlockDataRow::DB,
+            &psio::to_key(&nt::block_data_key(id)),
+        )?;
+        Ok(())
+    }
+
+    /// Stores, under the id of a block, consensus data this node has
+    /// verified for it: its own count of the block's commits, or data a
+    /// block carried that passed the check as it came. It replaces any
+    /// row. Two verified confirms of one block are rarely the same bytes
+    /// (each holds the commits its maker counted), so a row that differs
+    /// is nothing to report; one that does not pass the check is.
+    pub fn set_verified_block_data(&mut self, id: &Checksum256, data: Vec<u8>) -> Result<()> {
+        if !self.verified_block_data.contains(id) {
+            if let (Some(old), Some(state)) = (self.get_block_data(id)?, self.states.get(id).cloned()) {
+                if old != data && matches!(self.check_block_data(&state, &old)?, Some(RowCheck::Fails)) {
+                    log::warn!(target: "chain", "the stored consensus data of block {} was not what this node verified; replaced", state.block_num());
+                    self.block_data_replaced += 1;
+                }
+            }
+        }
+        self.set_block_data(id, data)?;
+        // (The irreversible block's own row is looked at once more, at
+        // the next commit: its mark is kept until then.)
+        if get_block_num(id) >= self.commit_index {
+            self.verified_block_data.insert(*id);
+        }
+        Ok(())
+    }
+
+    /// A block becomes irreversible ([`ForkDb::commit`]). If the node
+    /// wrote the row under its id from data it verified in this run, the
+    /// row stands and is not checked. Any other row (one from before a
+    /// restart, one that anything else put there) is held to the check:
+    /// if it passes it is from then on a row the node verified; if the
+    /// check answers no it is removed; if the node could not run the
+    /// check it is left as it is, not as a row the node verified, and is
+    /// checked again at the next commit. Then, for a block that ends a
+    /// change of the producers and has no row, the data the block came
+    /// with is stored if it passes.
+    ///
+    /// Called for a block more than once (when it becomes irreversible,
+    /// before its light record is written; and at the commit after): a
+    /// row that stands is not checked again.
+    fn settle_block_data(&mut self, state: &BlockHeaderState) -> Result<()> {
+        let id = *state.block_id();
+        if !self.verified_block_data.contains(&id) {
+            if let Some(row) = self.get_block_data(&id)? {
+                match self.check_block_data(state, &row)? {
+                    Some(RowCheck::Holds) | None => {
+                        self.verified_block_data.insert(id);
+                    }
+                    Some(RowCheck::Fails) => {
+                        log::warn!(target: "chain", "the stored consensus data of block {} does not verify; removed", state.block_num());
+                        self.block_data_removed += 1;
+                        self.remove_block_data(&id)?;
+                    }
+                    Some(RowCheck::NotRun) => {
+                        if !self.block_data_unsettled.iter().any(|waiting| *waiting.block_id() == id) {
+                            self.block_data_unsettled.push(state.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // A block that needs proof of irreversibility is not necessarily
+        // committed itself.
+        if state.needs_irreversible_signature() && self.get_block_data(&id)?.is_none() {
+            if let Some(aux) = self.blocks.get(&id).and_then(|block| block.block.auxConsensusData.clone()) {
+                if matches!(self.check_block_data(state, &aux)?, Some(RowCheck::Holds) | None) {
+                    self.set_block_data(&id, aux)?;
+                    self.verified_block_data.insert(id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows the node could not check when their blocks became
+    /// irreversible are checked now ([`ForkDb::settle_block_data`]); one
+    /// that passes gives its block's light record its confirm.
+    fn settle_block_data_left(&mut self) -> Result<()> {
+        for state in std::mem::take(&mut self.block_data_unsettled) {
+            let id = *state.block_id();
+            self.settle_block_data(&state)?;
+            if self.verified_block_data.contains(&id) {
+                if let Some(row) = self.get_block_data(&id)? {
+                    self.record_late_confirm(&id, &row)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// At start, once the check is installed: the blocks after the
+    /// irreversible one were read with the row under their id as their
+    /// data, and are sent from that copy. A row that does not pass the
+    /// check is removed and the block is held without it.
+    pub fn check_block_data_at_start(&mut self) -> Result<()> {
+        let above: Vec<BlockHeaderState> =
+            self.states.values().filter(|state| state.block_num() > self.commit_index).cloned().collect();
+        for state in above {
+            let id = *state.block_id();
+            let Some(row) = self.get_block_data(&id)? else { continue };
+            // (a row the node could not check now stays, and is checked
+            // when its block becomes irreversible)
+            if matches!(self.check_block_data(&state, &row)?, Some(RowCheck::Fails)) {
+                log::warn!(target: "chain", "the stored consensus data of block {} does not verify; removed", state.block_num());
+                self.block_data_removed += 1;
+                self.remove_block_data(&id)?;
+                if let Some(stored) = self.blocks.get(&id) {
+                    if stored.block.auxConsensusData.as_ref() == Some(&row) {
+                        let mut block = (*stored.block).clone();
+                        block.auxConsensusData = None;
+                        self.blocks.insert(id, StoredBlock::from_block(block));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_block_data(&mut self, id: &Checksum256, data: Vec<u8>) -> Result<()> {
         let row = nt::BlockDataRow {
             blockId: *id,
@@ -3039,6 +3747,14 @@ impl ForkDb {
             };
             if let Some(msg) = msg {
                 log::debug!(target: "block", "block {} {}: GC {msg}", block_num, id_text(&id));
+                // A block that never became irreversible takes the row
+                // under its id with it: the row of a block is of a block
+                // the node holds or of a block of its chain, never of a
+                // fork that died (gofractally/psibase#2469).
+                if msg == "forked block" || self.get_block_id(block_num).is_ok_and(|on_chain| on_chain != id) {
+                    self.remove_block_data(&id)?;
+                    self.verified_block_data.remove(&id);
+                }
                 removed.push(id);
                 self.unstored.remove(&id);
                 self.signature_settled.remove(&id);
@@ -3826,10 +4542,30 @@ impl ForkDb {
         term: psibase::TermNum,
         irreversible: BlockNum,
     ) -> Result<()> {
+        let result = self.start_block_now(time, producer, term, irreversible);
+        // The store failed under the start of the block, and not for
+        // lack of room: a node with a bad disk stops, a leader that
+        // starts a block as one that finishes it
+        // ([`ForkDb::store_failed`]). Every other failure is the
+        // caller's to try again.
+        if let Err(e @ Error::Storage(_)) = &result {
+            self.store_failed = Some((format!("block {}: not started", self.head_state().block_num() + 1), e.to_string()));
+        }
+        result
+    }
+
+    fn start_block_now(
+        &mut self,
+        time: psibase::BlockTime,
+        producer: AccountNumber,
+        term: psibase::TermNum,
+        irreversible: BlockNum,
+    ) -> Result<()> {
         debug_assert!(self.block_context.is_none());
         if let Some(error) = &self.start_block_fails {
-            return Err(Error::msg(error.clone()));
+            return Err(error.clone());
         }
+        store_fault_at("start")?;
         let bc = BlockContext::new(
             &self.system_context,
             self.get_head_revision(),
@@ -3881,6 +4617,7 @@ impl ForkDb {
         }
         let finish_started = std::time::Instant::now();
         let result = (|| -> Result<BlockHeaderState> {
+            store_fault_at("produce")?;
             let head = self.head_state().clone();
             let producer = bc.current.borrow().header.producer;
             // If we're not a valid producer for the next block, then
@@ -3950,6 +4687,7 @@ impl ForkDb {
             self.by_blocknum_index.insert(state.block_num(), id);
             self.states.insert(id, state.clone());
             self.head = id;
+            self.forget_untaken_the_head_passed();
             self.release_block_hold(&id);
             let proof = {
                 let db = Database::new(self.system_context.shared_database.clone(), revision);
@@ -3983,6 +4721,13 @@ impl ForkDb {
             Ok(state) => Some(state),
             Err(e) => {
                 log::error!(target: "chain", "{e}");
+                // The store failed under the block (on the chain thread
+                // or under an index thread's write), and not for lack of
+                // room: a node with a bad disk stops, a producer as a
+                // node that follows.
+                if matches!(e, Error::Storage(_)) {
+                    self.store_failed = Some((format!("block {}: not produced", self.head_state().block_num() + 1), e.to_string()));
+                }
                 None
             }
         }
@@ -4001,6 +4746,24 @@ impl ForkDb {
             self.blocks.insert(*id, StoredBlock::from_block(block));
         }
         self.keep_block_proof(id)
+    }
+
+    /// The block the node holds is held, and sent on, without the
+    /// consensus data it came with: the block's and the signature's bytes
+    /// as they came (`psibase::packed_signed_block_without_data`).
+    pub fn drop_block_data(&mut self, id: &Checksum256) -> Result<()> {
+        let Some(stored) = self.blocks.get(id) else {
+            return Ok(());
+        };
+        if stored.block.auxConsensusData.is_none() {
+            return Ok(());
+        }
+        let packed = psibase::packed_signed_block_without_data(&stored.packed).map_err(|e| Error::msg(format!("block: {e}")))?;
+        let mut block = (*stored.block).clone();
+        block.auxConsensusData = None;
+        let body_checked = stored.body_checked;
+        self.blocks.insert(*id, StoredBlock { packed: Rc::new(packed), block: Rc::new(block), body_checked });
+        Ok(())
     }
 
     /// Whether the node holds the block in memory, and if so whether with
@@ -4039,8 +4802,20 @@ impl ForkDb {
         let Some(aux) = self.blocks.get(id).and_then(|stored| stored.block.auxConsensusData.clone()) else {
             return Ok(());
         };
-        if self.get_block_data(id)?.is_none() {
-            self.set_block_data(id, aux)?;
+        // (the data the block came with was verified as it came: this
+        // is called for nothing else)
+        match self.get_block_data(id)? {
+            None => self.set_verified_block_data(id, aux)?,
+            Some(row) if row == aux => {
+                self.verified_block_data.insert(*id);
+            }
+            // Another row: left if it passes the check, replaced if not.
+            Some(row) => {
+                let state = self.states.get(id).cloned().expect("looked up above");
+                if !self.verified_block_data.contains(id) && matches!(self.check_block_data(&state, &row)?, Some(RowCheck::Fails)) {
+                    self.set_verified_block_data(id, aux)?;
+                }
+            }
         }
         Ok(())
     }

@@ -42,6 +42,372 @@ Included: all of `service` and `native`. Excluded: `writeOnly`, the event
 databases, every node-local row but the block data rows above (so: no
 keys, no node configuration, no usage counters, no consensus record).
 
+**Rows of 65: the rule of the format** (gofractally/psibase#2284; decided
+for both nodes). A file holds a row of `nativeSubjective` only if
+
+- its key is the key of the `BlockDataRow` of a block that the file's own
+  block log holds (`blockDataKey(id)`: the table, the index, the 32 bytes
+  of the block's id), and
+- its value is exactly a `BlockDataRow` of that id: it decodes as one with
+  nothing left over, its `blockId` is that id, and encoding it again gives
+  the same bytes.
+
+No signature covers database 65 (the signed checksum is of `service`,
+`native` and the events databases), and it holds what a node runs by its
+own word: the code of local services (`CodeRow`, `CodeByHashRow`), the run
+queue (`RunRow`), the host configuration, the environment. So the loader
+takes nothing else from a file, whoever signed its state: a file with any
+other row of 65 is refused whole with
+
+`the snapshot holds a row of the node's own database that is not the data of one of its blocks: key <the key, upper-case hex>`
+
+and nothing of it is kept (as for every refusal). The row is checked
+whether or not the node already has a row at that key. "A block the
+file's block log holds" is the block the log has at that number once the
+file's row is handled: the file's, or the one the node already had (the
+loader keeps the node's).
+
+What is done with a row that passes: it is stored, if the node has none
+at that key, only if its data is verified in step 5 below: as the
+`BlockConfirm` of the header that ends a consensus change (a failure
+refuses the file), or as a confirm of a block of a change that is
+pending. A row whose data is not verified is dropped (see "The consensus
+data of a header" below); it does not refuse the file.
+
+`psinode-rs-create-snapshot` writes only such rows (it always did: one
+per change, of a header it copied), and now fails rather than write a
+row of its node that is not exactly the data of that block.
+
+**The same rule for a snapshot that comes from a peer**
+(`psinode-native/src/fork_db_snapshot.rs`). What that door writes, and
+what covers each:
+
+| Database | From | Covered by |
+|---|---|---|
+| 0 `service`, 2 `native`, 17 to 19 `events1` to `events3` | the parts of the snapshot | the state checksum, which the producers signed; verified before the state becomes the head |
+| any other number in a part | | refused: `Wrong database in snapshot`. A part of 65 is refused with the text above and the key of its first row. Nothing of the transfer is kept and the peer is disconnected |
+| 3 `blockLog`, 4 `blockProof` | the headers that come before the parts: one row each | not the checksum. A header must carry the `consensusState` the headers before it lead to; the header that ends a change is verified by the producers' signatures (CFT: its signature; BFT: its `BlockConfirm`). The other headers, their signatures and whether they link to one another are not checked (as in the C++: `which_header_signatures_the_light_validator_checks`). The rows are written on the snapshot's state and are kept only if the snapshot is |
+| 65 `nativeSubjective` | the same headers | by construction, never a row the peer chose the key of: the `BlockDataRow` of a header that came with consensus data, under the key of that header's id (the rule above, with the headers as the block log), and the `ConsensusChangeRow` of a change the signatures verified. The data is kept only if it was verified (below). These rows are kept with the validator and **written only when the snapshot is verified**; a transfer that is refused leaves none (until gofractally/psibase#2284 they were written as each header came). After that: the `SnapshotRow` and the `LogTruncateRow` the node makes itself |
+| 96 to 99, the light records | derived from the same headers | written only when the snapshot is verified, as before |
+
+**Headers that are neighbours are a chain**
+([issue 2502](https://github.com/gofractally/psibase/issues/2502)). The
+block log and the block proofs are not under the checksum. What is given
+with a snapshot is not every block: a file made with `--blocks` has every
+block from the start of its log to the head; a file made without, and a
+transfer from a peer, have the blocks that start, commit and end each
+change of the producers and every block from the start of a change that
+is still pending (the capture's file: 2, 50, 52, 64, 66, 96, 98, with the
+head at 114); the proof of a join by deltas has those change headers and
+then every header from the revealing block to the one that proves it. A
+header names the block before it and nothing further back, so:
+
+- wherever two blocks that are given are neighbours (N and N + 1), the
+  id of N is the `previous` of N + 1;
+- a block given at the number just after one the receiver already has
+  (its block log, or the block the validator starts from) builds on
+  that one;
+- a block given at the number of the snapshot's block is that block, and
+  one given just before it is the block the snapshot's block builds on.
+
+A break refuses the file, or ends the transfer and the peer's
+connection, with
+
+`a header of the snapshot does not link to the block after it: block <N>`
+
+(N: the block the next one does not build on), and nothing is kept. No
+signature is checked for this. It holds a whole `--blocks` file and the
+run of a pending change to the snapshot's block, which the signed
+checksum covers (the head's id is in the state).
+
+What binds each header that is given, and what is **still open**:
+
+| Header | Bound by |
+|---|---|
+| a block with a neighbour given, up to the snapshot's block | the chain of ids above, if the run reaches the snapshot's block; otherwise only to its neighbours |
+| the end of a change, CFT | its id is signed by a producer of the outgoing set (verified) |
+| the block a BFT `BlockConfirm` names | its id is signed by both sets (verified) |
+| the end of a change, BFT | **not its id**: only that it carries the consensus state the headers lead to |
+| the start of a change | **not its id**: its `newConsensus` and its number, through the consensus state of the headers after it. Its other fields are free |
+| any other header of a sparse set (the commit block under CFT) | **not its id**: only its consensus state |
+
+So a made-up header at the start of a completed change, in a file made
+without `--blocks` or in a transfer from a peer, is still written to the
+block log if it announces the true producers at the true number; and
+under BFT so is a made-up end header. Closing that needs the sparse
+headers out of the block log or a proof of each (a question for both
+nodes; not built).
+
+**The consensus data of a header (its `BlockDataRow`) is kept only if it
+was verified** (both doors; decided for both nodes):
+
+| Header | Its data |
+|---|---|
+| the end of a change | verified as always (under BFT: a `BlockConfirm` of one of the blocks of the change, by the producers before and the producers after); if it fails, the file or the transfer is refused. Kept |
+| a header of a change that is pending when it is pushed and that does not end it: the block that announces the change, the block that is committed, and every block up to the snapshot's block of a snapshot taken inside the change (in a file: the snapshot's block too, whose header is the state's) | held to the same check; kept if it passes, dropped if not. A failure refuses nothing |
+| any other header | dropped |
+
+Under CFT no data is kept (the end of a change is proven by its
+signature). The second row is needed: a block a BFT producer makes
+carries the data of the block it commits, which after a snapshot is the
+snapshot's block; a node that joins inside the change that makes it a
+producer makes the block that ends the change, and without the confirm
+that block is refused by every node (`Missing irreversibility proof`).
+The row of the commit block of an ended change is kept under the same
+rule (it was a header of a pending change when it was pushed), whether
+or not its bytes are those the end carries: a node that counted the
+commits itself holds its own valid set. Data is dropped when its header
+is pushed, so nothing a peer sends is held unverified and what is held
+does not grow with the headers it sends. Tests:
+`tests/light_records.rs`,
+`a_joiner_inside_a_change_keeps_the_confirm_its_next_block_needs` (a
+peer) and
+`a_file_made_inside_a_change_gives_the_confirms_that_hold_and_no_other_data`
+(a file).
+
+The data that is kept also names a block in the header's own range:
+from the header's `commitNum` to the header's `blockNum`, the range the
+data of a block is held to as it arrives (`validate_aux_consensus_data`,
+`blockNum out of range`). Outside it the data is dropped, and for the
+header that ends a change the transfer or the file is refused as for
+any failed check of the end. (Until this the light path had no such
+check: a confirm of any block of the pending change passed.)
+
+**What a peer can make a node hold with headers**
+([issue 2503](https://github.com/gofractally/psibase/issues/2503)). A
+`BlockHeaderMessage` whose number is above the node's irreversible block
+puts the connection into the receiving of a snapshot from any state,
+unasked (as in the C++). What follows bounds what that costs:
+
+| rule | text | where |
+|---|---|---|
+| the block of a `BlockHeaderMessage` is its header and nothing else: `transactions` and `subjectiveData` the empty list, `proofHash` 32 zero bytes, `proofs`, `failedEvents` and `deltaCommits` absent (present and empty is refused too): packed, the block is exactly 48 bytes longer than its header. Both senders send exactly that (the Rust sender: `Block::header_only`, since it was written; `the_sender_sends_the_frames_the_cpp_sender_sent` compares its frames with the C++ sender's byte for byte) | `a header of a snapshot transfer carries a block's body`; the peer is dropped | `ForkDb::push_light_header`: a peer's headers and the headers of the proof of a join by deltas. Not the file loader: the rows of the block log of a file made with `--blocks` are whole blocks by the format |
+| what the receiver HOLDS for the headers pushed since the last end of a change that was VERIFIED (from the start of the transfer, before the first) is at most 32 MiB: for each header its packed header (`newConsensus` and `authCode` included), its signature, and its consensus data if that is kept; data that is dropped counts nothing. A verified end sets the count to zero. Headers at or below the block the validator starts from are skipped and not counted | `the headers of this snapshot transfer since the last verified change are more than a transfer may hold`; the peer is dropped | the same place (one validator for a transfer, one for a proof). Not the file loader: a file is the operator's, is read whole before anything is looked at, and has no peer to drop |
+| consensus data that did not pass its check is dropped as its header is pushed (above) | | all three doors |
+| a peer the node is receiving from (`ReceiveFastForward`, `ReceiveSnapshot`) that sends no header and no part for 30 s is dropped | `the snapshot transfer of this peer stopped` | `snapshot.rs`, `RECEIVE_IDLE` |
+
+What a validator holds for headers nothing has verified (the ids and the
+headers of a pending change, in memory; the block log and block proof
+rows of its own revision, which is no state of the node until a snapshot
+is verified) is what that count counts (and the 36 bytes of an id for
+each header of a pending change), so the 32 MiB bound it; when the peer
+is dropped the validator goes with it. One true case can pass the bound:
+finality that stood still inside a change of the producers, with the
+last signed snapshot's block inside that stretch. The sender gives every
+header from the one that announces the change to the snapshot's block,
+so with headers of some 160 bytes and a signature each that is on the
+order of a hundred thousand blocks without finality (the C++ side's
+sizes: about 70,000 at 16 MiB; fewer where confirms of many producers
+are kept). Every sender gives the same, so such a node cannot join by
+that snapshot and joins by the next one signed after the change ended.
+The 30 s are
+the RECEIVER's idle time: they run from when the handler of the peer's
+last header, part or verify message returned, the time the node spends
+in any handler of a message is not counted (the snapshot is applied
+inside the handler of the verify message, so applying it is never
+counted), and nothing runs once the snapshot is applied. Other messages
+of the peer do not start the time again. The node's sender waits for
+nothing between headers and parts (each is sent when the write of the
+one before completes), so the longest pause of a true transfer is one
+turn of the sender's thread. The one case that can exceed 30 s: a sender
+that is at that moment applying a snapshot or a join by deltas itself.
+The receiver then drops the peer and joins again later.
+
+A peer in those states is not sent blocks, and its hellos are ignored;
+a block it sends is taken as any block (it does not change the state of
+the connection). The states are each connection's own: no other peer's
+blocks, headers or parts wait for it, and a snapshot from another peer
+is applied while it sits there. Tests: `tests/snapshot.rs`,
+`headers_nobody_asked_for_are_bounded_and_leave_nothing` (10,000 headers
+with 1 MiB of data each, then silence; the same after a made-up
+announcement of a change; headers with a signature of 1 MiB; a header
+with a section of a body, with a hash of proofs, with an empty proofs
+section) and
+`a_true_transfer_with_pauses_under_the_limit_completes`.
+
+Open: headers of a pending change that nothing verifies are held up to
+that bound for as long as the peer keeps sending within the 30 s; and
+the node parses every header message a peer sends, whatever it then
+holds of it.
+
+**The consensus data stored under a block of the node's own chain**
+(the same issue). One check (`snapshot.rs`, `verify_block_data`; the
+sets are an argument): exactly a `BlockConfirm`; of a block from the
+`commitNum` of the row's block to the row's block; signed by the
+producers, and the next producers where a change is pending, over the
+id the node's chain has at the number the confirm names. For a row the
+sets are those of the ROW'S block's own state (a block that ends a
+change holds the set before as current and the set after as next, so
+the confirm of an earlier block that it came with passes). Under CFT no
+data passes.
+
+| when | what happens to the row under the block's id | text, counted in the status (`blockData`) |
+|---|---|---|
+| the node verified data for the block (its own count of the block's commits, `save_commit_data`; data a later block carried that passed the live check, `validate_aux_consensus_data`) | written, replacing any row (`ForkDb::set_verified_block_data`). A row that differed is nothing to report (two true confirms of one block are rarely the same bytes); a row that does not pass the check is | `the stored consensus data of block <N> was not what this node verified; replaced` (`replaced`) |
+| a block that ends a change arrives with data that passed the live check (`keep_block_proof`) | written where no row is; a row that is there stays if it passes the check and is replaced if not | the same |
+| a block becomes irreversible (`ForkDb::commit`, `settle_block_data`) and the node did not, in this run, write its row from data it verified (every block below the one a confirm names; one-producer BFT; CFT; any block after a restart) | the row is held to the check: kept if it passes, removed if not | `the stored consensus data of block <N> does not verify; removed` (`removed`) |
+| the same, a block that ends a change and has no row | the data the block came with is stored only if it passes the check (until now: whatever it came with) | |
+| start (`ForkDb::check_block_data_at_start`): the blocks after the irreversible one are read with their row as their data and are sent from that copy | a row that does not pass is removed and the block is held without it | `... does not verify; removed` |
+| any of these checks, and the node could not run it (the engine, a timeout, work put off: a failure of the node's own, `psinode-native/INDEX-THREADS.md`, the closed list) | the row is left as it is, NOT as a row the node verified: no light record takes its confirm, and it is checked again (a block that became irreversible with such a row: at the next commit; a block after the irreversible one: when it becomes irreversible). A failure of the store under the check stops the node as elsewhere (`block N ID: its stored consensus data was not checked`) | `block N ID: its stored consensus data was not checked, this node could not run the check: ...` (a warning; counted, `block_data_checks_put_off`) |
+| a block that never became irreversible is let go: a fork that died (`ForkDb::gc`), a block that is erased (`ForkDb::erase`: a block refused after it was held) | the row under its id is removed with it (gofractally/psibase#2469): a row is of a block the node holds or of a block of its chain | |
+
+The light record of a block's confirm (`record_irreversible`) is
+written only from a row that passed, by construction: the row of the
+block that becomes irreversible in a commit is settled in that commit,
+before the block's record is written, and the record takes a confirm
+only from a row that is marked as verified in this run (a row the node
+wrote from verified data, or one that passed the check when it was
+settled). A row the node could not check gives the record its confirm
+when it has passed.
+
+A row is checked once. Which rows the node verified is kept in memory
+only (no mark on a row), for the blocks at and after the irreversible
+one: the mark of the irreversible block itself stays until the next
+commit, where its row is looked at once more and stands (`commit`
+settles from the block that was irreversible to one below the new one,
+and then the new one before its record). In steady state, where each
+block comes with the confirm of the block before it, no stored row is
+held to the check at all: each was written from data that was verified
+as it came. After a restart every row is checked again when its block
+becomes irreversible. Rows of blocks at or below the block a snapshot or
+a join by deltas starts the node at never become irreversible here and
+are not looked at again (they were checked at that door). Tests:
+`tests/light_records.rs`,
+`a_row_that_does_not_verify_is_removed_when_its_block_becomes_irreversible`,
+`the_row_of_a_block_that_ends_a_change_is_kept`,
+`verified_data_replaces_the_row_and_reports_only_a_row_that_does_not_verify`,
+`a_row_the_node_verified_is_not_checked_again`,
+`the_row_of_the_block_that_becomes_irreversible_now_is_settled_before_its_record`,
+`a_row_the_node_could_not_check_is_left_and_checked_again`,
+`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data`,
+`the_row_of_a_block_on_a_fork_that_dies_goes_with_the_block`; and through
+the node's own count of a block's commits,
+`tests/consensus_sim/bft.rs`,
+`the_nodes_own_count_of_a_blocks_commits_replaces_the_row_and_reports_it`.
+The id of the block a confirm names is taken from the checked block's
+OWN ancestry (`snapshot.rs`, `ancestor_id`): the states the node holds
+are walked back from the block; where the walk falls off at or below the
+irreversible block, where every chain the node holds is the same, the id
+is the chain's at that number. If a state above the irreversible block
+were missing on the way the check fails (`the ancestry of block <N> is
+not held`), which is treated as data that does not hold; no block the
+node holds is like that (a block is taken only onto a state it holds).
+
+**The consensus data a block ARRIVES with**
+([issue 2504](https://github.com/gofractally/psibase/issues/2504);
+`bft.rs`, `validate_aux_consensus_data`, `on_accept_block_header`;
+`blocknet.rs`, `take_late_proof`). P is the set before a change, Q the
+set after; S the block that announces it; E the first block whose
+`commitNum` is at or past S (the END: the one block that needs data,
+unless its producer is the chain's only one). "Made-up": reads as a
+`BlockConfirm` in the range, the signatures do not hold. "Named held":
+the node holds the state of the block the data names.
+
+- **L1, the end block:** the data is held to the check above on
+  arrival, against E's OWN two sets, whether or not the named block is
+  held. Absent: `Missing irreversibility proof`. Failing: the block is
+  not taken from this peer (not kept, not marked invalid: the same block
+  with true data from another peer is taken) and the peer is dropped.
+- **L2, any other block:** first, before anything is unpacked, data over
+  1,048,576 bytes fails (`the consensus data of block <N> is larger than
+  a node sends on`); then it must be exactly a `BlockConfirm` of a block
+  from the carrier's `commitNum` to the carrier (both inclusive). If the
+  named block is held: no more signatures than its sets have producers
+  (`the consensus data of block <N> has more signatures than the
+  producers it is checked against`, before unpacking), and the
+  signatures hold against the NAMED block's sets. Data that fails any of
+  it is DROPPED: the block is taken, the copy the node holds and sends
+  on has no data (the block's and the signature's bytes as they came,
+  `psibase::packed_signed_block_without_data`), the peer is not dropped,
+  and a debug line says `the consensus data of block <N> does not verify
+  and is not used`. If the named block is not held: nothing is used,
+  nothing kept, and the block goes on with the data as it came.
+- **L3:** nothing is stored from data the node did not check.
+- Each failed check is counted against the connection; past 16 the peer
+  is dropped: `this peer sent consensus data that does not verify too
+  many times`. (Data that could not be checked is not counted.)
+
+| # | the block | its data | taken | peer dropped | stored | sent on |
+|---|---|---|---|---|---|---|
+| E1 | END | true, named held | yes | no | under E; under the named block, and irreversibility moves | with the data |
+| E2 | END | made-up, named held | no | yes | nothing | - |
+| E3 | END | made-up, named NOT held | no | yes | nothing | - |
+| E4 | END | true, named NOT held | yes | no | under E | with the data |
+| E5 | END | a true confirm outside E's `commitNum`..E | no (`blockNum out of range`) | yes | nothing | - |
+| E6 | END | absent | no (`Missing irreversibility proof`) | yes | nothing | - |
+| O1 | ordinary | true, named held | yes | no | under the NAMED block; irreversibility moves | with the data |
+| O2 | ordinary | made-up, named held | yes | no (counted) | nothing | WITHOUT the data |
+| O3 | ordinary | any, named NOT held, at most 1 MiB | yes | no | nothing | with the data as it came |
+| O4 | ordinary | not a `BlockConfirm`, out of the range, or over 1 MiB | yes | no (counted) | nothing | WITHOUT the data |
+| O5 | ordinary | absent | yes | no | nothing | without |
+| X1 | inside a change, `commitNum` before S | true confirm of a block before S (by P alone), named held | as O1 (checked against the NAMED block's sets) | | | |
+| X2 | after E, `commitNum` at or before E | true confirm of a block from S to E (by P and Q), named held | as O1 | | | |
+| X3, X4 | as X1, X2 | named NOT held | as O3 | | | |
+| B1, B2 | block 2 (its own set is no one's) | any or none | yes | no | nothing (the data is not looked at) | as it came |
+| S1 | one-producer BFT | true | yes | no | under the named block; irreversible by the header's `commitNum` either way | with the data |
+| S2 | the same | made-up | yes | no (counted) | nothing; irreversibility still moves by the header | without the data |
+| S3 | the same | absent | yes | no | nothing | |
+| F1 | through a node that let go of the named block, to one that holds it | true | first node: O3; second: O1, its irreversible block moves | | | |
+| F2 | the same | made-up | first node: O3; second: O2, does not drop the first | | | |
+| H1 | a block held without data comes again | true | as O1 for the held block | no | under the named block | the held copy now has the data |
+| H2 | the same | made-up | the held copy stays as it is | no (counted) | nothing | without |
+| H3 | a block held WITH data comes again | any | not looked at | no | nothing | the held copy as it is |
+
+Tests (`tests/light_records.rs`): E3 and E4,
+`the_data_of_an_end_block_is_checked_when_the_block_it_names_is_let_go`;
+an end block on a fork,
+`the_data_of_an_end_block_on_a_fork_names_a_block_of_its_fork`; O2, O4,
+the two sizes, H2 and the count,
+`an_ordinary_block_is_taken_without_data_that_does_not_hold`; S2,
+`a_one_producer_block_is_taken_without_data_that_does_not_hold`; F1 and
+F2, `data_a_relay_cannot_check_is_checked_by_the_node_that_can`. The
+rows are not a vector file: each is a state of a node and a block, not
+bytes in and a verdict out.
+
+**State deltas from a peer** (`psinode-native/src/state_delta.rs`,
+`state_deltas.rs`): a delta names a database by one of six numbers,
+`native`, `service` and `events0` to `events3`; a reader refuses any
+other, so no delta can name 65, the block log or the block proofs, and
+the node does not apply `events0`. The five it applies are under the
+state checksum the join ends with. The headers of the proof a join comes
+with go through the same light validator as a snapshot's: the rows of 65
+they give are written only when the proof holds.
+
+Vectors: `doc/consensus/vectors/snapshot-own-rows.json` (each case: the
+ids of the log, a key, a value, and whether the row is taken);
+`tests/snapshot_own_rows_vector.rs`. Two cases stand side by side: a
+byte after a row WITH a proof is one more byte of the proof (the proof
+is the row's last member and runs to its end), so the row is taken; a
+byte after a row WITHOUT a proof makes it no row, and it is refused.
+Whole files: `tests/snapshot.rs`,
+`a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks`.
+
+**The block that counts.** "One of its blocks" is read from the block
+log as it is once the file's rows of the log are handled, not from the
+file's bytes: a row of the log is written only where the directory has
+no block of that number, and the block the directory had stays. So when
+a file is loaded into a directory that has ANOTHER block at a number the
+file names, the directory's block is the one that counts, and the file's
+row for the data of its own block of that number is refused with the
+text above (the key being that of the file's block), the directory left
+as it was. The case, for both nodes to build the same
+(`tests/snapshot.rs`,
+`a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_number`):
+take a light file with one row of 65, the data of its block N; make a
+directory whose block log has, at N, the file's block N with its time
+one microsecond later (another id; a fork of the file's chain at N) and
+nothing else; load the file: refused, key = the key of the data of the
+FILE's block N; the directory still has its own block at N and no row of
+65. The same file into an empty directory is taken, with its row.
+
+The program that makes a file holds the node to the same rule
+(`create_snapshot.rs`, `write_block_data`): if the row under the key of
+the data of a block it gives is not that block's data it makes no file:
+`the node's own database has, under the key of a block's data, a row
+that is not the data of that block: key <KEY, upper-case hex>`
+(`tests/create_snapshot.rs`,
+`a_row_under_the_key_of_a_blocks_data_that_is_not_its_data_makes_no_file`).
+
 ### Hashes and signatures
 
 * `serviceRoot`, `nativeRoot`: the `KvMerkle` root of the rows of each
@@ -81,7 +447,8 @@ that has a `SnapshotRow`. None: `No verified snapshot available`, status 1.
 
 Nothing is kept unless every step passes.
 
-1. Header; database numbers known and in order.
+1. Header; database numbers known and in order; every row of 65 is the
+   data of a block of the file's block log (the rule above).
 2. The roots of the `service` and `native` rows read equal the footer's
    (`Snapshot checksum failed`). A file without a footer checksum is loaded
    with a warning, and then fails at 6 (`Snapshot is not signed`).

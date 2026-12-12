@@ -1,5 +1,5 @@
-//! The node's records for a light client of the chain (Rust only; see
-//! `LIGHT-RECORDS.md`): three node-local tables that a privileged service
+//! The node's records for a light client of the chain (see
+//! `LIGHT-RECORDS.md`; the C++ node's twin has the same tables): three node-local tables that a privileged service
 //! reads outside blocks (`db_mode::check_db_access`) and only this module
 //! writes.
 //!
@@ -43,6 +43,12 @@ pub type LightVerifyFn = fn(&ForkDb, &LightHeaderState, &BlockInfo, &SignedBlock
 /// the block of a state against the producers of that state (and, if a
 /// change is pending at that block, the producers that take over).
 pub type ConfirmVerifyFn = fn(&ForkDb, &BlockHeaderState, &[u8]) -> Result<()>;
+
+/// `psinode::snapshot::verify_block_data_of`: the check a row of consensus
+/// data stored under the id of the block of a state is held to
+/// ([`ForkDb::set_block_data_verify`]). Returns the number of the block
+/// the data confirms.
+pub type BlockDataVerifyFn = fn(&ForkDb, &BlockHeaderState, &[u8]) -> Result<BlockNum>;
 
 /// How far after the end of a producer change the block of the `finality`
 /// part of its record may be: the part holds every header in between. A
@@ -229,6 +235,25 @@ pub struct PendingLightRecords {
     pub confirms: Vec<(BlockNum, Vec<u8>)>,
     /// The headers pushed since the pending change started, by number.
     pub(super) headers: BTreeMap<BlockNum, Vec<u8>>,
+    /// Rows of the node's own database (`nativeSubjective`) that the
+    /// headers gave, in order: the `ConsensusChangeRow` of each change
+    /// that was verified, and the `BlockDataRow` of each header that came
+    /// with consensus data (its key is the key of that header's block).
+    /// Nothing of them is in the store until what the headers lead to is
+    /// verified ([`ForkDb::write_pending_own_rows`]): a transfer that is
+    /// refused leaves no row.
+    pub own_rows: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl PendingLightRecords {
+    /// The bytes held for the headers pushed so far (what the tests of
+    /// the bound on a validator read).
+    pub fn held_bytes(&self) -> usize {
+        self.first_block.as_ref().map_or(0, Vec::len)
+            + self.confirms.iter().map(|(_, bytes)| bytes.len()).sum::<usize>()
+            + self.headers.values().map(Vec::len).sum::<usize>()
+            + self.own_rows.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>()
+    }
 }
 
 impl ForkDb {
@@ -306,7 +331,14 @@ impl ForkDb {
         }
         let mut own_confirm = None;
         if state.producers.algorithm == ConsensusAlgorithm::Bft {
-            if let Some(confirm) = self.get_block_data(&id)? {
+            // A confirm is taken only from a row that is settled
+            // (`ForkDb::settle_block_data`, called for this block before
+            // this): data this node verified in this run, or a row that
+            // passed the check. A row that did not is gone; one the node
+            // could not check is left out, and gives the record its
+            // confirm when it has passed (`settle_block_data_left`).
+            let settled = self.verified_block_data.contains(&id);
+            if let Some(confirm) = self.get_block_data(&id)?.filter(|_| settled) {
                 // (The row of a block that ends a producer change can hold
                 // the confirm that block carried, of an earlier block.)
                 if confirm_block_num(&confirm) == Some(num) {
@@ -665,6 +697,8 @@ impl ForkDb {
                 consensus_change_ready: false,
                 revision: revision.clone(),
                 records: PendingLightRecords::default(),
+                last_header: None,
+                bytes_since_verified: 0,
             })
         };
         let signed = |aux: Option<Vec<u8>>| SignedBlock {
@@ -739,7 +773,18 @@ impl ForkDb {
 
     /// The records a light validator derived, written when the snapshot its
     /// headers led to has been verified ([`ForkDb::apply_snapshot`]).
+    /// Writes [`PendingLightRecords::own_rows`]: called when the snapshot
+    /// the headers came with is verified (`apply_snapshot`), or the proof
+    /// they are a part of (psinode `delta_proof::verify`).
+    pub fn write_pending_own_rows(&self, records: &PendingLightRecords) -> Result<()> {
+        for (key, value) in &records.own_rows {
+            self.system_context.shared_database.kv_put_subjective(&self.writer, DbId::NativeSubjective, key, value)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn write_pending_light_records(&mut self, records: &PendingLightRecords) -> Result<()> {
+        self.write_pending_own_rows(records)?;
         if let Some(first) = &records.first_block {
             self.put_light_record(DbId::FirstBlock, 2, first)?;
         }

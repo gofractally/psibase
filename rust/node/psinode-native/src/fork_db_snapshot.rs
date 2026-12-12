@@ -27,6 +27,66 @@
 use super::*;
 use psibase::StateSignature;
 
+/// What a node says of a row of its own database (`nativeSubjective`,
+/// 65) that a snapshot holds and it does not take, whether the snapshot
+/// is a file or comes from a peer: the text is followed by the row's key
+/// in upper-case hex.
+pub const NOT_BLOCK_DATA: &str = "the snapshot holds a row of the node's own database that is not the data of one of its blocks: key ";
+
+/// The one kind of row of the node's own database a snapshot file may
+/// hold: the data of a block of the file's own block log. (A snapshot
+/// from a peer holds none: [`SnapshotLoader::add`]; the data of its
+/// blocks come in their headers, [`ForkDb::push_light_header`].) `key` is the
+/// key of the `BlockDataRow` of a block whose id is in `log_ids`, and
+/// `value` is exactly a `BlockDataRow` of that id (no byte more or less,
+/// in its one encoding).
+///
+/// Nothing signed covers that database (the state checksum is of
+/// `service`, `native` and the events databases), and it holds what a
+/// node runs by its own word: the code of its local services, its run
+/// queue, its configuration. So no other row is taken from a file,
+/// whoever signed the file's state.
+pub fn is_block_data_of(log_ids: &BTreeSet<Checksum256>, key: &[u8], value: &[u8]) -> bool {
+    let Ok(row) = psibase::exact_pssz::<psibase::BlockDataRow>(value) else {
+        return false;
+    };
+    log_ids.contains(&row.blockId)
+        && key == psio::to_key(&psibase::block_data_key(&row.blockId)).as_slice()
+        && psio::to_pssz(&row).as_slice() == value
+}
+
+/// What a node says of a header given with a snapshot (a file's block
+/// log, the headers a peer sends before the parts, the headers of the
+/// proof a join by deltas comes with) that is the neighbour of another
+/// block it was given, or of one the node holds, or of the snapshot's
+/// block, and is not the block before it: the text is followed by the
+/// number of the block that the next one does not build on.
+///
+/// Only neighbours can be held to this: a header carries the id of the
+/// block before it and nothing of the blocks further back, and the
+/// headers given are not every block (gofractally/psibase#2502).
+pub const HEADER_DOES_NOT_LINK: &str = "a header of the snapshot does not link to the block after it: block ";
+
+/// The block of a header given with a snapshot is its header and nothing
+/// else: `transactions` and `subjectiveData` the empty list, `proofHash`
+/// 32 zero bytes, `proofs`, `failedEvents` and `deltaCommits` absent (not
+/// present and empty either). Packed, such a block is its header and
+/// [`HEADER_ONLY_BLOCK_BYTES`] more. Both senders send exactly that
+/// (gofractally/psibase#2503).
+pub const HEADER_CARRIES_BODY: &str = "a header of a snapshot transfer carries a block's body";
+/// The size of a packed block with nothing but its header, without the
+/// header: the size of its fixed part (4), three offsets (12) and the
+/// hash of the proofs (32).
+pub const HEADER_ONLY_BLOCK_BYTES: usize = 48;
+
+/// What one light validator may hold for the headers pushed since the
+/// last end of a change it verified
+/// ([`LightHeaderState::bytes_since_verified`]): for each header, its
+/// packed header, its signature, and its consensus data if that is kept
+/// (data that is dropped counts nothing).
+pub const MAX_UNVERIFIED_HEADER_BYTES: u64 = 32 << 20;
+pub const HEADERS_OVER_BUDGET: &str = "the headers of this snapshot transfer since the last verified change are more than a transfer may hold";
+
 /// C++ `LightHeaderState`: what a node that has only headers knows about
 /// the producers: enough to follow consensus changes up to a snapshot.
 pub struct LightHeaderState {
@@ -46,6 +106,31 @@ pub struct LightHeaderState {
     /// Rust only: the node's light records as the headers accepted so far
     /// give them (`LIGHT-RECORDS.md`). Written if the snapshot is applied.
     pub records: PendingLightRecords,
+
+    /// Rust only: the last block the validator knows the id of (the block
+    /// it started from, then the last header pushed): the header of the
+    /// next number must build on it ([`HEADER_DOES_NOT_LINK`]). `None`:
+    /// nothing is known (a validator made for one record).
+    pub last_header: Option<(BlockNum, Checksum256)>,
+
+    /// Rust and C++ alike: what is held for the headers pushed since the
+    /// last end of a change that was verified (from the start, before the
+    /// first): each one's packed header, signature and kept consensus
+    /// data. Never above [`MAX_UNVERIFIED_HEADER_BYTES`].
+    pub bytes_since_verified: u64,
+}
+
+impl LightHeaderState {
+    /// Holds the header of block `num` whose `previous` is `previous` to
+    /// the last block known, if it is the next number.
+    pub fn check_link(&self, num: BlockNum, previous: &Checksum256) -> Result<()> {
+        match &self.last_header {
+            Some((last, id)) if last.checked_add(1) == Some(num) && id != previous => {
+                Err(Error::msg(format!("{HEADER_DOES_NOT_LINK}{last}")))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// C++ `sha256(JointConsensus)`: what a header's `consensusState` commits to.
@@ -82,6 +167,8 @@ impl LightHeaderState {
                 .clone()
                 .ok_or_else(|| Error::msg("the state of the block is not known"))?,
             records: PendingLightRecords::default(),
+            last_header: Some((base.block_num(), *base.block_id())),
+            bytes_since_verified: 0,
         })
     }
 
@@ -224,6 +311,18 @@ impl SnapshotLoader {
         }
     }
 
+    /// A part of the node's own database: no part of it is a part of a
+    /// snapshot (nothing signed covers it). Said with the words of the
+    /// loader of a snapshot file, of the first row of the part.
+    fn refuse_own_rows<'a>(db: u32, low: &[u8], mut rows: impl Iterator<Item = (&'a [u8], &'a [u8])>) -> Result<()> {
+        if db == DbId::NativeSubjective as u32 {
+            let key = rows.next().map_or(low, |(key, _)| key);
+            let hex: String = key.iter().map(|b| format!("{b:02X}")).collect();
+            return Err(Error::msg(format!("{NOT_BLOCK_DATA}{hex}")));
+        }
+        Ok(())
+    }
+
     /// `db` is the number as it is in the message: anything but `service`
     /// and `native` is refused here, as in the C++.
     pub fn add<'a>(
@@ -235,6 +334,8 @@ impl SnapshotLoader {
         high: Vec<u8>,
         rows: impl Iterator<Item = (&'a [u8], &'a [u8])>,
     ) -> Result<()> {
+        let mut rows = rows.peekable();
+        Self::refuse_own_rows(db, &low, rows.peek().copied().into_iter())?;
         // TODO (C++): consider allowing overlapping ranges, but verify that
         // the contents are identical.
         let (db, ranges) = self.get_ranges(db)?;
@@ -412,9 +513,22 @@ impl ForkDb {
         };
         // The initial state used to contruct the light validator
         // might be ahead of the point that the peer starts sending.
+        let body = &block.block;
+        let block_bytes = psibase::packed_signed_block_block_bytes(packed).map_err(|e| Error::msg(format!("block header: {e}")))?;
+        check(
+            body.transactions.is_empty()
+                && body.subjectiveData.is_empty()
+                && body.proofHash == Checksum256::default()
+                && body.proofs.is_none()
+                && body.failedEvents.is_none()
+                && body.deltaCommits.is_none()
+                && block_bytes.len() == received_header.len() + HEADER_ONLY_BLOCK_BYTES,
+            HEADER_CARRIES_BODY,
+        )?;
         if info.header.blockNum <= state.prev_block_num {
             return Ok(());
         }
+        state.check_link(info.header.blockNum, &info.header.previous)?;
         state.maybe_advance();
         if let Some(new_consensus) = &info.header.newConsensus {
             check(state.next_producers.is_none(), crate::header_validation::CHANGE_PENDING)?;
@@ -456,9 +570,25 @@ impl ForkDb {
             });
             state.records.headers.insert(info.header.blockNum, header_bytes);
         }
+        // Whether the header's consensus data has passed the check the
+        // data of the end of a change gets: under BFT, a `BlockConfirm`
+        // of one of the blocks of the pending change by the producers
+        // before and the producers after. Only such data is kept (below).
+        let bft = state.producers.algorithm == ConsensusAlgorithm::Bft;
+        let mut data_holds = false;
         if let Some(start) = state.state.next.as_ref().map(|next| next.blockNum) {
+            if info.header.commitNum < start {
+                // A header of a change that is pending and that does not
+                // end it (the block that announces it, the block that is
+                // committed, every block up to a snapshot taken inside
+                // the change): its data is held to the same check, and
+                // dropped if it does not pass. It never refuses the
+                // header.
+                data_holds = bft && block.auxConsensusData.is_some() && light_verify(self, state, &info, block).is_ok();
+            }
             if info.header.commitNum >= start {
                 let commit = light_verify(self, state, &info, block)?;
+                data_holds = bft;
                 self.derive_producer_change(state, start, commit, &info, block)?;
                 state.consensus_change_ready = true;
                 let change_row = nt::ConsensusChangeRow {
@@ -466,15 +596,24 @@ impl ForkDb {
                     commit,
                     end: info.header.blockNum,
                 };
-                self.system_context.shared_database.kv_put_subjective(
-                    &self.writer,
-                    nt::ConsensusChangeRow::DB,
-                    &psio::to_key(&change_row.key()),
-                    &psio::to_pssz(&change_row),
-                )?;
+                // (kept with the validator; written when what the
+                // headers lead to is verified)
+                state.records.own_rows.push((psio::to_key(&change_row.key()), psio::to_pssz(&change_row)));
             }
         }
+        // What is held for this header, in memory and on the validator's
+        // own revision: the header, the signature and the data if it is
+        // kept. A verified end starts the count again.
+        if state.consensus_change_ready {
+            state.bytes_since_verified = 0;
+        } else {
+            let kept = block.auxConsensusData.as_ref().filter(|_| data_holds).map_or(0, Vec::len);
+            state.bytes_since_verified =
+                state.bytes_since_verified.saturating_add((received_header.len() + block.signature.len() + kept) as u64);
+            check(state.bytes_since_verified <= MAX_UNVERIFIED_HEADER_BYTES, HEADERS_OVER_BUDGET)?;
+        }
         state.prev_block_num = info.header.blockNum;
+        state.last_header = Some((info.header.blockNum, info.blockId));
         let block_num_key = psio::to_key(&info.header.blockNum);
         let database = Database::new(self.system_context.shared_database.clone(), state.revision.clone());
         let _session = database.start_write(self.writer.clone())?;
@@ -485,17 +624,28 @@ impl ForkDb {
         if !block.signature.is_empty() {
             database.kv_put_raw(DbId::BlockProof, &block_num_key, &psio::to_pssz(&block.signature))?;
         }
-        if let Some(aux) = &block.auxConsensusData {
+        // The consensus data of a header is kept only if it passed that
+        // check: the end of a change (verified above, as always), and a
+        // header of a pending change whose data is a confirm of one of
+        // its blocks. A joiner needs the second kind: the block it makes
+        // next carries the data of the block it commits, which after a
+        // snapshot inside a change is the snapshot's block, and a block
+        // that ends the change without it is refused by every node.
+        // Every other header's data is dropped here, when the header is
+        // pushed: nothing a peer sends is held unverified, and what is
+        // held does not grow with the headers it sends
+        // (gofractally/psibase#2502, #2503).
+        if let Some(aux) = block.auxConsensusData.as_ref().filter(|_| data_holds) {
             let row = nt::BlockDataRow {
                 blockId: info.blockId,
                 auxConsensusData: Some(aux.clone()),
             };
-            self.system_context.shared_database.kv_put_subjective(
-                &self.writer,
-                nt::BlockDataRow::DB,
-                &psio::to_key(&row.key()),
-                &psio::to_pssz(&row),
-            )?;
+            // The data of this header's block, under its key, and no
+            // other row of the node's own database: the rule of a
+            // snapshot file ([`is_block_data_of`]) holds by how the row
+            // is made. Kept with the validator until what the headers
+            // lead to is verified.
+            state.records.own_rows.push((psio::to_key(&row.key()), psio::to_pssz(&row)));
         }
         state.revision = database.get_modified_revision()?;
         Ok(())
@@ -749,7 +899,18 @@ impl ForkDb {
         // gave must be the chain's, and a node must not end without it.
         let records = validator.records.clone();
         {
-            let chain_id = self.get_status(Some(revision.clone()))?.chainId;
+            let status = self.get_status(Some(revision.clone()))?;
+            // The last header given, if it is the snapshot's block or the
+            // one before it, is that block or the one it builds on.
+            if let (Some((last, last_id)), Some(head)) = (&validator.last_header, &status.head) {
+                let linked = if *last == head.header.blockNum {
+                    *last_id == head.blockId
+                } else {
+                    validator.check_link(head.header.blockNum, &head.header.previous).is_ok()
+                };
+                check(linked, &format!("{HEADER_DOES_NOT_LINK}{last}"))?;
+            }
+            let chain_id = status.chainId;
             match &records.first_block {
                 Some(first) => check(
                     read_light_header(first)?.blockId == chain_id,

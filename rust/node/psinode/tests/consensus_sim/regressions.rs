@@ -408,11 +408,23 @@ fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
         (&["a", "f", "g"][..], "the producers that a's fork proposes"),
         (&["b", "c", "x"][..], "an account that is no producer"),
     ] {
-        n += 1;
-        let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
+        // (Each is kept, without its proof, so each is one more block of
+        // this view and height: its time is the first that gives it an id
+        // below `claims`'s, which leaves the head at the end to the two
+        // blocks the end is about.)
+        let fake = loop {
+            n += 1;
+            let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
+            if fake.id() < claims.id() {
+                break fake;
+            }
+        };
         node.send_block(&fake);
         stays(&mut node, what);
-        assert!(node.node().chain.get_state(&fake.id()).is_none(), "{what}: the block with the proof is kept");
+        // (The block is taken without the proof, gofractally/psibase#2504;
+        // until that rule it was refused.)
+        let held = node.node().chain.get(&fake.id()).unwrap().map(|stored| stored.block.auxConsensusData.clone());
+        assert_eq!(held, Some(None), "{what}: the block is not held, or held with the proof");
     }
 
     // A proof of a quorum for a block that a does not have.

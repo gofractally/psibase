@@ -60,6 +60,9 @@ pub struct PeerConnection {
     pub id: PeerId,
     pub sending: bool,
     pub state: ConnectionState,
+    /// How many times this connection sent consensus data that did not
+    /// verify (`bft::MAX_DATA_FAILURES`).
+    pub data_failures: u32,
 }
 
 fn to_wire(xid: &Xid) -> ExtendedBlockId {
@@ -159,6 +162,7 @@ impl Node {
         self.peers.push(PeerConnection {
             id,
             sending: false,
+            data_failures: 0,
             state: ConnectionState::Start {
                 hello: HelloRequest {
                     xid: to_wire(&head),
@@ -731,6 +735,25 @@ impl Node {
 
     /// `row`: the parts the block came in, if it came in parts.
     fn recv_packed_block(&mut self, origin: PeerId, packed: &[u8], bytes: usize, row: Option<Vec<u8>>) -> ForkResult<()> {
+        let result = self.recv_packed_block_now(origin, packed, bytes, row);
+        // Data that did not verify, with blocks that were taken without
+        // it, is counted against the connection that brought this block
+        // (a block that waited for its turn is looked at in the turn of
+        // the block that ended the wait).
+        let failures = std::mem::take(&mut self.bft.data_failures);
+        result?;
+        if failures > 0 {
+            if let Some(index) = self.peer_index(origin) {
+                self.peers[index].data_failures += failures;
+                if self.peers[index].data_failures > crate::bft::MAX_DATA_FAILURES {
+                    return Err(other(crate::bft::TOO_MANY_DATA_FAILURES));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn recv_packed_block_now(&mut self, origin: PeerId, packed: &[u8], bytes: usize, row: Option<Vec<u8>>) -> ForkResult<()> {
         self.stats.blocks_received += 1;
         self.block_bytes_received += bytes as u64;
         // (Catch-up: a node that only follows takes blocks of the past on
@@ -795,9 +818,18 @@ impl Node {
         let Some(aux) = block.auxConsensusData else {
             return Ok(());
         };
-        if self.validate_aux_consensus_data(&state, &aux)? {
-            self.chain.set_produced_block_data(id, Some(aux))?;
-            self.switch_fork()?;
+        match self.validate_aux_consensus_data(&state, &aux)? {
+            crate::bft::BlockData::Used => {
+                self.chain.set_produced_block_data(id, Some(aux))?;
+                self.switch_fork()?;
+            }
+            crate::bft::BlockData::NotChecked => {}
+            // The held copy stays as it is, and the peer too (but for
+            // the count).
+            crate::bft::BlockData::Failed(e) => {
+                log::debug!(target: "consensus", "the consensus data of block {} does not verify and is not used: {e}", state.block_num());
+                self.bft.data_failures += 1;
+            }
         }
         Ok(())
     }
@@ -896,7 +928,10 @@ impl Node {
         // disconnected for it: who sent it is not known any more.
         let unsettled = std::mem::take(&mut self.catch_up_unsettled);
         if !unsettled.is_empty() {
-            let settled = self.chain.settle_signatures(&unsettled);
+            let (settled, again) = self.chain.settle_signatures(&unsettled);
+            // (a block this node could not check, and what came after
+            // it: again at the next call, before whatever comes then)
+            self.catch_up_unsettled = again;
             for id in settled {
                 if self.chain.get_state(&id).is_none() {
                     // went with a block before it whose header was refused

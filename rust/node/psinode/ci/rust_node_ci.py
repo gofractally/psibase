@@ -502,10 +502,15 @@ def step_socket_paths(args):
         finally:
             os.rmdir(short)
         # Every script that gives a node its socket goes through these.
-        for name in sorted(os.listdir(live)):
+        # (and the two scripts beside them that start C++ nodes behind a
+        # relay, whose socket a node is told to connect to)
+        others = [os.path.join(NODE, 'psinode-difftest', 'capture', 'capture_chain.py'),
+                  os.path.join(NODE, 'psinode-net', 'live', 'p2p_live.py')]
+        for path in [os.path.join(live, name) for name in sorted(os.listdir(live))] + others:
+            name = os.path.basename(path)
             if not name.endswith('.py') or name == 'socket_paths.py':
                 continue
-            with open(os.path.join(live, name)) as f:
+            with open(path) as f:
                 text = f.read()
             check('realpath(args.work)' not in text or 'socket_paths.aliased(self.args.work' in text,
                   '%s does not resolve --work by itself, or gives its sockets the path through --work as given' % name)

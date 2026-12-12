@@ -493,6 +493,217 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
     }
 }
 
+const OWN: u32 = DbId::NativeSubjective as u32;
+
+/// What the loader says of a row of the node's own database that is not
+/// the data of one of the file's blocks.
+fn not_block_data(key: &[u8]) -> String {
+    format!("the snapshot holds a row of the node's own database that is not the data of one of its blocks: key {}", hex(key))
+}
+
+/// A snapshot file carries rows of the node's own database (65) for one
+/// purpose: the data of blocks of its own block log (`BlockDataRow`,
+/// keyed by the block's id). Nothing signed covers that database, so the
+/// loader takes no other row of it: a file with any other is refused
+/// whole and leaves nothing (gofractally/psibase#2284).
+#[test]
+fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
+    use psibase as nt;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
+    let own = rows_of(&original, OWN);
+    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    let (true_key, true_value) = own[0].clone();
+    let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
+    assert_eq!(true_key, psio::to_key(&nt::block_data_key(&true_row.blockId)));
+    let log_ids: Vec<Checksum256> = rows_of(&original, BLOCK_LOG)
+        .iter()
+        .map(|(_, value)| BlockInfo::new(psibase::exact_pssz::<psibase::Block>(value).unwrap().header).blockId)
+        .collect();
+    assert!(log_ids.contains(&true_row.blockId), "the row is of a block of the file's log");
+
+    // The true file is taken, with its row.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, _shared) = open(dir.path(), OpenMode::CreateNew);
+        load_bytes(&system_context, &original.to_bytes()).unwrap();
+        let chain = ForkDb::new(system_context).unwrap();
+        let stored = subjective_rows(&chain, &psio::to_key(&nt::block_data_prefix()));
+        assert_eq!(stored, vec![(true_key.clone(), true_value.clone())]);
+    }
+
+    let code = b"\0asm\x01\0\0\0".to_vec();
+    let code_hash: Checksum256 = psibase::sha256(&code);
+    let service = psibase::AccountNumber::new(0x1234_5678);
+    let absent: Checksum256 = {
+        let mut id = true_row.blockId;
+        id[31] ^= 1;
+        id
+    };
+    let another = *log_ids.iter().find(|id| **id != true_row.blockId).expect("another block of the log");
+    let rows: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
+        (
+            "a CodeRow",
+            psio::to_key(&nt::code_key(service)),
+            psio::to_pssz(&nt::CodeRow { codeNum: service, flags: nt::CodeRow::IS_PRIVILEGED, codeHash: code_hash, vmType: 0, vmVersion: 0 }),
+        ),
+        (
+            "a CodeByHashRow",
+            psio::to_key(&nt::code_by_hash_key(&code_hash, 0, 0)),
+            psio::to_pssz(&nt::CodeByHashRow { codeHash: code_hash, vmType: 0, vmVersion: 0, code: code.clone() }),
+        ),
+        ("a RunRow", psio::to_key(&nt::run_key(1)), vec![1, 2, 3, 4]),
+        (
+            "the BlockDataRow of a block that is not in the file's log",
+            psio::to_key(&nt::block_data_key(&absent)),
+            psio::to_pssz(&nt::BlockDataRow { blockId: absent, auxConsensusData: None }),
+        ),
+        (
+            "a BlockDataRow under the key of a block of the log whose value is of another id",
+            psio::to_key(&nt::block_data_key(&another)),
+            psio::to_pssz(&nt::BlockDataRow { blockId: true_row.blockId, auxConsensusData: None }),
+        ),
+        (
+            "bytes after a BlockDataRow of a block of the log",
+            psio::to_key(&nt::block_data_key(&another)),
+            [psio::to_pssz(&nt::BlockDataRow { blockId: another, auxConsensusData: None }), vec![0]].concat(),
+        ),
+        ("a key that the key of a block's data begins", [true_key.clone(), vec![0]].concat(), true_value.clone()),
+    ];
+    let mut accepted = Vec::new();
+    for (name, key, value) in &rows {
+        // (after the file's own row, before the footer; and as the only
+        // row of that database)
+        for alone in [false, true] {
+            let mut file = original.clone();
+            if alone {
+                file.rows.retain(|row| row.db != OWN);
+            }
+            let at = file.rows.iter().position(|row| row.db == FOOTER).expect("the footer");
+            file.rows.insert(at, Row { db: OWN, key: key.clone(), value: value.clone() });
+            let dir = tempfile::tempdir().unwrap();
+            let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+            let refused = match load_bytes(&system_context, &file.to_bytes()) {
+                Ok(_) => {
+                    accepted.push(format!("{name}{}", if alone { " (alone)" } else { "" }));
+                    continue;
+                }
+                Err(refused) => refused,
+            };
+            assert_eq!(refused.0, not_block_data(key), "{name}");
+            assert_empty(dir.path(), system_context, &shared, name);
+        }
+    }
+    assert!(accepted.is_empty(), "files that were accepted: {accepted:#?}");
+}
+
+/// "The block that counts": the ids a row of the node's own database is
+/// held to are those of the blocks the block log has once the file's rows
+/// of the log are handled, and the log keeps a block it had. So in a
+/// directory that has ANOTHER block at a number the file names, the
+/// directory's block counts, and the file's row for the data of its own
+/// block of that number is refused; the directory is left as it was.
+#[test]
+fn a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_number() {
+    use psibase as nt;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
+    let own = rows_of(&original, OWN);
+    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    let (true_key, true_value) = own[0].clone();
+    let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
+    let (log_key, files_block) = rows_of(&original, BLOCK_LOG)
+        .into_iter()
+        .map(|(key, value)| (key, psibase::exact_pssz::<psibase::Block>(&value).unwrap()))
+        .find(|(_, block)| BlockInfo::new(block.header.clone()).blockId == true_row.blockId)
+        .expect("the block of the row is in the file's log");
+    let num = files_block.header.blockNum;
+    // Another block of that number: the same block before it, another
+    // time (a fork of the file's chain at that block).
+    let mut forked = files_block.clone();
+    forked.header.time = psibase::TimePointUSec::from_ticks(forked.header.time.ticks() + 1);
+    let forked_id = BlockInfo::new(forked.header.clone()).blockId;
+    assert_ne!(forked_id, true_row.blockId);
+
+    for directory_has_the_fork in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        if directory_has_the_fork {
+            let writer = shared.create_writer();
+            let database = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+            let session = database.start_write(writer.clone()).unwrap();
+            database.put_block(&forked).unwrap();
+            let revision = session.write_revision(&forked_id).unwrap();
+            shared.set_head(&writer, revision).unwrap();
+        }
+        let result = load_bytes(&system_context, &original.to_bytes());
+        let database = psinode_native::db::Database::new(shared.clone(), shared.get_head());
+        let stored = {
+            let _session = database.start_read().unwrap();
+            database.get_block(num).unwrap().map(|block| BlockInfo::new(block.header).blockId)
+        };
+        let chain = ForkDb::new(system_context).unwrap();
+        let data = subjective_rows(&chain, &[]);
+        if directory_has_the_fork {
+            assert_eq!(result.err().map(|refused| refused.0), Some(not_block_data(&true_key)));
+            assert_eq!(stored, Some(forked_id), "the directory's block of number {num} (key {})", hex(&log_key));
+            assert!(data.is_empty(), "rows of the node's own database were written: {}", data.len());
+        } else {
+            result.unwrap();
+            assert_eq!(stored, Some(true_row.blockId));
+            assert!(data.contains(&(true_key.clone(), true_value.clone())));
+        }
+    }
+}
+
+fn does_not_link(num: u32) -> String {
+    format!("a header of the snapshot does not link to the block after it: block {num}")
+}
+
+/// The blocks a file gives that are neighbours are a chain, up to the
+/// block the file's state is the state of: a block between two changes of
+/// the producers that is replaced by a made-up one (the right number, the
+/// right consensus state, no signature anybody checks) refuses the file
+/// (gofractally/psibase#2502).
+#[test]
+fn a_file_with_a_block_that_does_not_link_to_the_next_is_refused() {
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let original = SnapshotFile::read(&corpus.join("single/a.snapshot")).unwrap();
+    let head = file_head(&original);
+    let nums: Vec<u32> = rows_of(&original, BLOCK_LOG).iter().map(|(key, _)| u32::from_be_bytes(key[..].try_into().unwrap())).collect();
+    assert!(nums.windows(2).all(|pair| pair[1] == pair[0] + 1), "the file has every block");
+    // a block in the middle that changes nothing, and the last one
+    let quiet = |num: u32| {
+        let (_, value) = &rows_of(&original, BLOCK_LOG)[(num - nums[0]) as usize];
+        psibase::exact_pssz::<psibase::Block>(value).unwrap().header.newConsensus.is_none()
+    };
+    let middle = (70..90).find(|&num| (num - 1..=num + 1).all(quiet)).expect("a quiet block");
+    let last = *nums.last().unwrap();
+    assert!(last == head.header.blockNum || last + 1 == head.header.blockNum);
+    for num in [middle, last] {
+        let mut file = original.clone();
+        let row = file
+            .rows
+            .iter_mut()
+            .find(|row| row.db == BLOCK_LOG && row.key == num.to_be_bytes())
+            .expect("the block");
+        let mut block: psibase::Block = psibase::exact_pssz(&row.value).unwrap();
+        block.header.eventMerkleRoot[0] ^= 1;
+        row.value = psio::to_pssz(&block);
+        let dir = tempfile::tempdir().unwrap();
+        let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
+        let refused = match load_bytes(&system_context, &file.to_bytes()) {
+            Ok(_) => panic!("block {num} made up: the file was accepted"),
+            Err(refused) => refused,
+        };
+        assert_eq!(refused.0, does_not_link(num), "block {num} made up");
+        assert_empty(dir.path(), system_context, &shared, "a made-up block");
+    }
+}
+
 /// With the stored fixtures alone: a reduced snapshot file has lost rows,
 /// so its rows do not hash to its signed checksum.
 #[test]
@@ -710,6 +921,214 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId);
 }
 
+// ---- headers nobody asked for (gofractally/psibase#2503) ----
+
+/// A node loaded from the capture's file, with one peer in `Ready`.
+fn ready_node(corpus: &Path, dir: &Path) -> (Harness, SharedDatabase) {
+    let (system_context, shared) = open(dir, OpenMode::CreateNew);
+    let bytes = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap().to_bytes();
+    load_bytes(&system_context, &bytes).unwrap();
+    let mut harness = Harness::new(ForkDb::new(system_context).unwrap());
+    harness.connect(0).unwrap();
+    let head = harness.node.chain.get_head_state().info.clone();
+    let hello = psinode_net::HelloRequest {
+        xid: psinode_net::ExtendedBlockId { _id: head.blockId, _num: head.header.blockNum },
+        committed: true,
+    };
+    harness.recv(0, Message::Hello(hello)).unwrap();
+    assert!(
+        matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::Ready { .. }),
+        "the peer is not in Ready"
+    );
+    (harness, shared)
+}
+
+fn header_message_of(block: psibase::Block, signature: Vec<u8>, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
+    let id = BlockInfo::new(block.header.clone()).blockId;
+    let signed = psibase::SignedBlock { block, signature, auxConsensusData: aux };
+    (Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) }), id)
+}
+
+fn header_message(header: psibase::BlockHeader, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
+    header_message_of(psibase::Block::header_only(header), Vec::new(), aux)
+}
+
+/// What a peer that sends headers nobody asked for can make a node hold:
+/// headers of rising numbers, each building on the one before, each with
+/// the consensus state a header of the chain has, to a node whose
+/// connection is in `Ready`.
+///
+/// * `plain`: 10,000 of them, each with 1 MiB of consensus data, then
+///   silence;
+/// * `pending`: the first announces a change of the producers (nothing
+///   can verify it before its end), then the same;
+/// * `signatures`: each with a signature of 1 MiB (a signature is held);
+/// * headers whose block is more than its header: a section of a body, a
+///   hash of proofs that is not zero, a proofs section that is there and
+///   empty.
+///
+/// Each ends with the peer dropped; nothing of the headers is in the
+/// node's own database, its block log or its block proofs; data that is
+/// not verified is not held at all; and what the validator holds, in
+/// memory and on its own revision, never passes what a transfer may hold
+/// between two verified changes.
+#[test]
+fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
+    use psinode_native::fork_db::{HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, MAX_UNVERIFIED_HEADER_BYTES};
+    use std::time::Duration;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let _clock = psinode::clock::mock::install(Duration::from_secs(1_800_000_000), 1);
+    for case in ["plain", "pending", "signatures", "a section of a body", "a hash of proofs", "an empty proofs section"] {
+        let started = std::time::Instant::now();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut harness, shared) = ready_node(&corpus, dir.path());
+        let before_own = subjective_rows(&harness.node.chain, &[]);
+        let before_logs = dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes();
+        let validator = harness.node.chain.light_validate().unwrap();
+        let current = validator.state.clone();
+        let head = harness.node.chain.get_head_state().info.clone();
+        let mut state_hash = validator.state_hash;
+        drop(validator);
+        let mut previous = [7u8; 32];
+        let first = head.header.blockNum + 1000;
+        let count: u32 = 10_000;
+        let (mut sent, mut most_held, mut most_counted) = (0u32, 0usize, 0u64);
+        for i in 0..count {
+            let mut header = head.header.clone();
+            header.blockNum = first + i;
+            header.previous = previous;
+            header.newConsensus = None;
+            header.authCode = None;
+            if case == "pending" && i == 0 {
+                let mut joint = current.clone();
+                joint.next = Some(psibase::PendingConsensus { consensus: current.current.clone(), blockNum: header.blockNum });
+                state_hash = psibase::sha256(&psio::to_pssz(&joint));
+                header.newConsensus = Some(current.current.clone());
+            }
+            header.consensusState = state_hash;
+            let mut block = psibase::Block::header_only(header);
+            let (mut signature, mut aux) = (Vec::new(), None);
+            match case {
+                "plain" | "pending" => aux = Some(vec![0x5a; 1 << 20]),
+                "signatures" => signature = vec![0x5a; 1 << 20],
+                "a section of a body" => block.subjectiveData = vec![vec![vec![1, 2, 3]]],
+                "a hash of proofs" => block.proofHash = [1; 32],
+                _ => block.proofs = Some(Vec::new()),
+            }
+            let (message, id) = header_message_of(block, signature, aux);
+            previous = id;
+            harness.recv(0, message).unwrap();
+            sent += 1;
+            if !harness.disconnected.is_empty() {
+                break;
+            }
+            assert!(
+                matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::ReceiveFastForward),
+                "{case}: header {i} did not leave the node receiving"
+            );
+            let validator = &harness.node.snapshot.validators[&0];
+            let held = validator.records.held_bytes() + validator.pending_blocks.len() * 36;
+            most_held = most_held.max(held);
+            most_counted = most_counted.max(validator.bytes_since_verified);
+            // what is held in memory is of the headers counted, and no
+            // more than they are (the header, and its id)
+            assert!(held as u64 <= validator.bytes_since_verified + 36 * (u64::from(i) + 1), "{case}: header {i}: {held} bytes held");
+            if case == "pending" {
+                assert_eq!(validator.pending_blocks.len() as u32, i + 1, "{case}");
+            } else {
+                assert_eq!(held, 0, "{case}: header {i}");
+            }
+            assert!(validator.records.own_rows.is_empty(), "{case}: a row of the node's own database is held for header {i}");
+        }
+        assert!(most_counted <= MAX_UNVERIFIED_HEADER_BYTES, "{case}: {most_counted}");
+        let expected = match case {
+            "plain" | "pending" => {
+                // (10,000 headers of some 200 bytes: the megabyte of data
+                // each came with is not held and not counted)
+                assert_eq!(sent, count, "{case}: {:?}", harness.node.stats.last_peer_error);
+                assert!(most_counted < 4 << 20, "{case}: {most_counted} bytes counted");
+                assert!(most_held < 4 << 20, "{case}: {most_held} bytes held");
+                // the time runs from the last header
+                psinode::clock::mock::advance(Duration::from_secs(29));
+                assert!(harness.node.next_deadline().is_some());
+                harness.node.on_deadline().unwrap();
+                harness.drain().unwrap();
+                assert!(harness.disconnected.is_empty(), "{case}: dropped after 29 s");
+                psinode::clock::mock::advance(Duration::from_secs(1));
+                assert!(harness.node.next_deadline().is_some_and(|at| at <= psinode::clock::now()));
+                harness.node.on_deadline().unwrap();
+                harness.drain().unwrap();
+                psinode::snapshot::TRANSFER_STOPPED
+            }
+            "signatures" => {
+                assert!((31..=33).contains(&sent), "{case}: dropped at header {sent}");
+                HEADERS_OVER_BUDGET
+            }
+            _ => {
+                assert_eq!(sent, 1, "{case}");
+                HEADER_CARRIES_BODY
+            }
+        };
+        assert_eq!(harness.disconnected, vec![0], "{case}: the peer was not dropped after {sent} headers");
+        assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(expected), "{case}");
+        assert!(harness.node.snapshot.validators.is_empty() && harness.node.snapshot.receiving_since.is_empty(), "{case}");
+        assert_eq!(subjective_rows(&harness.node.chain, &[]), before_own, "{case}: the node's own database changed");
+        assert!(dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes() == before_logs, "{case}: the block log or the proofs changed");
+        assert_eq!(harness.node.chain.get_head_state().info.blockId, head.blockId, "{case}");
+        eprintln!(
+            "{case}: dropped after {sent} headers ({expected}); most held in memory {most_held} bytes, most counted {most_counted} bytes; {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+    }
+}
+
+/// A true transfer whose sender pauses for less than the limit between
+/// any two messages completes, and the time is not running once the
+/// snapshot is applied. Another peer that sent a header nobody asked for
+/// and then nothing does not stand in its way: the states are each
+/// connection's own, and that peer is dropped when its time is over.
+#[test]
+fn a_true_transfer_with_pauses_under_the_limit_completes() {
+    use std::time::Duration;
+    let Some(corpus) = corpus() else { return };
+    record_log();
+    let _clock = psinode::clock::mock::install(Duration::from_secs(1_800_000_000), 1);
+    let recording = recording(&corpus);
+    let dir = tempfile::tempdir().unwrap();
+    let (mut harness, _shared) = new_node(dir.path());
+    harness.connect(0).unwrap();
+    harness.connect(7).unwrap();
+    {
+        let validator = harness.node.chain.light_validate().unwrap();
+        let mut header = harness.node.chain.get_head_state().info.header.clone();
+        header.blockNum += 1000;
+        header.previous = [7; 32];
+        header.consensusState = validator.state_hash;
+        harness.recv(7, header_message(header, None).0).unwrap();
+        assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+        assert!(harness.node.snapshot.validators.contains_key(&7));
+    }
+    let mut timed = 0;
+    for frame in &recording.from_sender {
+        // (the pause is before a header, a part or the verify message:
+        // nothing else of the peer is counted)
+        if !harness.node.snapshot.receiving_since.is_empty() && is_snapshot_frame(frame) {
+            timed += 1;
+            psinode::clock::mock::advance(Duration::from_secs(29));
+            harness.node.receive_idle_on_deadline_for_test();
+            harness.drain().unwrap();
+        }
+        harness.recv_frame(0, frame).unwrap();
+    }
+    assert_eq!(harness.disconnected, vec![7], "{:?}", harness.node.stats.last_peer_error);
+    assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(psinode::snapshot::TRANSFER_STOPPED));
+    assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
+    assert!(timed > 10, "the time ran before {timed} messages only");
+    assert!(harness.node.snapshot.receiving_since.is_empty(), "the time runs after the snapshot was applied");
+    assert_eq!(harness.node.receive_idle_deadline(), None);
+}
+
 /// The Rust node in the place of C++ node `e`: loaded from the snapshot
 /// file `e` was loaded from, it gets what `g` sent, and what it sends is
 /// what `e` sent: every header, every part and the verify message, byte
@@ -817,6 +1236,69 @@ fn a_node_that_received_a_snapshot_serves_it() {
         a.node.snapshot.stats.parts_sent,
         state_a.rows.len()
     );
+}
+
+fn own_code_row() -> (Vec<u8>, Vec<u8>) {
+    let service = psibase::AccountNumber::new(0x1234_5678);
+    let row = psibase::CodeRow { codeNum: service, flags: psibase::CodeRow::IS_PRIVILEGED, codeHash: psibase::sha256(b"code"), vmType: 0, vmVersion: 0 };
+    (psio::to_key(&psibase::code_key(service)), psio::to_pssz(&row))
+}
+
+fn own_code_by_hash_row() -> (Vec<u8>, Vec<u8>) {
+    let hash = psibase::sha256(b"code");
+    let row = psibase::CodeByHashRow { codeHash: hash, vmType: 0, vmVersion: 0, code: b"code".to_vec() };
+    (psio::to_key(&psibase::code_by_hash_key(&hash, 0, 0)), psio::to_pssz(&row))
+}
+
+fn own_run_row() -> (Vec<u8>, Vec<u8>) {
+    (psio::to_key(&psibase::run_key(1)), vec![1, 2, 3, 4])
+}
+
+fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
+    let id = [7u8; 32];
+    let row = psibase::BlockDataRow { blockId: id, auxConsensusData: Some(vec![1, 2, 3]) };
+    (psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row))
+}
+
+/// Puts a made-up header after the first header (above block 2) that
+/// announces a change of the producers: the next number, the consensus
+/// state a header there has, a `previous` that is no block's. Returns
+/// the number of the header it follows.
+fn made_up_header(messages: &mut Vec<Message>) -> u32 {
+    for at in 0..messages.len() {
+        let Message::BlockHeader(given) = &messages[at] else { continue };
+        let block: psibase::SignedBlock = given.block.decode().unwrap();
+        let header = &block.block.header;
+        if header.blockNum <= 2 || header.newConsensus.is_none() {
+            continue;
+        }
+        let num = header.blockNum;
+        let mut made_up = header.clone();
+        made_up.blockNum = num + 1;
+        made_up.previous = [9; 32];
+        made_up.newConsensus = None;
+        made_up.authCode = None;
+        let signed = psibase::SignedBlock { block: psibase::Block::header_only(made_up), signature: Vec::new(), auxConsensusData: None };
+        let message = Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) });
+        messages.insert(at + 1, message);
+        return num;
+    }
+    panic!("no header that announces a change");
+}
+
+/// A part of the node's own database with one row, after the first part
+/// of the transfer.
+fn own_part(messages: &mut Vec<Message>, (key, value): (Vec<u8>, Vec<u8>)) {
+    let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+    let Message::SnapshotPart(first) = &messages[at] else { unreachable!() };
+    let part = psinode_net::SnapshotPartMessage {
+        blockId: first.blockId,
+        db: OWN,
+        lowKey: Vec::new(),
+        highKey: Vec::new(),
+        rows: vec![psinode_net::SnapshotItem { key, value }],
+    };
+    messages.insert(at + 1, Message::SnapshotPart(part));
 }
 
 /// What a relay could do to the transfer, and what the node says. In
@@ -993,7 +1475,40 @@ fn a_changed_transfer_is_refused() {
             "service 'verify-k1' aborted with message: signature invalid",
         ),
     ];
+    let mut cases: Vec<(&str, Change, String)> = cases.into_iter().map(|(name, change, reason)| (name, change, reason.to_string())).collect();
+    // A part of the node's own database (65): nothing signed covers it,
+    // and no part of it is a part of a snapshot. Said with the words of
+    // the loader of a snapshot file (gofractally/psibase#2284).
+    let own_rows: [(&str, Change, fn() -> (Vec<u8>, Vec<u8>)); 4] = [
+        ("a part of the node's own database with a CodeRow", |m| own_part(m, own_code_row()), own_code_row),
+        ("a part of the node's own database with a CodeByHashRow", |m| own_part(m, own_code_by_hash_row()), own_code_by_hash_row),
+        ("a part of the node's own database with a RunRow", |m| own_part(m, own_run_row()), own_run_row),
+        (
+            "a part of the node's own database with the data of a block that is not one of the snapshot's",
+            |m| own_part(m, own_block_data_row()),
+            own_block_data_row,
+        ),
+    ];
+    for (name, change, row) in own_rows {
+        cases.push((name, change, not_block_data(&row().0)));
+    }
+    // Headers that are neighbours are a chain (gofractally/psibase#2502):
+    // a made-up header after the one that announces a change, with the
+    // consensus state a header there has.
+    {
+        let mut messages: Vec<Message> = recording
+            .from_sender
+            .iter()
+            .filter_map(|frame| match psinode_net::decode_frame(frame) {
+                Ok(Frame::Native(message)) => Some(message),
+                _ => None,
+            })
+            .collect();
+        let after = made_up_header(&mut messages);
+        cases.push(("a made-up header after one that was given", |m| drop(made_up_header(m)), does_not_link(after)));
+    }
     for (name, change, reason) in cases {
+        let reason = reason.as_str();
         let mut messages: Vec<Message> = recording
             .from_sender
             .iter()
@@ -1030,6 +1545,10 @@ fn a_changed_transfer_is_refused() {
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_head().blockNum, 1, "{name}: after a restart");
         assert_eq!(chain.get_last_snapshot_id().unwrap(), Checksum256::default(), "{name}");
+        // Nothing of the transfer is in the node's own database: no data
+        // of a block that came with it, no change of the producers.
+        let own = subjective_rows(&chain, &[]);
+        assert!(own.is_empty(), "{name}: {} rows were left in the node's own database: {:?}", own.len(), own.iter().map(|(k, _)| hex(k)).collect::<Vec<_>>());
         eprintln!("{name}: refused: {error}");
     }
 }
@@ -1041,6 +1560,15 @@ fn a_changed_transfer_is_refused() {
 /// they announce is committed to by the `consensusState` of the header
 /// that ends the change); a changed signature there is stored in the block
 /// log. See NOTES.md, "In the C++".
+///
+/// What holds the headers themselves, without a signature: headers that
+/// are neighbours are a chain, to the block the validator starts from and
+/// to the snapshot's block (gofractally/psibase#2502;
+/// `a_changed_transfer_is_refused`, "a made-up header after one that was
+/// given"). A signature is no part of a header's id, so the changes this
+/// test makes break no link. Still open: a header with no neighbour among
+/// those given (SNAPSHOT-AND-BLOCKLOG.md, the table of what binds each
+/// header).
 #[test]
 fn which_header_signatures_the_light_validator_checks() {
     let Some(corpus) = corpus() else { return };

@@ -207,6 +207,12 @@ impl Node {
         // before the fork database writes it (`LIGHT-RECORDS.md`).
         chain.set_light_verify(crate::snapshot::light_verify);
         chain.set_confirm_verify(crate::snapshot::verify_block_confirm);
+        chain.set_block_data_verify(crate::snapshot::verify_block_data_of);
+        // (the blocks after the irreversible one were read with their
+        // rows before the check was installed)
+        if let Err(e) = chain.check_block_data_at_start() {
+            log::error!(target: "chain", "the stored consensus data of the blocks read at start was not checked: {e}");
+        }
         Node {
             chain,
             actions: VecDeque::new(),
@@ -347,7 +353,12 @@ impl Node {
             return Ok(());
         }
         self.stats.messages_received += 1;
-        match self.dispatch(peer, message) {
+        let began = crate::clock::now();
+        let result = self.dispatch(peer, message);
+        // (a peer whose snapshot the node is receiving is not idle while
+        // the node is busy: `snapshot::RECEIVE_IDLE`)
+        self.receiving_not_idle_for(crate::clock::now().saturating_duration_since(began));
+        match result {
             Err(ForkError::Other(e)) => {
                 log::warn!(target: "p2p", "[peer {peer}] {e}");
                 self.stats.peers_disconnected_for_error += 1;
