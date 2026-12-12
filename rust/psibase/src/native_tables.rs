@@ -226,73 +226,6 @@ pub const fn storage_cost(key_len: u64, value_len: u64) -> u64 {
     }
 }
 
-#[cfg(test)]
-mod storage_cost_tests {
-    use super::*;
-
-    #[test]
-    fn the_check_values() {
-        for (n, cost) in [
-            (0, 12),
-            (1, 13),
-            (16, 29),
-            (41, 59),
-            (64, 92),
-            (128, 204),
-            (178, 313),
-            (179, 315),
-            (1000, 1136),
-        ] {
-            assert_eq!(storage_cost(0, n), cost, "n = {n}");
-            assert_eq!(storage_cost(n, 0), cost, "n = {n}");
-            assert_eq!(storage_cost(n / 3, n - n / 3), cost, "n = {n}");
-        }
-    }
-
-    #[test]
-    fn the_two_cases_are_one_function() {
-        // n + min(cap, base + n * n / divisor), for every n where the
-        // square is small
-        for n in 0..100_000u64 {
-            let curve = STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
-            assert_eq!(storage_cost(n, 0), n + curve.min(STORAGE_COST_CAP), "n = {n}");
-        }
-        // the break is where the curve reaches the cap
-        let curve = |n: u64| STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
-        assert!(curve(STORAGE_COST_LAST_OF_CURVE) < STORAGE_COST_CAP);
-        assert!(curve(STORAGE_COST_LAST_OF_CURVE + 1) >= STORAGE_COST_CAP);
-        assert_eq!(storage_cost(100, 78), 313);
-        assert_eq!(storage_cost(100, 79), 315);
-        assert_eq!(storage_cost(100, 80), 316);
-    }
-
-    #[test]
-    fn one_more_byte_costs_more() {
-        for n in 0..10_000u64 {
-            assert!(storage_cost(n + 1, 0) > storage_cost(n, 0), "n = {n}");
-        }
-    }
-
-    #[test]
-    fn sums_that_do_not_fit_stay_at_the_most() {
-        let most = u64::MAX;
-        assert_eq!(storage_cost(1 << 32, 0), (1 << 32) + 136);
-        assert_eq!(storage_cost(most - 137, 0), most - 1);
-        assert_eq!(storage_cost(most - 136, 0), most);
-        assert_eq!(storage_cost(most - 135, 0), most);
-        assert_eq!(storage_cost(most, 0), most);
-        assert_eq!(storage_cost(most, 1), most);
-        assert_eq!(storage_cost(1 << 63, 1 << 63), most);
-        assert_eq!(storage_cost(most, most), most);
-    }
-
-    #[test]
-    fn it_is_a_constant_function() {
-        const COST: u64 = storage_cost(28, 100);
-        assert_eq!(COST, 204);
-    }
-}
-
 impl ConfigRow {
     pub const DB: DbId = DbId::Native;
     /// The deepest `maxCallDepth` whose trace still has an encoding: a
@@ -1808,5 +1741,72 @@ impl FailedIndexEventRow {
     }
     pub fn key(&self) -> (AccountNumber, NativeTable, NativeIndex, BlockNum, u32) {
         failed_index_event_key(self.blockNum, self.eventNum)
+    }
+}
+
+#[cfg(test)]
+mod storage_cost_tests {
+    use super::*;
+
+    #[test]
+    fn the_check_values() {
+        for (n, cost) in [
+            (0, 12),
+            (1, 13),
+            (16, 29),
+            (41, 59),
+            (64, 92),
+            (128, 204),
+            (178, 313),
+            (179, 315),
+            (1000, 1136),
+        ] {
+            assert_eq!(storage_cost(0, n), cost, "n = {n}");
+            assert_eq!(storage_cost(n, 0), cost, "n = {n}");
+            assert_eq!(storage_cost(n / 3, n - n / 3), cost, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn the_two_cases_are_one_function() {
+        // n + min(cap, base + n * n / divisor), for every n where the
+        // square is small
+        for n in 0..100_000u64 {
+            let curve = STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
+            assert_eq!(storage_cost(n, 0), n + curve.min(STORAGE_COST_CAP), "n = {n}");
+        }
+        // the break is where the curve reaches the cap
+        let curve = |n: u64| STORAGE_COST_BASE + n * n / STORAGE_COST_DIVISOR;
+        assert!(curve(STORAGE_COST_LAST_OF_CURVE) < STORAGE_COST_CAP);
+        assert!(curve(STORAGE_COST_LAST_OF_CURVE + 1) >= STORAGE_COST_CAP);
+        assert_eq!(storage_cost(100, 78), 313);
+        assert_eq!(storage_cost(100, 79), 315);
+        assert_eq!(storage_cost(100, 80), 316);
+    }
+
+    #[test]
+    fn one_more_byte_costs_more() {
+        for n in 0..10_000u64 {
+            assert!(storage_cost(n + 1, 0) > storage_cost(n, 0), "n = {n}");
+        }
+    }
+
+    #[test]
+    fn sums_that_do_not_fit_stay_at_the_most() {
+        let most = u64::MAX;
+        assert_eq!(storage_cost(1 << 32, 0), (1 << 32) + 136);
+        assert_eq!(storage_cost(most - 137, 0), most - 1);
+        assert_eq!(storage_cost(most - 136, 0), most);
+        assert_eq!(storage_cost(most - 135, 0), most);
+        assert_eq!(storage_cost(most, 0), most);
+        assert_eq!(storage_cost(most, 1), most);
+        assert_eq!(storage_cost(1 << 63, 1 << 63), most);
+        assert_eq!(storage_cost(most, most), most);
+    }
+
+    #[test]
+    fn it_is_a_constant_function() {
+        const COST: u64 = storage_cost(28, 100);
+        assert_eq!(COST, 204);
     }
 }
