@@ -736,6 +736,11 @@ fn write_sidecar(path: &Path, value: &str) -> std::io::Result<()> {
 /// file, one on each line (rustc's rule; cargo passes its arguments this
 /// way when the command line is too long for the system), and for each
 /// whether it came from a file. `None` if a file cannot be read.
+///
+/// (A wrapper chained after this one gets the rewritten file. Tried with
+/// sccache 0.14.0: the compile passes and its output is right, but sccache
+/// does not read an @file. It counts the call as not cacheable, "missing
+/// output_dir", and hands it to the compiler, as it would cargo's own.)
 fn expand_argfiles(args: &[OsString]) -> Option<(Vec<OsString>, Vec<bool>)> {
     let mut expanded = Vec::new();
     let mut from_file = Vec::new();
