@@ -13,18 +13,30 @@
 //! So each service build runs cargo with this program as `RUSTC_WRAPPER`
 //! (`wrap_service_build`). Cargo then starts every compiler as
 //! `cargo-psibase <rustc> <arguments>`; `main` sees `WRAPPER_MODE` and calls
-//! `run`, which replaces the `-C metadata` value of the crates inside the
-//! source tree with one made from where the crate is IN the tree
+//! `run`, which replaces the `-C metadata` value of the build's path
+//! packages with one made from what the package IS, not where it is
 //! (`metadata_key`), and starts the compiler: through the wrapper that was
 //! configured before, if there was one (sccache), or directly.
+//!
+//! What a package is (`package_identity`), from `cargo metadata`:
+//! - a path package inside the build's workspace: its directory relative
+//!   to the workspace root;
+//! - a path package outside it (`psibase` and `psio` for the workspaces
+//!   under packages/; the SDK for a service kept in another repository):
+//!   nothing but that it is one. Its name and version are in the key
+//!   anyway, and cargo allows one path package of a name and version in a
+//!   build. No directory above the workspace is ever looked at, so no name
+//!   a machine gave a directory (a clone, a home) can enter a key.
+//! cargo-psibase writes the table (`write_package_table`); the wrapper
+//! finds the crate it is compiling in it by `CARGO_MANIFEST_DIR`.
 //!
 //! What is left alone:
 //! - Every compiler call that is not for the service target: host tools,
 //!   build scripts and proc-macros have no `--target` (cargo gives it only
 //!   to what it cross-compiles), and cargo's own probes have no
 //!   `-C metadata`.
-//! - Crates outside the source tree. A registry crate's value does not
-//!   hold a path (cargo hashes the registry's name and the version).
+//! - Packages that are not path packages. A registry crate's value does
+//!   not hold a path (cargo hashes the registry's name and the version).
 //! - `-C extra-filename`: cargo decides the names of the files and looks
 //!   for them, so they stay as cargo made them. They still differ between
 //!   two directories; the module does not depend on them.
@@ -48,8 +60,9 @@ use std::process::Command;
 /// variable into its key, and these hold absolute paths. They are removed
 /// from the environment of what the wrapper starts.
 pub const WRAPPER_MODE: &str = "PSIBASE_RUSTC_WRAPPER";
-/// The top of the source tree: crates under it get their value rewritten.
-pub const SOURCE_ROOT: &str = "PSIBASE_RUSTC_WRAPPER_SOURCE_ROOT";
+/// The file that says what each package of the build is
+/// (`write_package_table`).
+pub const PACKAGES: &str = "PSIBASE_RUSTC_WRAPPER_PACKAGES";
 /// The wrapper that was configured before this one, if any: it is started
 /// with the compiler and the rewritten arguments.
 pub const NEXT_WRAPPER: &str = "PSIBASE_RUSTC_WRAPPER_NEXT";
@@ -64,10 +77,77 @@ pub const SERVICE_TARGET: &str = "wasm32-wasip1";
 /// `--cfg`, see `service_rustflags`), so that a change of how the value is
 /// made, or a target directory that was filled before there was a wrapper,
 /// is built again instead of being taken for up to date.
-pub const KEY_VERSION: &str = "psibase_metadata_v1";
+pub const KEY_VERSION: &str = "psibase_metadata_v2";
 
-/// What the generated crate has in the place of a path in the tree.
-const GENERATED_CRATE_PATH: &str = "<generated service crate>";
+/// What the generated crate is.
+const GENERATED_CRATE_IDENTITY: &str = "generated service crate";
+
+/// What a path package outside the build's workspace is.
+const OUTSIDE_PATH_PACKAGE: &str = "path package outside the workspace";
+
+/// What a package is, as far as a key may know. `source` is the package's
+/// `source` in `cargo metadata`: none for a path package.
+pub fn package_identity(
+    workspace_root: &Path,
+    manifest_dir: &Path,
+    source: Option<&str>,
+) -> Option<String> {
+    if source.is_some() {
+        return None;
+    }
+    Some(match manifest_dir.strip_prefix(workspace_root) {
+        Ok(relative) => {
+            let parts: Vec<String> = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            format!("workspace:{}", parts.join("/"))
+        }
+        Err(_) => OUTSIDE_PATH_PACKAGE.to_string(),
+    })
+}
+
+/// Writes the table of the build's packages for the wrapper: a line for
+/// each, `<identity><tab><directory of the manifest, resolved>`. The file
+/// is named by its content, so two builds that share a target directory
+/// do not write over each other. Returns the file.
+pub fn write_package_table(
+    directory: &Path,
+    packages: &[(String, PathBuf)],
+) -> std::io::Result<PathBuf> {
+    let mut lines: Vec<String> = packages
+        .iter()
+        .map(|(identity, dir)| {
+            let dir = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            format!("{identity}\t{}\n", dir.display())
+        })
+        .collect();
+    lines.sort();
+    let text = lines.concat();
+    let digest: String = Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::create_dir_all(directory)?;
+    let file = directory.join(format!("psibase-packages-{digest}.tsv"));
+    if !file.exists() {
+        let partial = directory.join(format!("psibase-packages-{digest}.{}.tmp", std::process::id()));
+        std::fs::write(&partial, text)?;
+        std::fs::rename(&partial, &file)?;
+    }
+    Ok(file)
+}
+
+/// The identity the table gives the package in `manifest_dir`.
+fn identity_in_table(table: &Path, manifest_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(table).ok()?;
+    let manifest_dir = manifest_dir.canonicalize().ok()?;
+    let manifest_dir = manifest_dir.to_str()?;
+    text.lines().find_map(|line| {
+        let (identity, dir) = line.split_once('\t')?;
+        (dir == manifest_dir).then(|| identity.to_string())
+    })
+}
 
 const SIDECAR_EXTENSION: &str = "psibase-metadata";
 
@@ -92,7 +172,8 @@ pub fn is_wrapper_call(args: &[OsString]) -> bool {
 /// What the wrapper reads from its environment for one compiler call.
 #[derive(Debug, Default, Clone)]
 pub struct CrateEnv {
-    pub source_root: Option<PathBuf>,
+    /// The table of the build's packages.
+    pub packages: Option<PathBuf>,
     pub generated_crate: Option<PathBuf>,
     /// `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`: cargo
     /// sets them for every crate it compiles.
@@ -104,7 +185,7 @@ pub struct CrateEnv {
 impl CrateEnv {
     fn from_process() -> Self {
         CrateEnv {
-            source_root: env::var_os(SOURCE_ROOT).map(PathBuf::from),
+            packages: env::var_os(PACKAGES).map(PathBuf::from),
             generated_crate: env::var_os(GENERATED_CRATE).map(PathBuf::from),
             manifest_dir: env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from),
             package_name: env::var("CARGO_PKG_NAME").ok(),
@@ -145,20 +226,6 @@ fn option_values<'a>(args: &'a [OsString], name: &str) -> Vec<(usize, &'a str)> 
 fn sorted(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values
-}
-
-/// The path of `dir` below `root`, with `/` between its parts whatever the
-/// system uses; `None` if it is not below it. Both are resolved first (a
-/// tree reached through a link is the same tree).
-fn path_in_tree(root: &Path, dir: &Path) -> Option<String> {
-    let root = root.canonicalize().ok()?;
-    let dir = dir.canonicalize().ok()?;
-    let relative = dir.strip_prefix(&root).ok()?;
-    let parts: Option<Vec<&str>> = relative
-        .components()
-        .map(|part| part.as_os_str().to_str())
-        .collect();
-    Some(parts?.join("/"))
 }
 
 /// `-<16 hex digits>` at the end of a file's stem: the hash cargo puts in
@@ -227,8 +294,8 @@ const CODEGEN_NOT_IN_KEY: &[&str] = &[
 pub struct KeyInputs {
     pub package_name: String,
     pub package_version: String,
-    /// The crate's directory below the source root.
-    pub path_in_tree: String,
+    /// What the package is (`package_identity`).
+    pub identity: String,
     pub crate_name: String,
     pub crate_types: Vec<String>,
     pub test: bool,
@@ -247,7 +314,7 @@ pub struct KeyInputs {
 
 /// The `-C metadata` value of a crate: 16 hex digits, as cargo's own.
 /// Equal for equal inputs wherever the tree is; different for two versions
-/// of a crate, two feature sets, two places in the tree, two profiles or
+/// of a crate, two feature sets, two places in the workspace, two profiles or
 /// targets, and for two builds against dependencies that differ in any of
 /// these.
 pub fn metadata_key(inputs: &KeyInputs) -> String {
@@ -261,7 +328,7 @@ pub fn metadata_key(inputs: &KeyInputs) -> String {
     text(KEY_VERSION);
     text(&inputs.package_name);
     text(&inputs.package_version);
-    text(&inputs.path_in_tree);
+    text(&inputs.identity);
     text(&inputs.crate_name);
     text(if inputs.test { "test" } else { "" });
     text(&inputs.target);
@@ -287,7 +354,7 @@ pub fn metadata_key(inputs: &KeyInputs) -> String {
 /// What `rewrite` decided for one compiler call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rewrite {
-    /// Not a crate of a service build inside the tree: nothing changes.
+    /// Not a path package of a service build: nothing changes.
     Unchanged,
     /// `args[index]` becomes `metadata=<value>`; `sidecar`, if the call
     /// names an output directory, is where the value is left for the
@@ -342,15 +409,15 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
             _ => false,
         }
     });
-    let path_in_tree = if in_generated_crate {
-        GENERATED_CRATE_PATH.to_string()
+    let identity = if in_generated_crate {
+        GENERATED_CRATE_IDENTITY.to_string()
     } else {
         match crate_env
-            .source_root
+            .packages
             .as_ref()
-            .and_then(|root| path_in_tree(root, manifest_dir))
+            .and_then(|table| identity_in_table(table, manifest_dir))
         {
-            Some(path) => path,
+            Some(identity) => identity,
             None => return Rewrite::Unchanged,
         }
     };
@@ -374,7 +441,7 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
     let inputs = KeyInputs {
         package_name: package_name.clone(),
         package_version: package_version.clone(),
-        path_in_tree,
+        identity,
         crate_name: crate_name.to_string(),
         crate_types: sorted(values("--crate-type")),
         test: args.iter().any(|arg| arg == "--test"),
@@ -458,7 +525,7 @@ pub fn wrapped_command(
         _ => Command::new(rustc),
     };
     command.args(rustc_args);
-    for variable in [WRAPPER_MODE, SOURCE_ROOT, NEXT_WRAPPER, GENERATED_CRATE] {
+    for variable in [WRAPPER_MODE, PACKAGES, NEXT_WRAPPER, GENERATED_CRATE] {
         command.env_remove(variable);
     }
     Ok(command)
@@ -563,13 +630,13 @@ pub fn configured_wrapper(
 }
 
 /// Makes `command` (a cargo that builds services) run every compiler
-/// through this program, and tells the wrapper what it needs: the source
-/// tree, and the wrapper to start in its turn. A wrapper that is already
+/// through this program, and tells the wrapper what it needs: the table of
+/// the build's packages, and the wrapper to start in its turn. A wrapper that is already
 /// this program (a cargo-psibase started by a wrapped build) is not
 /// chained to itself.
 pub fn wrap_service_build(
     command: &mut tokio::process::Command,
-    source_root: Option<&Path>,
+    packages: Option<&Path>,
 ) -> std::io::Result<()> {
     let this = env::current_exe()?;
     let cwd = env::current_dir()?;
@@ -588,9 +655,9 @@ pub fn wrap_service_build(
         Some(next) => command.env(NEXT_WRAPPER, next),
         None => command.env_remove(NEXT_WRAPPER),
     };
-    match source_root {
-        Some(root) => command.env(SOURCE_ROOT, root),
-        None => command.env_remove(SOURCE_ROOT),
+    match packages {
+        Some(table) => command.env(PACKAGES, table),
+        None => command.env_remove(PACKAGES),
     };
     command.env_remove(GENERATED_CRATE);
     Ok(())
@@ -612,9 +679,22 @@ mod tests {
         (root, dir)
     }
 
+    /// The environment of a call for the path package in `dir`, in a build
+    /// whose workspace is `root` and which has no other package.
     fn crate_env(root: &Path, dir: &Path, name: &str, version: &str) -> CrateEnv {
+        let identity = package_identity(root, dir, None).unwrap();
+        env_with_table(root, &[(identity, dir.to_path_buf())], dir, name, version)
+    }
+
+    fn env_with_table(
+        table_dir: &Path,
+        packages: &[(String, PathBuf)],
+        dir: &Path,
+        name: &str,
+        version: &str,
+    ) -> CrateEnv {
         CrateEnv {
-            source_root: Some(root.to_path_buf()),
+            packages: Some(write_package_table(&table_dir.join("tables"), packages).unwrap()),
             generated_crate: None,
             manifest_dir: Some(dir.to_path_buf()),
             package_name: Some(name.into()),
@@ -683,6 +763,51 @@ mod tests {
         assert!(a.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(a, value_of(b));
         assert_eq!(a, value_of(c));
+    }
+
+    #[test]
+    fn no_directory_outside_the_workspace_enters_a_key() {
+        // A service kept in its own repository, with the SDK beside it:
+        //   <somewhere>/<a clone's name>/app      the workspace
+        //   <somewhere>/<a clone's name>/sdk/rust/psibase
+        // on two machines that named everything above differently.
+        let build = |clone: &str, sdk: &str| {
+            let top = tempfile::tempdir().unwrap();
+            let workspace = top.path().join(clone).join("app");
+            let service = workspace.join("service");
+            let psibase = top.path().join(sdk).join("rust/psibase");
+            std::fs::create_dir_all(&service).unwrap();
+            std::fs::create_dir_all(&psibase).unwrap();
+            let service_identity = package_identity(&workspace, &service, None).unwrap();
+            let psibase_identity = package_identity(&workspace, &psibase, None).unwrap();
+            assert_eq!(service_identity, "workspace:service");
+            assert_eq!(psibase_identity, OUTSIDE_PATH_PACKAGE);
+            let table = [
+                (service_identity, service.clone()),
+                (psibase_identity, psibase.clone()),
+            ];
+            let key = |dir: &Path, name: &str| {
+                value_of(rewrite(
+                    &lib_args(name, "1111111111111111", &[]),
+                    &env_with_table(top.path(), &table, dir, name, "0.29.0"),
+                ))
+            };
+            [key(&service, "service"), key(&psibase, "psibase")]
+        };
+        let here = build("src", "src/psibase");
+        let there = build("work/alice-clone-2", "vendor/psibase-fork");
+        assert_eq!(here, there);
+        assert_ne!(here[0], here[1]);
+        // The workspace's own root, and a package from a registry.
+        assert_eq!(
+            package_identity(Path::new("/w"), Path::new("/w"), None).unwrap(),
+            "workspace:"
+        );
+        assert_eq!(
+            package_identity(Path::new("/w"), Path::new("/home/x/.cargo/registry/src/i/serde-1.0.0"),
+                Some("registry+https://github.com/rust-lang/crates.io-index")),
+            None
+        );
     }
 
     #[test]
@@ -875,14 +1000,15 @@ mod tests {
         assert_eq!(rewrite(&probe, &CrateEnv::default()), Rewrite::Unchanged);
         assert_eq!(rewrite(&os(&["-vV"]), &CrateEnv::default()), Rewrite::Unchanged);
 
-        // A crate outside the tree (the registry), and no tree at all.
+        // A package that is not in the table (the registry), and no table.
         let registry = tempfile::tempdir().unwrap();
+        let other = CrateEnv {
+            manifest_dir: Some(registry.path().to_path_buf()),
+            ..env.clone()
+        };
+        assert_eq!(rewrite(&service, &other), Rewrite::Unchanged);
         assert_eq!(
-            rewrite(&service, &crate_env(root.path(), registry.path(), "serde", "1.0.0")),
-            Rewrite::Unchanged
-        );
-        assert_eq!(
-            rewrite(&service, &CrateEnv { source_root: None, ..env.clone() }),
+            rewrite(&service, &CrateEnv { packages: None, ..env.clone() }),
             Rewrite::Unchanged
         );
 
@@ -932,7 +1058,7 @@ mod tests {
         assert_eq!(chained_args[1..], direct_args[..]);
 
         // The wrapper's own variables do not reach what it starts.
-        for variable in [WRAPPER_MODE, SOURCE_ROOT, NEXT_WRAPPER, GENERATED_CRATE] {
+        for variable in [WRAPPER_MODE, PACKAGES, NEXT_WRAPPER, GENERATED_CRATE] {
             assert!(chained
                 .get_envs()
                 .any(|(name, value)| name == variable && value.is_none()));

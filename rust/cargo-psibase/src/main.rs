@@ -85,8 +85,8 @@ fn wide_arithmetic_is_safe() -> bool {
 /// Compiles the crate and its dependencies with SERVICE_TARGET_FEATURES, on a
 /// compiler known to generate it correctly, with the paths of the
 /// source tree remapped (`remap_flags`), and with this program as the
-/// rustc wrapper, which gives the crates of the tree a `-C metadata` that
-/// does not depend on where the tree is (`rustc_wrapper`). Cargo reads
+/// rustc wrapper, which gives the build's path packages a `-C metadata`
+/// that does not depend on where they are (`rustc_wrapper`). Cargo reads
 /// RUSTFLAGS in preference to the per-target variable, so the flags go
 /// wherever the caller's own flags already are.
 ///
@@ -116,7 +116,7 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     flags.push_str(rustc_wrapper::KEY_VERSION);
     flags.push_str(&remap_flags());
     command.env(variable, flags);
-    if let Err(e) = rustc_wrapper::wrap_service_build(command, SOURCE_ROOT.get().map(|p| p.as_path())) {
+    if let Err(e) = rustc_wrapper::wrap_service_build(command, BUILD_PACKAGES.get().map(|p| p.table.as_path())) {
         println!(
             "{:}: cannot set cargo-psibase as the rustc wrapper: {e}",
             style("error").bold().red()
@@ -125,70 +125,104 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     }
 }
 
-/// The top of the source tree a build is made in: the nearest directory
-/// that holds the workspace and every package of the build that is given
-/// by path (`psibase` and `psio` are path dependencies outside the
-/// workspaces under `packages/`). It is found from the packages and not
-/// from a `.git`, so that a copy of the sources without one (an archive of
-/// a release) has the same top, and gives the same module, as a checkout.
-/// Set once, when the workspace is known.
-static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// What a build's cargo calls need to know about its packages, from
+/// `cargo metadata`. Set once, when the workspace is known.
+struct BuildPackages {
+    /// The workspace's own directory.
+    workspace_root: PathBuf,
+    /// The path packages outside it (`psibase` and `psio` for the
+    /// workspaces under `packages/`): directory, and `<name>-<version>`.
+    outside: Vec<(PathBuf, String)>,
+    /// The table of packages for the rustc wrapper
+    /// (`rustc_wrapper::write_package_table`).
+    table: PathBuf,
+}
 
-fn source_root<'a>(workspace_root: &'a Path, path_packages: impl Iterator<Item = &'a Path>) -> &'a Path {
-    let mut top = workspace_root;
-    for dir in path_packages {
-        while !dir.starts_with(top) {
-            match top.parent() {
-                Some(parent) => top = parent,
-                None => break,
-            }
+static BUILD_PACKAGES: std::sync::OnceLock<BuildPackages> = std::sync::OnceLock::new();
+
+/// No directory above the workspace is looked at or named: the common
+/// top of the workspace and its outside packages can be a directory a
+/// machine named (two clones side by side in `~/src`), or the home
+/// directory, or `/`. A path package outside the workspace is known by
+/// its name and version alone, a path package inside by its place in the
+/// workspace. So a checkout, an archive without a `.git`, and a service
+/// in a repository of its own beside the SDK all give the same names.
+fn note_build_packages(metadata: &Metadata, target_dir: &Path) -> Result<(), Error> {
+    let workspace_root = metadata.workspace_root.as_std_path();
+    let mut outside = Vec::new();
+    let mut table = Vec::new();
+    for package in &metadata.packages {
+        let Some(dir) = package.manifest_path.parent().map(|dir| dir.as_std_path()) else {
+            continue;
+        };
+        let source = package.source.as_ref().map(|source| source.repr.as_str());
+        let Some(identity) = rustc_wrapper::package_identity(workspace_root, dir, source) else {
+            continue;
+        };
+        if !dir.starts_with(workspace_root) {
+            outside.push((dir.to_path_buf(), format!("{}-{}", package.name, package.version)));
         }
+        table.push((identity, dir.to_path_buf()));
     }
-    top
+    let table = rustc_wrapper::write_package_table(target_dir, &table)
+        .with_context(|| format!("Failed to write the package table in {}", target_dir.display()))?;
+    let _ = BUILD_PACKAGES.set(BuildPackages {
+        workspace_root: workspace_root.to_path_buf(),
+        outside,
+        table,
+    });
+    Ok(())
 }
 
-fn note_source_root(metadata: &Metadata) {
-    let top = source_root(
-        metadata.workspace_root.as_std_path(),
-        metadata
-            .packages
-            .iter()
-            // (a package from a registry or a git repository has a source)
-            .filter(|package| package.source.is_none())
-            .filter_map(|package| package.manifest_path.parent())
-            .map(|dir| dir.as_std_path()),
-    );
-    let _ = SOURCE_ROOT.set(top.to_path_buf());
+/// The prefixes `remap_flags` replaces, in the order they are given to
+/// rustc: of the prefixes that match a path rustc takes the LAST, so the
+/// more specific one (the longer path) comes later, whichever it is. A
+/// cargo home inside the workspace is still `/cargo`; a workspace inside
+/// the home directory is still `.`.
+fn remap_list(
+    cargo_home: Option<&Path>,
+    workspace_root: &Path,
+    outside: &[(PathBuf, String)],
+) -> Vec<(PathBuf, String)> {
+    let mut list: Vec<(PathBuf, String)> = Vec::new();
+    if let Some(home) = cargo_home {
+        list.push((home.to_path_buf(), "/cargo".to_string()));
+    }
+    list.push((workspace_root.to_path_buf(), ".".to_string()));
+    list.extend(outside.iter().cloned());
+    // (stable: equal lengths keep this order)
+    list.sort_by_key(|(from, _)| from.components().count());
+    list
 }
 
-/// `--remap-path-prefix` for the source tree and for cargo's home, so that
-/// the paths rustc writes into a module (the file of every panic and
-/// `file!()`: a crate outside the workspace is named by its absolute path)
-/// do not say where the tree was checked out, and a service's data does
-/// not grow with the length of that path. (That alone does not make the
-/// module the same byte for byte from two directories: cargo's hash of a
-/// crate outside the registry takes its path in, and the generated code
-/// follows that hash. `rustc_wrapper` is for that.) A path with a space in
-/// it is left as it is (the flags are separated by spaces).
+/// `--remap-path-prefix` for cargo's home, the workspace and each path
+/// package outside it, so that the paths rustc writes into a module (the
+/// file of every panic and `file!()`: a crate outside the workspace is
+/// named by its absolute path) do not say where anything was checked out,
+/// and a service's data does not grow with the length of that path:
+///   <cargo home>/registry/src/<index>/serde-1.0.0/src/lib.rs
+///       -> /cargo/registry/src/<index>/serde-1.0.0/src/lib.rs
+///   <workspace>/Tokens/service/src/lib.rs -> ./Tokens/service/src/lib.rs
+///   <anywhere>/rust/psibase/src/lib.rs    -> psibase-0.29.0/src/lib.rs
+/// (That alone does not make the module the same byte for byte from two
+/// directories: cargo's hash of a crate outside the registry takes its
+/// path in, and the generated code follows that hash. `rustc_wrapper` is
+/// for that.) A path with a space in it is left as it is (the flags are
+/// separated by spaces).
 fn remap_flags() -> String {
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let Some(packages) = BUILD_PACKAGES.get() else {
+        return String::new();
+    };
     let mut flags = String::new();
-    let mut add = |from: &Path, to: &str| {
+    for (from, to) in remap_list(cargo_home.as_deref(), &packages.workspace_root, &packages.outside) {
         if let Some(from) = from.to_str() {
             if !from.is_empty() && !from.contains(char::is_whitespace) {
                 flags.push_str(&format!(" --remap-path-prefix={from}={to}"));
             }
         }
-    };
-    let cargo_home = env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
-    if let Some(home) = &cargo_home {
-        add(home, "/cargo");
-    }
-    // After cargo's home: of two prefixes that both match, rustc takes the
-    // one given last, and a tree may hold its own cargo home.
-    if let Some(root) = SOURCE_ROOT.get() {
-        add(root, ".");
     }
     flags
 }
@@ -1478,7 +1512,12 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
-    note_source_root(&metadata);
+    note_build_packages(
+        &metadata,
+        args.target_dir
+            .as_deref()
+            .unwrap_or(metadata.target_directory.as_std_path()),
+    )?;
 
     match &args.command {
         Command::Build {} => {
@@ -1557,23 +1596,53 @@ mod tests {
     }
 
     #[test]
-    fn the_source_root_holds_every_path_package() {
-        let root = source_root(
-            Path::new("/src/tree/packages/user"),
+    fn the_more_specific_prefix_is_remapped_last() {
+        let flat = |list: Vec<(PathBuf, String)>| -> Vec<(String, String)> {
+            list.into_iter()
+                .map(|(from, to)| (from.to_string_lossy().into_owned(), to))
+                .collect()
+        };
+        let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
+        let outside = [(PathBuf::from("/home/u/src/psibase/rust/psibase"), "psibase-0.29.0".to_string())];
+        // The usual: a workspace somewhere under the home directory.
+        assert_eq!(
+            flat(remap_list(
+                Some(Path::new("/home/u/.cargo")),
+                Path::new("/home/u/src/app"),
+                &outside
+            )),
             [
-                Path::new("/src/tree/packages/user/Tokens/service"),
-                Path::new("/src/tree/rust/psibase"),
-                Path::new("/src/tree/external/psio/rust/psio"),
+                pair("/home/u/.cargo", "/cargo"),
+                pair("/home/u/src/app", "."),
+                pair("/home/u/src/psibase/rust/psibase", "psibase-0.29.0"),
             ]
-            .into_iter(),
         );
-        assert_eq!(root, Path::new("/src/tree"));
-        // Nothing outside the workspace: the workspace.
-        let root = source_root(
-            Path::new("/src/tree/rust"),
-            [Path::new("/src/tree/rust/psibase")].into_iter(),
+        // A workspace that IS the home directory (or `/`): cargo's home
+        // is inside it and is still `/cargo`, not `./.cargo`.
+        for workspace in ["/home/u", "/"] {
+            let list = flat(remap_list(
+                Some(Path::new("/home/u/.cargo")),
+                Path::new(workspace),
+                &outside,
+            ));
+            assert_eq!(list[0], pair(workspace, "."));
+            assert_eq!(list[1], pair("/home/u/.cargo", "/cargo"));
+        }
+        // A tree that holds its own cargo home, and an outside package
+        // that is above the workspace.
+        let list = flat(remap_list(
+            Some(Path::new("/src/tree/app/.cargo-home")),
+            Path::new("/src/tree/app"),
+            &[(PathBuf::from("/src/tree"), "sdk-1.0.0".to_string())],
+        ));
+        assert_eq!(
+            list,
+            [
+                pair("/src/tree", "sdk-1.0.0"),
+                pair("/src/tree/app", "."),
+                pair("/src/tree/app/.cargo-home", "/cargo"),
+            ]
         );
-        assert_eq!(root, Path::new("/src/tree/rust"));
     }
 }
 
