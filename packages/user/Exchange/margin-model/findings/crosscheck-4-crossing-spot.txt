@@ -1,0 +1,75 @@
+ITEM 4, P's fault D. This model crosses at the relay's reserves read at the top of Market::settle (src/model.rs, `let spot = self.res`): the spot WHEN THAT BATCH RUNS. A virtual-time cover (cause "interest") is one side only, so it is never crossed; the step's closing batch (cause "time" or "redemption") runs after catch_up_gap, so it is crossed at the spot the virtual-time covers left. That is P's repaired rule (cross_spot = 'batch'), not note 5a's words. The switch cross-at-step-start (added on this branch) gives the note's words.
+P's seed 11197 (ratio-sweep, gaps, fee 1%, rate at the ceiling; P: short 296,955 then shrunk 225,397 against 714,730,247):
+  setting default+rate-at-ceiling+fee=10000
+    borrow 5 quote 1624392412 -90                        P: Borrow(5, 1, 0, 1624392412)              ok; relay 23938518500 / 64975696495, debt 0 / 1624392412
+    borrow 2 quote 64975915 -80                          P: Borrow(2, 1, 1, 64975915)                ok; relay 23938518500 / 64975696495, debt 0 / 1689368327
+    borrow 4 base 239384376 110                          P: Borrow(4, 0, 0, 239384376)               ok; relay 23938518500 / 64975696495, debt 239384376 / 1689368327
+    poke 0                                               P: Time(94608000)                           ok; relay 24336887239 / 63912114041, debt 0 / 0 [interest cover of 1687766947 quote: sold 644778033 base (relay 1687766947, orders 0, crossed 0), levels charged 644778033, displacer paid 0, short 0 (dust allowance 10), written off 0] [interest cover of 269012375 base: sold 707403290 quote (relay 269012375, orders 0, crossed 0), levels charged 707403290, displacer paid 0, short 0 (dust allowance 20), written off 0] [interest cover of 76214804 quote: sold 29276893 base (relay 76214804, orders 0, crossed 0), levels charged 29276893, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    total: 3 batches covering 2032994126, short beyond rounding dust 0, within dust 0, written off 0
+  setting cross-at-step-start+rate-at-ceiling+fee=10000
+    borrow 5 quote 1624392412 -90                        P: Borrow(5, 1, 0, 1624392412)              ok; relay 23938518500 / 64975696495, debt 0 / 1624392412
+    borrow 2 quote 64975915 -80                          P: Borrow(2, 1, 1, 64975915)                ok; relay 23938518500 / 64975696495, debt 0 / 1689368327
+    borrow 4 base 239384376 110                          P: Borrow(4, 0, 0, 239384376)               ok; relay 23938518500 / 64975696495, debt 239384376 / 1689368327
+    poke 0                                               P: Time(94608000)                           ok; relay 24336887239 / 63912114041, debt 0 / 0 [interest cover of 1687766947 quote: sold 644778033 base (relay 1687766947, orders 0, crossed 0), levels charged 644778033, displacer paid 0, short 0 (dust allowance 10), written off 0] [interest cover of 269012375 base: sold 707403290 quote (relay 269012375, orders 0, crossed 0), levels charged 707403290, displacer paid 0, short 0 (dust allowance 20), written off 0] [interest cover of 76214804 quote: sold 29276893 base (relay 76214804, orders 0, crossed 0), levels charged 29276893, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    total: 3 batches covering 2032994126, short beyond rounding dust 0, within dust 0, written off 0
+  setting catch-up-worst-with-below-maintenance+rate-at-ceiling+fee=10000
+    borrow 5 quote 1624392412 -90                        P: Borrow(5, 1, 0, 1624392412)              ok; relay 23938518500 / 64975696495, debt 0 / 1624392412
+    borrow 2 quote 64975915 -80                          P: Borrow(2, 1, 1, 64975915)                ok; relay 23938518500 / 64975696495, debt 0 / 1689368327
+    borrow 4 base 239384376 110                          P: Borrow(4, 0, 0, 239384376)               ok; relay 23938518500 / 64975696495, debt 239384376 / 1689368327
+    poke 0                                               P: Time(94608000)                           ok; relay 24351292996 / 63874304863, debt 0 / 0 [interest cover of 1733326529 quote: sold 662660207 base (relay 1733326529, orders 0, crossed 0), levels charged 662660207, displacer paid 0, short 0 (dust allowance 10), written off 0] [interest cover of 272346301 base: sold 715231874 quote (relay 272346301, orders 0, crossed 0), levels charged 715231874, displacer paid 0, short 0 (dust allowance 20), written off 0] [interest cover of 76215473 quote: sold 29311799 base (relay 76215473, orders 0, crossed 0), levels charged 29311799, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    total: 3 batches covering 2081888303, short beyond rounding dust 0, within dust 0, written off 0
+  setting catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling+fee=10000
+    borrow 5 quote 1624392412 -90                        P: Borrow(5, 1, 0, 1624392412)              ok; relay 23938518500 / 64975696495, debt 0 / 1624392412
+    borrow 2 quote 64975915 -80                          P: Borrow(2, 1, 1, 64975915)                ok; relay 23938518500 / 64975696495, debt 0 / 1689368327
+    borrow 4 base 239384376 110                          P: Borrow(4, 0, 0, 239384376)               ok; relay 23938518500 / 64975696495, debt 239384376 / 1689368327
+    poke 0                                               P: Time(94608000)                           ok; relay 24351292996 / 63874304863, debt 0 / 0 [interest cover of 1733326529 quote: sold 662660207 base (relay 1733326529, orders 0, crossed 0), levels charged 662660207, displacer paid 0, short 0 (dust allowance 10), written off 0] [interest cover of 272346301 base: sold 715231874 quote (relay 272346301, orders 0, crossed 0), levels charged 715231874, displacer paid 0, short 0 (dust allowance 20), written off 0] [interest cover of 76215473 quote: sold 29311799 base (relay 76215473, orders 0, crossed 0), levels charged 29311799, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    total: 3 batches covering 2081888303, short beyond rounding dust 0, within dust 0, written off 0
+Directed random search: runs of 200 actions, long gaps with debt on both sides near the lowest admitted level (gen::Mix::TwoSidedGaps), the rate at its ceiling:
+  default+rate-at-ceiling: 37647 runs, 7535827 actions (5790083 applied, every one with S1-S4 checked); 458113 virtual-time liquidations, 63 crossed batches (16 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 57 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-in-displacement: 2 times; first (seed 23000, action 106): cancel batch on quote debt 35833: sold 60779, collateral short 5414, debt written off 0
+    S4-equity-not-redeemable: 12 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 27476 times; first (seed 22029, action 6): 1 atom(s) short on a interest cover of 712884 quote (allowance 20)
+    redemption-opening-reserves-unpayable: 56 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--default+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-in-displacement: smallest sequence 17 actions, findings/crosscheck--4-two-sided-gaps--default+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--default+rate-at-ceiling--S4-equity-not-redeemable.txt
+  cross-at-step-start+rate-at-ceiling: 35142 runs, 7034384 actions (5405234 applied, every one with S1-S4 checked); 427429 virtual-time liquidations, 60 crossed batches (16 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 57 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 1 times; first (seed 16808, action 58): redemption batch on base debt 78772: sold 112986, collateral short 2227, debt written off 0
+    S2-loss-in-displacement: 2 times; first (seed 23000, action 106): cancel batch on quote debt 35833: sold 60779, collateral short 5414, debt written off 0
+    S4-equity-not-redeemable: 12 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 25639 times; first (seed 811, action 6): 5 atom(s) short on a interest cover of 423740 quote (allowance 40)
+    redemption-opening-reserves-unpayable: 52 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--cross-at-step-start+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 22 actions, findings/crosscheck--4-two-sided-gaps--cross-at-step-start+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-in-displacement: smallest sequence 17 actions, findings/crosscheck--4-two-sided-gaps--cross-at-step-start+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--cross-at-step-start+rate-at-ceiling--S4-equity-not-redeemable.txt
+  catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling: 34747 runs, 6955319 actions (5343488 applied, every one with S1-S4 checked); 386431 virtual-time liquidations, 12673 crossed batches (12126 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 87 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 4 times; first (seed 16808, action 58): redemption batch on base debt 77371: sold 110977, collateral short 218, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 339 times; first (seed 3143, action 15): interest batch on base debt 1958515: sold 1531634, collateral short 36621, debt written off 0
+    S2-loss-in-displacement: 4 times; first (seed 8110, action 83): cancel batch on base debt 713203: sold 1837291, collateral short 1068933, debt written off 0
+    S2-loss-in-time-step-batch: 7 times; first (seed 23800, action 60): time batch on quote debt 117227: sold 1482442, collateral short 65301, debt written off 0
+    S4-equity-not-redeemable: 8 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 8689 times; first (seed 21147, action 4): 1 atom(s) short on a interest cover of 8904906 quote (allowance 12)
+    redemption-opening-reserves-unpayable: 72 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 24 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 7 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 10 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S2-loss-in-displacement.txt
+    S2-loss-in-time-step-batch: smallest sequence 22 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S2-loss-in-time-step-batch.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance-cross-at-step-start+rate-at-ceiling--S4-equity-not-redeemable.txt
+  catch-up-worst-with-below-maintenance+rate-at-ceiling: 38126 runs, 7631719 actions (5862556 applied, every one with S1-S4 checked); 424110 virtual-time liquidations, 13900 crossed batches (13291 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 92 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 1 times; first (seed 7996, action 117): redemption batch on quote debt 5082: sold 89049, collateral short 63592, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 29 times; first (seed 22306, action 31): interest batch on quote debt 1097268: sold 1977313, collateral short 114160, debt written off 0
+    S2-loss-in-displacement: 4 times; first (seed 8110, action 83): cancel batch on base debt 713203: sold 1837291, collateral short 1068933, debt written off 0
+    S4-equity-not-redeemable: 8 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 9539 times; first (seed 30809, action 4): 3 atom(s) short on a interest cover of 4552566 base (allowance 30)
+    redemption-opening-reserves-unpayable: 81 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 19 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 13 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 10 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--4-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S4-equity-not-redeemable.txt

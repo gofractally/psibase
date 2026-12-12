@@ -1,0 +1,8 @@
+# setting: fee-outside-bounds+fee=100000
+# property: S2-liquidate-all
+# found: liquidating every position at once: quote debt, 66021 of collateral short, 0 of debt the market could not supply
+# start: gen::start(params, seed 96)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, cross_spot: Batch, rate_after_covers: false, taker_fee_ppm: 100000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 96
+borrow 1 quote 1763055 20

@@ -1,0 +1,22 @@
+# setting: catch-up-joined-cover+rate-at-ceiling
+# property: S3-order-alone
+# found: cancel 3 base -76: cash-not-negative: the contract holds -15390 base
+# start: gen::start(params, seed 12194)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086775, rate_ceiling: 2924712086775, rate_initial: 2924712086775, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Joined, cross_spot: Batch, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 12194
+borrow 3 quote 343206 102
+trade 4 quote 16166286 0
+trade 4 base 16861300 0
+borrow 4 quote 1538291 90
+borrow 2 quote 340233 114
+redeem 0 44016569
+post 0 base -58 3565008
+borrow 3 quote 55027 154
+redeem 0 5664973
+redeem 0 185134
+block 246499200
+borrow 0 quote 2373 160
+redeem 0 28771
+block 52876800
+post 4 base -102 3276

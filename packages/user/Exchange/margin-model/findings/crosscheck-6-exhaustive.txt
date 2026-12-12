@@ -1,0 +1,17 @@
+ITEM 6, bounded exhaustive search (relay 1000/1000, 3 accounts, gaps of 60 s, 30 days and 5 years; budget 1200000 actions per rule):
+  default: 438366 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+    S4-short-by-rounding-dust-only: 184 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+    dust-shortfall: 224 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+  catch-up-worst-with-below-maintenance: 438358 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  catch-up-market-cap-separate: 438358 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  catch-up-joined-cover: 438382 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+    S4-short-by-rounding-dust-only: 184 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+    dust-shortfall: 432 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+  default+rate-at-ceiling: 442391 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+    S4-short-by-rounding-dust-only: 552 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+    dust-shortfall: 672 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+  catch-up-worst-with-below-maintenance+rate-at-ceiling: 442369 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  catch-up-market-cap-separate+rate-at-ceiling: 442369 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  catch-up-joined-cover+rate-at-ceiling: 442431 distinct states, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+    S4-short-by-rounding-dust-only: 552 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+    dust-shortfall: 1192 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)

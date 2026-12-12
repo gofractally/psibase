@@ -1,0 +1,57 @@
+ITEM 1, directed random search: runs of 300 actions biased to large band orders, debt opened against a deep relay, redemption of most of the relay, long gaps (gen::Mix::Redeem). "tiny-relay" = applied actions after which a side's debt is more than 10 times its relay reserve.
+  default: 16783 runs, 5038434 actions (4065236 applied, every one with S1-S4 checked); 90945 virtual-time liquidations, 914 crossed batches (20 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 1527 times; first (seed 1006, action 13): liquidating every position at once: quote debt, 702878 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 7 times; first (seed 15086, action 41): interest batch on quote debt 461087409: sold 200088415, collateral short 15, debt written off 0
+    S2-loss-in-displacement: 64 times; first (seed 6747, action 28): other batch on quote debt 1694911: sold 1021390, collateral short 319873, debt written off 0
+    S4-equity-not-redeemable: 474 times; first (seed 1006, action 13): after covering everything the contract holds 10195434 base but owes 0 to others and 10880014 to the curve; losses carried 702878, of which rounding dust 0
+    cancel-refused-maker-cannot-pay-displacement: 4 times; first (seed 14905, action 96): cancel 0 base 2: displacer cannot pay for the covers its action causes
+    dust-shortfall: 19773 times; first (seed 12969, action 6): 2 atom(s) short on a interest cover of 217178 base (allowance 18)
+    redemption-opening-reserves-unpayable: 7746 times; first (seed 1941, action 3): the reserves after the covers could not pay a share of the opening reserves
+    tiny-relay actions: 250449 in 10054 of the runs; largest debt / relay reserve seen: 526026 (seed 13550)
+    S2-liquidate-all: smallest sequence 8 actions, findings/crosscheck--1-redeem--default--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 12 actions, findings/crosscheck--1-redeem--default--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 8 actions, findings/crosscheck--1-redeem--default--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 8 actions, findings/crosscheck--1-redeem--default--S4-equity-not-redeemable.txt
+  default+rate-at-ceiling: 16588 runs, 4979855 actions (4059487 applied, every one with S1-S4 checked); 193962 virtual-time liquidations, 488 crossed batches (9 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 396 times; first (seed 8423, action 27): liquidating every position at once: quote debt, 83745 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 13 times; first (seed 16088, action 35): interest batch on base debt 136904365: sold 174006049, collateral short 17, debt written off 0
+    S2-loss-in-displacement: 21 times; first (seed 6747, action 28): other batch on quote debt 1719245: sold 1036054, collateral short 354881, debt written off 0
+    S4-equity-not-redeemable: 107 times; first (seed 8423, action 27): after covering everything the contract holds 27504397 base but owes 16175408 to others and 11373200 to the curve; losses carried 83745, of which rounding dust 0
+    S4-short-by-rounding-dust-only: 10 times; first (seed 1962, action 18): after covering everything the contract holds 89 quote but owes 0 to others and 90 to the curve; losses carried 2, of which rounding dust 2
+    cancel-refused-maker-cannot-pay-displacement: 4 times; first (seed 14618, action 215): cancel 1 base 21: displacer cannot pay for the covers its action causes
+    dust-shortfall: 38161 times; first (seed 16444, action 5): 1 atom(s) short on a interest cover of 2855944 base (allowance 20)
+    redemption-opening-reserves-unpayable: 4097 times; first (seed 72, action 3): the reserves after the covers could not pay a share of the opening reserves
+    tiny-relay actions: 80299 in 5189 of the runs; largest debt / relay reserve seen: 614864 (seed 10292)
+    S2-liquidate-all: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 10 actions, findings/crosscheck--1-redeem--default+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+rate-at-ceiling--S4-equity-not-redeemable.txt
+  default+fee=0: 14524 runs, 4360276 actions (3519392 applied, every one with S1-S4 checked); 78705 virtual-time liquidations, 819 crossed batches (16 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 1303 times; first (seed 1006, action 13): liquidating every position at once: quote debt, 693284 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 8 times; first (seed 3215, action 52): interest batch on quote debt 233909196: sold 315274257, collateral short 38, debt written off 0
+    S2-loss-in-displacement: 57 times; first (seed 6747, action 28): other batch on quote debt 1694911: sold 1020369, collateral short 319494, debt written off 0
+    S4-equity-not-redeemable: 560 times; first (seed 1006, action 13): after covering everything the contract holds 10167313 base but owes 0 to others and 10860597 to the curve; losses carried 693284, of which rounding dust 0
+    S4-short-by-rounding-dust-only: 8935 times; first (seed 9696, action 8): after covering everything the contract holds 10341323 base but owes 0 to others and 10341324 to the curve; losses carried 1, of which rounding dust 1
+    cancel-refused-maker-cannot-pay-displacement: 2 times; first (seed 11143, action 199): cancel 5 base 61: displacer cannot pay for the covers its action causes
+    dust-shortfall: 10817 times; first (seed 9696, action 8): 1 atom(s) short on a interest cover of 52180 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 6674 times; first (seed 841, action 3): the reserves after the covers could not pay a share of the opening reserves
+    tiny-relay actions: 216746 in 8676 of the runs; largest debt / relay reserve seen: 525850 (seed 13550)
+    S2-liquidate-all: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+fee=0--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 13 actions, findings/crosscheck--1-redeem--default+fee=0--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+fee=0--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 8 actions, findings/crosscheck--1-redeem--default+fee=0--S4-equity-not-redeemable.txt
+  redemption-paid-after-covers: 15346 runs, 4607045 actions (3728327 applied, every one with S1-S4 checked); 83893 virtual-time liquidations, 806 crossed batches (19 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 28 times; first (seed 573, action 140): liquidating every position at once: base debt, 1729 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 6 times; first (seed 15086, action 41): interest batch on quote debt 461087409: sold 200088415, collateral short 15, debt written off 0
+    cancel-refused-maker-cannot-pay-displacement: 2 times; first (seed 14905, action 96): cancel 0 base 2: displacer cannot pay for the covers its action causes
+    dust-shortfall: 18105 times; first (seed 12969, action 6): 2 atom(s) short on a interest cover of 217178 base (allowance 18)
+    tiny-relay actions: 230948 in 9260 of the runs; largest debt / relay reserve seen: 526026 (seed 13550)
+    S2-liquidate-all: smallest sequence 48 actions, findings/crosscheck--1-redeem--redemption-paid-after-covers--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 12 actions, findings/crosscheck--1-redeem--redemption-paid-after-covers--S2-loss-at-virtual-time-liquidation.txt
+  redemption-paid-after-covers+rate-at-ceiling: 18253 runs, 5479752 actions (4474079 applied, every one with S1-S4 checked); 214382 virtual-time liquidations, 523 crossed batches (9 of them in a time step after a virtual-time cover)
+    S2-loss-at-virtual-time-liquidation: 14 times; first (seed 16088, action 35): interest batch on base debt 136904365: sold 174006049, collateral short 17, debt written off 0
+    S4-short-by-rounding-dust-only: 12 times; first (seed 17606, action 12): after covering everything the contract holds 1003 base but owes 0 to others and 1004 to the curve; losses carried 2, of which rounding dust 2
+    cancel-refused-maker-cannot-pay-displacement: 4 times; first (seed 14618, action 215): cancel 1 base 21: displacer cannot pay for the covers its action causes
+    dust-shortfall: 41888 times; first (seed 17881, action 5): 1 atom(s) short on a interest cover of 990623 quote (allowance 10)
+    tiny-relay actions: 89084 in 5696 of the runs; largest debt / relay reserve seen: 614864 (seed 10292)
+    S2-loss-at-virtual-time-liquidation: smallest sequence 10 actions, findings/crosscheck--1-redeem--redemption-paid-after-covers+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt

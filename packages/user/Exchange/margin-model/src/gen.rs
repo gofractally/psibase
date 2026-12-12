@@ -62,6 +62,13 @@ pub enum Mix {
     CancelStorms,
     /// Amounts of a few atoms.
     Dust,
+    /// Cross-check (model P's section 1.2): large band orders, debt opened
+    /// while the relay is deep, then redemptions of most of the relay and
+    /// long gaps, so that debt lives on the band beside a tiny relay.
+    Redeem,
+    /// Cross-check (model P's fault D): long gaps with debt on both sides
+    /// near the lowest admitted level.
+    TwoSidedGaps,
 }
 
 pub fn next_actions_in(m: &Market, r: &mut Rng, mix: Mix) -> Vec<Action> {
@@ -77,6 +84,65 @@ pub fn next_actions_in(m: &Market, r: &mut Rng, mix: Mix) -> Vec<Action> {
         if !v.is_empty() {
             return v;
         }
+    }
+    if mix == Mix::Redeem && r.chance(35) {
+        let acct = r.n(6) as Acct;
+        let d = r.n(2) as usize;
+        let spot = m.spot_tick();
+        let st = m.p.ratio_stride;
+        return match r.n(100) {
+            // A large order inside (or near) the band, sized in atoms, not by the relay.
+            0..=24 => {
+                let off = r.range(1, 40) as i32;
+                let tick = if d == QUOTE { spot - off + 1 } else { spot + off };
+                let amount = if r.chance(50) { 1_000_000 * (1 + r.n(300)) } else { part(r, m.res[d], 200_000, 3_000_000).max(100) };
+                vec![Action::Post { acct, hold: d, tick, amount }]
+            }
+            // A large borrow well above the lowest admitted level.
+            25..=44 => {
+                let base = m.min_creation_level(d).unwrap_or(0);
+                let level = stride(m, base) + st * r.range(0, 60) as i32;
+                vec![Action::Borrow { acct, debt: d, amount: part(r, m.res[d], 50_000, 450_000).max(100), level }]
+            }
+            // Most of somebody's shares, often with the 24 hours after it.
+            45..=74 => {
+                let holders: Vec<Acct> = (0..6).filter(|a| m.eq[*a] > 0).collect();
+                if holders.is_empty() {
+                    return vec![Action::AddEquity { acct, shares: part(r, m.eq_total, 500_000, 20_000_000).max(1) }];
+                }
+                let who = holders[r.n(holders.len() as u64) as usize];
+                let shares = if r.chance(50) { m.eq[who] } else { part(r, m.eq[who], 500_000, 1_000_000).max(1) };
+                let mut v = vec![Action::RequestRedeem { acct: who, shares }];
+                if r.chance(60) {
+                    v.push(Action::NewBlock { dt: 86_400 + [0, 1, 3600][r.n(3) as usize] });
+                    v.push(Action::Poke { acct });
+                }
+                v
+            }
+            75..=89 => vec![Action::NewBlock { dt: 86_400 * (1 + r.n(3650)) }],
+            // A trade against the (perhaps tiny) relay sized in atoms: is spot cheap to move?
+            90..=94 => vec![Action::Trade { acct, sell: r.n(2) as usize, amount: 1_000 * (1 + r.n(1000)), min_out: 0 }],
+            _ => vec![Action::AddEquity { acct, shares: part(r, m.eq_total, 100_000, 5_000_000).max(1) }],
+        };
+    }
+    if mix == Mix::TwoSidedGaps && r.chance(40) {
+        let acct = r.n(6) as Acct;
+        let d = acct % 2;
+        let st = m.p.ratio_stride;
+        return match r.n(100) {
+            0..=29 => vec![Action::NewBlock { dt: [3600, 86_400, 30 * 86_400, 365 * 86_400, 3 * 365 * 86_400, 10 * 365 * 86_400][r.n(6) as usize] }, Action::Poke { acct }],
+            30..=84 => {
+                let base = m.min_creation_level(d).unwrap_or(0);
+                let level = stride(m, base) + st * if r.chance(65) { r.range(0, 3) } else { r.range(0, 40) } as i32;
+                vec![Action::Borrow { acct, debt: d, amount: part(r, m.res[d], 1_000, 300_000).max(100), level }]
+            }
+            _ => {
+                let spot = m.spot_tick();
+                let off = r.range(1, 30) as i32;
+                let tick = if d == QUOTE { spot - off + 1 } else { spot + off };
+                vec![Action::Post { acct, hold: d, tick, amount: part(r, m.res[d], 10_000, 600_000).max(100) }]
+            }
+        };
     }
     if mix == Mix::LongGaps && r.chance(8) {
         return vec![Action::NewBlock { dt: 86_400 * (1 + r.n(3650)) }];

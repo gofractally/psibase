@@ -1,0 +1,72 @@
+ITEM 5, P 1.5: a cover cannot always pay the taker fee (P: needs about fee < d/(1-d); P caps the fee at the collateral). This model has the fee inside both bounds (ratio * z^2 >= K * (1 + fee)); the fee is charged in full, on top, never capped.
+default:
+  fee  0.1%: d=0.01% tick 2 (ratio 1.0201): cover now short 0, after 50 quiet years short 0 (dust 1), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 22 (ratio 1.2447): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 235 gaps (an hour to 1000 years; 162 with debt on both sides): 99 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 11 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160051 actions (137496 applied, every one with S1-S4 checked); 3092 virtual-time liquidations, 8 crossed batches (0 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 1 times; first (seed 93, action 228): liquidating every position at once: base debt, 6071 of collateral short, 0 of debt the market could not supply
+    dust-shortfall: 132 times; first (seed 338, action 9): 3 atom(s) short on a interest cover of 310637 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 249, action 304): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 62 actions, findings/crosscheck--5-fee--default+fee=1000--S2-liquidate-all.txt
+  fee  1.0%: d=0.01% tick 2 (ratio 1.0201): cover now short 0, after 50 quiet years short 0 (dust 1), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 24 (ratio 1.2697): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 234 gaps (an hour to 1000 years; 158 with debt on both sides): 95 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 14 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160048 actions (137374 applied, every one with S1-S4 checked); 3032 virtual-time liquidations, 6 crossed batches (1 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 3 times; first (seed 228, action 291): liquidating every position at once: quote debt, 4323 of collateral short, 0 of debt the market could not supply
+    dust-shortfall: 140 times; first (seed 338, action 9): 1 atom(s) short on a interest cover of 314168 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 249, action 304): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 61 actions, findings/crosscheck--5-fee--default+fee=10000--S2-liquidate-all.txt
+  fee  5.0%: d=0.01% tick 6 (ratio 1.0615): cover now short 0, after 50 quiet years short 0 (dust 2), displaced short 0; d=1.00% tick 8 (ratio 1.0829): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 28 (ratio 1.3213): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 108 (ratio 2.9289): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 230 gaps (an hour to 1000 years; 146 with debt on both sides): 99 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 13 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160043 actions (136648 applied, every one with S1-S4 checked); 2885 virtual-time liquidations, 3 crossed batches (1 of them in a time step after a virtual-time cover)
+    dust-shortfall: 113 times; first (seed 338, action 9): 3 atom(s) short on a interest cover of 318122 quote (allowance 20)
+    redemption-opening-reserves-unpayable: 2 times; first (seed 297, action 38): the reserves after the covers could not pay a share of the opening reserves
+  fee 10.0%: d=0.01% tick 10 (ratio 1.1046): cover now short 1, after 50 quiet years short 0 (dust 2), displaced short 0; d=1.00% tick 12 (ratio 1.1268): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 32 (ratio 1.3749): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 114 (ratio 3.1091): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 231 gaps (an hour to 1000 years; 144 with debt on both sides): 105 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 14 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160047 actions (136245 applied, every one with S1-S4 checked); 2845 virtual-time liquidations, 2 crossed batches (0 of them in a time step after a virtual-time cover)
+    dust-shortfall: 133 times; first (seed 352, action 34): 1 atom(s) short on a interest cover of 249262 quote (allowance 10)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 297, action 38): the reserves after the covers could not pay a share of the opening reserves
+fee-outside-bounds:
+  fee  0.1%: d=0.01% tick 2 (ratio 1.0201): cover now short 0, after 50 quiet years short 0 (dust 1), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 22 (ratio 1.2447): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 236 gaps (an hour to 1000 years; 161 with debt on both sides): 98 with covers, 15 with a shortfall beyond rounding dust (worst 1061 atoms, 0.7896% of the debt covered (seed 205, gap 19872000 s)), 2 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160048 actions (137530 applied, every one with S1-S4 checked); 3043 virtual-time liquidations, 7 crossed batches (0 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 8 times; first (seed 225, action 63): liquidating every position at once: base debt, 52 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 162 times; first (seed 338, action 9): interest batch on quote debt 310947: sold 612314, collateral short 612, debt written off 0
+    dust-shortfall: 18 times; first (seed 180, action 68): 3 atom(s) short on a interest cover of 2406 base (allowance 15)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 249, action 304): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 10 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=1000--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 6 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=1000--S2-loss-at-virtual-time-liquidation.txt
+  fee  1.0%: d=0.01% tick 2 (ratio 1.0201): cover now short 0, after 50 quiet years short 0 (dust 2), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=10.00% tick 22 (ratio 1.2447): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 235 gaps (an hour to 1000 years; 151 with debt on both sides): 96 with covers, 24 with a shortfall beyond rounding dust (worst 9837 atoms, 6.8286% of the debt covered (seed 205, gap 19872000 s)), 4 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160047 actions (137540 applied, every one with S1-S4 checked); 3096 virtual-time liquidations, 6 crossed batches (1 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 74 times; first (seed 356, action 4): liquidating every position at once: quote debt, 104 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 339 times; first (seed 35, action 4): interest batch on base debt 1548160: sold 1654730, collateral short 11327, debt written off 0
+    S2-loss-in-trade-batch: 12 times; first (seed 167, action 13): trade batch on quote debt 139815: sold 158097, collateral short 549, debt written off 0
+    dust-shortfall: 81 times; first (seed 13, action 2): 2 atom(s) short on a interest cover of 58380 base (allowance 10)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 249, action 304): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 1 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=10000--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 4 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=10000--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-trade-batch: smallest sequence 4 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=10000--S2-loss-in-trade-batch.txt
+  fee  5.0%: d=0.01% tick 2 (ratio 1.0201): cover now short 4, after 50 quiet years short 0 (dust 4), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 201 S2, after 50 quiet years short 201 (dust 0), displaced short 0; d=10.00% tick 22 (ratio 1.2447): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 235 gaps (an hour to 1000 years; 158 with debt on both sides): 102 with covers, 47 with a shortfall beyond rounding dust (worst 89611 atoms, 488.4232% of the debt covered (seed 149, gap 6652800 s)), 19 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160039 actions (137489 applied, every one with S1-S4 checked); 3384 virtual-time liquidations, 3 crossed batches (0 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 1407 times; first (seed 172, action 0): liquidating every position at once: base debt, 8815 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 1 times; first (seed 52, action 147): redemption batch on base debt 59900: sold 112983, collateral short 3659, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 1164 times; first (seed 113, action 3): interest batch on quote debt 54030: sold 56835, collateral short 611, debt written off 0
+    S2-loss-in-trade-batch: 191 times; first (seed 102, action 1): trade batch on quote debt 287712: sold 57158, collateral short 1999, debt written off 0
+    dust-shortfall: 172 times; first (seed 157, action 2): 2 atom(s) short on a interest cover of 488390 quote (allowance 15)
+    S2-liquidate-all: smallest sequence 1 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=50000--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 13 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=50000--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 3 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=50000--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-trade-batch: smallest sequence 2 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=50000--S2-loss-in-trade-batch.txt
+  fee 10.0%: d=0.01% tick 2 (ratio 1.0201): cover now short 9, after 50 quiet years short 0 (dust 9), displaced short 0; d=1.00% tick 4 (ratio 1.0406): cover now short 706 S2, after 50 quiet years short 706 (dust 0), displaced short 0; d=10.00% tick 22 (ratio 1.2447): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0; d=40.00% tick 104 (ratio 2.8146): cover now short 0, after 50 quiet years short 0 (dust 0), displaced short 0;
+    gap test: 235 gaps (an hour to 1000 years; 161 with debt on both sides): 106 with covers, 67 with a shortfall beyond rounding dust (worst 320559 atoms, 73.5904% of the debt covered (seed 39, gap 31536000000 s)), 29 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+    random runs with long gaps: 400 runs, 160038 actions (137588 applied, every one with S1-S4 checked); 3848 virtual-time liquidations, 3 crossed batches (0 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 4108 times; first (seed 96, action 0): liquidating every position at once: quote debt, 66021 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 3 times; first (seed 44, action 18): redemption batch on base debt 2056034: sold 192957, collateral short 33, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 2012 times; first (seed 171, action 2): interest batch on base debt 42930: sold 120971, collateral short 4853, debt written off 0
+    S2-loss-in-trade-batch: 397 times; first (seed 102, action 1): trade batch on quote debt 287712: sold 59880, collateral short 4721, debt written off 0
+    dust-shortfall: 236 times; first (seed 157, action 2): 2 atom(s) short on a interest cover of 466487 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 2 times; first (seed 297, action 38): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 1 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=100000--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 9 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=100000--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 3 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=100000--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-trade-batch: smallest sequence 2 actions, findings/crosscheck--5-fee--fee-outside-bounds+fee=100000--S2-loss-in-trade-batch.txt

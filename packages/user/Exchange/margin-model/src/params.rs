@@ -69,6 +69,13 @@ pub enum CatchUpTrigger {
     /// note section 0a). It keeps the cushion. Break-even stays as the last
     /// guard: a level past break-even is liquidated too.
     Maintenance,
+    /// Cross-check only (model P's "ratio" cap, REPORT.md of
+    /// agents/c++/exchange-check): interest runs to the last second at which
+    /// a cover of ALL debt, routed through the relay and book as they stand,
+    /// still costs no more (taker fee included) than the collateral all
+    /// debt would hold at the WORST level's ratio. Only the worst level is
+    /// named; what else is covered with it is `CatchUpCover`'s business.
+    MarketCap,
     /// No virtual-time liquidation: interest for the whole gap, then one
     /// ordinary batch. Not a design option; kept so the test can show the
     /// smallest gap that then leaves a shortfall.
@@ -81,6 +88,22 @@ pub enum CatchUpCover {
     Separate,
     /// All of one catch-up are joined into one batch at one price.
     Joined,
+    /// Cross-check only (model P's "virtual_sweep"): at each virtual time
+    /// the triggered level is covered TOGETHER with every level of either
+    /// side that is then below maintenance (to a fixpoint), as one batch,
+    /// crossed at the spot when that batch runs. Later virtual times are
+    /// later batches.
+    WorstWithBelowMaintenance,
+}
+/// Which spot price two crossed covers of the time step use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossSpot {
+    /// The relay's spot when that batch runs (what the model has always done).
+    Batch,
+    /// Cross-check only: the spot as it stood at the start of the time
+    /// step, before the step's own virtual-time covers (note 5a as written;
+    /// model P's fault D).
+    StepStart,
 }
 
 pub const PPM: u128 = 1_000_000;
@@ -136,6 +159,7 @@ pub struct Params {
     pub fee_on_crossed: bool,
     pub catch_up_trigger: CatchUpTrigger,
     pub catch_up_cover: CatchUpCover,
+    pub cross_spot: CrossSpot,
     /// Section 8 sets the rate before the step's covers. True moves it after.
     pub rate_after_covers: bool,
     /// The taker's fee on every trade and every cover's market order
@@ -193,6 +217,7 @@ impl Default for Params {
             fee_on_crossed: false,
             catch_up_trigger: CatchUpTrigger::Maintenance,
             catch_up_cover: CatchUpCover::Separate,
+            cross_spot: CrossSpot::Batch,
             rate_after_covers: false,
             taker_fee_ppm: 1_000,
             fee_in_bounds: true,

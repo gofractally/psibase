@@ -1,0 +1,135 @@
+ITEM 6, this model's gap test (tests/solvency.rs: a settled random market, one gap of an hour to 1000 years, one action) and stress search under each catch-up rule.
+gap test, default                                                      392 gaps (an hour to 1000 years; 264 with debt on both sides): 160 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 20 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-maintenance-with-below-maintenance                  392 gaps (an hour to 1000 years; 264 with debt on both sides): 160 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 20 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-joined-cover                                        392 gaps (an hour to 1000 years; 264 with debt on both sides): 160 with covers, 58 with a shortfall beyond rounding dust (worst 5650672 atoms, 137.9485% of the debt covered (seed 210, gap 189216000 s)), 5 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-market-cap-separate                                 392 gaps (an hour to 1000 years; 264 with debt on both sides): 160 with covers, 22 with a shortfall beyond rounding dust (worst 628195 atoms, 18.6941% of the debt covered (seed 131, gap 31536000000 s)), 5 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-worst-with-below-maintenance                        392 gaps (an hour to 1000 years; 264 with debt on both sides): 160 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 19 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, default+rate-at-ceiling                                      389 gaps (an hour to 1000 years; 253 with debt on both sides): 292 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 34 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-maintenance-with-below-maintenance+rate-at-ceiling  389 gaps (an hour to 1000 years; 253 with debt on both sides): 292 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 34 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-joined-cover+rate-at-ceiling                        389 gaps (an hour to 1000 years; 252 with debt on both sides): 291 with covers, 82 with a shortfall beyond rounding dust (worst 62725720 atoms, 157.3205% of the debt covered (seed 126, gap 189216000 s)), 4 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-market-cap-separate+rate-at-ceiling                 388 gaps (an hour to 1000 years; 249 with debt on both sides): 292 with covers, 32 with a shortfall beyond rounding dust (worst 3473649 atoms, 15.9692% of the debt covered (seed 274, gap 94608000 s)), 9 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-worst-with-below-maintenance+rate-at-ceiling        388 gaps (an hour to 1000 years; 250 with debt on both sides): 292 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 20 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, default+fee=0                                                393 gaps (an hour to 1000 years; 257 with debt on both sides): 159 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 19 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-maintenance-with-below-maintenance+fee=0            393 gaps (an hour to 1000 years; 257 with debt on both sides): 159 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 19 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-joined-cover+fee=0                                  393 gaps (an hour to 1000 years; 257 with debt on both sides): 159 with covers, 51 with a shortfall beyond rounding dust (worst 5681402 atoms, 138.6540% of the debt covered (seed 210, gap 189216000 s)), 6 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-market-cap-separate+fee=0                           393 gaps (an hour to 1000 years; 257 with debt on both sides): 159 with covers, 20 with a shortfall beyond rounding dust (worst 474270 atoms, 13.6865% of the debt covered (seed 323, gap 31536000000 s)), 4 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, catch-up-worst-with-below-maintenance+fee=0                  393 gaps (an hour to 1000 years; 257 with debt on both sides): 159 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 13 with rounding dust only; most virtual-time liquidations in one catch-up: 6
+gap test, two-sided markets, default+rate-at-ceiling                     234 gaps (an hour to 1000 years; 88 with debt on both sides): 180 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 12 with rounding dust only; most virtual-time liquidations in one catch-up: 5
+gap test, two-sided markets, catch-up-maintenance-with-below-maintenance+rate-at-ceiling 234 gaps (an hour to 1000 years; 88 with debt on both sides): 180 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 12 with rounding dust only; most virtual-time liquidations in one catch-up: 5
+gap test, two-sided markets, catch-up-joined-cover+rate-at-ceiling       234 gaps (an hour to 1000 years; 87 with debt on both sides): 181 with covers, 15 with a shortfall beyond rounding dust (worst 256460 atoms, 23.8766% of the debt covered (seed 149, gap 6652800 s)), 14 with rounding dust only; most virtual-time liquidations in one catch-up: 5
+gap test, two-sided markets, catch-up-market-cap-separate+rate-at-ceiling 235 gaps (an hour to 1000 years; 87 with debt on both sides): 184 with covers, 7 with a shortfall beyond rounding dust (worst 1115638 atoms, 6.9707% of the debt covered (seed 199, gap 31536000000 s)), 3 with rounding dust only; most virtual-time liquidations in one catch-up: 5
+gap test, two-sided markets, catch-up-worst-with-below-maintenance+rate-at-ceiling 236 gaps (an hour to 1000 years; 86 with debt on both sides): 184 with covers, 0 with a shortfall beyond rounding dust (worst 0 atoms, 0.0000% of the debt covered), 4 with rounding dust only; most virtual-time liquidations in one catch-up: 4
+stress, long gaps, default+rate-at-ceiling: 15527 runs, 6212528 actions (5372843 applied, every one with S1-S4 checked); 367072 virtual-time liquidations, 5 crossed batches (1 of them in a time step after a virtual-time cover)
+    dust-shortfall: 17285 times; first (seed 6911, action 4): 1 atom(s) short on a interest cover of 410945 base (allowance 10)
+    redemption-opening-reserves-unpayable: 2 times; first (seed 15204, action 23): the reserves after the covers could not pay a share of the opening reserves
+stress, long gaps, catch-up-maintenance-with-below-maintenance+rate-at-ceiling: 13818 runs, 5528767 actions (4781489 applied, every one with S1-S4 checked); 326743 virtual-time liquidations, 49 crossed batches (46 of them in a time step after a virtual-time cover)
+    dust-shortfall: 15430 times; first (seed 6911, action 4): 1 atom(s) short on a interest cover of 410945 base (allowance 10)
+    redemption-opening-reserves-unpayable: 1 times; first (seed 7075, action 112): the reserves after the covers could not pay a share of the opening reserves
+stress, long gaps, catch-up-joined-cover+rate-at-ceiling: 15224 runs, 6091028 actions (5268794 applied, every one with S1-S4 checked); 359867 virtual-time liquidations, 57128 crossed batches (57126 of them in a time step after a virtual-time cover)
+    HARD cash-not-negative: 1 times; first (seed 12194, action 139): cash-not-negative: the contract holds -311 base
+    S2-liquidate-all: 2 times; first (seed 10950, action 102): liquidating every position at once: base debt, 8954 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 33 times; first (seed 13997, action 40): redemption batch on quote debt 2711059: sold 530779, collateral short 3229, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 16426 times; first (seed 2438, action 3): interest batch on base debt 4529102: sold 5928546, collateral short 28818, debt written off 0
+    S2-loss-in-time-step-batch: 32 times; first (seed 1977, action 20): time batch on quote debt 97974: sold 61389, collateral short 386, debt written off 0
+    S3-order-alone: 9 times; first (seed 12194, action 123): cancel 3 base -76: cash-not-negative: the contract holds -15390 base
+    S3-orders-all-at-once: 9 times; first (seed 12194, action 123): cancel 4 base -98: cash-not-negative: the contract holds -5026 base
+    S4-equity-not-redeemable: 33959 times; first (seed 2438, action 3): after covering everything the contract holds 54899729 quote but owes 0 to others and 54922623 to the curve; losses carried 28818, of which rounding dust 0
+    dust-shortfall: 8841 times; first (seed 8422, action 6): 1 atom(s) short on a interest cover of 563785 quote (allowance 10)
+    redemption-opening-reserves-unpayable: 2 times; first (seed 15204, action 23): the reserves after the covers could not pay a share of the opening reserves
+    HARD cash-not-negative: smallest sequence 9 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--HARD-cash-not-negative.txt
+    S2-liquidate-all: smallest sequence 21 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 9 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 4 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-time-step-batch: smallest sequence 4 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-in-time-step-batch.txt
+    S3-order-alone: smallest sequence 15 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S3-order-alone.txt
+    S3-orders-all-at-once: smallest sequence 15 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S3-orders-all-at-once.txt
+    S4-equity-not-redeemable: smallest sequence 4 actions, findings/crosscheck--6-long-gaps--catch-up-joined-cover+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, catch-up-market-cap-separate+rate-at-ceiling: 12132 runs, 4853863 actions (4197295 applied, every one with S1-S4 checked); 290680 virtual-time liquidations, 17 crossed batches (3 of them in a time step after a virtual-time cover)
+    HARD cash-not-negative: 1 times; first (seed 6740, action 69): cash-not-negative: the contract holds -120468 base
+    S2-liquidate-all: 2 times; first (seed 10950, action 102): liquidating every position at once: base debt, 8743 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 3774 times; first (seed 2438, action 3): interest batch on base debt 1973257: sold 2763241, collateral short 14776, debt written off 0
+    S3-order-alone: 9 times; first (seed 6740, action 55): cancel 4 base -177: cash-not-negative: the contract holds -54697 base
+    S3-orders-all-at-once: 11 times; first (seed 6740, action 49): cancel 5 base -172: cash-not-negative: the contract holds -54697 base
+    S4-equity-not-redeemable: 8579 times; first (seed 2438, action 3): after covering everything the contract holds 55045864 quote but owes 0 to others and 55054584 to the curve; losses carried 14776, of which rounding dust 0
+    dust-shortfall: 1345 times; first (seed 113, action 18): 1 atom(s) short on a interest cover of 274816 base (allowance 15)
+    redemption-opening-reserves-unpayable: 3 times; first (seed 2709, action 30): the reserves after the covers could not pay a share of the opening reserves
+    HARD cash-not-negative: smallest sequence 5 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--HARD-cash-not-negative.txt
+    S2-liquidate-all: smallest sequence 16 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 4 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S3-order-alone: smallest sequence 17 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--S3-order-alone.txt
+    S3-orders-all-at-once: smallest sequence 15 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--S3-orders-all-at-once.txt
+    S4-equity-not-redeemable: smallest sequence 4 actions, findings/crosscheck--6-long-gaps--catch-up-market-cap-separate+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, catch-up-worst-with-below-maintenance+rate-at-ceiling: 14806 runs, 5924082 actions (5122390 applied, every one with S1-S4 checked); 335944 virtual-time liquidations, 4314 crossed batches (4299 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 2 times; first (seed 10950, action 102): liquidating every position at once: base debt, 8774 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-virtual-time-liquidation: 1 times; first (seed 13306, action 282): interest batch on base debt 401968: sold 282265, collateral short 6578, debt written off 0
+    dust-shortfall: 5352 times; first (seed 2438, action 3): 1 atom(s) short on a interest cover of 4618916 base (allowance 18)
+    redemption-opening-reserves-unpayable: 3 times; first (seed 2709, action 30): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 20 actions, findings/crosscheck--6-long-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 23 actions, findings/crosscheck--6-long-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+stress, long gaps, both sides near the lowest level, default+rate-at-ceiling: 28461 runs, 5697053 actions (4377950 applied, every one with S1-S4 checked); 346134 virtual-time liquidations, 48 crossed batches (14 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 41 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-in-displacement: 2 times; first (seed 23000, action 106): cancel batch on quote debt 35833: sold 60779, collateral short 5414, debt written off 0
+    S4-equity-not-redeemable: 12 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 20787 times; first (seed 22029, action 6): 1 atom(s) short on a interest cover of 712884 quote (allowance 20)
+    redemption-opening-reserves-unpayable: 41 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--default+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-in-displacement: smallest sequence 17 actions, findings/crosscheck--6-two-sided-gaps--default+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--default+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, both sides near the lowest level, catch-up-maintenance-with-below-maintenance+rate-at-ceiling: 28390 runs, 5682846 actions (4367096 applied, every one with S1-S4 checked); 345163 virtual-time liquidations, 148 crossed batches (114 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 41 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-in-displacement: 2 times; first (seed 23000, action 106): cancel batch on quote debt 35833: sold 60779, collateral short 5414, debt written off 0
+    S4-equity-not-redeemable: 12 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 20704 times; first (seed 19851, action 6): 10 atom(s) short on a interest cover of 377030 base (allowance 60)
+    redemption-opening-reserves-unpayable: 40 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-maintenance-with-below-maintenance+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-in-displacement: smallest sequence 17 actions, findings/crosscheck--6-two-sided-gaps--catch-up-maintenance-with-below-maintenance+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-maintenance-with-below-maintenance+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, both sides near the lowest level, catch-up-joined-cover+rate-at-ceiling: 28008 runs, 5606107 actions (4307599 applied, every one with S1-S4 checked); 339775 virtual-time liquidations, 63581 crossed batches (63545 of them in a time step after a virtual-time cover)
+    HARD cash-not-negative: 3 times; first (seed 10105, action 82): cash-not-negative: the contract holds -7580375 quote
+    S2-liquidate-all: 39 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 116 times; first (seed 19343, action 13): redemption batch on base debt 1974099: sold 1173862, collateral short 35220, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 12211 times; first (seed 24732, action 3): interest batch on base debt 7386406: sold 12584681, collateral short 238375, debt written off 0
+    S2-loss-in-displacement: 1 times; first (seed 3227, action 126): cancel batch on quote debt 4561870: sold 235402, collateral short 121292, debt written off 0
+    S2-loss-in-time-step-batch: 522 times; first (seed 11857, action 4): time batch on quote debt 524937: sold 2304723, collateral short 142908, debt written off 0
+    S3-order-alone: 13 times; first (seed 21447, action 168): cancel 1 quote 293: cash-not-negative: the contract holds -631081 quote
+    S3-orders-all-at-once: 20 times; first (seed 11053, action 104): cancel 2 base 92: cash-not-negative: the contract holds -53290 base
+    S4-equity-not-redeemable: 66655 times; first (seed 24732, action 3): after covering everything the contract holds 59346307 quote but owes 0 to others and 59572108 to the curve; losses carried 238375, of which rounding dust 0
+    dust-shortfall: 10099 times; first (seed 24158, action 6): 1 atom(s) short on a interest cover of 3042520 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 35 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    HARD cash-not-negative: smallest sequence 10 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--HARD-cash-not-negative.txt
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 5 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 4 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 12 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-in-displacement.txt
+    S2-loss-in-time-step-batch: smallest sequence 4 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S2-loss-in-time-step-batch.txt
+    S3-order-alone: smallest sequence 43 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S3-order-alone.txt
+    S3-orders-all-at-once: smallest sequence 14 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S3-orders-all-at-once.txt
+    S4-equity-not-redeemable: smallest sequence 4 actions, findings/crosscheck--6-two-sided-gaps--catch-up-joined-cover+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, both sides near the lowest level, catch-up-market-cap-separate+rate-at-ceiling: 25311 runs, 5066426 actions (3892537 applied, every one with S1-S4 checked); 304972 virtual-time liquidations, 517 crossed batches (123 of them in a time step after a virtual-time cover)
+    HARD cash-not-negative: 1 times; first (seed 16660, action 128): cash-not-negative: the contract holds -7271185 base
+    S2-liquidate-all: 75 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 1 times; first (seed 7996, action 117): redemption batch on quote debt 5082: sold 89049, collateral short 63592, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 5461 times; first (seed 8518, action 3): interest batch on base debt 241547: sold 644744, collateral short 80159, debt written off 0
+    S2-loss-in-displacement: 5 times; first (seed 8110, action 83): cancel batch on base debt 713203: sold 1837291, collateral short 1068933, debt written off 0
+    S4-equity-not-redeemable: 30028 times; first (seed 8518, action 3): after covering everything the contract holds 49294507 quote but owes 0 to others and 49366298 to the curve; losses carried 80159, of which rounding dust 0
+    dust-shortfall: 2617 times; first (seed 12351, action 10): 1 atom(s) short on a interest cover of 447443 quote (allowance 15)
+    redemption-opening-reserves-unpayable: 58 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    HARD cash-not-negative: smallest sequence 7 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--HARD-cash-not-negative.txt
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 19 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 4 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 10 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 4 actions, findings/crosscheck--6-two-sided-gaps--catch-up-market-cap-separate+rate-at-ceiling--S4-equity-not-redeemable.txt
+stress, long gaps, both sides near the lowest level, catch-up-worst-with-below-maintenance+rate-at-ceiling: 23851 runs, 4774245 actions (3667961 applied, every one with S1-S4 checked); 265331 virtual-time liquidations, 8693 crossed batches (8322 of them in a time step after a virtual-time cover)
+    S2-liquidate-all: 64 times; first (seed 9417, action 42): liquidating every position at once: quote debt, 11368 of collateral short, 0 of debt the market could not supply
+    S2-loss-at-redemption: 1 times; first (seed 7996, action 117): redemption batch on quote debt 5082: sold 89049, collateral short 63592, debt written off 0
+    S2-loss-at-virtual-time-liquidation: 17 times; first (seed 22306, action 31): interest batch on quote debt 1097268: sold 1977313, collateral short 114160, debt written off 0
+    S2-loss-in-displacement: 4 times; first (seed 8110, action 83): cancel batch on base debt 713203: sold 1837291, collateral short 1068933, debt written off 0
+    S4-equity-not-redeemable: 8 times; first (seed 9417, action 42): after covering everything the contract holds 7100425 base but owes 5430585 to others and 1676952 to the curve; losses carried 11368, of which rounding dust 0
+    dust-shortfall: 5896 times; first (seed 15655, action 4): 1 atom(s) short on a interest cover of 7520241 quote (allowance 18)
+    redemption-opening-reserves-unpayable: 46 times; first (seed 17431, action 5): the reserves after the covers could not pay a share of the opening reserves
+    S2-liquidate-all: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-liquidate-all.txt
+    S2-loss-at-redemption: smallest sequence 19 actions, findings/crosscheck--6-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-at-redemption.txt
+    S2-loss-at-virtual-time-liquidation: smallest sequence 13 actions, findings/crosscheck--6-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-at-virtual-time-liquidation.txt
+    S2-loss-in-displacement: smallest sequence 10 actions, findings/crosscheck--6-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S2-loss-in-displacement.txt
+    S4-equity-not-redeemable: smallest sequence 9 actions, findings/crosscheck--6-two-sided-gaps--catch-up-worst-with-below-maintenance+rate-at-ceiling--S4-equity-not-redeemable.txt

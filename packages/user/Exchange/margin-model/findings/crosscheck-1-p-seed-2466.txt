@@ -1,0 +1,110 @@
+ITEM 1, P's seed 2466 (redeem mode, fee 0, 20 actions) on this model. P: relay 254,015 / 927,029 against debt 84M / 240M, the 30-day step leaves a level 2,144 short on 363,510,449.
+The last four steps (30 days, 30 days, a year, ten years) are added here; P's script ends at the first 30-day step.
+  setting default+fee=0
+    redeem 0 37866390270                                 P: Redeem(0, 1000000000)                    ok; relay 37866391270 / 110554020142, debt 0 / 0
+    equity 1 12622130410                                 P: Addliq(1, 333333333)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 1262213029                                  P: Redeem(1, 33333333)                      ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5679958690                                  P: Redeem(1, 150000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 1 base 131 1881999197                           P: Place(1, 0, 6, 1881999197)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5111962821                                  P: Redeem(1, 135000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 2 quote 62 1280438954                           P: Place(2, 1, 4, 1280438954)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 5 quote 85 144044199                            P: Place(5, 1, 5, 144044199)                ok; relay 50488521680 / 147405360151, debt 0 / 0
+    borrow 5 base 84271725 148                           P: Borrow(5, 0, 7, 84271725)                ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 283997934                                   P: Redeem(1, 7500000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 255598141                                   P: Redeem(1, 6750000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    borrow 1 quote 125742362 -48                         P: Borrow(1, 1, 11, 125742362)              ok; relay 50488521680 / 147405360151, debt 84271725 / 125742362
+    borrow 4 quote 114066138 -8                          P: Borrow(4, 1, 19, 114066138)              ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    redeem 1 25559814                                    P: Redeem(1, 675000)                        ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    poke 0                                               P: Time(86400)                              ok; relay 2840981 / 8294477, debt 84283270 / 239841351
+    redeem 1 2555981                                     P: Redeem(1, 67500)                         ok; relay 2840981 / 8294477, debt 84283270 / 239841351
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 84286641 / 239850944
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 84297514 / 239881885
+    trade 3 quote 222485 0                               P: Trade(3, 1, 222485)                      ok; relay 253779 / 934448, debt 84297514 / 239881885
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 85349636 / 242875864
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0 [interest cover of 275653709 quote: sold 132801511 base (relay 271517, orders 275382192, crossed 0), levels charged 132801512, displacer paid 0, short 0 (dust allowance 18), written off 0] [interest cover of 99803378 base: sold 367378522 quote (relay 103941, orders 99699437, crossed 0), levels charged 367378522, displacer paid 0, short 0 (dust allowance 30), written off 0]
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(31536000)                           ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(315360000)                          ok; relay 253779 / 934448, debt 0 / 0
+    total: 2 batches covering 375457087, short beyond rounding dust 0, within dust 0, written off 0
+    end: relay 253779 / 934448, debt 0 / 0; findings: []
+  setting catch-up-worst-with-below-maintenance+fee=0
+    redeem 0 37866390270                                 P: Redeem(0, 1000000000)                    ok; relay 37866391270 / 110554020142, debt 0 / 0
+    equity 1 12622130410                                 P: Addliq(1, 333333333)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 1262213029                                  P: Redeem(1, 33333333)                      ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5679958690                                  P: Redeem(1, 150000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 1 base 131 1881999197                           P: Place(1, 0, 6, 1881999197)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5111962821                                  P: Redeem(1, 135000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 2 quote 62 1280438954                           P: Place(2, 1, 4, 1280438954)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 5 quote 85 144044199                            P: Place(5, 1, 5, 144044199)                ok; relay 50488521680 / 147405360151, debt 0 / 0
+    borrow 5 base 84271725 148                           P: Borrow(5, 0, 7, 84271725)                ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 283997934                                   P: Redeem(1, 7500000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 255598141                                   P: Redeem(1, 6750000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    borrow 1 quote 125742362 -48                         P: Borrow(1, 1, 11, 125742362)              ok; relay 50488521680 / 147405360151, debt 84271725 / 125742362
+    borrow 4 quote 114066138 -8                          P: Borrow(4, 1, 19, 114066138)              ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    redeem 1 25559814                                    P: Redeem(1, 675000)                        ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    poke 0                                               P: Time(86400)                              ok; relay 2840981 / 8294477, debt 84283270 / 239841351
+    redeem 1 2555981                                     P: Redeem(1, 67500)                         ok; relay 2840981 / 8294477, debt 84283270 / 239841351
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 84286641 / 239850944
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 84297514 / 239881885
+    trade 3 quote 222485 0                               P: Trade(3, 1, 222485)                      ok; relay 253779 / 934448, debt 84297514 / 239881885
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 85349636 / 242875864
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0 [interest cover of 99803375 base: sold 367489390 quote (relay 0, orders 22672465, crossed 77130910), levels charged 367489390, displacer paid 0, short 0 (dust allowance 25), written off 0] [interest cover of 284006263 quote: sold 77130910 base (relay 0, orders 0, crossed 284006263), levels charged 77130911, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(31536000)                           ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(315360000)                          ok; relay 253779 / 934448, debt 0 / 0
+    total: 2 batches covering 383809638, short beyond rounding dust 0, within dust 0, written off 0
+    end: relay 253779 / 934448, debt 0 / 0; findings: []
+  setting default+fee=0+rate-at-ceiling
+    redeem 0 37866390270                                 P: Redeem(0, 1000000000)                    ok; relay 37866391270 / 110554020142, debt 0 / 0
+    equity 1 12622130410                                 P: Addliq(1, 333333333)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 1262213029                                  P: Redeem(1, 33333333)                      ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5679958690                                  P: Redeem(1, 150000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 1 base 131 1881999197                           P: Place(1, 0, 6, 1881999197)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5111962821                                  P: Redeem(1, 135000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 2 quote 62 1280438954                           P: Place(2, 1, 4, 1280438954)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 5 quote 85 144044199                            P: Place(5, 1, 5, 144044199)                ok; relay 50488521680 / 147405360151, debt 0 / 0
+    borrow 5 base 84271725 148                           P: Borrow(5, 0, 7, 84271725)                ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 283997934                                   P: Redeem(1, 7500000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 255598141                                   P: Redeem(1, 6750000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    borrow 1 quote 125742362 -48                         P: Borrow(1, 1, 11, 125742362)              ok; relay 50488521680 / 147405360151, debt 84271725 / 125742362
+    borrow 4 quote 114066138 -8                          P: Borrow(4, 1, 19, 114066138)              ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    redeem 1 25559814                                    P: Redeem(1, 675000)                        ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    poke 0                                               P: Time(86400)                              ok; relay 2840981 / 8294477, debt 85426133 / 243093548
+    redeem 1 2555981                                     P: Redeem(1, 67500)                         ok; relay 2840981 / 8294477, debt 85426133 / 243093548
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 86596354 / 246423597
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 87782605 / 249799263
+    trade 3 quote 222485 0                               P: Trade(3, 1, 222485)                      ok; relay 253779 / 934448, debt 87782605 / 249799263
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0 [interest cover of 275653716 quote: sold 132801515 base (relay 271517, orders 275382199, crossed 0), levels charged 132801516, displacer paid 0, short 0 (dust allowance 18), written off 0] [interest cover of 99803381 base: sold 367378533 quote (relay 103941, orders 99699440, crossed 0), levels charged 367378533, displacer paid 0, short 0 (dust allowance 30), written off 0]
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(31536000)                           ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(315360000)                          ok; relay 253779 / 934448, debt 0 / 0
+    total: 2 batches covering 375457097, short beyond rounding dust 0, within dust 0, written off 0
+    end: relay 253779 / 934448, debt 0 / 0; findings: []
+  setting catch-up-worst-with-below-maintenance+fee=0+rate-at-ceiling
+    redeem 0 37866390270                                 P: Redeem(0, 1000000000)                    ok; relay 37866391270 / 110554020142, debt 0 / 0
+    equity 1 12622130410                                 P: Addliq(1, 333333333)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 1262213029                                  P: Redeem(1, 33333333)                      ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5679958690                                  P: Redeem(1, 150000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 1 base 131 1881999197                           P: Place(1, 0, 6, 1881999197)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    redeem 1 5111962821                                  P: Redeem(1, 135000000)                     ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 2 quote 62 1280438954                           P: Place(2, 1, 4, 1280438954)               ok; relay 50488521680 / 147405360151, debt 0 / 0
+    post 5 quote 85 144044199                            P: Place(5, 1, 5, 144044199)                ok; relay 50488521680 / 147405360151, debt 0 / 0
+    borrow 5 base 84271725 148                           P: Borrow(5, 0, 7, 84271725)                ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 283997934                                   P: Redeem(1, 7500000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    redeem 1 255598141                                   P: Redeem(1, 6750000)                       ok; relay 50488521680 / 147405360151, debt 84271725 / 0
+    borrow 1 quote 125742362 -48                         P: Borrow(1, 1, 11, 125742362)              ok; relay 50488521680 / 147405360151, debt 84271725 / 125742362
+    borrow 4 quote 114066138 -8                          P: Borrow(4, 1, 19, 114066138)              ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    redeem 1 25559814                                    P: Redeem(1, 675000)                        ok; relay 50488521680 / 147405360151, debt 84271725 / 239808500
+    poke 0                                               P: Time(86400)                              ok; relay 2840981 / 8294477, debt 85426133 / 243093548
+    redeem 1 2555981                                     P: Redeem(1, 67500)                         ok; relay 2840981 / 8294477, debt 85426133 / 243093548
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 86596354 / 246423597
+    poke 0                                               P: Time(86400)                              ok; relay 285000 / 832081, debt 87782605 / 249799263
+    trade 3 quote 222485 0                               P: Trade(3, 1, 222485)                      ok; relay 253779 / 934448, debt 87782605 / 249799263
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0 [interest cover of 99803374 base: sold 367489384 quote (relay 0, orders 22672464, crossed 77130910), levels charged 367489384, displacer paid 0, short 0 (dust allowance 25), written off 0] [interest cover of 284006261 quote: sold 77130910 base (relay 0, orders 0, crossed 284006261), levels charged 77130911, displacer paid 0, short 0 (dust allowance 10), written off 0]
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(2592000)                            ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(31536000)                           ok; relay 253779 / 934448, debt 0 / 0
+    poke 0                                               P: Time(315360000)                          ok; relay 253779 / 934448, debt 0 / 0
+    total: 2 batches covering 383809635, short beyond rounding dust 0, within dust 0, written off 0
+    end: relay 253779 / 934448, debt 0 / 0; findings: []

@@ -1,0 +1,55 @@
+# setting: redemption-paid-after-covers
+# property: S2-liquidate-all
+# found: liquidating every position at once: base debt, 1729 of collateral short, 0 of debt the market could not supply
+# start: gen::start(params, seed 573)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, cross_spot: Batch, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 573
+block 86401
+redeem 0 24999000
+borrow 4 quote 21787 284
+post 0 base -215 268000000
+equity 5 312627075
+trade 4 quote 19387940 0
+trade 4 base 32875293 0
+post 2 base -226 29008808
+redeem 5 180881336
+block 8899200
+trade 5 quote 1149344 0
+trade 1 quote 514000 0
+trade 2 quote 745000 0
+post 3 quote -260 1520175
+redeem 5 131745739
+post 3 base -221 202000000
+trade 5 quote 2171912 0
+equity 4 429330344
+redeem 4 224069653
+borrow 5 quote 602082 288
+block 253152000
+trade 4 quote 12772079 0
+trade 4 base 38873825 0
+trade 5 quote 3867366 0
+trade 3 quote 7897442 0
+borrow 3 quote 1055645 286
+post 4 quote -227 1454233
+borrow 4 quote 1454233 276
+borrow 2 quote 3683581 358
+borrow 3 base 16048818 -214
+repay 2 quote 960820
+redeem 4 166041325
+trade 2 quote 814728 0
+redeem 4 39219366
+trade 4 quote 514288 0
+equity 1 215560901
+borrow 1 quote 67149 240
+trade 1 base 17008004 0
+trade 4 base 16430562 0
+borrow 2 quote 267845 272
+trade 2 base 7886966 0
+redeem 1 127354889
+block 86400
+redeem 1 88206012
+block 86400
+trade 0 quote 145327 0
+block 6148
+trade 2 quote 698000 0

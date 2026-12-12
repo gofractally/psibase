@@ -241,6 +241,9 @@ pub struct Market {
     /// Taker fees: relay equity's, kept outside the curve.
     pub fees: [u128; 2],
     pub events: Vec<Event>,
+    /// The reserves at the start of the time step now running (None outside
+    /// it). Read only under `CrossSpot::StepStart`.
+    pub step_open: Option<[u64; 2]>,
 }
 
 impl Market {
@@ -287,6 +290,7 @@ impl Market {
             dust_lost: [0, 0],
             fees: [0, 0],
             events: vec![],
+            step_open: None,
             p,
         };
         assert!(x > m.eq_locked && x <= MAX && y <= MAX && x > 0 && y > 0);
@@ -972,6 +976,35 @@ impl Market {
         }
         bad
     }
+    /// Model P's cap: a cover of all of side `d`'s debt, routed through the
+    /// relay and book as they stand, costs (fee on top) no more than the
+    /// collateral all debt would hold at the worst level's ratio.
+    fn market_cap_ok(&self, d: usize) -> bool {
+        let db = &self.debt[d];
+        let worst = *db.levels.keys().next().unwrap();
+        let all = ceil_atoms(db.sd);
+        let call = muldiv(db.shares, self.price(worst), 1 << 64);
+        let mut c = self.clone();
+        c.events.clear();
+        let (paid, got, ..) = c.buy_exact(d, all);
+        got == all && (paid + self.fee_on(paid)) as u128 <= call
+    }
+    /// Model P's batch at a virtual time: the triggered level together with
+    /// every level then below maintenance, to a fixpoint, as one batch.
+    fn cover_with_below_maintenance(&mut self, mut sets: [Vec<i32>; 2]) {
+        loop {
+            let mut trial = self.clone();
+            trial.cover(&sets, "interest", None).unwrap();
+            let new: Vec<(usize, i32)> = trial.failing(false).into_iter().filter(|(d, t)| !sets[*d].contains(t)).collect();
+            if new.is_empty() {
+                *self = trial;
+                return;
+            }
+            for (d, t) in new {
+                sets[d].push(t);
+            }
+        }
+    }
     /// The levels of side `d` that have reached the catch-up's trigger
     /// `secs` seconds on, nothing else having changed.
     fn triggered(&mut self, d: usize, secs: u64) -> Vec<i32> {
@@ -991,6 +1024,13 @@ impl Market {
                     }
                 }
                 v
+            }
+            CatchUpTrigger::MarketCap => {
+                if self.market_cap_ok(d) {
+                    vec![]
+                } else {
+                    vec![*self.debt[d].levels.keys().next().unwrap()]
+                }
             }
             CatchUpTrigger::Off => vec![],
         };
@@ -1033,7 +1073,7 @@ impl Market {
                 break;
             };
             // Break-even: the last second at which it still pays.
-            let at = if self.p.catch_up_trigger == CatchUpTrigger::BreakEven { secs.saturating_sub(1) } else { secs };
+            let at = if matches!(self.p.catch_up_trigger, CatchUpTrigger::BreakEven | CatchUpTrigger::MarketCap) { secs.saturating_sub(1) } else { secs };
             for side in 0..2 {
                 self.accrue(side, at);
             }
@@ -1044,6 +1084,7 @@ impl Market {
             match self.p.catch_up_cover {
                 CatchUpCover::Separate => self.cover(&sets, "interest", None).unwrap(),
                 CatchUpCover::Joined => self.detach(&sets, &mut held),
+                CatchUpCover::WorstWithBelowMaintenance => self.cover_with_below_maintenance(sets),
             }
         }
         if !held.sides[0].is_empty() || !held.sides[1].is_empty() {
@@ -1131,6 +1172,7 @@ impl Market {
         self.step_due = false;
         let dt = self.now - self.last_step;
         self.last_step = self.now;
+        self.step_open = Some(self.res);
         self.catch_up_gap(dt);
         if !self.p.rate_after_covers {
             for d in 0..2 {
@@ -1146,6 +1188,7 @@ impl Market {
             Ok(())
         })
         .expect("the time step is never refused");
+        self.step_open = None;
         if self.p.rate_after_covers {
             for d in 0..2 {
                 self.rate_steps(d);
@@ -1193,12 +1236,16 @@ impl Market {
         let Detached { sides, want } = det;
         let spot = self.res;
         // Both sides at once: cross the two covers at the opening spot.
+        let xs = match (self.p.cross_spot, self.step_open) {
+            (CrossSpot::StepStart, Some(open)) => open,
+            _ => spot,
+        };
         let mut cross = [0u64; 2];
         if self.p.side_rule == SideRule::Crossed && want[0] > 0 && want[1] > 0 {
-            let q_of_b = muldiv(want[BASE] as u128, spot[QUOTE] as u128, spot[BASE] as u128) as u64;
+            let q_of_b = muldiv(want[BASE] as u128, xs[QUOTE] as u128, xs[BASE] as u128) as u64;
             if want[QUOTE] <= q_of_b {
                 cross[QUOTE] = want[QUOTE];
-                cross[BASE] = muldiv(want[QUOTE] as u128, spot[BASE] as u128, spot[QUOTE] as u128) as u64;
+                cross[BASE] = muldiv(want[QUOTE] as u128, xs[BASE] as u128, xs[QUOTE] as u128) as u64;
             } else {
                 cross[BASE] = want[BASE];
                 cross[QUOTE] = q_of_b;

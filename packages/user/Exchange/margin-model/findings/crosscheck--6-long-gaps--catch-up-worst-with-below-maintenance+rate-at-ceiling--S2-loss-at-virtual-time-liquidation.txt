@@ -1,0 +1,30 @@
+# setting: catch-up-worst-with-below-maintenance+rate-at-ceiling
+# property: S2-loss-at-virtual-time-liquidation
+# found: interest batch on base debt 401968: sold 282265, collateral short 6578, debt written off 0
+# start: gen::start(params, seed 13306)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086775, rate_ceiling: 2924712086775, rate_initial: 2924712086775, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: MarketCap, catch_up_cover: WorstWithBelowMaintenance, cross_spot: Batch, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 13306
+equity 3 1606628
+post 0 base -56 1553503
+post 0 base -64 1704449
+trade 4 base 6324637 0
+redeem 0 5535281
+block 84153600
+trade 2 quote 2425659 0
+borrow 4 base 1784628 26
+post 4 base -48 359228
+trade 4 quote 339783 0
+trade 5 quote 321017 0
+block 291254400
+trade 3 base 442555 0
+borrow 0 base 513131 8
+trade 3 base 383939 0
+post 3 base -38 838334
+redeem 0 4786419
+borrow 2 quote 347292 70
+block 3456000
+borrow 0 base 310650 -12
+borrow 1 quote 167547 66
+block 287539200
+trade 1 base 372018 0

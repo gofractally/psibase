@@ -1,0 +1,16 @@
+# setting: fee-outside-bounds+fee=100000
+# property: S2-loss-at-redemption
+# found: redemption batch on base debt 2056034: sold 192957, collateral short 33, debt written off 0
+# start: gen::start(params, seed 44)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, cross_spot: Batch, rate_after_covers: false, taker_fee_ppm: 100000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 44
+trade 3 quote 195888 0
+redeem 0 26702115
+borrow 5 base 1023681 -200
+borrow 0 base 166175 -218
+trade 4 base 1521347 0
+post 4 base -246 1519477
+borrow 4 base 1519477 -210
+block 138585600
+cancel 4 base -246

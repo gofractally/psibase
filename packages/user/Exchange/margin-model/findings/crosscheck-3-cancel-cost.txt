@@ -1,0 +1,47 @@
+ITEM 3, the cost of a cancel in this model's random runs (default switches). After every action, for every resting order: cancel it on a copy. "loss of worth" is P's measure: what everything the maker has falls by, valued at the spot before the cancel (the part of the order a cover fills at the order's own price offsets the payment). "payment" is the displacement charge alone at that spot. Both over the order's size. P: up to 20,462 times the order in its random runs.
+"rich" = this model's own random market: every account holds 1,000,000,000 of each token against a relay of 1 to 50 million. "lean" = the same relay, every account holding half the relay's reserve of each token.
+  usual mix, rich accounts: 100 runs of 4000 actions; 3904606 (order, state) samples from 62677 distinct orders.
+    cancel free of any displacement: 3882290 (99.43%); goes through at a cost: 22302 (0.571%); REFUSED, the maker cannot pay: 14 (0.000%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (22302): median 0.0052, 99th percentile 1.690, worst 56.99
+    the displacement payment alone / order size for the same cancels: median 0.0087, 99th percentile 1.926, worst 57.28
+    loss of worth / order size where it is refused, had the maker held the funds (14): median 0.0231, 99th percentile 1.637, worst 1.64
+    both together (22316): median 0.0053, 99th percentile 1.690, worst 56.99
+    locked in (cancel refused): 4 of 62677 distinct orders at some time; 4 lock-in spells.
+    longest spell by clock: 5400 s (0.1 days) over 5 actions, order of 90087674, seed 8, ended: could pay again. Longest by actions: 8 actions (690 s), seed 56, ended: could pay again. Median spell 690 s.
+  usual mix, lean accounts: 100 runs of 4000 actions; 4647548 (order, state) samples from 52954 distinct orders.
+    cancel free of any displacement: 4618803 (99.38%); goes through at a cost: 28677 (0.617%); REFUSED, the maker cannot pay: 68 (0.001%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (28677): median 0.0105, 99th percentile 2.101, worst 8.17
+    the displacement payment alone / order size for the same cancels: median 0.0178, 99th percentile 2.839, worst 13.10
+    loss of worth / order size where it is refused, had the maker held the funds (68): median 0.2562, 99th percentile 1.043, worst 1.05
+    both together (28745): median 0.0106, 99th percentile 2.101, worst 8.17
+    locked in (cancel refused): 10 of 52954 distinct orders at some time; 13 lock-in spells.
+    longest spell by clock: 2937600 s (34.0 days) over 8 actions, order of 9639677, seed 69, ended: could pay again. Longest by actions: 21 actions (6447 s), seed 69, ended: could pay again. Median spell 27 s.
+  cancel storms, rich accounts: 48 runs of 4000 actions; 365928 (order, state) samples from 28985 distinct orders.
+    cancel free of any displacement: 362128 (98.96%); goes through at a cost: 3800 (1.038%); REFUSED, the maker cannot pay: 0 (0.000%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (3800): median 0.0026, 99th percentile 0.712, worst 3.32
+    the displacement payment alone / order size for the same cancels: median 0.0054, 99th percentile 0.763, worst 3.91
+    loss of worth / order size where it is refused, had the maker held the funds (0): median 0.0000, 99th percentile 0.000, worst 0.00
+    both together (3800): median 0.0026, 99th percentile 0.712, worst 3.32
+    locked in (cancel refused): 0 of 28985 distinct orders at some time; 0 lock-in spells.
+  cancel storms, lean accounts: 48 runs of 4000 actions; 349274 (order, state) samples from 25894 distinct orders.
+    cancel free of any displacement: 345301 (98.86%); goes through at a cost: 3971 (1.137%); REFUSED, the maker cannot pay: 2 (0.001%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (3971): median 0.0036, 99th percentile 0.617, worst 1.80
+    the displacement payment alone / order size for the same cancels: median 0.0070, 99th percentile 0.621, worst 1.80
+    loss of worth / order size where it is refused, had the maker held the funds (2): median 0.1037, 99th percentile 0.104, worst 0.10
+    both together (3973): median 0.0036, 99th percentile 0.617, worst 1.80
+    locked in (cancel refused): 1 of 25894 distinct orders at some time; 1 lock-in spells.
+    longest spell by clock: 4050 s (0.0 days) over 4 actions, order of 447093, seed 41, ended: could pay again. Longest by actions: 4 actions (4050 s), seed 41, ended: could pay again. Median spell 4050 s.
+  redemptions, band orders, long gaps, rich accounts: 100 runs of 600 actions; 957405 (order, state) samples from 8763 distinct orders.
+    cancel free of any displacement: 953419 (99.58%); goes through at a cost: 3986 (0.416%); REFUSED, the maker cannot pay: 0 (0.000%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (3986): median 0.0000, 99th percentile 1.536, worst 7228.43
+    the displacement payment alone / order size for the same cancels: median 0.0002, 99th percentile 2.694, worst 7228.43
+    loss of worth / order size where it is refused, had the maker held the funds (0): median 0.0000, 99th percentile 0.000, worst 0.00
+    both together (3986): median 0.0000, 99th percentile 1.536, worst 7228.43
+    locked in (cancel refused): 0 of 8763 distinct orders at some time; 0 lock-in spells.
+  redemptions, band orders, long gaps, lean accounts: 100 runs of 600 actions; 307223 (order, state) samples from 6328 distinct orders.
+    cancel free of any displacement: 303762 (98.87%); goes through at a cost: 3461 (1.127%); REFUSED, the maker cannot pay: 0 (0.000%); refused for another reason: 0
+    loss of worth / order size where the cancel goes through at a cost (3461): median 0.0017, 99th percentile 4.763, worst 110.00
+    the displacement payment alone / order size for the same cancels: median 0.0149, 99th percentile 20.845, worst 114.25
+    loss of worth / order size where it is refused, had the maker held the funds (0): median 0.0000, 99th percentile 0.000, worst 0.00
+    both together (3461): median 0.0017, 99th percentile 4.763, worst 110.00
+    locked in (cancel refused): 0 of 6328 distinct orders at some time; 0 lock-in spells.
