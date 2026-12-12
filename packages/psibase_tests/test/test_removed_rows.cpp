@@ -252,6 +252,30 @@ TEST_CASE("removed rows: a search steps over the rows removed earlier in its blo
            ns);
    }
 
+   // A table that lost nothing, searched in a block in which ANOTHER table of
+   // the service lost its first k rows and was searched: what the search of
+   // the other table left to be remembered is looked at by this one.
+   for (std::uint8_t how : {RemovedRows::greaterEqual, RemovedRows::max})
+   {
+      std::vector<double> ns;
+      for (std::uint32_t k : removed)
+      {
+         const auto other = tables();
+         const auto table = tables();
+         ns.push_back(after(
+             [&]
+             {
+                const auto got =
+                    service.removeAndSearch(other, 0, k, other, RemovedRows::greaterEqual, 2)
+                        .returnVal();
+                CHECK(got.found == k);
+             },
+             RemovedRows::service, table, how, how == RemovedRows::max ? rows - 1 : 0, k));
+      }
+      line(std::string(name(how)) + ", nothing removed here; ANOTHER table lost k and was searched",
+           ns);
+   }
+
    // Taking from one end n times in one block: each take is the search for
    // the first (or last) row and its removal, so the n-th steps over n - 1
    // removals. In one transaction, and each take in a transaction of its own.
