@@ -889,3 +889,313 @@ fn a_random_sequence_3(chain: psibase::Chain) -> Result<(), psibase::Error> {
     a_sequence(chain, 0x2545F4914F6CDD1D, 400);
     Ok(())
 }
+
+/// Every step of a scripted scene is held to the model and audited.
+macro_rules! step {
+    ($w:expr, $what:expr, $call:expr) => {{
+        let out = $call;
+        $w.check_events($what);
+        $w.audit($what);
+        out
+    }};
+}
+
+/// T1 to T4: the set-aside, the pull of exactly the amount, the holding, the withdrawal.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn deposits_and_withdrawals_in_the_token_service(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = World::new(chain, 2, 2, BIG);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let t = w.tokens[0];
+    let aside = |a: AccountNumber| Address { trustee: a, beneficiary: TRADE, kind: 16, tag: String::new() };
+    let own = |w: &World, a: AccountNumber| Tokens::push_from(&w.chain, a).getBalance(t, a).get().unwrap().value;
+    // More is set aside than is deposited: trade pulls exactly the amount.
+    w.set_aside(alice, t, 1_000);
+    assert_eq!(w.at(alice, t, aside(alice)), 1_000);
+    refused(text(Wrapper::push_from(&w.chain, alice).deposit(t, 1_001).get()), "");
+    assert_eq!((w.at(alice, t, aside(alice)), w.holding(t)), (1_000, 0));
+    Wrapper::push_from(&w.chain, alice).deposit(t, 400).get()?;
+    w.model.deposit(alice.value, t, 400).unwrap();
+    w.check_events("a deposit of part of the set-aside");
+    assert_eq!((w.at(alice, t, aside(alice)), w.holding(t), own(&w, alice)), (600, 400, BIG - 1_000));
+    // What is left in the set-aside is still the depositor's.
+    Tokens::push_from(&w.chain, alice).transfer(t, aside(alice), Address::own(alice), 600u64.into(), memo(), vec![], 0, 0).get()?;
+    assert_eq!(own(&w, alice), BIG - 400);
+    // Bob cannot deposit what alice set aside, nor withdraw what alice deposited.
+    refused(text(Wrapper::push_from(&w.chain, bob).deposit(t, 1).get()), "");
+    step!(w, "bob's withdrawal of nothing he has", refused(w.withdraw(bob, t, 1), "insufficient balance"));
+    step!(w, "a withdrawal", w.withdraw(alice, t, 150).unwrap());
+    assert_eq!((w.holding(t), own(&w, alice)), (250, BIG - 250));
+    step!(w, "the rest", w.withdraw(alice, t, 250).unwrap());
+    assert_eq!((w.holding(t), own(&w, alice)), (0, BIG));
+    w.audit_lists("deposits and withdrawals");
+    Ok(())
+}
+
+/// Three makers at one price, filled in proportion: each one's share
+/// exact, the remainder nobody's; an order joining after a fill earns
+/// nothing of it; a claim after partial fills; a cancel during fills;
+/// the level emptied, closed, and claimed.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn fills_in_proportion_claims_and_cancels(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 5);
+    let [alice, bob, carol, dave, erin] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3], w.accounts[4]];
+    let (base, quote) = (w.tokens[0], w.tokens[1]);
+    step!(w, "create", w.create(erin, base, quote, 1_000_000_000, 100_000_000_000).unwrap());
+    let p = (801, -3);
+    let a = step!(w, "alice's ask", w.place(alice, 1, 1, p, 300_000).unwrap());
+    let b = step!(w, "bob's ask", w.place(bob, 1, 1, p, 500_001).unwrap());
+    let c = step!(w, "carol's ask", w.place(carol, 1, 1, p, 199_999).unwrap());
+    // Move the pool up to the level, then fill 333,333 of the 1,000,000.
+    step!(w, "the pool up to the level", w.take(dave, 1, 0, 624_414, Some(p), false).unwrap());
+    let r = step!(w, "the first fill", w.take(dave, 1, 0, 333_333, None, false).unwrap());
+    assert_eq!((r.base, r.quote), (333_333, 33_374_967)); // ceil(333,333 * 100.125)
+    // acc = floor(33,374,967 * 2^64 / 1,000,000); each maker floor(s * acc / 2^64).
+    let acc = (33_374_967u128 << 64) / 1_000_000;
+    let earned = |s: u128| ((s * acc) >> 64) as u64;
+    assert_eq!([w.model.figures(a).1, w.model.figures(b).1, w.model.figures(c).1], [earned(300_000), earned(500_001), earned(199_999)]);
+    assert_eq!([earned(300_000), earned(500_001), earned(199_999)], [10_012_490, 16_687_516, 6_674_960]);
+    // 33,374,966 of the 33,374,967 paid are the makers'; the 1 left is in the service and nobody's.
+    assert_eq!(earned(300_000) + earned(500_001) + earned(199_999), 33_374_966);
+    // What is left of each: floor(s * R / S), R = 666,667.
+    assert_eq!([w.model.figures(a).0, w.model.figures(b).0, w.model.figures(c).0], [200_000, 333_334, 133_332]);
+    // An order that joins now: s = floor(100,000 * 1,000,000 / 666,667); it has earned nothing.
+    let d = step!(w, "erin joins after the fill", w.place(erin, 1, 1, p, 100_000).unwrap());
+    assert_eq!((w.model.orders[&d].s, w.model.figures(d)), (149_999, (99_999, 0)));
+    // A claim after a partial fill pays what was earned and keeps the order.
+    step!(w, "alice claims", w.claim(alice, a).unwrap());
+    step!(w, "alice claims again", refused(w.claim(alice, a), "nothing done"));
+    step!(w, "the second fill", w.take(dave, 1, 0, 250_000, None, false).unwrap());
+    // A cancel between fills: what is left of the order and what it earned since.
+    step!(w, "bob cancels during the fills", w.cancel(bob, b).unwrap());
+    step!(w, "the third fill", w.take(dave, 1, 0, 100_000, None, false).unwrap());
+    step!(w, "alice claims the second and third fills", w.claim(alice, a).unwrap());
+    // The level is emptied: its generation is closed and leaves the book.
+    let left = w.model.markets[0].levels[&(1, p)][0].r;
+    let r = step!(w, "the level emptied", w.take(dave, 1, 0, left, Some(p), false).unwrap());
+    assert_eq!(r.base, left);
+    assert!(!w.model.markets[0].levels[&(1, p)][0].open);
+    // A new order at the price opens generation 1.
+    let e = step!(w, "a new generation", w.place(bob, 1, 1, p, 50_000).unwrap());
+    assert_eq!(w.model.orders[&e].g, 1);
+    // The orders of the closed generation are claimed, or cancelled, and are gone.
+    step!(w, "alice's last claim", w.claim(alice, a).unwrap());
+    step!(w, "carol cancels a closed order", w.cancel(carol, c).unwrap());
+    step!(w, "erin's claim", w.claim(erin, d).unwrap());
+    step!(w, "a claim of an order that is gone", refused(w.claim(alice, a), "no order"));
+    assert_eq!(w.model.orders.len(), 1);
+    // The last order of generation 1 leaves it open and empty; the next joins it again.
+    step!(w, "bob cancels the only order", w.cancel(bob, e).unwrap());
+    let f = step!(w, "the open and empty generation is joined", w.place(carol, 1, 1, p, 60_000).unwrap());
+    assert_eq!(w.model.orders[&f].g, 1);
+    w.audit_lists("the fills");
+    Ok(())
+}
+
+/// A4, W6: a generation with S > R * 65536 is closed at the join and a new one opened.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn a_nearly_empty_generation_is_not_joined(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    step!(w, "create", w.create(carol, w.tokens[0], w.tokens[1], 1_000_000_000, 100_000_000_000).unwrap());
+    let p = (801, -3);
+    let a = step!(w, "an ask", w.place(alice, 1, 1, p, 1_000_000).unwrap());
+    step!(w, "the pool up to the level", w.take(bob, 1, 0, 624_414, Some(p), false).unwrap());
+    step!(w, "all but 10 atoms filled", w.take(bob, 1, 0, 999_990, Some(p), false).unwrap());
+    // S = 1,000,000 > 10 * 65536: a join that is refused leaves the generation open.
+    step!(w, "a join that is refused closes nothing", refused(w.place(carol, 1, 1, p, 9_999), "order too small"));
+    assert!(w.model.markets[0].levels[&(1, p)][0].open);
+    let b = step!(w, "the join closes it and opens another", w.place(carol, 1, 1, p, 20_000).unwrap());
+    assert_eq!((w.model.orders[&b].g, w.model.orders[&b].s), (1, 20_000));
+    assert_eq!(w.model.events.iter().filter(|e| e.starts_with("levelChanged")).count(), 2);
+    // The closed generation's 10 atoms go back to its order by claim, with what it earned.
+    let before = w.model.bal(alice.value, w.tokens[0]);
+    step!(w, "the closed generation's order", w.claim(alice, a).unwrap());
+    assert_eq!(w.model.bal(alice.value, w.tokens[0]), before + 10);
+    // A buy takes the new generation only.
+    let r = step!(w, "a buy", w.take(bob, 1, 0, 30_000, Some(p), false).unwrap());
+    assert_eq!(r.base, 20_000);
+    w.audit_lists("the generations");
+    Ok(())
+}
+
+/// Rule 9's limits: 32 legs and no more; a take stopped by its 32nd leg
+/// rests nothing; the remainder of a take that was not stopped rests at
+/// its limit; a remainder that cannot rest is not an error.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn legs_limits_and_the_resting_remainder(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    step!(w, "create", w.create(carol, w.tokens[0], w.tokens[1], 1_000_000_000, 100_000_000_000).unwrap());
+    // 40 ask levels of 10,000 each, from the first grid price above the pool.
+    let prices: Vec<Px> = (1..=40).map(|i| near(1_000_000_000, 100_000_000_000, i)).collect();
+    for p in &prices {
+        w.place(alice, 1, 1, *p, 10_000).unwrap();
+    }
+    w.audit("40 levels");
+    let top = prices[39];
+    // The pool leg up to each level, then the level: 32 legs is 16 levels.
+    let r = step!(w, "a buy of everything", w.take(bob, 1, 0, 900_000_000, Some(top), true).unwrap());
+    assert_eq!(r.order, 0, "a take stopped by its 32nd leg rests nothing");
+    assert_eq!(w.model.events.iter().filter(|e| e.starts_with("traded")).map(|e| e.rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>(), ["32"]);
+    assert_eq!(w.model.markets[0].levels.values().filter(|g| !g[0].open).count(), 16);
+    // A take that is not stopped by its legs rests what is left at its limit.
+    let limit = prices[17];
+    let r = step!(w, "a buy to a limit, the remainder resting", w.take(bob, 1, 0, 50_000_000, Some(limit), true).unwrap());
+    assert!(r.order != 0 && r.base < 50_000_000);
+    let o = w.model.orders[&r.order].clone();
+    assert_eq!((o.side, o.p), (0, limit));
+    // The same without `rest` places nothing; the bid is now the best buyer.
+    step!(w, "nothing more below the limit", refused(w.take(carol, 1, 0, 1_000, Some(limit), false), "nothing done"));
+    // A remainder too small to rest is not an error when something traded.
+    let r = step!(w, "a sell into the resting bid and beyond", w.take(carol, 1, 1, w.model.figures(r.order).0, None, false).unwrap());
+    assert!(r.base > 0);
+    w.audit_lists("the legs");
+    Ok(())
+}
+
+/// X2, K1: a bid level that cannot buy one atom is closed and passed
+/// over by a sell, counts toward the 32, and is not a leg that traded;
+/// when the passes use the 32 up, nothing is done and nothing is closed.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bid_levels_that_cannot_buy_one_atom(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    // One base atom costs 20,000 quote: a bid of 10,000 cannot buy one.
+    step!(w, "create", w.create(carol, w.tokens[0], w.tokens[1], 2_000_000, 40_000_000_000).unwrap());
+    let prices: Vec<Px> = (1..=40).map(|i| near(2_000_000, 40_000_000_000, -i)).collect();
+    for p in &prices[..5] {
+        w.place(alice, 1, 0, *p, 10_000).unwrap();
+    }
+    w.audit("5 bids that cannot buy an atom");
+    let r = step!(w, "a sell passes them over", w.take(bob, 1, 1, 100, None, false).unwrap());
+    assert_eq!(r.base, 100);
+    assert!(w.model.markets[0].best(0).is_none(), "the five are closed");
+    assert!(w.model.events.iter().any(|e| e.starts_with("traded") && e.ends_with(" 1")), "one leg traded: {:?}", w.model.events);
+    // Their makers get the 10,000 back by claim.
+    let before = w.model.bal(alice.value, w.tokens[1]);
+    step!(w, "the maker's claim", w.claim(alice, 1).unwrap());
+    assert_eq!(w.model.bal(alice.value, w.tokens[1]), before + 10_000);
+    // 33 such levels: the passes use up the 32, nothing trades, the take is refused and nothing is closed.
+    let pool = w.model.markets[0].clone();
+    let prices: Vec<Px> = (1..=33).map(|i| near(pool.x, pool.y, -i)).collect();
+    for p in &prices {
+        w.place(alice, 1, 0, *p, 10_000).unwrap();
+    }
+    w.audit("33 bids that cannot buy an atom");
+    step!(w, "a sell that only passes over", refused(w.take(bob, 1, 1, 100, None, false), "nothing done"));
+    assert_eq!(w.model.markets[0].levels.iter().filter(|((s, _), g)| *s == 0 && g.last().unwrap().open).count(), 33);
+    w.audit_lists("the passes");
+    Ok(())
+}
+
+/// Every list is a connection read a page at a time; a cursor is opaque
+/// and good for the next page; `first` is at most 100; the personal root
+/// answers its own account only; GraphQL text gets the same answer.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn queries_pages_and_who_may_ask(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 3, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    let [t0, t1, t2] = [w.tokens[0], w.tokens[1], w.tokens[2]];
+    w.create(alice, t0, t1, 1_000_000_000, 100_000_000_000).unwrap();
+    w.create(alice, t2, t1, 1_000_000_000, 100_000_000_000).unwrap();
+    w.create(alice, t0, t2, 1_000_000_000, 1_000_000_000).unwrap();
+    // 130 ask levels and 7 bids in market 1, alice's; 12 trades by bob.
+    for i in 1..=130 {
+        w.place(alice, 1, 1, near(1_000_000_000, 100_000_000_000, i + 3), 10_000 + i as u64).unwrap();
+    }
+    for i in 1..=7 {
+        w.place(alice, 1, 0, near(1_000_000_000, 100_000_000_000, -i - 3), 20_000).unwrap();
+    }
+    for i in 0..12 {
+        w.take(bob, 1, i % 2, 1_000 + i as u64, None, false).unwrap();
+    }
+    // (More rows than the audit's one page: the lists are read below, page by page.)
+    w.events();
+    w.audit_lists("the book");
+
+    // Reads a whole list `size` rows at a time, following the cursors.
+    let all = |w: &World, user: Option<AccountNumber>, root: &str, field: &str, args: &str, fields: &str, size: usize| -> Vec<Value> {
+        let mut out = Vec::new();
+        let mut after = String::new();
+        loop {
+            let sep = if args.is_empty() { "" } else { ", " };
+            let q = format!("query {{ {root} {{ {field}({args}{sep}first: {size}{after}) {{ edges {{ cursor node {{ {fields} }} }} pageInfo {{ hasNextPage hasPreviousPage endCursor }} }} }} }}");
+            let data = answer(&w.chain, user, &q);
+            let list = &data[root.split('(').next().unwrap()][field];
+            let edges = list["edges"].as_array().unwrap();
+            assert!(edges.len() <= size.min(100));
+            assert_eq!(list["pageInfo"]["hasPreviousPage"], json!(!after.is_empty()));
+            out.extend(edges.iter().map(|e| e["node"].clone()));
+            if list["pageInfo"]["hasNextPage"] != json!(true) {
+                break;
+            }
+            assert_eq!(edges.len(), size.min(100), "a page before the last is full");
+            assert_eq!(list["pageInfo"]["endCursor"], edges.last().unwrap()["cursor"]);
+            after = format!(", after: \"{}\"", list["pageInfo"]["endCursor"].as_str().unwrap());
+        }
+        out
+    };
+    let me = format!("me(user: \"{alice}\")");
+    for size in [1usize, 7, 100, 1000] {
+        if size > 1 {
+            assert_eq!(all(&w, None, "public", "levels", "market: 1, side: 1", "m x generation remaining shares acc", size).len(), 130);
+            assert_eq!(all(&w, Some(alice), &me, "orders", "market: 1", "id", size).len(), 137);
+        }
+        assert_eq!(all(&w, None, "public", "markets", "", "id", size), [json!({"id": 1}), json!({"id": 2}), json!({"id": 3})]);
+        assert_eq!(all(&w, None, "public", "levels", "market: 1, side: 0", "remaining", size).len(), 7);
+        assert_eq!(all(&w, None, "public", "trades", "market: 1", "base", size), (0..12).rev().map(|i| json!({"base": 1_000 + i})).collect::<Vec<_>>());
+        assert_eq!(all(&w, Some(alice), &me, "balances", "", "token", size), [json!({"token": t0}), json!({"token": t1}), json!({"token": t2})]);
+        assert_eq!(all(&w, Some(alice), &me, "poolShares", "", "market", size), [json!({"market": 1}), json!({"market": 2}), json!({"market": 3})]);
+        // Newest first: the last bid placed is first, the create is last.
+        let history = all(&w, Some(alice), &me, "history", "market: 1", "kind order", size);
+        assert_eq!(history.len(), 138);
+        assert_eq!((&history[0], &history[137]), (&json!({"kind": 5, "order": 137}), &json!({"kind": 2, "order": 0})));
+        assert_eq!(all(&w, Some(alice), &me, "history", "market: 0", "kind token", size).len(), 3);
+    }
+    // The orders are by id, oldest first; the levels best first.
+    let asks = all(&w, None, "public", "levels", "market: 1, side: 1", "m x", 50);
+    assert_eq!(asks[0], { let p = near(1_000_000_000, 100_000_000_000, 4); json!({"m": p.0, "x": p.1}) });
+    let bids = all(&w, None, "public", "levels", "market: 1, side: 0", "m x", 50);
+    assert_eq!(bids[0], { let p = near(1_000_000_000, 100_000_000_000, -4); json!({"m": p.0, "x": p.1}) });
+    assert_eq!(all(&w, Some(alice), &me, "orders", "market: 1", "id", 100)[..3], [json!({"id": 1}), json!({"id": 2}), json!({"id": 3})]);
+    // A cursor that is not one of the list.
+    let reply = ask(&w.chain, None, "query { public { markets(after: \"zz\") { nodes { id } } } }");
+    assert!(reply["errors"][0]["message"].as_str().unwrap().contains("not a cursor"), "{reply}");
+    assert!(ask(&w.chain, None, "query { public { levels(market: 1, side: 2) { nodes { m } } } }")["errors"][0]["message"].as_str().unwrap().contains("bad side"));
+    // A market that does not exist: nothing, not an error.
+    assert_eq!(answer(&w.chain, None, "query { public { market(id: 9) { id } levels(market: 9, side: 0) { nodes { m } } trades(market: 9) { nodes { base } } } }"), json!({"public": {"market": null, "levels": {"nodes": []}, "trades": {"nodes": []}}}));
+
+    // THE PERSONAL ROOT: its own account only. Another account, and nobody, get an error and no data.
+    let q = format!("query {{ {me} {{ balances {{ nodes {{ token amount }} }} orders(market: 1) {{ nodes {{ id }} }} poolShares {{ nodes {{ market }} }} history(market: 1) {{ nodes {{ kind }} }} }} }}");
+    for other in [Some(bob), Some(carol), None] {
+        let reply = ask(&w.chain, other, &q);
+        assert_eq!(reply["data"]["me"], Value::Null, "{reply}");
+        assert!(reply["errors"][0]["message"].as_str().unwrap().contains("permission denied"), "{reply}");
+        assert!(!reply.to_string().contains("amount"), "nothing of alice's is in a refusal");
+    }
+    // And bob's own answer has nothing of alice's.
+    let bobs = answer(&w.chain, Some(bob), &format!("query {{ me(user: \"{bob}\") {{ orders(market: 1) {{ nodes {{ id }} }} poolShares {{ nodes {{ market }} }} history(market: 1) {{ nodes {{ account kind }} }} }} }}"));
+    assert_eq!(bobs["me"]["orders"]["nodes"], json!([]));
+    assert_eq!(bobs["me"]["poolShares"]["nodes"], json!([]));
+    assert!(bobs["me"]["history"]["nodes"].as_array().unwrap().iter().all(|n| n["account"] == json!("bob") && n["kind"] == json!(8)));
+    // The public root is the same for everybody, signed in or not.
+    let q = "query { public { markets { nodes { id poolBase poolQuote shares feeBase feeQuote } } levels(market: 1, side: 0) { nodes { m x remaining shares acc } } trades(market: 1, first: 3) { nodes { side base quote fee poolBase legs } } } }";
+    assert_eq!(ask(&w.chain, None, q), ask(&w.chain, Some(alice), q));
+    assert_eq!(ask(&w.chain, None, q), ask(&w.chain, Some(bob), q));
+
+    // GRAPHQL TEXT, as a tool without a host sends it: the node's `http`
+    // compiles it and asks the same door; the same data.
+    if w.chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]) {
+        let login = w.chain.login(alice, TRADE).unwrap();
+        for (user, q) in [("", q.to_string()), (login.as_str(), format!("query {{ {me} {{ balances {{ nodes {{ token amount }} }} orders(market: 1, first: 2) {{ nodes {{ id remaining claimable }} }} }} }}"))] {
+            let reply = w.chain.post_auth(TRADE, "/graphql", HttpBody::graphql(&q), user).unwrap();
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            let as_text: Value = serde_json::from_str(&keep_wide(&String::from_utf8_lossy(&reply.body))).unwrap();
+            assert_eq!(as_text, ask_as(&w.chain, user, &q), "{q}");
+        }
+        println!("GraphQL text through http: checked");
+    } else {
+        println!("GraphQL text through http: NOT checked (this chain's http has no compiler)");
+    }
+    Ok(())
+}
