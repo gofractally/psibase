@@ -39,6 +39,18 @@ add_test(
     COMMAND ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase test --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/test_panic/Cargo.toml --target-dir ${CMAKE_CURRENT_BINARY_DIR} --psitest=${CMAKE_BINARY_DIR}/psitest
 )
 
+# A Rust service is the same module, byte for byte, wherever the source tree
+# is (gofractally/psibase#2518): the Rust sources are copied into two
+# directories of different length and depth and three services are built in
+# each from nothing (a service and its query service from packages/user, and
+# test_reproducible, whose graph holds one crate in two versions). The script
+# says what it covers and what it does not.
+add_test(
+    NAME rs-reproducible-wasm
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase ${CMAKE_BINARY_DIR}/psitest ${CMAKE_BINARY_DIR}/reproducible-wasm
+)
+set_tests_properties(rs-reproducible-wasm PROPERTIES TIMEOUT 1800)
+
 # The PKCS #11 signer test in the psibase crate needs a token; it uses SoftHSM
 # when that is installed and skips itself otherwise. These are the cache
 # variables the psinode tests use, so -DLIBSOFTHSM2=... applies to both.
@@ -111,7 +123,7 @@ endif()
 include(ProcessorCount)
 ProcessorCount(NPROC)
 if(NPROC)
-    set_tests_properties(rs-tests plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
+    set_tests_properties(rs-tests rs-reproducible-wasm plugin-web-crypto-tests ${exchange_tests} ${ipfs_tests} ${www_tests} PROPERTIES PROCESSORS ${NPROC})
 endif()
 
 # ---------------------------------------------------------------------------

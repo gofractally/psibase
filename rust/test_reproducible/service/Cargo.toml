@@ -1,0 +1,35 @@
+# A service whose graph holds one crate twice (`dup` 1.0.0 and 2.0.0, in
+# ../dup-1 and ../dup-2), in a workspace of its own with `psibase`, `psio`
+# and both `dup`s outside it: path crates outside the workspace, as
+# `psibase` and `psio` are for the workspaces under packages/ and for a
+# service kept in another repository. Built in two directories by the
+# rs-reproducible-wasm test (gofractally/psibase#2518): cargo-psibase gives
+# every crate of the tree a `-C metadata` that does not depend on the tree's
+# path, and the two `dup`s must still get different ones.
+[workspace]
+
+[package]
+name = "repro-dup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+psio = { path = "../../../external/psio/rust/psio" }
+psibase = { path = "../../psibase" }
+psibase_service = { path = "../../psibase_service" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.135"
+dup_one = { package = "dup", version = "1.0.0", path = "../dup-1" }
+dup_two = { package = "dup", version = "2.0.0", path = "../dup-2" }
+# With this and the same lock file and profile as packages/user, the crates
+# both have are the same builds: the test puts both workspaces in one target
+# directory, and this one then compiles little more than its own three crates.
+psibase-user-workspace-hack = { path = "../../../packages/user/user-workspace-hack" }
+
+[profile.release]
+codegen-units = 1
+opt-level = "s"
+debug = false
+strip = true
+lto = true
