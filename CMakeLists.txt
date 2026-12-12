@@ -1556,9 +1556,14 @@ psibase_package(
     VERSION ${PSIBASE_VERSION}.0
     DESCRIPTION "The key vault: passkey and keys on an origin of their own"
     SERVICE vault
-        DATA GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/ui/dist/*  /
+        # The site is kept in Files (packages/user/Ipfs/SITES.md): the vault's pages are under a root the
+        # chain proves. The policy of the site (`_csp`) and of each page that has its own (`_csp-paths`:
+        # passkey, frame, cli-login, enter) are files of the folder, word for word what `sites` was told.
+        SITE GLOB ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/ui/dist/*  /
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/site-settings/_csp /_csp
+        SITE ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/site-settings/_csp-paths /_csp-paths
         POSTINSTALL ${CMAKE_CURRENT_SOURCE_DIR}/packages/user/Vault/postinstall.json
-    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Sites(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
+    PACKAGE_DEPENDS "HttpServer(^${PSIBASE_VERSION}.0)" "Ipfs(^${PSIBASE_VERSION}.0)" "CommonApi(^${PSIBASE_VERSION}.0)" "Host(^${PSIBASE_VERSION}.0)" "Supervisor(^${PSIBASE_VERSION}.0)"
     DEPENDS ${Vault_js_DEP}
 )
 
