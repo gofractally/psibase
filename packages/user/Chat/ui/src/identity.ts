@@ -32,7 +32,12 @@ const SEED = /^[0-9a-f]{64}$/;
 /** What the file says. `none`: there is no file, or it holds no seed. `locked`: the vault is locked in this browser. */
 export type SeedRead = { kind: "seed"; seed: Hex } | { kind: "none" } | { kind: "locked" } | { kind: "unreadable"; text: string };
 
-/** Another app (Files) needs the person's word before the file can be written: its sentence, and what one button hands back. */
+/**
+ * Another app (Files) needs the person's word before the file can be written: its sentence, and what one button
+ * hands back (`hop`). IN THE DOCK there is no hop (""): the dock itself showed Files' question over this page and
+ * the call waited; the refusal comes when the person put the question off ("Not now"), and asking again shows it
+ * again.
+ */
 export type Grant = { sentence: string; hop: string };
 
 /** Why a seed was not saved. */
@@ -186,12 +191,16 @@ export interface Vault {
 type Failure = { message?: unknown; code?: unknown; needs?: { app?: unknown; hop?: unknown } };
 
 /** A `ClientPluginError`'s "another app needs the person's decision" (common-lib `needsUser`), read by its shape. */
+const NEEDS_USER = "needs-user: ";
 const grantOf = (error: unknown): Grant | undefined => {
     const e = error as Failure | null;
-    if (!e || typeof e.message !== "string" || !e.needs || typeof e.needs.hop !== "string") return undefined;
+    if (!e || typeof e.message !== "string") return undefined;
+    const hop = e.needs && typeof e.needs.hop === "string" ? e.needs.hop : "";
+    // (In the dock the refusal names no hop: the person was asked on the spot and did not answer.)
+    if (!hop && !e.message.startsWith(NEEDS_USER)) return undefined;
     // `needs-user: <app> <id>: <the app's sentence>`: only the sentence is shown.
-    const at = e.message.indexOf(": ", "needs-user: ".length);
-    return { sentence: at < 0 ? e.message : e.message.slice(at + 2), hop: e.needs.hop };
+    const at = e.message.indexOf(": ", NEEDS_USER.length);
+    return { sentence: at < 0 ? e.message : e.message.slice(at + 2), hop };
 };
 const lockedOf = (error: unknown) => (error as Failure | null)?.code === "locked";
 

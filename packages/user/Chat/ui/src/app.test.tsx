@@ -1045,6 +1045,27 @@ describe("the account's chat key", () => {
         expect(find("list")).toBeTruthy();
     });
 
+    it("in the dock, where Files' question was put off, says what Files asks and asks again on the one press", async () => {
+        // (In the dock the dock shows Files' question over this page and the call waits; "Not now" ends it with the
+        // refusal and no hop: there is no page to go to.)
+        const plugin = new FakePlugin("alice");
+        const call = plugin.call.bind(plugin);
+        let allowed = false;
+        plugin.call = ((method: string, args: never) =>
+            method === "settings_write" && !allowed
+                ? Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files"))
+                : call(method as "status", args)) as typeof plugin.call;
+        await show(plugin);
+        expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
+        expect(text(find("gate-grant"))).not.toContain("needs-user");
+        expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
+        expect(plugin.made("unlock")).toEqual([]);
+        allowed = true;
+        await press(button("Ask me again"));
+        expect(plugin.made("unlock")).toHaveLength(1);
+        expect(find("list")).toBeTruthy();
+    });
+
     it("makes no key when the vault is locked and there is no file yet: a key that cannot be saved is not used", async () => {
         const plugin = new FakePlugin("alice");
         const vault = new FakeVault();

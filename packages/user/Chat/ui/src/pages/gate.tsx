@@ -75,12 +75,21 @@ export const Gate = ({
                 <Screen id="grant" icon={<KeyRound />} title="Chat needs a place for your chat key">
                     <p>Your chat key is kept sealed in your own files, so that every device with your passkey has the same one. Files asks you once:</p>
                     <p className="quote">{identity.grant.sentence}</p>
-                    <button type="button" className="btn primary" disabled={busy} onClick={() => onProceed(identity.grant.hop)}>
-                        Continue in Files
-                    </button>
-                    <button type="button" className="btn" disabled={busy} onClick={onRetry}>
-                        <RefreshCw aria-hidden /> Try again
-                    </button>
+                    {/* (On a page of its own the answer is given on Files' page: one button goes there. In the dock Files' question was shown over this page and put off: asking again shows it again.) */}
+                    {identity.grant.hop ? (
+                        <>
+                            <button type="button" className="btn primary" disabled={busy} onClick={() => onProceed(identity.grant.hop)}>
+                                Continue in Files
+                            </button>
+                            <button type="button" className="btn" disabled={busy} onClick={onRetry}>
+                                <RefreshCw aria-hidden /> Try again
+                            </button>
+                        </>
+                    ) : (
+                        <button type="button" className="btn primary" disabled={busy} onClick={onRetry}>
+                            <RefreshCw aria-hidden /> Ask me again
+                        </button>
+                    )}
                 </Screen>
             );
         case "mismatch":
