@@ -349,6 +349,7 @@ fn extern_identity(file: &Path, for_generated_crate: bool) -> Result<String, Str
 /// `-C` options that take no part in the key: the two this wrapper is
 /// about, and the ones whose value is a path.
 const CODEGEN_NOT_IN_KEY: &[&str] = &[
+    "ar",
     "extra-filename",
     "incremental",
     "linker",
@@ -549,7 +550,12 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
                         && !CODEGEN_NOT_IN_KEY
                             .contains(&value.split_once('=').map_or(*value, |(name, _)| name))
                 })
-                .map(|(_, value)| value.to_string())
+                // (`linker-plugin-lto` is a switch or a path: in the key as
+                // the switch)
+                .map(|(_, value)| match value.split_once('=') {
+                    Some(("linker-plugin-lto", _)) => "linker-plugin-lto".to_string(),
+                    _ => value.to_string(),
+                })
                 .collect(),
         ),
         emit: sorted(
@@ -774,9 +780,13 @@ fn wrapper_program(value: &str, base: &Path) -> Option<OsString> {
 }
 
 /// `build.rustc-wrapper` of the first cargo configuration file that has
-/// it, in cargo's order: `.cargo/config.toml` (or `.cargo/config`) of the
+/// it, in cargo's order: `.cargo/config` or `.cargo/config.toml` of the
 /// working directory and of each directory above it, then of cargo's home.
-/// A path in a file is relative to the directory that holds `.cargo`.
+/// Where a directory has both files cargo reads the one WITHOUT the
+/// extension and ignores the other (The Cargo Book, "Configuration":
+/// "If a file exists both with and without the extension, Cargo will use
+/// the file without the extension"). A path in a file is relative to the
+/// directory that holds `.cargo`.
 /// (Not read: `include` and `--config`; cargo-psibase passes no
 /// `--config`.)
 fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<OsString> {
@@ -785,7 +795,7 @@ fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<Os
         .map(|dir| (dir.join(".cargo"), dir.to_path_buf()))
         .chain(cargo_home.map(|home| (home.to_path_buf(), home.to_path_buf())));
     for (config_dir, base) in config_dirs {
-        for name in ["config.toml", "config"] {
+        for name in ["config", "config.toml"] {
             let Ok(text) = std::fs::read_to_string(config_dir.join(name)) else {
                 continue;
             };
@@ -799,7 +809,7 @@ fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<Os
             {
                 return wrapper_program(value, &base);
             }
-            // (cargo reads `config.toml` only, where both exist)
+            // (the first of the two that is there is the one cargo reads)
             break;
         }
     }
@@ -1198,14 +1208,30 @@ mod tests {
             }),
             // built against something more
             key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["--extern", "proc_macro"]))),
+            // linker-plugin-lto, as a switch
+            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["-C", "linker-plugin-lto"]))),
         ];
         let distinct: std::collections::HashSet<&String> = all.iter().collect();
         assert_eq!(distinct.len(), all.len(), "{all:?}");
+        // A path as the value of linker-plugin-lto is not in the key.
+        assert_eq!(
+            key(&dir, "1.0.0", &["a"], &|call| call.extend(os(&["-C", "linker-plugin-lto"]))),
+            key(&dir, "1.0.0", &["a"], &|call| call
+                .extend(os(&["-C", "linker-plugin-lto=/opt/lib/LLVMgold.so"]))),
+        );
         // Not everything changes it: the order of the features does not,
         // nor cargo's own value, nor a path.
         assert_eq!(key(&dir, "1.0.0", &["a", "b"], &none), {
             let mut call = lib_args("dup", "9999999999999999", &["b", "a"]);
-            call.extend(os(&["-C", "incremental=/some/where", "-L", "dependency=/else/where"]));
+            call.extend(os(&[
+                "-C",
+                "incremental=/some/where",
+                "-L",
+                "dependency=/else/where",
+                "-C",
+                "ar=/usr/local/bin/ar",
+                "-Clinker=/opt/bin/ld",
+            ]));
             value_of(rewrite(&call, &crate_env(root.path(), &dir, "dup", "1.0.0")))
         });
     }
@@ -1589,6 +1615,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(find(&none), Some(above.join("tools/wrap").into_os_string()));
+
+        // Both files in one directory: cargo reads `config`, not
+        // `config.toml`.
+        std::fs::write(above.join(".cargo/config"), "[build]\nrustc-wrapper = \"old-style\"\n").unwrap();
+        assert_eq!(find(&none), Some("old-style".into()));
+        std::fs::remove_file(above.join(".cargo/config")).unwrap();
 
         // A file without the key does not hide the ones above it.
         std::fs::create_dir_all(cwd.join(".cargo")).unwrap();

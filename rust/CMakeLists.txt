@@ -49,7 +49,11 @@ add_test(
     NAME rs-reproducible-wasm
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/cargo-psibase/tests/reproducible-wasm.sh ${CMAKE_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR}/release/cargo-psibase ${CMAKE_BINARY_DIR}/psitest ${CMAKE_BINARY_DIR}/reproducible-wasm
 )
-set_tests_properties(rs-reproducible-wasm PROPERTIES TIMEOUT 1800)
+# Its own label, so that it can be chosen or left out by `-L` / `-LE`; the
+# landing run chooses tests by name ('^rs-test-|^rs-tests$' among others)
+# and this name is in none of its patterns: it builds a tenth of the user
+# workspace twice.
+set_tests_properties(rs-reproducible-wasm PROPERTIES TIMEOUT 1800 LABELS reproducible)
 
 # The PKCS #11 signer test in the psibase crate needs a token; it uses SoftHSM
 # when that is installed and skips itself otherwise. These are the cache

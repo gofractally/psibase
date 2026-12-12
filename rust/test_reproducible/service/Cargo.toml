@@ -25,6 +25,9 @@ dup_two = { package = "dup", version = "2.0.0", path = "../dup-2" }
 # With this and the same lock file and profile as packages/user, the crates
 # both have are the same builds: the test puts both workspaces in one target
 # directory, and this one then compiles little more than its own three crates.
+# There is no lock file here: the test copies the one of packages/user in
+# (cargo adds the three packages of this directory to it), so the two
+# cannot drift apart.
 psibase-user-workspace-hack = { path = "../../../packages/user/user-workspace-hack" }
 
 [profile.release]
