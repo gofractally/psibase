@@ -14,8 +14,9 @@
 //   store     where the page's document came from. A site kept in Files (the `ipfs` service) is answered with a
 //             `Psibase-Site-Version` header, the content id of the folder served; the old store (`sites`) sends none.
 //             Said for every app; REQUIRED of the apps whose sites were moved to Files (FROM_FILES below), and of
-//             their client plugin too (`/client/client-plugin.wasm` must be a file of the same folder: a light
-//             client proves an app's files from the file store's event).
+//             their client plugin too (`/client/client-plugin.wasm`, the address the client host loads it from
+//             (Supervisor's host/deps.ts), must be a file of the same folder: a light client proves an app's files
+//             from the file store's event). The host's own fetch is not seen from here.
 //
 //   node dock-apps.mjs <port> [app ...]        no names: every app of APPS
 //
