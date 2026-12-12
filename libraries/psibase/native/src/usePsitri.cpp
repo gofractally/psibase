@@ -1,8 +1,10 @@
 #include <thread>
 #include <condition_variable>
 #include <atomic>
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <system_error>
 #include <utility>
 #include <psibase/db.hpp>
@@ -609,7 +611,7 @@ namespace psibase
       const std::size_t partKeySize = std::tuple_size<layout::BlockPartKey>();
       auto next = [&](Checksum256& id)
       {
-         if (!writer.get_greater_equal(proposed, key, &found, nullptr, nullptr))
+         if (!writer.get_greater_equal(proposed, key, 0, &found, nullptr, nullptr))
             return false;
          if (found.size() != partKeySize || static_cast<std::uint8_t>(found[0]) != layout::blockTag)
             return false;
@@ -766,7 +768,7 @@ namespace psibase
       const std::size_t skip  = key.size() - prefix.size();
       const auto        start = key;
       std::vector<char> value;
-      while (reader.get_greater_equal(root, key, &key, &value))
+      while (reader.get_greater_equal(root, key, 0, &key, &value))
       {
          if (key.size() < start.size() || !std::equal(start.begin(), start.end(), key.begin()))
             break;
@@ -784,7 +786,7 @@ namespace psibase
       const int         prefix = independentPrefix(db);
       std::vector<char> scratch, found, value;
       auto              first = placed(scratch, prefix, key);
-      if (!reader.get_greater_equal(root, first, &found, &value))
+      if (!reader.get_greater_equal(root, first, 0, &found, &value))
          return {};
       if (prefix != noPrefix)
       {
@@ -944,6 +946,9 @@ namespace psibase
       {
          storage::shared_root  roots[numTrees];
          storage::delta::mark  marks[numTrees];
+         // Where `walked` stood: what was remembered since goes with the
+         // nested session's changes if it is abandoned
+         std::uint64_t         walked[numTrees] = {};
          std::size_t           written = 0;
       };
       // The keys the open write session wrote or removed in the databases
@@ -958,6 +963,14 @@ namespace psibase
       // One set of changes per tree; a database's keys are in it as they
       // are in the tree, with the database's byte.
       std::array<storage::delta, numTrees>           pending;
+      // What the ordered searches through a tree's changes found empty, so
+      // that the next one does not step over the same removals again
+      // (storage::walked, which says what keeps it true). Here: put() tells
+      // it of a row; a nested session that is abandoned takes back what was
+      // remembered since it began (abort()); the end of the write session,
+      // a tree replaced (adoptRoot, adoptEvents) and a tree edited in place
+      // (light()) clear it. A removal and a fold need nothing.
+      std::array<storage::walked, numTrees>          walked;
       std::vector<Frame>                             frames;
       // The changes of one database are folded into its tree early once they
       // hold this much; their memory is one region of at most 4 GiB. The most
@@ -1039,6 +1052,26 @@ namespace psibase
          return {{std::span<const char>{keyBuffer}.subspan(1), {valueBuffer}}};
       }
 
+      // The row a seek of `db` found, which agrees with `key` on its first
+      // `matchKeySize` bytes. The search was given that many (and the
+      // database's byte) and looked at no key that does not agree on them
+      // (storage, rangeOf): a row it found passes this test, which is kept as
+      // the statement of what the caller is promised.
+      static std::optional<Database::KVResult> matched(std::optional<Database::KVResult> result,
+                                                       std::span<const char>             key,
+                                                       std::size_t matchKeySize)
+      {
+         if (!result)
+            return {};
+         const bool agrees =
+             key.size() >= matchKeySize && result->key.size() >= matchKeySize &&
+             (!matchKeySize || !std::memcmp(result->key.data(), key.data(), matchKeySize));
+         assert(agrees && "a search found a row outside its range");
+         if (!agrees)
+            return {};
+         return result;
+      }
+
       auto db(auto& revision, DbId db) -> decltype((revision.roots[0]))
       {
          if (isNodeRecord(db))
@@ -1089,6 +1122,8 @@ namespace psibase
          const auto& changes = pending[chainPlace(work, db).tree];
          return changes.empty() ? nullptr : &changes;
       }
+      // What the searches through pendingFor(db) have found empty
+      storage::walked* walkedFor(DbId db) { return &walked[chainPlace(work, db).tree]; }
       // `key` is the key in the tree (DatabaseImpl::key).
       void put(storage::write_session& session,
                DbId                    db,
@@ -1101,6 +1136,10 @@ namespace psibase
          accounting::check();
          const auto tree    = chainPlace(work, db).tree;
          auto&      changes = pending[tree];
+         // Before the put, so that no stretch says the key is not there
+         // however the put ends
+         if (!walked[tree].empty())
+            walked[tree].put(key);
          changes.put(key, value);
          // (Folding early only bounds memory. The trees of a database
          // with a writer of its own are made when its revision is asked
@@ -1204,6 +1243,8 @@ namespace psibase
          written.clear();
          for (auto& changes : pending)
             changes.clear();
+         for (auto& stretches : walked)
+            stretches.clear();
          for (auto& root : work.roots)
             root.reset();
       }
@@ -1270,8 +1311,9 @@ namespace psibase
             auto& frame = frames.emplace_back();
             for (std::size_t i = 0; i < numTrees; ++i)
             {
-               frame.roots[i] = work.roots[i];
-               frame.marks[i] = pending[i].save();
+               frame.roots[i]  = work.roots[i];
+               frame.marks[i]  = pending[i].save();
+               frame.walked[i] = walked[i].now();
             }
             frame.written = written.size();
          }
@@ -1311,6 +1353,7 @@ namespace psibase
       storage::shared_root& light()
       {
          check(pending[lightTree].empty(), "the light tree has pending changes");
+         walked[lightTree].clear();
          return work.roots[lightTree];
       }
       // The rows of a set of auth services, as a revision whose `native`
@@ -1340,7 +1383,7 @@ namespace psibase
             return;
          const auto&       source = from->roots[objectiveTree];
          std::vector<char> k{static_cast<char>(from->nativePrefix)}, v;
-         while (writeSession->get_greater_equal(source, k, &k, &v) &&
+         while (writeSession->get_greater_equal(source, k, 0, &k, &v) &&
                 static_cast<std::uint8_t>(k[0]) == from->nativePrefix)
          {
             k[0] = static_cast<char>(part);
@@ -1370,6 +1413,8 @@ namespace psibase
             {
                work.roots[i] = std::move(frame.roots[i]);
                pending[i].restore(frame.marks[i]);
+               // Rows removed since the nested session began are back
+               walked[i].rollback(frame.walked[i]);
             }
             written.resize(frame.written);
             frames.pop_back();
@@ -1581,6 +1626,7 @@ namespace psibase
       const auto tree = chainPlace(impl->work, db).tree;
       check(impl->deferred[tree], "adoptRoot needs deferFold");
       impl->work.roots[tree] = from->roots[tree];
+      impl->walked[tree].clear();  // another tree under the same changes
    }
 
    void Database::adoptEvents(std::uint32_t thread, const ConstRevisionPtr& from)
@@ -1591,11 +1637,26 @@ namespace psibase
       const auto tree = chainPlace(impl->work, eventsDb(thread)).tree;
       check(impl->pending[tree].empty(), "an events database has one writer");
       impl->work.roots[tree] = from->roots[tree];
+      impl->walked[tree].clear();
    }
 
    ConstRevisionPtr Database::getModifiedRevision()
    {
       return impl->modifiedRevision();
+   }
+
+   std::size_t Database::testingRemembered(DbId db) const
+   {
+      return impl->walked[chainPlace(impl->work, db).tree].size();
+   }
+
+   void Database::testingRemembered(std::uint32_t after, std::uint32_t capacity)
+   {
+      for (auto& stretches : impl->walked)
+      {
+         stretches.remember_after = after;
+         stretches.capacity       = capacity;
+      }
    }
 
    Database::Session Database::startRead()
@@ -1895,23 +1956,27 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
+             // A match longer than the key finds nothing (and the sum below
+             // is then one that cannot wrap)
+             if (matchKeySize > key.size())
+                return {};
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
+             // (under a prefix the row must be the database's: its byte is
+             // one more that has to agree)
+             const auto match = matchKeySize + (k.size() - key.size());
              if (!impl->stored(
                      [&]
                      {
                         return pending ? session.get_greater_equal(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer)
-                                       : session.get_greater_equal(impl->db(revision, db), k,
+                                                    match, &impl->keyBuffer, &impl->valueBuffer,
+                                                    impl->walkedFor(db))
+                                       : session.get_greater_equal(impl->db(revision, db), k, match,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
                      }))
                 return {};
-             auto result = impl->found(revision, db);
-             if (result && (result->key.size() < matchKeySize ||
-                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
-                return {};
-             return result;
+             return impl->matched(impl->found(revision, db), key, matchKeySize);
           });
    }  // Database::kvGreaterEqualRaw
 
@@ -1922,23 +1987,23 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
+             if (matchKeySize > key.size())
+                return {};
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
+             const auto  match   = matchKeySize + (k.size() - key.size());
              if (!impl->stored(
                      [&]
                      {
                         return pending ? session.get_less_than(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer)
-                                       : session.get_less_than(impl->db(revision, db), k,
+                                                    match, &impl->keyBuffer, &impl->valueBuffer,
+                                                    impl->walkedFor(db))
+                                       : session.get_less_than(impl->db(revision, db), k, match,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
                      }))
                 return {};
-             auto result = impl->found(revision, db);
-             if (result && (result->key.size() < matchKeySize ||
-                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
-                return {};
-             return result;
+             return impl->matched(impl->found(revision, db), key, matchKeySize);
           });
    }  // Database::kvLessThanRaw
 
@@ -1953,13 +2018,14 @@ namespace psibase
                      [&]
                      {
                         return pending ? session.get_max(impl->db(revision, db), *pending, k,
-                                                         &impl->keyBuffer, &impl->valueBuffer)
+                                                         &impl->keyBuffer, &impl->valueBuffer,
+                                                         impl->walkedFor(db))
                                        : session.get_max(impl->db(revision, db), k,
                                                          &impl->keyBuffer, &impl->valueBuffer,
                                                          nullptr);
                      }))
                 return {};
-             return impl->found(revision, db);
+             return impl->matched(impl->found(revision, db), key, key.size());
           });
    }  // Database::kvMaxRaw
 
