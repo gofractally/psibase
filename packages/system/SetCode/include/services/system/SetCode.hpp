@@ -98,7 +98,9 @@ namespace SystemService
    ///
    /// Emitted only where a merkle event can be: the `merkle` and `events`
    /// services are installed (they are user packages, installed after this
-   /// one) and `events` has opened its tree (`events.merkleOpen`). So the
+   /// one), `events` is the event indexer the chain has registered
+   /// (`Transact::regEvIdx`) and `events` has opened its tree
+   /// (`events.merkleOpen`). So the
    /// code a boot sets before that, and code on a chain without them, has
    /// no merkle event. Nor has a change of the code of `merkle` and `events`
    /// themselves: the emit would run the code being set, and a faulty one

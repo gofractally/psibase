@@ -145,6 +145,36 @@ namespace SystemService
          return Actor<EventsService>{SetCode::service, AccountNumber{"events"}}.merkleOpen();
       }
 
+      // The number of a table among a service's tables
+      template <typename T, typename Tables>
+      struct TableNumber;
+      template <typename T, DbId Db, typename... Ts>
+      struct TableNumber<T, DbTables<Db, Ts...>>
+          : boost::mp11::mp_find<boost::mp11::mp_list<Ts...>, T>
+      {
+      };
+
+      // WHETHER THE ACCOUNT `events` IS THE CHAIN'S EVENT SERVICE: it is
+      // the event indexer `transact` has registered
+      // (`Transact::regEvIdx`, which only `transact`'s own authority
+      // calls), the service `transact` itself calls at every block's start
+      // and after every transaction. One row read.
+      //
+      // The row is `transact`'s. The db service gives a service the rows
+      // of its own account only, so the node opens it: this service is
+      // privileged.
+      bool eventsIsTheChains()
+      {
+         UniqueKvHandle    base{kvOpen(DbId::service, std::span<const char>{}, KvMode::read)};
+         EventIndexerTable table{
+             static_cast<KvHandle>(base),
+             tablePrefix(Transact::service,
+                         TableNumber<EventIndexerTable, Transact::Tables>::value),
+             KvMode::read};
+         auto indexer = table.get({});
+         return indexer && indexer->service == AccountNumber{"events"};
+      }
+
       // The merkle event of a change of code. Called after the code row AND
       // the code itself are written: the change may be of `merkle`'s or
       // `events`' own code, which the call below then runs.
@@ -154,6 +184,13 @@ namespace SystemService
       // that fails there could then never be replaced. Left out, a broken
       // `merkle` stops every other change of code until it is set right,
       // and can always be set right.
+      //
+      // WHOSE CODE THIS RUNS. Both services are called by their account
+      // names, inside every change of code:
+      //   `events`  only if it is the chain's event indexer
+      //             (`eventsIsTheChains`). Otherwise nothing is emitted and
+      //             neither account is called.
+      //   `merkle`  by its account name, once `events` is the chain's.
       void proveCode(const CodeRow& row)
       {
          if (row.codeNum == AccountNumber{"merkle"} || row.codeNum == AccountNumber{"events"})
@@ -165,7 +202,7 @@ namespace SystemService
             return code && code->codeHash != Checksum256{};
          };
          if (!installed(AccountNumber{"merkle"}) || !installed(AccountNumber{"events"}) ||
-             !merkleEventsOpen())
+             !eventsIsTheChains() || !merkleEventsOpen())
             return;
          Actor<MerkleService>{SetCode::service, AccountNumber{"merkle"}}.emit(
              std::uint8_t{0}, codeSetKey(row.codeNum),
