@@ -105,14 +105,12 @@ async fn main() -> anyhow::Result<()> {
         extra.push(proof.into());
     }
     // Validate potentially expensive witnesses before starting the TAPOS window.
-    let tapos = get_tapos_for_head(&base, client.clone()).await?;
+    // HASH mode (gofractally/psibase#2512): the relayer is software that
+    // signs and sends at once. The transaction expires eight seconds after
+    // the HEAD BLOCK'S time, read with the reference block in one answer of
+    // the node; this computer's clock is not read.
     let trx = Transaction {
-        tapos: Tapos {
-            expiration: TimePointSec::from_chrono_floor(chrono::Utc::now() + chrono::Duration::seconds(120)).unwrap(),
-            refBlockSuffix: tapos.ref_block_suffix,
-            refBlockIndex: tapos.ref_block_index,
-            flags: 0,
-        },
+        tapos: get_tapos_for_head(&base, client.clone()).await?.hash_tapos(),
         actions,
         claims,
     };
