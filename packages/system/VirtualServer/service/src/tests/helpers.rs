@@ -189,12 +189,12 @@ pub(super) fn enable_billing_with_receiver(
 /// reading (`stored_after`).
 ///
 /// THE RECORD OF THE TRANSACTION is an entry of 6 bytes in `transact`'s
-/// row of the second it expires in (gofractally/psibase#2475). The first
-/// transaction of a second opens the row, which is billed as a row of the
-/// least cost (`TRANSACTION_RECORD`); one that joins a row there is bills
-/// nothing while the row is under that least cost. Which of the two a
-/// transaction was is not in its trace (a block's own start transaction
-/// has a second too), so the comparison holds for either.
+/// row of the second it expires in (gofractally/psibase#2475), and every
+/// transaction is counted for it (gofractally/psibase#2509: there is no
+/// least cost under which a row grows for nothing). What it is counted
+/// as depends on how many transactions of that second came before, which
+/// is not in the trace (a block's own start transaction has a second
+/// too), so the comparison holds for any of them: [`is_transaction_record`].
 pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> SystemWrites {
     let settled = trace.storage_settled().expect("the transaction was settled");
     SystemWrites(settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64)
@@ -207,13 +207,31 @@ pub(super) struct SystemWrites(pub i64);
 impl PartialEq<Vec<i64>> for SystemWrites {
     fn eq(&self, besides_the_record: &Vec<i64>) -> bool {
         let besides: i64 = besides_the_record.iter().sum();
-        self.0 == besides || self.0 == besides + TRANSACTION_RECORD
+        is_transaction_record(self.0 - besides)
     }
 }
 
-/// What opening a second's row of transaction records is billed as: a
-/// small row, the least cost.
-pub(super) const TRANSACTION_RECORD: i64 = 256;
+/// What a second's row of transaction records is counted as when it
+/// lists `entries` transactions: a stored key of 19 bytes (`transact`'s
+/// account, 8; the table, 2; the index, 1; the expiration, 8), 16 bytes
+/// of value before the list, and 6 bytes for each transaction.
+pub(super) fn transaction_records(entries: u64) -> i64 {
+    psibase::storage_cost(19, 16 + 6 * entries) as i64
+}
+
+/// What opening a second's row of transaction records is counted as: a
+/// row of 41 bytes, 59.
+pub(super) const TRANSACTION_RECORD: i64 = 59;
+
+/// Whether `bytes` is what one transaction's record is counted as: the
+/// row of its second opened (59), or one more entry in a row there is
+/// (the difference of the row's two figures: 8 after the first entry,
+/// rising to 14 as the row nears 179 bytes, and 6 from there on).
+pub(super) fn is_transaction_record(bytes: i64) -> bool {
+    assert_eq!(transaction_records(1), TRANSACTION_RECORD);
+    // (A row of 24 entries is 179 bytes: every later entry is 6.)
+    bytes == TRANSACTION_RECORD || (1..=25).any(|entries| transaction_records(entries + 1) - transaction_records(entries) == bytes)
+}
 
 /// What a transaction stored after it was settled, net, in billed bytes:
 /// what `Transact` told the service at the transaction's very end
@@ -276,7 +294,7 @@ pub(super) fn reserve_row(chain: &psibase::Chain, account: AccountNumber, sub: &
         .get(&(account, psibase::services::virtual_server::res_sub_tag(sub)))
 }
 
-/// What an account's row is billed as (`ConfigRow::storage_cost` of its
+/// What an account's row is billed as (`psibase::storage_cost` of its
 /// key and value): what writing it for the first time adds.
 pub(super) fn account_row_bytes(chain: &psibase::Chain, row: &crate::tables::tables::DiskAccountRow) -> i64 {
     use crate::tables::tables::DiskAccountTable;
@@ -284,8 +302,40 @@ pub(super) fn account_row_bytes(chain: &psibase::Chain, row: &crate::tables::tab
     let table = chain.open::<_, DiskAccountTable>();
     let prefix = psio::to_key(&(DiskAccountTable::SERVICE, DiskAccountTable::TABLE_INDEX));
     let key = table.serialize_key(0, &row.get_primary_key());
-    psibase::ConfigRow::default()
-        .storage_cost(prefix.len() + key.data.len(), psio::to_pssz(row).len()) as i64
+    psibase::storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(row).len() as u64) as i64
+}
+
+/// What a row of a table is billed as, whether or not it is there: the
+/// table's prefix, the primary index and the row's key, and its value.
+pub(super) fn table_row_bytes<R: psibase::TableRecord, T: psibase::Table<R>>(chain: &psibase::Chain, row: &R) -> i64 {
+    let table = chain.open::<_, T>();
+    let prefix = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
+    let key = table.serialize_key(0, &row.get_primary_key());
+    psibase::storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(row).len() as u64) as i64
+}
+
+/// Every row there is under a prefix of the objective database of
+/// services (a service's account; with a table's number, that table): its
+/// key and the size of its value.
+pub(super) fn rows_under(chain: &psibase::Chain, prefix: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    chain.database_rows(psibase::DbId::Service).into_iter().filter(|(key, _)| key.starts_with(prefix)).collect()
+}
+
+/// What rows are billed as, in all.
+pub(super) fn rows_bytes(rows: &[(Vec<u8>, usize)]) -> i64 {
+    rows.iter().map(|(key, value)| psibase::storage_cost(key.len() as u64, *value as u64) as i64).sum()
+}
+
+/// `transact`'s rows of transaction records (its table 3, the primary
+/// index): one for each second of expiration there is a transaction of.
+pub(super) fn transaction_record_rows(chain: &psibase::Chain) -> Vec<(Vec<u8>, usize)> {
+    let mut prefix = psio::to_key(&(psibase::services::transact::SERVICE, 3u16));
+    prefix.push(0);
+    let rows = rows_under(chain, &prefix);
+    for (key, value) in &rows {
+        assert_eq!((key.len(), (value - 16) % 6), (19, 0), "a row of transaction records");
+    }
+    rows
 }
 
 /// The fuel of `account` (of its reserve named `sub`); nothing while it
@@ -439,16 +489,31 @@ pub(super) fn store(
 ) -> psibase::TransactionTrace {
     const KEY: u64 = 20;
     const MOST: u64 = 8_000_000;
-    assert!(bytes >= 256, "a row is billed at least 256 bytes");
+    // The least row whose every byte more is one byte more billed: 159
+    // bytes of value, 179 with its key, billed 315.
+    const LINEAR: u64 = 315;
+    // A row of `value` bytes of value there costs 136 + 20 + its value.
+    let value_of = |row: u64| -> u64 {
+        if row >= LINEAR {
+            row - 136 - KEY
+        } else {
+            // Below that the figure is the curve's and not every number
+            // of bytes is a row's (256 is: a value of 133).
+            (0..159)
+                .find(|value| psibase::storage_cost(KEY, *value) == row)
+                .unwrap_or_else(|| panic!("no row of the test service is billed {row} bytes"))
+        }
+    };
     let mut actions = Vec::new();
     let (mut left, mut id) = (bytes, first);
     while left > 0 {
-        // A row costs 128 + 20 + its value (at least 256).
-        let mut row = left.min(128 + KEY + MOST);
-        if left - row != 0 && left - row < 256 {
-            row -= 256;
+        let mut row = left.min(136 + KEY + MOST);
+        // (Never leave less than a row that is exact for any size.)
+        if left - row != 0 && left - row < LINEAR {
+            row -= LINEAR;
         }
-        let value = if row == 256 { 0 } else { row - 128 - KEY };
+        let value = value_of(row);
+        assert_eq!(psibase::storage_cost(KEY, value), row);
         actions.push(t_storage::Wrapper::pack_from(sender).put(id, KEY as u32, value as u32));
         left -= row;
         id += 1;

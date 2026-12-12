@@ -24,17 +24,6 @@ pub fn write<T: Table<R>, R: TableRecord>() -> T {
     open(KvMode::ReadWrite)
 }
 
-/// The chain's configuration row as it is now: what says what a stored
-/// row is billed as (`ConfigRow::storage_cost`, gofractally/psibase#2437).
-pub fn chain_config() -> psibase::ConfigRow {
-    use psibase::{kv_get, ConfigRow, DbId, KvHandle, KvMode};
-    let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
-    kv_get::<ConfigRow, _>(&native, &ConfigRow::default().key())
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
 /// The block being built and its time, from the node's status row: read
 /// as this service may read it, with no call.
 fn status() -> Option<psibase::StatusRow> {

@@ -17,11 +17,14 @@ struct ResourceRequirement {
 // gofractally/psibase#2445): 228 bytes of network; 1 billable unit of CPU
 // (it runs well under the unit, a millisecond, and a transaction is billed
 // a whole unit at least); and, in BILLED bytes (gofractally/psibase#2437),
-// the one new row it makes, the least a row is billed: 256. (They were
-// 113, 15 and 144: the network figure was of an unsigned transfer, the
-// CPU figure of a smaller unit, the disk figure the row's key and value.)
+// the one new row it makes: the receiver's row in the token service, a
+// key of 48 bytes and a value of 48, which the node counts as
+// 96 + 12 + 36 = 144 (gofractally/psibase#2509; it was 256, the least a
+// row was billed. Before that they were 113, 15 and 144: the network
+// figure was of an unsigned transfer, the CPU figure of a smaller unit,
+// the disk figure the row's key and value.)
 const SIMPLE_ACTION_REQ: ResourceRequirement = ResourceRequirement {
-    disk: 256,
+    disk: 144,
     net: 228,
     cpu: 1,
 };

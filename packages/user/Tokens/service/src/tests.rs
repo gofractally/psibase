@@ -1797,9 +1797,9 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     let memo = |text: &str| Memo::new(text.into()).unwrap();
     let held_for = |account| Address { trustee: keeper, beneficiary: account, kind: kind::FIRST_FREE, tag: String::new() };
     // What each transaction stored, net, in billed bytes, as it was
-    // settled (gofractally/psibase#2437: a row is billed 128 and at least
-    // 128 more, so each of these small rows is 256; and there is no
-    // breakdown by write, the node counts and calls nobody).
+    // settled (gofractally/psibase#2437; a row is billed by the node's
+    // curve over its key and value, gofractally/psibase#2509; and there
+    // is no breakdown by write, the node counts and calls nobody).
     let mut used: Vec<(String, i64)> = Vec::new();
     let mut note = |what: &str, result: ChainEmptyResult| -> Result<(), psibase::Error> {
         result.get()?;
@@ -1816,20 +1816,26 @@ fn the_disk_a_transfer_uses_is_what_it_was(chain: psibase::Chain) -> Result<(), 
     note("settled", k.transfer(token, held_for(alice), Address::own(keeper), 30.into(), memo(""), vec![], 0, 0))?;
     note("row to row", k.transfer(token, held_for(alice), held_for(bob), 20.into(), memo("moved"), vec![], 0, 0))?;
     note("emptied", k.transfer(token, held_for(alice), Address::own(keeper), 50.into(), memo(""), vec![], 0, 0))?;
-    // A row is 96 bytes with its key: 256 billed bytes. (The display
+    // An address row is 96 bytes with its key, whatever the address: a
+    // stored key of 48 (the table's prefix, 10; the index, 1; beneficiary,
+    // token, trustee, kind and the tag's two halves, 37) and a value of
+    // 48. That is 96 + 12 + 96 * 96 / 256 = 144 billed bytes. A row
+    // written again at the same length is no change. (The display
     // index's entry, 86 bytes, is in the write-only database: recorded at
     // settlement, not part of the objective net, not charged.)
+    let row = psibase::storage_cost(48, 48) as i64;
+    assert_eq!(row, 144);
     let was = [
         // The temporary escrow's row. The receiver's row is not written.
-        ("waits", 256),
+        ("waits", row),
         // The escrow's row goes; the receiver's balance row is there
         // already (it accepted the token: that is when it was made).
-        ("accepted", -256),
+        ("accepted", -row),
         // Opened under the keeper's offer: the row.
-        ("deposited", 256),
+        ("deposited", row),
         // (The keeper's own balance row was made when it accepted.)
         ("settled", 0),
-        ("row to row", 256),
+        ("row to row", row),
         // Kept at zero: the row stays; the keeper's balance exists.
         ("emptied", 0),
     ];

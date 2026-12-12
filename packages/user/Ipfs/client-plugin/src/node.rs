@@ -163,11 +163,11 @@ pub struct Price {
     pub cost: String,
 }
 
-/// What a stored row is billed as on this network.
-pub async fn rows() -> Result<core::cost::Rows> {
-    let (data, _) = ask("query { rows { overhead minObject } }".to_string(), None).await?;
-    let rows = data.get("rows").cloned().unwrap_or_default();
-    Ok(core::cost::Rows { overhead: number(&rows, "overhead"), min_object: number(&rows, "minObject") })
+/// What a stored row is billed as: the node's rule
+/// (gofractally/psibase#2509), the same on every network, so nothing is
+/// asked of the node.
+pub fn rows() -> core::cost::Rows {
+    core::cost::Rows { cost: psibase::storage_cost }
 }
 
 /// The estimated price, now, of an upload that keeps `kept` billed bytes

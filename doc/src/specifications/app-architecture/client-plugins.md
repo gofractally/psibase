@@ -251,9 +251,10 @@ do. A client plugin adds it with `host.submit_with(actions, evidence)`
 and symbol (`0.0153 PSI`), of taking that many billed bytes of objective storage from the
 market. A plugin can query only its own service, so this is how one shows a price before the
 user stores something. A transaction is charged once, for the net of the rows it adds and
-removes, and a row is billed `rowOverhead + max(key + value, minObject)`, 128 each unless the
-chain says otherwise (the resource service's `storageCost` query; `StorageCost::row_cost` in
-`psibase::services::virtual_server`; gofractally/psibase#2437). Bytes an account stores are
+removes, and a row is billed what the node counts it as: with `n = key + value`,
+`n + 12 + n*n/256` up to 178 bytes and `n + 136` above (`psibase::storage_cost`; the resource
+service's `rowCost` query works it out and `storageCost` says the three numbers;
+gofractally/psibase#2509). Bytes an account stores are
 taken from its reservation first and cost nothing then; freeing storage pays no tokens: the
 bytes return to the account's reservation (gofractally/psibase#2445). The same plugin's
 `quote(bytes)` says the price in its three parts (the curve's, the network's surge, the

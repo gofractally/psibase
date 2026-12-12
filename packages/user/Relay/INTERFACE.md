@@ -130,8 +130,8 @@ is kept comes from claims and from records.
 
 | Cost | |
 |---|---|
-| A processed record | One row, with no index: 256 billed bytes a message (the least a row is billed), until `expires + W`, refunded to whoever's transaction drops it |
-| An accept, measured | The first under a checkpoint stores 1,060 bytes (the checkpoint's two rows, 512, beside the rest) and a later one 548, of which 292 are rly-echo's own row and 256 relay's record; the `accept` action took 57 to 78 microseconds for a later one in the tester, one run (`the_cost_of_an_accept`) |
+| A processed record | One row, with no index: 165 billed bytes a message (a key of 59 bytes and a value of 49, on the node's curve, gofractally/psibase#2509), until `expires + W`, refunded to whoever's transaction drops it |
+| An accept, measured | The first under a checkpoint stores 777 bytes (the checkpoint's two rows, 196 and 135, beside the rest) and a later one 446, of which 281 are rly-echo's own row (164 bytes of key and value) and 165 relay's record (the bytes are the rows' lengths on the node's curve, worked out from the run that measured 1,060 and 548 under the earlier figure, not measured again); the `accept` action took 57 to 78 microseconds for a later one in the tester, one run (`the_cost_of_an_accept`) |
 | The record on the sending chain | 129 bytes in the merkle index whatever the body: against 110 bytes and the payload before (so 1,134 for a full payload). The body is the sending service's own row |
 
 ## Actions for carriers and people

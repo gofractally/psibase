@@ -111,11 +111,13 @@ mod tx_cache;
 /// * `writeOnlyAdded` (events and the like) is recorded in the payer's billing
 ///   event and not charged: the write-only database has no price yet.
 ///
-/// A row is not billed its key and value but `storageRowOverhead + max(key + value,
-/// storageMinObject)`, both 128 unless the producers set them (`Transact::setStorageRowOverhead`,
-/// `setStorageMinObject`): the store's fixed cost per key and its least object. So any small
-/// row is 256 bytes. `get_storage_cost` and the query `storageCost` say the two numbers, and
-/// `psibase::services::virtual_server::StorageCost::row_cost` is the rule for a client.
+/// A row is not billed its key and value but what the node counts it as, one curve over
+/// `n = key + value` (gofractally/psibase#2509): `n + 12 + n*n/256` up to 178 bytes and
+/// `n + 136` above, so a row of 16 bytes is 29, one of 64 is 92 and one of 1000 is 1136. A
+/// row written again is the difference of the two figures. The curve is fixed in the node's
+/// code: `psibase::storage_cost` is the rule, for this service and for a client, and
+/// `get_storage_cost` and the query `storageCost` say its three numbers, to show and not
+/// to compute with.
 ///
 /// **What nobody pays for takes capacity all the same**: what the system stored
 /// in the transaction (`system`: the payer's credit row when its escrow is first
@@ -188,40 +190,42 @@ mod service {
     use ResourceType::{Cpu, Disk, Net};
 
     /// What every row of a database is billed as, in all: the sum of
-    /// `row_cost(key, value)`, which is what the node counts a row as
+    /// `storage_cost(key, value)`, which is what the node counts a row as
     /// when it is written.
-    fn db_used_bytes(cost: &ConfigRow, db: DbId) -> u64 {
+    fn db_used_bytes(db: DbId) -> u64 {
         let handle = KvHandle::open_direct(db, &[], KvMode::Read);
         let mut total: u64 = 0;
         let mut key: Vec<u8> = Vec::new();
         while let Some(value_size) = kv_greater_equal_value_size(&handle, &key, 0) {
             key = get_key_bytes();
-            total += cost.storage_cost(key.len(), value_size as usize);
+            total += storage_cost(key.len() as u64, value_size as u64);
             key.push(0); // advance the cursor past the matched key
         }
         total
     }
 
-    fn status_row_bytes(cost: &ConfigRow) -> u64 {
+    fn status_row_bytes() -> u64 {
         let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
         let key = psio::to_key(&status_key());
         kv_get_bytes(&native, &key)
-            .map(|value| cost.storage_cost(key.len(), value.len()))
+            .map(|value| storage_cost(key.len() as u64, value.len() as u64))
             .unwrap_or(0)
     }
 
-    fn get_prealloc(cost: &ConfigRow) -> u64 {
-        let native = db_used_bytes(cost, DbId::Native);
-        let service = db_used_bytes(cost, DbId::Service);
-        let status = status_row_bytes(cost);
+    fn get_prealloc() -> u64 {
+        let native = db_used_bytes(DbId::Native);
+        let service = db_used_bytes(DbId::Service);
+        let status = status_row_bytes();
         native + service - status
     }
 
-    /// What a single fixed-width table row is billed as.
-    fn row_size<R: TableRecord, T: Table<R>>(cost: &ConfigRow, table: &T, sample: &R) -> u64 {
+    /// What a single fixed-width table row is billed as. (Fixed width
+    /// matters: the sample stands for the row that is written, and under
+    /// the curve a row of another length is another figure.)
+    fn row_size<R: TableRecord, T: Table<R>>(table: &T, sample: &R) -> u64 {
         let prefix = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
         let key = table.serialize_key(0, &sample.get_primary_key());
-        cost.storage_cost(prefix.len() + key.data.len(), psio::to_pssz(&sample).len())
+        storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(&sample).len() as u64)
     }
 
     #[action]
@@ -243,12 +247,11 @@ mod service {
         // `Transact` tells what this transaction stores, at its settlement).
         // Therefore we must explicitly add what they are billed as into the
         // prealloc. Everything is counted as the node counts a row: its cost,
-        // not its key and value (gofractally/psibase#2437).
-        let cost = crate::db::chain_config();
-        let prealloc = get_prealloc(&cost)
-            + row_size(&cost, &crate::db::write::<InitTable, _>(), &InitRow::default())
-            + row_size(&cost, &crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
-            + row_size(&cost, &crate::db::write::<CapacityPricingTable, _>(), &CapacityPricing::default());
+        // not its key and value (gofractally/psibase#2509).
+        let prealloc = get_prealloc()
+            + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
+            + row_size(&crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
+            + row_size(&crate::db::write::<CapacityPricingTable, _>(), &CapacityPricing::default());
 
         InitRow::init(prealloc);
 
@@ -716,7 +719,7 @@ mod service {
     /// and what a root action of a transaction of the sender's that
     /// stores `bytes` more than it removes is charged when the sender has
     /// no reserved disk, at an unchanged curve. A row's billed bytes are
-    /// `StorageCost::row_cost(key, value)` (`get_storage_cost`), not its
+    /// `psibase::storage_cost(key, value)`, not its
     /// key and value. The split is in the query `diskQuote`.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
@@ -738,12 +741,12 @@ mod service {
         Quantity::new(DiskRows::open(pricing, false).give_back_quote(get_sender(), bytes).1)
     }
 
-    /// What a stored row is billed as, in force now: the two numbers of
-    /// the chain's `ConfigRow` (the producers set them through
-    /// `transact`), `row_overhead + max(key + value, min_object)`.
+    /// The three numbers of the curve a stored row is counted by, to
+    /// show. They are informative: what a row costs is
+    /// `psibase::storage_cost(key, value)`, fixed in the node's code.
     #[action]
     fn get_storage_cost() -> StorageCost {
-        StorageCost::of(&crate::db::chain_config())
+        StorageCost::default()
     }
 
     /// RESERVE: the sender buys `bytes` of disk from the market and holds

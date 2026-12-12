@@ -21,6 +21,11 @@ use psibase::services::tokens::{Address, STATE_ASK, STATE_REJECT};
 use psibase::services::virtual_server::{commission_address, fuel_address, DiskParams, BILLING_HISTORY, BILLING_QUIET};
 use psibase::{account, tester::PRODUCER_ACCOUNT, AccountNumber, Chain, Push, ServiceWrapper};
 
+/// What a row of the token service's escrows is billed as: a key of 48
+/// bytes and a value of 48 (the tag is two fixed words, whatever it is),
+/// 96 + 12 + 36.
+const ESCROW_ROW: i64 = 144;
+
 const INVITE: AccountNumber = psibase::services::invite::SERVICE;
 const CAROL: AccountNumber = account!("carol");
 const DAVE: AccountNumber = account!("dave");
@@ -168,10 +173,9 @@ fn the_inviter_is_set_by_invite_alone_and_once(chain: Chain) -> Result<(), psiba
     let row = account_row(&chain, DAVE).expect("the row is made");
     assert_eq!((row.inviter, row.inviter2, row.commission, row.fuel), (ALICE, AccountNumber::new(0), 0, 0));
     assert_eq!(system_writes(&set.trace), vec![account_row_bytes(&chain, &row)]);
-    // (109 bytes of value and 20 of key: one byte over what the least
-    // row holds, since the inviter's inviter was added. Charged to
+    // (110 bytes of value and 19 of key: 129 + 12 + 65. Charged to
     // nobody.)
-    assert_eq!(account_row_bytes(&chain, &row), 257);
+    assert_eq!(account_row_bytes(&chain, &row), 206);
     assert_eq!((set.billed.disk_added, set.billed.disk_cost), (0, 0), "`invite` paid for no row");
     assert_eq!(inviter_of(&chain, DAVE), Some(ALICE));
     assert_eq!(inviter_of(&chain, ALICE), None);
@@ -454,10 +458,10 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         // The rows the payment made (the inviter's commission escrow) are
         // the system's own: the payer is charged for none.
         assert_eq!((refill.billed.disk_added, refill.billed.disk_cost), (0, 0), "{why}");
-        // (The system's net: the escrow row, and the transaction's record
-        // where this transaction opened its second's row,
+        // (The system's net: the escrow row, 96 bytes of key and value
+        // in the token service and so 144, and the transaction's record,
         // gofractally/psibase#2475.)
-        assert!(system_writes(&refill.trace).0 >= 256, "{why}: {:?}", system_writes(&refill.trace));
+        assert!(system_writes(&refill.trace).0 >= ESCROW_ROW, "{why}: {:?}", system_writes(&refill.trace));
         assert!(holds_what_it_owes(&chain, token), "{why}");
 
         // A second payment makes no row more.
@@ -531,7 +535,7 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(chain:
     // Erin's two escrows are new rows, made after the transaction's
     // storage was read: told with what the system stored after
     // settlement, and no part of what Bob stored.
-    assert_eq!(stored_after(&ran.trace), 512);
+    assert_eq!(stored_after(&ran.trace), 2 * ESCROW_ROW);
     assert_eq!(ran.billed.disk_added, 0);
     assert_eq!(
         due(&chain, BOB),

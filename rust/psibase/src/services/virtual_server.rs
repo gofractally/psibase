@@ -458,7 +458,7 @@ mod service {
     /// `buy_disk(bytes)` charges, and what a transaction of the sender's
     /// whose root action stores `bytes` more than it removes is charged
     /// when the sender has no reserved disk, at an unchanged curve. A
-    /// row's billed bytes are [`super::StorageCost::row_cost`], not its
+    /// row's billed bytes are [`crate::storage_cost`], not its
     /// key and value. The split is in the query `diskQuote`.
     #[action]
     fn get_disk_cost(bytes: u64) -> Quantity {
@@ -474,9 +474,9 @@ mod service {
         unimplemented!()
     }
 
-    /// The return type holds the two numbers of the rule before
-    /// gofractally/psibase#2509; a row is billed as
-    /// [`crate::storage_cost`] says, whatever they are.
+    /// The three numbers of the curve a stored row is counted by, to
+    /// show: informative ([`StorageCost`]). What a row costs is
+    /// [`crate::storage_cost`].
     #[action]
     fn get_storage_cost() -> StorageCost {
         unimplemented!()
@@ -749,19 +749,21 @@ mod service {
 
 }
 
-/// What a stored row is billed as. Since gofractally/psibase#2509 that is
-/// one fixed function, [`crate::storage_cost`]
-/// (doc/consensus/storage-billing.md), and no chain has numbers of its own:
-/// [`StorageCost::row_cost`] calls it and reads neither member.
+/// The three integers of the curve a stored row is counted by
+/// (gofractally/psibase#2509; doc/consensus/storage-billing.md), as the
+/// service's `get_storage_cost` and its query `storageCost` say them: with
+/// `n = key + value`, a row is about `n + min(cap, base + n*n/divisor)`
+/// bytes. They are fixed in the node's code and are not the chain's to
+/// set.
 ///
-/// The two members are what the rule before had (gofractally/psibase#2437:
-/// `row_overhead + max(key + value, min_object)`). They are here only
-/// because this is the return type of the service's `get_storage_cost` and
-/// of its query `storageCost`, whose form is the service's to change. They
-/// say nothing about what a row costs.
+/// THEY ARE INFORMATIVE: for a page to show. They do not define the
+/// function (the rounding down, the last size the curve holds for and
+/// what a sum beyond 64 bits does are not in them). Whoever computes
+/// what a row costs calls [`crate::storage_cost`] (the query `rowCost`
+/// for a page), and does not work it out from these.
 ///
 /// Each root action of a transaction is settled for the NET of the billed
-/// bytes its rows add and remove: add up [`StorageCost::row_cost`] of
+/// bytes its rows add and remove: add up [`crate::storage_cost`] of
 /// every row it makes, take off that of every row it removes, and for a
 /// row it replaces the difference of the two. A net increase uses disk
 /// (the payer's reserved disk first, then the market: `diskQuote`); a net
@@ -782,40 +784,35 @@ mod service {
     psio::Serde,
 )]
 pub struct StorageCost {
-    /// Not part of the rule any more (see the type).
-    pub row_overhead: u32,
-    /// Not part of the rule any more (see the type).
-    pub min_object: u32,
+    /// What a row of no bytes is counted as.
+    pub base: u32,
+    /// What the square of a row's bytes is divided by.
+    pub divisor: u32,
+    /// The most a row is counted over its own bytes.
+    pub cap: u32,
 }
 
 impl Default for StorageCost {
-    /// The numbers of the rule before, as a chain that set neither read
-    /// them. Nothing is computed from them.
+    /// The curve: there is no other.
     fn default() -> Self {
-        StorageCost { row_overhead: 128, min_object: 128 }
+        StorageCost {
+            base: crate::STORAGE_COST_BASE as u32,
+            divisor: crate::STORAGE_COST_DIVISOR as u32,
+            cap: crate::STORAGE_COST_CAP as u32,
+        }
     }
 }
 
-impl StorageCost {
-    /// What a row is billed as: the node's rule
-    /// ([`crate::storage_cost`], doc/consensus/storage-billing.md), called
-    /// here and not written again. The same for every value of `self`.
-    ///
-    /// `key_len` is the length of the WHOLE stored key: what a service
-    /// passes with the prefix of the handle it writes through, which for a
-    /// table of a service is the service's account and the table's number.
-    pub fn row_cost(&self, key_len: usize, value_len: usize) -> u64 {
-        crate::storage_cost(key_len as u64, value_len as u64)
-    }
-
-    /// What a root action's net of rows is billed: the bytes it uses
-    /// (positive) or frees (negative). Each row is `(key_len, value_len)`.
-    pub fn net(&self, added: &[(usize, usize)], removed: &[(usize, usize)]) -> i128 {
-        let sum = |rows: &[(usize, usize)]| -> i128 {
-            rows.iter().map(|(key, value)| self.row_cost(*key, *value) as i128).sum()
-        };
-        sum(added) - sum(removed)
-    }
+/// What a root action's net of rows is billed: the bytes it uses
+/// (positive) or frees (negative). Each row is `(key_len, value_len)`,
+/// the key being the WHOLE stored key: with the prefix of the handle a
+/// service writes through, which for a table of a service is the
+/// service's account and the table's number.
+pub fn net_storage_cost(added: &[(u64, u64)], removed: &[(u64, u64)]) -> i128 {
+    let sum = |rows: &[(u64, u64)]| -> i128 {
+        rows.iter().map(|(key, value)| crate::storage_cost(*key, *value) as i128).sum()
+    };
+    sum(added) - sum(removed)
 }
 
 /// The bytes a disk price is quoted for: every price of disk this service
@@ -981,27 +978,22 @@ impl Default for DiskParams {
     }
 }
 
-/// What a row is billed as, on every chain: [`crate::storage_cost`] of the
-/// two lengths.
-pub fn row_cost(key_len: usize, value_len: usize) -> u64 {
-    crate::storage_cost(key_len as u64, value_len as u64)
-}
-
 #[test]
-fn a_row_is_billed_by_the_one_function() {
-    // n + 12 + n * n / 256 up to 178 bytes, n + 136 after
-    assert_eq!(row_cost(1, 3), 16);
-    assert_eq!(row_cost(28, 100), 204);
-    assert_eq!(row_cost(29, 100), 206);
-    assert_eq!(row_cost(128, 5000), 5128 + 136);
-    // the two members of the struct change nothing
-    let bare = StorageCost { row_overhead: 0, min_object: 0 };
-    assert_eq!(bare.row_cost(10, 20), row_cost(10, 20));
-    assert_eq!(bare.row_cost(10, 20), 30 + 12 + 3);
+fn the_three_numbers_say_the_curve() {
+    // The numbers the query tells are the function's own, and over the
+    // sizes a row has they give what the node counts. (A test of the
+    // numbers, not a second rule: nothing computes a cost from them.)
+    let StorageCost { base, divisor, cap } = StorageCost::default();
+    assert_eq!((base, divisor, cap), (12, 256, 136));
+    for n in 0..4096u64 {
+        let over = (u64::from(base) + n * n / u64::from(divisor)).min(u64::from(cap));
+        assert_eq!(crate::storage_cost(n, 0), n + over, "{n}");
+        assert_eq!(crate::storage_cost(0, n), n + over, "{n}");
+    }
     // Removing one row and adding another of equal cost is no net.
-    let cost = StorageCost::default();
-    assert_eq!(cost.net(&[(20, 40)], &[(30, 30)]), 0);
-    assert_eq!(cost.net(&[(20, 400)], &[(30, 90)]), (420 + 136) - (120 + 12 + 56));
+    assert_eq!(net_storage_cost(&[(20, 40)], &[(30, 30)]), 0);
+    // 420 bytes are 556; 120 bytes are 120 + 12 + 56 = 188.
+    assert_eq!(net_storage_cost(&[(20, 400)], &[(30, 90)]), 556 - 188);
 }
 
 /// An account's choice of billing events (`set_billing_events`): a record

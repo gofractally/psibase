@@ -447,14 +447,10 @@ pub mod read {
         installed && vserver::Wrapper::call().is_billing_enabled()
     }
 
-    /// What a stored row is billed as, in force now: the chain's two
-    /// numbers, as the resource service tells them. (A network that does
-    /// not bill: the numbers a chain has until it sets them.)
+    /// What a stored row is billed as: the node's rule
+    /// (gofractally/psibase#2509), the same on every network.
     pub fn rows() -> core::cost::Rows {
-        use psibase::services::virtual_server as vserver;
-        use psibase::ServiceWrapper;
-        let cost = if billed() { vserver::Wrapper::call().get_storage_cost() } else { vserver::StorageCost::default() };
-        core::cost::Rows { overhead: cost.row_overhead as u64, min_object: cost.min_object as u64 }
+        core::cost::Rows { cost: psibase::storage_cost }
     }
 
     /// The price now of taking `bytes` billed bytes of disk from the
@@ -542,14 +538,6 @@ mod service {
         /// What freeing that many billed bytes pays in tokens: always 0.
         /// Freed bytes return to the payer's reserved disk.
         refund: String,
-    }
-
-    #[derive(SimpleObject)]
-    struct Rows {
-        /// The fixed bytes billed for each stored row.
-        overhead: u64,
-        /// The least a row's key and value are billed as.
-        min_object: u64,
     }
 
     #[derive(SimpleObject)]
@@ -686,12 +674,6 @@ mod service {
                 Some((cost, refund)) => Price { billed: true, cost: cost.to_string(), refund: refund.to_string() },
                 None => Price { billed: false, cost: "0".into(), refund: "0".into() },
             }
-        }
-
-        /// What a stored row is billed as on this network.
-        async fn rows(&self) -> Rows {
-            let rows = read::rows();
-            Rows { overhead: rows.overhead, min_object: rows.min_object }
         }
 
         /// An estimate of what an upload costs now: `kept` billed bytes

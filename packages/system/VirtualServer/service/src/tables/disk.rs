@@ -718,9 +718,10 @@ impl Disk {
     /// not touched, no tokens move, nothing enters the surge measure.
     /// With no account that has paid for a byte, they return to the curve.
     fn to_pool(&mut self, payer: AccountNumber, bytes: u64) {
-        // (No more than is stored: rows written under other cost
-        // parameters than they are removed under can free bytes that
-        // were never counted.)
+        // (No more than is stored: a row that was written before the
+        // service counted, or under another rule of what a row costs
+        // than it is removed under, frees bytes that were never
+        // counted. Never an abort: the count stops at nothing.)
         let bytes = bytes.min(self.pricing.used());
         if bytes == 0 {
             return;
@@ -740,9 +741,10 @@ impl Disk {
 
     /// Bytes that are no account's, with no account to divide them among.
     fn return_to_market(&mut self, payer: AccountNumber, bytes: u64) {
-        // (No more than is stored: rows written under other cost
-        // parameters than they are removed under can free bytes that
-        // were never counted.)
+        // (No more than is stored: a row that was written before the
+        // service counted, or under another rule of what a row costs
+        // than it is removed under, frees bytes that were never
+        // counted. Never an abort: the count stops at nothing.)
         let bytes = bytes.min(self.pricing.used());
         if bytes == 0 {
             return;

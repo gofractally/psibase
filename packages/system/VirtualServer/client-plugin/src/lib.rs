@@ -280,9 +280,9 @@ interface! {
         /// token's symbol ("0.0153 PSI"; the amount alone when the token
         /// has no symbol). For any plugin or view: a plugin can query only
         /// its own service, and this is how another one shows a price.
-        /// A row's billed bytes are `row_overhead + max(key + value,
-        /// min_object)` (the service's `storageCost`;
-        /// `psibase::services::virtual_server::StorageCost::row_cost`),
+        /// A row's billed bytes are what the node counts it as
+        /// (`psibase::storage_cost(key, value)`; the service's query
+        /// `rowCost`),
         /// and a transaction is charged once, for the net of the rows it
         /// adds and removes. Empty: the network does not bill.
         fn disk_cost(bytes: u64) -> String;

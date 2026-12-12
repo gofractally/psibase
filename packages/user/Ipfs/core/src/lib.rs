@@ -1443,9 +1443,12 @@ mod tests {
     }
 }
 
-/// The billed bytes of the rows the store writes. The network bills a
-/// row as `overhead + max(key + value, min_object)` (the two numbers of
-/// the chain's configuration, gofractally/psibase#2437), and bills a
+/// The rows the store writes, as storage is billed: WHICH rows, and how
+/// long the key and value of each are. What a row of that length is
+/// billed as is the node's rule (gofractally/psibase#2509), which is not
+/// written here: whoever uses this gives the function
+/// (`psibase::storage_cost`; this crate does not depend on the chain's).
+/// The network bills a
 /// transaction once, for the net of what its rows added and removed. The
 /// keys and fixed values here were MEASURED on a live node where the row
 /// does not depend on its content; nothing on chain depends on them, and
@@ -1453,20 +1456,19 @@ mod tests {
 /// estimated cost before an upload and an estimated refund before an
 /// unpin.
 pub mod cost {
-    /// What a stored row is billed as on this network: the chain's two
-    /// numbers, as the resource service tells them (`get_storage_cost`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    /// What a stored row is billed as: the node's rule, a function of
+    /// the lengths of the row's key and value (`psibase::storage_cost`).
+    #[derive(Clone, Copy)]
     pub struct Rows {
-        /// The fixed bytes billed for each row.
-        pub overhead: u64,
-        /// The least a row's key and value are billed as.
-        pub min_object: u64,
+        /// The billed bytes of a row with a key and a value that long.
+        pub cost: fn(u64, u64) -> u64,
     }
 
     impl Rows {
-        /// One row whose key and value are `bytes` together.
+        /// One row whose key and value are `bytes` together. (The rule
+        /// counts the two together, so the lengths here are their sums.)
         pub fn row(&self, bytes: u64) -> u64 {
-            self.overhead + bytes.max(self.min_object)
+            (self.cost)(0, bytes)
         }
         /// A chunk's two rows: its bytes, and its size, count and tier.
         pub fn chunk_rows(&self, size: u64) -> u64 {
@@ -1498,8 +1500,9 @@ pub mod cost {
 
     /// What one more entry adds to its folder's stored form: its name,
     /// its 46 bytes, and its place in the map (8). (A folder's row grows
-    /// by this; a folder whose row is under the least a row is billed as
-    /// is billed no more for it.)
+    /// by this, and so do its billed bytes where the row is over 178
+    /// bytes; a smaller row is billed up to 2.4 times its growth, which
+    /// this estimate leaves out.)
     pub fn entry(name: usize) -> u64 {
         name as u64 + 46 + 8
     }
@@ -1509,18 +1512,19 @@ pub mod cost {
         use super::*;
 
         #[test]
-        fn a_row_is_billed_its_overhead_and_at_least_the_least_object() {
-            let rows = Rows { overhead: 128, min_object: 128 };
-            assert_eq!(rows.row(0), 256);
-            assert_eq!(rows.row(128), 256);
-            assert_eq!(rows.row(129), 257);
-            assert_eq!(rows.chunk_row(), 256);
-            assert_eq!(rows.hold_row(), 256);
-            assert_eq!(rows.chunk_rows(1000), (128 + 1042) + 256);
-            assert_eq!(rows.node_rows(3), (128 + 138) + 256);
-            assert_eq!(rows.folder_rows(10), 256 + 256);
-            let plain = Rows { overhead: 0, min_object: 0 };
+        fn the_rows_are_these_lengths_under_the_rule_given() {
+            // No rule of the node's here: a row is its bytes, so each
+            // figure is the lengths of the rows.
+            let plain = Rows { cost: |key, value| key + value };
+            assert_eq!(plain.row(0), 0);
+            assert_eq!(plain.chunk_row(), 85);
+            assert_eq!(plain.hold_row(), 94);
             assert_eq!(plain.chunk_rows(1000), 1042 + 85);
+            assert_eq!(plain.node_rows(3), 138 + 101);
+            assert_eq!(plain.folder_rows(10), 52 + 93);
+            // Whatever the rule is, it is asked once for each row.
+            let each = Rows { cost: |_, _| 1 };
+            assert_eq!((each.chunk_rows(1000), each.chunk_row(), each.node_rows(3), each.folder_rows(10), each.hold_row()), (2, 1, 2, 2, 1));
         }
     }
 }

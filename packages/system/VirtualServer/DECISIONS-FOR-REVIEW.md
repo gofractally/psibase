@@ -20,7 +20,7 @@ interface as built is `INTERFACE.md`):
   the actions run when the start already took the escrow and the fuel does not
   cover it (no read).
 - **Items 5 to 8: an account's fuel is in its account row**, the row that holds
-  its disk (`DiskAccountRow`: 256 billed bytes, the system's own), with its
+  its disk (`DiskAccountRow`: 206 billed bytes, the system's own), with its
   choice of billing events. A transaction reads that row once and writes it
   once. Only a named reserve has a row of fuel of its own.
 - **Item 11: the record says what the transaction did to the payer's disk** as

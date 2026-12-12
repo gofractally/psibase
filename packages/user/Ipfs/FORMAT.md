@@ -724,9 +724,11 @@ released chunk's row is removed.
 - What it costs: the network settles storage for each action of a
   transaction, for the NET of what the action's rows added and removed
   (gofractally/psibase#2437, gofractally/psibase#2445,
-  `doc/consensus/storage-billing.md`). A row is billed as
-  `storageRowOverhead + max(key + value, storageMinObject)` (128 and 128
-  until a chain sets them), to the transaction's payer. A net increase
+  `doc/consensus/storage-billing.md`). A row is billed as the node counts
+  it (gofractally/psibase#2509): with `n = key + value`,
+  `n + 12 + n*n/256` up to 178 bytes and `n + 136` above
+  (`psibase::storage_cost`, the same on every chain), to the
+  transaction's payer. A net increase
   uses the payer's reserved disk first and buys the rest from the
   market; a net decrease returns the bytes to the payer's reserved disk,
   up to what the payer has itself paid for, and pays no tokens. A

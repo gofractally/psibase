@@ -298,8 +298,8 @@ async fn failed<T>(mut row: UploadRow, error: Error) -> Result<T> {
     Err(error)
 }
 
-/// What this upload would store, in billed bytes (a row is billed as the
-/// network's `rows` say): `kept`, the chunks and nodes the store does not
+/// What this upload would store, in billed bytes (a row is billed as
+/// `rows` says, the node's rule): `kept`, the chunks and nodes the store does not
 /// have and the file's entry in its folder (the folders on its path are
 /// made anew and the old ones removed: what is added is the entry); and
 /// `held`, the uploader's holds on those chunks and nodes, which one
@@ -518,7 +518,7 @@ impl ApiHandler for Files {
 
     async fn estimate_upload(&self, uploads: Vec<String>) -> Result<Cost> {
         own_view()?;
-        let rows = node::rows().await?;
+        let rows = node::rows();
         let (mut kept, mut held) = (0, 0);
         for id in uploads.iter().take(64) {
             let row = upload_row(id).await?;
