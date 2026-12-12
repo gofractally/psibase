@@ -85,8 +85,8 @@ fn wide_arithmetic_is_safe() -> bool {
 /// Compiles the crate and its dependencies with SERVICE_TARGET_FEATURES, on a
 /// compiler known to generate it correctly, with the paths of the
 /// source tree remapped (`remap_flags`), and with this program as the
-/// rustc wrapper, which gives the build's path packages a `-C metadata`
-/// that does not depend on where they are (`rustc_wrapper`). Cargo reads
+/// rustc wrapper, which gives every crate of the build a `-C metadata`
+/// that does not depend on where it is or on the machine (`rustc_wrapper`). Cargo reads
 /// RUSTFLAGS in preference to the per-target variable, so the flags go
 /// wherever the caller's own flags already are.
 ///
@@ -156,10 +156,8 @@ fn note_build_packages(metadata: &Metadata, target_dir: &Path) -> Result<(), Err
             continue;
         };
         let source = package.source.as_ref().map(|source| source.repr.as_str());
-        let Some(identity) = rustc_wrapper::package_identity(workspace_root, dir, source) else {
-            continue;
-        };
-        if !dir.starts_with(workspace_root) {
+        let identity = rustc_wrapper::package_identity(workspace_root, dir, source);
+        if source.is_none() && !dir.starts_with(workspace_root) {
             outside.push((dir.to_path_buf(), format!("{}-{}", package.name, package.version)));
         }
         table.push((identity, dir.to_path_buf()));
