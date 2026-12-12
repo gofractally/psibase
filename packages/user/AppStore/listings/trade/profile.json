@@ -1,0 +1,8 @@
+{
+    "name": "Trade",
+    "summary": "Spot trading with a built-in market maker that anyone can join.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Trade"
+    }
+}
