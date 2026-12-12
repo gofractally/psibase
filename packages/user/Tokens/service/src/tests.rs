@@ -726,7 +726,7 @@ fn a_new_accounts_history_is_read_from_a_long_table(chain: psibase::Chain) -> Re
 /// Several actions sent as one transaction.
 fn push_together(chain: &Chain, actions: Vec<psibase::Action>) -> TransactionTrace {
     let mut trx = Transaction { actions, ..Default::default() };
-    chain.fill_tapos(&mut trx, 120);
+    chain.fill_tapos(&mut trx, 10);
     chain.push(&SignedTransaction {
         transaction: psio::pssz::Nested::new(&trx).unwrap(),
         proofs: vec![],
