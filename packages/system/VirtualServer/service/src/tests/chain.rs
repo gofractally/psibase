@@ -352,12 +352,18 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     let token = initial_setup(&chain)?;
     setup_enable_billing(&chain, token)?;
 
+    // Both readings are of one state, the head's, with no block being
+    // made: a query answers from the head and a scan of the rows reads
+    // the block being made, so with a block open the scan has the removals
+    // of that block's start already and the query does not have them yet.
+    chain.finish_block();
     let disk_before = get_disk_state(&chain);
     let records_before = super::helpers::transaction_record_rows(&chain);
 
-    // finish_block triggers system writes (startBlock) with no payer.
+    // A block triggers system writes (startBlock) with no payer.
     // Even while billing is enabled, these move the bytes left and the
     // count of unpaid bytes, and no account and no collateral.
+    chain.start_block();
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
