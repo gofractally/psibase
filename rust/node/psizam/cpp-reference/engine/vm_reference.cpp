@@ -189,6 +189,23 @@ namespace
       uint32_t      eventsRegion(std::span<char>) { unimplemented("eventsRegion"); }
       uint32_t      eventsWait(std::span<char>, uint32_t) { unimplemented("eventsWait"); }
       std::uint32_t readFile(std::span<const char>) { unimplemented("readFile"); }
+      void sha256(std::span<const char>, psizam::detail::argument_proxy<psibase::Checksum256*>)
+      {
+         unimplemented("sha256");
+      }
+      std::uint32_t indexEvent(std::uint64_t,
+                               std::uint32_t,
+                               std::uint64_t,
+                               std::uint32_t,
+                               std::uint32_t,
+                               std::uint32_t,
+                               std::uint32_t,
+                               std::uint32_t)
+      {
+         unimplemented("indexEvent");
+      }
+      void          indexSetRoot(std::uint32_t, std::uint32_t) { unimplemented("indexSetRoot"); }
+      std::uint64_t indexGasStated() { unimplemented("indexGasStated"); }
       std::int32_t  fileAppend(std::span<const char>, std::span<const char>)
       {
          unimplemented("fileAppend");
