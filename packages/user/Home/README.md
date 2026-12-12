@@ -18,7 +18,9 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
 | The one supervisor for every app, what is carried to it, and the dock's own questions for its bar | `ui/src/carry.ts` |
 | A window of another network: which addresses, and the small frame that opens it | `ui/src/outside.ts`, `ui/src/opener.ts`, `ui/opener.html` |
 | What an app's page does differently in the dock | common-lib `src/dock.ts`, `src/client-plugin.ts`, `src/account.ts` |
-| The dock as an installed app: the install, no network, when a new build takes over, the one call that asks the browser to keep what is stored | `ui/src/pwa.ts`, `ui/src/pwa-core.ts`, `ui/src/pwa.css` |
+| The dock as an installed app: the level and its one offer ("Improve your experience", the bar's item, the panel's row, the sheet), no network, when a new build takes over, the one call that asks the browser to keep what is stored | `ui/src/pwa.ts`, `ui/src/pwa-core.ts`, `ui/src/pwa.css` |
+| How to install, shown for the browser and device in hand: the one component, and the only listener for the browser's install question | `ui/src/how.ts`, `ui/src/how.css` (which example and its steps: `ui/src/pwa-core.ts` `wayOf`, `exampleOf`) |
+| The page of ways (`/ways.html`), and every claim about the ways and the desktop app's modes | `ui/ways.html`, `ui/src/ways.ts`, `ui/src/ways.css`; `ui/src/ways-core.ts` |
 | The dock's service worker, and what it answers | `ui/src/sw.ts`, `ui/src/sw-core.ts`; built into `/sw.js` by `ui/vite.config.mts` (`homeWorker`); the way out of it, `ui/sw-kill.js` |
 | The manifest and the icons (made from the dock's own mark by `ui/make-icons.mjs`) | `ui/public/manifest.webmanifest`, `ui/public/icons/` |
 | The supervisor's side | Supervisor `ui/src/host/shell.ts`, `host.ts` (`dock-present`, `dock-dismiss`, `undecided`), `consent.ts` ("THE DOCK"); the broker's `show_others_for` |
@@ -37,7 +39,9 @@ to run here is in `../Supervisor/DOCK-APPS.md`.
   the page.
 - **One bar, and it is the dock's alone.** It shows only what the dock and
   the supervisor know: the network, which app is open, the account (with
-  its fuel as a thin line under the name). No app puts a title, a
+  its fuel as a thin line under the name), and, in a tab of a browser,
+  the dock's one offer of a better way to reach the network (decision
+  38: the level is the dock's own knowledge). No app puts a title, a
   breadcrumb, a section or anything else in it: nothing a frame says is
   drawn there, and there is no message by which one could ask. An app in the
   dock draws NO header of its own; where it is and its sections are in its
@@ -616,20 +620,59 @@ Each with the alternative that was not taken.
     while the dock is open is one line under the bar; the open pages stay.
     Alternative not taken: showing the last account's desk offline; every
     app in it would be a browser's error page in a frame.
-32. **Installing has a standing row in Settings; the invitation is
-    decision 38.** Where the browser has its own question (Chromium's
-    `beforeinstallprompt`) the dock holds it back and asks it on a press;
-    where there is none (an iPhone, Safari on a Mac) the dock tells the
-    steps: Share, "Add to Home Screen" (File, "Add to Dock"), and that the
-    installed app is signed in to once more with the same passkey. The
-    standing way is a row at the top of the account's Settings
-    ("Install <network>", "Add to Home Screen", "Add to Dock"). In the
-    installed app there is neither; Settings has "Reload" instead, since
-    there is no browser button and nothing is pulled to refresh (a pull at
-    the top of an app would load the dock and every open app again:
-    `overscroll-behavior: none`). Alternative not taken: the row in the
-    network's panel, which a person opens all day; it would be an
-    advertisement there.
+32. **How to install is SHOWN, for the browser and device a person is on,
+    by one component, wherever installing is offered** (`ui/src/how.ts`;
+    2026-12-12, the owner: "The installed web app needs to have some
+    example screen shots, animated, showing how it is done on the
+    browser/device they happen to be on"). It stands in three places and
+    is the same in each: the sheet "Improve your experience" (decision
+    38), a row "Install <network>" in the account's Settings that opens it
+    in place, and the installed card of the page of ways. WHAT IT SHOWS is
+    three drawn scenes, one at a time, with the step that goes with the
+    scene marked in a numbered list under them. The scenes are drawn from
+    elements (no captures: nothing to fetch, both schemes, and no picture
+    of a browser that has since changed its looks). WHICH EXAMPLE is
+    `pwa-core.ts` `wayOf`, and it reads THE BROWSER'S OWN WORDS FIRST:
+    that this is the installed app (its display mode, an iPhone's
+    `navigator.standalone`), and that the browser offered its own install
+    question (`beforeinstallprompt`, held back by `how.ts`, the only
+    listener for it). The user agent is read only to choose which
+    hand-done example is drawn, and never makes a browser one that can
+    install:
+    - an iPhone or iPad (`ios`): Share, "Add to Home Screen", then open it
+      and sign in once with the same passkey (its installed app has
+      storage of its own). No button: there is no question to ask.
+    - Safari on a Mac, 17 and later (`mac-safari`): File, "Add to Dock",
+      sign in once.
+    - a browser that offered its question, on a computer (`prompt`) or on
+      Android (`android`, drawn as a phone): the steps, and ONE BUTTON,
+      "Install <network>", that asks the browser's question. Chrome is
+      named only when the user agent says Chrome and no other maker's
+      browser.
+    - Firefox on a computer (`cannot`): said plainly, with where it can be
+      done; no picture, no button.
+    - a browser that has not offered (`unoffered`: a Chromium where it is
+      installed already or not allowed, Android before the browser says
+      anything, an older Safari): "This browser has not offered to install
+      it", and where to look in the browser's own menu. Nothing is claimed
+      either way.
+    - the installed app (`installed`): "Installed".
+    THE STEPS ARE WRITTEN ONCE, in `pwa-core.ts` `exampleOf`; the test
+    beside it reads every other source file of the page and fails if one
+    of them says a step. FOR A PERSON WHO PREFERS REDUCED MOTION nothing
+    cycles and no ring pulses: the three scenes stand under one another,
+    numbered as the steps are. FOR A READER the stage is one picture whose
+    text is the steps, and the list follows; the step that is on is also
+    heavier and `aria-current`, so nothing is said by colour alone. In the
+    installed app Settings has "Reload" instead of the row, since there is
+    no browser button and nothing is pulled to refresh (a pull at the top
+    of an app would load the dock and every open app again:
+    `overscroll-behavior: none`). Alternatives not taken: captures of real
+    browsers (they date, they are one scheme, and they would be fetched);
+    a video; the steps as words alone, which is what was here, written out
+    again in each place that offered to install; choosing the example by
+    the user agent alone (a Chromium that has not offered would be told to
+    press a button that does nothing).
 33. **The installed app starts where it was put away, and Back is the
     dock's.** The dock's address is the open app and its place, so the
     address at the moment the app goes out of view is kept (device, not
@@ -779,80 +822,122 @@ Each with the alternative that was not taken.
     (`display-mode: standalone`): two behaviours to keep right, and a
     second tab outside the dock is no better in a browser; (c) letting
     frames open windows (`allow-popups`): the escape itself.
-38. **The invitation to install is a card of the landing page that says
-    what is gained, and "Not now" takes it away for 14 days.** A person
-    who is signed in, whose browser can install and who is not in the
-    installed app finds it near the top of the landing page, under the
-    greeting and over their apps (`#pwa-card`; `pwa-core.ts` `cardDue`).
-    It has a headline that states the gain ("Install <network> as an
-    app", "Put <network> on your Home Screen", "... in your Dock"), three
-    or four reasons each with a small picture, ONE button that asks the
-    browser's own question (44 by 44 at least), or the steps where the
-    browser has no question, and "Not now". EVERY REASON IS SOMETHING THIS
-    BUILD DOES IN THIS BROWSER, and a reason whose condition is not met is
-    left out (`pitchOf`): a window of its own with every app inside it
-    (the manifest's `display: standalone`; the dock frames the apps);
-    "starts at once" and "keeps itself up to date" ONLY while this build's
-    worker controls the page (a build made with `HOME_WORKER=off` says
-    neither); "already signed in" only for Chromium, whose installed app
-    shares the browser's storage, while an iPhone and Safari are told the
-    truth, that they sign in there once with the same passkey; and what
-    is said of storage is what `keepStorage` asks for on install
-    (Chromium) or what Safari does for an installed app. "Not now" is kept
-    on the device (`home.pwa.v1`: `{ later: <ms> }`, nothing of an
-    account) and the card stays away for 14 DAYS; the row in Settings is
-    there throughout. The landing page a new account's welcome ends at
-    shows the card once whatever was pressed on that device before
-    (`pwa.welcomed`): a new person has not been asked. It is never in the
-    installed app, never where nothing can be installed (Firefox; a
-    Chromium that has not offered), and never in the bar (the bar holds
-    only what the dock knows of the network and the account). Alternatives
-    not taken: THE ONE HINT that was here before (a small note dropped
-    from under the bar once per device, marked as shown the moment it
-    appeared): it said nothing of why, and a person who missed it was
-    never asked again; a banner over every app: it would sit on other
-    people's pages; "never again" on the first press: installing is the
-    best way to use a network, and 14 days is long enough not to nag and
-    short enough to ask a person who has since come to rely on it; asking
-    again at every launch: a person who said no would stop reading it;
-    promising "works offline": it does not, the shell opens and says that
-    there is no network.
-39. **The level: Web, Installed, Light, Full, said in the network's panel
-    with the next step up.** How a device reaches the network is a ladder:
-    a tab of a browser, the installed web app, the program (psibrowser)
-    in light mode, the program in full mode ("Ways to use the network",
-    below, says what each gives). The dock knows which rung it is on
-    (`pwa-core.ts` `levelOf`): the program's own word in its web view's
-    user agent (`psibrowser/<version> (light)` or `(full)`), else the mark
-    its light mode puts on every reply (`Psibase-Light`, asked once of
-    `/sw.js`), else the browser's display mode, else a tab. THE FIRST ROW
-    OF THE NETWORK'S PANEL says it and offers the rung above (`levelRow`,
-    drawn by `pwa.rows("net")`), always, with nothing that dismisses it:
-    it is where installing is found after the invitation of decision 38
-    was answered "Not now", and the card says so under its buttons ("You
-    can install any time from the network menu"). HOW HARD EACH STEP IS
-    PUSHED falls as a person climbs: on the web, "You are using <network>
-    in a browser tab", the gain in one line, a primary "Install the app"
-    (the browser's own question, or the steps on an iPhone and in Safari:
-    the same flow as the card and the row in Settings, which is one
-    function in `pwa.ts`) and "Other ways"; in the installed app, a check
-    mark, "Installed app", and one calm line with a link to the program;
-    in the light app, a quiet link to the full node; in the full node,
-    where it is and nothing more. Where a browser has not offered to
-    install, the row says that and shows no press that could do nothing.
-    WHERE IT LIVES: the network's panel, because the level is about how
-    this device reaches the network, which the dock itself knows (the
-    bar's rule); the account's panel stays about the account. THE BAR
-    ITSELF IS NOT TOUCHED: a dot on the network's button was considered
-    and left out, since the bar would then carry a second thing to read
-    on every page of every app for something one press away. Alternatives
-    not taken: the row in the account's panel (the level is the same for
-    every account on the device); a row that can be dismissed (then
-    nothing would say how to install); offering the program from the web
-    as loudly as the installed app (it has no download yet: the chooser
-    page says "Build from source"). KNOWN GAP: a psibrowser that does not
-    yet put its name in the user agent reads as the light app when its
-    replies are marked, and in full mode as a tab of a browser.
+38. **In a tab of a browser the dock makes ONE quiet offer, "Improve your
+    experience", which opens a sheet of two cards; nothing is asked on the
+    landing page and nothing is kept about it** (2026-12-12, replacing the
+    invitation card and the level's block; the owner: the block in the
+    network's panel "is overly obtrusive and misses the primary point of
+    the installed app.. on desktop, there is probably an elegant way to
+    advertize the install options in the top center of the menu, a mild
+    triangle alert, improve your experience. Then he click on it and get
+    some nice cards giving the options.. In mobile, it should be the top
+    menu item, before favorites, but need not be so intrusive"). WHERE
+    (`pwa-core.ts` `improveAt`): only at the level `web` (decision 39) and
+    only for somebody signed in.
+    - A WIDE WINDOW (over 700 px): one item at the top centre of the bar
+      (`#up`), a small triangle drawn in lines and the words, in the bar's
+      muted colour with no ground of its own. IT IS WITHIN THE BAR'S RULE:
+      the level is how this device reaches the network, which the dock
+      knows by itself; no app says it or can put anything there. It never
+      touches what the bar holds (`pwa-core.ts` `fitBar`, fitted again
+      whenever a part of the bar changes size): at the centre with its
+      words when that is clear of the network, the open app and the
+      account by 12 px; else the glyph alone at the centre, under the same
+      name for a reader and as a tip; else the glyph as near the centre as
+      the room allows; with no room for the glyph, nothing.
+    - A NARROW ONE: the first row of the network's panel, above
+      Favourites: the triangle, the words, a chevron. A row like any other
+      (44 pt), no heading and no buttons in it.
+    THE SHEET is the dock's own (`#improve`, a `<dialog>` shown as a
+    modal: the browser keeps the keyboard in it and closes it on Escape
+    and on Android's Back; "Done" and a press beside it close it too, and
+    the keyboard goes back to what opened it). It drops from under the
+    bar, as everything the bar opens does, in the dock's palette of the
+    scheme in use, clear of the safe areas; on a narrow window it is the
+    whole width under the bar. It says where the person is ("You are here:
+    Web, a browser tab. It works, but what the browser keeps for you may
+    be cleared, and you take the provider's word for everything.") and
+    then:
+    - **Installed app (PWA)**, marked "Next step". Three gains, led by
+      what it remembers and keeps (the owner: "The primary reason for the
+      installed web app is that it remembers your settings and can have
+      more local storage and many parts can work offline"), each held to
+      what is built (`ways-core.ts` `INSTALLED_GAINS`, the first three
+      lines of the page of ways' card in a line each): "Remembers your
+      settings"; "More kept on this device, safe from the browser's
+      clean-up where the browser grants that"; "Opens with no network (the
+      apps inside still need it today)". OFFLINE IS SAID AS IT IS BUILT
+      (decision 31: the shell opens and says there is no network; no app
+      inside works without it), not as "parts work offline". Then how it
+      is installed here, shown (decision 32), with the browser's own
+      question on a button where the browser offered one.
+    - **Desktop app**: one program on a computer in one of three modes,
+      Light, Full State and Full Validator, each in two or three sentences
+      (`ways-core.ts` `MODES`), FULL STATE MARKED "Not built into the app
+      yet." (the program has `light` and `full` today, and its `full` runs
+      every block itself, which is the Full Validator). On a computer (a
+      wide window that is no phone's or tablet's): "No download yet: it is
+      built from source." and "How to build it", which opens the page of
+      ways at that part. On a phone there is no press: "On a computer.
+      Open <network> there for how to build it. On a phone, the installed
+      app is the way." (the owner: "PWA is only option for mobile. On
+      mobile we should [show] the desktop options, from an education
+      perspective").
+    NOTHING IS KEPT: there is nothing to dismiss, so no "Not now", no 14
+    days and no record on the device (the key `home.pwa.v1` is no longer
+    read or written; nothing is migrated). The offer goes by itself when
+    the person is no longer on the web. A NEW ACCOUNT learns of installing
+    from the same item: it is in the bar from the first page after the
+    welcome (the row, on a phone, the first time the apps are opened), so
+    the landing page a welcome ends at shows no card either. Alternatives
+    not taken: THE INVITATION CARD that was here (a card of the landing
+    page with reasons, one button and "Not now" for 14 days): it stood
+    between a person and their apps, asked to be answered, and its reasons
+    began with the window rather than with what is remembered and kept;
+    THE LEVEL'S BLOCK that was the first thing of the network's panel ("You
+    are using <network> in a browser tab", "Install the app", "Other
+    ways"): three lines and two buttons over the favourites in a menu a
+    person opens all day; a dot on the network's button: it says nothing
+    of what it is for; the item at every level (in the installed app it
+    would offer a program with no download); a sheet from the bottom (what
+    the bar opens drops from under it, on a phone too); keeping one card
+    at the end of the welcome "that opens the same sheet": the item is
+    already on that page.
+39. **The level: Web, Installed (PWA), and the desktop app's modes.** How a
+    device reaches the network is a ladder: a tab of a browser, the
+    installed app, the desktop app (psibrowser) in a mode ("Ways to use
+    the network", below, says what each gives). THE DESKTOP APP IS ONE
+    PROGRAM WITH THREE MODES, Light, Full State and Full Validator (the
+    owner: "some of those are just settings of the light node, full
+    node, etc... so one app 3 modes desktop only"): the mode is a setting
+    of the program, not another thing to install. AS BUILT the program
+    has two, chosen when it is started (`--mode light`, `--mode full`),
+    and its `full` runs every block itself: that is the Full Validator.
+    FULL STATE (the network's whole state kept by following its changes,
+    without running the transactions) IS NOT BUILT: it is named wherever
+    the modes are, marked "Not built into the app yet." each time, has no
+    way to start it and no column in the table, and nothing is said of it
+    in the present tense (`ways-core.test.ts`). The dock knows which rung
+    it is on (`pwa-core.ts` `levelOf`; four values, `web`, `installed`,
+    `light`, `full`, since no device can be at a mode that is not built):
+    the program's own word in its web view's user agent
+    (`psibrowser/<version> (light)` or `(full)`), else the mark its light
+    mode puts on every reply (`Psibase-Light`, asked once of `/sw.js`),
+    else the browser's display mode, else a tab. THE NAMES, wherever a
+    level is said (`LEVEL_NAMES`): "Web", "Installed (PWA)", "Desktop app,
+    Light", "Desktop app, Full Validator". WHAT THE DOCK DOES WITH IT:
+    at `web`, the one offer of decision 38; at every other level, nothing
+    (the page of ways still marks "You are here" and the next step up).
+    Alternatives not taken: saying the level in the network's panel at
+    every level (a check mark and a line there for something that does not
+    change); five levels, with Full State as a rung (no device can stand
+    on it); calling today's `full` "Full" and leaving the three names for
+    later (the page would then name a mode the owner's list does not
+    have); two desktop cards, or one per mode (three installs would be
+    implied where there is one program). KNOWN GAP: a psibrowser that does
+    not yet put its name in the user agent reads as the light app when its
+    replies are marked, and in full mode as a tab of a browser (which is
+    then offered the installed app).
 40. **The dock tells each page whether it is shown to the person; a frame
     in the back is kept, and told.** WHAT THE DOCK DOES WITH FRAMES: one
     frame per app the account opened since the dock's page loaded, made
@@ -903,21 +988,29 @@ Each with the alternative that was not taken.
 ## Ways to use the network (`/ways.html`)
 
 One page that says the three ways in and what each costs: **Web**,
-**Installed web app** (the PWA below), and **App** (`rust/node/psibrowser`),
-whose card holds its two modes, **Light** and **Full**. Every word is in
+**Installed app (PWA)**, and **Desktop app** (`rust/node/psibrowser`),
+ONE card that holds its three modes, **Light**, **Full State** (marked
+"Not built into the app yet.", with no claims of its own and no way to
+start it) and **Full Validator** (decision 39). Every word is in
 `ui/src/ways-core.ts`, held by `ways-core.test.ts` to what is built: the
 web and the installed app trust the provider for everything; light mode
 checks pages and code against the chain and takes a provider's word for
-queries; full mode asks nobody and needs the bandwidth and disk. The App
-card's button is "Build from source" with the path: there is no download,
-and no link pretends there is.
+queries; the Full Validator runs every transaction itself, asks nobody and
+needs the bandwidth, the disk and the most work. The desktop card's button
+is "Build from source" with the path (`#way-build`, where the sheet's "How
+to build it" leads): there is no download, and no link pretends there is.
+The installed card has, beside what is gained, HOW IT IS INSTALLED on the
+browser and device in hand: the same component as the dock's sheet and
+Settings (decision 32; the page carries the dock's manifest so that a
+browser offers its question here too). The table has a column for each
+level a device can be at, and says why Full State has none.
 
 - A DOCUMENT OF ITS OWN on the dock's host (`ui/ways.html`, `src/ways.ts`,
   `src/ways.css`), not a part of the dock's page: it has no bar and puts
   nothing in one. It holds no session and asks the network nothing.
-- Reached from the network's panel (the level's row: "Other ways", and
-  the link to the next step), from the install card ("Other ways to use
-  it") and from Settings ("Ways to use <network>"); back with "‹ Home".
+- Reached from Settings ("Ways to use <network>") and from the sheet
+  "Improve your experience" ("How to build it", on a computer); back with
+  "‹ Home".
 - The dock's worker keeps it with the shell (it is a file of the build),
   so it opens with no network.
 - It marks the way in use "You are here" and the one above it "The next
@@ -932,12 +1025,14 @@ and no link pretends there is.
 
 ## Installed as an app: what a person meets
 
-- **Chromium (Android, desktop).** On the landing page: the invitation
-  (decision 38) with "Install <network>". Or Settings, "Install
-  <network>". The installed app shares
+- **Chromium (Android, desktop).** "Improve your experience" (the bar's
+  item, or the first row of the network's panel on a phone: decision 38)
+  opens the sheet, whose first card shows how and has "Install
+  <network>" once the browser has offered its question. Or Settings,
+  "Install <network>", which shows the same. The installed app shares
   the browser's storage: it is signed in as the browser was.
-- **An iPhone or iPad.** On the landing page: "Put <network> on your
-  Home Screen", with the reasons and the steps. THE INSTALLED APP HAS STORAGE OF ITS OWN, apart from
+- **An iPhone or iPad.** The same sheet, with the Share sheet's three
+  steps shown (decision 32). THE INSTALLED APP HAS STORAGE OF ITS OWN, apart from
   Safari's, so its first run is the dock signed out: "Welcome", "Sign in".
   That press is the network's sign-in page (the supervisor's host, shown
   inside the app's window with the system's small bar, because it is
@@ -1344,7 +1439,18 @@ it, each with what it needs.
 - Nothing of "Installed as an app" has been run on an iPhone, an Android
   phone or an installed desktop window: the walk runs a headless
   Chromium, which is told it is the installed app. `demo/README.md`, "By
-  hand", is the list for a person.
+  hand", is the list for a person. The same holds for the shown how-to
+  (decision 32): `e2e/improve.mjs` tells Chromium it is an iPhone's
+  Safari, a Mac's Safari, Android Chrome and Firefox, and makes the
+  `beforeinstallprompt` itself (a headless browser offers none). That
+  each drawn example matches what the real browser shows today, that a
+  real browser's question comes up on the button, and VoiceOver's reading
+  of the stage have not been checked by anybody.
+- `demo/e2e/pwa-walk.mjs` (the Forum demo's walk, outside this tree)
+  still reads the invitation card and its "Not now" (`__home_pwa.later`,
+  `.card`, `#pwa-card`, `#pwa-level`), which are gone (decision 38): its
+  steps for them have to be replaced by `e2e/improve.mjs`'s before it
+  runs against this build.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
   Chromium, and in Chromium with frames' storage kept apart per top-level
   page (the suites' Safari switch).
@@ -1362,6 +1468,10 @@ cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
 # decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
 # chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
+# decisions 32, 38, 39 ("Improve your experience", its sheet, the shown how-to): `src/pwa-core.test.ts`,
+# `src/ways-core.test.ts`; in a headless Chromium told which browser and device it is (1280, 701, 390 px, both
+# schemes, an iPhone's and a Mac's Safari, Android Chrome, Firefox, a made `beforeinstallprompt`, reduced motion,
+# the installed app): `node e2e/improve.mjs <port>` (the same environment; SHOTS for its pictures)
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \
