@@ -1,0 +1,171 @@
+//! The one module that knows the query texts and the shape of an answer
+//! (the text's section 4 with Amendment 2, W2). Every text sent is listed
+//! in `SPEC-PROBLEMS.md` P4.
+//!
+//! PUBLIC and PERSONAL are never in one request: a public text names no
+//! account and is the same for everybody, so one answer for each block
+//! can be kept by a node or a proxy; a personal text is sent only for
+//! the signed-in user.
+
+use crate::fold::{BookRow, Gen, Held};
+use crate::wire;
+use psibase_client_plugin::{Error, Result};
+use serde_json::Value;
+
+pub const MARKETS_PAGE: u32 = 50;
+pub const LEVELS_PAGE: u32 = 50;
+pub const TRADES_PAGE: u32 = 30;
+pub const OWN_PAGE: u32 = 100;
+pub const HISTORY_PAGE: u32 = 20;
+
+const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
+const MARKET: &str = "id base quote poolBase poolQuote shares feeBase feeQuote";
+const LEVEL: &str = "m x generation remaining shares acc";
+const TRADE: &str = "market side base quote fee poolBase legs";
+const ORDER: &str = "id market side m x generation shares acc0 taken remaining claimable";
+const ACTIVITY: &str = "market kind token amount base quote fee order";
+
+fn after(cursor: &str) -> String {
+    if cursor.is_empty() {
+        String::new()
+    } else {
+        // A cursor is what an earlier answer handed out; quoted as GraphQL text.
+        format!(", after: {}", Value::String(cursor.to_string()))
+    }
+}
+
+// ---- public ----
+
+pub fn markets() -> String {
+    format!("query {{ public {{ markets(first: {MARKETS_PAGE}) {{ edges {{ node {{ {MARKET} }} }} {PAGE_INFO} }} }} }}")
+}
+
+/// A market, the bids of its book and its newest trades.
+pub fn market(id: u32) -> String {
+    format!(
+        "query {{ public {{ market(id: {id}) {{ {MARKET} }} levels(market: {id}, side: 0, first: {LEVELS_PAGE}) {{ edges {{ node {{ {LEVEL} }} }} {PAGE_INFO} }} trades(market: {id}, first: {TRADES_PAGE}) {{ edges {{ node {{ {TRADE} }} }} {PAGE_INFO} }} }} }}"
+    )
+}
+
+pub fn levels(market: u32, side: u8, cursor: &str) -> String {
+    format!("query {{ public {{ levels(market: {market}, side: {side}, first: {LEVELS_PAGE}{}) {{ edges {{ node {{ {LEVEL} }} }} {PAGE_INFO} }} }} }}", after(cursor))
+}
+
+// ---- personal ----
+
+/// Everything of the user's own that is kept: balances, pool shares and
+/// the orders in one market.
+pub fn own(user: &str, market: u32) -> String {
+    format!(
+        "query {{ me(user: \"{user}\") {{ balances(first: {OWN_PAGE}) {{ edges {{ node {{ token amount }} }} {PAGE_INFO} }} poolShares(first: {OWN_PAGE}) {{ edges {{ node {{ market shares }} }} {PAGE_INFO} }} orders(market: {market}, first: {OWN_PAGE}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}"
+    )
+}
+
+pub fn orders(user: &str, market: u32, cursor: &str) -> String {
+    format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: {OWN_PAGE}{}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}", after(cursor))
+}
+
+pub fn history(user: &str, market: u32, cursor: &str) -> String {
+    format!("query {{ me(user: \"{user}\") {{ history(market: {market}, first: {HISTORY_PAGE}{}) {{ edges {{ node {{ {ACTIVITY} }} }} {PAGE_INFO} }} }} }}", after(cursor))
+}
+
+// ---- answers ----
+
+/// An answer's `data`, or the service's refusal in its words.
+pub fn data(text: &[u8]) -> Result<Value> {
+    let mut answer: Value = serde_json::from_slice(text).map_err(|_| Error::new("the trade service did not answer a query"))?;
+    if let Some(error) = answer["errors"].get(0) {
+        return Err(Error::new(error["message"].as_str().unwrap_or("the trade service refused a query").to_string()));
+    }
+    Ok(answer["data"].take())
+}
+
+/// An integer written as a number or as decimal digits (W4).
+pub fn n64(v: &Value) -> u64 {
+    v.as_u64().or_else(|| v.as_str().and_then(|text| text.trim().parse().ok())).unwrap_or(0)
+}
+
+pub fn n128(v: &Value) -> u128 {
+    match v {
+        Value::String(text) => wire::wide(text),
+        other => other.as_u64().unwrap_or(0) as u128,
+    }
+}
+
+fn signed(v: &Value) -> i64 {
+    v.as_i64().or_else(|| v.as_str().and_then(|text| text.trim().parse().ok())).unwrap_or(0)
+}
+
+/// A side: the number, or its word.
+pub fn side(v: &Value) -> u8 {
+    match v {
+        Value::String(word) => match word.to_ascii_lowercase().as_str() {
+            "ask" | "sell" | "1" => 1,
+            _ => 0,
+        },
+        Value::Bool(ask) => *ask as u8,
+        other => (n64(other) & 1) as u8,
+    }
+}
+
+/// An activity's kind: the number, or its word.
+pub fn kind(v: &Value) -> u8 {
+    const WORDS: [&str; 9] = ["deposit", "withdraw", "create", "join", "leave", "place", "cancel", "claim", "take"];
+    match v {
+        Value::String(word) => {
+            let lower = word.to_ascii_lowercase();
+            WORDS.iter().position(|w| *w == lower).map(|at| at as u8).or_else(|| lower.parse().ok()).unwrap_or(255)
+        }
+        other => n64(other) as u8,
+    }
+}
+
+/// A connection's nodes, whether it has more, and the cursor to go on from.
+pub fn connection(v: &Value) -> (Vec<&Value>, bool, String) {
+    let nodes = v["edges"].as_array().map(|edges| edges.iter().map(|edge| &edge["node"]).collect()).unwrap_or_default();
+    let info = &v["pageInfo"];
+    (nodes, info["hasNextPage"].as_bool().unwrap_or(false), info["endCursor"].as_str().unwrap_or_default().to_string())
+}
+
+pub fn market_of(v: &Value) -> Option<crate::api::Market> {
+    if !v.is_object() {
+        return None;
+    }
+    Some(crate::fold::market_row(n64(&v["id"]) as u32, n64(&v["base"]) as u32, n64(&v["quote"]) as u32, [n64(&v["poolBase"]), n64(&v["poolQuote"]), n64(&v["shares"]), n64(&v["feeBase"]), n64(&v["feeQuote"])]))
+}
+
+pub fn level_of(v: &Value) -> BookRow {
+    BookRow {
+        m: n64(&v["m"]) as u16,
+        x: signed(&v["x"]) as i8,
+        generation: n64(&v["generation"]) as u32,
+        gen: Gen { r: n64(&v["remaining"]), s: n128(&v["shares"]), acc: n128(&v["acc"]), open: true },
+    }
+}
+
+pub fn trade_of(v: &Value) -> crate::api::Trade {
+    let text = |name: &str| n64(&v[name]).to_string();
+    crate::api::Trade { market: n64(&v["market"]) as u32, side: side(&v["side"]), base: text("base"), quote: text("quote"), fee: text("fee"), pool_base: text("poolBase"), legs: n64(&v["legs"]) as u32, block: 0 }
+}
+
+pub fn order_of(v: &Value, market: u32) -> Held {
+    let (taken, claimable) = (n64(&v["taken"]), n64(&v["claimable"]));
+    Held {
+        id: n64(&v["id"]),
+        market: if v["market"].is_null() { market } else { n64(&v["market"]) as u32 },
+        side: side(&v["side"]),
+        m: n64(&v["m"]) as u16,
+        x: signed(&v["x"]) as i8,
+        generation: n64(&v["generation"]) as u32,
+        s: n128(&v["shares"]),
+        acc0: n128(&v["acc0"]),
+        taken,
+        remaining: n64(&v["remaining"]),
+        earned: claimable.saturating_add(taken),
+    }
+}
+
+pub fn activity_of(v: &Value) -> crate::api::Activity {
+    let text = |name: &str| n64(&v[name]).to_string();
+    crate::api::Activity { market: n64(&v["market"]) as u32, kind: kind(&v["kind"]), token: n64(&v["token"]) as u32, amount: text("amount"), base: text("base"), quote: text("quote"), fee: text("fee"), order: n64(&v["order"]) }
+}
