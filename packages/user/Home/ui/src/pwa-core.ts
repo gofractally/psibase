@@ -105,7 +105,7 @@ export const pitchOf = (way: Way, network: string, has: { kept: boolean }): Pitc
         {
             glyph: "window",
             title: "A window of its own",
-            text: `${network} sits ${way === "prompt" ? "with your other apps" : `on your ${place}`} and opens without the browser's tabs and address bar. Every app you add opens inside it.`,
+            text: `It sits ${way === "prompt" ? "with your other apps" : `on your ${place}`} and opens without the browser's tabs and address bar. Every app you add opens inside it.`,
         },
         ...(has.kept ? [{ glyph: "bolt" as const, title: "Starts at once", text: "The app itself is kept on this device, so it is on screen before the network has answered." }] : []),
         way === "prompt"
