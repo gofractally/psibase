@@ -227,3 +227,7 @@ lto = true
 # The page's miner is a loop of hashing and nothing else: built for speed.
 [profile.release.package.mining-miner]
 opt-level = 3
+
+# The trading core is measured by its time on the chain thread.
+[profile.release.package.trade]
+opt-level = 3
