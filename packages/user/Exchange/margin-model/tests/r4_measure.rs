@@ -185,6 +185,77 @@ struct Stat {
 #[derive(Default)]
 struct Rec {
     by: BTreeMap<&'static str, Stat>,
+    /// Actions checked for the spot rule, and what broke it.
+    spot_checked: u64,
+    spot_bad: Vec<String>,
+}
+
+/// SPOT AND MARGIN (rules r4, fourth dated section). In the model an
+/// account's SPOT sub-account is its wallet, its resting orders, its
+/// relay shares (free and pending) and what it may claim (interest,
+/// redemption proceeds); its MARGIN sub-account is its locked collateral
+/// and its debt. The invariant, for every applied action and every account
+/// A that is NOT the sender:
+///  1. no wallet balance of A falls;
+///  2. no order of A grows or moves; an order that shrank was FILLED, and
+///     A's wallet of the other token rose by at least the order's own
+///     price times what was filled (less one atom per order and fill);
+///  3. a wallet of A rises by no more than those fills pay plus what A's
+///     own margin position released in the same action (the surplus of
+///     its cover: in the contract that stays in the margin sub-account);
+///  4. A's relay shares do not change, and what A may claim never falls.
+/// So nothing a cover, a penalty, an interest charge or another account's
+/// action does can take from spot. Returns what broke it.
+fn spot_rule(before: &Market, after: &Market, a: &Action) -> Option<String> {
+    let sender = Market::actor(a);
+    for acct in 0..before.wallet.len() {
+        if Some(acct) == sender {
+            continue;
+        }
+        let mut fill = [0u128; 2]; // what the fills of A's own orders pay, per token received
+        for h in 0..2 {
+            for (t, l) in &before.book[h] {
+                let Some(sh) = l.makers.get(&acct) else { continue };
+                let was = l.size_of(*sh);
+                let now = after.order_size(acct, h, *t).unwrap_or(0);
+                if now > was + 1 {
+                    return Some(format!("{a}: account {acct}'s order at tick {t} grew"));
+                }
+                fill[1 - h] += before.lvl_in(h, *t, was.saturating_sub(now)) as u128;
+            }
+            for (t, l) in &after.book[h] {
+                if l.makers.contains_key(&acct) && before.order_size(acct, h, *t).is_none() {
+                    return Some(format!("{a}: an order of account {acct} appeared at tick {t}"));
+                }
+            }
+        }
+        for t in 0..2 {
+            let (w0, w1) = (before.wallet[acct][t] as i128, after.wallet[acct][t] as i128);
+            if w1 < w0 {
+                return Some(format!("{a}: account {acct}'s {} wallet fell by {}", tok(t), w0 - w1));
+            }
+            // collateral of token t is locked for debt side 1 - t
+            let locked = |m: &Market| m.debt[1 - t].pos[acct].map_or(0, |p| m.locked_at(1 - t, p.units, p.level)) as i128;
+            let released = (locked(before) - locked(after)).max(0);
+            // rounding: an order may be filled in several pieces in one action (a cover, then the trade, band by band), an atom or two each
+            // (an atom of one token is worth up to the price in atoms of the other)
+            let dear = 2 + (before.res[0] / before.res[1].max(1)).max(before.res[1] / before.res[0].max(1)) as i128 * 2;
+            let orders = 8 * dear * (before.book[1 - t].values().filter(|l| l.makers.contains_key(&acct)).count() + 2) as i128;
+            if w1 - w0 > fill[t] as i128 + released + orders + fill[t] as i128 / 10_000 {
+                return Some(format!("{a}: account {acct}'s {} wallet rose by {} with fills worth {} and {} released by its own position", tok(t), w1 - w0, fill[t], released));
+            }
+            if (fill[t] as i128) > w1 - w0 + 2 * orders {
+                return Some(format!("{a}: account {acct}'s orders were filled for {} {} at their own prices but only {} came", fill[t], tok(t), w1 - w0));
+            }
+            if after.claims[acct][t] < before.claims[acct][t] || after.rq_view(acct).1[t] < before.rq_view(acct).1[t] {
+                return Some(format!("{a}: what account {acct} may claim fell"));
+            }
+        }
+        if after.eq[acct] != before.eq[acct] && !matches!(a, Action::TransferShares { to, .. } if *to == acct) {
+            return Some(format!("{a}: account {acct}'s relay shares changed"));
+        }
+    }
+    None
 }
 impl Rec {
     /// Apply an action and count the price levels it read and wrote.
@@ -203,6 +274,10 @@ impl Rec {
         let before = m.clone();
         if m.apply(a).is_err() {
             return false;
+        }
+        self.spot_checked += 1;
+        if let Some(e) = spot_rule(&before, m, a) {
+            self.spot_bad.push(e);
         }
         let kind = if before.step_due { "the block's first action (time step, covers, redemption slice)" } else { kind_of(a) };
         let mut written: BTreeSet<(usize, i32)> = BTreeSet::new();
@@ -260,6 +335,8 @@ impl Rec {
         true
     }
     fn merge(&mut self, o: &Rec) {
+        self.spot_checked += o.spot_checked;
+        self.spot_bad.extend(o.spot_bad.iter().cloned());
         for (k, s) in &o.by {
             let e = self.by.entry(k).or_default();
             e.n += s.n;
@@ -445,6 +522,33 @@ fn the_cost_of_the_walks_in_levels_and_pages() {
     writeln!(out, "\nTHE PLAIN READING, all streams together ({} actions; {} level writes: {:.1}% created a level row, {:.1}% emptied one, the rest changed one):\n  | rows per action | read: median / 99th / worst / mean | written: median / 99th / worst / mean | bytes rewritten per action, mean |\n  |---|---|---|---|\n  | one row per level | {} / {} / {} / {:.2} | {} / {} / {} / {:.2} | {:.0} |\n  | pages of 8 levels | {} / {} / {} / {:.2} | {} / {} / {} / {:.2} | {:.0} |\n  | pages of 16 levels | {} / {} / {} / {:.2} | {} / {} / {} / {:.2} | {:.0} |\n  A level record is taken as 40 bytes (what it holds, its share total, its lendable part, its price); a page rewrites all its slots, 320 or 640 bytes, when one level in it changes. With one row per level a created or emptied level is a row insert or delete; in a page it is a slot written in place (a page is inserted or deleted only when its first level comes or its last goes).", every.n, touched, every.created as f64 * 100.0 / touched.max(1) as f64, every.emptied as f64 * 100.0 / touched.max(1) as f64, r1.0, r1.1, r1.2, r1.3, w1.0, w1.1, w1.2, w1.3, w1.3 * LEVEL, r8.0, r8.1, r8.2, r8.3, w8.0, w8.1, w8.2, w8.3, w8.3 * LEVEL * 8.0, r16.0, r16.1, r16.2, r16.3, w16.0, w16.1, w16.2, w16.3, w16.3 * LEVEL * 16.0).unwrap();
     out.push_str(&all.table("ALL STREAMS BY ACTION KIND."));
     save("r4-walks.txt", &out);
+
+    // SPOT AND MARGIN: the same streams, and the stress mixes, under the spot rule.
+    let mut stress = Rec::default();
+    for (mix, extra) in [(Mix::LongGaps, ""), (Mix::CancelStorms, ""), (Mix::Dust, "dust"), (Mix::LongGaps, "ceiling")] {
+        let mut q = p.clone();
+        if extra == "dust" {
+            q.min_order = 1;
+            q.min_borrow = 1;
+            q.min_trade = 0;
+        }
+        if extra == "ceiling" {
+            q.rate_initial = q.rate_ceiling;
+            q.rate_floor = q.rate_ceiling;
+        }
+        for seed in 0..12u64 {
+            let mut m = start(q.clone(), seed);
+            let mut r = Rng::new(seed);
+            for _ in 0..3000 {
+                for a in next_actions_in(&m, &mut r, mix) {
+                    stress.apply(&mut m, &a);
+                }
+            }
+        }
+    }
+    let text = format!("SPOT AND MARGIN CANNOT BE MIXED (rules r4, fourth dated section): the invariant of tests/r4_measure.rs `spot_rule`, checked after every applied action for every account that did not send it.\n  In the model an account's SPOT side is its wallet, its resting orders, its relay shares and what it may claim; its MARGIN side is its locked collateral and its debt. Checked: (1) no wallet of a non-sender falls; (2) none of its orders grows or moves, and one that shrank was filled at its own price (the proceeds came, to an atom or two of rounding per piece filled); (3) its wallet rises by no more than those fills and what its OWN margin position released in the same action (a cover's surplus); (4) its shares do not change and what it may claim never falls.\n  Streams: the random streams, the ladder streams, the five price paths and the attack streams of findings/r4-walks.txt: {} actions, {} violations. The four stress mixes (long gaps, cancel storms, dust, the rate at its ceiling), 12 seeds x 3000 draws each: {} actions, {} violations.\n{}", all.spot_checked, all.spot_bad.len(), stress.spot_checked, stress.spot_bad.len(), all.spot_bad.iter().chain(&stress.spot_bad).take(8).map(|e| format!("  VIOLATION: {e}\n")).collect::<String>());
+    save("r4-spot-margin.txt", &text);
+    assert!(all.spot_bad.is_empty() && stress.spot_bad.is_empty(), "the spot rule was broken:\n{text}");
 }
 
 // ------------------------------------------------------------ the oracle test
