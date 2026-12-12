@@ -39,6 +39,7 @@ function(add suffix)
     service(MockTransact "${suffix}" src/MockTransact.cpp)
     service(AuthTest "${suffix}" src/AuthTest.cpp)
     service(CredResThief "${suffix}" src/CredResThief.cpp)
+    service(RemovedRows "${suffix}" src/RemovedRows.cpp)
     target_link_libraries(CredResThief${suffix} PUBLIC Spki)
 
     set(TEST_GENERATE_SCHEMA 1)
