@@ -14,16 +14,15 @@ publish.workspace = true
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's policy, which is a file of the folder: `_csp` (the default
+    # policy with `home.{{root}}` in `frame-ancestors`, so the dock may frame
+    # the pages, and the hosts the page shows pictures from).
+    { src = "../site-settings", dst = "/" },
 ]
+# The site is kept in Files: the folder `site` of this account's files in
+# `ipfs`, which the server serves (`serve_site`). Sites is not used.
+site-store = "files"
 server = "contacts"
-postinstall = [
-    # The file store's policy (Ipfs/service/Cargo.toml): the default policy
-    # (Sites) with the key vault's frame (`frame-src`), which a round of
-    # signing in begun from the account menu needs, and the pictures
-    # Profiles serves (the account menu's avatar, and a contact's). A
-    # policy is set whole.
-    { sender = "contacts", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
-]
 
 [dependencies]
 psio.workspace = true

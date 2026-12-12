@@ -2196,10 +2196,10 @@ await step("account.links: the addresses of the rounds, for this page's own app"
         return { switchTo: u.switchTo(b, "/"), connect: u.switchTo(undefined, "/"), logOut: u.signOut(), manage: u.manage("/"), profile: u.profile() };
     }, B);
     const want = {
-        switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens&path=%2F`,
-        connect: `${SIGN_IN}?step=account&app=tokens&path=%2F`,
-        logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F`,
-        manage: `${SIGN_IN}?step=manage&app=tokens&path=%2F`,
+        switchTo: `${SIGN_IN}?step=account&switch=${B}&app=tokens&path=%2F&asked=1`,
+        connect: `${SIGN_IN}?step=account&app=tokens&path=%2F&asked=1`,
+        logOut: `${SIGN_IN}?step=account&intent=guest&app=tokens&path=%2F&asked=1`,
+        manage: `${SIGN_IN}?step=manage&app=tokens&path=%2F&asked=1`,
         profile: `https://profiles.${root}/`,
     };
     expect(JSON.stringify(urls) === JSON.stringify(want), `they are ${JSON.stringify(urls)}`);

@@ -136,22 +136,17 @@ fn assert_empty(dir: &Path, system_context: Rc<SystemContext>, shared: &SharedDa
 fn cpp_snapshot_files_load_into_an_empty_database() {
     let Some(corpus) = corpus() else { return };
     record_log();
-    for (name, log_start_is_head, refusal) in [
-        ("single/a.light.snapshot", true, None),
-        ("single/a.snapshot", false, None),
-        ("cluster/c.light.snapshot", true, None),
-        // As the C++ program (checked with `psibase load-snapshot` of the
-        // reference build on this file: "tester wasm asserted: BFT requires
-        // auxConsensusData to prove irreversibility"): `create-snapshot
-        // --blocks` writes no block data rows, so a file with the whole
-        // block log of a chain that left BFT cannot prove that change to a
-        // new database. See NOTES.md, "In the C++".
-        (
-            "cluster/c.snapshot",
-            false,
-            Some("BFT requires auxConsensusData to prove irreversibility"),
-        ),
-        ("cluster/g.light.snapshot", true, None),
+    for (name, log_start_is_head) in [
+        ("single/a.light.snapshot", true),
+        ("single/a.snapshot", false),
+        ("cluster/c.light.snapshot", true),
+        // The whole block log of a chain that left BFT: the file has the
+        // block data row (the `BlockConfirm`) of the block that ends that
+        // change, which is what proves the change to a new database. Both
+        // `create-snapshot` programs write it with `--blocks` too
+        // (gofractally/psibase#2505); checked below.
+        ("cluster/c.snapshot", false),
+        ("cluster/g.light.snapshot", true),
     ] {
         let path = corpus.join(name);
         let file = SnapshotFile::read(&path).unwrap();
@@ -159,13 +154,6 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         let dir = tempfile::tempdir().unwrap();
         let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
         let bytes = read_input(name, std::fs::File::open(&path).unwrap()).unwrap();
-        if let Some(reason) = refusal {
-            let refused = load_bytes(&system_context, &bytes).unwrap_err();
-            assert_eq!(refused.0, reason, "{name}");
-            assert_empty(dir.path(), system_context, &shared, name);
-            eprintln!("{name}: refused as by the C++ program: {reason}");
-            continue;
-        }
         let loaded = load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
         assert_eq!(loaded.head, head, "{name}: head");
         assert_eq!(notes(), vec!["Verified signature".to_string()], "{name}");
@@ -228,6 +216,27 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
             assert_eq!(compared, ours_subjective.len(), "{name}: rows the C++ tool does not write");
             assert_rows_equal("e's dump", &ours, &cpp_dump, NATIVE);
             eprintln!("{name}: {compared} node-local rows equal to those the C++ load-snapshot wrote (node e)");
+        }
+        // The file with the whole block log has what proves each change
+        // of the producers under BFT: rows of the node's own database,
+        // each the data of a block of the file's log, with the
+        // `BlockConfirm`. The loader keeps such a row only when it has
+        // verified the data, so finding them stored says they proved it.
+        if name == "cluster/c.snapshot" {
+            let data = rows_of(&file, DbId::NativeSubjective as u32);
+            assert!(!data.is_empty(), "{name}: no block data row in a file of a chain that left BFT");
+            let stored = subjective_rows(&chain, &psio::to_key(&psibase::block_data_prefix()));
+            for (key, value) in &data {
+                let row: psibase::BlockDataRow = psibase::exact_pssz(value).unwrap();
+                assert!(row.auxConsensusData.is_some(), "{name}: a block data row without consensus data");
+                let number = u32::from_be_bytes(row.blockId[..4].try_into().unwrap());
+                assert!(blocks.contains(&number), "{name}: block data of block {number}, which the file's log has not");
+                assert!(
+                    stored.contains(&(key.clone(), value.clone())),
+                    "{name}: the data of block {number} was not kept"
+                );
+            }
+            eprintln!("{name}: {} block data rows, verified and kept", data.len());
         }
         drop(chain);
 
