@@ -30,6 +30,7 @@ mod link;
 use link::{bind_env, link_module};
 mod package;
 use package::*;
+mod rustc_wrapper;
 
 /// The version of the cargo-psibase crate at compile time
 const CARGO_PSIBASE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -82,10 +83,18 @@ fn wide_arithmetic_is_safe() -> bool {
 }
 
 /// Compiles the crate and its dependencies with SERVICE_TARGET_FEATURES, on a
-/// compiler known to generate it correctly, and with the paths of the
-/// source tree remapped (`remap_flags`). Cargo reads RUSTFLAGS in
-/// preference to the per-target variable, so the flag goes wherever the
-/// caller's own flags already are.
+/// compiler known to generate it correctly, with the paths of the
+/// source tree remapped (`remap_flags`), and with this program as the
+/// rustc wrapper, which gives the crates of the tree a `-C metadata` that
+/// does not depend on where the tree is (`rustc_wrapper`). Cargo reads
+/// RUSTFLAGS in preference to the per-target variable, so the flags go
+/// wherever the caller's own flags already are.
+///
+/// `--cfg <KEY_VERSION>` is there for cargo, not for any code: cargo does
+/// not build a crate again because the wrapper changed, and it does when
+/// the flags did. Without it a target directory filled by an earlier
+/// cargo-psibase would keep its crates, with the values that depend on
+/// the path.
 fn service_rustflags(command: &mut tokio::process::Command) {
     const TARGET_VARIABLE: &str = "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS";
     let variable = if std::env::var_os("RUSTFLAGS").is_some() {
@@ -100,21 +109,55 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     if wide_arithmetic_is_safe() {
         flags.push_str(SERVICE_TARGET_FEATURES);
     }
+    if !flags.is_empty() && !flags.ends_with(' ') {
+        flags.push(' ');
+    }
+    flags.push_str("--cfg=");
+    flags.push_str(rustc_wrapper::KEY_VERSION);
     flags.push_str(&remap_flags());
     command.env(variable, flags);
+    if let Err(e) = rustc_wrapper::wrap_service_build(command, SOURCE_ROOT.get().map(|p| p.as_path())) {
+        println!(
+            "{:}: cannot set cargo-psibase as the rustc wrapper: {e}",
+            style("error").bold().red()
+        );
+        exit(1);
+    }
 }
 
 /// The top of the source tree a build is made in: the nearest directory
-/// at or above the workspace that is a git checkout (a `.git` in it), or
-/// the workspace's own directory where there is none. Set once, when the
-/// workspace is known.
+/// that holds the workspace and every package of the build that is given
+/// by path (`psibase` and `psio` are path dependencies outside the
+/// workspaces under `packages/`). It is found from the packages and not
+/// from a `.git`, so that a copy of the sources without one (an archive of
+/// a release) has the same top, and gives the same module, as a checkout.
+/// Set once, when the workspace is known.
 static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-fn note_source_root(workspace_root: &Path) {
-    let top = workspace_root
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(workspace_root);
+fn source_root<'a>(workspace_root: &'a Path, path_packages: impl Iterator<Item = &'a Path>) -> &'a Path {
+    let mut top = workspace_root;
+    for dir in path_packages {
+        while !dir.starts_with(top) {
+            match top.parent() {
+                Some(parent) => top = parent,
+                None => break,
+            }
+        }
+    }
+    top
+}
+
+fn note_source_root(metadata: &Metadata) {
+    let top = source_root(
+        metadata.workspace_root.as_std_path(),
+        metadata
+            .packages
+            .iter()
+            // (a package from a registry or a git repository has a source)
+            .filter(|package| package.source.is_none())
+            .filter_map(|package| package.manifest_path.parent())
+            .map(|dir| dir.as_std_path()),
+    );
     let _ = SOURCE_ROOT.set(top.to_path_buf());
 }
 
@@ -122,12 +165,11 @@ fn note_source_root(workspace_root: &Path) {
 /// the paths rustc writes into a module (the file of every panic and
 /// `file!()`: a crate outside the workspace is named by its absolute path)
 /// do not say where the tree was checked out, and a service's data does
-/// not grow with the length of that path. (The module is still not the
-/// same byte for byte from two directories: cargo's hash of a crate
-/// outside the registry takes its path in, and the generated code follows
-/// that hash. The tokens service's code section differs by 4 bytes between
-/// two checkouts; its data is the same.) A path with a space in it is left
-/// as it is (the flags are separated by spaces).
+/// not grow with the length of that path. (That alone does not make the
+/// module the same byte for byte from two directories: cargo's hash of a
+/// crate outside the registry takes its path in, and the generated code
+/// follows that hash. `rustc_wrapper` is for that.) A path with a space in
+/// it is left as it is (the flags are separated by spaces).
 fn remap_flags() -> String {
     let mut flags = String::new();
     let mut add = |from: &Path, to: &str| {
@@ -815,6 +857,12 @@ async fn build_service_impl(
 ) -> Result<Vec<PathBuf>, Error> {
     let mut command = tokio::process::Command::new(get_cargo());
     service_rustflags(&mut command);
+    // The crate around the service is in a temporary directory: the
+    // wrapper is told which, or cargo's hash of that path stays in.
+    command.env(
+        rustc_wrapper::GENERATED_CRATE,
+        manifest.parent().expect("wrapper manifest directory"),
+    );
     command
         .arg("rustc")
         .arg("--release")
@@ -1396,7 +1444,7 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
-    note_source_root(metadata.workspace_root.as_std_path());
+    note_source_root(&metadata);
 
     match &args.command {
         Command::Build {} => {
@@ -1455,7 +1503,38 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_source_root_holds_every_path_package() {
+        let root = source_root(
+            Path::new("/src/tree/packages/user"),
+            [
+                Path::new("/src/tree/packages/user/Tokens/service"),
+                Path::new("/src/tree/rust/psibase"),
+                Path::new("/src/tree/external/psio/rust/psio"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(root, Path::new("/src/tree"));
+        // Nothing outside the workspace: the workspace.
+        let root = source_root(
+            Path::new("/src/tree/rust"),
+            [Path::new("/src/tree/rust/psibase")].into_iter(),
+        );
+        assert_eq!(root, Path::new("/src/tree/rust"));
+    }
+}
+
 fn main() -> ExitCode {
+    // Started by cargo as its rustc wrapper (`rustc_wrapper`): there is no
+    // command line of this program to read, only the compiler's.
+    let args: Vec<OsString> = env::args_os().collect();
+    if rustc_wrapper::is_wrapper_call(&args) {
+        rustc_wrapper::run(&args[1..]);
+    }
     if let Err(e) = main2(unsafe { jobserver::Client::from_env_ext(false) }) {
         println!("{:}: {:?}", style("error").bold().red(), e);
         ExitCode::FAILURE
