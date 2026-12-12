@@ -361,9 +361,49 @@ mod service {
         /// What the account holds in the service, by token.
         fn balances(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Balance>> {
             let db = Db::open(KvMode::Read);
-            page(&db, &Key::new(BAL).u64(self.user), 4, first, &after, |tail, row: &[u8; 8]| {
-                Some(Balance { token: u32::from_be_bytes(tail.try_into().ok()?), amount: u64::from_le_bytes(*row) })
-            })
+            let limit = rows(first);
+            let mut from = None;
+            if let Some(text) = &after {
+                let tail = psio::hex::from_hex(text).map_err(|_| NOT_A_CURSOR)?;
+                from = Some(u32::from_be_bytes(tail.as_slice().try_into().map_err(|_| NOT_A_CURSOR)?));
+            }
+            // Up to eight balances are in the account's row; the others
+            // (an account with more tokens) in rows of their own, by token.
+            let mut row = [0u8; PAGE_MAX];
+            let first_key = account_key(self.user);
+            let mut all: Vec<(u32, u64)> = Vec::new();
+            let mut apart = false;
+            if let Some(size) = db.read_first(&first_key, first_key.len, &mut row) {
+                if row[0] & ACCOUNT_MARK != 0 {
+                    let a = Account::decode(&row[..size]);
+                    apart = a.more;
+                    all.extend(a.held[..a.n].iter().filter(|h| from.is_none_or(|f| h.0 > f)));
+                }
+            }
+            if apart {
+                let prefix = Key::new(BAL).u64(self.user);
+                let mut at = prefix;
+                if let Some(f) = from {
+                    at = prefix.u32(f);
+                    at.len += 1;
+                }
+                let mut value = [0u8; 8];
+                let mut read = 0;
+                while let Some(key) = db.next(&at, prefix.len, &mut value) {
+                    all.push((u32::from_be_bytes(key.as_slice()[prefix.len..].try_into().map_err(|_| NOT_A_CURSOR)?), u64::from_le_bytes(value)));
+                    read += 1;
+                    if read > limit {
+                        break;
+                    }
+                    at = key;
+                    at.len += 1;
+                    at.bytes[at.len - 1] = 0;
+                }
+            }
+            all.sort();
+            let more = all.len() > limit;
+            all.truncate(limit);
+            Ok(Connection::new(all.into_iter().map(|(token, amount)| (hex(&token.to_be_bytes()), Balance { token, amount })).collect::<Vec<_>>(), after.is_some(), more))
         }
 
         /// The account's orders in a market, by id, with what is left of
@@ -401,9 +441,7 @@ mod service {
                 if row[0] & ACCOUNT_MARK == 0 {
                     keep(&Page::decode(self.user, &row[..size]));
                 } else {
-                    let mut counts = [0u8; PAGES];
-                    let n = size.min(ACCOUNT_ROW);
-                    counts[..n - 1].copy_from_slice(&row[1..n]);
+                    let counts = Account::decode(&row[..size]).counts;
                     for p in 0..PAGES as u8 {
                         if counts[p as usize] != 0 {
                             if let Some(size) = db.read(&page_key(self.user, p), &mut row) {

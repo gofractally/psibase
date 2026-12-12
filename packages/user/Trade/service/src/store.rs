@@ -17,13 +17,13 @@
 //! | COUNT | (nothing)                             | next order u64, next market u32         |
 //! | TOKEN | token u32                             | (empty: `trade` accepted the token)     |
 //! | MARKET| id u32                                | base, quote u32; X, Y, T, FX, FY u64; the best bid's and ask's price, 3 bytes each |
-//! | BAL   | account u64, token u32                | amount u64 (no row: 0)                  |
+//! | BAL   | account u64, token u32                | amount u64: a balance the account's row has no room for |
 //! | SHARE | account u64, market u32               | pool shares u64 (no row: 0)             |
 //! | BOOK  | market u32, side u8, rank 3           | generation: g, n u32; R u64; S, acc u128|
 //! | GEN   | market u32, side u8, rank 3, g u32    | a CLOSED generation, same record        |
 //! | LAST  | market u32, side u8, rank 3           | g u32, open u8, acc u128                |
 //! | PAGE  | account u64, page u8                  | a page of the account's orders (below)  |
-//! | PAGE  | account u64                           | the account's turn and pages (below)    |
+//! | PAGE  | account u64                           | the ACCOUNT'S ROW: its turn, up to eight balances, its pages' counts (below) |
 //!
 //! BOOK holds a level's open generation while it has `R > 0`, and only
 //! then: the best level of a side is the first row under `market, side`
@@ -332,11 +332,66 @@ fn width(v: u128) -> usize {
 /// The most bytes an order takes in a page, and a page's row.
 pub const ORDER_MAX: usize = 5 + 8 + 4 + 4 + 16 + 8 + 16;
 pub const PAGE_MAX: usize = 1 + PAGE_ORDERS * ORDER_MAX;
-/// The account's row: the turn, and how many orders each page has.
-pub const ACCOUNT_ROW: usize = 1 + PAGES;
 /// The first byte of the account's row has this bit; a page's first
 /// byte is its number.
 pub const ACCOUNT_MARK: u8 = 0x80;
+/// The balances kept in the account's row; a ninth token's is a BAL row.
+pub const HELD: usize = 8;
+pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES;
+
+/// THE ACCOUNT'S ROW, which sorts before its pages, so that ONE lookup
+/// ("the first row of the account") gives an action its sender's
+/// balances, its turn and which pages it has; or, for an account with no
+/// such row, its one page; or nothing.
+///
+/// ```text
+/// byte 0: 0x80 | 0x40 if the account has BAL rows | the turn (3 bits)
+/// byte 1: how many balances follow (at most 8)
+/// then:   token u32, amount u64 for each
+/// then:   the orders in each of the eight pages, a byte each
+/// ```
+///
+/// The row exists while the account has a balance in it, a BAL row, or
+/// two or more pages. (With one page and no row the turn is not kept:
+/// the next page is that page whatever the turn; and the turn is in
+/// memory, right, from that page's collect on, which every action that
+/// can make a second page begins with.) Balances are here because every
+/// action reads and writes its sender's: a take reads this row where it
+/// read two balance rows and looked for a page, and writes it once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Account {
+    pub turn: u8,
+    /// Some balance of the account is in a BAL row.
+    pub more: bool,
+    pub n: usize,
+    pub held: [(u32, u64); HELD],
+    pub counts: [u8; PAGES],
+}
+
+impl Account {
+    /// The row, which may have lost trailing zero bytes.
+    pub fn decode(stored: &[u8]) -> Account {
+        let mut row = [0u8; ACCOUNT_MAX];
+        let size = stored.len().min(ACCOUNT_MAX);
+        row[..size].copy_from_slice(&stored[..size]);
+        let mut a = Account { turn: row[0] & 7, more: row[0] & 0x40 != 0, n: (row[1] as usize).min(HELD), ..Default::default() };
+        for i in 0..a.n {
+            a.held[i] = (rd32(&row, 2 + i * 12), rd64(&row, 6 + i * 12));
+        }
+        a.counts.copy_from_slice(&row[2 + a.n * 12..10 + a.n * 12]);
+        a
+    }
+    pub fn encode(&self, row: &mut [u8; ACCOUNT_MAX]) -> usize {
+        row[0] = ACCOUNT_MARK | (self.more as u8) << 6 | self.turn;
+        row[1] = self.n as u8;
+        for i in 0..self.n {
+            row[2 + i * 12..6 + i * 12].copy_from_slice(&self.held[i].0.to_le_bytes());
+            row[6 + i * 12..14 + i * 12].copy_from_slice(&self.held[i].1.to_le_bytes());
+        }
+        row[2 + self.n * 12..10 + self.n * 12].copy_from_slice(&self.counts);
+        10 + self.n * 12
+    }
+}
 
 /// A PAGE OF AN ACCOUNT'S ORDERS, in order of id: one row.
 ///

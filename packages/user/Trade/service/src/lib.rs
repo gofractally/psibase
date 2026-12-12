@@ -121,11 +121,14 @@ pub mod service {
         token: u32,
         before: u64,
         now: u64,
+        /// It is in a BAL row, and stays there.
+        apart: bool,
     }
 
-    /// The balances kept on the stack; an action that touches more
-    /// tokens (a collect of orders of many markets) keeps the rest apart.
-    const FUNDS: usize = 6;
+    /// The balances kept on the stack (those of the account's row and a
+    /// few more); an action that touches more tokens (a collect of
+    /// orders of many markets) keeps the rest apart.
+    const FUNDS: usize = HELD + 4;
 
     /// THE SENDER WITHIN ONE ACTION (Amendment 15): its pages of orders,
     /// its turn, which pages this action has collected, and its balances,
@@ -133,21 +136,20 @@ pub mod service {
     /// ([`Me::done`]): a balance is written and told (`balanceChanged`)
     /// once per token with its final figure.
     ///
-    /// THE ROWS. A page is one row (`store::Page`). An account with TWO
-    /// OR MORE pages has one more row, sorting before its pages: its turn
-    /// and how many orders each page has; one lookup ("the first row of
-    /// the account") reads it, or else the account's one page, or finds
-    /// that the account has no order. With one page the turn is not
-    /// stored: the next page is that page whatever the turn, and a second
-    /// page is only ever made by an action that began by collecting the
-    /// one page P, which makes the turn P + 1 (Note 3 (69)'s case).
+    /// THE ROWS. A page is one row (`store::Page`). The account's row
+    /// (`store::Account`) sorts before its pages and holds its balances,
+    /// its turn and how many orders each page has: one lookup ("the
+    /// first row of the account") reads it, or else the account's one
+    /// page, or finds that the account has neither balance nor order.
     struct Me<'a> {
         db: &'a Db,
         who: u64,
         turn: u8,
         counts: [u8; PAGES],
-        /// The account's row as it was read: none, or (turn, counts).
-        stored: Option<(u8, [u8; PAGES])>,
+        /// The account's row as it was read, if it has one.
+        stored: Option<Account>,
+        /// Some balance of the account is in a BAL row.
+        apart: bool,
         /// The pages collected in this action, a bit each.
         collected: u8,
         /// The one page in hand; `dirty`: to be written.
@@ -182,6 +184,7 @@ pub mod service {
                 turn: 0,
                 counts: [0; PAGES],
                 stored: None,
+                apart: false,
                 collected: 0,
                 page: Page::empty(0),
                 have: false,
@@ -201,10 +204,15 @@ pub mod service {
             let first = account_key(who);
             if let Some(size) = db.read_first(&first, first.len, &mut row) {
                 if row[0] & ACCOUNT_MARK != 0 {
-                    me.turn = row[0] & 7;
-                    let n = size.min(ACCOUNT_ROW);
-                    me.counts[..n - 1].copy_from_slice(&row[1..n]);
-                    me.stored = Some((me.turn, me.counts));
+                    let a = Account::decode(&row[..size]);
+                    me.turn = a.turn;
+                    me.counts = a.counts;
+                    me.apart = a.more;
+                    for i in 0..a.n {
+                        me.funds[i] = Fund { token: a.held[i].0, before: a.held[i].1, now: a.held[i].1, apart: false };
+                    }
+                    me.used = a.n;
+                    me.stored = Some(a);
                 } else {
                     me.page = Page::decode(who, &row[..size]);
                     me.have = true;
@@ -366,8 +374,15 @@ pub mod service {
             if let Some(i) = self.more.iter().position(|f| f.token == token) {
                 return FUNDS + i;
             }
-            let has = self.db.balance(self.who, token);
-            let f = Fund { token, before: has, now: has };
+            // A balance that is not in the account's row is in a row of
+            // its own, if the account has any such, or is nothing.
+            let mut f = Fund { token, before: 0, now: 0, apart: false };
+            if self.apart {
+                let mut b = [0u8; 8];
+                f.apart = self.db.get(&balance_key(self.who, token), &mut b);
+                f.before = u64::from_le_bytes(b);
+                f.now = f.before;
+            }
             self.used += 1;
             if self.used <= FUNDS {
                 self.funds[self.used - 1] = f;
@@ -486,34 +501,42 @@ pub mod service {
             self.hold = false;
         }
 
-        /// The action is done: the page in hand, the turn and the counts,
-        /// and every balance that changed are written; the events held
-        /// back and `balanceChanged` are sent.
+        /// The action is done: the page in hand and the account's row
+        /// (the balances, the turn, the counts) are written if they
+        /// changed; the events held back and `balanceChanged` (once per
+        /// token, the final balance) are sent.
         fn done(mut self) {
             self.put_page();
-            let pages = self.counts.iter().filter(|n| **n != 0).count();
-            if pages >= 2 {
-                if self.stored != Some((self.turn, self.counts)) {
-                    let mut row = [0u8; ACCOUNT_ROW];
-                    row[0] = ACCOUNT_MARK | self.turn;
-                    row[1..].copy_from_slice(&self.counts);
-                    self.db.put(&account_key(self.who), &row);
-                }
-            } else if self.stored.is_some() {
-                self.db.remove(&account_key(self.who));
-            }
             self.tell_levels();
+            let mut a = Account { turn: self.turn, more: self.apart, counts: self.counts, ..Default::default() };
             for i in 0..self.used {
                 let f = *self.at(i);
                 if f.now != f.before {
+                    events::balance_changed(self.who, f.token, f.now);
+                }
+                if !f.apart && f.now != 0 && a.n < HELD {
+                    a.held[a.n] = (f.token, f.now);
+                    a.n += 1;
+                } else if f.apart || f.now != 0 {
+                    // A row of its own: one that was, or a ninth token's.
                     let key = balance_key(self.who, f.token);
                     if f.now == 0 {
                         self.db.remove(&key);
-                    } else {
+                    } else if f.now != f.before || !f.apart {
                         self.db.put(&key, &f.now.to_le_bytes());
+                        a.more = true;
                     }
-                    events::balance_changed(self.who, f.token, f.now);
                 }
+            }
+            let key = account_key(self.who);
+            if a.n != 0 || a.more || a.counts.iter().filter(|n| **n != 0).count() >= 2 {
+                if self.stored != Some(a) {
+                    let mut row = [0u8; ACCOUNT_MAX];
+                    let size = a.encode(&mut row);
+                    self.db.put(&key, &row[..size]);
+                }
+            } else if self.stored.is_some() {
+                self.db.remove(&key);
             }
         }
     }

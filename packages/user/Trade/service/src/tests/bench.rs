@@ -148,8 +148,29 @@ fn book(chain: Chain, orders: usize) -> World {
             Wrapper::push_from(&w.chain, a).deposit(t, RICH / 2).get().unwrap();
         }
     }
-    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let alice = w.accounts[0];
     Wrapper::push_from(&w.chain, alice).create(w.tokens[0], w.tokens[1], POOL_X, POOL_Y).get().unwrap();
+    // The makers of the book: accounts of their own, 250 orders each (an
+    // account has at most 256: Amendment 15).
+    let mut makers = Vec::new();
+    for i in 0..orders.div_ceil(250).max(2) {
+        let maker: AccountNumber = format!("maker{i}").parse().unwrap();
+        w.chain.new_account(maker).unwrap();
+        for t in w.tokens.clone() {
+            let own = Tokens::push_from(&w.chain, maker);
+            own.accept(t).get().unwrap();
+            own.setState(t, 1).get().unwrap();
+            let issuer = Tokens::push_from(&w.chain, w.issuer);
+            issuer.mint(t, 1_000_000_000_000u64.into(), memo()).get().unwrap();
+            issuer.transfer(t, Address::own(w.issuer), Address::own(maker), 1_000_000_000_000u64.into(), memo(), vec![], 0, 0).get().unwrap();
+            w.set_aside(maker, t, 1_000_000_000_000);
+            Wrapper::push_from(&w.chain, maker).deposit(t, 1_000_000_000_000).get().unwrap();
+        }
+        makers.push(maker);
+        if i % 20 == 19 {
+            w.chain.start_block();
+        }
+    }
     let levels = match orders {
         0..=10 => 5,
         11..=1000 => 50,
@@ -162,7 +183,7 @@ fn book(chain: Chain, orders: usize) -> World {
         for l in 0..levels {
             for side in 0..2u8 {
                 let p = near(POOL_X, POOL_Y, if side == 0 { -40 - l as i32 } else { 40 + l as i32 });
-                let maker = if (i + l) % 2 == 0 { alice } else { bob };
+                let maker = makers[n / 250];
                 Wrapper::push_from(&w.chain, maker).place(1, side, p.0, p.1, 100_000 + (i as u64 % 7) * 1000).get().unwrap();
                 n += 1;
                 if n % 200 == 0 {
@@ -1036,7 +1057,8 @@ fn pages_case(chain: Chain, n: usize, paying: bool, spread: bool) {
     }
     finish(&w);
     let rows = page_rows(&w, carol);
-    println!("BENCH pages | {name} | rows (page or 255, key, value) {rows:?} | counted {} ({} an order)", counted(&rows), counted(&rows) / n.max(1) as u64);
+    let of_pages: Vec<(u8, usize, usize)> = rows.iter().copied().filter(|r| r.0 != 255).collect();
+    println!("BENCH pages | {name} | rows (page, or 255 for the account's row with its balances; key; value) {rows:?} | the pages counted {} ({} an order)", counted(&of_pages), counted(&of_pages) / n.max(1) as u64);
     // Before every measured action: every order of the maker earns something.
     let feed = || {
         if paying {
@@ -1282,7 +1304,7 @@ fn bench_pages_storage(chain: psibase::Chain) -> Result<(), psibase::Error> {
                 }
             }
             finish(&w);
-            let rows = page_rows(&w, carol);
+            let rows: Vec<(u8, usize, usize)> = page_rows(&w, carol).into_iter().filter(|r| r.0 != 255).collect();
             let c = counted(&rows);
             let bytes: usize = rows.iter().map(|r| r.1 + r.2).sum();
             println!("BENCH pages storage | {} | {n:>3} orders | rows {} | key + value bytes {bytes} ({:.1} an order) | counted {c} ({:.1} an order)", if filled { "filled and paid" } else { "just placed   " }, rows.len(), bytes as f64 / n as f64, c as f64 / n as f64);

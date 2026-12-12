@@ -35,18 +35,17 @@ fn brief(w: &World) -> Vec<String> {
         .collect()
 }
 
-/// The rows of an account's pages: (page number or 255 for its row of
-/// turn and counts, the row's size).
+/// The rows of an account's pages: (page number, the row's size).
 fn page_rows(w: &World, a: AccountNumber) -> Vec<(u8, usize)> {
     let mut prefix = crate::store::SERVICE_KEY.to_vec();
     prefix.push(crate::store::PAGE);
     prefix.extend(a.value.to_be_bytes());
-    w.chain.database_rows(DbId::Service).into_iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, size)| (if k.len() == prefix.len() { 255 } else { k[prefix.len()] }, size)).collect()
+    w.chain.database_rows(DbId::Service).into_iter().filter(|(k, _)| k.starts_with(&prefix)).filter(|(k, _)| k.len() > prefix.len()).map(|(k, size)| (k[prefix.len()], size)).collect()
 }
 
 /// What storage counts for the account's pages.
 fn page_storage(w: &World, a: AccountNumber) -> u64 {
-    page_rows(w, a).iter().map(|(p, size)| psibase::storage_cost(if *p == 255 { 17 } else { 18 }, *size as u64)).sum()
+    page_rows(w, a).iter().map(|(_, size)| psibase::storage_cost(18, *size as u64)).sum()
 }
 
 /// Sets the account's stored balance of a token to `to` (by a withdrawal
@@ -126,10 +125,10 @@ fn pages_fill_lowest_first_and_cancel_all(chain: psibase::Chain) -> Result<(), p
         w.place(alice, 2, 1, px(2), 100_000).unwrap();
     }
     w.events();
-    assert_eq!(page_rows(&w, alice).len(), 1, "one page: one row, no row of turn and counts");
+    assert_eq!(page_rows(&w, alice).len(), 1, "32 orders: one row");
     let first_of_page_1 = step!(w, "the 33rd order", w.place(alice, 1, 1, px(2), 100_000).unwrap());
     assert_eq!(w.model.page_of(first_of_page_1), 1);
-    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [255, 0, 1]);
+    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1]);
     for _ in 0..37 {
         w.place(alice, 1, 1, px(2), 100_000).unwrap();
     }
@@ -186,12 +185,12 @@ fn pages_fill_lowest_first_and_cancel_all(chain: psibase::Chain) -> Result<(), p
     let pages = ids(&w, alice);
     assert_eq!([pages[0].len(), pages[1].len(), pages[2].len()], [0, 32, 6]);
     // Page 0 is deleted.
-    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [255, 1, 2]);
+    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
 
     // A new order goes to the hole at page 0, not to page 2, which has room too.
     let c = step!(w, "a place after the hole", w.place(alice, 1, 1, px(3), 100_000).unwrap());
     assert_eq!(w.model.page_of(c), 0);
-    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [255, 0, 1, 2]);
+    assert_eq!(page_rows(&w, alice).iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 2]);
     // (That place's minimum collect took the page at the turn.)
     assert_eq!(w.model.collected, [if turn == 0 { 1 } else { turn }]);
 
@@ -233,7 +232,7 @@ fn the_turn_and_the_collect_a_shortage_asks_for(chain: psibase::Chain) -> Result
     assert!(pages.iter().all(|p| p.len() == 32));
     w.audit("256 orders");
     let rows = page_rows(&w, alice);
-    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [255, 0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7]);
     println!("eight full pages of orders nothing has filled: rows {rows:?}, counted {}", page_storage(&w, alice));
     turn_to(&mut w, alice, t0, 5);
     fill(&mut w, bob, 1, px(2), 1_000_000);
@@ -275,7 +274,7 @@ fn the_turn_and_the_collect_a_shortage_asks_for(chain: psibase::Chain) -> Result
         // Only the collected page's row changed (and page 0's, by the cancel).
         let after = page_rows(&w, alice);
         for (old, new) in before.iter().zip(&after) {
-            assert!(old == new || old.0 as usize == p || old.0 == 255 || (i == 6 && old.0 == 0), "{what}: row {old:?} became {new:?}");
+            assert!(old == new || old.0 as usize == p || (i == 6 && old.0 == 0), "{what}: row {old:?} became {new:?}");
         }
         assert_eq!(w.model.turn[&alice.value], (p + 1) % 8);
     }
@@ -393,7 +392,7 @@ fn only_the_last_page_covers(chain: psibase::Chain) -> Result<(), psibase::Error
         assert_eq!(got.iter().filter(|e| e.starts_with(&format!("balance {t1} "))).count(), 1, "{what}");
         // Pages 0 to 6 had nothing to pay: their rows are as they were (and are not written).
         let after = page_rows(&w, alice);
-        assert_eq!(after[..8], rows[..8], "{what}");
+        assert_eq!(after[..7], rows[..7], "{what}");
     }
     w.audit_lists("the last page");
     Ok(())
@@ -824,5 +823,63 @@ fn the_queries_of_amendment_16(chain: psibase::Chain) -> Result<(), psibase::Err
     let reply = ask(&w.chain, Some(bob), &format!("query {{ me(user: \"{alice}\") {{ activity {{ nodes {{ kind }} }} }} }}"));
     assert!(reply["errors"][0]["message"].as_str().unwrap().contains("permission denied"), "{reply}");
     w.audit_lists("the queries of Amendment 16");
+    Ok(())
+}
+
+/// An account with more tokens than its row holds balances of (eight):
+/// the others are in rows of their own. Every action and every query is
+/// what it is for an account with few; `balances` pages by token.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn an_account_with_many_tokens(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 12, 2);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let t = w.tokens.clone();
+    w.audit("twelve tokens");
+    let read = |w: &World, size: usize| -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        let mut after = String::new();
+        loop {
+            let v = answer(&w.chain, Some(alice), &format!("query {{ me(user: \"{alice}\") {{ balances(first: {size}{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ token amount }} }} }} }}"));
+            let list = &v["me"]["balances"];
+            out.extend(list["nodes"].as_array().unwrap().iter().map(|n| (n["token"].as_u64().unwrap(), n["amount"].as_u64().unwrap())));
+            if list["pageInfo"]["hasNextPage"] != json!(true) {
+                return out;
+            }
+            assert_eq!(list["nodes"].as_array().unwrap().len(), size);
+            after = format!(", after: \"{}\"", list["pageInfo"]["endCursor"].as_str().unwrap());
+        }
+    };
+    let want = |w: &World| -> Vec<(u64, u64)> { w.model.balance.iter().filter(|((a, _), v)| *a == alice.value && **v != 0).map(|((_, t), v)| (*t as u64, *v)).collect() };
+    for size in [1, 5, 8, 11, 12, 100] {
+        assert_eq!(read(&w, size), want(&w), "by {size}");
+    }
+    // A market of two tokens that are in rows of their own; orders, a fill, a collect.
+    step!(w, "a market of the last two tokens", w.create(alice, t[10], t[11], X0, Y0).unwrap());
+    let ask = step!(w, "an ask", w.place(alice, 1, 1, px(2), 1_000_000).unwrap());
+    step!(w, "a buy by an account with many tokens", w.take(bob, 1, 0, 2_000_000, Some(px(2)), false).unwrap());
+    step!(w, "the maker's claim", w.claim(alice, ask).unwrap());
+    // Balances of the row brought to nothing (their places are free), one brought back,
+    // a token of a row of its own brought to nothing and back.
+    for i in [0usize, 3, 7, 9, 11] {
+        let has = w.model.bal(alice.value, t[i]);
+        step!(w, "a withdrawal of everything", w.withdraw(alice, t[i], has).unwrap());
+        assert_eq!(read(&w, 4), want(&w));
+    }
+    for i in [3usize, 11, 9, 0, 7] {
+        step!(w, "a deposit again", w.deposit(alice, t[i], 1_000 + i as u64).unwrap());
+        assert_eq!(read(&w, 5), want(&w));
+    }
+    step!(w, "one atom too much of a token of a row of its own", refused(w.withdraw(alice, t[9], 1_010), "insufficient balance"));
+    step!(w, "a market of the first and the tenth", w.create(alice, t[0], t[9], 1_000, 1_009).map(|_| ()).unwrap_err());
+    for i in 0..12 {
+        let has = w.model.bal(alice.value, t[i]);
+        if has > 0 {
+            step!(w, "everything out", w.withdraw(alice, t[i], has).unwrap());
+        }
+    }
+    assert!(read(&w, 3).is_empty());
+    step!(w, "a deposit into nothing", w.deposit(alice, t[5], 77).unwrap());
+    assert_eq!(read(&w, 3), [(t[5] as u64, 77)]);
+    w.audit_lists("many tokens");
     Ok(())
 }
