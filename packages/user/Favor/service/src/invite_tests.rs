@@ -194,6 +194,17 @@ impl World {
         let trace = self.push(vec![self.gift_invite_action(id, key)], &[]);
         assert!(trace.error.is_none(), "{:?}", trace.error_text());
     }
+    /// Every row of the two billed objective databases: its key and the
+    /// size of its value.
+    fn rows(&self) -> std::collections::BTreeMap<(u8, Vec<u8>), usize> {
+        let mut all = std::collections::BTreeMap::new();
+        for (tag, db) in [(0u8, DbId::Service), (1, DbId::Native)] {
+            for (key, value) in self.chain.database_rows(db) {
+                all.insert((tag, key), value);
+            }
+        }
+        all
+    }
     /// The action that uses an invite: an account with an owner and an
     /// active key, as a sign-up makes it.
     fn new_account_action(&self, account: AccountNumber, owner: &Key, active: &Key) -> Action {
@@ -314,9 +325,34 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
     // and an active key of its own choosing. The transaction is signed with
     // the invite's key alone and paid for by the invite's credential.
     let inviter_before = (w.balance(INVITER), w.fuel(INVITER));
+    let rows_before = w.rows();
     let created = w.push(vec![w.new_account_action(newcomer, &owner, &active)], &[&invite_key]);
     assert!(created.error.is_none(), "{:?}", created.error_text());
     println!("the creating transaction: {}", w.chain.trace_disk_usage(&created));
+    // WHAT THAT FIGURE IS MADE OF: every row that is there, gone or another
+    // size afterwards, each counted as the node counts it
+    // (`psibase::storage_cost`, gofractally/psibase#2509). `Invite::getGiftCost`
+    // takes its disk figure from here.
+    let rows_after = w.rows();
+    let cost = |key: &[u8], value: usize| psibase::storage_cost(key.len() as u64, value as u64);
+    let (mut added, mut removed) = (0u64, 0u64);
+    for ((db, key), value) in &rows_after {
+        let was = rows_before.get(&(*db, key.clone())).map_or(0, |old| cost(key, *old));
+        let is = cost(key, *value);
+        if is != was {
+            let head: String = key.iter().take(12).map(|byte| format!("{byte:02x}")).collect();
+            println!("  row db {db} key {} ({head}) value {value}: {was} -> {is}", key.len());
+            added += is.saturating_sub(was);
+            removed += was.saturating_sub(is);
+        }
+    }
+    for ((db, key), value) in &rows_before {
+        if !rows_after.contains_key(&(*db, key.clone())) {
+            println!("  row db {db} key {} value {value}: {} -> gone", key.len(), cost(key, *value));
+            removed += cost(key, *value);
+        }
+    }
+    println!("  rows: added {added}, removed {removed}");
     assert_eq!((w.balance(INVITER), w.fuel(INVITER)), inviter_before, "the inviter paid when it made the invite, not now");
     assert_eq!(w.deposit(), 0, "nothing of the fuel or the gift goes back");
     // The billing service knows who invited the account (the inviter's
