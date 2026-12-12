@@ -22,6 +22,16 @@
 #             target directory inside the sources
 # Then the first is built again: nothing may be compiled a second time.
 #
+# Last, the guard itself (it must not go silent):
+#   repro-nested                 rust/test_reproducible/nested: its build
+#                                script starts a cargo of its own for the
+#                                service target. Strict: the build fails and
+#                                shows why. Not strict: it passes and says
+#                                NOT REPRODUCIBLE, and says it again in a
+#                                build that compiles nothing.
+#   a cargo that fails on the crate cargo-psibase generates around a
+#   service: what it printed is shown.
+#
 # KEEP_WORK, if set, keeps the two trees and the logs of a run that passed
 # (a run that fails always keeps them).
 # PREVIOUS_WRAPPER, if set, is the wrapper configured for the second build
@@ -75,7 +85,9 @@ clean()
 {
     rm -rf "$work/a" "$work/a-target" "$work/a-second-tree" \
         "$work/previous-wrapper" "$work/previous-wrapper.log" \
-        "$work/first.log" "$work/second.log" "$work/again.log"
+        "$work/first.log" "$work/second.log" "$work/again.log" \
+        "$work/nested-strict.log" "$work/nested-1.log" "$work/nested-2.log" \
+        "$work/failing-cargo" "$work/failing-cargo.log"
 }
 clean
 
@@ -111,6 +123,7 @@ copy()
             (cd "$1/$dir" && tar -x -f -)
     done
     cp "$src/packages/user/Cargo.lock" "$1/rust/test_reproducible/service/Cargo.lock"
+    cp "$src/packages/user/Cargo.lock" "$1/rust/test_reproducible/nested/Cargo.lock"
 }
 
 # build <tree> <target directory> <log>: the three services, both
@@ -176,6 +189,73 @@ if grep -q "Compiling\|Creating" "$work/again.log"; then
     status=1
 else
     echo "a second build in one directory compiled nothing"
+fi
+
+# The guard. The service whose build script runs its own cargo, in the first
+# tree and its target directory (the crates it shares are built).
+nested()
+{
+    "$cargo_psibase" --psitest "$psitest" \
+        --manifest-path "$first/rust/test_reproducible/nested/Cargo.toml" \
+        --target-dir "$first_target" -p repro-nested build
+}
+expect()
+{
+    # expect <log> <text> <what it means>
+    if grep -q -e "$2" "$1"; then
+        echo "$3"
+    else
+        cat "$1"
+        echo "FAILED: not in the output: $2 ($3)" >&2
+        status=1
+    fi
+}
+unset CARGO_BUILD_RUSTC_WRAPPER
+export RUSTC_WRAPPER=
+if nested > "$work/nested-strict.log" 2>&1; then
+    echo "FAILED: strict, a build script's own cargo for the service target was let through" >&2
+    status=1
+else
+    expect "$work/nested-strict.log" "NOT REPRODUCIBLE: .repro-inner. .*is not in the table" \
+        "strict: a build script's own cargo fails, and the reason is shown"
+fi
+if (unset PSIBASE_RUSTC_WRAPPER_STRICT; nested > "$work/nested-1.log" 2>&1) &&
+   (unset PSIBASE_RUSTC_WRAPPER_STRICT; nested > "$work/nested-2.log" 2>&1); then
+    expect "$work/nested-1.log" "warning.*NOT REPRODUCIBLE: .repro-inner." \
+        "not strict: the build passes and says NOT REPRODUCIBLE"
+    if grep -q "Compiling\|Creating" "$work/nested-2.log"; then
+        cat "$work/nested-2.log"
+        echo "FAILED: the second build of repro-nested compiled again" >&2
+        status=1
+    else
+        expect "$work/nested-2.log" "warning.*NOT REPRODUCIBLE: .repro-inner." \
+            "not strict: a build that compiles nothing says it again"
+    fi
+else
+    cat "$work/nested-1.log" "$work/nested-2.log" 2>/dev/null || true
+    echo "FAILED: repro-nested does not build without the strict variable" >&2
+    status=1
+fi
+
+# A cargo that cannot build the crate generated around a service (the only
+# use cargo-psibase makes of `cargo rustc`), and says why on stderr.
+real_cargo=${CARGO:-cargo}
+cat > "$work/failing-cargo" <<END
+#!/bin/sh
+if [ "\$1" = rustc ]; then
+    echo "error: the reason only cargo's stderr has" >&2
+    exit 101
+fi
+exec "$real_cargo" "\$@"
+END
+chmod +x "$work/failing-cargo"
+rm -f "$first_target/wasm32-wasip1/release/repro-nested.wasm.from"
+if (unset PSIBASE_RUSTC_WRAPPER_STRICT; CARGO="$work/failing-cargo" nested > "$work/failing-cargo.log" 2>&1); then
+    echo "FAILED: a cargo that fails on the generated crate was not noticed" >&2
+    status=1
+else
+    expect "$work/failing-cargo.log" "the reason only cargo's stderr has" \
+        "a failure on the generated crate shows what cargo said"
 fi
 
 # Nothing is left behind when it passed; everything when it did not.
