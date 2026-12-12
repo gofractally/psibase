@@ -282,7 +282,9 @@ impl CodeState {
 /// at `folder` of its files becomes its app.
 ///
 /// For each code file the account does not run already: `authCode`, the
-/// account's consent to that code for itself or its sub-account. Where
+/// account's consent to that code for itself or its sub-account, under VM
+/// type 0 and the chain's default execution version (as `ipfs.deploy`
+/// sets it). Where
 /// the sub-account has no code yet, it is made first (owned by the
 /// account, by `accounts.preapproveAcc` and `auth-delegate.newAccount`;
 /// nothing if it exists), and the query service (`+1`) is
@@ -301,7 +303,8 @@ pub fn deploy_actions(account: AccountNumber, folder: &str, manifest: &AppManife
                 actions.push(reg_server(account, target));
             }
         }
-        actions.push(setcode::Wrapper::pack_from(account).authCode(target, file.hash));
+        // (VM type 0 and the chain's default version: what `ipfs.deploy` sets the code under.)
+        actions.push(setcode::Wrapper::pack_from(account).authCode(target, file.hash, 0, 0));
     }
     let files = manifest.code_files().into_iter().map(|(sub, name)| ipfs::CodeFile { sub, name }).collect();
     // (The folder itself becomes the account's `/site`.)
@@ -454,8 +457,8 @@ mod tests {
                 m("forum", "deploy")
             ]
         );
-        let consents: Vec<(AccountNumber, Digest)> = first.iter().filter(|action| action.method == method("authCode")).map(|action| psio::from_pssz(&action.rawData).unwrap()).collect();
-        assert_eq!(consents, vec![(app, [1; 32]), (account!("forum+1"), [2; 32]), (account!("forum+2"), [3; 32]), (account!("forum+255"), [4; 32])]);
+        let consents: Vec<(AccountNumber, Digest, u8, u8)> = first.iter().filter(|action| action.method == method("authCode")).map(|action| psio::from_pssz(&action.rawData).unwrap()).collect();
+        assert_eq!(consents, vec![(app, [1; 32], 0, 0), (account!("forum+1"), [2; 32], 0, 0), (account!("forum+2"), [3; 32], 0, 0), (account!("forum+255"), [4; 32], 0, 0)]);
         let (folder, code, site): (String, Vec<ipfs::CodeFile>, bool) = psio::from_pssz(&first.last().unwrap().rawData).unwrap();
         assert_eq!((folder.as_str(), site), ("/forum-1", true));
         assert_eq!(

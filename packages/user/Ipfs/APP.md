@@ -223,13 +223,15 @@ fetch and check it.
 ## The two actions
 
 ```
-setcode.authCode(service: AccountNumber, codeHash: Checksum256)
+setcode.authCode(service: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8)
 ipfs.deploy(folder: String, code: [CodeFile { sub: u8, name: String }], site: bool) -> [u8]
 ```
 
-**`setcode.authCode(service, codeHash)`** is an account's consent, for the
-rest of the transaction it is in, to ONE `setCode` of `service` by any
-sender, with code whose sha-256 is `codeHash`. The sender is `service`
+**`setcode.authCode(service, codeHash, vmType, vmVersion)`** is an account's
+consent, for the rest of the transaction it is in, to ONE `setCode` of
+`service` by any sender, with code whose sha-256 is `codeHash`, under
+exactly that VM type and execution version (the version as it is recorded:
+0 is the chain's default, here as in `setCode`). The sender is `service`
 itself or, for a numbered sub-account, its primary (`app` for `app+1`).
 The `setCode` that uses the consent removes it. Nothing is stored: it is
 held in the service's memory, which lives for one transaction (below).
@@ -244,7 +246,8 @@ held in the service's memory, which lives for one transaction (below).
    account already runs it, the file is skipped: nothing is read, copied or
    billed, and no consent is needed. Otherwise its bytes are read and
    `setcode.setCode(account, 0, 0, bytes)` is called, which uses the
-   consent the sender gave with `authCode` for exactly those bytes.
+   consent the sender gave with `authCode` for exactly those bytes, VM type
+   0 and version 0.
 3. With `site`: the folder itself becomes `/site` of the sender's files,
    as `setPath("/site", id)` does (nothing is copied: the same id under
    one more name). If it is the site already, nothing is written.
@@ -321,9 +324,9 @@ served, from any provider; only the state transitions are left to the
 producers' attestation. Two merkle events (through the `merkle` service,
 `packages/user/Merkle`) say what they are:
 
-| | emitter | key | value: 40 bytes, the account (u64 little-endian) then the hash | when |
+| | emitter | key | value: the account (u64 little-endian), the hash (32 bytes), and for code the VM type and version (a byte each): 42 and 40 bytes | when |
 |---|---|---|---|---|
-| code | `setcode` | the account, 8 bytes little-endian | `CodeSet { account: AccountNumber, codeHash: Checksum256 }` | every time the code an account runs changes: `setCode` (direct, or with `authCode` as `deploy` calls it) and `setCodeStaged`. `codeHash` all zeros: the code was removed |
+| code | `setcode` | the account, 8 bytes little-endian | `CodeSet { account: AccountNumber, codeHash: Checksum256, vmType: u8, vmVersion: u8 }` | every time the code an account runs changes: `setCode` (direct, or with `authCode` as `deploy` calls it) and `setCodeStaged`. `codeHash` all zeros: the code was removed |
 | site | `ipfs` | the account, 8 bytes little-endian | `SiteSet { account: AccountNumber, folder: Checksum256 }` | every time the folder `/site` of the account's files becomes another folder: `deploy`, `setPath`, `mkdir`, `mv`, `cp`, `unpin`, whether they name `/site`, something under it, or the whole files. `folder` all zeros: there is no `/site` folder |
 
 Both are kept 30 days (the most `merkle` keeps a proof). What does not

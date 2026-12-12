@@ -186,8 +186,15 @@ namespace SystemService
    // the list: the FIRST 48 BITS of the id of every transaction applied
    // with that expiration (`IncludedTrx::idBytes`, 6 bytes each), in
    // ascending order, with nothing between them and no count. So a
-   // transaction costs the chain's state 6 bytes until its second has
-   // passed, and a second costs one key and 16 bytes.
+   // transaction is 6 STORED bytes until its second has passed, and a
+   // second one key (19 bytes) and 16 bytes.
+   //
+   // WHAT THE NODE COUNTS is not that. A row is counted as 128 + max(key
+   // + value, 128) bytes, and a rewrite only by what the row grew
+   // (doc/consensus/storage-billing.md). So the first transaction of a
+   // second is counted 256 bytes; the next ones of that second 0, until
+   // key and value together pass 128 bytes (the 16th entry); from there 6
+   // each.
    //
    // (It was one row for each transaction, a key and a value of 92 bytes
    // together, removed 20 a block: a chain applying more than 20
@@ -201,8 +208,8 @@ namespace SystemService
    // THE SAME TRANSACTION ALWAYS GIVES THE SAME ENTRY, so a transaction is
    // never applied twice. Two DIFFERENT transactions of one second whose
    // ids begin with the same 48 bits are one entry: the second of them is
-   // refused as a duplicate, and its sender sends it again with another
-   // expiration (see `idBytes` for how often).
+   // refused with `duplicateText`, which says so, and its sender sends it
+   // again with another expiration (see `idBytes` for how often).
    //
    // REMOVAL is the block's start alone: every row whose second has passed
    // (see Transact::startBlock for its bound). Nothing is removed by a
@@ -231,6 +238,13 @@ namespace SystemService
 
       /// The most entries of one second
       static constexpr std::size_t maxIds = 65536;
+
+      /// The refusal of a transaction whose entry is there. It is what is
+      /// true of it: the entry is of this transaction applied before, or
+      /// (one time in 2^48) of another one of the same second.
+      static constexpr const char* duplicateText =
+          "duplicate transaction: one with this expiration and the same first 48 bits of its id "
+          "was already applied";
 
       static Entry entry(const psibase::Checksum256& id)
       {

@@ -1264,7 +1264,7 @@ namespace SystemService
       {
          // (Refused before anything of it runs. See IncludedTrx.)
          auto second = includedTable.getIndex<0>().get(tapos.expiration);
-         check(!second || !second->contains(id), "duplicate transaction");
+         check(!second || !second->contains(id), IncludedTrx::duplicateText);
          check(!second || second->ids.size() < IncludedTrx::maxIds,
                "too many transactions expire in this second: send it with another expiration");
       }
@@ -1334,7 +1334,7 @@ namespace SystemService
          // row as it is now: read again, after the actions.)
          auto second = includedTable.getIndex<0>().get(tapos.expiration)
                            .value_or(IncludedTrx{tapos.expiration, {}});
-         check(second.insert(id), "duplicate transaction");
+         check(second.insert(id), IncludedTrx::duplicateText);
          includedTable.put(second);
       }
 

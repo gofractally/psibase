@@ -125,7 +125,7 @@ fn code_files() -> Vec<CodeFile> {
 }
 
 fn auth(who: AccountNumber, account: AccountNumber, code: &[u8]) -> Action {
-    setcode::Wrapper::pack_from(who).authCode(account, core::sha256(code))
+    setcode::Wrapper::pack_from(who).authCode(account, core::sha256(code), 0, 0)
 }
 
 fn deploy(who: AccountNumber, folder: &str, site: bool) -> Action {
@@ -146,9 +146,9 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// The values of the merkle events `emitter` emitted under the key of
 /// `account` (its 8 bytes, little-endian), oldest first, as the merkle
-/// service gives them to anyone: each is 40 bytes, the account and a hash.
-/// The hashes.
-fn proven(chain: &Chain, emitter: &str, account: AccountNumber) -> Vec<[u8; 32]> {
+/// service gives them to anyone: each begins with the account (8 bytes).
+/// What follows the account in each.
+fn proven(chain: &Chain, emitter: &str, account: AccountNumber) -> Vec<Vec<u8>> {
     let key = core::hex(&account.value.to_le_bytes());
     let names: serde_json::Value = chain.graphql(account!("merkle"), &format!("query {{ events(emitter: \"{emitter}\", key: \"{key}\") {{ block event }} }}")).unwrap();
     let mut out = Vec::new();
@@ -158,21 +158,34 @@ fn proven(chain: &Chain, emitter: &str, account: AccountNumber) -> Vec<[u8; 32]>
         let seen = all["data"]["blockEvents"].as_array().unwrap().iter().find(|seen| seen["event"].as_u64() == Some(event)).expect("the event is in its block");
         assert_eq!((seen["emitter"].as_str().unwrap(), seen["key"].as_str().unwrap()), (emitter, key.as_str()));
         let value = unhex(seen["value"].as_str().unwrap());
-        assert_eq!(value.len(), 40, "the account, then the hash");
         assert_eq!(value[..8], account.value.to_le_bytes(), "the value names the account too");
-        out.push(value[8..].try_into().unwrap());
+        out.push(value[8..].to_vec());
     }
     out
 }
 
-/// The code hashes proven for an account, oldest first.
-fn code_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
+/// What was proven of an account's code, oldest first: each `CodeSet` is
+/// 42 bytes, the account, the hash, the VM type and the version. The
+/// hash, the type and the version.
+fn code_set_events(chain: &Chain, account: AccountNumber) -> Vec<([u8; 32], u8, u8)> {
     proven(chain, "setcode", account)
+        .into_iter()
+        .map(|rest| {
+            assert_eq!(rest.len(), 34, "the account, the hash, the VM type, the version");
+            (rest[..32].try_into().unwrap(), rest[32], rest[33])
+        })
+        .collect()
 }
 
-/// The site folders proven for an account, oldest first.
+/// The code hashes proven for an account, oldest first.
+fn code_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
+    code_set_events(chain, account).into_iter().map(|(hash, _, _)| hash).collect()
+}
+
+/// The site folders proven for an account, oldest first: each value is 40
+/// bytes, the account and the folder.
 fn site_events(chain: &Chain, account: AccountNumber) -> Vec<[u8; 32]> {
-    proven(chain, "ipfs", account)
+    proven(chain, "ipfs", account).into_iter().map(|rest| rest.as_slice().try_into().expect("the account, then the folder")).collect()
 }
 
 fn site_now(chain: &Chain, account: AccountNumber) -> [u8; 32] {
@@ -307,20 +320,20 @@ fn only_the_account_or_the_primary_of_a_sub_account_consents_to_its_code(chain: 
 
     let not_yours = "only the account itself, or the primary account of a sub-account";
     // bob consents for alice, and for alice's sub-account: refused.
-    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(alice, core::sha256(&service1)));
+    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(alice, core::sha256(&service1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, core::sha256(&query1)));
+    let fault = refused(setcode::Wrapper::push_from(&chain, bob).authCode(query, core::sha256(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // alice consents for bob's sub-account, and for bob: refused.
-    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob.with_subaccount(Subaccount(1)), core::sha256(&query1)));
+    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob.with_subaccount(Subaccount(1)), core::sha256(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
-    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, core::sha256(&query1)));
+    let fault = refused(setcode::Wrapper::push_from(&chain, alice).authCode(bob, core::sha256(&query1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // A sub-account does not consent for its primary.
-    let fault = refused(setcode::Wrapper::push_from(&chain, query).authCode(alice, core::sha256(&service1)));
+    let fault = refused(setcode::Wrapper::push_from(&chain, query).authCode(alice, core::sha256(&service1), 0, 0));
     assert!(fault.contains(not_yours), "{fault}");
     // No code is no code to consent to.
-    assert!(refused(setcode::Wrapper::push_from(&chain, alice).authCode(alice, [0u8; 32])).contains("names the hash"));
+    assert!(refused(setcode::Wrapper::push_from(&chain, alice).authCode(alice, [0u8; 32], 0, 0)).contains("names the hash"));
 
     // bob's own consent does not let alice's folder be deployed onto alice by bob's transaction either:
     // deploy works on the SENDER's files and accounts.
@@ -372,7 +385,7 @@ fn code_that_did_not_change_is_skipped_a_release_of_pages_sets_no_code_and_an_ea
     let fault = transact(&chain, vec![deploy(alice, "/v3", true)]).expect("the service changed");
     assert!(fault.contains("authorised this code"), "{fault}");
     assert_eq!(front_page(&chain, APP), "<p>pages 2</p>", "pages and code change together or not at all");
-    let trace = setcode::Wrapper::push_from(&chain, alice).authCode(alice, core::sha256(&service3));
+    let trace = setcode::Wrapper::push_from(&chain, alice).authCode(alice, core::sha256(&service3), 0, 0);
     assert!(trace.trace.error_text().is_none());
     sent(&chain, vec![auth(alice, alice, &service3), deploy(alice, "/v3", true)]);
     assert_eq!((code_of(&chain, alice), code_of(&chain, query)), (Some(core::sha256(&service3)), query_code));
@@ -649,5 +662,68 @@ fn a_direct_set_code_and_every_way_a_site_changes_are_proven_and_told_too(chain:
     assert_eq!(site_events(&chain, alice), vec![first.digest, second, [0u8; 32], second, [0u8; 32], third]);
     assert_eq!(ui_events(&chain).1, vec![(alice, [0u8; 32]), (alice, second), (alice, [0u8; 32]), (alice, third)]);
     assert_eq!(site_events(&chain, bob), Vec::<[u8; 32]>::new());
+    Ok(())
+}
+
+/// `who`'s consent to `code` for `account`, under that VM type and version.
+fn auth_as(who: AccountNumber, account: AccountNumber, code: &[u8], vm_type: u8, vm_version: u8) -> Action {
+    setcode::Wrapper::pack_from(who).authCode(account, core::sha256(code), vm_type, vm_version)
+}
+
+fn set_code(who: AccountNumber, account: AccountNumber, code: &[u8], vm_type: u8, vm_version: u8) -> Action {
+    setcode::Wrapper::pack_from(who).setCode(account, vm_type, vm_version, code.to_vec().into())
+}
+
+/// A CONSENT IS FOR THE CODE AND FOR WHAT IT RUNS UNDER (gofractally/psibase#2482):
+/// the VM type and the execution version, the version as the code row
+/// records it (0 is the chain's default, in the consent as in `setCode`).
+#[psibase::test_case(packages("Ipfs", "SetCode"))]
+fn a_consent_names_the_vm_type_and_version_and_the_event_of_a_change_of_code_carries_them(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _, bob) = app_accounts(&chain);
+    let wasm = app_wasm();
+    let (one, two, three, four) = (build(&wasm, b"one", 0), build(&wasm, b"two", 0), build(&wasm, b"three", 0), build(&wasm, b"four", 0));
+    let default = setcode::Wrapper::push_from(&chain, alice).defaultVmVersion().get()?;
+    assert_eq!(default, 1, "this chain's default execution version");
+    let not_this = "with this vmType and vmVersion";
+
+    // BOB SETS ALICE'S CODE WITH HER CONSENT. 0 and 0: both are the default.
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &one, 0, 0), set_code(bob, alice, &one, 0, 0)]), None);
+    assert_eq!(code_of(&chain, alice), Some(core::sha256(&one)));
+    // 0 in the consent and the default by its number in setCode (and the other way round): the same version.
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &two, 0, 0), set_code(bob, alice, &two, 0, default)]), None);
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &three, 0, default), set_code(bob, alice, &three, 0, 0)]), None);
+    chain.finish_block();
+    // THE EVENT CARRIES THE TYPE AND THE VERSION AS RECORDED: the default's number, not 0.
+    assert_eq!(code_set_events(&chain, alice), vec![(core::sha256(&one), 0, default), (core::sha256(&two), 0, default), (core::sha256(&three), 0, default)]);
+
+    // A CONSENT IN ONE TRANSACTION IS NOT THERE IN THE NEXT: bob's setCode alone is refused.
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &four, 0, 0)]), None);
+    let fault = transact(&chain, vec![set_code(bob, alice, &four, 0, 0)]).expect("the consent was another transaction's");
+    assert!(fault.contains(not_this), "{fault}");
+    chain.finish_block();
+    let fault = transact(&chain, vec![set_code(bob, alice, &four, 0, 0)]).expect("and it is not there in a later block");
+    assert!(fault.contains(not_this), "{fault}");
+
+    // A type or version the chain does not have cannot be consented to.
+    let fault = transact(&chain, vec![auth_as(alice, alice, &four, 1, 0)]).expect("there is one VM type");
+    assert!(fault.contains("unsupported type or version"), "{fault}");
+    let fault = transact(&chain, vec![auth_as(alice, alice, &four, 0, default + 1)]).expect("no such version");
+    assert!(fault.contains("unsupported type or version"), "{fault}");
+
+    // ANOTHER VERSION THAN THE CONSENT NAMES IS REFUSED. The chain's default becomes 0, so 0 and 1 are two versions.
+    setcode::Wrapper::push_from(&chain, setcode::SERVICE).setDefaultVmVersion(0).get()?;
+    let fault = transact(&chain, vec![auth_as(alice, alice, &four, 0, 0), set_code(bob, alice, &four, 0, 1)]).expect("the consent is for version 0");
+    assert!(fault.contains(not_this), "{fault}");
+    let fault = transact(&chain, vec![auth_as(alice, alice, &four, 0, 1), set_code(bob, alice, &four, 0, 0)]).expect("the consent is for version 1");
+    assert!(fault.contains(not_this), "{fault}");
+    assert_eq!(code_of(&chain, alice), Some(core::sha256(&three)), "nothing was set");
+    // The version it names: set, and the event says which.
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &four, 0, 1), set_code(bob, alice, &four, 0, 1)]), None);
+    chain.finish_block();
+    assert_eq!(code_set_events(&chain, alice).last(), Some(&(core::sha256(&four), 0, 1)));
+    // The same code under the other version is a change of code: a consent for it, and its own event.
+    assert_eq!(transact(&chain, vec![auth_as(alice, alice, &four, 0, 0), set_code(bob, alice, &four, 0, 0)]), None);
+    chain.finish_block();
+    assert_eq!(code_set_events(&chain, alice).last(), Some(&(core::sha256(&four), 0, 0)));
     Ok(())
 }
