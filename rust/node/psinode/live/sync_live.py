@@ -1367,6 +1367,17 @@ class Live(cc.Capture):
                those blocks is timing (report: `status_row_sizes`); the
                rows themselves are objective state, which the C++
                followers of the Rust producer hold byte for byte.
+            6. `vserver::finishtx`: the first figure of its `system`
+               argument, the bytes the system stored for the
+               transaction. Transact records a transaction in the row
+               of its expiration second, and a row is billed
+               `storageRowOverhead + max(key + value, storageMinObject)`
+               (128 + 128): so the figure is 256 for the first
+               transaction of a second, 0 while the row is under the
+               128-byte floor, 3 for the one that crosses it and 6 for
+               each after. How many transactions share a second is the
+               pace of the pushes (48 at once against one at a time),
+               not the node. The rest of the argument is compared.
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1386,6 +1397,9 @@ class Live(cc.Capture):
                 masked['cpu time'] = masked.get('cpu time', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
+            if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 32:
+                action['rawData'] = action['rawData'][:16] + '<bytes the system stored>' + action['rawData'][32:]
+                masked['finishtx system bytes'] = masked.get('finishtx system bytes', 0) + 1
             if method == 'kvnotify' and isinstance(action.get('rawData'), str) and action['rawData'][18:34] == '0200000003000000':
                 sizes.append(int.from_bytes(bytes.fromhex(action['rawData'][-8:]), 'little'))
                 action['rawData'] = action['rawData'][:-16] + '<size of the status row>'
