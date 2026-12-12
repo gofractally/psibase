@@ -1,0 +1,8 @@
+{
+    "name": "Escrow",
+    "summary": "A buyer's payment held for a seller until released, refunded or settled.",
+    "category": "money",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Escrow"
+    }
+}
