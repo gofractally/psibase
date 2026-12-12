@@ -2218,7 +2218,7 @@ endfunction()
 
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
-    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
+    Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
     Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
