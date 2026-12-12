@@ -339,10 +339,8 @@ pub const ACCOUNT_MARK: u8 = 0x80;
 pub const HELD: usize = 8;
 pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES + PAGES * 8;
 
-/// THE ACCOUNT'S ROW, which sorts before its pages, so that ONE lookup
-/// ("the first row of the account") gives an action its sender's
-/// balances, its turn and which pages it has; or, for an account with no
-/// such row, its one page; or nothing.
+/// THE ACCOUNT'S ROW: ONE lookup gives an action its sender's balances,
+/// its turn and which pages it has (no row: no balance and no order).
 ///
 /// ```text
 /// byte 0: 0x80 | 0x40 if the account has BAL rows | the turn (3 bits)
@@ -357,13 +355,10 @@ pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES + PAGES * 8;
 /// order (ids only grow, and a page is filled in order): the pages whose
 /// highest id is below the order's are not read.
 ///
-/// The row exists while the account has a balance in it, a BAL row, or
-/// two or more pages. (With one page and no row the turn is not kept:
-/// the next page is that page whatever the turn; and the turn is in
-/// memory, right, from that page's collect on, which every action that
-/// can make a second page begins with.) Balances are here because every
-/// action reads and writes its sender's: a take reads this row where it
-/// read two balance rows and looked for a page, and writes it once.
+/// The row exists while the account has a balance or an order. It is
+/// read by its key (a point lookup); a page by its own. Balances are
+/// here because every action reads and writes its sender's: a take reads
+/// this row where it read two balance rows, and writes it once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Account {
     pub turn: u8,
@@ -376,18 +371,15 @@ pub struct Account {
 }
 
 impl Account {
-    /// The row, which may have lost trailing zero bytes.
-    pub fn decode(stored: &[u8]) -> Account {
-        let mut row = [0u8; ACCOUNT_MAX];
-        let size = stored.len().min(ACCOUNT_MAX);
-        row[..size].copy_from_slice(&stored[..size]);
+    /// The row, read into zeros (it is stored without its trailing zero bytes).
+    pub fn decode(row: &[u8; ACCOUNT_MAX]) -> Account {
         let mut a = Account { turn: row[0] & 7, more: row[0] & 0x40 != 0, n: (row[1] as usize).min(HELD), ..Default::default() };
         for i in 0..a.n {
-            a.held[i] = (rd32(&row, 2 + i * 12), rd64(&row, 6 + i * 12));
+            a.held[i] = (rd32(row, 2 + i * 12), rd64(row, 6 + i * 12));
         }
         a.counts.copy_from_slice(&row[2 + a.n * 12..10 + a.n * 12]);
         for p in 0..PAGES {
-            a.highest[p] = rd64(&row, 10 + a.n * 12 + p * 8);
+            a.highest[p] = rd64(row, 10 + a.n * 12 + p * 8);
         }
         a
     }
@@ -424,17 +416,34 @@ impl Account {
 ///
 /// An order just placed on a level nothing has filled is 11 to 14 bytes
 /// (5 + id 2..4 + market 1 + shares 3..4); the most is 61.
+///
+/// In memory only the first `n` places are written (a page in hand
+/// costs an action nothing until it is read into).
 #[derive(Clone, Copy)]
 pub struct Page {
     pub number: u8,
     pub n: usize,
-    pub ids: [u64; PAGE_ORDERS],
-    pub orders: [Order; PAGE_ORDERS],
+    ids: [core::mem::MaybeUninit<u64>; PAGE_ORDERS],
+    orders: [core::mem::MaybeUninit<Order>; PAGE_ORDERS],
 }
 
 impl Page {
     pub fn empty(number: u8) -> Page {
-        Page { number, n: 0, ids: [0; PAGE_ORDERS], orders: [Order { owner: 0, market: 0, side: 0, x: 0, m: 0, g: 0, taken: 0, s: 0, acc0: 0 }; PAGE_ORDERS] }
+        Page { number, n: 0, ids: [core::mem::MaybeUninit::uninit(); PAGE_ORDERS], orders: [core::mem::MaybeUninit::uninit(); PAGE_ORDERS] }
+    }
+    /// The id and the order at a place below `n`.
+    pub fn id(&self, at: usize) -> u64 {
+        assert!(at < self.n);
+        unsafe { self.ids[at].assume_init() }
+    }
+    pub fn order(&self, at: usize) -> Order {
+        assert!(at < self.n);
+        unsafe { self.orders[at].assume_init() }
+    }
+    /// Writes a place: one below `n`, or the next (the caller counts it).
+    pub fn set(&mut self, at: usize, id: u64, o: &Order) {
+        self.ids[at].write(id);
+        self.orders[at].write(*o);
     }
 
     /// The page of a row; every order is `owner`'s.
@@ -458,8 +467,7 @@ impl Page {
             let s = take((h0 & 15) + 1, &mut at);
             let taken = take(h0 >> 4, &mut at) as u64;
             let acc0 = take(h1 & 31, &mut at);
-            page.ids[page.n] = id;
-            page.orders[page.n] = Order { owner, market, side: h2 >> 5 & 1, x, m, g, taken, s, acc0 };
+            page.set(page.n, id, &Order { owner, market, side: h2 >> 5 & 1, x, m, g, taken, s, acc0 });
             page.n += 1;
         }
         page
@@ -474,7 +482,7 @@ impl Page {
             *at += len;
         };
         for i in 0..self.n {
-            let (id, o) = (self.ids[i], &self.orders[i]);
+            let (id, o) = (self.id(i), &self.order(i));
             let (ws, wt, wa, wg) = (width(o.s).max(1), width(o.taken as u128), width(o.acc0), width(o.g as u128));
             let (wi, wm) = (width(id as u128).max(1), width(o.market as u128).max(1));
             let head = [
@@ -497,7 +505,7 @@ impl Page {
 
     /// Where an order is in the page.
     pub fn find(&self, id: u64) -> Option<usize> {
-        self.ids[..self.n].iter().position(|have| *have == id)
+        (0..self.n).find(|at| self.id(*at) == id)
     }
 
     /// Takes the order at `at` out; the later ones move down.
@@ -642,6 +650,21 @@ impl Db {
         self.get(&share_key(account, market), &mut b);
         u64::from_le_bytes(b)
     }
+    /// The account's row, if it has one.
+    pub fn account(&self, account: u64) -> Option<Account> {
+        let mut row = [0u8; ACCOUNT_MAX];
+        self.get(&account_key(account), &mut row).then(|| Account::decode(&row))
+    }
+
+    /// A page of an account's orders (one that exists).
+    pub fn page(&self, account: u64, number: u8) -> Option<Page> {
+        let mut row = core::mem::MaybeUninit::<[u8; PAGE_MAX]>::uninit();
+        // (Only the bytes the read filled are looked at.)
+        let row = unsafe { &mut *row.as_mut_ptr() };
+        let size = self.read(&page_key(account, number), row)?;
+        Some(Page::decode(account, &row[..size]))
+    }
+
     /// Reads a row as it is stored: its size, the first `out.len()`
     /// bytes of it in `out` (what follows them in `out` is not touched).
     pub fn read(&self, key: &Key, out: &mut [u8]) -> Option<usize> {

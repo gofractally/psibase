@@ -379,13 +379,13 @@ has the same reading, written apart from the service):
     a market that does not exist with a bad side is now `bad side` (was `no market`); likewise
     `bad price`, `order too small` (amount under MIN_ORDER), take's `bad side`, `zero amount`,
     `bad price`, join's `zero amount` now come before `no market`. Built so.
-16. STORAGE ONLY (not behaviour): the Rust build keeps the turn in a row only while the account
-    has two or more pages. With one page the next page is that page whatever the turn; with
-    none there is none; and a second page can only be made by a `place` or a take's rest, whose
-    action began by collecting the one page P, so the turn is P + 1 when it is first needed
-    (Note 3 (69)'s case: page 0 full and collected, a place makes page 1, the turn written is
-    1). No sequence of actions tells this from a turn kept always; the oracle keeps it always
-    and is compared after every action.
+16. STORAGE ONLY (not behaviour): the turn is in the account's row, beside its balances and
+    its pages' counts, and is kept for as long as the account has a balance or an order. An
+    account left with neither has no row and begins again at turn 0. No sequence of actions
+    tells this from a turn kept for ever: such an account's next order is alone in its one
+    page, which is its next page whatever the turn, and the collect of that page (the
+    minimum of the account's next action) sets the turn to that page plus one, as it would
+    have from any turn. The oracle keeps the turn for ever and is compared after every action.
 
 ## Amendment 16 (queries)
 

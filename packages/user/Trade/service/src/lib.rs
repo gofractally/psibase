@@ -137,10 +137,9 @@ pub mod service {
     /// once per token with its final figure.
     ///
     /// THE ROWS. A page is one row (`store::Page`). The account's row
-    /// (`store::Account`) sorts before its pages and holds its balances,
-    /// its turn and how many orders each page has: one lookup ("the
-    /// first row of the account") reads it, or else the account's one
-    /// page, or finds that the account has neither balance nor order.
+    /// (`store::Account`) holds its balances, its turn and how many
+    /// orders each page has: one lookup reads it, or finds that the
+    /// account has neither balance nor order.
     struct Me<'a> {
         db: &'a Db,
         who: u64,
@@ -180,7 +179,7 @@ pub mod service {
     }
 
     impl<'a> Me<'a> {
-        /// One lookup: the account's row of turn and counts, or its one page, or nothing.
+        /// One lookup: the account's row, or nothing.
         fn new(db: &'a Db, who: u64) -> Me<'a> {
             let mut me = Me {
                 db,
@@ -205,25 +204,16 @@ pub mod service {
                 tokens: [(0, 0, 0); 4],
                 market: None,
             };
-            let mut row = [0u8; PAGE_MAX];
-            let first = account_key(who);
-            if let Some(size) = db.read_first(&first, first.len, &mut row) {
-                if row[0] & ACCOUNT_MARK != 0 {
-                    let a = Account::decode(&row[..size]);
-                    me.turn = a.turn;
-                    me.counts = a.counts;
-                    me.highest = a.highest;
-                    me.apart = a.more;
-                    for i in 0..a.n {
-                        me.funds[i] = Fund { token: a.held[i].0, before: a.held[i].1, now: a.held[i].1, apart: false };
-                    }
-                    me.used = a.n;
-                    me.stored = Some(a);
-                } else {
-                    me.page = Page::decode(who, &row[..size]);
-                    me.have = true;
-                    me.counts[me.page.number as usize] = me.page.n as u8;
+            if let Some(a) = db.account(who) {
+                me.turn = a.turn;
+                me.counts = a.counts;
+                me.highest = a.highest;
+                me.apart = a.more;
+                for i in 0..a.n {
+                    me.funds[i] = Fund { token: a.held[i].0, before: a.held[i].1, now: a.held[i].1, apart: false };
                 }
+                me.used = a.n;
+                me.stored = Some(a);
             }
             me
         }
@@ -231,15 +221,17 @@ pub mod service {
         /// Writes the page in hand if it changed; an empty page is deleted.
         fn put_page(&mut self) {
             if self.have {
-                self.highest[self.page.number as usize] = if self.page.n == 0 { 0 } else { self.page.ids[self.page.n - 1] };
+                self.highest[self.page.number as usize] = if self.page.n == 0 { 0 } else { self.page.id(self.page.n - 1) };
             }
             if self.have && self.dirty {
                 let key = page_key(self.who, self.page.number);
                 if self.page.n == 0 {
                     self.db.remove(&key);
                 } else {
-                    let mut row = [0u8; PAGE_MAX];
-                    let size = self.page.encode(&mut row);
+                    let mut row = core::mem::MaybeUninit::<[u8; PAGE_MAX]>::uninit();
+                    // (Only the bytes the page wrote are given.)
+                    let row = unsafe { &mut *row.as_mut_ptr() };
+                    let size = self.page.encode(row);
                     self.db.put_whole(&key, &row[..size]);
                 }
             }
@@ -255,9 +247,8 @@ pub mod service {
             if self.counts[p as usize] == 0 {
                 self.page = Page::empty(p);
             } else {
-                let mut row = [0u8; PAGE_MAX];
-                let Some(size) = self.db.read(&page_key(self.who, p), &mut row) else { fail("page") };
-                self.page = Page::decode(self.who, &row[..size]);
+                let Some(page) = self.db.page(self.who, p) else { fail("page") };
+                self.page = page;
             }
             self.have = true;
         }
@@ -313,19 +304,21 @@ pub mod service {
             self.collected |= 1 << p;
             self.turn = (p + 1) % PAGES as u8;
             let db = self.db;
-            let mut levels = [(0u32, 0u32, None::<Level>); PAGE_ORDERS];
+            let mut levels = [core::mem::MaybeUninit::<(u32, u32, Option<Level>)>::uninit(); PAGE_ORDERS];
             let mut known = 0;
             let mut kept = 0;
             let mut changed = false;
             for i in 0..self.page.n {
-                let (id, mut o) = (self.page.ids[i], self.page.orders[i]);
+                let (id, mut o) = (self.page.id(i), self.page.order(i));
                 let price = o.price();
                 let tag = (o.side as u32) << 24 | price.rank();
-                let open = match levels[..known].iter().find(|l| l.0 == o.market && l.1 == tag) {
+                // (The first `known` are written.)
+                let seen = levels[..known].iter().map(|l| unsafe { l.assume_init_ref() }).find(|l| l.0 == o.market && l.1 == tag);
+                let open = match seen {
                     Some(l) => l.2,
                     None => {
                         let l = db.book(o.market, o.side, price);
-                        levels[known] = (o.market, tag, l);
+                        levels[known].write((o.market, tag, l));
                         known += 1;
                         l
                     }
@@ -361,8 +354,7 @@ pub mod service {
                     self.paid = (add(self.paid.0, paid.0), add(self.paid.1, paid.1));
                 }
                 if stays {
-                    self.page.ids[kept] = id;
-                    self.page.orders[kept] = o;
+                    self.page.set(kept, id, &o);
                     kept += 1;
                 }
             }
@@ -446,8 +438,7 @@ pub mod service {
         fn insert(&mut self, id: u64, o: &Order) {
             let Some(p) = self.counts.iter().position(|n| (*n as usize) < PAGE_ORDERS) else { fail(TOO_MANY) };
             self.load(p as u8);
-            self.page.ids[self.page.n] = id;
-            self.page.orders[self.page.n] = *o;
+            self.page.set(self.page.n, id, o);
             self.page.n += 1;
             self.counts[p] += 1;
             self.dirty = true;
@@ -525,6 +516,7 @@ pub mod service {
         fn done(mut self) {
             self.put_page();
             self.tell_levels();
+            // (The highest ids are of use, and kept, with two or more pages.)
             let pages = self.counts.iter().filter(|n| **n != 0).count();
             let highest = if pages >= 2 { self.highest } else { [0; PAGES] };
             let mut a = Account { turn: self.turn, more: self.apart, counts: self.counts, highest, ..Default::default() };
@@ -548,7 +540,7 @@ pub mod service {
                 }
             }
             let key = account_key(self.who);
-            if a.n != 0 || a.more || pages >= 2 {
+            if a.n != 0 || a.more || pages != 0 {
                 if self.stored != Some(a) {
                     let mut row = [0u8; ACCOUNT_MAX];
                     let size = a.encode(&mut row);
@@ -894,7 +886,7 @@ pub mod service {
     /// and it leaves its page. (base, quote) paid.
     fn cancel_at(me: &mut Me, at: usize) -> (u64, u64) {
         let db = me.db;
-        let (id, mut o) = (me.page.ids[at], me.page.orders[at]);
+        let (id, mut o) = (me.page.id(at), me.page.order(at));
         let mut m = me.market_row(o.market);
         let p = o.price();
         let (left, earned) = match db.book(o.market, o.side, p) {
@@ -955,7 +947,7 @@ pub mod service {
             Some(market) => (market, (0, 0)),
             None => {
                 let Some(at) = me.find(order) else { fail("no order") };
-                (me.page.orders[at].market, cancel_at(&mut me, at))
+                (me.page.order(at).market, cancel_at(&mut me, at))
             }
         };
         let paid = (add(me.paid.0, own.0), add(me.paid.1, own.1));
@@ -977,7 +969,7 @@ pub mod service {
             Some(market) => market,
             None => {
                 let Some(at) = me.find(order) else { fail("no order") };
-                let market = me.page.orders[at].market;
+                let market = me.page.order(at).market;
                 let p = me.page.number;
                 if me.collected & 1 << p == 0 {
                     me.collect(p);
@@ -1012,7 +1004,7 @@ pub mod service {
             me.load(p);
             let mut at = 0;
             while at < me.page.n {
-                let (id, of) = (me.page.ids[at], me.page.orders[at].market);
+                let (id, of) = (me.page.id(at), me.page.order(at).market);
                 if market != 0 && of != market {
                     at += 1;
                     continue;

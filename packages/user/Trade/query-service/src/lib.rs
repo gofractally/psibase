@@ -369,16 +369,11 @@ mod service {
             }
             // Up to eight balances are in the account's row; the others
             // (an account with more tokens) in rows of their own, by token.
-            let mut row = [0u8; PAGE_MAX];
-            let first_key = account_key(self.user);
             let mut all: Vec<(u32, u64)> = Vec::new();
             let mut apart = false;
-            if let Some(size) = db.read_first(&first_key, first_key.len, &mut row) {
-                if row[0] & ACCOUNT_MARK != 0 {
-                    let a = Account::decode(&row[..size]);
-                    apart = a.more;
-                    all.extend(a.held[..a.n].iter().filter(|h| from.is_none_or(|f| h.0 > f)));
-                }
+            if let Some(a) = db.account(self.user) {
+                apart = a.more;
+                all.extend(a.held[..a.n].iter().filter(|h| from.is_none_or(|f| h.0 > f)));
             }
             if apart {
                 let prefix = Key::new(BAL).u64(self.user);
@@ -426,26 +421,17 @@ mod service {
                 }
                 from = place(tail[0], u64::from_be_bytes(tail[id..].try_into().unwrap()));
             }
-            // The account's first row: its turn and counts, or its one page.
-            let mut row = [0u8; PAGE_MAX];
-            let first_key = account_key(self.user);
+            // The account's row says which pages it has.
             let mut mine: Vec<(u64, u8, trade::store::Order)> = Vec::new();
-            let mut keep = |page: &Page| {
-                for i in 0..page.n {
-                    if (market == 0 || page.orders[i].market == market) && place(page.number, page.ids[i]) > from {
-                        mine.push((page.ids[i], page.number, page.orders[i]));
-                    }
-                }
-            };
-            if let Some(size) = db.read_first(&first_key, first_key.len, &mut row) {
-                if row[0] & ACCOUNT_MARK == 0 {
-                    keep(&Page::decode(self.user, &row[..size]));
-                } else {
-                    let counts = Account::decode(&row[..size]).counts;
-                    for p in 0..PAGES as u8 {
-                        if counts[p as usize] != 0 {
-                            if let Some(size) = db.read(&page_key(self.user, p), &mut row) {
-                                keep(&Page::decode(self.user, &row[..size]));
+            if let Some(a) = db.account(self.user) {
+                for p in 0..PAGES as u8 {
+                    if a.counts[p as usize] != 0 {
+                        if let Some(page) = db.page(self.user, p) {
+                            for i in 0..page.n {
+                                let o = page.order(i);
+                                if (market == 0 || o.market == market) && place(p, page.id(i)) > from {
+                                    mine.push((page.id(i), p, o));
+                                }
                             }
                         }
                     }
