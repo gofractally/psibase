@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::{AccountNumber, MethodNumber, TimePointSec, TimePointUSec, VMOptions};
+use crate::{AccountNumber, MethodNumber, Seconds, TimePointSec, TimePointUSec, VMOptions};
 use async_graphql::{InputObject, SimpleObject, Union};
 
 // TODO: move
@@ -191,6 +191,134 @@ impl Tapos {
     /// looking at this flag.
     pub const SEQUENCED_FLAG: u16 = 1 << 1;
     pub const VALID_FLAGS: u16 = 0x0003;
+
+    /// Hash mode: Transact accepts an expiration that is after the block's
+    /// time and at most this many seconds after it
+    /// (`SystemService::hashWindow`).
+    pub const HASH_WINDOW_SECONDS: i64 = 10;
+    /// Hash mode: what a signer adds to the HEAD block's time (not to its
+    /// own clock). Two seconds less than the window: the block that takes
+    /// the transaction is later than the head the signer read.
+    pub const HASH_SIGN_AHEAD_SECONDS: i64 = 8;
+    /// Sequenced mode: a sequence may be at most this far above the
+    /// block's time in seconds (`SystemService::maxSequenceAhead`).
+    pub const MAX_SEQUENCE_AHEAD: u32 = 3600;
+    /// Sequenced mode: the transaction is valid while the head is at most
+    /// this many blocks after its reference block
+    /// (`SystemService::sequencedLifetimeBlocks`).
+    pub const SEQUENCED_LIFETIME_BLOCKS: u32 = 120;
+
+    /// The expiration a hash-mode transaction is signed with, given the
+    /// time of the head block the signer has just read.
+    pub fn hash_expiration(head_time: TimePointSec) -> TimePointSec {
+        head_time + Seconds::from_ticks(Self::HASH_SIGN_AHEAD_SECONDS)
+    }
+
+    /// The header of a HASH-MODE transaction (the default): it expires
+    /// [`HASH_SIGN_AHEAD_SECONDS`](Self::HASH_SIGN_AHEAD_SECONDS) after
+    /// `head_time`, the time of the head block, whose reference is
+    /// `ref_block_index` and `ref_block_suffix`. The chain remembers its
+    /// id until it expires. For software that signs and sends at once, and
+    /// for accounts several parties send from at the same time.
+    pub fn hash(head_time: TimePointSec, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+        Tapos {
+            expiration: Self::hash_expiration(head_time),
+            refBlockSuffix: ref_block_suffix,
+            flags: 0,
+            refBlockIndex: ref_block_index,
+        }
+    }
+
+    /// The header of a SEQUENCED transaction: `sequence` is a number of
+    /// the account that sends the first action, above the last one that
+    /// account used (see [`SequenceMemory`] for how to choose it), and the
+    /// transaction is valid for
+    /// [`SEQUENCED_LIFETIME_BLOCKS`](Self::SEQUENCED_LIFETIME_BLOCKS)
+    /// blocks after its reference block, which must be one of the last 128
+    /// (`ref_block_index` below 128). For anything a person or a device
+    /// confirms: no window of seconds can pass in the meantime.
+    pub fn sequenced(sequence: u32, ref_block_index: u8, ref_block_suffix: u32) -> Tapos {
+        Tapos {
+            expiration: TimePointSec::from_ticks(sequence as i64),
+            refBlockSuffix: ref_block_suffix,
+            flags: Self::SEQUENCED_FLAG,
+            refBlockIndex: ref_block_index,
+        }
+    }
+
+    pub fn is_sequenced(&self) -> bool {
+        self.flags & Self::SEQUENCED_FLAG != 0
+    }
+
+    /// What `expiration` holds, according to the flag. Code that reads the
+    /// field reads it through this.
+    pub fn replay_protection(&self) -> ReplayProtection {
+        if self.is_sequenced() {
+            ReplayProtection::Sequenced {
+                sequence: self.expiration.ticks(),
+            }
+        } else {
+            ReplayProtection::Hash {
+                expiration: self.expiration,
+            }
+        }
+    }
+}
+
+/// The two ways a transaction is kept from being applied twice
+/// (gofractally/psibase#2512), and what its header's `expiration` field
+/// holds in each. The signer chooses for each transaction; an account
+/// needs no setting and may use both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayProtection {
+    /// `expiration` is a time, a few seconds after the block's.
+    Hash { expiration: TimePointSec },
+    /// `expiration` is a sequence number of the first action's sender.
+    /// (As wide as the field; the chain accepts none that is not above 0
+    /// or does not fit 32 bits.)
+    Sequenced { sequence: i64 },
+}
+
+/// The last sequence signed for each account, so that a signer which signs
+/// several sequenced transactions of one account in a row gives each a
+/// higher one than the one before:
+///
+/// `S = max(the head block's time in seconds, the last S signed + 1)`.
+///
+/// Nothing is asked of the chain: a sequence at the head's time is above
+/// every sequence the account used more than a moment ago, and a burst
+/// runs ahead of the clock (at most
+/// [`Tapos::MAX_SEQUENCE_AHEAD`] ahead: the chain refuses more).
+#[derive(Debug, Default, Clone)]
+pub struct SequenceMemory {
+    last: std::collections::HashMap<AccountNumber, u32>,
+}
+
+impl SequenceMemory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next sequence to sign for `account`, and remembers it.
+    pub fn next(&mut self, account: AccountNumber, head_time: TimePointSec) -> u32 {
+        let from_head = head_time.ticks().clamp(1, u32::MAX as i64) as u32;
+        let last = self.last.entry(account).or_insert(0);
+        *last = from_head.max(last.saturating_add(1));
+        *last
+    }
+}
+
+/// [`SequenceMemory::next`] on the one memory of this process: what every
+/// signer in a process should use, so that two of them signing for one
+/// account do not give the same sequence.
+pub fn next_sequence(account: AccountNumber, head_time: TimePointSec) -> u32 {
+    static MEMORY: std::sync::OnceLock<std::sync::Mutex<SequenceMemory>> =
+        std::sync::OnceLock::new();
+    MEMORY
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .next(account, head_time)
 }
 
 #[derive(
@@ -736,4 +864,79 @@ pub struct BlockInfo {
 pub struct ClaimKey {
     pub service: AccountNumber,
     pub rawData: Vec<u8>,
+}
+
+#[cfg(test)]
+mod replay_protection_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    fn account(name: &str) -> AccountNumber {
+        AccountNumber::from_str(name).unwrap()
+    }
+
+    #[test]
+    fn hash_mode_expires_eight_seconds_after_the_head() {
+        let head = TimePointSec::from_ticks(1_800_000_000);
+        let tapos = Tapos::hash(head, 5, 0xdead_beef);
+        assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
+        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.refBlockSuffix), (0, 5, 0xdead_beef));
+        assert!(!tapos.is_sequenced());
+        assert_eq!(
+            tapos.replay_protection(),
+            ReplayProtection::Hash { expiration: TimePointSec::from_ticks(1_800_000_008) }
+        );
+        // Inside the chain's window for the next block and the one after:
+        // after the block's time, at most HASH_WINDOW_SECONDS after it.
+        for block_time in [head.ticks() + 1, head.ticks() + 2] {
+            assert!(block_time < tapos.expiration.ticks());
+            assert!(tapos.expiration.ticks() <= block_time + Tapos::HASH_WINDOW_SECONDS);
+        }
+        assert!(Tapos::HASH_SIGN_AHEAD_SECONDS < Tapos::HASH_WINDOW_SECONDS);
+    }
+
+    #[test]
+    fn sequenced_mode_carries_the_sequence_and_the_flag() {
+        let tapos = Tapos::sequenced(1_800_000_000, 127, 7);
+        assert!(tapos.is_sequenced());
+        assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
+        assert_eq!(tapos.flags & !Tapos::VALID_FLAGS, 0);
+        assert_eq!(tapos.replay_protection(), ReplayProtection::Sequenced { sequence: 1_800_000_000 });
+        assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (127, 7));
+        // The layout is the one a time has: the same 8 bytes.
+        assert_eq!(
+            psio::to_pssz(&tapos.expiration),
+            psio::to_pssz(&TimePointSec::from_ticks(1_800_000_000))
+        );
+    }
+
+    #[test]
+    fn a_sequence_is_the_head_time_or_one_above_the_last() {
+        let (alice, bob) = (account("alice"), account("bob"));
+        let head = TimePointSec::from_ticks(1_800_000_000);
+        let mut memory = SequenceMemory::new();
+        // The first is the head's time
+        assert_eq!(memory.next(alice, head), 1_800_000_000);
+        // A burst for one account under one head: each one above the last
+        let burst: Vec<u32> = (0..5).map(|_| memory.next(alice, head)).collect();
+        assert_eq!(burst, [1_800_000_001, 1_800_000_002, 1_800_000_003, 1_800_000_004, 1_800_000_005]);
+        // Another account has its own
+        assert_eq!(memory.next(bob, head), 1_800_000_000);
+        // The head moved, but not past what was signed: still one above
+        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_800_000_003)), 1_800_000_006);
+        // The head moved past it: the head's time
+        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_800_000_100)), 1_800_000_100);
+        // A head that went back (another node, a fork) never lowers it
+        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_700_000_000)), 1_800_000_101);
+        // Never 0: the chain accepts no sequence that is not above 0
+        assert_eq!(SequenceMemory::new().next(alice, TimePointSec::from_ticks(0)), 1);
+    }
+
+    #[test]
+    fn the_process_memory_gives_a_burst_distinct_rising_sequences() {
+        let account = account("seqburst");
+        let head = TimePointSec::from_ticks(1_800_000_000);
+        let got: Vec<u32> = (0..4).map(|_| next_sequence(account, head)).collect();
+        assert_eq!(got, [1_800_000_000, 1_800_000_001, 1_800_000_002, 1_800_000_003]);
+    }
 }
