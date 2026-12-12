@@ -95,14 +95,10 @@ use psinode_net::{Message, RoutingEnvelope, SignedMessage, WasmProducerMessage};
 /// signature (what a key the chain's verify service accepts looks like to
 /// a node: `joint.rs` has the same module).
 fn verify_anything() -> Vec<u8> {
-    let mut code = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    code.extend_from_slice(&[0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x01, 0x7f]);
-    code.extend_from_slice(&[0x03, 0x04, 0x03, 0x00, 0x01, 0x02]);
-    code.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
-    code.extend_from_slice(&[0x07, 0x18, 0x03]);
-    code.extend_from_slice(b"\x05start\x00\x00\x06called\x00\x01\x03tag\x00\x02");
-    code.extend_from_slice(&[0x0a, 0x0c, 0x03, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, 0x01, 0x0b]);
-    code
+    wat::parse_str(
+        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const 1)))"#,
+    )
+    .unwrap()
 }
 
 fn producer_message(producer: &str, signer: Claim, signature: &[u8]) -> Message {

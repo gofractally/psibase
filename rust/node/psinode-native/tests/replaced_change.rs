@@ -57,7 +57,7 @@ fn conf() -> AccountNumber {
 /// for each `tag`.
 fn verify_code(tag: u32) -> Vec<u8> {
     wat::parse_str(format!(
-        r#"(module (memory 1) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
+        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
     ))
     .unwrap()
 }

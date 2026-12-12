@@ -72,20 +72,10 @@ pub fn millis(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-/// `MockTransact.wasm`: the one of the C++ build `PSINODE_CPP_BUILD` names,
-/// if it is set (ctest sets it); otherwise the copy beside this file, built
-/// from `packages/psibase_tests/src/MockTransact.cpp`.
+/// `MockTransact.wasm`: the copy beside this file, built from
+/// `mock-transact/` (its `build.sh`), the Rust form of
+/// `packages/psibase_tests/src/MockTransact.cpp`.
 pub fn mock_transact() -> Vec<u8> {
-    if let Some(build) = std::env::var_os("PSINODE_CPP_BUILD") {
-        let file = PathBuf::from(build).join("MockTransact.wasm");
-        match std::fs::read(&file) {
-            Ok(code) => return code,
-            Err(e) if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") => {
-                panic!("PSINODE_REQUIRE=1: {}: {e}", file.display())
-            }
-            Err(_) => {}
-        }
-    }
     include_bytes!("MockTransact.wasm").to_vec()
 }
 

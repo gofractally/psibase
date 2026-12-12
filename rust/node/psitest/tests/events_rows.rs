@@ -56,7 +56,7 @@ impl Module {
     /// The chain's first block: a `transact` that does nothing. (A state
     /// is committed on a chain that has a block.)
     fn boot(&mut self) {
-        const TRANSACT: &str = r#"(module (memory 1) (func (export "start") (param i64)) (func (export "called") (param i64 i64)))"#;
+        const TRANSACT: &str = r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)))"#;
         let data = GenesisActionData {
             memo: String::new(),
             services: vec![GenesisService {

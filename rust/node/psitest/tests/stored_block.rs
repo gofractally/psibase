@@ -25,8 +25,8 @@ use std::rc::Rc;
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 /// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain,

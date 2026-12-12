@@ -326,9 +326,9 @@ set_tests_properties(rust-node-psizam-no-dependencies PROPERTIES
 # one thread over a network and a clock that the test owns; the cases of the
 # C++ libraries/net/test suites, and the fuzzer with its fixed seeds (the
 # long run, fuzz_many_seeds, is ignored and is not run here). Part of
-# rust-node-crates too; an entry of its own so that it has a name. It uses
-# the build's MockTransact.wasm (PSINODE_CPP_BUILD) rather than the copy
-# beside the tests.
+# rust-node-crates too; an entry of its own so that it has a name. Its
+# chains boot with the MockTransact.wasm stored beside the tests (built
+# from the Rust source there).
 add_test(
     NAME rust-node-consensus-sim
     COMMAND ${CMAKE_COMMAND} -E env ${rust_node_env}
