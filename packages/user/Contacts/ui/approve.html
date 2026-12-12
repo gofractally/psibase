@@ -8,13 +8,19 @@
     (packages/user/Supervisor/DOCK-APPS.md, 6); on this app's own host the
     asking page sends the person here and they are sent back afterwards.
 
-    What it answers today is ONE kind of request: an app SUGGESTS AN ACCOUNT
-    for the user's contacts (`suggest`: the invite app, of the account an
-    invite made). The user sees who, can change the nickname the app
-    offered, and adds the contact or does not. The app is told only whether
-    that one account is a contact now. The other two kinds (`pick`,
-    `resolve`) are answered in the Contacts page itself, and this page says
-    so.
+    IT ANSWERS EVERY KIND OF REQUEST THE PLUGIN KEEPS, IN PLACE, each with
+    buttons of its own (src/lib/suggestion.ts says the words; its test goes
+    over every kind):
+    - `add` (an app SUGGESTS AN ACCOUNT, `suggest`: the invite app, of the
+      account an invite made): the user sees who, can change the nickname
+      the app offered, and adds the contact or does not. The app is told
+      only whether that one account is a contact now.
+    - `resolve` (an app wants to LOOK UP NAMES: Chat, of a name typed in
+      "New message"): what the app learns and for how long, Allow or Not
+      now.
+    - `pick` (an app wants ONE CONTACT): the user's contacts, each a
+      button, and "Nobody".
+    No request ends on a sentence with nothing to press.
 
     It is a view of the client plugin and nothing else (src/approve.ts). It
     reads the request by its id and shows only that record.
@@ -70,6 +76,15 @@
             .fine.bad { color: var(--bad); }
             .fine:empty { display: none; }
             .label { display: block; margin: 0 2px 6px; color: var(--dim); font-size: 14px; }
+            /* The contacts to choose one of (`pick`): each row is a button, at least 52 pt high. */
+            .choices { list-style: none; margin: 0 0 10px; padding: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow: hidden; }
+            .choices:empty { display: none; }
+            .choices li + li { border-top: 1px solid var(--line); }
+            .choice { display: block; width: 100%; min-height: 52px; padding: 9px 14px; border: 0; background: none; text-align: left; }
+            .choice:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+            .choice:disabled { opacity: .5; cursor: default; }
+            .choice b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+            .choice .acct { color: var(--dim); font-size: 14px; }
         </style>
     </head>
     <body>
@@ -83,9 +98,12 @@
                 <label class="label" for="nickname">Your name for them (optional)</label>
                 <input class="field" id="nickname" maxlength="40" autocomplete="off" autocapitalize="words" enterkeyhint="done" placeholder="Nickname" />
             </div>
+            <ul class="choices" id="choices" aria-label="Your contacts" hidden></ul>
+            <button class="big ghost" id="more-choices" type="button" hidden>Show more</button>
             <p class="fine" id="status" aria-live="polite"></p>
             <button class="big" id="add" type="button" hidden>Add contact</button>
             <button class="big ghost" id="skip" type="button" hidden>Not now</button>
+            <p class="fine" id="more"></p>
         </main>
         <script type="module" src="/src/approve.ts"></script>
     </body>

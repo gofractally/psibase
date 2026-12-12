@@ -711,6 +711,11 @@ fn another_app_resolves_names_only_once_the_user_allowed_it() {
     let mut host = Host::start();
     assert!(host.add("bob", "Buddy", "").done());
     host.events.clear();
+    // Whether it may is told to the app without a question: nothing is presented and nothing waits.
+    let allowed = |host: &mut Host, app: &str| -> bool { psio::from_pssz(&host.app(app, "resolve_allowed", psio::to_pssz(&())).unwrap()).unwrap() };
+    assert!(!allowed(&mut host, "shop"));
+    assert!(host.told.is_empty() && host.requests().is_empty(), "asking whether it may raised a question");
+    assert!(host.call_on("contacts", VIEW, "resolve_allowed", psio::to_pssz(&())).is_err(), "it is another app's question");
     let needs = host.app("shop", "resolve", one("buddy")).unwrap_err();
     let asked = host.requests().pop().unwrap();
     assert_eq!((asked.app.as_str(), asked.what.as_str(), asked.text.as_str()), ("shop", what::RESOLVE, "buddy"));
@@ -735,6 +740,7 @@ fn another_app_resolves_names_only_once_the_user_allowed_it() {
     assert_eq!(resolved, Some("bob".to_string()));
     let none: Option<String> = psio::from_pssz(&host.app("market", "resolve", one("nobody")).unwrap()).unwrap();
     assert_eq!(none, None);
+    assert!(allowed(&mut host, "market") && !allowed(&mut host, "shop"), "each app is told of its own permission");
     let granted: Connection<Granted> = psio::from_pssz(&host.view("permissions", psio::to_pssz(&(Page::first(10),)))).unwrap();
     assert_eq!(granted.nodes().map(|g| (g.app.as_str(), g.what.as_str())).collect::<Vec<_>>(), [("market", what::RESOLVE)]);
     // It still does not read the list.
@@ -742,6 +748,7 @@ fn another_app_resolves_names_only_once_the_user_allowed_it() {
 
     // Taken back: asked about again.
     host.view("revoke", one("market"));
+    assert!(!allowed(&mut host, "market"));
     assert!(host.app("market", "resolve", one("buddy")).unwrap_err().starts_with("needs-user: "));
 }
 

@@ -20,7 +20,10 @@
 //!     or one of the user's nicknames). An app that could ask this freely
 //!     could try nicknames until it knew the list, so the user is asked
 //!     once whether the app may, in Contacts' own view, and can take it
-//!     back there.
+//!     back there. The permission is kept on the device, for that user
+//!     and that app, until it is taken back; a refusal is kept until the
+//!     plugin starts again. `resolve_allowed()` says which, and asks
+//!     nobody.
 //!
 //!   - `suggest(account, nickname)`: "the user might want this account in
 //!     their contacts" (the invite app, of the account an invite of theirs
@@ -208,6 +211,14 @@ interface! {
         /// network; none if there is no such thing. From another app's
         /// plugin: with the user's permission, asked for the first time.
         fn resolve(text: String) -> Option<String>;
+        /// Whether the user has let the calling app `resolve` names. From
+        /// another app's plugin only. It asks the user nothing and puts
+        /// no view in front: an app that only wants to know whether a
+        /// name can be looked up while the user types asks this, and
+        /// calls `resolve` (which may raise the question) only when the
+        /// user pressed something that says so. The app learns nothing
+        /// but its own permission.
+        fn resolve_allowed() -> bool;
         /// "The user might want `account` in their contacts, perhaps
         /// called `nickname`." From another app's plugin only. The user
         /// decides in the Contacts app's own view, where they can change

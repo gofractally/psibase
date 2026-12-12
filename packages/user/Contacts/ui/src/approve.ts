@@ -1,13 +1,16 @@
 // Contacts' approval page: a view of the contacts app's client plugin. See
 // approve.html. It reads ONE request by the id in the address, says what is
 // asked (lib/suggestion.ts: the words, tested apart), and tells the plugin
-// what the user decided. After the decision it does nothing: in the dock
-// the dock takes this page away and the asking app's call goes on; on this
-// app's own host the host sends the person back to the app that asked.
+// what the user decided: `answer_suggestion` for an app's suggestion of a
+// contact, `answer_request` for an app that wants to look up names,
+// `choose` for an app that wants one contact. After the decision it does
+// nothing: in the dock the dock takes this page away and the asking app's
+// call goes on; on this app's own host the host sends the person back to
+// the app that asked.
 import { type ClientPluginState, clientPlugin } from "@psibase/common-lib";
 
-import type { Asking, Events, Methods } from "@/lib/plugin";
-import { suggestionOf, wordsFor } from "@/lib/suggestion";
+import { type Asking, type Contact, type Events, type Methods, ROWS, pageOf } from "@/lib/plugin";
+import { type Words, suggestionOf, wordsFor } from "@/lib/suggestion";
 import { why } from "@/lib/words";
 
 import { identiconElement } from "./identicon";
@@ -22,6 +25,8 @@ const forUser = asked.get("user");
 const add = $<HTMLButtonElement>("add");
 const skip = $<HTMLButtonElement>("skip");
 const nickname = $<HTMLInputElement>("nickname");
+const choices = $<HTMLUListElement>("choices");
+const moreChoices = $<HTMLButtonElement>("more-choices");
 const status = $("status");
 const say = (text: string, bad = false) => {
     status.className = bad ? "fine bad" : "fine";
@@ -29,22 +34,90 @@ const say = (text: string, bad = false) => {
 };
 
 let asking: Asking | null = null;
+let words: Words = wordsFor(null, null, forUser, false);
 
 const draw = (user: string | null | undefined, known: boolean) => {
-    const words = wordsFor(asking, user, forUser, known);
+    words = wordsFor(asking, user, forUser, known);
     $("title").textContent = words.title;
     $("about").textContent = words.about;
+    $("more").textContent = words.more;
     $("naming").hidden = !words.naming;
     add.hidden = !words.add;
     add.textContent = words.add;
     skip.hidden = !words.skip;
     skip.textContent = words.skip;
+    choices.hidden = words.answer !== "pick";
     const suggestion = words.add ? suggestionOf(asking) : undefined;
     const face = $("face");
     face.hidden = !suggestion;
     if (suggestion) face.replaceChildren(identiconElement(suggestion.account, 96));
     return suggestion;
 };
+
+/** Every button of the page, on or off together: one answer is given at a time. */
+const hold = (off: boolean) => {
+    add.disabled = skip.disabled = moreChoices.disabled = off;
+    for (const button of choices.querySelectorAll("button")) button.disabled = off;
+};
+
+/** Decided. Where nobody takes this page away or sends the person back, it says what was done. */
+const decided = (text: string) => {
+    asking = null;
+    $("naming").hidden = add.hidden = skip.hidden = choices.hidden = moreChoices.hidden = true;
+    $("more").textContent = "";
+    $("about").textContent = text;
+};
+
+/** One press. `call`: the plugin's answer; a problem it says (a nickname that is taken) leaves the question open. */
+const answer = (call: () => Promise<{ problem: string; text: string } | null>, done: string) => {
+    hold(true);
+    say("");
+    call().then(
+        (outcome) => {
+            if (!outcome?.problem) return decided(done);
+            hold(false);
+            say(outcome.text, true);
+        },
+        (e) => {
+            hold(false);
+            say(why(e), true);
+        },
+    );
+};
+
+// ---- `pick`: the user's contacts, each a button ----
+
+let after: string | null = null;
+const row = (contact: Contact) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "choice";
+    button.dataset.account = contact.account;
+    const name = contact.nickname || contact.display_name;
+    if (name) button.append(Object.assign(document.createElement("b"), { textContent: name }));
+    button.append(Object.assign(document.createElement("span"), { className: "acct", textContent: `@${contact.account}` }));
+    button.addEventListener("click", () => answer(() => plugin.call("choose", { id, account: contact.account }), `The ${asking?.app ?? ""} app is given @${contact.account}.`));
+    const item = document.createElement("li");
+    item.append(button);
+    return item;
+};
+const moreContacts = async () => {
+    const page = await plugin.call("contacts", { page: pageOf(ROWS, after) });
+    choices.append(...page.edges.map((edge) => row(edge.node)));
+    after = page.pageInfo.endCursor ?? null;
+    moreChoices.hidden = !page.pageInfo.hasNextPage;
+    if (!choices.children.length) say("You have no contacts yet.");
+};
+moreChoices.addEventListener("click", () => {
+    hold(true);
+    moreContacts().then(
+        () => hold(false),
+        (e) => {
+            hold(false);
+            say(why(e), true);
+        },
+    );
+});
 
 const begin = async (state: ClientPluginState) => {
     if (!state.user || !id || (forUser && forUser !== state.user)) return void draw(state.user, false);
@@ -53,38 +126,24 @@ const begin = async (state: ClientPluginState) => {
         const suggestion = suggestionOf(asking);
         const known = suggestion ? !!(await plugin.call("contact", { account: suggestion.account })) : false;
         if (draw(state.user, known) && !known) nickname.value = suggestion?.nickname ?? "";
+        if (words.answer === "pick") await moreContacts();
     } catch (e) {
         draw(state.user, false);
         say(why(e), true);
     }
 };
 
-/** One press, either way. A problem with the nickname is said in the plugin's words, and the person chooses again. */
-const answer = (adds: boolean) => {
-    add.disabled = skip.disabled = true;
-    say("");
-    plugin.call("answer_suggestion", { id, add: adds, nickname: nickname.value }).then(
-        (outcome) => {
-            if (!outcome.problem) {
-                // (Decided. Where nobody takes this page away or sends the person back, it says what was done.)
-                asking = null;
-                $("naming").hidden = add.hidden = skip.hidden = true;
-                $("about").textContent = adds ? "They are one of your contacts." : "Nothing was added.";
-                return;
-            }
-            add.disabled = skip.disabled = false;
-            say(outcome.text, true);
-        },
-        (e) => {
-            add.disabled = skip.disabled = false;
-            say(why(e), true);
-        },
-    );
-};
-add.addEventListener("click", () => answer(true));
-skip.addEventListener("click", () => answer(false));
+add.addEventListener("click", () => {
+    if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
+    else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: true }), `The ${asking?.app ?? ""} app may look up names in your contacts.`);
+});
+skip.addEventListener("click", () => {
+    if (words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: false, nickname: "" }), "Nothing was added.");
+    else if (words.answer === "resolve") answer(() => plugin.call("answer_request", { id, allow: false }), "Not allowed. Nothing was kept.");
+    else if (words.answer === "pick") answer(() => plugin.call("choose", { id, account: "" }), "Nobody was chosen.");
+});
 nickname.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !add.disabled) answer(true);
+    if (event.key === "Enter" && !add.disabled && words.answer === "add") answer(() => plugin.call("answer_suggestion", { id, add: true, nickname: nickname.value }), "They are one of your contacts.");
 });
 
 let started = false;
