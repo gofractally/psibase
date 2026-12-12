@@ -9,8 +9,9 @@
 //! - [`index`]: what is asked of the index service (`trade+2`), which
 //!   keeps `trades` and `history`, and the rows it keeps.
 //!
-//! What one action costs (rows read / written, events) is in the report
-//! of the package (`packages/user/Trade/REPORT.md`).
+//! What an action costs (its time on the chain thread, the rows and bytes
+//! it writes, its events and its index request) is measured by the tests
+//! in `tests/bench.rs` (`packages/user/Trade/run-tests.sh bench_`).
 #![allow(non_snake_case)]
 
 pub mod events;

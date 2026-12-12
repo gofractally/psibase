@@ -378,44 +378,6 @@ fn throughput(orders: usize, chain: Chain) {
     open.report(orders, "claim (order stays)");
     closed.report(orders, "claim (closed, removes)");
 
-    // A MIXED STREAM: 45% takes of the pool (a buy, a sell), 25% places on
-    // the book's levels, 20% cancels of those, 10% takes through one level.
-    let mut stat = Stat::default();
-    let mut mine: Vec<u64> = Vec::new();
-    let mut done = 0;
-    let mut i = 0;
-    while done < n {
-        i += 1;
-        let roll = rng.below(100);
-        if roll < 45 {
-            let amount = 50_000 + rng.below(100_000);
-            let _ = timed!(stat, trade(carol).take(1, (i % 2) as u8, amount, None, false));
-        } else if roll < 70 || mine.is_empty() {
-            let side = rng.below(2) as u8;
-            let l = rng.below(levels) as i32;
-            let p = near(POOL_X, POOL_Y, if side == 0 { -40 - l } else { 40 + l });
-            let amount = 50_000 + rng.below(50_000);
-            let r = timed!(stat, trade(dave).place(1, side, p.0, p.1, amount));
-            mine.push(r.get().unwrap());
-        } else if roll < 90 {
-            let id = mine.swap_remove(rng.below(mine.len() as u64) as usize);
-            let _ = timed!(stat, trade(dave).cancel(id));
-        } else {
-            let side = rng.below(2) as u8;
-            let (x, y) = pool(&w);
-            let p = near(x, y, if side == 0 { 2 } else { -2 });
-            let amount = if side == 0 { 10_000 } else { crate::math::quote_ceil(10_000, crate::math::Price { m: p.0, x: p.1 }).unwrap() };
-            // (The pool may stand where this price would cross: then this round is another kind.)
-            let Ok(id) = trade(alice).place(1, side ^ 1, p.0, p.1, amount).get() else { continue };
-            let _ = timed!(stat, trade(carol).take(1, side, POOL_X / 20, Some(Price { m: p.0, x: p.1 }), false));
-            let _ = trade(alice).claim(id).get();
-        }
-        done += 1;
-        if done % PER_BLOCK == 0 {
-            finish(&w);
-        }
-    }
-    stat.report(orders, "mixed stream");
 }
 
 #[psibase::test_case(packages("Tokens", "Trade"))]
@@ -758,6 +720,134 @@ fn bench_index_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
         v["data"]["public"]["trades"]["nodes"].as_array().unwrap().len(),
         v["data"]["me"]["history"]["nodes"].as_array().unwrap().len(),
         v["data"]["me"]["deposits"]["nodes"].as_array().unwrap().len()
+    );
+    Ok(())
+}
+
+/// A MIXED STREAM on a book: takes of the pool, places, cancels, takes
+/// through a level.
+fn mixed(orders: usize, chain: Chain) {
+    let w = book(chain, orders);
+    let [alice, _bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    const PER_BLOCK: usize = 100;
+    let n = 10_000;
+    let mut rng = Rng(7 + orders as u64);
+    let levels = if orders <= 10 { 5 } else if orders <= 1000 { 50 } else { 100 };
+    // A MIXED STREAM: 45% takes of the pool (a buy, a sell), 25% places on
+    // the book's levels, 20% cancels of those, 10% takes through one level.
+    let mut stat = Stat::default();
+    let mut mine: Vec<u64> = Vec::new();
+    let mut done = 0;
+    let mut i = 0;
+    while done < n {
+        i += 1;
+        let roll = rng.below(100);
+        if roll < 45 {
+            let amount = 50_000 + rng.below(100_000);
+            let _ = timed!(stat, trade(carol).take(1, (i % 2) as u8, amount, None, false));
+        } else if roll < 70 || mine.is_empty() {
+            let side = rng.below(2) as u8;
+            let l = rng.below(levels) as i32;
+            let p = near(POOL_X, POOL_Y, if side == 0 { -40 - l } else { 40 + l });
+            let amount = 50_000 + rng.below(50_000);
+            // (Where the pool has come to stand, a price of the book may cross: another kind then.)
+            let r = trade(dave).place(1, side, p.0, p.1, amount);
+            if r.trace.error.is_some() {
+                continue;
+            }
+            let (tx, own) = trade_time(&r.trace);
+            stat.tx.push(tx);
+            stat.trade.push(own);
+            stat.wall.push(tx);
+            mine.push(r.get().unwrap());
+        } else if roll < 90 {
+            let id = mine.swap_remove(rng.below(mine.len() as u64) as usize);
+            let _ = timed!(stat, trade(dave).cancel(id));
+        } else {
+            let side = rng.below(2) as u8;
+            let (x, y) = pool(&w);
+            let p = near(x, y, if side == 0 { 2 } else { -2 });
+            let amount = if side == 0 { 10_000 } else { crate::math::quote_ceil(10_000, crate::math::Price { m: p.0, x: p.1 }).unwrap() };
+            // (The pool may stand where this price would cross: then this round is another kind.)
+            let Ok(id) = trade(alice).place(1, side ^ 1, p.0, p.1, amount).get() else { continue };
+            let _ = timed!(stat, trade(carol).take(1, side, POOL_X / 20, Some(Price { m: p.0, x: p.1 }), false));
+            let _ = trade(alice).claim(id).get();
+        }
+        done += 1;
+        if done % PER_BLOCK == 0 {
+            finish(&w);
+        }
+    }
+    stat.report(orders, "mixed stream");
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_mixed_book_10_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        mixed(10, chain);
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_mixed_book_1000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        mixed(1_000, chain);
+    }
+    Ok(())
+}
+
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_mixed_book_100000_orders(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if enabled() {
+        mixed(100_000, chain);
+    }
+    Ok(())
+}
+
+/// THE INDEX SERVICE'S TIME (J3): its work is done when a block is
+/// finished. Blocks of 1,000 actions against blocks with none; and the
+/// same 1,000 pushes timed, for what the request costs the chain thread
+/// is inside the action's own time.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_index_service(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 1_000);
+    let carol = w.accounts[2];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let mut idle = Vec::new();
+    for _ in 0..30 {
+        idle.push(finish(&w).0);
+    }
+    let (_, idle_med, _) = spread(&mut idle);
+    let idle_low = idle[idle.len() / 10];
+    let (mut takes, mut places) = (Vec::new(), Vec::new());
+    for _ in 0..12 {
+        for i in 0..1000 {
+            trade(carol).take(1, (i % 2) as u8, 100_000, None, false).get().unwrap();
+        }
+        takes.push(finish(&w).0);
+        let mut ids = Vec::new();
+        for i in 0..1000u64 {
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            ids.push(trade(carol).place(1, 1, p.0, p.1, 50_000).get().unwrap());
+        }
+        places.push(finish(&w).0);
+        for id in ids {
+            trade(carol).cancel(id).get().unwrap();
+        }
+        finish(&w);
+    }
+    let (_, take_med, _) = spread(&mut takes);
+    let (_, place_med, _) = spread(&mut places);
+    let us = |v: u64| v as f64 / 1000.0;
+    println!(
+        "BENCH index service | block end: idle median {:.0} us (tenth percentile {:.0}); with 1,000 takes that traded (2,000 rows) median {:.0} us, lowest {:.0}; with 1,000 places (1,000 rows) median {:.0} us, lowest {:.0} | per index request: a take {:.2} us, an activity {:.2} us (medians less the idle median)",
+        us(idle_med), us(idle_low), us(take_med), us(takes[0]), us(place_med), us(places[0]),
+        take_med.saturating_sub(idle_med) as f64 / 1e6, place_med.saturating_sub(idle_med) as f64 / 1e6
     );
     Ok(())
 }
