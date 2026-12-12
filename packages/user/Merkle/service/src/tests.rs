@@ -293,3 +293,24 @@ fn the_cost_of_the_call_at_block_start(chain: psibase::Chain) -> Result<(), psib
     );
     Ok(())
 }
+
+/// THE NODE'S RECORD OF PRODUCER CHANGES, ASKED FROM A BLOCK IT HAS NO ROW
+/// AT OR AFTER, IS AN EMPTY LIST (`producerChanges(from)`, which finds
+/// "the first row at or after" a block): from a block far past the
+/// chain's head, and from the greatest block number there is. The query
+/// answers: opening the records and searching them is not refused.
+///
+/// (Only the empty search is reached here. The tester keeps none of these
+/// records, which a node writes when a block is irreversible, and lets no
+/// test write them, so the rows at the ends are read on a node only: the
+/// relay's live runs.)
+#[psibase::test_case(packages("Merkle"))]
+fn producer_changes_from_past_the_last_record_are_none(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    chain.new_account(ALICE)?;
+    chain.start_block();
+    for from in [1_000_000u32, u32::MAX - 1, u32::MAX] {
+        let reply = query(&chain, &format!("producerChanges(from: {from}) {{ start }}"));
+        assert_eq!(reply["data"]["producerChanges"], serde_json::json!([]), "from {from}: {reply}");
+    }
+    Ok(())
+}
