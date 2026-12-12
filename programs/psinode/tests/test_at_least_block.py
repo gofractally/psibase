@@ -32,7 +32,7 @@ class TestAtLeastBlock(unittest.TestCase):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
-        a.push_transaction(Transaction(a.get_tapos(timeout=30), actions=[
+        a.push_transaction(Transaction(a.get_tapos(), actions=[
             Action('root', 'accounts', 'newAccount', {'name': 'reader-one', 'authService': 'auth-any', 'mode': 2})],
             claims=[]))
         a.wait(new_block())
@@ -133,7 +133,7 @@ class TestAtLeastBlock(unittest.TestCase):
         a = cluster.complete(*testutil.generate_names(1))[0]
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
-        a.push_transaction(Transaction(a.get_tapos(timeout=30), actions=[
+        a.push_transaction(Transaction(a.get_tapos(), actions=[
             Action('root', 'accounts', 'newAccount', {'name': 'reader-one', 'authService': 'auth-any', 'mode': 2})],
             claims=[]))
         a.wait(new_block())

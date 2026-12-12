@@ -18,7 +18,7 @@ def exists(node, name):
     return found['getAccount'] is not None
 
 def new_account(node, name):
-    return node.push_transaction(Transaction(node.get_tapos(timeout=30), actions=[
+    return node.push_transaction(Transaction(node.get_tapos(), actions=[
         Action('root', 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 2})],
         claims=[]))
 

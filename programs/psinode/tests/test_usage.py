@@ -384,7 +384,7 @@ class TestUsage(unittest.TestCase):
         self.assertEqual(me(user)['identity'], 'account:alice')
 
         def credit(memo):
-            return a.pack_signed_transaction(Transaction(a.get_tapos(timeout=30), actions=[
+            return a.pack_signed_transaction(Transaction(a.get_tapos(), actions=[
                 Action('alice', SERVICE, 'transfer', transfer_args('alice', 'bob', 1, 100, memo))],
                 claims=[]), [key])
         def push(packed, after=None):

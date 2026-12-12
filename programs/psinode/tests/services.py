@@ -28,7 +28,7 @@ class Transact(Service):
         packed = self.api.pack_signed_transaction(trx, keys)
         with self.post('/push_transaction?wait_for=%s' % wait_for, headers={'Content-Type': 'application/octet-stream'}, data=packed) as response:
             return push_reply_trace(response)
-    def push_action(self, sender, service, method, data, timeout=10, flags=0, keys=[]):
+    def push_action(self, sender, service, method, data, timeout=None, flags=0, keys=[]):
         tapos = self.api.get_tapos(timeout=timeout, flags=flags)
         return self.push_transaction(Transaction(tapos, actions=[Action(sender, service, method, data)], claims=[]), keys)
     def login(self, account, timeout=10, keys=[]):

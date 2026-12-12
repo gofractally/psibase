@@ -588,7 +588,7 @@ class TestBlockStamp(unittest.TestCase):
 
     def accounts(self, node, names):
         '''Makes accounts that anyone may act for'''
-        node.push_transaction(Transaction(node.get_tapos(timeout=30), actions=[
+        node.push_transaction(Transaction(node.get_tapos(), actions=[
             Action('root', 'accounts', 'newAccount', {'name': name, 'authService': 'auth-any', 'mode': 2})
             for name in names], claims=[]))
 
@@ -599,7 +599,7 @@ class TestBlockStamp(unittest.TestCase):
         return api
 
     def create(self, node, name):
-        return node.pack_signed_transaction(Transaction(node.get_tapos(timeout=30), actions=[
+        return node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
             Action('root', 'accounts', 'newAccount',
                    {'name': name, 'authService': 'auth-any', 'mode': 2})], claims=[]), [])
 
@@ -610,7 +610,7 @@ class TestBlockStamp(unittest.TestCase):
         one. (The test service counts under the empty key, whatever it is
         given.)'''
         TestBlockStamp.made += 1
-        return node.pack_signed_transaction(Transaction(node.get_tapos(timeout=30), actions=[
+        return node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
             Action(sender, 'counter', 'inc', {'key': key, 'id': TestBlockStamp.made})], claims=[]), [])
 
     def next_block(self, node):

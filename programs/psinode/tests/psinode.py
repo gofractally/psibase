@@ -729,14 +729,60 @@ class API:
                 raise GraphQLError(json)
             return json['data']
 
-    def get_tapos(self, timeout=10, flags=0):
-        '''Returns TaPoS for the current head block'''
+    # The two modes of replay protection (gofractally/psibase#2512).
+    HASH_SIGN_AHEAD = 8        # seconds after the head block's time a hash-mode transaction expires
+    DO_NOT_BROADCAST = 1
+    SEQUENCED = 2
+    # The last sequence this process signed for each account
+    _last_sequence = {}
+
+    def head_time(self):
+        '''The time of this node's head block, in whole seconds since the epoch (rounded down)'''
+        timestamp = self.get_block_header()['time']
+        if timestamp.endswith('Z'):
+            timestamp = timestamp[:-1] + '+00:00'
+        return int(datetime.datetime.fromisoformat(timestamp).timestamp())
+
+    def get_tapos(self, timeout=None, flags=0):
+        '''Returns TaPoS for the current head block, in HASH mode: the
+        transaction expires `timeout` seconds (8 unless given, and at most 8)
+        after the time of this node's head block, not after this computer's
+        clock; the chain takes none that expires more than 10 seconds after
+        its block. Push it to this node, at once. For a transaction that has
+        to live longer, see get_sequenced_tapos.
+
+        With the do-not-broadcast flag (a login, which is not a chain
+        transaction) the expiration is `timeout` seconds (10 unless given)
+        after this computer's clock, as /login reads it.'''
         with  self.get('/common/tapos/head') as result:
             result.raise_for_status()
             tapos = result.json()
-            tapos['expiration'] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time_ns() // 1000000000 + timeout))
-            tapos['flags'] = flags
-            return tapos
+        if flags & API.DO_NOT_BROADCAST:
+            expiration = time.time_ns() // 1000000000 + (10 if timeout is None else timeout)
+        else:
+            if timeout is None:
+                timeout = API.HASH_SIGN_AHEAD
+            if timeout > API.HASH_SIGN_AHEAD:
+                raise ValueError('a transaction may expire at most %d seconds after the head block (asked: %d): use get_sequenced_tapos for one that lives longer' % (API.HASH_SIGN_AHEAD, timeout))
+            expiration = self.head_time() + timeout
+        tapos['expiration'] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expiration))
+        tapos['flags'] = flags
+        return tapos
+
+    def get_sequenced_tapos(self, account, flags=0):
+        '''Returns TaPoS for a SEQUENCED transaction whose first action
+        `account` sends: valid for 120 blocks after this node's head. Its
+        sequence is the head's time in seconds, or one above the last this
+        process signed for the account, whichever is higher; it travels in
+        the expiration field.'''
+        with  self.get('/common/tapos/head') as result:
+            result.raise_for_status()
+            tapos = result.json()
+        sequence = max(self.head_time(), API._last_sequence.get(account, 0) + 1)
+        API._last_sequence[account] = sequence
+        tapos['expiration'] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sequence))
+        tapos['flags'] = flags | API.SEQUENCED
+        return tapos
 
     def get_producers(self):
         '''Returns a tuple of (current producers, next producers). The next producers are empty except when the chain is in the process of changing block producers.'''
