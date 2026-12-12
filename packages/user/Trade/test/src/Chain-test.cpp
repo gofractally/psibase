@@ -1274,6 +1274,36 @@ TEST_CASE("chain: the pinned numbers and the events they send", "[chain][pinned]
    CHECK(w.people.at(carol.value).history.at(0).size() == 2);
    CHECK(f.holding(B) >= booked(w, B));
    CHECK(f.holding(Q) >= booked(w, Q));
+
+   // A bid level again, and a sell of exactly what it can buy: the take
+   // ends on the leg that leaves the level 52, and closes it itself
+   // (amendment 10), not a later take that passes it over
+   (void)f.events();
+   CHECK(f.as(carol).place(1, bid, 799, -3, 1'000'000).returnVal() == 4);
+   carolQ -= 1'000'000;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, bid, 799, -3, 1, 1'000'000, 1'000'000, 0, true}),
+                line(OrderChanged{carol, 4, 1, bid, 799, -3, 1, 1'000'000, 0, 0, true}),
+                line(BalanceChanged{carol, Q, carolQ}),
+                line(Activity{carol, 1, TradeNs::Kind::place, 0, 0, 0, 1'000'000, 0, 4})}));
+   out = f.as(bob).take(1, sell, 10'012, std::nullopt, false).returnVal();
+   CHECK((out.base == 10'012 && out.quote == 999'948 && out.fee == 11 && out.order == 0));
+   const u128 lastAcc = (u128{10'012} << 64) / 1'000'000;
+   FX += 11;
+   bobB -= 10'023;
+   bobQ += 999'948;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, bid, 799, -3, 1, 52, 1'000'000, lastAcc, false}),
+                line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}),
+                line(Traded{1, sell, 10'012, 999'948, 11, 0, 1}),
+                line(Activity{bob, 1, take_, 0, 0, 10'012, 999'948, 11, 0})}));
+   f.t.startBlock();
+   CHECK(list<QLevel>(f, {}, "levels", "market: 1, side: 0").empty());
+   const auto left = list<QOrder>(f, carol, "orders", "market: 1");
+   REQUIRE(left.size() == 2);
+   CHECK(left[1].text() ==
+         QOrder{4, 1, bid, 799, -3, 1, 1'000'000, 0, 0, 52, 10'011, false}.text());
 }
 
 TEST_CASE("chain: every refusal, in the order of the checks", "[chain][errors]")
