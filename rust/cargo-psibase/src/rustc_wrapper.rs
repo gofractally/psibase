@@ -123,12 +123,15 @@ pub fn package_identity(workspace_root: &Path, manifest_dir: &Path, source: Opti
     }
 }
 
-/// Writes the table of the build's packages for the wrapper: a line for
-/// each, `<identity><tab><directory of the manifest, resolved>`. The file
-/// is named by its content, so two builds that share a target directory
-/// do not write over each other. Returns the file.
+/// Writes the table of the build's packages for the wrapper: the
+/// workspace's directory in the first line (`root<tab><directory>`, as
+/// cargo names it), then a line for each package,
+/// `<identity><tab><directory of the manifest, resolved>`. The file is
+/// named by its content, so two builds that share a target directory do
+/// not write over each other. Returns the file.
 pub fn write_package_table(
     directory: &Path,
+    workspace_root: &Path,
     packages: &[(String, PathBuf)],
 ) -> std::io::Result<PathBuf> {
     let mut lines: Vec<String> = packages
@@ -139,7 +142,7 @@ pub fn write_package_table(
         })
         .collect();
     lines.sort();
-    let text = lines.concat();
+    let text = format!("{TABLE_ROOT}\t{}\n{}", workspace_root.display(), lines.concat());
     let digest: String = Sha256::digest(text.as_bytes())[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -154,15 +157,66 @@ pub fn write_package_table(
     Ok(file)
 }
 
-/// The identity the table gives the package in `manifest_dir`.
-fn identity_in_table(table: &Path, manifest_dir: &Path) -> Option<String> {
+/// What the table's first line begins with (no identity is this word).
+const TABLE_ROOT: &str = "root";
+
+/// The workspace's directory, and the identity the table gives the package
+/// in `manifest_dir`.
+fn find_in_table(table: &Path, manifest_dir: &Path) -> Option<(PathBuf, String)> {
     let text = std::fs::read_to_string(table).ok()?;
     let manifest_dir = manifest_dir.canonicalize().ok()?;
     let manifest_dir = manifest_dir.to_str()?;
-    text.lines().find_map(|line| {
+    let mut lines = text.lines();
+    let root = match lines.next()?.split_once('\t')? {
+        (TABLE_ROOT, root) => PathBuf::from(root),
+        _ => return None,
+    };
+    lines.find_map(|line| {
         let (identity, dir) = line.split_once('\t')?;
-        (dir == manifest_dir).then(|| identity.to_string())
+        (dir == manifest_dir).then(|| (root.clone(), identity.to_string()))
     })
+}
+
+/// The prefixes of paths that are replaced in what rustc writes into a
+/// crate (the file of every panic and `file!()`), so that a module does
+/// not say where anything was checked out and its data does not grow with
+/// the length of that path:
+///   <cargo home>/registry/src/<index>/serde-1.0.0/src/lib.rs
+///       -> /cargo/registry/src/<index>/serde-1.0.0/src/lib.rs
+///   <workspace>/Tokens/service/src/lib.rs -> ./Tokens/service/src/lib.rs
+///   <anywhere>/rust/psibase/src/lib.rs    -> psibase-0.29.0/src/lib.rs
+///       (`own`: the crate's directory, for a path package outside the
+///       workspace and for the generated crate)
+///   <target directory>/.../out/generated.rs -> /out/psibase-0.29.0/generated.rs
+///       (`out_dir`: where the crate's build script wrote, if it has one)
+/// In the order they are given to rustc: of the prefixes that match a path
+/// rustc takes the LAST, so the more specific one (the longer path) comes
+/// later, whichever it is. A cargo home inside the workspace is still
+/// `/cargo`; a workspace that is the home directory, or `/`, is still `.`.
+///
+/// The wrapper gives these with each compiler call. They are not in
+/// RUSTFLAGS: cargo keeps what it built under the flags it was built
+/// with, and flags that hold the workspace's path made two workspaces
+/// that share a target directory build each other's crates again.
+fn remap_list(
+    cargo_home: Option<&Path>,
+    workspace_root: Option<&Path>,
+    own: Option<(&Path, String)>,
+    out_dir: Option<(&Path, String)>,
+) -> Vec<(PathBuf, String)> {
+    let mut list: Vec<(PathBuf, String)> = Vec::new();
+    if let Some(home) = cargo_home {
+        list.push((home.to_path_buf(), "/cargo".to_string()));
+    }
+    if let Some(root) = workspace_root {
+        list.push((root.to_path_buf(), ".".to_string()));
+    }
+    for (from, to) in [own, out_dir].into_iter().flatten() {
+        list.push((from.to_path_buf(), to));
+    }
+    // (stable: equal lengths keep this order)
+    list.sort_by_key(|(from, _)| from.components().count());
+    list
 }
 
 const SIDECAR_EXTENSION: &str = "psibase-metadata";
@@ -196,6 +250,10 @@ pub struct CrateEnv {
     pub manifest_dir: Option<PathBuf>,
     pub package_name: Option<String>,
     pub package_version: Option<String>,
+    /// `OUT_DIR`: set for a crate that has a build script.
+    pub out_dir: Option<PathBuf>,
+    /// Cargo's home (`CARGO_HOME`, else `.cargo` in the home directory).
+    pub cargo_home: Option<PathBuf>,
 }
 
 impl CrateEnv {
@@ -206,6 +264,10 @@ impl CrateEnv {
             manifest_dir: env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from),
             package_name: env::var("CARGO_PKG_NAME").ok(),
             package_version: env::var("CARGO_PKG_VERSION").ok(),
+            out_dir: env::var_os("OUT_DIR").map(PathBuf::from),
+            cargo_home: env::var_os("CARGO_HOME")
+                .map(PathBuf::from)
+                .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo"))),
         }
     }
 }
@@ -367,12 +429,14 @@ pub enum Rewrite {
     /// A crate of a service build that cannot be given a value, and why.
     Failed(String),
     /// `args[index]` becomes `metadata=<value>` (after `-C` if the
-    /// argument began with it); `sidecar`, if the call
+    /// argument began with it); `remap` are the `--remap-path-prefix`
+    /// values to add (`remap_list`); `sidecar`, if the call
     /// names an output directory, is where the value is left for the
     /// crates built against this one.
     Metadata {
         index: usize,
         value: String,
+        remap: Vec<String>,
         sidecar: Option<PathBuf>,
     },
 }
@@ -416,14 +480,14 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
             _ => false,
         }
     });
-    let identity = if in_generated_crate {
-        GENERATED_CRATE_IDENTITY.to_string()
+    let (workspace_root, identity) = if in_generated_crate {
+        (None, GENERATED_CRATE_IDENTITY.to_string())
     } else {
         let Some(table) = &crate_env.packages else {
             return Rewrite::Failed(format!("{PACKAGES} is not set: no table of packages"));
         };
-        match identity_in_table(table, manifest_dir) {
-            Some(identity) => identity,
+        match find_in_table(table, manifest_dir) {
+            Some((root, identity)) => (Some(root), identity),
             None => {
                 return Rewrite::Failed(format!(
                     "the package in {} is not in the table of packages {}",
@@ -433,6 +497,20 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
             }
         }
     };
+    let label = format!("{package_name}-{package_version}");
+    let remap = remap_list(
+        crate_env.cargo_home.as_deref(),
+        workspace_root.as_deref(),
+        (in_generated_crate || identity == OUTSIDE_PATH_PACKAGE)
+            .then(|| (manifest_dir.as_path(), label.clone())),
+        crate_env
+            .out_dir
+            .as_deref()
+            .map(|dir| (dir, format!("/out/{label}"))),
+    )
+    .into_iter()
+    .map(|(from, to)| format!("{}={to}", from.display()))
+    .collect();
 
     let out_dir = option_values(args, "--out-dir")
         .first()
@@ -490,6 +568,7 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
     Rewrite::Metadata {
         index,
         value: metadata_key(&inputs),
+        remap,
         sidecar: out_dir
             .map(|dir| dir.join(format!("lib{crate_name}{extra_filename}.{SIDECAR_EXTENSION}"))),
     }
@@ -570,6 +649,7 @@ pub fn wrapped_command(
         Rewrite::Metadata {
             index,
             value,
+            remap,
             sidecar,
         } => {
             if let Some(sidecar) = sidecar {
@@ -577,6 +657,11 @@ pub fn wrapped_command(
             }
             let joined = rustc_args[index].to_str().is_some_and(|arg| arg.starts_with("-C"));
             rustc_args[index] = format!("{}metadata={value}", if joined { "-C" } else { "" }).into();
+            rustc_args.extend(
+                remap
+                    .into_iter()
+                    .map(|prefix| OsString::from(format!("--remap-path-prefix={prefix}"))),
+            );
             if let Some(file) = &argfile {
                 // (what came from a file was text, one argument on a line)
                 let lines: Vec<String> = rustc_args
@@ -796,15 +881,20 @@ mod tests {
         env_with_table(root, &[(identity, dir.to_path_buf())], dir, name, version)
     }
 
+    /// `workspace` is the workspace's directory, and where the table goes.
     fn env_with_table(
-        table_dir: &Path,
+        workspace: &Path,
         packages: &[(String, PathBuf)],
         dir: &Path,
         name: &str,
         version: &str,
     ) -> CrateEnv {
         CrateEnv {
-            packages: Some(write_package_table(&table_dir.join("tables"), packages).unwrap()),
+            out_dir: None,
+            cargo_home: None,
+            packages: Some(
+                write_package_table(&workspace.join("tables"), workspace, packages).unwrap(),
+            ),
             generated_crate: None,
             manifest_dir: Some(dir.to_path_buf()),
             package_name: Some(name.into()),
@@ -900,7 +990,7 @@ mod tests {
             let key = |dir: &Path, name: &str| {
                 value_of(rewrite(
                     &lib_args(name, "1111111111111111", &[]),
-                    &env_with_table(top.path(), &table, dir, name, "0.29.0"),
+                    &env_with_table(&workspace, &table, dir, name, "0.29.0"),
                 ))
             };
             [key(&service, "service"), key(&psibase, "psibase")]
@@ -911,6 +1001,117 @@ mod tests {
         assert_ne!(here[0], here[1]);
         // The workspace's own root, and a package from a registry.
         assert_eq!(package_identity(Path::new("/w"), Path::new("/w"), None), "workspace:");
+    }
+
+    #[test]
+    fn the_more_specific_prefix_is_remapped_last() {
+        let flat = |list: Vec<(PathBuf, String)>| -> Vec<(String, String)> {
+            list.into_iter()
+                .map(|(from, to)| (from.to_string_lossy().into_owned(), to))
+                .collect()
+        };
+        let pair = |from: &str, to: &str| (from.to_string(), to.to_string());
+        let psibase = Path::new("/home/u/src/psibase/rust/psibase");
+        let own = || Some((psibase, "psibase-0.29.0".to_string()));
+        // The usual: a workspace somewhere under the home directory, an
+        // SDK beside it, a target directory elsewhere.
+        assert_eq!(
+            flat(remap_list(
+                Some(Path::new("/home/u/.cargo")),
+                Some(Path::new("/home/u/src/app")),
+                own(),
+                Some((Path::new("/b/t/wasm32-wasip1/release/build/psibase/0123/out"), "/out/psibase-0.29.0".to_string())),
+            )),
+            [
+                pair("/home/u/.cargo", "/cargo"),
+                pair("/home/u/src/app", "."),
+                pair("/home/u/src/psibase/rust/psibase", "psibase-0.29.0"),
+                pair("/b/t/wasm32-wasip1/release/build/psibase/0123/out", "/out/psibase-0.29.0"),
+            ]
+        );
+        // A workspace that IS the home directory (or `/`): cargo's home is
+        // inside it and is still `/cargo`, not `./.cargo`.
+        for workspace in ["/home/u", "/"] {
+            let list = flat(remap_list(
+                Some(Path::new("/home/u/.cargo")),
+                Some(Path::new(workspace)),
+                own(),
+                None,
+            ));
+            assert_eq!(list[0], pair(workspace, "."));
+            assert_eq!(list[1], pair("/home/u/.cargo", "/cargo"));
+        }
+        // A tree that holds its own cargo home, and an outside package
+        // that is above the workspace.
+        assert_eq!(
+            flat(remap_list(
+                Some(Path::new("/src/tree/app/.cargo-home")),
+                Some(Path::new("/src/tree/app")),
+                Some((Path::new("/src/tree"), "sdk-1.0.0".to_string())),
+                None,
+            )),
+            [
+                pair("/src/tree", "sdk-1.0.0"),
+                pair("/src/tree/app", "."),
+                pair("/src/tree/app/.cargo-home", "/cargo"),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_call_gets_its_own_prefixes() {
+        // A path package outside the workspace is named by its name and
+        // version; one inside by its place; a registry crate by cargo's
+        // home; and what a build script wrote by the crate.
+        let top = tempfile::tempdir().unwrap();
+        let workspace = top.path().join("app");
+        let member = workspace.join("service");
+        let outside = top.path().join("sdk/rust/psibase");
+        let home = top.path().join("cargo-home");
+        let registry = home.join("registry/src/index/serde-1.0.228");
+        for dir in [&member, &outside, &registry] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let table = [
+            (package_identity(&workspace, &member, None), member.clone()),
+            (package_identity(&workspace, &outside, None), outside.clone()),
+            (package_identity(&workspace, &registry, Some("registry+x")), registry.clone()),
+        ];
+        let prefixes = |dir: &Path, name: &str, out_dir: Option<&str>| -> Vec<String> {
+            let env = CrateEnv {
+                cargo_home: Some(home.clone()),
+                out_dir: out_dir.map(PathBuf::from),
+                ..env_with_table(&workspace, &table, dir, name, "1.0.0")
+            };
+            match rewrite(&lib_args(name, "1111111111111111", &[]), &env) {
+                Rewrite::Metadata { remap, .. } => remap,
+                other => panic!("{other:?}"),
+            }
+        };
+        let home_prefix = format!("{}=/cargo", home.display());
+        let workspace_prefix = format!("{}=.", workspace.display());
+        assert_eq!(prefixes(&member, "service", None), [home_prefix.clone(), workspace_prefix.clone()]);
+        assert_eq!(prefixes(&registry, "serde", None), [home_prefix.clone(), workspace_prefix.clone()]);
+        assert_eq!(
+            prefixes(&outside, "psibase", Some("/b/t/out")),
+            [
+                "/b/t/out=/out/psibase-1.0.0".to_string(),
+                home_prefix,
+                workspace_prefix,
+                format!("{}=psibase-1.0.0", outside.display()),
+            ]
+        );
+        // They hold paths: the value is the same without them and with
+        // other ones.
+        let key = |home: &Path| {
+            let env = CrateEnv {
+                cargo_home: Some(home.to_path_buf()),
+                out_dir: Some(home.join("out")),
+                ..env_with_table(&workspace, &table, &outside, "psibase", "1.0.0")
+            };
+            value_of(rewrite(&lib_args("psibase", "1111111111111111", &[]), &env))
+        };
+        assert_eq!(key(&home), key(Path::new("/another/home")));
     }
 
     #[test]
@@ -1170,7 +1371,9 @@ mod tests {
         assert_eq!(passed[1].to_str().unwrap(), format!("@{}", rewritten.path().display()));
         let text = std::fs::read_to_string(rewritten.path()).unwrap();
         let got: Vec<&str> = text.lines().collect();
-        assert_eq!(got.len(), lines.len());
+        // (and the remapped workspace after them)
+        assert_eq!(got.len(), lines.len() + 1);
+        assert!(got.last().unwrap().starts_with("--remap-path-prefix="));
         for (got, given) in got.iter().zip(&lines) {
             if given == "metadata=1111111111111111" {
                 assert_eq!(*got, format!("metadata={expected}"));
@@ -1276,9 +1479,14 @@ mod tests {
         let direct = wrapped_command(&call, &env, None, true).unwrap().command;
         assert_eq!(direct.get_program(), "/path/to/rustc");
         let direct_args: Vec<&OsStr> = direct.get_args().collect();
-        // Rewritten, and nothing else touched.
+        // Rewritten, the workspace's path remapped, and nothing else
+        // touched.
         assert!(!direct_args.contains(&OsStr::new("metadata=1111111111111111")));
-        assert_eq!(direct_args.len(), call.len() - 1);
+        assert_eq!(direct_args.len(), call.len());
+        assert_eq!(
+            direct_args.last().unwrap().to_str().unwrap(),
+            format!("--remap-path-prefix={}=.", root.path().display())
+        );
         assert!(direct_args.contains(&OsStr::new("extra-filename=-1111111111111111")));
 
         // The previous wrapper is started, with the compiler and then the
