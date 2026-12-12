@@ -54,8 +54,10 @@
 # the packages once first (`cargo fetch --manifest-path
 # packages/user/Cargo.toml` is enough).
 #
-# What it does not cover: the other services, the packages (.psi), a build
-# on another machine, host or toolchain, and C++ services. (Another host was
+# What it does not cover: the other services, the packages (.psi), plugin
+# builds (cargo component; cargo-psibase does not wrap them), a build on
+# another machine, host or toolchain, Windows, a workspace reached through a
+# symbolic link, and C++ services. (Another host was
 # tried by hand once, 2026-12-12: the x86_64-apple-darwin toolchain of the
 # same release gave the same three files as the aarch64-apple-darwin one.)
 set -e
