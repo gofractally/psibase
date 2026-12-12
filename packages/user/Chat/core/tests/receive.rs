@@ -248,3 +248,58 @@ fn a_new_member_accepts_the_whole_log_from_a_member_and_not_a_log_the_sender_is_
         Received::Rejected(Reject::UnknownConversation)
     );
 }
+
+/// NOTES TO SELF, as another device of the account receives them: the
+/// rule "a message of my own account is accepted in dm(me, x) only when the
+/// signed slots include x" with x = me.
+#[test]
+fn notes_to_self_are_accepted_from_my_own_account_only_and_only_where_they_were_sealed_to_me() {
+    let (alice, bob) = (who(1), who(2));
+    let w = World::knowing(&[&alice, &bob]);
+    let notes = conv::dm(alice.account, alice.account);
+    // Every kind of line of a conversation: a text, a reaction to it, a receipt-like body.
+    let note = text(notes, 1, "call the dentist");
+    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &note, &rnd(1)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Accepted(note.clone()));
+    let react = msg(notes, 2, Body::React(React { target: note.id, emoji: "✅".into(), on: true }));
+    let sealed_react = seal(&alice.id, alice.account, 1, &[alice.pin()], &react, &rnd(2)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed_react, &w), Received::Accepted(react));
+    // A second copy is a duplicate.
+    w.seen.borrow_mut().insert((alice.account, note.id));
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Duplicate);
+
+    // Bob cannot write into alice's notes: his envelope, sealed to her, is not of that conversation.
+    let forged = text(notes, 3, "buy bob a present");
+    let sealed = seal(&bob.id, bob.account, 1, &[alice.pin()], &forged, &rnd(3)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    // ... nor by signing as himself an envelope that says it is from her.
+    let mut lying = seal(&bob.id, bob.account, 1, &[alice.pin()], &forged, &rnd(4)).unwrap();
+    lying.from = alice.account;
+    assert_eq!(receive(&alice.id, alice.account, 1, &lying, &w), Received::Rejected(Reject::Open(OpenError::BadSignature)));
+    // And her own notes are not sent to bob's device as a message of the two: it has no slot there.
+    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &note, &rnd(5)).unwrap();
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::Open(OpenError::NotForMe)));
+    // A message she sealed to bob too, claiming the notes: bob's device refuses it (not the pair's conversation).
+    let sealed = seal(&alice.id, alice.account, 1, &[bob.pin(), alice.pin()], &text(notes, 6, "x"), &rnd(6)).unwrap();
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+}
+
+/// A group of one: its creator's own messages are accepted by her other device once it has the log.
+#[test]
+fn a_message_in_a_group_of_one_is_accepted_from_its_only_member() {
+    let (alice, bob) = (who(1), who(2));
+    let mut w = World::knowing(&[&alice, &bob]);
+    let g = group_of(&w, &alice, &[]);
+    let id = *g.id();
+    // The log itself, sealed to herself: a device that has no log yet takes it.
+    let log = msg(id, 1, Body::Group(GroupOps { ops: g.log().to_vec() }));
+    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &log, &rnd(1)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Accepted(log));
+    w.groups.insert(id, g);
+    let m = text(id, 2, "only me here");
+    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &m, &rnd(2)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Accepted(m));
+    // Bob is not in it: what he seals to her as of that group is refused.
+    let sealed = seal(&bob.id, bob.account, 1, &[alice.pin()], &text(id, 3, "hi"), &rnd(3)).unwrap();
+    assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Rejected(Reject::NotMember));
+}

@@ -312,3 +312,22 @@ fn conversation_ids_of_a_pair_are_symmetric_and_differ_between_pairs() {
     assert_ne!(conv::group(1, &[0; 16]), conv::group(2, &[0; 16]));
     assert_ne!(conv::group(1, &[0; 16]), conv::group(1, &[1; 16]));
 }
+
+/// NOTES TO SELF: a message whose only recipient is its sender.
+#[test]
+fn a_message_sealed_to_the_sender_alone_opens_for_the_sender_and_nobody_else() {
+    let (alice, bob) = (who(1), who(2));
+    let note = text(conv::dm(alice.account, alice.account), 9, "milk, bread");
+    let sealed = seal(&alice.id, alice.account, 1, &[alice.pin()], &note, &rnd(1)).unwrap();
+    assert_eq!(sealed.slots.len(), 1);
+    // Through bytes, on another device of the account (the same seed).
+    let back = chat_core::seal::unpack(&chat_core::wire::pack(&sealed).unwrap(), chat_core::wire::MAX_MAILBOX).unwrap();
+    let device2 = Identity::from_seed(&[1; 32], CHAIN);
+    assert_eq!(open(&device2, alice.account, 1, &back, &alice.pin()), Ok(note.clone()));
+    assert_eq!(open(&bob.id, bob.account, 1, &back, &alice.pin()), Err(OpenError::NotForMe));
+    // The sender is one recipient, not two: its key is listed once.
+    assert_eq!(seal(&alice.id, alice.account, 1, &[alice.pin(), alice.pin()], &note, &rnd(1)), Err(SealError::DuplicateRecipient(alice.account)));
+    // The conversation of an account with itself is nobody else's.
+    assert_ne!(conv::dm(alice.account, alice.account), conv::dm(alice.account, bob.account));
+    assert_ne!(conv::dm(alice.account, alice.account), conv::dm(bob.account, bob.account));
+}

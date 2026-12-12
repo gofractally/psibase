@@ -1,6 +1,8 @@
 //! A group's membership: a state folded from a log of signed operations.
 //!
-//! Create is seq 0 and makes its author the admin and a member. Any
+//! Create is seq 0 and makes its author the admin and a member; the
+//! members it names are the OTHERS, and it may name nobody (a group of its
+//! creator alone, to which people are added later). Any
 //! member may Add (up to the cap) and Rename; only the admin may Remove
 //! others; anyone may Leave (the admin leaving passes admin to the
 //! longest-standing member). An operation is applied only if its seq is

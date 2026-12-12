@@ -310,3 +310,43 @@ fn a_removed_member_has_no_slot_in_later_messages_and_cannot_open_them() {
     spliced.slots.push(before.slots[2].clone());
     assert_eq!(open(&carol.id, carol.account, 1, &spliced, &alice.pin()), Err(OpenError::BadSignature));
 }
+
+/// A GROUP OF ONE: a Create that names nobody else is a group whose only
+/// member, and admin, is its creator. It holds messages (sealed to the
+/// creator's own key alone), and people are added to it later.
+#[test]
+fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
+    let (alice, bob, carol) = (who(1), who(2), who(3));
+    let w = World::knowing(&[&alice, &bob, &carol]);
+    let (mut g, op) = create(&alice, &[], "just me");
+    assert_eq!(g.apply(&op, w.key_of()), Ok(Applied::New { audience: vec![alice.account] }));
+    assert_eq!((g.name(), g.admin(), g.members()), ("just me", Some(alice.account), &[alice.account][..]));
+    assert_eq!(fold(g.log(), w.key_of()).unwrap(), g);
+    let pins = |g: &Group| g.members().iter().map(|a| w.pins[a]).collect::<Vec<_>>();
+
+    // A message in it has one slot, the creator's own: another device of hers opens it, nobody else does.
+    let alone = text(*g.id(), 1, "a list for later");
+    let sealed = seal(&alice.id, alice.account, 1, &pins(&g), &alone, &rnd(1)).unwrap();
+    assert_eq!(sealed.slots.iter().map(|s| s.to).collect::<Vec<_>>(), [alice.account]);
+    assert_eq!(open(&alice.id, alice.account, 1, &sealed, &alice.pin()), Ok(alone));
+    assert_eq!(open(&bob.id, bob.account, 1, &sealed, &alice.pin()), Err(OpenError::NotForMe));
+
+    // Nobody but the member writes its log; she adds people later, and what follows is sealed to them too.
+    assert_eq!(g.clone().apply(&add(&g, &bob, &[&bob]), w.key_of()), Err(GroupError::NotMember));
+    let op = add(&g, &alice, &[&bob, &carol]);
+    assert_eq!(g.apply(&op, w.key_of()), Ok(Applied::New { audience: vec![alice.account, bob.account, carol.account] }));
+    assert_eq!(g.members(), [alice.account, bob.account, carol.account]);
+    let later = text(*g.id(), 2, "welcome");
+    let sealed2 = seal(&alice.id, alice.account, 1, &pins(&g), &later, &rnd(2)).unwrap();
+    assert_eq!(open(&bob.id, bob.account, 1, &sealed2, &alice.pin()), Ok(later));
+    // What was said before they joined stays closed to them.
+    assert_eq!(open(&bob.id, bob.account, 1, &sealed, &alice.pin()), Err(OpenError::NotForMe));
+    // The whole log, as a new member is sent it, folds to the same group.
+    assert_eq!(fold(g.log(), w.key_of()).unwrap(), g);
+
+    // The last member leaving leaves a group of nobody, with no admin.
+    let (mut solo, op) = create(&alice, &[], "empty");
+    solo.apply(&op, w.key_of()).unwrap();
+    solo.apply(&leave(&solo, &alice), w.key_of()).unwrap();
+    assert_eq!((solo.members().len(), solo.admin()), (0, None));
+}
