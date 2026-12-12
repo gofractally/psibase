@@ -72,6 +72,12 @@ endif()
 add_library(boost INTERFACE)
 target_mapped_include_directories(boost INTERFACE ${CMAKE_CURRENT_BINARY_DIR})
 
+# Boost's sources are named from the top of the archive
+# (boost_1_81_0/libs/iostreams/src/gzip.cpp), wherever it was unpacked:
+# in the shared directory or in this build directory.
+file_prefix_maps(boost_prefix_maps ${BOOST_EXTRACTED} boost_1_81_0/)
+add_compile_options(${boost_prefix_maps})
+
 add_library(BoostIostreams
     ${BOOST_EXTRACTED}/libs/iostreams/src/gzip.cpp
     ${BOOST_EXTRACTED}/libs/iostreams/src/zlib.cpp)

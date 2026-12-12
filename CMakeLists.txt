@@ -205,6 +205,26 @@ if(DEFINED WASI_SDK_PREFIX)
         set(${variable} ${path} PARENT_SCOPE)
     endfunction()
 
+    # No path of this machine in the wasm libraries (wasm/CMakeLists.txt,
+    # file_prefix_maps, says why). Of the libraries below, Botan and Catch2
+    # put the names of their source files into their objects.
+    #
+    # Botan's makefile gives the compiler each source file by its absolute
+    # path; a compiler cache with a base directory makes that the path from
+    # Botan's build directory, which lies beside its source directory
+    # (<prefix>/src/wasm-botan-build and <prefix>/src/wasm-botan). Both are
+    # named "botan". Botan's own headers are given by their path in its
+    # build directory (build/include/...), which is the same everywhere.
+    set(wasm_botan_prefix_maps "-ffile-prefix-map=<SOURCE_DIR>/=botan/ -ffile-prefix-map=../wasm-botan/=botan/")
+    # Catch2 names its own files from the top of its source directory
+    # (src/catch2/...): its CMake files map the absolute path. The same is
+    # done here for the path a cache's base directory makes of it, from
+    # Catch2's build directory (<build>/catch2), and for what Catch2
+    # generates in that build directory.
+    file(RELATIVE_PATH wasm_catch2_source ${CMAKE_CURRENT_BINARY_DIR}/catch2 ${CMAKE_CURRENT_SOURCE_DIR}/external/Catch2)
+    string(REGEX REPLACE "/+$" "" wasm_catch2_source "${wasm_catch2_source}")
+    set(wasm_catch2_prefix_maps "-ffile-prefix-map=${wasm_catch2_source}/= -ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}/catch2/=")
+
     set(WASM_BOTAN_VERSION 3.14.1)
     set(WASM_BOTAN_SHA256 5b85cba0f014d344eb8e9919aee0a3bdc31e16acb05816410025be9bee1e0930)
     wasm_archive(wasm_botan_archive
@@ -217,7 +237,7 @@ if(DEFINED WASI_SDK_PREFIX)
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/wasm/botan-${WASM_BOTAN_VERSION}
         INSTALL_DIR ${CMAKE_CURRENT_BINARY_DIR}/wasm/deps
         PATCH_COMMAND ${CMAKE_COMMAND} -DTYPES_H=<SOURCE_DIR>/src/lib/utils/types.h -P ${CMAKE_CURRENT_SOURCE_DIR}/wasm/patch-botan-word64.cmake
-        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
+        CONFIGURE_COMMAND <SOURCE_DIR>/configure.py --cc-bin=${WASI_SDK_PREFIX}/bin/clang++ --cc=gcc --cpu=generic --os=none --ar-command=${WASI_SDK_PREFIX}/bin/llvm-ar --build-targets=static --with-sysroot-dir=${WASI_SDK_PREFIX}/share/wasi-sysroot --minimized-build --enable-modules=ecdsa,bcrypt,raw_hash,auto_rng,sha2_64,getentropy,pcurves_secp256r1,pcurves_secp256k1 --with-os-feature=getentropy "--cxxflags=--target=wasm32-wasip1 -O3 -msign-ext -mnontrapping-fptoint -mbulk-memory -mwide-arithmetic ${wasm_botan_prefix_maps}" --without-stack-protector --prefix=<INSTALL_DIR> ${wasm_botan_compiler_cache}
         BUILD_COMMAND make -j${NUM_PROCS}
         INSTALL_COMMAND ${CMAKE_COMMAND} -E rm -rf <INSTALL_DIR>/lib/libbotan-3.a <INSTALL_DIR>/include/botan-3 <INSTALL_DIR>/include/botan-3-internal
         COMMAND make install
@@ -380,6 +400,7 @@ if(DEFINED WASI_SDK_PREFIX)
             -DCATCH_INSTALL_DOCS=OFF
             -DCATCH_INSTALL_EXTRAS=OFF
             -DCATCH_CONFIG_NO_POSIX_SIGNALS=ON
+            "-DCMAKE_CXX_FLAGS=${wasm_catch2_prefix_maps}"
             -DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}
             -DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}
             -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/wasm/toolchain.cmake
