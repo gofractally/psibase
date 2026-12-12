@@ -14,7 +14,8 @@ use crate::{
     Action, ActionFormatter, BlockTime, Caller, Checksum256, CodeByHashRow, CodeRow, DbId,
     DirectoryRegistry, Error, EssentialServices, HostConfigRow, HttpBody, HttpHeader, HttpReply,
     HttpRequest, InnerTraceEnum, JointRegistry, KvHandle, KvMode, PackageOpFull, PackageRegistry,
-    RunMode, SchemaFetcher, ServiceSchema, SchemaMap, Seconds, ServiceWrapper, SignedTransaction,
+    RunMode, SchemaFetcher, ServiceSchema, SchemaMap, Seconds, SequenceMemory, ServiceWrapper,
+    SignedTransaction,
     StatusRow, Table, TableRecord, Tapos, TimePointSec, TimePointUSec, Transaction,
     TransactionBuilder, TransactionTrace,
 };
@@ -58,6 +59,9 @@ pub struct Chain {
     producing: Cell<bool>,
     is_auto_block_start: bool,
     public: bool,
+    /// The last sequence signed on this chain for each account
+    /// ([Chain::next_sequence]).
+    sequences: RefCell<SequenceMemory>,
 }
 
 pub const PRODUCER_ACCOUNT: AccountNumber = AccountNumber::new(account_raw!("prod"));
@@ -133,6 +137,7 @@ impl Chain {
             producing: proto.producing.clone(),
             is_auto_block_start: proto.is_auto_block_start,
             public: true,
+            sequences: proto.sequences.clone(),
         });
         result.auto_select_chain();
         result.start_session();
@@ -157,6 +162,7 @@ impl Chain {
             producing: Cell::new(false),
             is_auto_block_start: self.is_auto_block_start,
             public: true,
+            sequences: self.sequences.clone(),
         };
         result.auto_select_chain();
         result.start_session();
@@ -259,6 +265,7 @@ impl Chain {
             producing: false.into(),
             is_auto_block_start: true,
             public,
+            sequences: Default::default(),
         };
         result.auto_select_chain();
         result.load_local_services();
@@ -1078,34 +1085,61 @@ impl Chain {
 }
 
 impl Chain {
-    /// Fill tapos fields
+    /// Fills the header of `trx` in HASH mode, the default
+    /// (gofractally/psibase#2512): it expires `expire_seconds` after the
+    /// time of the block being built and names the head as its reference
+    /// block. The chain accepts at most
+    /// [`Tapos::HASH_WINDOW_SECONDS`] and refuses a transaction it has
+    /// applied before ("duplicate transaction").
     ///
     /// `expire_seconds` is relative to the most-recent block.
     pub fn fill_tapos(&self, trx: &mut Transaction, expire_seconds: u32) {
-        trx.tapos.expiration = TimePointSec::from_ticks(expire_seconds as i64);
-        trx.tapos.refBlockIndex = 0;
-        trx.tapos.refBlockSuffix = 0;
+        let (time, index, suffix) = self.head_reference();
+        trx.tapos = Tapos {
+            expiration: time + Seconds::from_ticks(expire_seconds as i64),
+            refBlockSuffix: suffix,
+            flags: trx.tapos.flags & !Tapos::SEQUENCED_FLAG,
+            refBlockIndex: index,
+        };
+    }
+
+    /// Fills the header of `trx` in SEQUENCED mode
+    /// (gofractally/psibase#2512): `sequence` is a number of the account
+    /// that sends its first action, above the last that account used
+    /// ([`Chain::next_sequence`] gives one), and the head is its reference
+    /// block. The transaction is valid for
+    /// [`Tapos::SEQUENCED_LIFETIME_BLOCKS`] blocks.
+    pub fn fill_tapos_sequenced(&self, trx: &mut Transaction, sequence: u32) {
+        let (_, index, suffix) = self.head_reference();
+        let flags = trx.tapos.flags;
+        trx.tapos = Tapos::sequenced(sequence, index, suffix);
+        trx.tapos.flags |= flags;
+    }
+
+    /// The next sequence to sign for `account` on this chain: the time of
+    /// the block being built in seconds, or one above the last this
+    /// function gave for the account, whichever is higher
+    /// ([`SequenceMemory`]).
+    pub fn next_sequence(&self, account: AccountNumber) -> u32 {
+        let (time, _, _) = self.head_reference();
+        self.sequences.borrow_mut().next(account, time)
+    }
+
+    /// The time transactions are signed against (the block being built,
+    /// whole seconds) and the head as a reference block (index, suffix).
+    /// All zero before the chain has a block.
+    fn head_reference(&self) -> (TimePointSec, u8, u32) {
+        let mut result = (TimePointSec::from_ticks(0), 0, 0);
         if let Some(status) = &*self.status.borrow() {
-            trx.tapos.expiration =
-                status.current.time.floor::<psio::time::Seconds>() + Seconds::from_ticks(expire_seconds as i64);
+            result.0 = status.current.time.floor::<psio::time::Seconds>();
             if let Some(head) = &status.head {
                 let mut suffix = [0; 4];
                 suffix.copy_from_slice(&head.blockId[head.blockId.len() - 4..]);
-                trx.tapos.refBlockIndex = (head.header.blockNum & 0x7f) as u8;
-                trx.tapos.refBlockSuffix = u32::from_le_bytes(suffix);
+                result.1 = (head.header.blockNum & 0x7f) as u8;
+                result.2 = u32::from_le_bytes(suffix);
             }
         }
-    }
-
-    /// Makes `trx` a sequenced transaction (gofractally/psibase#2512): its
-    /// `expiration` carries `sequence`, a number of the account that sends
-    /// its first action, and it names the head as its reference block.
-    ///
-    /// TEMPORARY for #2512, to be replaced by the SDK view of Tapos.
-    pub fn fill_tapos_sequenced(&self, trx: &mut Transaction, sequence: u32) {
-        self.fill_tapos(trx, 0);
-        trx.tapos.expiration = TimePointSec::from_ticks(sequence as i64);
-        trx.tapos.flags |= Tapos::SEQUENCED_FLAG;
+        result
     }
 
     /// Propose, via [`staged_tx`](crate::services::staged_tx), that `sender`
