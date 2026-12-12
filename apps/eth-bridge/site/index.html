@@ -1,8 +1,14 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ETH Bridge · Psibase</title><link rel="stylesheet" href="/style.css">
-<main><header><span>PSIBASE / ETHEREUM</span><h1>ETH Bridge</h1><p>Finalized deposit proofs. Independent 2-of-3 custody.</p></header>
-<div class="account-bar"><button id="connect">Sign in</button><button id="sign-out" hidden>Sign out</button><span id="identity"></span><button id="refresh">Refresh</button></div>
+<meta name="color-scheme" content="dark light">
+<title>ETH Bridge · Psibase</title>
+<!-- The person's appearance (Dark, Auto, Light), read before the first picture: Supervisor/DOCK-APPS.md, section 10. -->
+<script src="/common/preferences.js"></script><link rel="stylesheet" href="/style.css">
+<!-- What is marked data-dock-hide is hidden inside the dock (a frame of home.<network>), whose one bar already names
+     the app and the account, and where signing in, switching and signing out are the dock's (DOCK-APPS.md, sections
+     3 and 10). At the app's own address it is all shown. -->
+<main><header data-dock-hide><span>PSIBASE / ETHEREUM</span><h1>ETH Bridge</h1></header><p class="lead">Finalized deposit proofs. Independent 2-of-3 custody.</p>
+<div class="account-bar"><button id="connect" data-dock-hide>Sign in</button><button id="sign-out" data-dock-hide hidden>Sign out</button><span id="identity" data-dock-hide></span><button id="refresh">Refresh</button></div>
 <p id="state" role="status" hidden></p><p id="message" role="status" aria-live="polite"></p><aside id="notice">Loading bridge configuration…</aside>
 <section class="balances"><div><small>Held for you by the bridge</small><strong id="psibase-balance">Sign in</strong></div><div><small>Ethereum wallet</small><strong id="ethereum-balance">Loading…</strong><code id="ethereum-account"></code></div></section>
 <section><h2>Deposit ETH</h2><p>Send ETH to the vault for your signed-in Psibase account with your Ethereum wallet. Once Ethereum finalized it and its proof is published here (by anybody: see Publish a proof below; the first publisher earns a share of the deposit fee), the credit is held for you by the bridge: your token wallet shows it there, to take into your balance or to withdraw from.</p>

@@ -707,22 +707,36 @@ export const App = ({
     const canReceive = (row: Waiting) =>
         row.state === STATE.ready || row.state === STATE.notReceived || row.state === STATE.waiting || row.state === STATE.unknown;
 
+    const sections = (
+        <nav className="flex gap-3 text-sm" aria-label={P.TITLE}>
+            <a href="/" aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
+                Send
+            </a>
+            <a href={HISTORY_PATH} aria-current={view === "history" ? "page" : undefined} className={view === "history" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-history">
+                History
+            </a>
+        </nav>
+    );
+
     return (
         <div className="bg-background text-foreground min-h-dvh">
+            {/* IN THE DOCK THE PAGE DRAWS NO BAR OF ITS OWN (DOCK-APPS.md, sections 3 and 10: the dock's bar names the app
+                and the account). What the bar held that a person needs, the two sections, is the first line of the
+                page there. */}
+            {framed ? (
+                <div className="mx-auto w-full max-w-3xl px-3 pt-3 sm:px-6">
+                    {sections}
+                    {/* (Who the page runs as, for a walk to read: the dock shows the name, so it is not drawn.) */}
+                    {user ? <span hidden data-testid="whoami">{user}</span> : null}
+                </div>
+            ) : (
             <header className="flex h-14 shrink-0 items-center gap-3 border-b px-4">
                 <h1 className="text-base font-semibold">
                     <a href="/" data-testid="to-front">
                         {P.TITLE}
                     </a>
                 </h1>
-                <nav className="flex gap-3 text-sm" aria-label={P.TITLE}>
-                    <a href="/" aria-current={view === "send" ? "page" : undefined} className={view === "send" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-send">
-                        Send
-                    </a>
-                    <a href={HISTORY_PATH} aria-current={view === "history" ? "page" : undefined} className={view === "history" ? "font-semibold" : "text-muted-foreground"} data-testid="nav-history">
-                        History
-                    </a>
-                </nav>
+                {sections}
                 <span className="ml-auto" />
                 {/* (The dock draws the account itself: what is marked is hidden there, DOCK-APPS.md section 3.) */}
                 {user ? (
@@ -740,6 +754,7 @@ export const App = ({
                     </Button>
                 ) : null}
             </header>
+            )}
 
             {/* EVERY SENTENCE BREAKS WHERE IT MUST: another app's words may hold a chain's 64 digits as one word, anywhere on the page. */}
             <main className="mx-auto w-full max-w-3xl space-y-4 p-3 [overflow-wrap:anywhere] sm:p-6" data-testid="bridge" data-loaded={bridge.loaded ? "true" : "false"}>

@@ -250,9 +250,11 @@ export const Networks = ({ relay, now = Date.now() / 1000 }: { relay: Relay; now
     const { networks, failed } = useNetworks(relay, user);
     return (
         <Shell>
-            <header className="flex flex-wrap items-end justify-between gap-3">
+            {/* (The page's own first lines, not a bar. The app's name is hidden in the dock, whose bar already says
+                it: DOCK-APPS.md, section 10. What it does and the one control stay.) */}
+            <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                    <h1 className="text-2xl font-semibold tracking-tight" data-testid="title">
+                    <h1 className="text-2xl font-semibold tracking-tight" data-testid="title" data-dock-hide>
                         {W.TITLE}
                     </h1>
                     <p className="text-muted-foreground text-sm">{W.LEAD}</p>
@@ -262,7 +264,7 @@ export const Networks = ({ relay, now = Date.now() / 1000 }: { relay: Relay; now
                         {W.ADD_BUTTON}
                     </a>
                 </Button>
-            </header>
+            </div>
             <section data-testid="networks" data-loaded={networks || failed ? "true" : "false"}>
                 {failed && (
                     <p role="alert" className="text-destructive text-sm" data-testid="networks-failed">
