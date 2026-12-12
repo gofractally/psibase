@@ -402,6 +402,10 @@ mod service {
         let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
         let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("trade.{root}"))).then_some(user).flatten();
 
-        serve_pql(&request, &Query { user })
+        // The queries, then the site: the pages are the folder `site` of
+        // the `trade` account's files in the file store (`site-store =
+        // "files"` in ../service/Cargo.toml), which an account with a
+        // server of its own names itself (Ipfs/SITES.md).
+        serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }
 }
