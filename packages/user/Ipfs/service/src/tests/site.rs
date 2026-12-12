@@ -191,12 +191,16 @@ fn an_account_with_no_server_is_served_from_its_site_folder_after_sites_and_befo
     for target in ["/", "/css/site.css", "/route", "/nothing.js"] {
         assert_eq!(header(&get(&chain, "alice", target), "Content-Security-Policy"), "default-src 'self' apps.psibase.io; img-src *", "{target}");
     }
-    // One that could not be a header's value is not used.
+    // One that could not be a header's value is not used, AND CLOSES THE SITE (never the default in its place).
     put(&chain, alice, "/site/_csp", b"default-src *\r\nSet-Cookie: a=b");
     chain.finish_block();
     let reply = get(&chain, "alice", "/");
-    assert_eq!(header(&reply, "Content-Security-Policy"), default.replace("{{root}}", HOST));
+    assert_eq!(header(&reply, "Content-Security-Policy"), crate::core::site_policy::UNREADABLE);
     assert_eq!(header(&reply, "Set-Cookie"), "");
+    // With no `_csp` at all: the default.
+    Wrapper::push_from(&chain, alice).unpin("/site/_csp".into()).get()?;
+    chain.finish_block();
+    assert_eq!(header(&get(&chain, "alice", "/"), "Content-Security-Policy"), default.replace("{{root}}", HOST));
 
     // A POLICY FOR ONE PATH (`_csp-paths`: what `sites` calls setCsp(path)). The path is that of the FILE sent:
     // the index page's is `/index.html` at `/`, at `/index.html`, and where it is the single page of a route.
@@ -454,5 +458,116 @@ fn a_file_whose_address_names_its_content_is_kept_without_asking_again(chain: ps
     let tag = format!("\"{}\"", core::handle_of(script));
     let again = ask(&chain, "alice", "GET", "/assets/index-B7hKq2Lx.js", &[("If-None-Match", &tag)]);
     assert_eq!((again.status, header(&again, "Cache-Control").as_str(), header(&again, "ETag")), (304, KEEP, tag));
+    Ok(())
+}
+
+/// The review of the Files rule (findings 2, 3, 4, 6, 7, 8): what a path is
+/// matched as, what a site says to a path that is none, a `_csp` that
+/// cannot be used, the decoded size, `?v=` on a document, the redirect.
+#[psibase::test_case(packages("Ipfs"))]
+fn every_spelling_of_a_path_gets_its_files_policy_and_a_site_answers_for_every_path_of_its_host(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, _bob) = people(&chain);
+    const KEEP: &str = "max-age=31536000, immutable";
+    const CLOSED: &str = "default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';";
+    // A LAX site policy and STRICT entries: the case in which a second spelling of a path was a way round its entry.
+    const SITE: &str = "default-src 'self' 'unsafe-inline'; frame-ancestors *";
+    const FRAME: &str = "default-src 'none'; frame-ancestors psibase.io";
+    const INDEX: &str = "default-src 'self'; frame-ancestors 'none'";
+    const DOCS: &str = "default-src 'none'";
+    let frame: &[u8] = b"<p>frame</p>";
+    let docs: &[u8] = b"<p>docs</p>";
+    let script: &[u8] = b"export const x = 1";
+    let files: Vec<(&str, &[u8])> = vec![
+        ("index.html", b"<p>index</p>"),
+        ("frame.html", frame),
+        ("docs/index.html", docs),
+        ("assets/app-B7hKq2Lx.js", script),
+        ("_csp", SITE.as_bytes()),
+        ("_csp-paths", br#"{ "/frame.html": "default-src 'none'; frame-ancestors {{root}}", "/index.html": "default-src 'self'; frame-ancestors 'none'", "/docs/": "default-src 'none'" }"#),
+    ];
+    publish(&chain, alice, "/site", &files);
+    let policy = |reply: &HttpReply| header(reply, "Content-Security-Policy");
+
+    // 2. THE FILE'S PATH IS OF ITS NAMES: every address that sends frame.html sends it under the entry of /frame.html.
+    for target in ["/frame.html", "//frame.html", "/frame.html/", "/%2Fframe.html", "/frame.html%2F", "/frame%2Ehtml", "///frame.html?x=1"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, &reply.body[..], policy(&reply).as_str()), (200, frame, FRAME), "{target}");
+    }
+    for target in ["/", "//", "/index.html", "//index.html"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, policy(&reply).as_str()), (200, INDEX), "{target}");
+    }
+    for target in ["/docs/", "//docs/", "/docs//", "/docs/index.html", "//docs//index.html"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, &reply.body[..], policy(&reply).as_str()), (200, docs, DOCS), "{target}");
+    }
+    // Names are as they are stored: another case is another name, which this site does not have.
+    let reply = page(&chain, "alice", "/Frame.html");
+    assert_eq!((reply.status, policy(&reply).as_str()), (404, SITE));
+
+    // 8. A FOLDER'S ADDRESS WITHOUT ITS '/': sent to the path of the names, never to `//docs/` (a host, to a browser).
+    for (target, location) in [("/docs", "/docs/"), ("//docs", "/docs/"), ("///docs?x=1", "/docs/?x=1"), ("//assets", "/assets/"), ("/%2F", "/"), ("/%2F?x=1", "/?x=1")] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, header(&reply, "Location").as_str()), (302, location), "{target}");
+    }
+
+    // The settings are not pages, under any spelling.
+    for target in ["/_csp", "//_csp", "/_csp-paths", "//_csp-paths/", "/_spa"] {
+        assert_eq!(page(&chain, "alice", target).status, 404, "{target}");
+    }
+
+    // 3. A PATH THAT IS NO PATH OF A SITE (17 names, a name of 256 bytes, a control character): the site's own
+    // not-found under the site's policy, to a browser asking for a page too. Never another service's page.
+    let seventeen = "/a".repeat(17);
+    let long = format!("/{}", "n".repeat(256));
+    for target in [seventeen.as_str(), long.as_str(), "/a%01b", "/x%7f"] {
+        let reply = page(&chain, "alice", target);
+        assert_eq!((reply.status, body(&reply).as_str(), reply.contentType.as_str(), policy(&reply).as_str()), (404, "Not found", "text/plain", SITE), "{}", &target[..target.len().min(20)]);
+        assert!(!header(&reply, VERSION).is_empty());
+        assert_eq!(header(&reply, "X-Content-Type-Options"), "nosniff");
+    }
+    // (An account that has no site says nothing of its own to such a path, as to any other.)
+    assert_eq!(header(&page(&chain, "bob", &seventeen), VERSION), "");
+
+    // 7. `?v=<id>` keeps a script, and NOT A DOCUMENT: a page framed with `?v=` would be kept for a year after it was replaced.
+    let cache = |target: &str| header(&get(&chain, "alice", target), "Cache-Control");
+    assert_eq!(cache(&format!("/frame.html?v={}", core::handle_of(frame))), "no-cache");
+    assert_eq!(cache(&format!("/docs/?v={}", core::handle_of(docs))), "no-cache");
+    assert_eq!(cache(&format!("/?v={}", core::handle_of(b"<p>index</p>"))), "no-cache");
+    assert_eq!(cache(&format!("/assets/app-B7hKq2Lx.js?v={}", core::handle_of(script))), KEEP);
+    assert_eq!(cache("//assets//app-B7hKq2Lx.js"), KEEP, "a hashed name, by its names");
+
+    // 6. A FILE STORED COMPRESSED IS DECODED UP TO A STATED SIZE: 40 MiB of one byte is a few hundred bytes stored.
+    let large = vec![b'a'; 40 << 20];
+    let stored = crate::core::compress::compress(&large, 5);
+    assert!(stored.len() < 100_000 && large.len() > crate::core::site_policy::MAX_DECODED);
+    let cid = store(&chain, alice, &stored);
+    Wrapper::push_from(&chain, alice).setPath("/site/large.js.br".into(), cid.to_string()).get()?;
+    chain.finish_block();
+    let reply = ask(&chain, "alice", "GET", "/large.js", &[("Accept-Encoding", "gzip, br")]);
+    assert_eq!((reply.status, header(&reply, "Content-Encoding").as_str(), &reply.body[..]), (200, "br", &stored[..]), "as stored, to a client that takes Brotli");
+    let reply = get(&chain, "alice", "/large.js");
+    assert_eq!((reply.status, header(&reply, "Vary").as_str()), (406, "Accept-Encoding"), "not decoded past the limit: {}", body(&reply));
+    // (And one just under the limit IS decoded: the limit is not a fault of the service short of it.)
+    let under = vec![b'b'; crate::core::site_policy::MAX_DECODED - 1];
+    let cid = store(&chain, alice, &crate::core::compress::compress(&under, 5));
+    Wrapper::push_from(&chain, alice).setPath("/site/under.js.br".into(), cid.to_string()).get()?;
+    chain.finish_block();
+    let reply = get(&chain, "alice", "/under.js");
+    assert_eq!((reply.status, reply.body.len(), header(&reply, "Content-Encoding").as_str()), (200, under.len(), ""), "{}", String::from_utf8_lossy(&reply.body[..reply.body.len().min(80)]));
+    // HEAD decodes nothing: it is answered for a file GET would refuse, with no body and no length promised.
+    let reply = ask(&chain, "alice", "HEAD", "/large.js", &[]);
+    assert_eq!((reply.status, reply.body.len(), header(&reply, "Content-Encoding").as_str(), policy(&reply).as_str()), (200, 0, "", SITE));
+
+    // 4. A `_csp` THAT IS THERE AND CANNOT BE USED CLOSES THE SITE, as `_csp-paths` does: never the default in its place.
+    let two_lines: &[u8] = b"default-src 'self'\n# a note";
+    let too_long = vec![b'x'; 5000];
+    for bad in [two_lines, &too_long[..], b""] {
+        put(&chain, alice, "/site/_csp", bad);
+        chain.finish_block();
+        for target in ["/", "/frame.html", "/assets/app-B7hKq2Lx.js", "/nothing.js", seventeen.as_str()] {
+            assert_eq!(policy(&page(&chain, "alice", target)), CLOSED, "{}", &target[..target.len().min(20)]);
+        }
+    }
     Ok(())
 }

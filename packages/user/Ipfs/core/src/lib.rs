@@ -804,7 +804,15 @@ pub mod site_policy {
     /// The policy of the reply that sends the site's file at `path`, with
     /// `{{root}}` still in it. `paths`: `None` where the site has no
     /// `_csp-paths`; `Some(None)` where it has one that cannot be read.
-    pub fn of(path: &str, paths: Option<Option<&Paths>>, site: Option<&str>, default: &str) -> String {
+    /// `site`: the same of `_csp`. EITHER FILE, THERE AND NOT USABLE,
+    /// CLOSES THE SITE ([`UNREADABLE`]): a developer who wrote a policy
+    /// is never quietly given the default in its place.
+    pub fn of(path: &str, paths: Option<Option<&Paths>>, site: Option<Option<&str>>, default: &str) -> String {
+        let site = match site {
+            Some(None) => return UNREADABLE.to_string(),
+            Some(Some(site)) => Some(site),
+            None => None,
+        };
         match paths {
             Some(None) => UNREADABLE.to_string(),
             Some(Some(paths)) => paths.of(path).or(site).unwrap_or(default).to_string(),
@@ -812,14 +820,112 @@ pub mod site_policy {
         }
     }
 
+    /// THE PATH OF A FILE IN ITS SITE, as a policy's key names it and as a
+    /// redirect names it: `/` and the names, each once. Made from the
+    /// NAMES a request's path was split into, never from the path as it
+    /// was written: `//frame.html`, `/frame.html/` and `/%2Fframe.html`
+    /// all find the file `frame.html`, and all must get the policy of
+    /// `/frame.html` (and a redirect to `//assets/` would name a host).
+    pub fn sent_path(names: &[&str]) -> String {
+        format!("/{}", names.join("/"))
+    }
+
+    /// Kept by a browser and used again without asking.
+    pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
+    /// Kept, and asked about each time.
+    pub const REVALIDATE: &str = "no-cache";
+
+    /// Whether a file's name says what it holds, as a bundler writes it:
+    /// under an `assets` folder, and before its extension a `-` or `.` and
+    /// eight characters of the base64url alphabet with a digit or a
+    /// capital among them (`index-B7hKq2Lx.js`). THE SAME RULE as
+    /// `hasHashedName` in `packages/user/Sites/src/Sites.cpp`.
+    pub fn has_hashed_name(path: &str) -> bool {
+        if !path.contains("/assets/") {
+            return false;
+        }
+        let name = path.rsplit('/').next().unwrap_or("");
+        let Some((stem, _)) = name.rsplit_once('.') else { return false };
+        let stem = stem.as_bytes();
+        if stem.len() < 10 {
+            return false;
+        }
+        let separator = stem[stem.len() - 9];
+        if separator != b'-' && separator != b'.' {
+            return false;
+        }
+        let hash = &stem[stem.len() - 8..];
+        hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+    }
+
+    /// Whether the address of a request names the content it is answered
+    /// with, so that the answer can be kept without asking again: a
+    /// hashed name, for the file stored under that very name (`own_name`;
+    /// never the page sent in place of a path that names nothing), or
+    /// `?v=<the file's id>` (its ETag). `sent`: the file's path in the
+    /// site ([`sent_path`]).
+    ///
+    /// `?v=` DOES NOT COUNT FOR A DOCUMENT (a file sent as `text/html`).
+    /// The id is public, and a page may be framed by any app its policy
+    /// lets frame it: an app that framed `frame.html?v=<id>` would keep
+    /// its visitors on that copy of the page for a year after it was
+    /// replaced. (`sites` has the same `?v=` rule without this exception:
+    /// that half is its owners'.)
+    pub fn names_content(query: Option<&str>, sent: &str, id: &str, own_name: bool) -> bool {
+        let document = super::content_type_of(sent.rsplit('/').next().unwrap_or("")) == "text/html";
+        let versioned = !document && query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
+        versioned || (own_name && has_hashed_name(sent))
+    }
+
+    /// A FILE STORED COMPRESSED, SENT DECODED (to a client that does not
+    /// take Brotli). The stored stream is read whole, so it may be at
+    /// most [`MAX_DECODED_FROM`] bytes; and the file it decodes to at
+    /// most [`MAX_DECODED`]: a small stream can be of a very large file,
+    /// anybody may store one and anybody may ask for it. Above either the
+    /// client is told it must take Brotli (406).
+    pub const MAX_DECODED_FROM: u64 = 8 * super::CHUNK as u64;
+    pub const MAX_DECODED: usize = 8 * super::CHUNK;
+
     #[cfg(test)]
     mod tests {
         use super::*;
 
         #[test]
+        fn a_files_path_is_of_its_names_and_a_csp_that_cannot_be_used_closes_the_site() {
+            // (`split_path` drops empty names: every spelling of a path is one list of names.)
+            for written in ["/frame.html", "//frame.html", "/frame.html/", "///frame.html//"] {
+                assert_eq!(sent_path(&crate_split(written)), "/frame.html", "{written}");
+            }
+            assert_eq!(sent_path(&crate_split("//docs//a.html")), "/docs/a.html");
+            assert_eq!(sent_path(&[]), "/");
+            let paths = Paths::read(br#"{ "/frame.html": "A" }"#).unwrap();
+            // `_csp` there and not usable: closed, whatever else the site has.
+            assert_eq!(of("/frame.html", Some(Some(&paths)), Some(None), "DEFAULT"), UNREADABLE);
+            assert_eq!(of("/index.html", None, Some(None), "DEFAULT"), UNREADABLE);
+            assert_eq!(of("/index.html", None, None, "DEFAULT"), "DEFAULT");
+        }
+
+        fn crate_split(path: &str) -> Vec<&str> {
+            super::super::split_path(path).unwrap()
+        }
+
+        #[test]
+        fn an_address_that_names_its_content_is_kept_but_never_a_document_by_its_id() {
+            assert!(has_hashed_name("/assets/index-B7hKq2Lx.js") && !has_hashed_name("/js/index-B7hKq2Lx.js") && !has_hashed_name("/assets/lowercase-abcdefgh.js"));
+            assert!(names_content(None, "/assets/index-B7hKq2Lx.js", "id", true));
+            assert!(!names_content(None, "/assets/index-B7hKq2Lx.js", "id", false), "the page sent in place of a path that names nothing");
+            assert!(names_content(Some("v=ID"), "/module.wasm", "id", true) && names_content(Some("a=1&v=id"), "/app.js", "id", true));
+            assert!(!names_content(Some("v=other"), "/app.js", "id", true));
+            // A document is never kept by `?v=`: not by its own name, not as an index page, not as the single page.
+            for sent in ["/frame.html", "/index.html", "/docs/index.html", "/old.htm"] {
+                assert!(!names_content(Some("v=id"), sent, "id", true), "{sent}");
+            }
+        }
+
+        #[test]
         fn a_paths_own_policy_then_the_folders_then_the_sites_then_the_default() {
             let paths = Paths::read(br#"{ "/frame.html": "A", "/docs/": "B", "/docs/api/": " C ", "/docs/api/x.html": "D" }"#).unwrap();
-            let of = |path: &str| of(path, Some(Some(&paths)), Some("S"), "DEFAULT");
+            let of = |path: &str| of(path, Some(Some(&paths)), Some(Some("S")), "DEFAULT");
             assert_eq!(of("/frame.html"), "A");
             assert_eq!(of("/docs/index.html"), "B");
             assert_eq!(of("/docs/api/y.html"), "C");
@@ -828,7 +934,7 @@ pub mod site_policy {
             // A folder's entry is not a file's: `/docs` is no path under `/docs/`.
             assert_eq!(of("/docs"), "S");
             assert_eq!(super::of("/index.html", Some(Some(&paths)), None, "DEFAULT"), "DEFAULT");
-            assert_eq!(super::of("/frame.html", None, Some("S"), "DEFAULT"), "S");
+            assert_eq!(super::of("/frame.html", None, Some(Some("S")), "DEFAULT"), "S");
             assert_eq!(super::of("/frame.html", None, None, "DEFAULT"), "DEFAULT");
         }
 
@@ -837,7 +943,7 @@ pub mod site_policy {
             for bad in [&b"not json"[..], br#"["/a"]"#, br#"{ "a.html": "x" }"#, br#"{ "/a.html": "two\nlines" }"#, br#"{ "/a.html": "" }"#, br#"{ "/a.html": 3 }"#] {
                 assert!(Paths::read(bad).is_none(), "{}", String::from_utf8_lossy(bad));
             }
-            assert_eq!(of("/anything", Some(None), Some("S"), "DEFAULT"), UNREADABLE);
+            assert_eq!(of("/anything", Some(None), Some(Some("S")), "DEFAULT"), UNREADABLE);
             assert!(Paths::read(b"{}").is_some());
         }
 
@@ -975,19 +1081,58 @@ pub mod compress {
         }
     }
 
+    /// Why a stored stream was not decoded.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NotDecoded {
+        /// The file is of more than the bytes allowed.
+        TooLarge,
+        /// The stored bytes are not a (whole) Brotli stream.
+        NotBrotli,
+    }
+
+    /// Takes the decoder's output up to `most` bytes and refuses the rest:
+    /// the decoder hands it over a buffer at a time, so a small stream of
+    /// a very large file never has more than `most` and one buffer of it
+    /// in memory. (Counting what `Decompressor::write` returns is not
+    /// that: one piece of stream can be of the whole file.)
+    struct Capped {
+        out: Vec<u8>,
+        most: usize,
+        over: bool,
+    }
+
+    impl std::io::Write for Capped {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.out.len() + bytes.len() > self.most {
+                self.over = true;
+                return Err(std::io::Error::new(std::io::ErrorKind::Other, "more than the bytes allowed"));
+            }
+            self.out.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The file a Brotli stream is of, if it is of at most `most` bytes.
+    /// Decoding STOPS at `most`.
+    pub fn decompress_up_to(stored: &[u8], most: usize) -> Result<Vec<u8>, NotDecoded> {
+        let mut decoder = brotli::DecompressorWriter::new(Capped { out: Vec::new(), most, over: false }, 1 << 16);
+        let why = |decoder: &mut brotli::DecompressorWriter<Capped>| if decoder.get_mut().over { NotDecoded::TooLarge } else { NotDecoded::NotBrotli };
+        if decoder.write_all(stored).is_err() {
+            return Err(why(&mut decoder));
+        }
+        if decoder.close().is_err() {
+            return Err(why(&mut decoder));
+        }
+        Ok(std::mem::take(&mut decoder.get_mut().out))
+    }
+
     /// The file a Brotli stream is of. None: it is not one, or the file
     /// would be more than `most` bytes.
     pub fn decompress(stored: &[u8], most: usize) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        let mut decompressor = Decompressor::new();
-        for piece in stored.chunks(1 << 16) {
-            out.extend_from_slice(&decompressor.write(piece).ok()?);
-            if out.len() > most {
-                return None;
-            }
-        }
-        out.extend_from_slice(&decompressor.finish().ok()?);
-        (out.len() <= most).then_some(out)
+        decompress_up_to(stored, most).ok()
     }
 
     /// Whether a request's `Accept-Encoding` takes Brotli: `br` or `*` is

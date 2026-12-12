@@ -286,12 +286,13 @@ fn an_accounts_site_serves_its_compressed_files_as_what_their_names_say_with_con
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&ids.body).unwrap(), serde_json::json!({ "ids": [cid.to_string()] }));
     assert_eq!(*cid, core::handle_of(stored));
 
-    // A policy that was stored compressed is not a policy: the default applies (the uploaders never do this).
+    // A policy that was stored compressed is not a policy, and a `_csp` that is there and is not one CLOSES THE
+    // SITE: never the default in place of what a developer wrote (the uploaders never compress it).
     let squeezed = compress::compress(&policy, compress::BEST);
     let squeezed_id = store(&chain, alice, &squeezed);
     Wrapper::push_from(&chain, alice).setPath("/site/_csp.br".into(), squeezed_id.to_string()).get()?;
     chain.finish_block();
     let reply = ask(&chain, "alice", "GET", "/logo.png", &[]);
-    assert!(header(&reply, "Content-Security-Policy").starts_with("default-src 'self';script-src 'self';"), "{}", header(&reply, "Content-Security-Policy"));
+    assert_eq!(header(&reply, "Content-Security-Policy"), crate::core::site_policy::UNREADABLE);
     Ok(())
 }
