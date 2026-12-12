@@ -192,6 +192,13 @@ invent a site root. The status line and the window's title say so:
 `final by one producer's signature`, `light: files verified, on one
 producer's signature`.
 
+**Ran (2026-12-12)** against a scratch chain: one keyed producer
+(Forum's six files verified; a provider that changes a byte refused;
+followed across a restart of the node, term 1 to 2), then three keyed
+producers (the change followed, a block final by a header two blocks
+later, each of two nodes asked). And one run where the change could not
+be followed at all: open question 2 for the node's owners.
+
 **The term.** `term` is in the signed header and never goes down along a
 chain. This program keeps the highest block it took on a leader's word,
 with its term (in `chain.json`, beside the consensus held, so a restart
@@ -499,6 +506,15 @@ For the node's owners (rust-d9):
 2. (Answered 2026-12-12: a crash-tolerant chain with keyed producers is
    proven by its leader's signature, "A crash-tolerant chain"; no node
    change. The followers' confirms will not be kept.)
+   NEW, found running three producers: a change of a crash-tolerant
+   set can end in a block made by a producer of the NEW set only (a
+   leader elected while the change was pending). The node then writes no
+   record of the change ("the block's light records were not written: …
+   is not a producer at block …", `fork_db.rs:3470`), and nothing past it
+   can be proven from the chain id, to a light client or a relay. With
+   the outgoing leader up through the change the record is written and
+   followed. Bar a pending-only producer from leading, or let the record
+   be made from a later block of an outgoing producer?
 3. Should a build embed the code hashes of the verify services it checks
    natively, or run the wasm?
 4. `confirm-retention` (30 days) decides how old a site can be and still

@@ -440,7 +440,8 @@ fn a_running_chains_door() {
     let (held, _) = chain::descent(&identity.chain, &descent.claim, &descent.proof).unwrap();
     assert!(held.crash_tolerant, "the chain is not crash-tolerant");
     let mut seen = None;
-    for number in [identity.irreversible / 4, identity.irreversible / 2, identity.irreversible - 1, identity.irreversible] {
+    // (Blocks since the last change of producers: an older one is not asked for by a client that has followed it.)
+    for number in [identity.irreversible - 2, identity.irreversible - 1, identity.irreversible] {
         let proven = provider.leader(number, held.changes).unwrap();
         let (block, after, leader) = chain::leader_final_block(&identity.chain, &held, seen, &proven.claim, &proven.proof).unwrap_or_else(|refused| panic!("block {number}: {refused}"));
         assert_eq!((block.number, &after), (number, &held));
@@ -457,6 +458,10 @@ fn a_running_chains_door() {
         let claim: RelayClaim = psio::from_pssz(&all.claim).unwrap();
         let RelayClaim::Block(claim) = claim else { panic!() };
         assert_eq!(claim.changes, held.changes);
+    }
+    // A block before a change this client has followed is not proven to it under the set it holds.
+    if held.changes > 0 {
+        assert!(provider.leader(2, held.changes).is_err());
     }
     // A block the chain has not made.
     assert!(provider.leader(identity.head + 1000, held.changes).is_err());

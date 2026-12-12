@@ -161,6 +161,23 @@ producer with a secp256k1 block key, the dev packages, `Merkle`, `Forum`):
   Home's page is refused with a page that says so; an app's page that
   needs the supervisor does not get far.
 
+On a crash-tolerant chain (2026-12-12; `dev/light-demo.sh start <platform>
+<work>` boots one and starts light mode, `dev/light-peer.sh <http://node>`
+opens a window on a network that is running):
+
+* one producer with a block key: Forum's 6 files verified, each new
+  irreversible block proven by one signature, the tamper proxy's changed
+  script refused, the node restarted (term 1 to 2) and followed;
+* three keyed producers: the change of producers followed, a block final
+  by a header two blocks on, the leader's node stopped and the next
+  leader's blocks (term 2) taken from another node; `cargo test -p
+  psibrowser-light --test leader -- --ignored` with
+  `PSIBROWSER_LIGHT_LIVE=http://<network>:<port>` against two of the nodes;
+* NOT followed: a change of producers that ended in a block of a producer
+  of the new set only. The node writes no record of such a change
+  (`LIGHT.md`, open question 2);
+* the window, traced: the user agent ends `psibrowser/0.29.0 (light)`.
+
 NOT checked: the window in light mode with a person at it (the code path
 is `shell.rs`'s, built; see the report in `LIGHT.md`), a network with more
 than one producer, `verify-r1` producers on a chain (the signature check
