@@ -264,8 +264,8 @@ side branch. What I noted from the text and Note 1 before the hold, for whoever 
   would do; the events' count per action is 2k to 3k.
 - A visit that pays nothing costs here two database reads (the order's row and its level's or
   generation's row) plus the step along the `mine` index: three host calls an order, about
-  1.5 us each in my earlier measurements (a host call is what an action's time is made of), so
-  about 4 to 5 us an order, well above "about a microsecond". One read cannot tell (the
+  1 to 1.5 us each by my earlier measurements (removing two or three host calls from an action saved 2.3 to 3.2 us), so
+  about 3 to 5 us an order (an estimate, not measured), well above "about a microsecond". One read cannot tell (the
   order's row has `acc0`, the level's `acc` is in the level's row); what would: the account's
   orders in ONE row (a page), and then one level read per DISTINCT level, or a per-account
   list of the levels it has orders on.
