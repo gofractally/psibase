@@ -1,0 +1,193 @@
+# trade (Rust build): where the standard cannot be built as written, or does not decide
+
+Written by the Rust builder while working. Each item: the problem, the smallest
+correction proposed, and what the Rust build does meanwhile. Items marked INTEROP must be
+the same in both builds or the one driver / the one client plugin cannot serve both.
+
+Base of the Rust build: `c6b235727` (the standard's section 6 names `47addc6847`; the
+builder's order named `c6b235727` or later).
+
+## A. Cannot be built as written
+
+A1. RESOLVED by Amendment 3, T1-T9 (the Rust build's calls are exactly T2-T4; it remembers accepted tokens). **"The sender has first credited `amount` to the service in the token service;
+this action debits it"** (3.1). The token service on head has no credit/debit: it has one
+`transfer` between addresses `{trustee, beneficiary, kind, tag}`.
+- Correction: deposit = the sender first transfers `amount` from its own balance to the
+  address `{trustee: sender, beneficiary: trade, kind: 16, tag: ""}` (the form Escrow's
+  funding uses); `deposit(token, amount)` then has `trade` transfer exactly `amount` from
+  that address to `trade`'s own balance `{trade, trade, 0}`. A shortfall there is the token
+  service's refusal (its text), not one of the standard's.
+- withdraw = `trade` transfers `amount` from `{trade, trade, 0}` to the sender's own
+  balance `{sender, sender, 0}` with flags 0 (it lands if the sender accepts the token,
+  otherwise it waits under `{trade, sender, 1, tag}` as every first payment does).
+- `trade` calls the token service's `accept(token)` itself the first time a token is
+  deposited (it must have accepted a token to hold it).
+- Memo of both transfers: empty. Data: empty.
+
+A2. RESOLVED by Amendment 3, E1, E2, E4 (the numbers are these; `shares`, `acc`, `acc0` of a level or an order are now `u128` in the records below, not strings). **UI events have no wire form on the platform.**
+`emitEvent(kind 0, packed)` takes an event NUMBER (a bit, 0..55) and opaque DATA "whatever
+the service and its readers agree on"; names and fields exist only for history events
+(the service macro's `#[event(history)]`). W3 gives names and field order, W4 says shares /
+acc / acc0 are decimal strings in packed data; neither gives the event numbers nor the
+field widths of the packed record, and one page must decode both builds.
+- What the Rust build emits: data = the PSSZ packing of these records (field order of W3):
+  - number 2 `MarketCreated { market u32, base u32, quote u32 }`
+  - number 3 `PoolChanged { market u32, poolBase u64, poolQuote u64, shares u64, feeBase u64, feeQuote u64 }`
+  - number 4 `LevelChanged { market u32, side u8, m u16, x i8, generation u32, remaining u64, shares string, acc string, open bool }`
+  - number 5 `BalanceChanged { account u64 (account number), token u32, amount u64 }`
+  - number 6 `OrderChanged { account u64, order u64, market u32, side u8, m u16, x i8, generation u32, shares string, acc0 string, taken u64, open bool }`
+  - number 7 `PoolShareChanged { account u64, market u32, shares u64 }`
+  - numbers 0 and 1 are the two history events `traded`, `activity` (the macro numbers
+    history events in declaration order; the node's limit of 56 types is across kinds).
+  - audience: Public for the first three; the one account for the three personal.
+- Cost of the strings (against the app guide's "typed fields, not text"): two
+  integer-to-decimal conversions on the chain thread per level and per order event.
+  `u128` in the record would be smaller and faster; the Rust build follows W4 until told.
+
+A3. RESOLVED by Amendment 3, E3. **A history event that is also streamed needs an audience argument.** Rule 12
+makes `trades` and `history` results that later events must keep current, so `traded` must
+be streamed to everybody and `activity` to its account. On head a history event is streamed
+only when its FIRST argument is `psibase::Audience { readers: Vec<AccountNumber>,
+everyone: bool }`, which is then stored with the event as a column.
+- Correction: `traded(audience, market, side, base, quote, fee, poolBase, legs)` with
+  `audience = everyone`; `activity(audience, account, market, kind, token, amount,
+  base, quote, fee, order)` with `audience = [account]`. The fields the standard lists follow unchanged.
+  Names as W3 (`poolBase`). Types: `market u32`, `side u8`, `base quote fee poolBase amount u64`, `legs u32`, `kind u8`, `token u32`, `order u64`, `account` AccountNumber.
+
+A4. **`public { }` and `me(user) { }`** are buildable on psio's GraphQL engine (a root
+field returning an object type whose methods are fields). `me(user)` is an ERROR of the
+field `me` (null data) with the text `permission denied` unless the request's user is
+`user`. The roots' type names are `Public` and `Me`. (RESOLVED by Amendment 4, V5 and V7:
+no block field.)
+
+A5. RESOLVED by Amendment 5, X1. **The history
+event `activity` cannot have an argument named `order`.** The platform's events service
+(`packages/user/Events/src/REvents.cpp`, `getColumns`) declares the SQL table of a stored
+event with the argument names UNQUOTED (`CREATE TABLE e(audience,account,...,fee,order,...)`),
+and `order` is a reserved word of SQL: the declaration fails, the failure is ignored, and
+every query of the stored event answers `no such table: history.trade.activity`. (`traded`
+has no such name and reads fine.)
+- Nearest form, in the Rust build: the history event is declared
+  `activity(audience, account, market, kind, token, amount, base, quote, fee, orderId)`.
+  ONLY the argument's name in the service's schema (and the SQL column) changes: the packed
+  data is positional and unchanged (E2), the UI event `orderChanged` keeps `order` (no SQL
+  there), and the query's History entry still has the field `order` (W2).
+- The other correction would be in the platform (quote the column names in `getColumns`),
+  which is not this package's to change.
+
+A6. NOTED by Amendment 5, not changed. **psio's Rust GraphQL
+engine has no leaf for `u128`** (its C++ engine has the scalar `UInt128`). The Rust query
+service declares that scalar itself: a transparent record over `u128` named `UInt128`, packed
+as 16 bytes in a pql answer. The SDK's client writes it into GraphQL JSON as a BARE NUMBER of
+up to 39 digits (`"acc":1847768488620605669376`): exact, but a JSON reader that turns numbers
+into doubles loses it. The page and the driver must read these three fields (`shares`,
+`acc`, `acc0` of a level or an order) with a reader that keeps big integers, or take them
+from the pql answer.
+
+A7. ANSWERED by Notes 2 and 3 to Amendment 6 (L1-L3, M1-M2): one wasm that asks `db` first and opens the database itself only when privileged; built so. My own tests run it privileged (L2). **An ordinary
+query service cannot read an index thread's database.** The index service's tables are in
+`events<thread>` (database 16 + thread). From outside an index thread that database is
+opened by number, and the platform's `db` service (`packages/system/Db/src/Db.cpp`,
+`Db::open`) answers `service`, `writeOnly`, `native`, the block log and the proof records
+only: for 17, 18, 19 it refuses every caller (`dbError(sender, db, "open")`).
+`rust/node/psinode-native/INDEX-THREADS.md` says the same ("An ordinary service cannot open
+17 to 19 today. The real `db` service refuses them... The node lets a privileged service
+open it read only (`kvOpen`)"). So `trade+1` as an ordinary service cannot answer `trades`
+and `history` from `trade+2`'s tables (I4).
+- Nearest form, in the Rust build: the QUERY SERVICE `trade+1` is installed with the code
+  flag `isPrivileged` (`flags = ["isPrivileged"]` in its package metadata, as `Genesis` and
+  `SingleProd` have) and opens the index thread's database read only with the native
+  `kvOpen(16 + thread, prefix of trade+2)`. It uses the flag for nothing else; everything
+  else it reads goes through `db` as before. A privileged query service is NOT what an app
+  should need: the correction is in the platform (`Db::open` giving 17 to 19 read only under
+  the read rule of `service`, which the design text says is asked for). When that lands the
+  flag is dropped and one line changes.
+- Also: `apps/btc-bridge/service/src/lib.rs` at this base makes no index request (the
+  pointer of Amendment 6 does not hold at `c6b235727`); the wiring was taken from
+  `rust/psibase/src/index_event.rs`, `rust/test_indexer` and INDEX-THREADS.md. To learn how
+  a query service reads an index I opened 20 lines of `packages/user/Merkle/query-service`
+  (its table opener), which is outside the builder's reading list: it reads the `service`
+  database and was no help.
+
+A8. RESOLVED by Amendment 7, G5 (the default, extensible record: the header is there). **"The PSSZ packing of a record" (E2) has a one-byte header.** A record
+that may gain fields (the default of `PSIO_REFLECT` and of the Rust derive) is packed with
+the size of its fixed part first, in the narrowest width that fits: here ONE BYTE (12, 44,
+53, 20, 69, 20, and 41 for `traded`, 57 for `activity`), then the fields little-endian.
+The Rust build emits exactly `psio::to_pssz(record)` for a default record (header
+included); a build that declares its records `definition_will_not_change` would emit the
+same bytes without the first one. One page must know which.
+
+A9. RESOLVED by Amendment 7, G1 (narrowed by Amendment 8, H1) and Amendment 8, H2. A FAULT OF THE TEXT found by the seeded test (seed 0x9E3779B97F4A7C15,
+step 364; both the service and the second implementation follow the text and agree).
+**A bid level can take base for nothing, leg after leg.** Rule 9, sell, level leg:
+`d = min(left, floor(R / price))`, `q = quote_floor(d, price)`, `R -= q`, closed when
+`floor(R / price) = 0`. With a price below 1 and a small `R` the two floors do not meet:
+market at about 0.0326 quote per base, a bid level at `(534, -14)` left with `R = 1`:
+`floor(1 / 0.03259) = 30` so the level "can buy" 30 atoms, but `quote_floor(30, P) = 0`.
+The leg takes 30 base from the seller (plus the fee), pays 0, leaves `R = 1`, and the level
+is still the best bid: the next leg is the same. One `take` did this 29 times running to
+its 32nd leg; the seller gave 870 base for nothing (the level's makers earn it).
+- Correction proposed: a level leg whose `q` is 0 is not made: the level is closed as it is
+  and passed over (it counts toward MAX_LEGS as X2 has it). Equivalently: a bid level "can
+  buy one atom" only if `quote_floor(floor(R / price), price) >= 1`.
+- The Rust build follows the TEXT (it is what the other two implementations of the text do)
+  until an amendment says otherwise; the change is one condition.
+
+A10. RESOLVED by Amendment 9, N1 (the correction proposed here). A FAULT OF AMENDMENT 8, H2, found by its own pinned test (the Rust
+build followed H2 as written until N1; the second implementation agrees; the test
+`a_sell_leg_that_would_pay_nothing_is_not_made` shows it). **After a sell has moved the pool
+down to a bid level, every later sell is refused `nothing done` and the level is never
+reached.** Numbers: pool `X = 2,000,000,000`, `Y = 1,000,000,000`; a bid of 1,000,000 quote
+at `(1000, -11)` = 0.48828125. `take(sell, 30,000,000, limit (1000, -11))` makes one pool leg
+and leaves `X = 2,023,857,702`, `Y = 988,211,770`, the level untouched (as rule 9 has it: the
+pool leg is the largest that leaves the pool not cheaper than the bid). Now ANY sell:
+the pool is still "better" than the bid by the text's test (`quote_ceil(X, P) = 988,211,769
+< Y`), so a pool leg is tried; the largest `dx` that fits is 1 (`quote_ceil(X + 1, P) =
+988,211,770 <= Y - dy` with `dy = floor(Y * 1 / (X + 1)) = 0`); by H2 a pool leg with
+`dy = 0` is not made AND THE TAKE ENDS. The level, which holds 1,000,000 quote and would pay
+0.488 a base atom, is not reached; `sell(1)` and `sell(3,000,000)` alike are refused
+`nothing done`, until a buy moves the pool or the maker cancels. Before H2 the same state
+cost each sell one atom for nothing and then went on to the level.
+- Correction proposed (one condition): a POOL leg of a sell whose `dy` would be 0 is treated
+  as the text treats `dx = 0`: "the pool is treated as not better: go to the level leg; if
+  there is none (or it is beyond the limit), stop". Only a LEVEL leg with `q = 0` ends the
+  take (there is nothing after it).
+
+## B. Readings (all confirmed by Amendments 5 and 7; kept for the record) (the Rust build's choice; INTEROP where marked)
+
+(Amendments 1, 2 and 3 are read and built to.
+What it leaves open:)
+
+(B1..B3 of an earlier state of this file were settled by Amendment 2: W1, W3, and A2 above.)
+
+B4. RESOLVED by Amendment 5, X2 (the Rust build's reading of it: the count of legs PLUS
+pass-overs ends the loop at 32, and "a take stopped by its 32nd leg places nothing" is of
+that same count; `traded.legs` and `nothing done` look at the legs that traded). Bid levels that cannot buy one atom, met from the top by a sell, are closed
+without being legs: no bound is given, so one `take` can do unbounded work. The Rust build
+follows the text. Correction: count each pass-over as a leg.
+
+B5. A4: "`s` and `S` below 2^127". With the 65536 rule, `S <= 65536 * R < 2^80` always
+holds after any join, so the bound is never met; the Rust build refuses `overflow` at
+2^127 all the same.
+
+B6. `history(user, market)`: A11 puts deposits and withdrawals under market 0, so a page
+of one market's history does not show them; the Rust build answers exactly the events
+whose `market` column equals the argument.
+
+B7. `orderChanged` after `take` rests an order: sent (the account's action created its
+order). `orderChanged` on `claim` that pays and keeps the order: sent with the new `taken`.
+
+## TOOLS
+
+- Nothing was missing to build and test: cargo and `cargo-psibase` of the tools copy, its
+  C++ `psitest`, and `psitest-rs` copied from `~/agents/app/integrate/build/rust/rust-node-target/release`.
+  `external/psio` is not in a fresh worktree (cmake fetches it): cloned at the pinned
+  revision `fe1b43a` from the copy in `~/agents/app/storage-curve/external/psio`.
+- I6/J3, NOT MEASURABLE HERE: the index service's time per event. In both testers a block's
+  end (`finishBlock`, timed from the test) takes the same with 1,000 index requests in the
+  block as with none (about 0.7 ms either way), so the index work is not inside the call a
+  test can time; and a transaction's trace does not hold it. Reported instead: the gas an
+  event uses (found by stating less until its rows are missing): 14,000 to 15,500 for an
+  activity, 20,000 to 22,500 for a take that traded.
+- The Db of `108f622d11` (L1) was not built here (C++); my own runs install the query
+  service privileged (L2). The one wasm asks `db` first when it is not privileged.

@@ -1098,6 +1098,15 @@ cargo_psibase_package(
 )
 add_dependencies(Mining_ext ClientPlugins)
 
+# The trading core, stage 1 (the Rust build of trade-spec-stage1): the `trade`
+# service and its queries. No page and no client plugin of its own. In the
+# package index; in no default package set.
+cargo_psibase_package(
+    OUTPUT ${SERVICE_DIR}/Trade.psi
+    PATH packages/user/Trade
+    TARGET_DIR ${USER_WORKSPACE_TARGET}
+)
+
 # The escrow demo over tokens (gofractally/psibase#2410).
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Escrow.psi
@@ -2219,7 +2228,7 @@ endfunction()
 write_package_index(package-index ${SERVICE_DIR} 1
     Accounts AccountsService Aes AuthAny AuthNone AuthDyn AuthDelegate AuthDelegateService AuthRecover AuthSig AuthSigService Base64 Branding BrotliCodec BrotliSvc Chainmail ClientData CommonApi Contacts CpuLimit Credentials Db DevDefault ProdDefault PrivDefault
     Docs DiffAdjust DynLd Events EventsService Evaluations Exchange Favor Forum Genesis Explorer Host HostLoginPrompt Identity Invite InviteService Ipfs Kdf Kvtests Merkle Nft Nop Minimal Packages Permissions Producers Profiles Relay RelayTest SingleProd TestDefault HttpServer Registry
-    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
+    Sites SetCode StagedTx Subgroups Supervisor Symbol TestUsers Tokens TestIssuers TestStorage Escrow Trade AppStore Mining Bridge Transact TransactService VerifyBls VerifyBr1 VerifyK1 VerifyR1 VirtualServer WebCrypto Workshop Home WsAuth Www Cli Vault BtcWallet Config
     XAdmin XBasic XCommonApi XDb XDefault XEvents XIndex XHttp XIpfs XKeys XPackages XPeers XProxy XRun XSignup XSites XTimer XTransact XUsage)
 
 install(
@@ -2260,6 +2269,7 @@ install(
           ${SERVICE_DIR}/Ipfs.psi
           ${SERVICE_DIR}/AppStore.psi
           ${SERVICE_DIR}/Escrow.psi
+          ${SERVICE_DIR}/Trade.psi
           ${SERVICE_DIR}/Mining.psi
           ${SERVICE_DIR}/Bridge.psi
           ${SERVICE_DIR}/Host.psi

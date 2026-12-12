@@ -1,0 +1,358 @@
+//! Trade's queries (trade-spec-stage1, section 4 with Amendment 2, W2).
+//!
+//! Two roots, so that a request is wholly one or the other:
+//!
+//! - `public { markets market levels trades }`: the same answer for every
+//!   caller. Nothing under it reads who is asking, so one answer per
+//!   block can be cached for everybody.
+//! - `me(user) { balances orders poolShares history }`: answered only
+//!   when the request's user is `user`; anything else is the field's
+//!   error.
+//!
+//! `trades` and `history` are read from the index service's tables
+//! (`trade+2`, `trade::index`): no SQL, no text.
+//!
+//! Served as pql (`POST /pql`, `GET /pql-schema`); GraphQL text POSTed to
+//! `/graphql` is compiled by the node's `http` service and asked here.
+//! Every list is a connection read a page at a time in key order; a
+//! cursor is the row's key within its list, as hex. `first` is at most
+//! 100, and 100 when absent. There is no block field: the socket's
+//! QueryResult carries the block (Amendment 4, V5).
+
+#[psibase::service(name = "trade+1")]
+#[allow(non_snake_case)]
+mod service {
+    use psibase::services::http_server;
+    use psibase::*;
+    use psio::graphql::Connection;
+    use trade::math::{self, ASK, BID};
+    use trade::store::*;
+
+    /// The most rows of one page, and the rows when `first` is not given.
+    const MAX_ROWS: usize = 100;
+    const DEFAULT_ROWS: usize = 100;
+    const NOT_A_CURSOR: &str = "not a cursor of this list";
+
+    type Answer<T> = Result<T, String>;
+
+    /// A level's or an order's `shares`, `acc`, `acc0`: 128 bits, packed
+    /// as a `u128` (Amendment 3, E4). psio's Rust GraphQL engine has no
+    /// leaf for `u128` (its C++ one has: the scalar `UInt128`), so this
+    /// is that scalar here.
+    #[derive(Clone, Copy, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText)]
+    #[psio(transparent)]
+    pub struct UInt128(pub u128);
+    psio::graphql_scalar!(UInt128 as "UInt128");
+
+    #[derive(psio::GraphqlObject)]
+    pub struct Market {
+        pub id: u32,
+        pub base: u32,
+        pub quote: u32,
+        pub pool_base: u64,
+        pub pool_quote: u64,
+        pub shares: u64,
+        pub fee_base: u64,
+        pub fee_quote: u64,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct Level {
+        pub m: u16,
+        pub x: i8,
+        pub generation: u32,
+        pub remaining: u64,
+        pub shares: UInt128,
+        pub acc: UInt128,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct Balance {
+        pub token: u32,
+        pub amount: u64,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct Order {
+        pub id: u64,
+        pub market: u32,
+        pub side: u8,
+        pub m: u16,
+        pub x: i8,
+        pub generation: u32,
+        pub shares: UInt128,
+        pub acc0: UInt128,
+        pub taken: u64,
+        pub remaining: u64,
+        pub claimable: u64,
+        /// Whether the order's generation is the open one of its level.
+        pub open: bool,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct PoolShare {
+        pub market: u32,
+        pub shares: u64,
+    }
+
+    /// A `traded` record, as the index service keeps it.
+    #[derive(psio::GraphqlObject)]
+    pub struct Trade {
+        pub market: u32,
+        pub side: u8,
+        pub base: u64,
+        pub quote: u64,
+        pub fee: u64,
+        pub pool_base: u64,
+        pub legs: u32,
+    }
+
+    /// An `activity` record, as the index service keeps it.
+    #[derive(psio::GraphqlObject)]
+    pub struct Activity {
+        pub account: AccountNumber,
+        pub market: u32,
+        pub kind: u8,
+        pub token: u32,
+        pub amount: u64,
+        pub base: u64,
+        pub quote: u64,
+        pub fee: u64,
+        pub order: u64,
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        psio::hex::to_hex_lower(bytes)
+    }
+
+    /// How many rows were asked for.
+    fn rows(first: Option<i32>) -> usize {
+        first.map_or(DEFAULT_ROWS, |n| (n.max(0) as usize).min(MAX_ROWS))
+    }
+
+    /// One page of the rows under `prefix`, after the cursor `after`:
+    /// `width` is the bytes a key of the list has after its prefix. Reads
+    /// `first + 1` rows. `node` is given the key's tail and the row.
+    fn page<N, const V: usize>(
+        db: &Db,
+        prefix: &Key,
+        width: usize,
+        first: Option<i32>,
+        after: &Option<String>,
+        mut node: impl FnMut(&[u8], &[u8; V]) -> Option<N>,
+    ) -> Answer<Connection<N>> {
+        let limit = rows(first);
+        let mut from = *prefix;
+        if let Some(text) = after {
+            let tail = psio::hex::from_hex(text).map_err(|_| NOT_A_CURSOR)?;
+            if tail.len() != width {
+                return Err(NOT_A_CURSOR.into());
+            }
+            from.bytes[from.len..from.len + width].copy_from_slice(&tail);
+            // The smallest key after the cursor's.
+            from.len += width + 1;
+        }
+        let mut out = Vec::with_capacity(limit);
+        let mut more = false;
+        let mut row = [0u8; V];
+        while let Some(key) = db.next(&from, prefix.len, &mut row) {
+            if out.len() == limit {
+                more = true;
+                break;
+            }
+            let tail = &key.as_slice()[prefix.len..];
+            if let Some(n) = node(tail, &row) {
+                out.push((hex(tail), n));
+            }
+            from = key;
+            from.len += 1;
+            from.bytes[from.len - 1] = 0;
+        }
+        Ok(Connection::new(out, after.is_some(), more))
+    }
+
+    fn market_of(id: u32, m: &trade::store::Market) -> Market {
+        Market { id, base: m.base, quote: m.quote, pool_base: m.x, pool_quote: m.y, shares: m.t, fee_base: m.fx, fee_quote: m.fy }
+    }
+
+    /// The index service's rows: its standard database on its index
+    /// thread, which from here is that thread's `events` database
+    /// (`DbId::Events2` for `trade::index::THREAD`), read as the block
+    /// before left it.
+    ///
+    /// It is asked of `db` as every database is (Note 2 to Amendment 6,
+    /// L1 and L3): `db` gives it read only to the accounts of the app
+    /// (the rows are under `trade+2`, this is `trade+1`). A `db` without
+    /// that rule refuses; on such a chain this service is installed
+    /// privileged, finds that it is, and opens the database itself (L2:
+    /// an arrangement for measuring, not for shipping).
+    fn index_db() -> Db {
+        use trade::index::SERVICE_KEY;
+        let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
+        let privileged = kv_get::<CodeRow, _>(&native, &code_key(get_service())).ok().flatten().is_some_and(|row| row.flags & CodeRow::IS_PRIVILEGED != 0);
+        if privileged {
+            return Db::from_raw(unsafe { psibase::native_raw::kvOpen(DbId::Events2, SERVICE_KEY.as_ptr(), 8, KvMode::Read) });
+        }
+        Db::open_at(DbId::Events2, &SERVICE_KEY, KvMode::Read)
+    }
+
+    fn u64_at(b: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+    }
+
+    /// The root. Each of its two fields is a root of its own.
+    struct Query {
+        user: Option<AccountNumber>,
+    }
+
+    /// What everybody is told. NOTHING HERE READS THE CALLER.
+    pub struct Public;
+
+    /// What one account is told of itself.
+    pub struct Me {
+        user: u64,
+    }
+
+    #[psio::graphql_object]
+    impl Query {
+        fn public(&self) -> Public {
+            Public
+        }
+
+        fn me(&self, user: AccountNumber) -> Answer<Me> {
+            if self.user != Some(user) {
+                return Err(format!("permission denied: this is answered to '{user}' only, signed in to trade"));
+            }
+            Ok(Me { user: user.value })
+        }
+    }
+
+    #[psio::graphql_object]
+    impl Public {
+        /// The markets, by id.
+        fn markets(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Market>> {
+            let db = Db::open(KvMode::Read);
+            page(&db, &Key::new(MARKET), 4, first, &after, |tail, row: &[u8; 54]| {
+                Some(market_of(u32::from_be_bytes(tail.try_into().ok()?), &trade::store::Market::decode(row)))
+            })
+        }
+
+        fn market(&self, id: u32) -> Option<Market> {
+            Db::open(KvMode::Read).market(id).map(|m| market_of(id, &m))
+        }
+
+        /// A side's levels (0 bids, 1 asks), best price first: the open
+        /// generations that have something left.
+        fn levels(&self, market: u32, side: u8, first: Option<i32>, after: Option<String>) -> Answer<Connection<Level>> {
+            if side > ASK {
+                return Err("bad side".into());
+            }
+            let db = Db::open(KvMode::Read);
+            let prefix = book_prefix(market, side);
+            page(&db, &prefix, 3, first, &after, |tail, row: &[u8; 48]| {
+                let rank = u32::from_be_bytes([0, tail[0], tail[1], tail[2]]);
+                let p = math::Price::from_rank(if side == BID { !rank & 0x00ff_ffff } else { rank });
+                let l = trade::store::Level::decode(row);
+                Some(Level { m: p.m, x: p.x, generation: l.g, remaining: l.r, shares: UInt128(l.s), acc: UInt128(l.acc) })
+            })
+        }
+
+        /// A market's trades, newest first: the `traded` records the
+        /// index service keeps. A block behind the rest at most.
+        fn trades(&self, market: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Trade>> {
+            let (k, len) = trade::index::trades_key(market, None);
+            let mut prefix = Key { bytes: [0u8; 32], len };
+            prefix.bytes[..len].copy_from_slice(&k[..len]);
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; 37]| {
+                Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()) })
+            })
+        }
+    }
+
+    #[psio::graphql_object]
+    impl Me {
+        /// What the account holds in the service, by token.
+        fn balances(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Balance>> {
+            let db = Db::open(KvMode::Read);
+            page(&db, &Key::new(BAL).u64(self.user), 4, first, &after, |tail, row: &[u8; 8]| {
+                Some(Balance { token: u32::from_be_bytes(tail.try_into().ok()?), amount: u64::from_le_bytes(*row) })
+            })
+        }
+
+        /// The account's orders in a market, by id, with what is left of
+        /// each and what it can claim now.
+        fn orders(&self, market: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Order>> {
+            let db = Db::open(KvMode::Read);
+            page(&db, &mine_prefix(self.user, market), 8, first, &after, |tail, _: &[u8; 0]| {
+                let id = u64::from_be_bytes(tail.try_into().ok()?);
+                let o = db.order(id)?;
+                let p = o.price();
+                // The order's generation: the level's open one, or a closed one.
+                let (l, open) = match db.book(o.market, o.side, p) {
+                    Some(l) if l.g == o.g => (l, true),
+                    _ => (db.closed(o.market, o.side, p, o.g)?, false),
+                };
+                Some(Order {
+                    id,
+                    market: o.market,
+                    side: o.side,
+                    m: o.m,
+                    x: o.x,
+                    generation: o.g,
+                    shares: UInt128(o.s),
+                    acc0: UInt128(o.acc0),
+                    taken: o.taken,
+                    remaining: math::remaining(o.s, l.r, l.s),
+                    claimable: math::earned(o.s, l.acc, o.acc0).map_or(0, |e| e - o.taken),
+                    open,
+                })
+            })
+        }
+
+        /// The account's shares of pools, by market.
+        fn poolShares(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<PoolShare>> {
+            let db = Db::open(KvMode::Read);
+            page(&db, &Key::new(SHARE).u64(self.user), 4, first, &after, |tail, row: &[u8; 8]| {
+                Some(PoolShare { market: u32::from_be_bytes(tail.try_into().ok()?), shares: u64::from_le_bytes(*row) })
+            })
+        }
+
+        /// The account's own history in a market, newest first: the
+        /// `activity` records the index service keeps (deposits and
+        /// withdrawals: market 0). A block behind the rest at most.
+        fn history(&self, market: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Activity>> {
+            let (k, len) = trade::index::hist_key(self.user, market, None);
+            let mut prefix = Key { bytes: [0u8; 32], len };
+            prefix.bytes[..len].copy_from_slice(&k[..len]);
+            let account = AccountNumber::new(self.user);
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; 45]| {
+                Some(Activity {
+                    account,
+                    market,
+                    kind: row[0],
+                    token: u32::from_le_bytes(row[1..5].try_into().unwrap()),
+                    amount: u64_at(row, 5),
+                    base: u64_at(row, 13),
+                    quote: u64_at(row, 21),
+                    fee: u64_at(row, 29),
+                    order: u64_at(row, 37),
+                })
+            })
+        }
+    }
+
+    #[action]
+    #[allow(unused_variables)]
+    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+        assert_eq!(get_sender(), http_server::SERVICE, "permission denied: only 'http-server' may call serveSys");
+
+        // A session of another host, or a request another app's page made
+        // through the node, is told what anybody is told.
+        let root = http_server::Wrapper::call().rootHost(request.host.clone());
+        let root = root.to_string_lossy();
+        let via_another_app = request.headers.iter().any(|header| header.matches("X-Psibase-Via"));
+        let user = (!via_another_app && request.host.eq_ignore_ascii_case(&format!("trade.{root}"))).then_some(user).flatten();
+
+        serve_pql(&request, &Query { user })
+    }
+}

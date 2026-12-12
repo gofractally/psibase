@@ -117,6 +117,9 @@ if(DEFINED IS_WASM)
     # token ledger, the matcher, margin, stops, the seeded sequence that sums
     # its accounts after every action, the first review's cases) run here.
     add_usr_cargo_psibase_test(Exchange)
+    # The trading core, stage 1 (trade-spec-stage1): every action and refusal,
+    # the pinned numbers, conservation over seeded sequences, queries, events.
+    add_usr_cargo_psibase_test(Trade)
 endif()
 
 if(DEFINED IS_WASM)

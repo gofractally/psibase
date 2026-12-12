@@ -1,0 +1,20 @@
+[package]
+name = "r-trade"
+description = "Trade's queries: a public root and a personal root, served as pql"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+# ONLY to read the index service's tables: an index thread's database is
+# opened by number, and the platform's `db` service gives it to nobody
+# (SPEC-PROBLEMS.md, A7). Dropped when `db` opens it read only.
+flags = ["isPrivileged"]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+trade = { path = "../service", version = "0.29.0" }
+psibase-user-workspace-hack.workspace = true

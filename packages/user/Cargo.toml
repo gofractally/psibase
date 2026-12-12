@@ -88,6 +88,10 @@ members = [
     "Escrow/service",
     "Escrow/query-service",
     "Escrow/plugin",
+    "Trade",
+    "Trade/service",
+    "Trade/query-service",
+    "Trade/index-service",
     "Tokens",
     "Tokens/core",
     "Tokens/service",
@@ -223,3 +227,12 @@ lto = true
 # The page's miner is a loop of hashing and nothing else: built for speed.
 [profile.release.package.mining-miner]
 opt-level = 3
+
+# The trading core is measured by its time on the chain thread.
+[profile.release.package.trade]
+opt-level = 3
+
+# Trade's query service is measured by its size first ("z" takes a tenth off
+# it and nothing measurable off a query).
+[profile.release.package.r-trade]
+opt-level = "z"
