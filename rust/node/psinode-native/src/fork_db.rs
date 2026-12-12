@@ -1512,6 +1512,11 @@ pub struct ForkDb {
     /// The block this node could not execute for a cause of its own, if
     /// there is one. Read with [`ForkDb::untaken`].
     untaken: Option<Untaken>,
+    /// Blocks that end a change of the producers and whose consensus data
+    /// this node could not check when they came (a failure of its own):
+    /// not taken yet. Nothing their headers ask for is done and they are
+    /// not executed until the check has run ([`ForkDb::note_data_untaken`]).
+    data_untaken: BTreeSet<Checksum256>,
     /// Counters for whoever reports on the node.
     pub blocks_executed: u64,
     /// Rust only: catch-up (see [`ForkDb::execute_fork`]). On unless a
@@ -1679,6 +1684,7 @@ impl ForkDb {
             refused_for_space: None,
             store_failed: None,
             untaken: None,
+            data_untaken: BTreeSet::new(),
             blocks_executed: 0,
             catch_up: true,
             unstored: BTreeSet::new(),
@@ -1999,6 +2005,7 @@ impl ForkDb {
         }
         self.blocks.remove(id);
         self.signature_settled.remove(id);
+        self.data_untaken.remove(id);
         // (The row under its id goes with it, as in `gc`; never the row
         // of a block of the node's chain.)
         if self.verified_block_data.remove(id) || self.get_block_id(get_block_num(id)).map_or(true, |on_chain| on_chain != *id) {
@@ -2949,7 +2956,11 @@ impl ForkDb {
         // is before it is executed as always, and the call ends with the
         // head there, as the end of a slice does.
         let mut cut: Option<BlockNum> = None;
-        if let Some(at) = path.iter().position(|(_, id)| self.untaken_waits(id, &target)) {
+        // The same before a block that is not taken yet because its
+        // consensus data was not checked (`data_untaken`): whatever the
+        // time, until the caller that holds its header has had the check
+        // run (`note_data_untaken`, `data_taken`).
+        if let Some(at) = path.iter().position(|(_, id)| self.untaken_waits(id, &target) || self.data_untaken.contains(id)) {
             cut = Some(path[at].0);
             path.truncate(at);
         }
@@ -3219,6 +3230,35 @@ impl ForkDb {
                 && now < untaken.retry_at
                 && !(untaken.target != *target && now >= untaken.last_attempt + Untaken::FIRST_WAIT)
         })
+    }
+
+    /// The block `id`, which ends a change of the producers, came with
+    /// consensus data this node could not check for a failure of its own:
+    /// the block is not taken yet. It is the block this node could not
+    /// take ([`Untaken`], with its schedule and its place in the node's
+    /// status), and it is not executed, whatever asks for a fork switch,
+    /// until [`ForkDb::data_taken`].
+    pub fn note_data_untaken(&mut self, id: &Checksum256, target: &Checksum256, error: Error) {
+        self.data_untaken.insert(*id);
+        self.note_untaken(id, target, error);
+    }
+
+    /// Whether `id` is such a block.
+    pub fn data_untaken(&self, id: &Checksum256) -> bool {
+        self.data_untaken.contains(id)
+    }
+
+    /// Whether `id` is such a block and it is too soon to check its data
+    /// again for the blocks that end in `target`.
+    pub fn data_untaken_waits(&self, id: &Checksum256, target: &Checksum256) -> bool {
+        self.data_untaken.contains(id) && self.untaken_waits(id, target)
+    }
+
+    /// The check of the data of `id` has run and held: the block is taken.
+    pub fn data_taken(&mut self, id: &Checksum256) {
+        if self.data_untaken.remove(id) {
+            self.untaken.take_if(|untaken| untaken.id == *id);
+        }
     }
 
     /// Counts a failed attempt to execute `id`, and logs it at the first
@@ -3758,6 +3798,7 @@ impl ForkDb {
                 removed.push(id);
                 self.unstored.remove(&id);
                 self.signature_settled.remove(&id);
+                self.data_untaken.remove(&id);
                 if let Some(state) = self.states.remove(&id) {
                     // TODO (C++): is removal from byOrderIndex still needed
                     // here now that commit updates byOrderIndex?

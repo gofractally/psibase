@@ -1400,7 +1400,8 @@ known of the data:
 
 | Where | The node |
 |---|---|
-| A block arrives with data (`validate_aux_consensus_data`), any block, the end of a change too | The data is not checked: not used, not stored, the block is taken as it came (with its data, which an ordinary block may carry on, within the bound), the peer stays and nothing is counted against its connection. The end of a change whose data was not checked has its data checked when the block becomes irreversible |
+| A block that does not end a change arrives with data (`validate_aux_consensus_data`) | The data is not checked: not used, not stored, the block is taken as it came (with its data, which an ordinary block may carry on, within the bound), the peer stays and nothing is counted against its connection |
+| The block that ends a change arrives (the one block that needs its data) | The block is NOT TAKEN YET: kept, nothing its header asks for is done, not executed whatever asks for a fork switch (`ForkDb::data_untaken`), nothing stored from its data; the peer stays and nothing is counted. It is the block the node could not take (`blockNotExecuted` in the status, the schedule of 1 s doubling to 60 s) and waits in `catch_up_unsettled`, with what comes after it behind it; its data is checked again on that schedule and when a block arrives, and once the check has run and holds the block is taken with its data stored. A node is never left holding the end of a change without a checked proof, and nothing of this is kept across a restart (the block was not stored: it comes again from a peer) |
 | A stored row is checked (`ForkDb::check_block_data`: at a commit, at start, where verified data or a kept proof meets a row) | The row is left as it is, not as one the node verified; no light record takes its confirm; it is checked again at the next commit (a block that became irreversible) or when its block becomes irreversible. Never removed and never reported as not verifying |
 
 For kinds 1 and 2 the node stops as it does anywhere (`block N ID: its
@@ -1408,8 +1409,9 @@ stored consensus data was not checked` / `the consensus data it came
 with was not checked`). Tests, with a fault put under the check
 (`fork_db::block_data_fault`, of the test's thread):
 `psinode/tests/light_records.rs`,
-`a_row_the_node_could_not_check_is_left_and_checked_again` and
-`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data`.
+`a_row_the_node_could_not_check_is_left_and_checked_again`,
+`data_the_node_could_not_check_as_its_block_arrives_is_not_bad_data` and
+`an_end_of_a_change_whose_data_the_node_could_not_check_is_not_taken_yet`.
 
 **What a C++ node takes from this:** the classification (a failure of
 its own while it executes a received block is never `invalid`), the two

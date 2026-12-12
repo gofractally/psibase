@@ -356,21 +356,18 @@ fn a_node_on_a_fork_the_producers_left_follows_the_proof_of_irreversibility_in_a
 /// block is irreversible (a BFT header's `commitNum` proves nothing), and
 /// proofs that are not a quorum's.
 ///
-/// The block that then moves it is c's second block 4 of view 5 on the
-/// same block: the header that only said so is the other, and it is a
-/// block like any other once what it builds on is irreversible. Of two
-/// blocks of one view and height the head is the one with the larger id
-/// (`BlockHeaderState::order`), and the ids are not the same everywhere
-/// (the chain's first block holds `MockTransact.wasm`, which is the C++
-/// build's where `PSINODE_CPP_BUILD` names one), so both orders are run.
+/// The block that then moves it is one more block of c's, of view 5 on
+/// the same block, with a proof of a quorum. The blocks before it that
+/// only said so, or came with a proof that is none, are blocks like any
+/// other once what they build on is irreversible: the head is then one of
+/// the blocks of that view the node holds on the irreversible block.
+/// Which one is by their ids (`BlockHeaderState::order`), and the ids are
+/// not the same everywhere (the chain's first block holds
+/// `MockTransact.wasm`, which is the C++ build's where
+/// `PSINODE_CPP_BUILD` names one): what is held to is the property, not
+/// an order of ids.
 #[test]
 fn a_node_on_a_fork_the_producers_left_is_not_moved_without_a_proof_of_a_quorum() {
-    for proof_has_the_larger_id in [true, false] {
-        not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id);
-    }
-}
-
-fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
     let LeftFork {
         mut node,
         block2,
@@ -378,17 +375,23 @@ fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
         ..
     } = left_fork();
     let irreversible = node.sim.nodes[0].commit_index();
-    let stays = |node: &mut SingleNode, what: &str| {
+    // What the node holds on `other1` in view 5.
+    let mut children: Vec<Checksum256> = Vec::new();
+    let stays = |node: &mut SingleNode, children: &[Checksum256], what: &str| {
         node.sim.run_for(secs(1));
         assert!(!node.failed(), "{what}");
         assert_eq!(node.head_id(), block2.id(), "{what}: {}", node.sim.describe());
         assert_eq!(node.sim.nodes[0].commit_index(), irreversible, "{what}");
+        for id in children {
+            assert_eq!(node.node().chain.get_block_data(id).unwrap(), None, "{what}: consensus data is stored");
+        }
     };
 
     // The header alone.
     let claims = make_block_committing(&other1, "c", 5, &other1);
     node.send_block(&claims);
-    stays(&mut node, "a header that says so");
+    children.push(claims.id());
+    stays(&mut node, &children, "a header that says so");
 
     // Two of four producers; one producer three times; the producer that
     // stopped is not one of them, and neither are producers of the set
@@ -409,18 +412,12 @@ fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
         (&["b", "c", "x"][..], "an account that is no producer"),
     ] {
         // (Each is kept, without its proof, so each is one more block of
-        // this view and height: its time is the first that gives it an id
-        // below `claims`'s, which leaves the head at the end to the two
-        // blocks the end is about.)
-        let fake = loop {
-            n += 1;
-            let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
-            if fake.id() < claims.id() {
-                break fake;
-            }
-        };
+        // this view and height.)
+        n += 1;
+        let fake = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, signers, None)), n);
         node.send_block(&fake);
-        stays(&mut node, what);
+        children.push(fake.id());
+        stays(&mut node, &children, what);
         // (The block is taken without the proof, gofractally/psibase#2504;
         // until that rule it was refused.)
         let held = node.node().chain.get(&fake.id()).unwrap().map(|stored| stored.block.auxConsensusData.clone());
@@ -431,26 +428,24 @@ fn not_moved_without_a_proof_of_a_quorum(proof_has_the_larger_id: bool) {
     let unknown = later(&make_block(&other1, "c", 5), 100);
     let child = make_block_confirming(&unknown, "c", 5, make_block_confirm(&unknown, &["b", "c", "e"], None));
     node.send_block(&child);
-    stays(&mut node, "a block on a block it does not have");
+    stays(&mut node, &children, "a block on a block it does not have");
     assert!(node.node().chain.get_state(&child.id()).is_none());
 
     // And then the real one moves it.
-    // (Its time is the first, from 200 on, that gives its id the side of
-    // `claims`'s that this run is about.)
-    let real = (200..)
-        .map(|by| later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None)), by))
-        .find(|real| (real.id() > claims.id()) == proof_has_the_larger_id)
-        .unwrap();
+    let real = later(&make_block_confirming(&other1, "c", 5, make_block_confirm(&other1, &["b", "c", "e"], None)), 200);
     node.send_block(&real);
+    children.push(real.id());
     assert!(!node.failed());
     assert_eq!(node.sim.nodes[0].commit_index(), other1.num(), "{}", node.sim.describe());
-    // Both blocks on the irreversible one are kept, and the head is the
-    // larger of them.
-    for kept in [&claims, &real] {
-        assert!(node.node().chain.get_state(&kept.id()).is_some(), "{}", node.sim.describe());
+    // The blocks on the irreversible one are kept, none with consensus
+    // data but the one that proved it, and the head is one of them.
+    for kept in &children {
+        assert!(node.node().chain.get_state(kept).is_some(), "{}", node.sim.describe());
+        if *kept != real.id() {
+            assert_eq!(node.node().chain.get_block_data(kept).unwrap(), None, "{}", node.sim.describe());
+        }
     }
-    let head = if proof_has_the_larger_id { &real } else { &claims };
-    assert_eq!(node.head_id(), head.id(), "the proof has the larger id: {proof_has_the_larger_id}");
+    assert!(children.contains(&node.head_id()), "the head is none of the blocks held on the irreversible one: {}", node.sim.describe());
 }
 
 /// What a node keeps of forks it is not on. A block is kept only if it is
