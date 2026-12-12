@@ -1,77 +1,1434 @@
 {
- "description": "Storage billing (doc/consensus/storage-billing.md). `sequences`: each case is one execution on a chain whose config row has the two numbers given. The writes of `setup` are made in an earlier execution (they are in chain state and counted nowhere); then the writes of `ops` are made in order in one execution, and `expect` is what kvGetStorageUsage returns at its end. A write is db (service: an objective database; writeOnly), op (put or remove), row (a name: writes with the same db and row are to the same key), keyLen (the length of the whole stored key: the handle's prefix and the key passed) and, for a put, valueLen. `config`: the bytes of a ConfigRow (pssz, hex) whose other members are the defaults, and whether the node accepts it when it is written (error: the message it is refused with). rowOverhead and minObject are the numbers the node then bills with (128 where the member is absent). `usage`: the 32 bytes kvGetStorageUsage returns for the counters given.",
- "config": [
+ "description": "Storage billing (doc/consensus/storage-billing.md). Written by tools/gen-storage-billing-vectors.py: do not edit. `cost`: what a row of n bytes (key and value together) is counted as. `costOfLengths`: the same function given the two lengths (keyLen, valueLen), with sums that do not fit 64 bits. Numbers are exact unsigned 64-bit integers: read them as such, not as floating point. `sequences`: each case is one execution. The writes of `setup` are made in an earlier execution (they are in chain state and counted nowhere); then the writes of `ops` are made in order in one execution, and `expect` is what kvGetStorageUsage returns at its end. A write is db (service: an objective database; writeOnly), op (put or remove), row (a name: writes with the same db and row are to the same key), keyLen (the length of the whole stored key: the handle's prefix and the key passed) and, for a put, valueLen. `usage`: the 32 bytes kvGetStorageUsage returns for the counters given.",
+ "cost": [
   {
-   "storageRowOverhead": null,
-   "storageMinObject": null,
-   "pssz": "148000000000008000000040000020000000e00000",
-   "rowOverhead": 128,
-   "minObject": 128,
-   "error": null
+   "n": 0,
+   "cost": 12
   },
   {
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
-   "pssz": "188000000000008000000040000020000000e000001818181c8000000080000000",
-   "rowOverhead": 128,
-   "minObject": 128,
-   "error": null
+   "n": 1,
+   "cost": 13
   },
   {
-   "storageRowOverhead": 0,
-   "storageMinObject": 0,
-   "pssz": "188000000000008000000040000020000000e000001818181c0000000000000000",
-   "rowOverhead": 0,
-   "minObject": 0,
-   "error": null
+   "n": 2,
+   "cost": 14
   },
   {
-   "storageRowOverhead": 64,
-   "storageMinObject": null,
-   "pssz": "178000000000008000000040000020000000e0000017171740000000",
-   "rowOverhead": 64,
-   "minObject": 128,
-   "error": null
+   "n": 3,
+   "cost": 15
   },
   {
-   "storageRowOverhead": null,
-   "storageMinObject": 256,
-   "pssz": "188000000000008000000040000020000000e000001818181800010000",
-   "rowOverhead": 128,
-   "minObject": 256,
-   "error": null
+   "n": 4,
+   "cost": 16
   },
   {
-   "storageRowOverhead": 65536,
-   "storageMinObject": 65536,
-   "pssz": "188000000000008000000040000020000000e000001818181c0000010000000100",
-   "rowOverhead": 65536,
-   "minObject": 65536,
-   "error": null
+   "n": 5,
+   "cost": 17
   },
   {
-   "storageRowOverhead": 65537,
-   "storageMinObject": null,
-   "pssz": "178000000000008000000040000020000000e0000017171701000100",
-   "rowOverhead": 65537,
-   "minObject": 128,
-   "error": "storageRowOverhead too big"
+   "n": 6,
+   "cost": 18
   },
   {
-   "storageRowOverhead": 1,
-   "storageMinObject": 65537,
-   "pssz": "188000000000008000000040000020000000e000001818181c0100000001000100",
-   "rowOverhead": 1,
-   "minObject": 65537,
-   "error": "storageMinObject too big"
+   "n": 7,
+   "cost": 19
   },
   {
-   "storageRowOverhead": 4294967295,
-   "storageMinObject": 4294967295,
-   "pssz": "188000000000008000000040000020000000e000001818181cffffffffffffffff",
-   "rowOverhead": 4294967295,
-   "minObject": 4294967295,
-   "error": "storageRowOverhead too big"
+   "n": 8,
+   "cost": 20
+  },
+  {
+   "n": 9,
+   "cost": 21
+  },
+  {
+   "n": 10,
+   "cost": 22
+  },
+  {
+   "n": 11,
+   "cost": 23
+  },
+  {
+   "n": 12,
+   "cost": 24
+  },
+  {
+   "n": 13,
+   "cost": 25
+  },
+  {
+   "n": 14,
+   "cost": 26
+  },
+  {
+   "n": 15,
+   "cost": 27
+  },
+  {
+   "n": 16,
+   "cost": 29
+  },
+  {
+   "n": 17,
+   "cost": 30
+  },
+  {
+   "n": 18,
+   "cost": 31
+  },
+  {
+   "n": 19,
+   "cost": 32
+  },
+  {
+   "n": 20,
+   "cost": 33
+  },
+  {
+   "n": 21,
+   "cost": 34
+  },
+  {
+   "n": 22,
+   "cost": 35
+  },
+  {
+   "n": 23,
+   "cost": 37
+  },
+  {
+   "n": 24,
+   "cost": 38
+  },
+  {
+   "n": 25,
+   "cost": 39
+  },
+  {
+   "n": 26,
+   "cost": 40
+  },
+  {
+   "n": 27,
+   "cost": 41
+  },
+  {
+   "n": 28,
+   "cost": 43
+  },
+  {
+   "n": 29,
+   "cost": 44
+  },
+  {
+   "n": 30,
+   "cost": 45
+  },
+  {
+   "n": 31,
+   "cost": 46
+  },
+  {
+   "n": 32,
+   "cost": 48
+  },
+  {
+   "n": 33,
+   "cost": 49
+  },
+  {
+   "n": 34,
+   "cost": 50
+  },
+  {
+   "n": 35,
+   "cost": 51
+  },
+  {
+   "n": 36,
+   "cost": 53
+  },
+  {
+   "n": 37,
+   "cost": 54
+  },
+  {
+   "n": 38,
+   "cost": 55
+  },
+  {
+   "n": 39,
+   "cost": 56
+  },
+  {
+   "n": 40,
+   "cost": 58
+  },
+  {
+   "n": 41,
+   "cost": 59
+  },
+  {
+   "n": 42,
+   "cost": 60
+  },
+  {
+   "n": 43,
+   "cost": 62
+  },
+  {
+   "n": 44,
+   "cost": 63
+  },
+  {
+   "n": 45,
+   "cost": 64
+  },
+  {
+   "n": 46,
+   "cost": 66
+  },
+  {
+   "n": 47,
+   "cost": 67
+  },
+  {
+   "n": 48,
+   "cost": 69
+  },
+  {
+   "n": 49,
+   "cost": 70
+  },
+  {
+   "n": 50,
+   "cost": 71
+  },
+  {
+   "n": 51,
+   "cost": 73
+  },
+  {
+   "n": 52,
+   "cost": 74
+  },
+  {
+   "n": 53,
+   "cost": 75
+  },
+  {
+   "n": 54,
+   "cost": 77
+  },
+  {
+   "n": 55,
+   "cost": 78
+  },
+  {
+   "n": 56,
+   "cost": 80
+  },
+  {
+   "n": 57,
+   "cost": 81
+  },
+  {
+   "n": 58,
+   "cost": 83
+  },
+  {
+   "n": 59,
+   "cost": 84
+  },
+  {
+   "n": 60,
+   "cost": 86
+  },
+  {
+   "n": 61,
+   "cost": 87
+  },
+  {
+   "n": 62,
+   "cost": 89
+  },
+  {
+   "n": 63,
+   "cost": 90
+  },
+  {
+   "n": 64,
+   "cost": 92
+  },
+  {
+   "n": 65,
+   "cost": 93
+  },
+  {
+   "n": 66,
+   "cost": 95
+  },
+  {
+   "n": 67,
+   "cost": 96
+  },
+  {
+   "n": 68,
+   "cost": 98
+  },
+  {
+   "n": 69,
+   "cost": 99
+  },
+  {
+   "n": 70,
+   "cost": 101
+  },
+  {
+   "n": 71,
+   "cost": 102
+  },
+  {
+   "n": 72,
+   "cost": 104
+  },
+  {
+   "n": 73,
+   "cost": 105
+  },
+  {
+   "n": 74,
+   "cost": 107
+  },
+  {
+   "n": 75,
+   "cost": 108
+  },
+  {
+   "n": 76,
+   "cost": 110
+  },
+  {
+   "n": 77,
+   "cost": 112
+  },
+  {
+   "n": 78,
+   "cost": 113
+  },
+  {
+   "n": 79,
+   "cost": 115
+  },
+  {
+   "n": 80,
+   "cost": 117
+  },
+  {
+   "n": 81,
+   "cost": 118
+  },
+  {
+   "n": 82,
+   "cost": 120
+  },
+  {
+   "n": 83,
+   "cost": 121
+  },
+  {
+   "n": 84,
+   "cost": 123
+  },
+  {
+   "n": 85,
+   "cost": 125
+  },
+  {
+   "n": 86,
+   "cost": 126
+  },
+  {
+   "n": 87,
+   "cost": 128
+  },
+  {
+   "n": 88,
+   "cost": 130
+  },
+  {
+   "n": 89,
+   "cost": 131
+  },
+  {
+   "n": 90,
+   "cost": 133
+  },
+  {
+   "n": 91,
+   "cost": 135
+  },
+  {
+   "n": 92,
+   "cost": 137
+  },
+  {
+   "n": 93,
+   "cost": 138
+  },
+  {
+   "n": 94,
+   "cost": 140
+  },
+  {
+   "n": 95,
+   "cost": 142
+  },
+  {
+   "n": 96,
+   "cost": 144
+  },
+  {
+   "n": 97,
+   "cost": 145
+  },
+  {
+   "n": 98,
+   "cost": 147
+  },
+  {
+   "n": 99,
+   "cost": 149
+  },
+  {
+   "n": 100,
+   "cost": 151
+  },
+  {
+   "n": 101,
+   "cost": 152
+  },
+  {
+   "n": 102,
+   "cost": 154
+  },
+  {
+   "n": 103,
+   "cost": 156
+  },
+  {
+   "n": 104,
+   "cost": 158
+  },
+  {
+   "n": 105,
+   "cost": 160
+  },
+  {
+   "n": 106,
+   "cost": 161
+  },
+  {
+   "n": 107,
+   "cost": 163
+  },
+  {
+   "n": 108,
+   "cost": 165
+  },
+  {
+   "n": 109,
+   "cost": 167
+  },
+  {
+   "n": 110,
+   "cost": 169
+  },
+  {
+   "n": 111,
+   "cost": 171
+  },
+  {
+   "n": 112,
+   "cost": 173
+  },
+  {
+   "n": 113,
+   "cost": 174
+  },
+  {
+   "n": 114,
+   "cost": 176
+  },
+  {
+   "n": 115,
+   "cost": 178
+  },
+  {
+   "n": 116,
+   "cost": 180
+  },
+  {
+   "n": 117,
+   "cost": 182
+  },
+  {
+   "n": 118,
+   "cost": 184
+  },
+  {
+   "n": 119,
+   "cost": 186
+  },
+  {
+   "n": 120,
+   "cost": 188
+  },
+  {
+   "n": 121,
+   "cost": 190
+  },
+  {
+   "n": 122,
+   "cost": 192
+  },
+  {
+   "n": 123,
+   "cost": 194
+  },
+  {
+   "n": 124,
+   "cost": 196
+  },
+  {
+   "n": 125,
+   "cost": 198
+  },
+  {
+   "n": 126,
+   "cost": 200
+  },
+  {
+   "n": 127,
+   "cost": 202
+  },
+  {
+   "n": 128,
+   "cost": 204
+  },
+  {
+   "n": 129,
+   "cost": 206
+  },
+  {
+   "n": 130,
+   "cost": 208
+  },
+  {
+   "n": 131,
+   "cost": 210
+  },
+  {
+   "n": 132,
+   "cost": 212
+  },
+  {
+   "n": 133,
+   "cost": 214
+  },
+  {
+   "n": 134,
+   "cost": 216
+  },
+  {
+   "n": 135,
+   "cost": 218
+  },
+  {
+   "n": 136,
+   "cost": 220
+  },
+  {
+   "n": 137,
+   "cost": 222
+  },
+  {
+   "n": 138,
+   "cost": 224
+  },
+  {
+   "n": 139,
+   "cost": 226
+  },
+  {
+   "n": 140,
+   "cost": 228
+  },
+  {
+   "n": 141,
+   "cost": 230
+  },
+  {
+   "n": 142,
+   "cost": 232
+  },
+  {
+   "n": 143,
+   "cost": 234
+  },
+  {
+   "n": 144,
+   "cost": 237
+  },
+  {
+   "n": 145,
+   "cost": 239
+  },
+  {
+   "n": 146,
+   "cost": 241
+  },
+  {
+   "n": 147,
+   "cost": 243
+  },
+  {
+   "n": 148,
+   "cost": 245
+  },
+  {
+   "n": 149,
+   "cost": 247
+  },
+  {
+   "n": 150,
+   "cost": 249
+  },
+  {
+   "n": 151,
+   "cost": 252
+  },
+  {
+   "n": 152,
+   "cost": 254
+  },
+  {
+   "n": 153,
+   "cost": 256
+  },
+  {
+   "n": 154,
+   "cost": 258
+  },
+  {
+   "n": 155,
+   "cost": 260
+  },
+  {
+   "n": 156,
+   "cost": 263
+  },
+  {
+   "n": 157,
+   "cost": 265
+  },
+  {
+   "n": 158,
+   "cost": 267
+  },
+  {
+   "n": 159,
+   "cost": 269
+  },
+  {
+   "n": 160,
+   "cost": 272
+  },
+  {
+   "n": 161,
+   "cost": 274
+  },
+  {
+   "n": 162,
+   "cost": 276
+  },
+  {
+   "n": 163,
+   "cost": 278
+  },
+  {
+   "n": 164,
+   "cost": 281
+  },
+  {
+   "n": 165,
+   "cost": 283
+  },
+  {
+   "n": 166,
+   "cost": 285
+  },
+  {
+   "n": 167,
+   "cost": 287
+  },
+  {
+   "n": 168,
+   "cost": 290
+  },
+  {
+   "n": 169,
+   "cost": 292
+  },
+  {
+   "n": 170,
+   "cost": 294
+  },
+  {
+   "n": 171,
+   "cost": 297
+  },
+  {
+   "n": 172,
+   "cost": 299
+  },
+  {
+   "n": 173,
+   "cost": 301
+  },
+  {
+   "n": 174,
+   "cost": 304
+  },
+  {
+   "n": 175,
+   "cost": 306
+  },
+  {
+   "n": 176,
+   "cost": 309
+  },
+  {
+   "n": 177,
+   "cost": 311
+  },
+  {
+   "n": 178,
+   "cost": 313
+  },
+  {
+   "n": 179,
+   "cost": 315
+  },
+  {
+   "n": 180,
+   "cost": 316
+  },
+  {
+   "n": 181,
+   "cost": 317
+  },
+  {
+   "n": 182,
+   "cost": 318
+  },
+  {
+   "n": 183,
+   "cost": 319
+  },
+  {
+   "n": 184,
+   "cost": 320
+  },
+  {
+   "n": 185,
+   "cost": 321
+  },
+  {
+   "n": 186,
+   "cost": 322
+  },
+  {
+   "n": 187,
+   "cost": 323
+  },
+  {
+   "n": 188,
+   "cost": 324
+  },
+  {
+   "n": 189,
+   "cost": 325
+  },
+  {
+   "n": 190,
+   "cost": 326
+  },
+  {
+   "n": 191,
+   "cost": 327
+  },
+  {
+   "n": 192,
+   "cost": 328
+  },
+  {
+   "n": 193,
+   "cost": 329
+  },
+  {
+   "n": 194,
+   "cost": 330
+  },
+  {
+   "n": 195,
+   "cost": 331
+  },
+  {
+   "n": 196,
+   "cost": 332
+  },
+  {
+   "n": 197,
+   "cost": 333
+  },
+  {
+   "n": 198,
+   "cost": 334
+  },
+  {
+   "n": 199,
+   "cost": 335
+  },
+  {
+   "n": 200,
+   "cost": 336
+  },
+  {
+   "n": 201,
+   "cost": 337
+  },
+  {
+   "n": 202,
+   "cost": 338
+  },
+  {
+   "n": 203,
+   "cost": 339
+  },
+  {
+   "n": 204,
+   "cost": 340
+  },
+  {
+   "n": 205,
+   "cost": 341
+  },
+  {
+   "n": 206,
+   "cost": 342
+  },
+  {
+   "n": 207,
+   "cost": 343
+  },
+  {
+   "n": 208,
+   "cost": 344
+  },
+  {
+   "n": 209,
+   "cost": 345
+  },
+  {
+   "n": 210,
+   "cost": 346
+  },
+  {
+   "n": 211,
+   "cost": 347
+  },
+  {
+   "n": 212,
+   "cost": 348
+  },
+  {
+   "n": 213,
+   "cost": 349
+  },
+  {
+   "n": 214,
+   "cost": 350
+  },
+  {
+   "n": 215,
+   "cost": 351
+  },
+  {
+   "n": 216,
+   "cost": 352
+  },
+  {
+   "n": 217,
+   "cost": 353
+  },
+  {
+   "n": 218,
+   "cost": 354
+  },
+  {
+   "n": 219,
+   "cost": 355
+  },
+  {
+   "n": 220,
+   "cost": 356
+  },
+  {
+   "n": 221,
+   "cost": 357
+  },
+  {
+   "n": 222,
+   "cost": 358
+  },
+  {
+   "n": 223,
+   "cost": 359
+  },
+  {
+   "n": 224,
+   "cost": 360
+  },
+  {
+   "n": 225,
+   "cost": 361
+  },
+  {
+   "n": 226,
+   "cost": 362
+  },
+  {
+   "n": 227,
+   "cost": 363
+  },
+  {
+   "n": 228,
+   "cost": 364
+  },
+  {
+   "n": 229,
+   "cost": 365
+  },
+  {
+   "n": 230,
+   "cost": 366
+  },
+  {
+   "n": 231,
+   "cost": 367
+  },
+  {
+   "n": 232,
+   "cost": 368
+  },
+  {
+   "n": 233,
+   "cost": 369
+  },
+  {
+   "n": 234,
+   "cost": 370
+  },
+  {
+   "n": 235,
+   "cost": 371
+  },
+  {
+   "n": 236,
+   "cost": 372
+  },
+  {
+   "n": 237,
+   "cost": 373
+  },
+  {
+   "n": 238,
+   "cost": 374
+  },
+  {
+   "n": 239,
+   "cost": 375
+  },
+  {
+   "n": 240,
+   "cost": 376
+  },
+  {
+   "n": 241,
+   "cost": 377
+  },
+  {
+   "n": 242,
+   "cost": 378
+  },
+  {
+   "n": 243,
+   "cost": 379
+  },
+  {
+   "n": 244,
+   "cost": 380
+  },
+  {
+   "n": 245,
+   "cost": 381
+  },
+  {
+   "n": 246,
+   "cost": 382
+  },
+  {
+   "n": 247,
+   "cost": 383
+  },
+  {
+   "n": 248,
+   "cost": 384
+  },
+  {
+   "n": 249,
+   "cost": 385
+  },
+  {
+   "n": 250,
+   "cost": 386
+  },
+  {
+   "n": 251,
+   "cost": 387
+  },
+  {
+   "n": 252,
+   "cost": 388
+  },
+  {
+   "n": 253,
+   "cost": 389
+  },
+  {
+   "n": 254,
+   "cost": 390
+  },
+  {
+   "n": 255,
+   "cost": 391
+  },
+  {
+   "n": 256,
+   "cost": 392
+  },
+  {
+   "n": 257,
+   "cost": 393
+  },
+  {
+   "n": 258,
+   "cost": 394
+  },
+  {
+   "n": 259,
+   "cost": 395
+  },
+  {
+   "n": 260,
+   "cost": 396
+  },
+  {
+   "n": 261,
+   "cost": 397
+  },
+  {
+   "n": 262,
+   "cost": 398
+  },
+  {
+   "n": 263,
+   "cost": 399
+  },
+  {
+   "n": 264,
+   "cost": 400
+  },
+  {
+   "n": 265,
+   "cost": 401
+  },
+  {
+   "n": 266,
+   "cost": 402
+  },
+  {
+   "n": 267,
+   "cost": 403
+  },
+  {
+   "n": 268,
+   "cost": 404
+  },
+  {
+   "n": 269,
+   "cost": 405
+  },
+  {
+   "n": 270,
+   "cost": 406
+  },
+  {
+   "n": 271,
+   "cost": 407
+  },
+  {
+   "n": 272,
+   "cost": 408
+  },
+  {
+   "n": 273,
+   "cost": 409
+  },
+  {
+   "n": 274,
+   "cost": 410
+  },
+  {
+   "n": 275,
+   "cost": 411
+  },
+  {
+   "n": 276,
+   "cost": 412
+  },
+  {
+   "n": 277,
+   "cost": 413
+  },
+  {
+   "n": 278,
+   "cost": 414
+  },
+  {
+   "n": 279,
+   "cost": 415
+  },
+  {
+   "n": 280,
+   "cost": 416
+  },
+  {
+   "n": 281,
+   "cost": 417
+  },
+  {
+   "n": 282,
+   "cost": 418
+  },
+  {
+   "n": 283,
+   "cost": 419
+  },
+  {
+   "n": 284,
+   "cost": 420
+  },
+  {
+   "n": 285,
+   "cost": 421
+  },
+  {
+   "n": 286,
+   "cost": 422
+  },
+  {
+   "n": 287,
+   "cost": 423
+  },
+  {
+   "n": 288,
+   "cost": 424
+  },
+  {
+   "n": 289,
+   "cost": 425
+  },
+  {
+   "n": 290,
+   "cost": 426
+  },
+  {
+   "n": 291,
+   "cost": 427
+  },
+  {
+   "n": 292,
+   "cost": 428
+  },
+  {
+   "n": 293,
+   "cost": 429
+  },
+  {
+   "n": 294,
+   "cost": 430
+  },
+  {
+   "n": 295,
+   "cost": 431
+  },
+  {
+   "n": 296,
+   "cost": 432
+  },
+  {
+   "n": 297,
+   "cost": 433
+  },
+  {
+   "n": 298,
+   "cost": 434
+  },
+  {
+   "n": 299,
+   "cost": 435
+  },
+  {
+   "n": 300,
+   "cost": 436
+  },
+  {
+   "n": 511,
+   "cost": 647
+  },
+  {
+   "n": 512,
+   "cost": 648
+  },
+  {
+   "n": 1000,
+   "cost": 1136
+  },
+  {
+   "n": 1023,
+   "cost": 1159
+  },
+  {
+   "n": 1024,
+   "cost": 1160
+  },
+  {
+   "n": 4095,
+   "cost": 4231
+  },
+  {
+   "n": 4096,
+   "cost": 4232
+  },
+  {
+   "n": 65535,
+   "cost": 65671
+  },
+  {
+   "n": 65536,
+   "cost": 65672
+  },
+  {
+   "n": 1048576,
+   "cost": 1048712
+  },
+  {
+   "n": 8388608,
+   "cost": 8388744
+  },
+  {
+   "n": 15728640,
+   "cost": 15728776
+  },
+  {
+   "n": 15728768,
+   "cost": 15728904
+  },
+  {
+   "n": 2147483647,
+   "cost": 2147483783
+  },
+  {
+   "n": 2147483648,
+   "cost": 2147483784
+  },
+  {
+   "n": 4294967295,
+   "cost": 4294967431
+  },
+  {
+   "n": 4294967296,
+   "cost": 4294967432
+  },
+  {
+   "n": 4294967297,
+   "cost": 4294967433
+  },
+  {
+   "n": 8589934592,
+   "cost": 8589934728
+  },
+  {
+   "n": 9007199254740992,
+   "cost": 9007199254741128
+  },
+  {
+   "n": 9007199254740993,
+   "cost": 9007199254741129
+  },
+  {
+   "n": 9223372036854775808,
+   "cost": 9223372036854775944
+  },
+  {
+   "n": 18446744073709551478,
+   "cost": 18446744073709551614
+  },
+  {
+   "n": 18446744073709551479,
+   "cost": 18446744073709551615
+  },
+  {
+   "n": 18446744073709551480,
+   "cost": 18446744073709551615
+  },
+  {
+   "n": 18446744073709551614,
+   "cost": 18446744073709551615
+  },
+  {
+   "n": 18446744073709551615,
+   "cost": 18446744073709551615
+  }
+ ],
+ "costOfLengths": [
+  {
+   "keyLen": 0,
+   "valueLen": 0,
+   "cost": 12
+  },
+  {
+   "keyLen": 1,
+   "valueLen": 0,
+   "cost": 13
+  },
+  {
+   "keyLen": 0,
+   "valueLen": 1,
+   "cost": 13
+  },
+  {
+   "keyLen": 9,
+   "valueLen": 10,
+   "cost": 32
+  },
+  {
+   "keyLen": 10,
+   "valueLen": 9,
+   "cost": 32
+  },
+  {
+   "keyLen": 128,
+   "valueLen": 0,
+   "cost": 204
+  },
+  {
+   "keyLen": 0,
+   "valueLen": 128,
+   "cost": 204
+  },
+  {
+   "keyLen": 128,
+   "valueLen": 50,
+   "cost": 313
+  },
+  {
+   "keyLen": 50,
+   "valueLen": 128,
+   "cost": 313
+  },
+  {
+   "keyLen": 128,
+   "valueLen": 51,
+   "cost": 315
+  },
+  {
+   "keyLen": 51,
+   "valueLen": 128,
+   "cost": 315
+  },
+  {
+   "keyLen": 89,
+   "valueLen": 89,
+   "cost": 313
+  },
+  {
+   "keyLen": 89,
+   "valueLen": 90,
+   "cost": 315
+  },
+  {
+   "keyLen": 128,
+   "valueLen": 1048576,
+   "cost": 1048840
+  },
+  {
+   "keyLen": 128,
+   "valueLen": 15728640,
+   "cost": 15728904
+  },
+  {
+   "keyLen": 4294967295,
+   "valueLen": 4294967295,
+   "cost": 8589934726
+  },
+  {
+   "keyLen": 9223372036854775808,
+   "valueLen": 9223372036854775807,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 9223372036854775808,
+   "valueLen": 9223372036854775808,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 18446744073709551615,
+   "valueLen": 1,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 1,
+   "valueLen": 18446744073709551615,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 18446744073709551615,
+   "valueLen": 18446744073709551615,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 18446744073709551415,
+   "valueLen": 64,
+   "cost": 18446744073709551615
+  },
+  {
+   "keyLen": 18446744073709551415,
+   "valueLen": 65,
+   "cost": 18446744073709551615
   }
  ],
  "usage": [
@@ -83,18 +1440,18 @@
    "bytes": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   {
-   "objectiveAdded": 256,
+   "objectiveAdded": 32,
    "objectiveRemoved": 0,
    "writeOnlyAdded": 0,
    "writeOnlyRemoved": 0,
-   "bytes": "0001000000000000000000000000000000000000000000000000000000000000"
+   "bytes": "2000000000000000000000000000000000000000000000000000000000000000"
   },
   {
-   "objectiveAdded": 5148,
-   "objectiveRemoved": 648,
-   "writeOnlyAdded": 428,
+   "objectiveAdded": 5156,
+   "objectiveRemoved": 656,
+   "writeOnlyAdded": 436,
    "writeOnlyRemoved": 0,
-   "bytes": "1c140000000000008802000000000000ac010000000000000000000000000000"
+   "bytes": "24140000000000009002000000000000b4010000000000000000000000000000"
   },
   {
    "objectiveAdded": 1099511627777,
@@ -106,9 +1463,7 @@
  ],
  "sequences": [
   {
-   "name": "a new row below the least object",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a new small row",
    "setup": [],
    "ops": [
     {
@@ -120,7 +1475,7 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 256,
+    "objectiveAdded": 32,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
@@ -128,8 +1483,6 @@
   },
   {
    "name": "a new row with an empty value",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -141,16 +1494,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 256,
+    "objectiveAdded": 21,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "a new row at the least object",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a new row of 128 bytes",
    "setup": [],
    "ops": [
     {
@@ -162,16 +1513,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 256,
+    "objectiveAdded": 204,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "a new row one byte over the least object",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a new row of 129 bytes",
    "setup": [],
    "ops": [
     {
@@ -183,7 +1532,7 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 257,
+    "objectiveAdded": 206,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
@@ -191,8 +1540,6 @@
   },
   {
    "name": "a new large row",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -204,7 +1551,7 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 5148,
+    "objectiveAdded": 5156,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
@@ -212,8 +1559,6 @@
   },
   {
    "name": "two new rows",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -232,7 +1577,7 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 696,
+    "objectiveAdded": 515,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
@@ -240,8 +1585,6 @@
   },
   {
    "name": "an existing row removed",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -261,15 +1604,13 @@
    ],
    "expect": {
     "objectiveAdded": 0,
-    "objectiveRemoved": 5148,
+    "objectiveRemoved": 5156,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a small existing row removed",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -289,15 +1630,13 @@
    ],
    "expect": {
     "objectiveAdded": 0,
-    "objectiveRemoved": 256,
+    "objectiveRemoved": 22,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a row that does not exist removed",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -316,8 +1655,6 @@
   },
   {
    "name": "a row replaced by a larger one",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -345,8 +1682,6 @@
   },
   {
    "name": "a row replaced by a smaller one",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -374,8 +1709,6 @@
   },
   {
    "name": "a row replaced by one of the same size",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -402,9 +1735,7 @@
    }
   },
   {
-   "name": "a row replaced, both below the least object",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a small row replaced by a larger one, both on the curve",
    "setup": [
     {
      "db": "service",
@@ -424,16 +1755,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 0,
+    "objectiveAdded": 136,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "a replaced row crosses the least object upwards",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a replaced row crosses the end of the curve upwards",
    "setup": [
     {
      "db": "service",
@@ -453,16 +1782,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 72,
+    "objectiveAdded": 185,
     "objectiveRemoved": 0,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "a replaced row crosses the least object downwards",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
+   "name": "a replaced row crosses the end of the curve downwards",
    "setup": [
     {
      "db": "service",
@@ -483,15 +1810,13 @@
    ],
    "expect": {
     "objectiveAdded": 0,
-    "objectiveRemoved": 72,
+    "objectiveRemoved": 185,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a row removed and one of equal cost added under another key: net zero",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -517,16 +1842,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 5148,
-    "objectiveRemoved": 5148,
+    "objectiveAdded": 5156,
+    "objectiveRemoved": 5156,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a row removed and a smaller-keyed one of equal cost added: net zero",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -552,16 +1875,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 5158,
-    "objectiveRemoved": 5158,
+    "objectiveAdded": 5166,
+    "objectiveRemoved": 5166,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a row added and removed in one execution",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -579,16 +1900,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 5148,
-    "objectiveRemoved": 5148,
+    "objectiveAdded": 5156,
+    "objectiveRemoved": 5156,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "a row added, grown, shrunk and grown again: neither counter decreases",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -621,7 +1940,7 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 1244,
+    "objectiveAdded": 1252,
     "objectiveRemoved": 800,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
@@ -629,8 +1948,6 @@
   },
   {
    "name": "a row removed and put back",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -656,16 +1973,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 848,
-    "objectiveRemoved": 848,
+    "objectiveAdded": 856,
+    "objectiveRemoved": 856,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "write-only: a new row",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -679,14 +1994,12 @@
    "expect": {
     "objectiveAdded": 0,
     "objectiveRemoved": 0,
-    "writeOnlyAdded": 440,
+    "writeOnlyAdded": 448,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "write-only: a small row",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -700,14 +2013,12 @@
    "expect": {
     "objectiveAdded": 0,
     "objectiveRemoved": 0,
-    "writeOnlyAdded": 256,
+    "writeOnlyAdded": 27,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "write-only: the same key put twice counts twice",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [],
    "ops": [
     {
@@ -728,14 +2039,12 @@
    "expect": {
     "objectiveAdded": 0,
     "objectiveRemoved": 0,
-    "writeOnlyAdded": 880,
+    "writeOnlyAdded": 896,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "write-only: a put over a row of an earlier execution counts in full",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "writeOnly",
@@ -757,14 +2066,12 @@
    "expect": {
     "objectiveAdded": 0,
     "objectiveRemoved": 0,
-    "writeOnlyAdded": 256,
+    "writeOnlyAdded": 173,
     "writeOnlyRemoved": 0
    }
   },
   {
    "name": "write-only: a remove counts nothing",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "writeOnly",
@@ -791,8 +2098,6 @@
   },
   {
    "name": "write-only and objective rows are counted apart",
-   "storageRowOverhead": 128,
-   "storageMinObject": 128,
    "setup": [
     {
      "db": "service",
@@ -831,16 +2136,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 648,
-    "objectiveRemoved": 256,
-    "writeOnlyAdded": 440,
+    "objectiveAdded": 656,
+    "objectiveRemoved": 86,
+    "writeOnlyAdded": 448,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "both numbers zero: key and value bytes alone",
-   "storageRowOverhead": 0,
-   "storageMinObject": 0,
+   "name": "two small rows added and a row of 100 bytes removed",
    "setup": [
     {
      "db": "service",
@@ -873,16 +2176,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 28,
-    "objectiveRemoved": 100,
+    "objectiveAdded": 53,
+    "objectiveRemoved": 151,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "an overhead of 64 and a least object of 256",
-   "storageRowOverhead": 64,
-   "storageMinObject": 256,
+   "name": "two rows added and a third replaced by a smaller one",
    "setup": [
     {
      "db": "service",
@@ -916,16 +2217,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 704,
-    "objectiveRemoved": 164,
+    "objectiveAdded": 488,
+    "objectiveRemoved": 368,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "both numbers at their most",
-   "storageRowOverhead": 65536,
-   "storageMinObject": 65536,
+   "name": "a small row and a row of 65550 bytes added, a small row removed",
    "setup": [
     {
      "db": "service",
@@ -958,16 +2257,14 @@
     }
    ],
    "expect": {
-    "objectiveAdded": 262158,
-    "objectiveRemoved": 131072,
+    "objectiveAdded": 65718,
+    "objectiveRemoved": 39,
     "writeOnlyAdded": 0,
     "writeOnlyRemoved": 0
    }
   },
   {
-   "name": "write-only at an overhead of 64 and a least object of 256",
-   "storageRowOverhead": 64,
-   "storageMinObject": 256,
+   "name": "write-only: a small row and a larger one",
    "setup": [],
    "ops": [
     {
@@ -988,7 +2285,210 @@
    "expect": {
     "objectiveAdded": 0,
     "objectiveRemoved": 0,
-    "writeOnlyAdded": 896,
+    "writeOnlyAdded": 675,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new row of 178 bytes: the last of the curve",
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 150
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 313,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a new row of 179 bytes: the first past the curve",
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 151
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 315,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced from 178 to 179 bytes: two more",
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 150
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 151
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 2,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced from 179 to 178 bytes: two less",
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 151
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 150
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 2,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "a row replaced from 179 to 180 bytes: one more",
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 151
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 28,
+     "valueLen": 152
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 1,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "the longest key with an empty value, and removed again",
+   "setup": [],
+   "ops": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 128,
+     "valueLen": 0
+    },
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 128
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 204,
+    "objectiveRemoved": 204,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "one byte more in the key costs what one more in the value does",
+   "setup": [
+    {
+     "db": "service",
+     "op": "put",
+     "row": "a",
+     "keyLen": 40,
+     "valueLen": 60
+    }
+   ],
+   "ops": [
+    {
+     "db": "service",
+     "op": "remove",
+     "row": "a",
+     "keyLen": 40
+    },
+    {
+     "db": "service",
+     "op": "put",
+     "row": "b",
+     "keyLen": 41,
+     "valueLen": 59
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 151,
+    "objectiveRemoved": 151,
+    "writeOnlyAdded": 0,
+    "writeOnlyRemoved": 0
+   }
+  },
+  {
+   "name": "write-only: rows of 178 and 179 bytes",
+   "setup": [],
+   "ops": [
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "w",
+     "keyLen": 28,
+     "valueLen": 150
+    },
+    {
+     "db": "writeOnly",
+     "op": "put",
+     "row": "x",
+     "keyLen": 28,
+     "valueLen": 151
+    }
+   ],
+   "expect": {
+    "objectiveAdded": 0,
+    "objectiveRemoved": 0,
+    "writeOnlyAdded": 628,
     "writeOnlyRemoved": 0
    }
   }

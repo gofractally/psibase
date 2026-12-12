@@ -1,10 +1,11 @@
 # Storage billing: what the node counts
 
-gofractally/psibase#2437. The node counts, for each execution, the bytes its
-writes add to and remove from the billed databases. Services read the counts
-and decide what to charge; the node charges nothing and calls no service when
-a row is written. This file is the definition both nodes implement. The
-vectors are in `vectors/storage-billing.json`.
+gofractally/psibase#2437, and gofractally/psibase#2509 for what a row costs.
+The node counts, for each execution, the bytes its writes add to and remove
+from the billed databases. Services read the counts and decide what to
+charge; the node charges nothing and calls no service when a row is written.
+This file is the definition both nodes implement. The vectors are in
+`vectors/storage-billing.json`.
 
 ## The counters
 
@@ -32,21 +33,49 @@ encoding does not change if removals there are ever counted.
 ## What a row costs
 
 ```
-cost(key, value) = storageRowOverhead + max(key.len + value.len, storageMinObject)
+n       = key.len + value.len
+cost(n) = n + 12 + floor(n * n / 256)     for n <= 178
+cost(n) = n + 136                         for n >= 179
 ```
 
-computed in 64 bits.
+in unsigned 64-bit integers. It is the same as
+`n + min(136, 12 + floor(n * n / 256))`; the form with two cases never
+squares a large `n`.
+
+| n | 0 | 1 | 16 | 41 | 64 | 128 | 178 | 179 | 1000 |
+|---|---|---|---|---|---|---|---|---|---|
+| cost(n) | 12 | 13 | 29 | 59 | 92 | 204 | 313 | 315 | 1136 |
 
 - `key.len` is the length of the whole key the node stores the row under in
   its database: the prefix of the handle the service wrote through, followed
   by the key it passed. The handle's prefix includes the service's account
   where the node requires one. Nothing the store adds (the database's own
   tag) is counted.
-- `value.len` is the length of the value passed.
-- `storageRowOverhead` and `storageMinObject` are the two numbers of the
-  chain's config row (below), as they were **when the execution context
-  started**. A transaction that changes them is itself counted with the old
-  numbers; the next execution uses the new ones.
+- `value.len` is the length of the value passed. For the row that is
+  replaced or removed it is the length of the value that is stored.
+- One more byte always costs more: one, two or three more up to 179 (from
+  178 to 179 it is two), and exactly one more after that.
+- The numbers 12, 256 and 136 are in the code of the node. No row of the
+  chain holds them and no action changes them. A chain that needs other
+  numbers needs another node.
+
+The function is one function of two lengths, `storage_cost(key_len,
+value_len)` (Rust: `psibase::storage_cost`). The node calls it for every
+write it counts, and a service that wants to know what a row will be counted
+as calls the same one.
+
+**Sums that do not fit.** The function is defined for every pair of 64-bit
+lengths: `key.len + value.len` that does not fit stays at 2^64 - 1, and
+`n + 136` that does not fit stays at 2^64 - 1. No write reaches this. A node
+refuses a key longer than `maxKeySize` and a value longer than
+`maxValueSize` before it counts the write (Rust
+`rust/node/psinode-native/src/native_functions.rs:1004-1014`, C++
+`libraries/psibase/native/src/NativeFunctions.cpp:1176-1177`), and it
+refuses a config row whose `maxKeySize` is over 128 or whose `maxValueSize`
+is over 15 MiB (Rust the same file, `:272-279`; C++ `:369-370`). So `n` is
+at most 128 + 15,728,640 = 15,728,768 for a row a service writes. The rule
+for larger sums exists so that the two nodes and every service agree on
+every input, not because the input occurs.
 
 ## Which writes count
 
@@ -103,49 +132,184 @@ kind of execution it is. There is no separate rule for "outside a
 transaction": a callback or a query has a context of its own, which started
 at zero.
 
-## The config row
-
-`ConfigRow` has two more optional members at its end, after
-`maxServicesPerTransaction`, in this order:
-
-| Member | Type | When absent | Accepted |
-|---|---|---|---|
-| `storageRowOverhead` | optional u32 | 128 | 0 to 65536 |
-| `storageMinObject` | optional u32 | 128 | 0 to 65536 |
-
-A row that sets neither has the bytes it always had. The node checks the
-range whenever the row is written, whoever writes it, after the limits on
-calls, and refuses with `storageRowOverhead too big` or
-`storageMinObject too big` (the first that applies, in that order).
-
 ## What is gone
 
-- The node no longer calls `transact::kvNotify` when a service writes. A
+Under the rule before this one (gofractally/psibase#2437) a row cost
+`storageRowOverhead + max(key.len + value.len, storageMinObject)`, with the
+two numbers in the chain's config row. That is gone, whole:
+
+- `ConfigRow` has no member `storageRowOverhead` and no member
+  `storageMinObject`. Its last member is `maxServicesPerTransaction`. The node
+  has no range to check for them: the messages `storageRowOverhead too big`
+  and `storageMinObject too big` no longer exist. A row written with either
+  member has bytes that mean nothing to a node; no chain has such a row,
+  since a chain is made new (below).
+- `transact` has no action `setStorageRowOverhead` and no action
+  `setStorageMinObject`.
+- Nothing is read from the chain when a row is counted, so there is no
+  longer a rule about which configuration an execution counts with.
+
+Gone since #2437, as before:
+
+- The node does not call `transact::kvNotify` when a service writes. A
   write makes no call: it adds no service to the transaction's count
   (`service-count.md`, the call of kind 3), uses no level of the call depth
   and none of the stack.
 - `kvGetTransactionUsage` and the per-service deltas behind it.
 
-There is no activation height. A chain whose blocks were made by a node that
-called `kvNotify` cannot be replayed by a node that does not, and the
-reverse.
+There is no activation height, for this change or for the one before it. A
+node counts every block with the rule it has. A chain whose blocks were made
+by a node with another rule (one that called `kvNotify`, or one that counted
+with the two numbers) cannot be replayed or continued by a node with this
+one, and the reverse: the counts are arguments of calls in the blocks, and
+they differ from the first write. Nothing converts such a chain. A chain is
+made new.
+
+## Where the charge departs from the engine
+
+The figure is a charge. It is not a measurement of the bytes the storage
+engine uses for the row. It is a function of `n` alone, so that it is the
+same on every node whatever the engine does; the engine's bytes depend on
+more than `n`. This section says how far the two are apart.
+
+The numbers below are computed, not measured. They come from reading the
+engine's source (psitri at 54e629124b) and from arithmetic; nobody ran a
+node to get them (the C++ agent's report selah-0091). They are not part of
+the rule, and nothing in a node depends on them.
+
+What is compared. The charge is `cost(n)`. The engine, by its source, with
+`suffix = key.len - shared prefix` (the bytes of the key that the row's page
+does not already hold for its neighbours):
+
+- `suffix + value.len <= 128` (the value is stored in the page):
+  `F * (suffix + value.len + 8)`
+- otherwise (the value is stored in a node of its own):
+  `round_up(29 + value.len, 128) + 8 + F * (suffix + 10)`
+
+`F` is the page factor: the bytes of a page a row takes for each byte of its
+own. It is 1.17 below unless said. 1.053 is a page with no free byte, 1.17 a
+page 90% full, 1.45 a page 73% full. "High" means the charge is above the
+engine's bytes, "low" below, in percent of the engine's figure.
+
+### 1. Rows of a service: around the engine's inline limit
+
+A row of a service shares at least 10 bytes of its key with its neighbours.
+With a shared prefix of 10 and a page factor of 1.17, for `n` from the key's
+length to 4096:
+
+| key | suffix | n | the charge is | at most | at |
+|---|---|---|---|---|---|
+| 16 | 6 | 16 to 138 | high | 77% | n = 16 (no value): 29 against 16 |
+| 16 | 6 | 218 to 243 | high | 34% | n = 243: 379 against 283 |
+| 32 | 22 | 32 to 138 | high | 41% | n = 138: 224 against 159 |
+| 32 | 22 | 139 | low | 25.0% | n = 139 (value 107): 226 against 301 |
+| 32 | 22 | 241 to 259 | high | 31% | n = 259: 395 against 301 |
+| 64 | 54 | 64 to 138 | high | 41% | n = 138: 224 against 159 |
+| 64 | 54 | 157 to 163 | high | 32% | n = 163: 278 against 211 |
+| 64 | 54 | 288 to 291 | high | 26% | n = 291: 427 against 339 |
+
+Everywhere else in `n` up to 4096 the charge is within 25% of the engine for
+these keys.
+
+The under-charge. The low place is always the same `n`: the first at which
+the engine moves the value out of the page, `suffix + value.len = 129`,
+which with a shared prefix of 10 is `n = 139` for every key length. There
+the charge is 226.
+
+| key | lowest against the engine | at | more than 25% low for |
+|---|---|---|---|
+| 16 | 20.1% low | n = 139 (value 123): 226 against 283 | no n |
+| 32 | 25.0% low | n = 139 (value 107): 226 against 301 | n = 139 alone (25.03%) |
+| 64 | 17.1% low | n = 164 (value 100): 281 against 339 | no n |
+
+- It moves with the key's length. Over every key of 11 to 255 bytes with a
+  shared prefix of 10 the worst is 27.0% low, at key 39, `n = 139` (value
+  100: 226 against 310). The charge is more than 25% low only for `n` = 139
+  to 143 with keys of 32 to 43.
+- It moves with the page factor. Key 32: 24.1% low at 1.053, 25.0% at 1.17,
+  27.2% at 1.45 (then `n` = 139 to 142). Key 16: 19.5%, 20.1%, 21.3%. Key
+  64: 15.2%, 17.1%, 21.2%. A fuller page makes the under-charge smaller and
+  the over-charge of small rows larger.
+
+The over-charge. What stays is the over-charge of rows that are stored in
+the page: 41% at `n = 138` for keys of 32 and 64, and 77% for a key of 16
+with no value.
+
+### 2. The tops of the first 128-byte steps
+
+Past the inline limit the engine's bytes go up in steps of 128 and the
+charge goes up with every byte, so the charge is highest against the engine
+just before a step. In the first table these are the rows `n` = 218 to 243
+(key 16, at most 34%), 241 to 259 (key 32, 31%) and 288 to 291 (key 64,
+26%). Later steps are within 25%.
+
+### 3. Keys that share more, or nothing
+
+`n` counts every byte of the key. The page stores a shared prefix once.
+
+A long shared prefix is over-charged. With a page factor of 1.17, for a key
+of 32 of which 24 are shared, of 48 with 36 shared, and of 64 with 48
+shared: the charge is high from `n = key.len` up to `n` = 152, 164 and 176,
+by at most 156%, 195% and 228% (the row with no value: 48 against 19, 69
+against 23, 92 against 28); high again within `n` = 221 to 291 (by at most
+39%, 42% and 45%) and within `n` = 381 to 419 (27%, 29% and 31%); low by
+10.2% at most (key 32, `n = 153`), and never low for the key of 64.
+
+No shared prefix is the other end. It is not a row of a service; it is here
+because it is where the under-charge is largest. Page factor 1.17:
+
+| key = suffix | n | the charge is | at most | at |
+|---|---|---|---|---|
+| 8 | 119 to 128 | high | 28% | n = 128: 204 against 159 |
+| 8 | 129 to 132 | low | 28% | n = 129: 206 against 285 |
+| 8 | 221 to 235 | high | 30% | n = 235: 371 against 285 |
+| 16 | 119 to 128 | high | 28% | n = 128: 204 against 159 |
+| 16 | 129 to 136 | low | 30% | n = 129: 206 against 294 |
+| 16 | 233 to 243 | high | 29% | n = 243: 379 against 294 |
+| 32 | 119 to 128 | high | 28% | n = 128: 204 against 159 |
+| 32 | 132 to 143 | low | 32% | n = 132: 212 against 313 |
+| 32 | 256 to 259 | high | 26% | n = 259: 395 against 313 |
+| 64 | 119 to 128 | high | 28% | n = 128: 204 against 159 |
+
+### What is not in the charge at all
+
+The engine's figures above are the bytes one row occupies at rest in its
+leaf page and its value node, nothing else. Neither they nor the charge
+have:
+
+- the path from the row's page to the root, which is copied on every write
+  (copy on write, pages of 2048 bytes);
+- the inner pages above the leaves;
+- space the compactor has not yet taken back.
 
 ## Vectors
 
-`vectors/storage-billing.json`:
+`vectors/storage-billing.json` is written by
+`tools/gen-storage-billing-vectors.py`, which is a model of this document:
+every number in the file is computed from the function above and from lists
+of writes. It is not edited by hand. `--check` fails when the file is not
+what the script writes.
 
-- `sequences`: writes made in one execution, on a chain with the two numbers
-  given, after the writes of `setup` were made in an earlier execution, and
-  the four counters at the end. They include a row removed and one of equal
-  cost added under another key (added equals removed: net zero), a replaced
-  row crossing `storageMinObject` in each direction, rows below it, the
-  `writeOnly` rules, and numbers other than 128.
-- `config`: the bytes of config rows with the two members, the numbers the
-  node bills with, and whether the row is accepted.
+- `cost`: `n` and `cost(n)`, for every `n` from 0 to 300, then for larger
+  ones: the largest a service can write, values around 2^32 and 2^53, and
+  the values around 2^64 - 137 where `n + 136` stops fitting.
+- `costOfLengths`: `keyLen`, `valueLen` and the cost, the function as it is
+  called: that the two lengths are added, and sums that do not fit.
+- `sequences`: writes made in one execution, after the writes of `setup`
+  were made in an earlier execution, and the four counters at the end. They
+  include a row removed and one of equal cost added under another key
+  (added equals removed: net zero), a replaced row crossing the end of the
+  curve in each direction, rows of 178, 179 and 180 bytes, and the
+  `writeOnly` rules. The first thirty are the cases of the rule before this
+  one, with the same writes and the new counts.
 - `usage`: the 32 bytes of a result.
+
+The numbers of `cost` and `costOfLengths` go up to 2^64 - 1. A reader takes
+them as unsigned 64-bit integers, not as floating point.
 
 Each node runs them: Rust in
 `rust/node/psinode-native/tests/native_functions.rs`
 (`storage_usage_is_as_the_vectors_say`) and
 `rust/node/psinode-native/src/native_functions.rs`
-(`the_storage_numbers_are_as_the_vectors_say`).
+(`the_storage_cost_is_as_the_vectors_say`), and `psibase::storage_cost` has
+the check values in a test beside it.
