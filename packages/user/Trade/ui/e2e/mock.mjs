@@ -94,6 +94,30 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.context().close();
 }
 
+// ---- the candles of 5 and 15 seconds (Amendment 13, F1), and a build without them ----
+{
+    const page = await open("user=alice");
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready");
+    check("the interval switch offers six", (await page.locator("[id^=interval-]").count()) === 6);
+    await page.evaluate(() => window.mock.service.take("carol", 1, 0, 60_000n, null, false));
+    await page.click("#interval-5");
+    await page.waitForFunction(() => document.querySelector("#price-chart").chart.shown.state === "ready" && document.querySelector("#price-chart").chart.shown.held >= 1 && document.querySelector("#price-chart").chart.shown.last % 5 === 0 && document.querySelector("#interval-5").getAttribute("aria-pressed") === "true");
+    check("the 5 second candles are read and shown", true);
+    check("the ticket offers 25, 50, 75 and 100% of the balance", (await page.locator("#ticket-parts [data-part]").count()) === 4);
+    await page.click("#side-sell");
+    await page.click('#ticket-parts [data-part="50"]');
+    const half = await page.evaluate(() => [document.querySelector("#ticket-amount").value, `${window.store().usable(1).total / 2n}`]);
+    check("50% of a sell is half of the one balance, exactly", half[0].replace(".", "").replace(/^0+/, "") === half[1].replace(/0+$/, "") || Number(half[0]) * 1e4 === Number(half[1]), JSON.stringify(half));
+    await page.context().close();
+    const old = await open("user=alice&four-intervals");
+    await old.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready");
+    await old.click("#interval-15");
+    await old.waitForFunction(() => document.querySelectorAll("[id^=interval-]").length === 4);
+    await old.waitForFunction(() => document.querySelector("#price-chart").chart.shown.state === "ready" && document.querySelector("#interval-60").getAttribute("aria-pressed") === "true");
+    check("a build that answers `bad interval` for them: the two are taken away, and the minute candles stay", (await old.locator(".trade-problem").count()) === 0 && !(await old.locator("#price-note").count()));
+    await old.context().close();
+}
+
 // ---- a visitor ------------------------------------------------------------
 {
     const page = await open("");

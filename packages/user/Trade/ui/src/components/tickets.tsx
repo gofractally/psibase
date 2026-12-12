@@ -119,6 +119,18 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
     const spends = buying ? m.quote : m.base;
     const available = trade.store.usable(spends).total;
 
+    // 25 / 50 / 75 / 100% of it, as the amount. Exact where the field is in the token spent (a sell; a buy order's
+    // "Spend"). A buy "Now" is typed in the base token and paid in quote: the part of the balance is turned into
+    // base at the pool's price with the fee and a little room taken off (about), so that it does not ask for more
+    // than there is; the service's own figures decide.
+    const partOf = (percent: number): string => {
+        const part = (available * BigInt(percent)) / 100n;
+        if (!buying || offersQuote) return amountTyped(`${part}`, buying ? pq : pb);
+        const price = Number(m.pool_base) > 0 ? Number(m.pool_quote) / Number(m.pool_base) : 0;
+        const base = price > 0 ? BigInt(Math.floor((Number(part) / price) * 0.99)) : 0n;
+        return amountTyped(`${base}`, pb);
+    };
+
     let line = "";
     let problem = read && "problem" in read ? read.problem : "";
     if (price.trim() !== "" && !grid) problem = "That price is outside the market's range.";
@@ -168,6 +180,15 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
                 <label className="trade-check">
                     <input id="ticket-rest" type="checkbox" checked={rest} disabled={!grid} onChange={(e) => setRest(e.target.checked)} /> Leave what is not filled as an order
                 </label>
+            )}
+            {trade.user && available > 0n && (
+                <span className="trade-pills" role="group" aria-label="Part of your balance" id="ticket-parts">
+                    {[25, 50, 75, 100].map((part) => (
+                        <button key={part} type="button" className="trade-pill" data-part={part} onClick={() => setAmount(partOf(part))}>
+                            {part}%
+                        </button>
+                    ))}
+                </span>
             )}
             {trade.user && (
                 <p className="trade-line" id="ticket-available">

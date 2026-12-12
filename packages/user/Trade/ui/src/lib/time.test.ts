@@ -59,7 +59,7 @@ const START = 1_000_000_000 - (1_000_000_000 % DAY) + DAY - 570;
 const STEPS = [0, 7, 23, 0, 30, 60, 1, 59, 120, 177, 3, 240, 61, 7200, 5, 55, 300, 3600, 1, DAY - 11, 11, 13];
 
 describe("a traded event is folded by its block's time (Amendment 12, D3)", () => {
-    for (const interval of [60, 300, 3600, 86400]) {
+    for (const interval of [5, 15, 60, 300, 3600, 86400]) {
         it(`with block times given and this device's clock an hour wrong, the fold equals the service's candles (${interval} s)`, async () => {
             const { s, at } = chain(START);
             const { store } = await page(s, at, 3600);

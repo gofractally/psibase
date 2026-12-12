@@ -29,7 +29,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Trade } from "@/hooks/use-trade";
-import { type Candle, INTERVALS, INTERVAL_WORDS, Series, timeWords } from "@/lib/candles";
+import { type Candle, INTERVALS, INTERVAL_WORDS, SHORT_INTERVALS, Series, timeWords } from "@/lib/candles";
 import { Chart, type Palette, alpha, axisWords, placeLabels, priceRange, shortWords } from "@/lib/chart";
 import { amountWords, priceWords } from "@/lib/num";
 import type { Store } from "@/lib/store";
@@ -345,6 +345,8 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
     const [count, setCount] = useState<number>(60);
     const [note, setNote] = useState("Loading price history…");
     const [moved, setMoved] = useState({ older: false, latest: false });
+    // (A build from before Amendment 13 answers `bad interval` for the 5 and 15 second candles: the two are then not offered.)
+    const [noShort, setNoShort] = useState(false);
 
     useEffect(() => {
         const c = new PriceChart(ref.current!, store);
@@ -389,6 +391,11 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
                 if (s.state === "loading") {
                     s.state = "problem";
                     s.problem = e instanceof Error ? e.message : String(e);
+                    if (SHORT_INTERVALS.includes(s.interval) && s.problem.includes("bad interval")) {
+                        setNoShort(true);
+                        setInterval_(60);
+                        return;
+                    }
                 }
             }
             store.candlesChanged();
@@ -456,7 +463,7 @@ export const PriceView = ({ trade, onNone }: { trade: Trade; onNone: () => void 
         <>
             <div className="trade-chart-controls">
                 <span className="trade-pills" role="group" aria-label="Candle interval">
-                    {INTERVALS.map((i) => (
+                    {INTERVALS.filter((i) => !noShort || !SHORT_INTERVALS.includes(i)).map((i) => (
                         <button key={i} type="button" id={`interval-${i}`} className={`trade-pill${interval === i ? " on" : ""}`} aria-pressed={interval === i} onClick={() => setInterval_(i)}>
                             {INTERVAL_WORDS[i]}
                         </button>
