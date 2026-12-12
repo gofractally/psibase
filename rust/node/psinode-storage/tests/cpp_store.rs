@@ -23,7 +23,7 @@ fn rows_of(session: &ReadSession, root: &SharedRoot) -> Vec<(Vec<u8>, Vec<u8>)> 
     let (mut key, mut value) = (Vec::new(), Vec::new());
     let mut from = Vec::new();
     while session
-        .get_greater_equal(root, &from, Some(&mut key), Some(&mut value), None)
+        .get_greater_equal(root, &from, 0, Some(&mut key), Some(&mut value), None)
         .unwrap()
     {
         rows.push((key.clone(), value.clone()));
@@ -123,7 +123,7 @@ fn check(capture: &Path, node: &str, mode: OpenMode) {
     let mut key = Vec::new();
     let mut from = layout::BLOCKS_BEGIN.to_vec();
     while session
-        .get_greater_equal(&top, &from, Some(&mut key), None, None)
+        .get_greater_equal(&top, &from, 0, Some(&mut key), None, None)
         .unwrap()
         && key.first() == Some(&layout::BLOCK_TAG)
     {

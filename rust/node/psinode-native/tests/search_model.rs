@@ -609,8 +609,12 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             assert_eq!(first(&db, service, b"r"), "r050");
             assert_eq!(first(&db, service, b"r051"), "s");
             // Rows that were never in the tree, put and removed after every
-            // other row of the database: remembered too, up to the next
-            // database's rows
+            // other row of the database. The search ends with the database
+            // and the tree has no row in what is left of it: its cursor is
+            // not turned to once, which is the measure of a search that
+            // went far, and nothing is remembered. (Before the searches had
+            // an end this one went on to the next database's first row, and
+            // compared each removal with it.)
             for key in &many {
                 put(&db, service, "new", format!("u{key}").as_bytes());
             }
@@ -619,7 +623,7 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             }
             let was = remembered();
             assert_eq!(first(&db, service, b"u"), "<none>");
-            assert_eq!(remembered(), was + 1);
+            assert_eq!(remembered(), was);
             assert_eq!(first(&db, service, b"u"), "<none>");
             assert_eq!(before(&db, service, b"v"), "t");
         }
@@ -695,6 +699,72 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
         assert_eq!(first(&db, light, b"a"), "k1", "after a fold and set_prev_auth_services");
         assert_eq!(before(&db, light, b"z"), "k1", "after a fold and set_prev_auth_services");
     }
+}
+
+// ---- the rows a search has no business with --------------------------------
+
+/// The host's searches are searches of a range of keys, and the range goes
+/// down to the tree's cursor with them: kvGreaterEqual from its key to the
+/// end of the prefix it is to match, kvLessThan from that prefix up to its
+/// key, kvMax a prefix from end to end (`psinode_storage::memory::Seek`).
+/// Three tables of a service, one after another, in the tree; a block
+/// removes every row of all three. A search of the table between the others
+/// then finds nothing, and looks at nothing outside that table: with the
+/// node's own limits it does not go far enough to be remembered (32 turns to
+/// the tree's cursor), where the tables around it lost 300 rows each. A
+/// search without such an end has those removals in its way, and is
+/// remembered.
+///
+/// (`storage_contract.rs` of `psinode-storage` has the same on a tree and
+/// its changes alone. Here it is the databases of one tree, whose byte in
+/// front of the key is one more that has to agree.)
+#[test]
+fn a_search_of_a_table_looks_at_no_removed_row_of_the_tables_around_it() {
+    let scratch = Scratch::new("search-around");
+    let shared =
+        SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    let service = DbId::Service;
+    let tables: [(u8, u32); 3] = [(b'a', 300), (b'b', 5), (b'c', 300)];
+    let base = {
+        let db = Database::new(shared.clone(), shared.empty_revision());
+        let session = db.start_write(writer.clone()).unwrap();
+        for (table, rows) in tables {
+            for n in 0..rows {
+                db.kv_put_raw(service, &row(table, n), b"value").unwrap();
+            }
+        }
+        // (and rows of the database that follows in the same tree)
+        for n in 0..300 {
+            db.kv_put_raw(DbId::Native, &row(b'k', n), b"value").unwrap();
+        }
+        session.write_revision(&block_id(1)).unwrap()
+    };
+    let db = Database::new(shared.clone(), base);
+    let _session = db.start_write(writer.clone()).unwrap();
+    for (table, rows) in tables {
+        for n in 0..rows {
+            db.kv_remove_raw(service, &row(table, n)).unwrap();
+        }
+    }
+    for n in 0..300 {
+        db.kv_remove_raw(DbId::Native, &row(b'k', n)).unwrap();
+    }
+    let remembered = || db.testing_remembered_count(service);
+    let end_of_b = [b'b', 0xff, 0xff, 0xff, 0xff, 0xff];
+    assert_eq!(db.kv_greater_equal_raw(service, b"b", 1).unwrap(), None);
+    assert_eq!(db.kv_greater_equal_raw(service, &row(b'b', 2), 1).unwrap(), None);
+    assert_eq!(db.kv_max_raw(service, b"b").unwrap(), None);
+    assert_eq!(db.kv_less_than_raw(service, &end_of_b, 1).unwrap(), None);
+    assert_eq!(db.kv_less_than_raw(service, &row(b'b', 2), 1).unwrap(), None);
+    assert_eq!(remembered(), 0, "a search of the table between went as far as the tables around it");
+    // Those that are asked for no such end: over the removals of the table
+    // after, to the end of the database; and of the table before, to its
+    // start. Neither goes on into the next database's removals.
+    assert_eq!(db.kv_greater_equal_raw(service, b"b", 0).unwrap(), None);
+    assert_eq!(remembered(), 1);
+    assert_eq!(db.kv_less_than_raw(service, b"c", 0).unwrap(), None);
+    assert_eq!(remembered(), 1, "nothing from the start of the database to its end: one stretch");
 }
 
 // ---- what the removals cost -------------------------------------------------

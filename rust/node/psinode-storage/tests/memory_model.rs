@@ -21,11 +21,11 @@ fn own(found: Option<(&[u8], &[u8])>) -> Found {
 fn tree(session: &ReadSession, root: &SharedRoot, delta: Option<&Delta>, kind: Seek, key: &[u8]) -> Found {
     let (mut k, mut v) = (Vec::new(), Vec::new());
     let found = match (delta, kind) {
-        (Some(d), Seek::Lower) => session.get_greater_equal_through(root, d, key, Some(&mut k), Some(&mut v), None),
-        (Some(d), Seek::Less) => session.get_less_than_through(root, d, key, Some(&mut k), Some(&mut v), None),
+        (Some(d), Seek::Lower(n)) => session.get_greater_equal_through(root, d, key, n, Some(&mut k), Some(&mut v), None),
+        (Some(d), Seek::Less(n)) => session.get_less_than_through(root, d, key, n, Some(&mut k), Some(&mut v), None),
         (Some(d), Seek::Max) => session.get_max_through(root, d, key, Some(&mut k), Some(&mut v), None),
-        (None, Seek::Lower) => session.get_greater_equal(root, key, Some(&mut k), Some(&mut v), None),
-        (None, Seek::Less) => session.get_less_than(root, key, Some(&mut k), Some(&mut v), None),
+        (None, Seek::Lower(n)) => session.get_greater_equal(root, key, n, Some(&mut k), Some(&mut v), None),
+        (None, Seek::Less(n)) => session.get_less_than(root, key, n, Some(&mut k), Some(&mut v), None),
         (None, Seek::Max) => session.get_max(root, key, Some(&mut k), Some(&mut v), None),
     }
     .unwrap();
@@ -39,6 +39,16 @@ fn tree_get(session: &ReadSession, root: &SharedRoot, delta: Option<&Delta>, key
     }
     .unwrap()
     .then_some(v)
+}
+
+/// The three seeks of `key`, the first two with some number of its bytes to
+/// agree on (now and then one more than it has: nothing).
+fn kinds(rng: &mut Rng, key: &[u8]) -> [Seek; 3] {
+    let mut size = || {
+        let more = if rng.below(16) == 0 { 2 } else { 1 };
+        rng.below(key.len() as u64 + more) as usize
+    };
+    [Seek::Lower(size()), Seek::Less(size()), Seek::Max]
 }
 
 fn probes(rng: &mut Rng) -> Vec<Vec<u8>> {
@@ -103,7 +113,7 @@ fn seeks_in_memory_get_what_the_same_seeks_got_from_a_tree_of_the_store() {
                 // inside the transaction, through its changes
                 for key in probes(&mut rng) {
                     assert_eq!(tx.get(&key).unwrap(), tree_get(&writer, &root, Some(&delta), &key), "{what}: get {key:x?}");
-                    for kind in [Seek::Lower, Seek::Less, Seek::Max] {
+                    for kind in kinds(&mut rng, &key) {
                         let got = tx.view(|base, changes| own(memory::seek(base, &[changes], &key, kind)));
                         assert_eq!(got, tree(&writer, &root, Some(&delta), kind, &key), "{what}: {kind:?} {key:x?} in the transaction");
                         compared += 1;
@@ -123,7 +133,7 @@ fn seeks_in_memory_get_what_the_same_seeks_got_from_a_tree_of_the_store() {
                     tree_get(&writer, &root, None, &key),
                     "{what}: published get {key:x?}"
                 );
-                for kind in [Seek::Lower, Seek::Less, Seek::Max] {
+                for kind in kinds(&mut rng, &key) {
                     let got = mem_reader.view(0, |m| own(memory::seek(m, &[], &key, kind))).unwrap();
                     assert_eq!(got, tree(&writer, &root, None, kind, &key), "{what}: published {kind:?} {key:x?}");
                     compared += 1;
@@ -132,13 +142,13 @@ fn seeks_in_memory_get_what_the_same_seeks_got_from_a_tree_of_the_store() {
             // prefix iteration the way the node does it (the next key in
             // order is the key with a zero byte appended), both stores
             let (mut key, mut rows_mem, mut rows_tree) = (Vec::new(), Vec::new(), Vec::new());
-            while let Some((k, v)) = mem_reader.view(0, |m| own(memory::seek(m, &[], &key, Seek::Lower))).unwrap() {
+            while let Some((k, v)) = mem_reader.view(0, |m| own(memory::seek(m, &[], &key, Seek::Lower(0)))).unwrap() {
                 key = k.clone();
                 key.push(0);
                 rows_mem.push((k, v));
             }
             key.clear();
-            while let Some((k, v)) = tree(&writer, &root, None, Seek::Lower, &key) {
+            while let Some((k, v)) = tree(&writer, &root, None, Seek::Lower(0), &key) {
                 key = k.clone();
                 key.push(0);
                 rows_tree.push((k, v));
