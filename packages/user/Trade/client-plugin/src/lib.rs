@@ -309,7 +309,12 @@ impl ApiHandler for Trade {
         if id == 0 {
             return Ok(with(|s| Entered { block: s.state.head, markets: Vec::new(), ..Entered::default() }));
         }
-        let (first, block) = read(query::market(id)).await?;
+        let (first, block) = match read(query::market(id)).await {
+            Ok(read) => read,
+            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
+            Err(_) if query::without_time() => read(query::market(id)).await?,
+            Err(refused) => return Err(refused),
+        };
         let (second, asks_block) = read(query::levels(id, 1, "")).await?;
         let public = &first["public"];
         let Some(row) = query::market_of(&public["market"]) else {
@@ -330,7 +335,7 @@ impl ApiHandler for Trade {
             // What came while the answers were on their way.
             state.catch_up();
             let recent = state.recent_trades(id, block.saturating_sub(fold::INDEX_LAG));
-            let newer = fold::joined(std::mem::take(&mut trades), recent, |a, b| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() });
+            let newer = fold::joined(std::mem::take(&mut trades), recent, fold::same_trade);
             Entered {
                 block: state.head.max(block).max(asks_block),
                 markets: state.markets.values().cloned().collect(),
@@ -386,9 +391,16 @@ impl ApiHandler for Trade {
         own_view_only()?;
         start();
         let newest = after.is_empty();
-        let asked = match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
-            Ok((body, block)) => query::data(&body).map(|data| (data, block)),
-            Err(refused) => Err(refused),
+        let ask = || async {
+            match read_body(query::candles(market, interval, first.clamp(1, 100), &after, newest)).await {
+                Ok((body, block)) => query::data(&body).map(|data| (data, block)),
+                Err(refused) => Err(refused),
+            }
+        };
+        let asked = match ask().await {
+            // A build from before Amendment 12 has no `time` in a trade: asked once more without it.
+            Err(refused) if newest && !refused.to_string().contains("bad interval") && query::without_time() => ask().await,
+            other => other,
         };
         let (data, block) = match asked {
             Ok(read) => read,
@@ -412,8 +424,7 @@ impl ApiHandler for Trade {
             let listed: Vec<api::Trade> = listed.into_iter().map(query::trade_of).collect();
             with(|s| {
                 let recent = s.state.recent_trades(market, block.saturating_sub(fold::INDEX_LAG));
-                let same = |a: &api::Trade, b: &api::Trade| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() };
-                (recent.len() - fold::within(&listed, &recent, same)) as u32
+                (recent.len() - fold::within(&listed, &recent, fold::same_trade)) as u32
             })
         } else {
             0
@@ -493,14 +504,18 @@ impl ApiHandler for Trade {
     async fn history(&self, market: u32, after: String) -> Result<History> {
         own_view_only()?;
         let user = signed_in()?;
-        let data = read(query::history(&user, market, &after)).await?;
-        let (data, block) = (data.0, data.1);
+        let (data, block) = match read(query::history(&user, market, &after)).await {
+            Ok(read) => read,
+            // A build from before Amendment 12 has no `time` in an entry: asked once more without it.
+            Err(_) if query::without_time() => read(query::history(&user, market, &after)).await?,
+            Err(refused) => return Err(refused),
+        };
         let (nodes, more, cursor) = query::connection(&data["me"]["history"]);
         let mut rows: Vec<api::Activity> = nodes.into_iter().map(query::activity_of).collect();
         if after.is_empty() {
             // The newest page: with what came by events and the index may not have yet.
             let recent = with(|s| s.state.recent_activity(market, block.saturating_sub(fold::INDEX_LAG)));
-            rows = fold::joined(rows, recent, |a, b| a == b);
+            rows = fold::joined(rows, recent, fold::same_activity);
         }
         Ok(History { rows, next: if more { cursor } else { String::new() } })
     }

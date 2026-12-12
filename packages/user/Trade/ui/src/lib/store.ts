@@ -16,7 +16,7 @@
 //   arithmetic here at all: amounts stay text until a row is on screen.
 import type { Series } from "./candles";
 import { priceKey } from "./num";
-import type { Activity, Delta, Entered, Level, Market, Mine, Order, TokenInfo, Trade } from "./plugin";
+import type { Activity, Candles, Delta, Entered, Level, Market, Mine, Order, TokenInfo, Trade } from "./plugin";
 import { idOf } from "./plugin";
 
 export type LevelRow = { key: number; m: number; x: number; generation: number; remaining: string };
@@ -58,11 +58,13 @@ export type Dirty = {
     funds: boolean;
     markets: boolean;
     activity: boolean;
+    /** A block's notice came (its number, and its time where the host says it): the liveness line. */
+    head: boolean;
 };
 
 const MOST_DIRTY = 256;
 export const MOST_TRADES = 200;
-const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, candles: false, pool: false, funds: false, markets: false, activity: false });
+const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, candles: false, pool: false, funds: false, markets: false, activity: false, head: false });
 
 const afterIndex = (ids: number[], id: number): number => {
     let low = 0;
@@ -113,6 +115,29 @@ export class Store {
     /** This device's clock, in ms: when a trade's event arrived (read once for a message that has trades). */
     clock: () => number = () => Date.now();
 
+    // ---- THE BLOCK'S TIME (Amendment 12, D3; SPEC-PROBLEMS P18) ----
+    // The host says a block's time on the block's own notice, which FOLLOWS the block's events (the node sends
+    // a transaction's events when it is applied and the block's notice when the block is the head: under a
+    // block later). So, once a host has said one block's time (`timed`):
+    // - a `traded` event is put in the trades list at once, and HELD OUT of the candles (`waiting`) until its
+    //   block's notice: then it takes the block's time, in the list and in the fold. The fold is then the
+    //   service's own rule on the service's own clock, and nothing is asked again after a boundary;
+    // - a trade whose block's notice never came (a later block's did) is folded as before `timed`: by this
+    //   device's clock, set right by what the last notice showed it to be off (`skew`), and counted in
+    //   `series.folded`, which is what the check after a boundary asks for.
+    // A host that says no time: as it was (this device's clock, the check after each boundary).
+    /** A block's time was said by the host at least once. */
+    timed = false;
+    /** The newest block whose time was said, and that time (seconds). */
+    timeBlock = 0;
+    time = 0;
+    /** When that notice arrived, by this device's clock (ms): the age of what is shown is counted from it. */
+    timeAt = 0;
+    /** Block time minus this device's clock (ms), at the last notice. */
+    skew = 0;
+    /** Trades held out of the candles until their block's time is said; oldest first. */
+    waiting: Trade[] = [];
+
     onFlush(listener: (dirty: Dirty) => void): () => void {
         this.listeners.add(listener);
         return () => this.listeners.delete(listener);
@@ -135,9 +160,11 @@ export class Store {
         for (const level of e.bids) this.addLevel(this.sides[0], level);
         for (const level of e.asks) this.addLevel(this.sides[1], level);
         this.trades = e.trades.slice(0, MOST_TRADES);
-        // (A trade the plugin joined from its events of the last blocks: it arrived about now.)
+        // (A trade the plugin joined from its events of the last blocks: it arrived about now. Its block's
+        // notice has passed or is not known to come: it is not waited for.)
         const now = this.clock();
-        for (const t of this.trades) if (t.block > 0 && t.at === undefined) t.at = now;
+        for (const t of this.trades) if (t.block > 0 && !t.time && t.at === undefined) t.at = now;
+        this.waiting = [];
         this.entered += 1;
         this.series = null;
         this.everything();
@@ -206,6 +233,58 @@ export class Store {
         this.schedule();
     }
 
+    /** A trade into the candles watched: at its block's time (`exact`), or at this device's clock set right by `skew`. */
+    private foldTrade(t: Trade, exact: boolean) {
+        if (this.series === null) return;
+        this.series.fold(t, exact ? t.time : Math.floor(((t.at ?? this.clock()) + this.skew) / 1000), exact);
+        this.dirty.candles = true;
+    }
+
+    /** The host said the time of `block` (whole seconds). */
+    private blockTime(block: number, time: number) {
+        const d = this.dirty;
+        this.timed = true;
+        if (block >= this.timeBlock) {
+            this.timeBlock = block;
+            this.time = time;
+            this.timeAt = this.clock();
+            this.skew = time * 1000 - this.timeAt;
+        }
+        d.head = true;
+        const waiting = this.waiting;
+        let done = 0;
+        while (done < waiting.length && waiting[done].block <= block) {
+            const t = waiting[done++];
+            t.waiting = false;
+            // Its own block's notice: the block's time. A LATER block's (its own never came): as without a time.
+            if (t.block === block) t.time = time;
+            this.foldTrade(t, t.block === block);
+            d.trades = true;
+        }
+        if (done > 0) waiting.splice(0, done);
+    }
+
+    /**
+     * An answer of the newest candles of the series watched (the first page, or the two asked again after a
+     * boundary): with the `pending` newest trades the index had not taken (SPEC-PROBLEMS P19, 6). A trade that
+     * still waits for its block's time is NOT folded here: if it is one of the pending it is folded when its
+     * time comes; if the answer already counts it, it is not waited for any more.
+     */
+    takeNewestCandles(got: Candles, keepOlder: boolean) {
+        const s = this.series;
+        if (s === null) return;
+        const pending = this.trades.slice(0, got.pending);
+        for (let i = got.pending; i < this.trades.length; i++) {
+            const t = this.trades[i];
+            if (t.waiting) {
+                t.waiting = false;
+                this.waiting.splice(this.waiting.indexOf(t), 1);
+            }
+        }
+        s.takeNewest(got.rows, keepOlder ? got.next : null, pending, (this.clock() + this.skew) / 1000, this.skew);
+        this.candlesChanged();
+    }
+
     // ---- THE HANDLER: one `block` event of the plugin ----
 
     applyDelta(delta: Delta) {
@@ -256,18 +335,27 @@ export class Store {
             // Newest first; a message's trades are in the order they happened.
             const now = this.clock();
             for (let i = 0; i < trades.length; i++) {
-                if (trades[i].market !== this.marketId) continue;
-                trades[i].at = now;
-                this.trades.unshift(trades[i]);
-                // Amendment 11, C3: into the newest candle of the interval shown. Nothing is asked and nothing drawn here.
-                if (this.series !== null) {
-                    this.series.fold(trades[i], Math.floor(now / 1000));
-                    d.candles = true;
-                }
+                const t = trades[i];
+                if (t.market !== this.marketId) continue;
+                t.at = now;
+                t.time = t.time || 0;
+                this.trades.unshift(t);
+                // Amendment 11, C3: into the candle of the interval shown. Nothing is asked and nothing drawn here.
+                // (A host that says block times: held until this block's notice, which follows. See `timed`.)
+                if (t.time) this.foldTrade(t, true);
+                else if (this.timed && t.block > this.timeBlock) {
+                    t.waiting = true;
+                    this.waiting.push(t);
+                } else this.foldTrade(t, false);
             }
-            if (this.trades.length > MOST_TRADES) this.trades.length = MOST_TRADES;
+            if (this.trades.length > MOST_TRADES) {
+                for (let i = MOST_TRADES; i < this.trades.length; i++) if (this.trades[i].waiting) this.waiting.splice(this.waiting.indexOf(this.trades[i]), 1);
+                this.trades.length = MOST_TRADES;
+            }
             d.trades = true;
         }
+        // (After the trades: a message that carried its own block's time settles them at once.)
+        if (delta.time) this.blockTime(delta.block, delta.time);
 
         if (this.ownLoaded) {
             const balances = delta.balances;

@@ -286,7 +286,7 @@ span.trade-market {
     background: var(--c-pool);
 }
 .trade-row-4 {
-    grid-template-columns: 50px minmax(0, 1.25fr) minmax(0, 0.9fr) 58px;
+    grid-template-columns: 50px minmax(0, 1.25fr) minmax(0, 0.9fr) minmax(58px, auto);
 }
 .trade-time {
     text-align: right;
@@ -327,6 +327,9 @@ span.trade-market {
 }
 .trade-row-2 {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.trade-row-history {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.6fr) auto;
 }
 .trade-row-3 {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);

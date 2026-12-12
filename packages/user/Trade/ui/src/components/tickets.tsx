@@ -10,7 +10,7 @@ import { amountWords, atomsOf, ceilDiv, gridPrice, priceNumber, priceWords } fro
 import { type Activity, KIND_WORDS, type Order, type Wallet } from "@/lib/plugin";
 import { needsUser, refusalWords } from "@/lib/words";
 
-import { OrdersList } from "./lists";
+import { OrdersList, timeWords } from "./lists";
 
 /** Where the wallet leads back to after its question: this page, the funds ticket, THE MARKET THAT WAS OPEN. */
 export const backPath = (market: number): string => (market ? `/?funds=back&market=${market}` : "/?funds=back");
@@ -486,9 +486,13 @@ export const ActivityPanel = ({ trade }: { trade: Trade }) => {
             {failure && <p className="trade-problem">{failure}</p>}
             {all.length === 0 && <p className="trade-line">Nothing yet in this market.</p>}
             {all.map((a, i) => (
-                <div key={i} className="trade-row trade-row-2">
+                <div key={i} className="trade-row trade-row-history">
                     <span>{KIND_WORDS[a.kind] ?? "—"}</span>
                     <span className="trade-num">{words(a)}</span>
+                    {/* The block's time (Amendment 12, D1); an entry that came by its event a moment ago, or a build without it: none yet. */}
+                    <span className="trade-time" data-time={a.time || 0}>
+                        {a.time ? timeWords(a, store.clock()) : ""}
+                    </span>
                 </div>
             ))}
             {next && (

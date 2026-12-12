@@ -213,7 +213,7 @@ fn the_candles_question_and_its_answer() {
     let text = query::candles(3, 300, 100, "", true);
     assert_eq!(
         text,
-        "query { public { candles(market: 3, interval: 300, first: 100) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: 3, first: 30) { edges { node { market side base quote fee poolBase legs } } pageInfo { hasNextPage endCursor } } } }"
+        "query { public { candles(market: 3, interval: 300, first: 100) { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } trades(market: 3, first: 30) { edges { node { market side base quote fee poolBase legs time } } pageInfo { hasNextPage endCursor } } } }"
     );
     assert_eq!(query::candles(3, 60, 2, "c9", false), "query { public { candles(market: 3, interval: 60, first: 2, after: \"c9\") { edges { node { start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades } } pageInfo { hasNextPage endCursor } } } }");
     // A number or a decimal string for any integer (W4); a u64 above 2^53 keeps its digits.
@@ -224,4 +224,32 @@ fn the_candles_question_and_its_answer() {
     assert_eq!((c.start, c.trades), (1797091500, u32::MAX));
     assert_eq!((c.open_quote.as_str(), c.open_base.as_str(), c.high_quote.as_str(), c.high_base.as_str()), ("1000", "10", "18446744073709551615", "3"));
     assert_eq!((c.low_quote.as_str(), c.close_base.as_str(), c.volume_base.as_str(), c.volume_quote.as_str()), ("693", "20", "18446744073709551615", "4006"));
+}
+
+#[test]
+fn a_trade_and_a_history_entry_carry_their_blocks_time_where_the_build_gives_it() {
+    // Amendment 12, D1: asked with `time`...
+    assert!(query::market(1).contains("poolBase legs time }"));
+    assert!(query::candles(1, 60, 100, "", true).contains("poolBase legs time }"));
+    assert!(query::history("alice", 1, "").contains("fee order time }"));
+    // ...and read, as a number or as digits; an entry without it has none.
+    let with: serde_json::Value = serde_json::from_str(r#"{"market":1,"side":0,"base":5,"quote":"7","fee":1,"poolBase":5,"legs":1,"time":1797093540}"#).unwrap();
+    assert_eq!(query::trade_of(&with).time, 1797093540);
+    let digits: serde_json::Value = serde_json::from_str(r#"{"market":1,"kind":8,"token":0,"amount":0,"base":5,"quote":7,"fee":1,"order":0,"time":"1797093541"}"#).unwrap();
+    assert_eq!(query::activity_of(&digits).time, 1797093541);
+    let without: serde_json::Value = serde_json::from_str(r#"{"market":1,"side":0,"base":5,"quote":"7","fee":1,"poolBase":5,"legs":1}"#).unwrap();
+    assert_eq!(query::trade_of(&without).time, 0);
+
+    // A row of the list (with its time) and the same record by its event (no time, a block) are one record.
+    let listed = query::trade_of(&with);
+    let by_event = api::Trade { block: 12, time: 0, ..listed.clone() };
+    assert!(trade_client_plugin::fold::same_trade(&listed, &by_event));
+    let joined = trade_client_plugin::fold::joined(vec![listed.clone()], vec![by_event], trade_client_plugin::fold::same_trade);
+    assert_eq!(joined, vec![listed], "the list's row, with the service's time, stands");
+
+    // A build from before the amendment refuses the field: asked ONCE more without it, then never with it.
+    assert!(query::without_time());
+    assert!(!query::without_time());
+    assert!(query::market(1).contains("poolBase legs }"));
+    assert!(query::history("alice", 1, "").contains("fee order }"));
 }

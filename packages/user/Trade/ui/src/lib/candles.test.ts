@@ -4,7 +4,7 @@ import { type Candle, Series, foldTrade, startOf } from "./candles";
 import { MockService } from "../mock/service";
 import type { Candle as Wire, Trade } from "./plugin";
 
-const trade = (base: string, quote: string, at?: number): Trade => ({ market: 1, side: 0, base, quote, fee: "0", pool_base: "0", legs: 1, block: 9, at });
+const trade = (base: string, quote: string, at?: number): Trade => ({ market: 1, side: 0, base, quote, fee: "0", pool_base: "0", legs: 1, block: 9, time: 0, at });
 const wire = (start: number, q: string, b: string, trades = 1): Wire => ({ start, open_quote: q, open_base: b, high_quote: q, high_base: b, low_quote: q, low_base: b, close_quote: q, close_base: b, volume_base: b, volume_quote: q, trades });
 const pairs = (c: Candle) => [`${c.openQuote}/${c.openBase}`, `${c.highQuote}/${c.highBase}`, `${c.lowQuote}/${c.lowBase}`, `${c.closeQuote}/${c.closeBase}`];
 
@@ -149,7 +149,7 @@ describe("the page's fold equals the service's candles", () => {
             for (const e of events) {
                 if (e.name !== "traded") continue;
                 // What the plugin gives the page, and the time of the block the event arrived in.
-                const t: Trade = { market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block: s.block };
+                const t: Trade = { market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block: s.block, time: 0 };
                 for (const one of series) one.fold(t, now);
                 seen.push({ time: now, base: e.base, quote: e.quote });
             }

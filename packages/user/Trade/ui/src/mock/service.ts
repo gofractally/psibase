@@ -63,7 +63,12 @@ export class MockService {
     private touchedLevels = new Map<string, [LevelState, Gen]>();
     private touchedPools = new Set<number>();
     private before = new Map<string, bigint>();
-    private listeners: ((block: number, events: ServiceEvent[]) => void)[] = [];
+    private listeners: ((block: number, events: ServiceEvent[], time: number) => void)[] = [];
+    /** The block time of each stored `traded` and `activity` record: what the index service writes into its row (Amendment 12, D1). */
+    private times = new WeakMap<ServiceEvent, number>();
+    timeOf(e: ServiceEvent): number {
+        return this.times.get(e) ?? 0;
+    }
     requests = { public: 0, personal: 0 };
     /** A block's time, in whole seconds: every event of an action is of that block (Amendment 11, note 2). */
     clock: () => number = () => Math.floor(Date.now() / 1000);
@@ -72,7 +77,7 @@ export class MockService {
     /** How many blocks the index answers behind the chain (C3: one; 0 here unless a test sets it). */
     indexLag = 0;
 
-    onBlock(listener: (block: number, events: ServiceEvent[]) => void) {
+    onBlock(listener: (block: number, events: ServiceEvent[], time: number) => void) {
         this.listeners.push(listener);
     }
 
@@ -142,17 +147,22 @@ export class MockService {
                 const now = this.balance(who, Number(token));
                 if (now !== was) this.out.push({ name: "balanceChanged", account: who, token: Number(token), amount: now });
             }
+            const time = this.clock();
             for (const e of this.out) {
                 if (e.name === "traded") {
                     this.trades.set(e.market, [e, ...(this.trades.get(e.market) ?? [])]);
-                    this.log.push({ market: e.market, block: this.block + 1, time: this.clock(), base: e.base, quote: e.quote });
+                    this.log.push({ market: e.market, block: this.block + 1, time, base: e.base, quote: e.quote });
+                    this.times.set(e, time);
                 }
-                if (e.name === "activity") this.history.set(e.account, [e, ...(this.history.get(e.account) ?? [])]);
+                if (e.name === "activity") {
+                    this.history.set(e.account, [e, ...(this.history.get(e.account) ?? [])]);
+                    this.times.set(e, time);
+                }
             }
             this.block += 1;
             const events = this.out;
             this.out = [];
-            for (const listener of this.listeners) listener(this.block, events);
+            for (const listener of this.listeners) listener(this.block, events, time);
             return result;
         } catch (e) {
             this.restore(snapshot);
@@ -514,7 +524,7 @@ export class MockService {
             return page(rows, first, after);
         },
         trades: (market: number, first: number, after?: string | null) =>
-            page((this.trades.get(market) ?? []).map((e) => (e.name === "traded" ? { market: e.market, side: e.side, base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), poolBase: e.poolBase.toString(), legs: e.legs } : null)), first, after),
+            page((this.trades.get(market) ?? []).map((e) => (e.name === "traded" ? { market: e.market, side: e.side, base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), poolBase: e.poolBase.toString(), legs: e.legs, time: this.timeOf(e) } : null)), first, after),
     };
     /** How many trades of a market the index has not taken yet (they are in blocks it trails by). */
     notIndexed(market: number): number {
@@ -583,7 +593,7 @@ export class MockService {
                     return { open: gen.open, id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
                 }), first, after),
             history: (market: number, first: number, after?: string | null) =>
-                page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map((e) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order } : null)), first, after),
+                page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map((e) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order, time: this.timeOf(e) } : null)), first, after),
         };
     }
 }

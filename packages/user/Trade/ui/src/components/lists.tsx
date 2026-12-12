@@ -74,12 +74,32 @@ export const BookSideList = ({ store, side, onPick }: { store: Store; side: 0 | 
     return <div ref={host} id={side === 0 ? "bids" : "asks"} className="trade-list" role="list" aria-label={side === 0 ? "Buyers" : "Sellers"} />;
 };
 
-/** When a trade's event arrived, by this device's clock; a trade read from the list has no time. */
-export const timeWords = (at: number | undefined): string => {
-    if (at === undefined) return "earlier";
-    const d = new Date(at);
-    const two = (n: number) => (n < 10 ? `0${n}` : String(n));
-    return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const two = (n: number) => (n < 10 ? `0${n}` : String(n));
+
+/**
+ * A moment (ms since 1970) in this device's local time: the time of day, and the date in front of it when it is
+ * not today's (`now`: this moment, ms).
+ */
+export const momentWords = (ms: number, now: number): string => {
+    const d = new Date(ms);
+    const t = new Date(now);
+    const time = `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+    const today = d.getFullYear() === t.getFullYear() && d.getMonth() === t.getMonth() && d.getDate() === t.getDate();
+    if (today) return time;
+    return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === t.getFullYear() ? "" : ` ${d.getFullYear()}`} ${time}`;
+};
+
+/**
+ * When a trade or a history entry happened: its block's time where the service or the host said it (Amendment 12,
+ * D1 and D3). A trade that came by its event a moment ago and whose block's time is not said yet: when it arrived
+ * (`at`, this device's clock, set right by `skew` where a block's time showed how far it is off). Neither: a list
+ * of a build from before the amendment, which gives no time.
+ */
+export const timeWords = (row: { time?: number; at?: number }, now: number, skew = 0): string => {
+    if (row.time) return momentWords(row.time * 1000, now);
+    if (row.at !== undefined) return momentWords(row.at + skew, now + skew);
+    return "earlier";
 };
 
 /** The newest trades: bought or sold, the price paid, the size, the time. */
@@ -96,7 +116,7 @@ export const TradesList = ({ store }: { store: Store }) => {
             put(row.children[0] as HTMLElement, t.side === 0 ? "Bought" : "Sold");
             put(row.children[1] as HTMLElement, priceWords(price));
             put(row.children[2] as HTMLElement, amountWords(t.base, pb));
-            put(row.children[3] as HTMLElement, timeWords(t.at));
+            put(row.children[3] as HTMLElement, timeWords(t, store.clock(), store.skew));
         };
         const list = new VList(el, ROW, cells("trade-row trade-row-4", 4, ["", "trade-price", "trade-num", "trade-time"]), fill);
         list.setCount(store.trades.length);

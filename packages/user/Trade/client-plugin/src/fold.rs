@@ -460,11 +460,11 @@ impl State {
     }
 
     fn trade_row(block: u32, e: &wire::Traded) -> Trade {
-        Trade { market: e.market, side: e.side, base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), pool_base: e.pool_base.to_string(), legs: e.legs, block }
+        Trade { market: e.market, side: e.side, base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), pool_base: e.pool_base.to_string(), legs: e.legs, block, time: 0 }
     }
 
     fn activity_row(e: &wire::Activity) -> Activity {
-        Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order }
+        Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order, time: 0 }
     }
 
     /// The trades of `market` that came by events in block `from` or
@@ -495,7 +495,7 @@ impl State {
     }
 
     pub fn is_empty(delta: &Delta) -> bool {
-        delta.markets.is_empty() && delta.levels.is_empty() && delta.trades.is_empty() && delta.balances.is_empty() && delta.shares.is_empty() && delta.orders.is_empty() && delta.activity.is_empty()
+        delta.time == 0 && delta.markets.is_empty() && delta.levels.is_empty() && delta.trades.is_empty() && delta.balances.is_empty() && delta.shares.is_empty() && delta.orders.is_empty() && delta.activity.is_empty()
     }
 }
 
@@ -534,4 +534,16 @@ pub fn joined<T>(answer: Vec<T>, recent: Vec<T>, same: impl Fn(&T, &T) -> bool) 
 pub fn within<T>(answer: &[T], recent: &[T], same: impl Fn(&T, &T) -> bool) -> usize {
     let n = recent.len();
     (0..=n.min(answer.len())).rev().find(|k| recent[n - k..].iter().zip(answer.iter()).all(|(a, b)| same(a, b))).unwrap_or(0)
+}
+
+/// Whether a trade read from the list and one that came by its event are
+/// the same record: every field of `traded` (the event has no time, and
+/// the list no block).
+pub fn same_trade(a: &Trade, b: &Trade) -> bool {
+    Trade { block: 0, time: 0, ..a.clone() } == Trade { block: 0, time: 0, ..b.clone() }
+}
+
+/// The same for a history entry: every field of `activity`.
+pub fn same_activity(a: &Activity, b: &Activity) -> bool {
+    Activity { time: 0, ..a.clone() } == Activity { time: 0, ..b.clone() }
 }
