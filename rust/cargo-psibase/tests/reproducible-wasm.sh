@@ -22,6 +22,15 @@
 #             target directory inside the sources
 # Then the first is built again: nothing may be compiled a second time.
 #
+# Two files being equal says nothing of a path both builds would put in (the
+# home directory, a user name) or of one that happens not to reach these
+# three services, so two more checks:
+#   - no module holds either tree's path, the home directory, or the user's
+#     name as a part of a path;
+#   - CARGO_MANIFEST_DIR (the one path no remapping reaches: `env!` puts it
+#     in as a string) appears in the sources that are compiled into services
+#     only where tests/manifest-dir-uses.allow says, with a reason.
+#
 # Last, the guard itself (it must not go silent):
 #   repro-nested                 rust/test_reproducible/nested: its build
 #                                script starts a cargo of its own for the
@@ -180,6 +189,45 @@ do
         status=1
     fi
 done
+
+# No path of this machine in a module. (Searched as bytes: a path in a
+# module is in its data, as it is.)
+user=$(id -un)
+for file in diff-adjust.wasm r-diff-adjust.wasm repro-dup.wasm
+do
+    for module in "$first_target/wasm32-wasip1/release/$file" "$second_target/wasm32-wasip1/release/$file"
+    do
+        [ -f "$module" ] || continue
+        for needle in "$first" "$second" "$work" "$src" "$HOME" "/$user/"
+        do
+            [ -n "$needle" ] && [ "$needle" != "//" ] || continue
+            if LC_ALL=C grep -a -F -q -e "$needle" "$module"; then
+                echo "FAILED: $module holds the path $needle" >&2
+                status=1
+            fi
+        done
+    done
+done
+[ $status -eq 0 ] && echo "no module holds a path of this machine"
+
+# CARGO_MANIFEST_DIR in the sources that are compiled into services.
+allow=$src/rust/cargo-psibase/tests/manifest-dir-uses.allow
+found=$(cd "$src" && find rust/psibase rust/psibase_names rust/psibase_service rust/psibase_macros \
+        external/psio/rust -type d -name src -not -path '*/target/*' -not -path '*/tests/*' \
+        -exec grep -r -c --include='*.rs' CARGO_MANIFEST_DIR {} + |
+    grep -v ':0$' | sed 's/^\(.*\):\([0-9]*\)$/\2:\1/' | sort)
+allowed=$(grep -v '^#' "$allow" | grep -v '^[[:space:]]*$' | sort)
+if [ "$found" = "$allowed" ]; then
+    echo "CARGO_MANIFEST_DIR is used only where manifest-dir-uses.allow says ($(echo "$allowed" | wc -l | tr -d ' ') files)"
+else
+    echo "FAILED: the uses of CARGO_MANIFEST_DIR in the service-side sources are not the ones in $allow" >&2
+    echo "in the tree (<lines>:<file>):" >&2
+    echo "$found" >&2
+    echo "allowed:" >&2
+    echo "$allowed" >&2
+    echo "A use outside a test puts the checkout's path into every service; if it is harmless, add it to the list with the reason." >&2
+    status=1
+fi
 
 # The same tree again: cargo must find everything up to date.
 (unset CARGO_BUILD_RUSTC_WRAPPER; RUSTC_WRAPPER= build "$first" "$first_target" "$work/again.log")
