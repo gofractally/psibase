@@ -351,6 +351,63 @@ fn a_site_is_served_from_what_hashes_to_its_root() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A POLICY FOR ONE PATH, AND A FILE STORED COMPRESSED. The policies are
+/// files of the proven folder (`_csp`, `_csp-paths`), read by the rule
+/// the node reads them by (`ipfs_core::site_policy`); a compressed file
+/// is hashed as stored and decoded only after, for a client that does not
+/// take Brotli.
+#[test]
+fn a_paths_own_policy_and_a_compressed_file_are_from_the_proven_folder() {
+    let memory = Memory::default();
+    let page: Vec<u8> = format!("<!doctype html>{}", "<p>the same paragraph again</p>".repeat(80)).into_bytes();
+    let stored = ipfs_core::compress::stored_form("index.html", &page, ipfs_core::compress::BEST).expect("it saves more than 5%");
+    let mut index = memory.add_file("index.html", &stored);
+    index.encoding = ipfs_core::BR;
+    let entries = |paths: &[u8]| {
+        vec![
+            index.clone(),
+            memory.add_file("frame.html", b"<p>frame</p>"),
+            memory.add_file("_csp", b"default-src 'self'; frame-ancestors 'none'\n"),
+            memory.add_file("_csp-paths", paths),
+        ]
+    };
+    let root = memory.add_folder("", entries(br#"{ "/frame.html": "default-src 'none'; frame-ancestors {{root}} *.{{root}}" }"#)).cid.digest;
+    let (content, dir) = memory.content("policies");
+    let policy = |root: &Digest, target: &str| site::answer(&content, root, &get(target)).unwrap().unwrap().header("Content-Security-Policy").unwrap().to_string();
+    assert_eq!(policy(&root, "/frame.html"), "default-src 'none'; frame-ancestors psinet.example *.psinet.example");
+    assert_eq!(policy(&root, "/"), "default-src 'self'; frame-ancestors 'none'");
+    assert_eq!(policy(&root, "/none.js"), "default-src 'self'; frame-ancestors 'none'");
+    assert_eq!(site::answer(&content, &root, &get("/_csp-paths")).unwrap().unwrap().status, 404, "a setting is not a page");
+    // One that cannot be read closes the site, as on the node.
+    let closed = memory.add_folder("", entries(b"frame-ancestors *")).cid.digest;
+    assert_eq!(policy(&closed, "/frame.html"), ipfs_core::site_policy::UNREADABLE);
+    assert_eq!(policy(&closed, "/"), ipfs_core::site_policy::UNREADABLE);
+
+    // The page, to a client that takes Brotli: the stored stream, and it says so.
+    let reply = site::answer(&content, &root, &get("/")).unwrap().unwrap();
+    assert_eq!((reply.status, reply.header("Content-Encoding"), reply.header("Vary"), &reply.body), (200, Some("br"), Some("Accept-Encoding"), &Body::Bytes(stored.clone())));
+    // To one that does not: the page itself, the same tag, no encoding.
+    let plain = site::answer(&content, &root, &site::Request { accept_encoding: "gzip", ..get("/") }).unwrap().unwrap();
+    assert_eq!((plain.status, plain.header("Content-Encoding"), plain.header("Vary"), &plain.body), (200, None, Some("Accept-Encoding"), &Body::Bytes(page.clone())));
+    assert_eq!((plain.header("ETag"), plain.header("Content-Security-Policy"), plain.content_type.as_str()), (reply.header("ETag"), reply.header("Content-Security-Policy"), "text/html"));
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A provider that changes the policy file, or the stored stream, is refused before anything is decoded or sent.
+    for (name, target) in [("_csp-paths", "/frame.html"), ("index.html", "/")] {
+        let liar = Memory::default();
+        let mut index = liar.add_file("index.html", &stored);
+        index.encoding = ipfs_core::BR;
+        let honest = vec![index, liar.add_file("frame.html", b"<p>frame</p>"), liar.add_file("_csp", b"default-src 'self'; frame-ancestors 'none'\n"), liar.add_file("_csp-paths", br#"{ "/frame.html": "default-src 'none'; frame-ancestors {{root}} *.{{root}}" }"#)];
+        let lied = honest.iter().find(|entry| entry.name == name).unwrap().cid;
+        let root = liar.add_folder("", honest).cid.digest;
+        liar.chunks.lock().unwrap().get_mut(&lied).unwrap()[3] ^= 1;
+        let (content, dir) = liar.content(&format!("policies-lied-{name}"));
+        let refused = site::answer(&content, &root, &site::Request { accept_encoding: "gzip", ..get(target) });
+        assert!(refused.is_err(), "{name}: {refused:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A WRONG BYTE IN A FILE: the reply is a refusal, and nothing is kept.
 #[test]
 fn one_changed_byte_of_a_script_is_refused() {

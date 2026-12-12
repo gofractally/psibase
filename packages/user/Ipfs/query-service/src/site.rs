@@ -22,6 +22,13 @@
 //! - `_csp`: the text of the Content-Security-Policy for every reply of
 //!   the site, in place of the default. `{{root}}` in it is replaced by
 //!   the network's host, as `sites` does.
+//! - `_csp-paths`: the policies of single paths, where they differ from
+//!   the site's (a JSON object, path to policy). The rule is
+//!   `ipfs::core::site_policy`, the one copy of it.
+//!
+//! A FILE STORED COMPRESSED is sent as stored to a client that takes
+//! Brotli, and DECODED HERE for one that does not (as `sites` does): the
+//! same address answers both, with `Vary: Accept-Encoding`.
 //!
 //! READS (rows read from the database) for one request, with the site in a
 //! folder one name deep (`site`):
@@ -53,13 +60,19 @@ pub const SITE_FOLDER: &str = "site";
 /// site changed under it.
 pub const VERSION_HEADER: &str = "Psibase-Site-Version";
 pub const SPA_FILE: &str = "_spa";
-pub const CSP_FILE: &str = "_csp";
+pub const CSP_FILE: &str = core::site_policy::SITE_FILE;
+pub const PATHS_FILE: &str = core::site_policy::PATHS_FILE;
 pub const INDEX: &str = "index.html";
 /// What every host answers under this is not a site's
 /// (`HttpServer::commonApiPrefix`).
 pub const COMMON_PREFIX: &str = "/common/";
 /// A policy file longer than this is not used.
-pub const MAX_CSP: u64 = 4096;
+pub const MAX_CSP: u64 = core::site_policy::MAX_SITE;
+/// A file stored compressed is decoded for a client that does not take
+/// Brotli only if what is stored is at most this (eight chunks): the
+/// whole of it is read and the reply is built here. A larger one is
+/// refused to such a client (406), as every compressed file was.
+pub const MAX_DECODED_FROM: u64 = 8 * core::CHUNK as u64;
 
 /// The policy of a site that sets none: THE SAME WORDS as
 /// `DEFAULT_CSP_HEADER` in `packages/user/Sites/src/Sites.cpp` (read there
@@ -119,16 +132,45 @@ fn root_domain(request: &HttpRequest) -> String {
     format!("{root}{port}")
 }
 
-/// The site's own policy, if it has a usable one: a file of one chunk, at
-/// most `MAX_CSP` bytes of printable text on one line (it becomes a
-/// header's value).
+/// The site's own policy (`_csp`), if it has a usable one: a file of one
+/// chunk, at most `MAX_CSP` bytes of printable text on one line (it
+/// becomes a header's value).
 fn own_policy(site: &Folder) -> Option<String> {
     // (Stored as it is: a policy that was stored compressed is not one. The uploaders never compress it.)
     let entry = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == core::PLAIN)?;
     let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
-    let text = String::from_utf8(bytes).ok()?;
-    let text = text.trim();
-    (!text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())).then(|| text.to_string())
+    core::site_policy::site(&bytes)
+}
+
+/// The policies of single paths (`_csp-paths`). None: the site has no
+/// such file. Some(None): it has one that cannot be read, which closes
+/// the site (`core::site_policy`).
+fn path_policies(site: &Folder) -> Option<Option<core::site_policy::Paths>> {
+    let entry = site.file(PATHS_FILE)?;
+    if !entry.cid.is_raw() || entry.tsize > core::site_policy::MAX_PATHS || entry.encoding != core::PLAIN {
+        return Some(None);
+    }
+    let bytes = read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    Some(core::site_policy::Paths::read(&bytes))
+}
+
+/// The bytes of a file as stored, all of them (a file of a few chunks).
+fn stored_bytes(entry: &Entry) -> Vec<u8> {
+    if entry.cid.is_raw() {
+        return read::chunk_bytes(&entry.cid.digest).unwrap_or_else(|| read::fault(&entry.cid, "its chunk"));
+    }
+    let mut bytes = Vec::new();
+    let mut page = 0;
+    loop {
+        let (_, pages, chunks) = read::chunks(&entry.cid, page).unwrap_or_else(|| read::fault(&entry.cid, "its top node"));
+        for (hash, _) in &chunks {
+            bytes.extend(read::chunk_bytes(hash).unwrap_or_else(|| read::fault(&Cid::raw(*hash), "its chunk")));
+        }
+        page += 1;
+        if page >= pages {
+            return bytes;
+        }
+    }
 }
 
 /// Whether If-None-Match names this content (`*`, or a list with its tag
@@ -267,19 +309,27 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         }
     }
     // The settings are not pages of the site.
-    if !reserved && names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE) {
+    if !reserved && names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE || names[0] == PATHS_FILE) {
         found = None;
         missing = true;
     }
 
-    let policy = || own_policy(site).unwrap_or_else(|| DEFAULT_CSP.to_string()).replace("{{root}}", &root_domain(request));
-    let common = |headers: &mut Vec<HttpHeader>| {
-        headers.push(HttpHeader::new("Content-Security-Policy", &policy()));
+    // The policy of the reply that sends the site's file at `sent` (the
+    // path of the FILE, not of the request: an index page's, and the
+    // single page's, is `…/index.html`).
+    let policy = |sent: &str| {
+        let paths = path_policies(site);
+        core::site_policy::of(sent, paths.as_ref().map(Option::as_ref), own_policy(site).as_deref(), DEFAULT_CSP).replace("{{root}}", &root_domain(request))
+    };
+    let common = |headers: &mut Vec<HttpHeader>, sent: &str| {
+        headers.push(HttpHeader::new("Content-Security-Policy", &policy(sent)));
         headers.push(HttpHeader::new("X-Content-Type-Options", "nosniff"));
         headers.push(HttpHeader::new(VERSION_HEADER, &version));
     };
 
     let mut file: Option<(Entry, &str)> = None;
+    // The path, in the site, of the file that is sent.
+    let mut sent = path.to_string();
     // The file stored under the very name the address says (not an index page, not the single page).
     let mut own_name = false;
     if !missing {
@@ -296,7 +346,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
                         None => format!("{raw_path}/"),
                     })];
                     headers.push(HttpHeader::new("Cache-Control", "no-cache"));
-                    common(&mut headers);
+                    common(&mut headers, &path);
                     return Some(HttpReply { status: 302, contentType: "text/html".into(), body: Vec::new().into(), headers });
                 }
                 let page = match folder_entry {
@@ -305,12 +355,14 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
                     None => index.clone(),
                 };
                 file = page.map(|entry| (entry, INDEX));
+                sent = if path.ends_with('/') { format!("{path}{INDEX}") } else { format!("{path}/{INDEX}") };
             }
         }
     }
     // Single-page mode: a path that is not a file's name is the app's to route.
     if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !has_extension(name)) {
         file = index.clone().map(|entry| (entry, INDEX));
+        sent = format!("/{INDEX}");
     }
 
     let Some((entry, name)) = file else {
@@ -327,7 +379,7 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         // read the other, and nobody else.
         let mut headers = vec![HttpHeader::new("Cache-Control", "no-cache")];
         headers.extend(cross_origin());
-        common(&mut headers);
+        common(&mut headers, &path);
         return Some(HttpReply { status: 404, contentType: "text/plain".into(), body: b"Not found".to_vec().into(), headers });
     };
 
@@ -343,17 +395,36 @@ pub fn serve(account: AccountNumber, folder: &str, request: &HttpRequest) -> Opt
         HttpHeader::new("Cache-Control", if names_content(query, &path, &entry.cid.to_string(), own_name) { KEEP_FOREVER } else { REVALIDATE }),
     ];
     headers.extend(cross_origin());
-    common(&mut headers);
-    // A file stored compressed is sent as it is stored, and says so; a
-    // request that does not take Brotli is told so (406), with the site's
-    // version as on every reply of the site.
-    crate::encoded(&mut headers, entry.encoding);
+    common(&mut headers, &sent);
+    // A FILE STORED COMPRESSED. What is stored, hashed and named by the
+    // content id (the ETag) is the Brotli stream. A client that takes
+    // Brotli is sent that stream, and told so. One that does not is sent
+    // the file decoded here, under the same tag, as `sites` does; the
+    // address answers both, so `Vary` is on both. Only a stored stream
+    // larger than `MAX_DECODED_FROM` is still refused to such a client.
+    let takes_br = core::compress::accepts_br(&request.get_header("accept-encoding").unwrap_or_default());
+    let decode = entry.encoding == core::BR && !takes_br;
+    if decode {
+        headers.push(HttpHeader::new("Vary", "Accept-Encoding"));
+    } else {
+        crate::encoded(&mut headers, entry.encoding);
+    }
     if names_tag(request, &entry.cid.to_string()) {
         return Some(HttpReply { status: 304, contentType: String::new(), body: Vec::new().into(), headers });
     }
-    if let Some(mut refused) = crate::not_acceptable(request, &entry.cid, entry.encoding) {
-        refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
-        return Some(refused);
+    if decode {
+        if read::file_size(&entry) > MAX_DECODED_FROM {
+            let mut refused = crate::not_acceptable(request, &entry.cid, entry.encoding)?;
+            refused.headers.push(HttpHeader::new(VERSION_HEADER, &version));
+            return Some(refused);
+        }
+        let stored = stored_bytes(&entry);
+        let mut decoder = core::compress::Decompressor::new();
+        let decoded = decoder.write(&stored).and_then(|mut bytes| decoder.finish().map(|rest| { bytes.extend(rest); bytes }));
+        let Ok(body) = decoded else { read::fault(&entry.cid, "a Brotli stream in what is stored for it") };
+        // (To HEAD: no body. The length GET would send is known only by decoding, so none is promised.)
+        let body = if request.method == "HEAD" { Vec::new() } else { body };
+        return Some(HttpReply { status: 200, contentType: core::content_type_of(name).into(), body: body.into(), headers });
     }
     if !entry.cid.is_raw() {
         // More than one chunk: the reply names the rows of its chunks, in
