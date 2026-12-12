@@ -34,7 +34,9 @@ pub mod service {
     #[action]
     #[allow(unused_variables)]
     fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
-        serve_pql(&request, &Query)
+        // `POST /pql` and `GET /pql-schema` are the queries; anything else is a
+        // file of the site, which is kept in Files (the folder `site`).
+        serve_pql(&request, &Query).or_else(|| psibase::serve_site(&request, "site"))
     }
 }
 

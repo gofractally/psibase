@@ -293,8 +293,9 @@ mod service {
         .then_some(user)
         .flatten();
 
-        // `POST /pql` and `GET /pql-schema`: the whole of what is served.
-        serve_pql(&request, &Query { user })
+        // `POST /pql` and `GET /pql-schema` are the queries; anything else is a
+        // file of the site, which is kept in Files (the folder `site`).
+        serve_pql(&request, &Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }
 }
 
