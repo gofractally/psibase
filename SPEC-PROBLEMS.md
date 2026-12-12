@@ -467,10 +467,16 @@ its own book, which is exact.
    build with Amendment 15 that balance is the one balance (stored, plus what the orders earned: `create` and `join` are
    among the actions P3 settles for). Under a build from before it only the STORED balance is counted for these two
    steps (nothing is put in front of them): the wallet then covers a little more than strictly needed, never less.
-2. THE WALLET ASKS ONCE FOR EACH TRANSFER (`request_payment` is one token, one amount), on its own page at the app's own
-   address: a market of two tokens from an empty balance is up to two visits to the wallet (and one more, before, to let
-   Trade see the wallet's tokens), the form kept each time; in the dock the approvals come up over the page. A request
-   for SEVERAL payments in one question would make it one visit: a note for the Tokens app, not for `trade`.
+2. THE WALLET ASKS ONCE FOR EACH TRANSFER (`request_payment` is one token, one amount). FOUND IN THE WALK:
+   - IN THE DOCK (the demo): the two questions come up over the page one after the other, the person allows each, and
+     the ONE press ends with the market open. Two approvals, one press.
+   - AT THE APP'S OWN ADDRESS the wallet asks on its own page and the person comes back and presses again; and it took
+     THREE visits for two transfers, each time: the approval of the first transfer is used up by the attempt that then
+     stops at the second transfer's question, so the first is asked once more ("move 300 A", "move 600 PSI", "move 300
+     A" again), and only the fourth press sends. Nothing is moved meanwhile and the form is kept, but it is two visits
+     too many. What would mend it is the wallet's (a note for the Tokens app, not for `trade`): a request for SEVERAL
+     payments in one question, or an approval that is not used up by a transaction that was dropped unsent. (One visit
+     more, before, lets Trade see the wallet's tokens: once for an account.)
 3. THE NEW MARKET'S NUMBER is not returned to the page (P17: an action's return value does not come back through the
    host). The page opens the market of that pair whose `marketCreated` came after the press.
 4. ROUNDING: adding by an amount of one token takes the most shares whose cost of that token is not more than the amount
