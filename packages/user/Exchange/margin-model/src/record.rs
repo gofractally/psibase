@@ -170,7 +170,7 @@ impl Recorder {
                 q(&format!("Interest on {} debt: {:.2} charged, {:.2} to orders in the band, {:.2} to relay equity.", tok(*d), atoms(*charged), atoms(*to_band), atoms(*to_equity)))
             ),
             Event::Rate { side: d, old, new, steps, .. } => format!("{{\"k\":\"rate\",\"side\":{},\"txt\":{}}}", d, q(&format!("Rate on {} debt: {:.2}% to {:.2}% a year in {} step{}.", tok(*d), apr(*old), apr(*new), steps, if *steps == 1 { "" } else { "s" }))),
-            Event::VirtualLiquidation { side: d, levels, at, gap, .. } => format!("{{\"k\":\"virtual\",\"side\":{},\"txt\":{}}}", d, q(&format!("Catch-up: {} level{} of the {} reached the cap {} s into a gap of {} s and {} liquidated at that moment.", levels.len(), if levels.len() == 1 { "" } else { "s" }, side(*d), at, gap, if levels.len() == 1 { "was" } else { "were" }))),
+            Event::VirtualLiquidation { side: d, levels, at, gap, .. } => format!("{{\"k\":\"virtual\",\"side\":{},\"txt\":{}}}", d, q(&format!("Catch-up: {} level{} of the {} reached the maintenance bound {} s into a gap of {} s and {} liquidated at that moment.", levels.len(), if levels.len() == 1 { "" } else { "s" }, side(*d), at, gap, if levels.len() == 1 { "was" } else { "were" }))),
             Event::Loss { token, amount, why, bearer, .. } => format!("{{\"k\":\"loss\",\"txt\":{}}}", q(&format!("LOSS of {} {}: {}. Carried by {}.", amount, tok(*token), why, bearer))),
             Event::Redeemed { shares, paid, fallback } => format!(
                 "{{\"k\":\"redeemed\",\"txt\":{}}}",
@@ -282,16 +282,17 @@ impl Recorder {
             f(p.util_target_ppm as f64 / 10_000.0),
             self.m.names.iter().map(|n| q(n)).collect::<Vec<_>>().join(","),
             q(&format!(
-                "grid base {}; ratio step {} ticks; taker fee {}%; relay equity's cut of interest {}%; redemption notice {} h; rate period {} s; band edge {:?}; pay {:?}; displacement on withdraw/cancel {}; on trades {}; catch-up trigger {:?}",
+                "grid base {}; ratio step {} ticks; taker fee {}%, {} both bounds; relay equity's cut of interest {}%; redemption notice {} h; rate period {} s; band edge {:?}; pay {:?}; a borrow always pays for the covers it causes; a cancel or withdrawal {}; displacement on trades {}; catch-up in a gap liquidates at {:?}",
                 1.0 + p.tick_num as f64 / p.tick_den as f64,
                 p.ratio_stride,
                 p.taker_fee_ppm as f64 / 10_000.0,
+                if p.fee_in_bounds { "counted inside" } else { "NOT counted in" },
                 p.equity_cut_ppm / 10_000,
                 p.redemption_delay / 3600,
                 p.rate_period,
                 p.band_edge,
                 p.pay_rule,
-                if p.displacer_pays { "ON" } else { "OFF" },
+                if p.displacer_pays { "goes through only if its account can pay the displacement it causes, else it is refused" } else { "displaces at the batch price (displacement OFF)" },
                 if p.displacer_pays_trades { "ON" } else { "OFF" },
                 p.catch_up_trigger
             )),

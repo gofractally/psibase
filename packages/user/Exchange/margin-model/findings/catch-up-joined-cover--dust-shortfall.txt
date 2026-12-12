@@ -1,0 +1,45 @@
+# setting: catch-up-joined-cover
+# property: dust-shortfall
+# found: 1 atom(s) short on a interest cover of 7188979 base (allowance 15)
+# start: gen::start(params, seed 7)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Joined, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 7
+equity 4 36590858
+equity 1 46002948
+equity 0 37518322
+equity 1 43421919
+equity 2 53736499
+equity 3 32150891
+equity 2 22471619
+trade 0 base 154568707 0
+post 0 base -57 62620751
+trade 4 base 349295646 0
+trade 4 quote 79768899 0
+equity 1 72713572
+borrow 4 base 97419771 8
+post 1 base -64 93832473
+post 2 base -24 69889601
+trade 4 quote 290210225 0
+trade 4 base 221937676 0
+borrow 2 base 38202967 -18
+trade 2 quote 15005732 0
+trade 4 quote 15097850 0
+post 1 quote -60 48190716
+borrow 3 base 28728115 -20
+block 3024000
+trade 4 base 288505921 0
+trade 4 quote 122719112 0
+trade 4 base 161736033 0
+trade 1 quote 171108408 0
+equity 1 83824220
+trade 0 quote 29991869 0
+trade 1 quote 27227052 0
+trade 4 quote 33695711 0
+post 2 base 68 33521036
+borrow 1 base 20447923 106
+trade 1 quote 20251381 0
+trade 0 quote 16497922 0
+block 1382400
+block 1728000
+borrow 0 quote 12313423 -6

@@ -26,16 +26,7 @@ fn findings_dir() -> std::path::PathBuf {
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "repaired" { 60 } else { 8 }, if *n == "default" || *n == "repaired" { 4000 } else { 3000 })).collect()
-}
-
-fn median(v: &mut Vec<f64>) -> f64 {
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    if v.is_empty() {
-        0.0
-    } else {
-        v[v.len() / 2]
-    }
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" { 60 } else { 8 }, if *n == "default" || *n == "note-as-written" { 4000 } else { 3000 })).collect()
 }
 
 #[test]
@@ -43,6 +34,7 @@ fn random_sequences_hold_every_property() {
     let dir = findings_dir();
     let started = std::time::Instant::now();
     let mut summary = String::new();
+    let mut verdict = String::new();
     let (mut steps, mut applied, mut batches) = (0u64, 0u64, 0u64);
     let only = std::env::var("ONLY").ok();
     for (name, p, seeds, len) in settings() {
@@ -85,30 +77,26 @@ fn random_sequences_hold_every_property() {
         if soft.is_empty() {
             writeln!(summary, "{name:<30} nothing found").unwrap();
         }
-        // The setting the solvency search points to must stay clean of
-        // S2 and S4 beyond the stated rounding dust.
-        if name == "repaired" {
-            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || **n == "S4-equity-not-redeemable").collect();
-            assert!(bad.is_empty(), "the repaired setting violated {bad:?}; see findings/");
+
+        if name == "default" {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
+            let refused = soft.get("cancel-refused-maker-cannot-pay-displacement").map_or(0, |e| e.0);
+            verdict = format!(
+                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement; displacement for trades OFF): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
+                if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
+                seeds as usize * len
+            );
+            assert!(bad.is_empty(), "the default setting violated {bad:?}; see findings/");
+            writeln!(summary, "{name:<30} virtual time: {accruals} interest segments, {} liquidations at a virtual time", virt.len()).unwrap();
         }
-        if name == "default" || name == "catch-up-at-maintenance" {
-            // How early the note's constant-time formula would have fired.
-            let mut early: Vec<f64> = virt.iter().filter(|v| v.0 > 0).map(|v| v.2 as f64 / v.0 as f64).collect();
-            let before = early.iter().filter(|e| **e < 1.0).count();
-            let least = early.iter().cloned().fold(f64::MAX, f64::min);
-            writeln!(
-                summary,
-                "{name:<30} virtual time: {accruals} interest segments, {} liquidations at a virtual time. The note's constant-time formula (growth 1/(1-d+d^2)) would have fired before the rule did in {before} of them; formula time over rule time: median {:.3}, least {:.3}",
-                virt.len(),
-                median(&mut early),
-                if early.is_empty() { 0.0 } else { least }
-            )
-            .unwrap();
+        // The negative tests must still show their violation.
+        if name == "note-as-written" || name == "band-edge-relay-cover" {
+            assert!(soft.keys().any(|n| n.starts_with("S2-")), "{name} no longer shows an S2 violation");
         }
     }
     let head = format!("{steps} actions ({applied} applied, {batches} batches) in {:?}\n", started.elapsed());
-    println!("{head}{summary}");
-    std::fs::write(dir.join("summary.txt"), format!("{head}{summary}")).unwrap();
+    println!("{verdict}{head}{summary}");
+    std::fs::write(dir.join("summary.txt"), format!("{verdict}{head}{summary}")).unwrap();
     assert!(steps >= 20_000);
 }
 

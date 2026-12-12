@@ -1,0 +1,35 @@
+# setting: ratio-step-one-tick
+# property: all-at-once-differs-from-one-at-a-time
+# found: taking every failing level at once covers levels that one at a time would spare
+# start: gen::start(params, seed 6)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 1, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 6
+equity 1 724525
+equity 1 878011
+trade 4 base 36217037 0
+post 2 base -114 7467106
+post 3 base -114 2151727
+trade 3 base 31099655 0
+post 0 base -180 4149462
+post 3 base -187 11518209
+trade 2 quote 7730659 0
+trade 3 base 1536445 0
+post 5 quote -146 1537566
+equity 2 768057
+post 2 base -125 3419195
+post 0 base -125 10292115
+trade 1 base 1962631 0
+post 3 base -129 2538217
+post 4 base -103 2413848
+borrow 4 base 2413848 -91
+equity 5 1414814
+trade 3 base 22538536 0
+trade 2 quote 1225383 0
+post 1 base -98 9837186
+trade 4 quote 986686 0
+post 0 base -97 5515838
+borrow 3 base 3061269 -69
+trade 4 quote 14833970 0
+trade 4 base 44884959 0
+trade 4 quote 11518202 0

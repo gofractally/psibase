@@ -130,7 +130,7 @@ fn exhaustive(name: &str, budget: u64) -> String {
 #[test]
 fn exhaustive_search_on_tiny_numbers() {
     let mut out = String::new();
-    for (name, budget) in [("default", 1_200_000), ("repaired", 1_200_000), ("fee-in-bounds", 400_000), ("no-fee", 400_000), ("catch-up-at-maintenance", 400_000)] {
+    for (name, budget) in [("default", 1_200_000), ("note-as-written", 1_200_000), ("fee-outside-bounds", 400_000), ("no-fee", 400_000), ("catch-up-at-break-even", 400_000)] {
         out.push_str(&exhaustive(name, budget));
     }
     println!("{out}");
@@ -143,7 +143,7 @@ fn exhaustive_search_on_tiny_numbers() {
 fn random_runs_under_stress() {
     let mut out = String::new();
     let mut steps = 0;
-    for name in ["default", "repaired"] {
+    for name in ["default", "note-as-written"] {
         for (label, extra, mix) in [
             ("long gaps", "", Mix::LongGaps),
             ("cancel storms", "", Mix::CancelStorms),
@@ -187,6 +187,10 @@ fn random_runs_under_stress() {
             }
             if found.is_empty() {
                 writeln!(out, "  no violation of S1-S4").unwrap();
+            }
+            let bad = found.keys().any(|n| n.starts_with("S2-") || n.starts_with("S3-") || *n == "S4-equity-not-redeemable");
+            if name == "default" {
+                assert!(!bad, "default, {label}: a violation of S1-S4; see findings/");
             }
         }
     }
@@ -232,7 +236,7 @@ fn losses(m: &Market) -> (u64, u64) {
 #[test]
 fn no_shortfall_after_any_gap() {
     let mut text = String::new();
-    for name in ["default", "repaired", "fee-in-bounds", "no-fee", "catch-up-at-maintenance", "catch-up-joined-cover", "catch-up-off"] {
+    for name in ["default", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off"] {
         let p = setting(name).unwrap();
         let (mut runs, mut with_short, mut worst, mut worst_rel, mut covered, mut most_loops) = (0, 0, 0u64, 0f64, 0, 0);
         let (mut s1, mut s1_first) = (0, String::new());
@@ -262,6 +266,12 @@ fn no_shortfall_after_any_gap() {
                 worst = worst.max(short);
                 worst_rel = worst_rel.max(short as f64 / debt as f64);
             }
+        }
+        // The default must be clean; each negative test must still show its shortfall.
+        if name == "default" || name == "no-fee" {
+            assert_eq!(with_short, 0, "{name}: a shortfall beyond rounding dust after a gap");
+        } else {
+            assert!(with_short > 0, "{name} no longer shows a shortfall");
         }
         writeln!(text, "{name:<26} {runs} gaps (an hour to 1000 years): {covered} with covers, {with_short} with a shortfall beyond rounding dust; worst {worst} atoms, {:.4}% of the debt covered; most virtual-time liquidations in one catch-up: {most_loops}{}", worst_rel * 100.0, if s1 > 0 { format!("; S1 VIOLATED in {s1} (first: {s1_first})") } else { String::new() }).unwrap();
     }

@@ -211,11 +211,10 @@ pub struct Report {
     /// (property, detail, index of the action in `actions`)
     pub hard: Option<(String, usize)>,
     pub soft: Vec<(&'static str, String, usize)>,
-    /// Time steps that charged interest, and the virtual-time
-    /// liquidations among them: (seconds into the gap, the gap, when the
-    /// note's formula would have capped).
+    /// Interest segments charged, and the virtual-time liquidations among
+    /// them: (seconds into the gap, the gap).
     pub accruals: u64,
-    pub virtual_liq: Vec<(u64, u64, u64)>,
+    pub virtual_liq: Vec<(u64, u64)>,
 }
 
 /// A random run of `steps` actions with every check. Stops at the first
@@ -242,7 +241,7 @@ pub fn random_run_in(p: Params, seed: u64, steps: usize, claims_every: usize, mi
                 match e {
                     Event::Batch(_) => rep.batches += 1,
                     Event::Interest { .. } => rep.accruals += 1,
-                    Event::VirtualLiquidation { at, gap, formula_at, .. } => rep.virtual_liq.push((*at, *gap, *formula_at)),
+                    Event::VirtualLiquidation { at, gap, .. } => rep.virtual_liq.push((*at, *gap)),
                     _ => {}
                 }
             }

@@ -1,33 +1,16 @@
 # setting: default
 # property: dust-shortfall
-# found: 1 atom(s) short on a interest cover of 32979982 base (allowance 10)
-# start: gen::start(params, seed 91)
-# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# found: 1 atom(s) short on a interest cover of 4867519 quote (allowance 12)
+# start: gen::start(params, seed 75)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
 # replay: cargo run --release --bin replay -- <this file>
-seed 91
-trade 4 quote 9606539 0
-trade 5 base 15998723 0
-equity 5 380017380
-borrow 3 base 23114446 32
-borrow 4 base 37428323 30
-block 1296000
-equity 4 479610857
-trade 4 quote 404423665 0
-trade 4 base 175859045 0
-trade 5 base 299890202 0
-post 1 base -89 73535722
-trade 3 base 49464750 0
-equity 1 482358055
-post 2 base -68 125640861
-trade 4 quote 170276395 0
-trade 4 base 74285579 0
-trade 1 base 57981622 0
-trade 0 base 84012621 0
-post 3 base -116 211140088
-post 5 base -138 123615077
-borrow 1 base 30770664 -84
-trade 3 quote 21610847 0
-post 5 base -121 164909142
-trade 4 quote 159948666 0
-block 2592000
-cancel 2 base -68
+seed 75
+trade 4 quote 54741670 0
+borrow 4 quote 17912827 -28
+post 4 quote 107 22050123
+block 950400
+trade 5 quote 16363322 0
+borrow 1 quote 2282197 -92
+trade 1 base 8263780 0
+block 2505600
+post 4 base 118 1896516

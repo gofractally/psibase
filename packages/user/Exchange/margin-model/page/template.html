@@ -123,7 +123,7 @@ ul.ev li.hot::marker { color: var(--event); }
   <div class="two">
     <div class="card">
       <h2>Liquidation batches in this run</h2>
-      <div class="note">Each batch is one purchase at one price; q = quote atoms, b = base atoms. "Causer paid": under the displacement rule the covered are charged spot and the account whose action caused the cover pays the rest. Click a row to go to its step.</div>
+      <div class="note">Each batch is one purchase at one price; q = quote atoms, b = base atoms. "Causer paid": under the displacement rule the covered are charged spot and the account whose action caused the cover pays the rest. A maker can always cancel, in cash or filled at its own price by the cover its cancel causes, provided it can pay that displacement; otherwise the cancel is refused. Click a row to go to its step.</div>
       <div class="scroll" id="batches"></div>
     </div>
     <div class="card">

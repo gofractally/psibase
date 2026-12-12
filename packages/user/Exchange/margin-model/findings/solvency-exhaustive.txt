@@ -1,15 +1,15 @@
-exhaustive, setting default: relay 1000/1000, 3 accounts; 405761 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
-  S4-short-by-rounding-dust-only: 192 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
-  dust-shortfall: 5512 times; shortest 3 actions: 1 atom(s) short on a interest cover of 46 base (allowance 15)
-exhaustive, setting repaired: relay 1000/1000, 3 accounts; 405533 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+exhaustive, setting default: relay 1000/1000, 3 accounts; 405533 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
   S4-short-by-rounding-dust-only: 192 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
   dust-shortfall: 232 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
-exhaustive, setting fee-in-bounds: relay 1000/1000, 3 accounts; 136650 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
-  S4-short-by-rounding-dust-only: 96 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
-  dust-shortfall: 2034 times; shortest 3 actions: 1 atom(s) short on a interest cover of 46 base (allowance 15)
-exhaustive, setting no-fee: relay 1000/1000, 3 accounts; 136249 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
-  S4-short-by-rounding-dust-only: 116 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 2, of which rounding dust 2
-  dust-shortfall: 116 times; shortest 4 actions: 2 atom(s) short on a interest cover of 49 quote (allowance 18)
-exhaustive, setting catch-up-at-maintenance: relay 1000/1000, 3 accounts; 136704 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+exhaustive, setting note-as-written: relay 1000/1000, 3 accounts; 405761 distinct states visited, 1200000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  S4-short-by-rounding-dust-only: 192 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 5512 times; shortest 3 actions: 1 atom(s) short on a interest cover of 46 base (allowance 15)
+exhaustive, setting fee-outside-bounds: relay 1000/1000, 3 accounts; 136704 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
   S4-short-by-rounding-dust-only: 96 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
   dust-shortfall: 116 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+exhaustive, setting no-fee: relay 1000/1000, 3 accounts; 136250 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S4-short-by-rounding-dust-only: 116 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 2, of which rounding dust 2
+  dust-shortfall: 116 times; shortest 4 actions: 2 atom(s) short on a interest cover of 49 quote (allowance 18)
+exhaustive, setting catch-up-at-break-even: relay 1000/1000, 3 accounts; 136650 distinct states visited, 400000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S4-short-by-rounding-dust-only: 96 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 2034 times; shortest 3 actions: 1 atom(s) short on a interest cover of 46 base (allowance 15)

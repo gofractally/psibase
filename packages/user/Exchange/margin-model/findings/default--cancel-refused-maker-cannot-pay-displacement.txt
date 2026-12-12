@@ -1,0 +1,91 @@
+# setting: default
+# property: cancel-refused-maker-cannot-pay-displacement
+# found: cancel 1 base 36: displacer cannot pay for the covers its action causes
+# start: gen::start(params, seed 85)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 85
+equity 5 4167749
+equity 5 11477314
+borrow 0 base 1842842 -8
+equity 4 16223181
+trade 2 quote 19578621 0
+post 1 quote -103 3008015
+equity 4 16726054
+equity 3 12863709
+equity 2 33179272
+trade 4 quote 73253802 0
+trade 1 quote 9013806 0
+borrow 0 base 2465282 190
+trade 0 quote 6047441 0
+equity 0 42758575
+equity 0 44891658
+trade 5 base 18864898 0
+equity 5 82001149
+shares 0 5 73917901
+equity 1 103626855
+trade 1 quote 26219178 0
+trade 1 base 1520606 0
+trade 1 quote 309937973 0
+trade 4 base 38342969 0
+trade 2 base 4975896 0
+borrow 3 quote 75263617 -80
+post 2 quote 131 102881881
+borrow 1 base 14896594 214
+trade 4 base 154691561 0
+trade 4 quote 190969082 0
+equity 1 156936924
+trade 5 quote 37295246 0
+equity 1 165671851
+post 4 quote 120 54168604
+trade 4 quote 423125288 0
+trade 4 base 92210786 0
+trade 4 quote 526672272 0
+trade 4 base 106811411 0
+equity 2 162524597
+trade 2 base 58316209 0
+equity 5 4024148
+trade 4 quote 18857004 0
+redeem 5 149741506
+post 4 quote 87 126579181
+borrow 5 base 7330747 160
+redeem 1 72700793
+trade 1 quote 23111706 0
+redeem 1 30963982
+borrow 1 base 10690966 192
+trade 1 quote 20552334 0
+equity 3 101310930
+redeem 2 165872870
+equity 5 75828770
+trade 4 base 248089051 0
+trade 4 quote 255936542 0
+redeem 5 101659843
+borrow 0 base 20518491 198
+block 100800
+borrow 0 base 16336069 198
+borrow 1 base 7647845 192
+equity 3 96790571
+trade 4 base 134695358 0
+trade 4 quote 134033555 0
+trade 5 base 100356433 0
+post 4 quote -16 13071957
+trade 3 quote 59251629 0
+trade 1 base 10122433 0
+borrow 1 base 15954513 94
+trade 4 base 112567217 0
+post 1 base 36 28827611
+borrow 1 base 6513061 74
+trade 4 base 182635305 0
+trade 4 quote 145569199 0
+trade 4 base 229109795 0
+borrow 1 base 10804370 106
+redeem 0 41610006
+borrow 0 base 7221912 60
+trade 1 base 104757931 0
+borrow 5 base 6379976 66
+trade 1 quote 105486172 0
+borrow 4 base 19181655 132
+borrow 4 base 14771905 120
+block 1036800
+trade 4 base 250348100 0
+trade 4 quote 121278897 0

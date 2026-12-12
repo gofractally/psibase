@@ -125,9 +125,8 @@ pub struct Batch {
 pub enum Event {
     Interest { side: usize, charged: u128, to_band: u128, to_equity: u128, residual: u128 },
     /// A level reached the catch-up's trigger `at` seconds into a gap of
-    /// `gap` and was liquidated there. `formula_at`: when the note's
-    /// constant-time growth cap would have been reached.
-    VirtualLiquidation { side: usize, levels: Vec<i32>, at: u64, gap: u64, formula_at: u64 },
+    /// `gap` and was liquidated there.
+    VirtualLiquidation { side: usize, levels: Vec<i32>, at: u64, gap: u64 },
     Rate { side: usize, old: u128, new: u128, periods: u64, steps: u64 },
     Batch(Batch),
     /// A loss nobody in the level can pay; `bearer` names who carries it.
@@ -953,20 +952,6 @@ impl Market {
     fn interest_for(&self, d: usize, secs: u64) -> u128 {
         muldiv(self.debt[d].sd, self.debt[d].rate * secs as u128, 1 << 64)
     }
-    /// The seconds after which the constant-time formula of the note would
-    /// have capped interest: growth 1/(1 - d + d^2), d = SD/(reserve + band).
-    /// Only reported, to compare with the virtual-time rule.
-    fn formula_seconds(&self, d: usize) -> u64 {
-        let sd = self.debt[d].sd;
-        let y = fp(self.res[d] + self.band(d).0);
-        let (s_lo, s_hi) = (sd >> 12, (sd + 4095) >> 12);
-        let (y_lo, y_hi) = (y >> 12, (y + 4095) >> 12);
-        if y_lo <= s_hi {
-            return 0;
-        }
-        let add = muldiv(sd, s_lo * (y_lo - s_hi), y_hi * y_hi - y_lo * s_lo + s_hi * s_hi);
-        (mul(add, 1 << 64).div(sd).0 / self.debt[d].rate).min(u64::MAX as u128) as u64
-    }
     /// The levels of side `d` past break-even: those that could not pay
     /// their part of a cover of ALL debt at once (a level's cover may be
     /// joined with every other level's in one batch at one price). With Y
@@ -997,7 +982,16 @@ impl Market {
         self.debt[d].sd += add;
         let v = match self.p.catch_up_trigger {
             CatchUpTrigger::BreakEven => self.cannot_pay(d),
-            CatchUpTrigger::Maintenance => self.failing_levels(d, false),
+            CatchUpTrigger::Maintenance => {
+                // The maintenance bound, with break-even as the last guard.
+                let mut v = self.failing_levels(d, false);
+                for j in self.cannot_pay(d) {
+                    if !v.contains(&j) {
+                        v.push(j);
+                    }
+                }
+                v
+            }
             CatchUpTrigger::Off => vec![],
         };
         self.debt[d].sd -= add;
@@ -1040,12 +1034,11 @@ impl Market {
             };
             // Break-even: the last second at which it still pays.
             let at = if self.p.catch_up_trigger == CatchUpTrigger::BreakEven { secs.saturating_sub(1) } else { secs };
-            let formula_at = self.formula_seconds(d);
             for side in 0..2 {
                 self.accrue(side, at);
             }
             left -= at;
-            self.events.push(Event::VirtualLiquidation { side: d, levels: levels.clone(), at: dt - left, gap: dt, formula_at: (dt - left - at) + formula_at });
+            self.events.push(Event::VirtualLiquidation { side: d, levels: levels.clone(), at: dt - left, gap: dt });
             let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
             sets[d] = levels;
             match self.p.catch_up_cover {

@@ -1,7 +1,8 @@
 # setting: default
 # property: dust-shortfall
-# found: 1 atom(s) short on a interest cover of 46 base (allowance 15)
+# found: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
 # start: tests/solvency.rs tiny(): relay 1000/1000, accounts lp a b with 100,000 of each token, least order and borrow 1, equity lock 10
-borrow 1 base 40 20
+post 1 quote -1 100
+borrow 2 quote 40 20
 block 157680000
 poke 0

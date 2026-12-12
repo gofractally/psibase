@@ -90,6 +90,10 @@ fn three_attacks_under_each_switch() {
                     writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8} | mallory {:>+7} alice {:>+7} at opening spot{}", name, on(dp), on(dpt), mal[0], mal[1], alice[0], alice[1], b.sold, b.charged, b.displacer_paid, gain, alice[0] + alice[1], if gain > 0 { "  <-- GAIN WITHOUT PRICE RISK" } else { "" }).unwrap();
                     // Alice never pays more than the cover cost; under displacement, spot.
                     assert!(b.charged <= b.sold + 1);
+                    // The negative tests: with displacement off the attack still pays.
+                    if fee == 0 && ((name.starts_with("B1") && !dp) || (name.starts_with("C3") && !dpt)) {
+                        assert_eq!(gain, 11_112, "{name} must still show its gain with displacement off");
+                    }
                     if b.displacer.is_some() && fee == 0 {
                         assert_eq!(b.charged, 100_000, "displaced: charged spot, one base per quote");
                         // Forcing the cover and trading back gains nothing.

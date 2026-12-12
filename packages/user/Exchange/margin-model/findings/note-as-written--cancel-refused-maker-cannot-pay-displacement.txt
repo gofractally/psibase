@@ -1,0 +1,34 @@
+# setting: note-as-written
+# property: cancel-refused-maker-cannot-pay-displacement
+# found: cancel 0 base 67: displacer cannot pay for the covers its action causes
+# start: gen::start(params, seed 31)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: BreakEven, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# replay: cargo run --release --bin replay -- <this file>
+seed 31
+trade 0 quote 170155642 0
+equity 1 55355789
+trade 5 base 30804570 0
+trade 0 quote 197240099 0
+post 0 quote 262 148095267
+trade 1 base 4301106 0
+post 0 quote 83 135004342
+trade 4 base 12326599 0
+trade 0 quote 69511260 0
+trade 4 base 9163302 0
+equity 3 393842460
+trade 2 base 107433538 0
+equity 5 452556633
+borrow 4 base 38026424 118
+post 0 quote 19 234385965
+trade 2 base 384833221 0
+equity 5 613147702
+borrow 4 base 127889466 128
+trade 1 base 743817839 0
+post 0 base 60 57467653
+redeem 5 869342807
+borrow 2 base 32522924 92
+trade 0 quote 35541327 0
+trade 5 quote 68242757 0
+trade 3 quote 59207885 0
+block 90000
+trade 1 quote 23536045 0

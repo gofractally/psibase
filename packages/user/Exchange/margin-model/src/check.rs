@@ -184,9 +184,20 @@ pub fn s2_liquidate_all(m: &Market) -> (Market, Option<String>) {
     (all, bad)
 }
 
+/// The owner's form of S3 (note section 0a): a cancel goes through only if
+/// the maker can pay the displacement it causes. Such a refusal is the
+/// rule at work, not a violation; it is counted under its own name.
+fn s3_name(why: &'static str, violation: &'static str) -> &'static str {
+    if why == "displacer cannot pay for the covers its action causes" {
+        "cancel-refused-maker-cannot-pay-displacement"
+    } else {
+        violation
+    }
+}
+
 /// S3: every resting order can leave in full now, each one alone and all
 /// of them one after another: in cash, or filled at its own price by the
-/// cover its leaving causes.
+/// cover its leaving causes, provided its maker can pay the displacement.
 pub fn s3_orders_leave(m: &Market) -> Vec<(&'static str, String)> {
     let mut out = vec![];
     let orders: Vec<(usize, i32, Acct)> = (0..2).flat_map(|h| m.book[h].iter().flat_map(move |(t, l)| l.makers.keys().map(move |a| (h, *t, *a)))).collect();
@@ -197,7 +208,7 @@ pub fn s3_orders_leave(m: &Market) -> Vec<(&'static str, String)> {
         if let Some(e) = g.hard {
             out.push(("S3-order-alone", format!("{act}: {e}")));
         } else if let Some(why) = g.refused {
-            out.push(("S3-order-alone-refused", format!("{act}: {why}")));
+            out.push((s3_name(why, "S3-order-alone-refused"), format!("{act}: {why}")));
         }
     }
     let mut c = m.clone();
@@ -211,7 +222,7 @@ pub fn s3_orders_leave(m: &Market) -> Vec<(&'static str, String)> {
             out.push(("S3-orders-all-at-once", format!("{act}: {e}")));
             break;
         } else if let Some(why) = g.refused {
-            out.push(("S3-orders-all-at-once-refused", format!("{act}: {why}")));
+            out.push((s3_name(why, "S3-orders-all-at-once-refused"), format!("{act}: {why}")));
             break;
         }
     }

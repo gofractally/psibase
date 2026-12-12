@@ -3,8 +3,8 @@ use crate::params::*;
 
 pub const SETTINGS: [&str; 19] = [
     "default",
-    "repaired",
-    "fee-in-bounds",
+    "note-as-written",
+    "fee-outside-bounds",
     "band-edge-relay-cover",
     "pay-nearest-first",
     "redemption-relay-only-bound",
@@ -14,7 +14,7 @@ pub const SETTINGS: [&str; 19] = [
     "displacer-pays-trades-on",
     "displaced-bear-cover-fee",
     "fee-on-crossed",
-    "catch-up-at-maintenance",
+    "catch-up-at-break-even",
     "catch-up-joined-cover",
     "catch-up-off",
     "sides-quote-first",
@@ -27,11 +27,12 @@ pub fn setting(name: &str) -> Option<Params> {
     let d = Params::default();
     Some(match name {
         "default" => d,
-        // The two changes the solvency search points to, together: the
-        // catch-up liquidates at the maintenance bound, and the bounds
-        // allow for the taker fee.
-        "repaired" => Params { fee_in_bounds: true, catch_up_trigger: CatchUpTrigger::Maintenance, ..d },
-        "fee-in-bounds" => Params { fee_in_bounds: true, ..d },
+        // The default is the owner's decisions of note section 0a: catch-up
+        // at the maintenance bound, the taker fee inside both bounds, a
+        // cancel only if its maker can pay the displacement. Everything
+        // below is a negative test or an undecided alternative.
+        "note-as-written" => Params { fee_in_bounds: false, catch_up_trigger: CatchUpTrigger::BreakEven, ..d },
+        "fee-outside-bounds" => Params { fee_in_bounds: false, ..d },
         "band-edge-relay-cover" => Params { band_edge: BandEdge::RelayCover, ..d },
         "pay-nearest-first" => Params { pay_rule: PayRule::NearestFirst, ..d },
         "redemption-relay-only-bound" => Params { redemption_bound: RedemptionBound::RelayOnly, ..d },
@@ -41,7 +42,7 @@ pub fn setting(name: &str) -> Option<Params> {
         "displacer-pays-trades-on" => Params { displacer_pays_trades: true, ..d },
         "displaced-bear-cover-fee" => Params { displacer_pays_cover_fee: false, ..d },
         "fee-on-crossed" => Params { fee_on_crossed: true, ..d },
-        "catch-up-at-maintenance" => Params { catch_up_trigger: CatchUpTrigger::Maintenance, ..d },
+        "catch-up-at-break-even" => Params { catch_up_trigger: CatchUpTrigger::BreakEven, ..d },
         "catch-up-joined-cover" => Params { catch_up_cover: CatchUpCover::Joined, ..d },
         "catch-up-off" => Params { catch_up_trigger: CatchUpTrigger::Off, ..d },
         "sides-quote-first" => Params { side_rule: SideRule::QuoteFirst, ..d },

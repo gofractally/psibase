@@ -62,9 +62,12 @@ pub enum PlanSearch {
 pub enum CatchUpTrigger {
     /// The break-even point: the last second at which the level's
     /// collateral still pays its part of a cover of all debt at once
-    /// (relay plus band as the reserve, taker fee included).
+    /// (relay plus band as the reserve, taker fee included). Kept as a
+    /// negative test: it leaves shortfalls.
     BreakEven,
-    /// The second it crosses the maintenance bound. It keeps the cushion.
+    /// The second it crosses the maintenance bound (the owner's decision,
+    /// note section 0a). It keeps the cushion. Break-even stays as the last
+    /// guard: a level past break-even is liquidated too.
     Maintenance,
     /// No virtual-time liquidation: interest for the whole gap, then one
     /// ordinary batch. Not a design option; kept so the test can show the
@@ -141,14 +144,16 @@ pub struct Params {
     /// Whether the bounds and the band's edge allow for the taker fee a
     /// cover pays: ratio * z^2 >= K * (1 + fee), and an order is in the band
     /// only if its price with the fee on top is within the worst ratio.
-    /// The note's bounds have no fee in them (false). The model's finding
-    /// is that S2 then fails by up to the fee; true is the repair it tried.
+    /// True by the owner's decision (note section 0a). False is the note as
+    /// first written, kept as a negative test: S2 then fails by up to the fee.
     pub fee_in_bounds: bool,
     /// Displacement (section 0): the positions an action puts below
     /// maintenance are charged spot as it stood, the causer pays the rest.
-    /// For a BORROW this is the owner's rule and not a switch. This switch
-    /// is the same rule for collateral withdrawals, cancels and any other
-    /// action of an account that is not a trade.
+    /// For a BORROW this is the owner's rule and not a switch. For a CANCEL
+    /// the owner decided it too (note section 0a): the cancel goes through
+    /// only if the maker can pay, else it is refused. This switch covers
+    /// cancels, collateral withdrawals and any other action that is not a
+    /// trade; false is kept as a negative test (review r3 B1 then pays).
     pub displacer_pays: bool,
     /// In a displacement the fee on the cover is part of what the displacer
     /// pays (the author's reading). False: the displaced bear it.
@@ -186,11 +191,11 @@ impl Default for Params {
             side_rule: SideRule::Crossed,
             plan_search: PlanSearch::All,
             fee_on_crossed: false,
-            catch_up_trigger: CatchUpTrigger::BreakEven,
+            catch_up_trigger: CatchUpTrigger::Maintenance,
             catch_up_cover: CatchUpCover::Separate,
             rate_after_covers: false,
             taker_fee_ppm: 1_000,
-            fee_in_bounds: false,
+            fee_in_bounds: true,
             displacer_pays: true,
             displacer_pays_cover_fee: true,
             displacer_pays_trades: false,

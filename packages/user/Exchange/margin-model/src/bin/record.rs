@@ -105,7 +105,7 @@ fn band() -> String {
     r.block(600);
     r.act(Action::Cancel { acct: DAVE, hold: QUOTE, tick });
     quiet(&mut r, 4, 600);
-    r.finish("band", "A large band order posted, then cancelled", "After dave's bid enters the band the maintenance line drops below the creation line; bob's borrow then leaves alice alive only by that bid; when dave cancels, alice is covered FIRST and the cover fills part of dave's own order at its own price, so he leaves partly in base.")
+    r.finish("band", "A large band order posted, then cancelled", "After dave's bid enters the band the maintenance line drops below the creation line; bob's borrow then leaves alice alive only by that bid; when dave cancels, alice is covered FIRST and the cover fills part of dave's own order at its own price, so he leaves partly in base; alice is charged only spot and dave pays the rest (had he not been able to, his cancel would have been refused).")
 }
 fn redemption() -> String {
     let mut r = market(Params::default());
