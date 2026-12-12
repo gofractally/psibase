@@ -67,6 +67,14 @@ export const useMiner = (plugin: MiningPlugin) => {
     /** One more at every change of session: what an answer says of the old one is not shown in the new. */
     const session = useRef(0);
     const gpu = useRef<GpuMiner | undefined>(undefined);
+    /**
+     * Whether the browser draws this page. False in the dock when another
+     * app is in front: the dock keeps this page's frame and does not
+     * display it, and `document.hidden` stays false in such a frame.
+     */
+    const drawn = useRef(true);
+    /** THE PAGE IS NOT SEEN: its tab is hidden, or its frame is not drawn. */
+    const unseen = () => document.hidden || !drawn.current;
 
     const update = useCallback((next: Found[]) => {
         foundRef.current = next;
@@ -258,7 +266,7 @@ export const useMiner = (plugin: MiningPlugin) => {
                         if (next.started && next.blockNum > 0 && !same) {
                             const job = give(next);
                             if (miner.current!.running) miner.current!.setJob(job);
-                            else if (wanted.current && (!document.hidden || settings.current.keepGoing)) run();
+                            else if (wanted.current && (!unseen() || settings.current.keepGoing)) run();
                         }
                     }
                     // The oldest first: they are the first whose window closes.
@@ -291,20 +299,20 @@ export const useMiner = (plugin: MiningPlugin) => {
         return () => clearInterval(timer);
     }, [plugin, phase, give, update, run]);
 
-    // HIDDEN: the miner stops as Stop stops it (every thread terminated, what a running batch finds dropped, no
+    // NOT SEEN (the tab hidden, or in the dock another app in front): the miner stops as Stop stops it (every thread terminated, what a running batch finds dropped, no
     // rate timer, the work not read), unless the person chose to keep going; and starts again, ON WORK READ ANEW,
     // when the page is seen.
     useEffect(() => {
         const seen = () => {
             if (!wanted.current) return;
-            if (document.hidden && !settings.current.keepGoing) {
+            if (unseen() && !settings.current.keepGoing) {
                 asked.current++;
                 line.current = [];
                 miner.current!.stop();
                 counted.current = [];
                 setRate(0);
                 setPhase("paused");
-            } else if (!document.hidden && !miner.current!.running) {
+            } else if (!unseen() && !miner.current!.running) {
                 const turn = ++asked.current;
                 setPhase("mining");
                 void (async () => {
@@ -322,7 +330,21 @@ export const useMiner = (plugin: MiningPlugin) => {
             }
         };
         document.addEventListener("visibilitychange", seen);
-        return () => document.removeEventListener("visibilitychange", seen);
+        // (The whole page is watched: at the top of a tab it is always drawn; in a frame, while the frame is displayed.)
+        const watch =
+            typeof IntersectionObserver === "undefined"
+                ? undefined
+                : new IntersectionObserver((entries) => {
+                      const now = entries[entries.length - 1]?.isIntersecting;
+                      if (now === undefined || now === drawn.current) return;
+                      drawn.current = now;
+                      seen();
+                  });
+        watch?.observe(document.documentElement);
+        return () => {
+            document.removeEventListener("visibilitychange", seen);
+            watch?.disconnect();
+        };
     }, [plugin, give, run]);
 
     // Another account, or nobody: everything stops, and what was found is the other account's.
