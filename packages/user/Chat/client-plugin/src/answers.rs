@@ -25,6 +25,15 @@ pub struct KeyRow {
     pub sign_key: Vec<u8>,
 }
 
+/// What the service says of an account name: whether the network has
+/// such an account, and its chat keys if it has set any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    pub account: String,
+    pub exists: bool,
+    pub keys: Option<KeyRow>,
+}
+
 /// A mail of the user's inbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailRow {
@@ -53,6 +62,12 @@ pub fn quoted(text: &str) -> String {
 pub fn keys_of(accounts: &[String]) -> String {
     let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
     format!("query {{ keysOf(accounts: [{}]) {{ account version encKey signKey }} }}", names.join(", "))
+}
+
+/// Whether up to [`MAX_KEYS`] names are accounts, and their key rows, in the order asked.
+pub fn accounts_of(accounts: &[String]) -> String {
+    let names: Vec<String> = accounts.iter().map(|account| quoted(account)).collect();
+    format!("query {{ accountsOf(accounts: [{}]) {{ account exists keys {{ account version encKey signKey }} }} }}", names.join(", "))
 }
 
 /// One page of `user`'s inbox, oldest first. `bodies`: with each mail's
@@ -124,6 +139,21 @@ pub fn read_keys(answer: &[u8]) -> Result<Vec<Option<KeyRow>>> {
     let data = data(answer)?;
     let rows = data["keysOf"].as_array().ok_or_else(|| Error::new("the chat service's answer: keysOf is not a list"))?;
     rows.iter().map(|row| if row.is_null() { Ok(None) } else { key_row(row).map(Some) }).collect()
+}
+
+/// The answer to [`accounts_of`].
+pub fn read_accounts(answer: &[u8]) -> Result<Vec<Known>> {
+    let data = data(answer)?;
+    let rows = data["accountsOf"].as_array().ok_or_else(|| Error::new("the chat service's answer: accountsOf is not a list"))?;
+    rows.iter()
+        .map(|row| {
+            Ok(Known {
+                account: text(row, "account")?,
+                exists: row["exists"].as_bool().ok_or_else(|| Error::new("the chat service's answer: exists is not yes or no"))?,
+                keys: if row["keys"].is_null() { None } else { Some(key_row(&row["keys"])?) },
+            })
+        })
+        .collect()
 }
 
 /// The answer to [`inbox`].

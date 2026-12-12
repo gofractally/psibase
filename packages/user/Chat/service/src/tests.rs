@@ -795,6 +795,47 @@ fn the_key_directory_is_public(chain: psibase::Chain) -> Outcome {
     Ok(())
 }
 
+/// WHO CAN BE WRITTEN TO: whether a name is an account at all (Accounts'
+/// word, asked by the query service), and its chat keys. The three cases a
+/// picker tells apart: no such account; an account that never opened Chat;
+/// one with keys.
+#[psibase::test_case(packages("Chat"))]
+fn an_account_is_known_to_exist_whether_or_not_it_has_chat_keys(chain: psibase::Chain) -> Outcome {
+    let [alice, _, _, mallory] = people(&chain)?;
+    for asker in [None, Some(mallory), Some(alice)] {
+        let data = answer(
+            &chain,
+            asker,
+            "query { ready: account(name: \"bob\") { account exists keys { account version encKey signKey } } unopened: account(name: \"mallory\") { account exists keys { version } } none: account(name: \"nobody\") { account exists keys { version } } }",
+        );
+        assert_eq!(data["ready"], serde_json::json!({"account": "bob", "exists": true, "keys": {"account": "bob", "version": 1, "encKey": psio::hex::to_hex_lower(&key(1)), "signKey": psio::hex::to_hex_lower(&key(11))}}));
+        assert_eq!(data["unopened"], serde_json::json!({"account": "mallory", "exists": true, "keys": null}));
+        assert_eq!(data["none"], serde_json::json!({"account": "nobody", "exists": false, "keys": null}));
+    }
+    // An account of the chain itself (a service) is an account like any other: it exists, and has no chat keys.
+    let data = answer(&chain, None, "query { accountsOf(accounts: [\"chat\", \"accounts\", \"alice\", \"nobody\", \"mallory\"]) { account exists keys { version } } }");
+    assert_eq!(
+        data["accountsOf"],
+        serde_json::json!([
+            {"account": "chat", "exists": true, "keys": null},
+            {"account": "accounts", "exists": true, "keys": null},
+            {"account": "alice", "exists": true, "keys": {"version": 1}},
+            {"account": "nobody", "exists": false, "keys": null},
+            {"account": "mallory", "exists": true, "keys": null},
+        ])
+    );
+    // The moment it sets keys it is ready; the moment an account is made it exists.
+    Wrapper::push_from(&chain, mallory).setKeys(0, key(7), key(8)).get()?;
+    chain.new_account(account!("nobody"))?;
+    let data = answer(&chain, None, "query { accountsOf(accounts: [\"mallory\", \"nobody\"]) { exists keys { version encKey } } }");
+    assert_eq!(data["accountsOf"], serde_json::json!([{"exists": true, "keys": {"version": 1, "encKey": psio::hex::to_hex_lower(&key(7))}}, {"exists": true, "keys": null}]));
+    let names = |count: usize| (0..count).map(|n| format!("\"x{}\"", (b'a' + (n % 26) as u8) as char)).collect::<Vec<_>>().join(", ");
+    assert_eq!(answer(&chain, None, &format!("query {{ accountsOf(accounts: [{}]) {{ exists }} }}", names(MAX_RECIPIENTS)))["accountsOf"].as_array().unwrap().len(), MAX_RECIPIENTS);
+    let reply = ask(&chain, None, &format!("query {{ accountsOf(accounts: [{}]) {{ exists }} }}", names(MAX_RECIPIENTS + 1)));
+    assert_eq!(reply["errors"][0]["message"], "at most 32 accounts", "{reply}");
+    Ok(())
+}
+
 #[psibase::test_case(packages("Chat"))]
 fn an_inbox_is_read_a_page_at_a_time_in_the_order_of_ids(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, _] = people(&chain)?;
@@ -1093,6 +1134,20 @@ fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(
     let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&many))).unwrap();
     assert_eq!(rows.iter().filter(|row| row.is_some()).count(), 1);
     assert_eq!(rows[7].as_ref().unwrap().account, "carol");
+
+    // Who exists, and who has keys: an account that never opened Chat, one that did, and a name nobody has.
+    let asked = ["bob".to_string(), "mallory".to_string(), "nobody".to_string(), "chat".to_string()];
+    let known = answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&asked))).unwrap();
+    assert_eq!(
+        known,
+        [
+            answers::Known { account: "bob".into(), exists: true, keys: Some(answers::KeyRow { account: "bob".into(), version: 2, enc_key: key(4), sign_key: key(14) }) },
+            answers::Known { account: "mallory".into(), exists: true, keys: None },
+            answers::Known { account: "nobody".into(), exists: false, keys: None },
+            answers::Known { account: "chat".into(), exists: true, keys: None },
+        ]
+    );
+    assert_eq!(answers::read_accounts(&plugin_asks(&chain, alice, &answers::accounts_of(&many))).unwrap().iter().filter(|known| known.exists).count(), 1);
 
     // 60 mails for bob, one of them too large for an event.
     let mut sent = Vec::new();
