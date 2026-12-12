@@ -149,7 +149,7 @@ namespace
                             .service = Nop::service,
                             .method  = "withId"_m,
                             .rawData = psio::to_pssz(std::tuple(std::uint32_t(i)))};
-         auto signedTrx = t.signTransaction(t.makeTransaction({action}, 60), signers);
+         auto signedTrx = t.signTransaction(t.makeTransaction({action}, 10), signers);
          bytes += signedTrx.transaction.size();
          for (const auto& proof : signedTrx.proofs)
             bytes += proof.size();
