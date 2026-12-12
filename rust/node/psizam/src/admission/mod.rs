@@ -16,20 +16,19 @@
 //! ```
 //! use psizam::admission::{admit, VmOptions};
 //!
-//! // (module (func (export "start") (param i64))
-//! //         (func (export "called") (param i64 i64)))
+//! // (module (func (export "called") (param i64 i64 i64 i32 i32)))
 //! let wasm = [
 //!     0, 97, 115, 109, 1, 0, 0, 0, // header
-//!     1, 10, 2, 96, 1, 126, 0, 96, 2, 126, 126, 0, // types
-//!     3, 3, 2, 0, 1, // functions
-//!     7, 18, 2, 5, 115, 116, 97, 114, 116, 0, 0, 6, 99, 97, 108, 108, 101, 100, 0, 1, // exports
-//!     10, 7, 2, 2, 0, 11, 2, 0, 11, // code
+//!     1, 9, 1, 96, 5, 126, 126, 126, 127, 127, 0, // types
+//!     3, 2, 1, 0, // functions
+//!     7, 10, 1, 6, 99, 97, 108, 108, 101, 100, 0, 0, // exports
+//!     10, 4, 1, 2, 0, 11, // code
 //! ];
 //! let admitted = admit(&wasm, &VmOptions::default()).unwrap();
-//! assert_eq!(admitted.entry_points.start, Some(0));
-//! assert_eq!(admitted.entry_points.called, Some(1));
+//! assert_eq!(admitted.entry_points.start, None);
+//! assert_eq!(admitted.entry_points.called, Some(0));
 //! // The stack cost of each function: its parameters' bytes plus 16.
-//! assert_eq!(admitted.costs, [24, 32]);
+//! assert_eq!(admitted.costs, [48]);
 //!
 //! let refusal = admit(&wasm[..wasm.len() - 1], &VmOptions::default()).unwrap_err();
 //! assert_eq!(refusal.reason, "truncated native WASM declaration");

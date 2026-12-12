@@ -157,25 +157,25 @@ fn an_interrupter_stops_its_own_store_and_no_other() {
 #[test]
 fn the_host_function_table_is_the_admission_table() {
     let imports = host_imports::<Double>().unwrap();
-    // (34 and 8, the two lists of the C++ node in its order: the chain's
-    // end with `sha256` and the three of index requests)
-    assert_eq!(imports.len(), 42);
-    assert_eq!(imports.iter().filter(|i| !i.local).count(), 34);
+    // (31 and 8, the two lists of `doc/consensus/host-api.json` in its
+    // order: the chain's end with `sha256` and the three of index requests)
+    assert_eq!(imports.len(), 39);
+    assert_eq!(imports.iter().filter(|i| !i.local).count(), 31);
     let names: Vec<&str> = imports.iter().map(|i| i.name).collect();
     assert_eq!(names[0], "getResult");
-    assert_eq!(names[21], "kvGetStorageUsage");
-    assert_eq!(names[29], "emitEvent");
-    assert_eq!(names[30], "sha256");
-    assert_eq!(names[33], "indexGasStated");
-    assert_eq!(names[34], "fileAppend");
-    assert_eq!(names[41], "eventsWait");
+    assert_eq!(names[18], "kvGetStorageUsage");
+    assert_eq!(names[26], "emitEvent");
+    assert_eq!(names[27], "sha256");
+    assert_eq!(names[30], "indexGasStated");
+    assert_eq!(names[31], "fileAppend");
+    assert_eq!(names[38], "eventsWait");
     let call = imports.iter().find(|i| i.name == "call").unwrap();
     assert_eq!(
         (call.params, call.results),
-        (&[0x7f, 0x7f, 0x7e][..], &[0x7f][..])
+        (&[0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0x7e, 0x7f, 0x7f][..], &[0x7e][..])
     );
     let file_read = imports.iter().find(|i| i.name == "fileRead").unwrap();
-    assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f]);
+    assert_eq!(file_read.params, &[0x7f, 0x7f, 0x7e, 0x7f, 0x7f]);
 }
 
 /// The compiled module lists every export the binary declares, in order
@@ -382,7 +382,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .unwrap();
     instance.init(1 << 20, 7).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 13, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[13, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().retval, 7u64.to_le_bytes());
 }
@@ -415,7 +415,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
     }
     for (index, instance) in instances.iter_mut().enumerate() {
         instance
-            .run(1 << 20, |i| i.enter(EntryPoint::Called, 13, 0))
+            .run(1 << 20, |i| i.enter(EntryPoint::Called, &[13, 0, 0, 0, 0]))
             .unwrap();
         assert_eq!(instance.host().retval, (index as u64 + 1).to_le_bytes());
     }
@@ -476,7 +476,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .unwrap();
     instance.init(1 << 20, 1).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 1, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().console, b"sixteen");
 }
@@ -538,7 +538,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         .unwrap();
     instance.init(1 << 20, 9).unwrap();
     instance
-        .run(1 << 20, |i| i.enter(EntryPoint::Called, 1, 0))
+        .run(1 << 20, |i| i.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]))
         .unwrap();
     assert_eq!(instance.host().console, b"hello");
     drop(instance);
@@ -635,48 +635,55 @@ impl Host for Typed {
 
     // Re-enters the calling instance with operation 4 (abortMessage): the
     // failure of the nested call is the failure of this one, unchanged.
-    fn call(cx: &mut HostContext<'_, Self>, _action: Span, _flags: u64) -> HostResult<u32> {
+    #[allow(clippy::too_many_arguments)]
+    fn call(
+        cx: &mut HostContext<'_, Self>,
+        _sender: u64,
+        _service: u64,
+        _method: u64,
+        _args: Span,
+        _flags: u64,
+        _dest: u32,
+        _dest_size: i32,
+    ) -> HostResult<i64> {
         cx.host_mut().depth += 1;
         cx.host_mut().deepest_in_wasm_call = psizam::engine::in_wasm_call();
         let stack = cx.stack_remaining();
-        cx.run(stack, |cx| cx.enter(EntryPoint::Called, 4, 0))?;
+        cx.run(stack, |cx| cx.enter(EntryPoint::Called, &[4, 0, 0, 0, 0]))?;
         Ok(0)
     }
 
     refuse! {
-        get_result(dest: Span, offset: u32) -> u32;
-        get_key(dest: Span) -> u32;
+        get_result(dest: u32, dest_size: i32, offset: u32) -> i64;
         write_console(text: Span) -> ();
         clock_time_get(id: u32, time: Ptr<u64>) -> i32;
         get_random(dest: Span) -> ();
         set_max_cpu_time(nanoseconds: u64) -> ();
-        get_current_action() -> u32;
         set_retval(data: Span) -> ();
         kv_open(db: u32, prefix: Span, mode: u32) -> u32;
         kv_open_at(handle: u32, prefix: Span, mode: u32) -> u32;
         kv_close(handle: u32) -> ();
         export_handles(data: Span) -> ();
-        import_handles() -> u32;
-        kv_put(handle: u32, key: Span, value: Span) -> ();
+        import_handles(dest: u32, dest_size: i32) -> i64;
+        kv_put(handle: u32, key: Span, value: Span, flags: u32) -> i64;
         kv_remove(handle: u32, key: Span) -> ();
-        kv_get(handle: u32, key: Span) -> u32;
-        kv_greater_equal(handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_less_than(handle: u32, key: Span, match_key_size: u32) -> u32;
-        kv_max(handle: u32, key: Span) -> u32;
-        kv_get_storage_usage() -> u32;
+        kv_remove_range(handle: u32, lower: Span, upper: Span, flags: u32, max_rows: u32) -> i64;
+        kv_get(handle: u32, key: Span, dest: u32, dest_size: i32, offset: u32) -> i64;
+        kv_scan(handle: u32, lower: Span, upper: Span, flags: u32, dest: u32, dest_size: i32, max_rows: u32, max_value: u32) -> i64;
+        kv_get_storage_usage(dest: u32, dest_size: i32) -> i64;
         checkout_subjective() -> ();
         commit_subjective() -> bool;
         abort_subjective() -> ();
         socket_open(args: Span) -> i32;
         socket_send(fd: i32, message: Span, flags: u32) -> i32;
         socket_set_flags(fd: i32, mask: u32, value: u32) -> i32;
-        read_file(path: Span) -> u32;
+        read_file(path: Span, dest: u32, dest_size: i32) -> i64;
         emit_event(kind: u32, event: Span) -> ();
         file_append(name: Span, data: Span) -> i32;
         file_commit(pending: Span, name: Span) -> i32;
         file_remove(name: Span, pending: u32) -> i32;
-        file_size(name: Span, pending: u32) -> u32;
-        file_read(name: Span, offset: u64, length: u32) -> u32;
+        file_size(name: Span, pending: u32) -> i64;
+        file_read(name: Span, offset: u64, dest: u32, dest_size: i32) -> i64;
         socket_subscribe(fd: i32, subscription: Span) -> i32;
         events_region(region: Span) -> u32;
         events_wait(region: Span, consumed: u32) -> u32;
@@ -707,7 +714,7 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     instance.init(1 << 20, 1).unwrap();
 
     // Directly: operation 4 aborts.
-    let error = instance.enter(EntryPoint::Called, 4, 0).unwrap_err();
+    let error = instance.enter(EntryPoint::Called, &[4, 0, 0, 0, 0]).unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -718,7 +725,7 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // Through a nested call: operation 9 calls `call`, which re-enters with
     // operation 4. Wasm, host, wasm, host; the same error comes out.
-    let error = instance.enter(EntryPoint::Called, 9, 1).unwrap_err();
+    let error = instance.enter(EntryPoint::Called, &[9, 1, 0, 0, 0]).unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -730,7 +737,7 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
     assert!(instance.host().deepest_in_wasm_call);
 
     // Another type, from a function that only fails.
-    let error = instance.enter(EntryPoint::Called, 1, 0).unwrap_err();
+    let error = instance.enter(EntryPoint::Called, &[1, 0, 0, 0, 0]).unwrap_err();
     let CallError::Host(host) = error else {
         panic!("not a host error: {error:?}");
     };
@@ -738,7 +745,7 @@ fn a_host_error_arrives_with_its_type_through_nested_calls() {
 
     // A trap below a host function is still a trap at the top: operation 19
     // is `unreachable`; nothing wraps it.
-    let error = instance.enter(EntryPoint::Called, 19, 0).unwrap_err();
+    let error = instance.enter(EntryPoint::Called, &[19, 0, 0, 0, 0]).unwrap_err();
     assert_eq!(error.trap_kind(), Some(TrapKind::Unreachable));
     assert!(!psizam::engine::in_wasm_call());
 }

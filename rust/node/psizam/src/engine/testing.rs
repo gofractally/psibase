@@ -16,26 +16,29 @@
 //! | `writeConsole(s)` | appends `s` to the console |
 //! | `abortMessage(s)` | fails with the message `s` |
 //! | `setRetval(d)` | the return value becomes `d` |
-//! | `getResult(dest, off)` | copies the result from `off` into `dest` (as much as fits); returns the result's size |
-//! | `getKey(dest)` | the same for the key (always empty) |
-//! | `getCurrentAction()` | the result becomes the action; returns its size |
+//! | `getResult(dest, destSize, off)` | delivers the result from `off`; returns the result's size |
 //! | `clockTimeGet(id, p)` | writes `0x0123456789abcdef + id` to `*p`; returns 0 |
 //! | `getRandom(dest)` | fills `dest` with `7 * i + 1` |
 //! | `setMaxCpuTime(ns)` | remembers `ns` |
-//! | `kvPut`, `kvGet`, `kvRemove` | one ordered map, whatever the handle; `kvGet` makes the value the result and returns its size, or -1 |
-//! | `call(action, flags)` | see below |
+//! | `kvPut`, `kvGet`, `kvRemove` | one ordered map, whatever the handle; `kvPut` returns the old size or -1 and obeys its flags; `kvGet` delivers the value and returns its size, or -1 |
+//! | `call(target, a, b, args, flags, dest, destSize)` | see below |
 //! | anything else | fails with "`name`: not implemented by the test double" |
+//!
+//! An answer goes to the caller by the destination rule of the host API
+//! (`deliver`): into `(dest, destSize)`, or with `destSize <= 0` through the
+//! calling instance's `psibase_alloc`, charged 4,096 bytes of stack; while
+//! that export runs every host call but `abortMessage` fails.
 //!
 //! `call`: the node's rule for the stack (`NativeFunctions::call`): with less
 //! than 4,096 bytes remaining it fails with "stack overflow"; the callee
-//! starts with the remainder minus 4,096. The action is 24 bytes or more:
-//! byte 0 says whom to call, bytes 8..16 and 16..24 are the two arguments of
-//! `called`. Target 0 is the calling instance itself, re-entered while its
-//! call is suspended in the host function. Target 1 is a second instance of
-//! the same module in a store of its own, created and initialized
-//! (`start(2)`) at the first such call; it has no peer of its own. Afterwards
-//! the callee's return value is the caller's result, and its size is
-//! returned.
+//! starts with the remainder minus 4,096. The first number says whom to
+//! call, the next two are the first two arguments of `called` (the others
+//! are zero; `args` is only checked to be in memory). Target 0 is the
+//! calling instance itself, re-entered while its call is suspended in the
+//! host function. Target 1 is a second instance of the same module in a
+//! store of its own, created and initialized (`start(2)`) at the first such
+//! call; it has no peer of its own. Afterwards the callee's return value is
+//! the caller's result, delivered to the caller, and its size is returned.
 
 use crate::engine::{
     classify, host_imports, CallError, EngineOptions, EntryPoint, FloatProfile, Host, HostContext,
@@ -60,6 +63,9 @@ pub struct Double {
     pub max_cpu_time: u64,
     /// How many times `call` got as far as calling.
     pub calls: u32,
+    /// The instance's `psibase_alloc` is running for a host call's answer:
+    /// any host call it makes but `abortMessage` fails, as on the node.
+    pub in_alloc: bool,
     pub peer: Option<Box<Instance<Double>>>,
     pub peer_factory: Option<PeerFactory>,
 }
@@ -96,7 +102,10 @@ fn deliver(
     if count == 0 {
         return Ok((full as i64) << 32);
     }
-    let ptr = match cx.alloc(count as u32) {
+    cx.host_mut().in_alloc = true;
+    let made = cx.alloc(count as u32);
+    cx.host_mut().in_alloc = false;
+    let ptr = match made {
         Ok(Some(ptr)) => ptr,
         Ok(None) => return Err(HostError::msg("stack overflow")),
         Err(error) => return Err(HostError::msg(format!("psibase_alloc: {error}"))),
@@ -115,6 +124,13 @@ macro_rules! unimplemented_host_functions {
 }
 
 impl Host for Double {
+    fn enter(cx: &mut HostContext<'_, Self>, name: &'static str) -> HostResult<()> {
+        if cx.host().in_alloc && name != "abortMessage" {
+            return Err(HostError::msg(format!("{name} was called while psibase_alloc runs")));
+        }
+        Ok(())
+    }
+
     fn get_result(cx: &mut HostContext<'_, Self>, dest: u32, dest_size: i32, offset: u32) -> HostResult<i64> {
         let result = cx.host().result.clone();
         let from = (offset as usize).min(result.len());
