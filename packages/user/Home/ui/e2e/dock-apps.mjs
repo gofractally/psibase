@@ -10,7 +10,12 @@
 //   acts      one real action of the app works in the frame (APPS below; "-" where none is written yet);
 //   header    the page draws no bar of its own (DOCK-APPS.md, section 10: "No header");
 //   scheme    the page's ground follows the person's appearance, dark and light (section 10);
-//   quiet     the browser said nothing of framing, storage or a handler that threw.
+//   quiet     the browser said nothing of framing, storage or a handler that threw;
+//   store     where the page's document came from. A site kept in Files (the `ipfs` service) is answered with a
+//             `Psibase-Site-Version` header, the content id of the folder served; the old store (`sites`) sends none.
+//             Said for every app; REQUIRED of the apps whose sites were moved to Files (FROM_FILES below), and of
+//             their client plugin too (`/client/client-plugin.wasm` must be a file of the same folder: a light
+//             client proves an app's files from the file store's event).
 //
 //   node dock-apps.mjs <port> [app ...]        no names: every app of APPS
 //
@@ -231,6 +236,10 @@ const APPS = {
     },
 };
 
+/** The apps whose site must be served from Files, and those of them whose client plugin is `/client/client-plugin.wasm` there. */
+const FROM_FILES = new Set(["bridge", "relay", "mining", "escrow"]);
+const PLUGIN_IN_FOLDER = new Set(["bridge", "relay", "mining"]);
+
 // ---------------------------------------------------------------------
 // A person: one browser profile, a virtual passkey device, and everything the page and its frames said.
 
@@ -244,6 +253,11 @@ page.on("response", (r) => {
     if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`);
 });
 page.on("requestfailed", (r) => log.push(`[failed] ${r.url().slice(0, 160)} ${r.failure()?.errorText}`));
+/** For each host, the `Psibase-Site-Version` of the last document it answered a frame with ("" where it sent none). */
+const siteVersion = new Map();
+page.on("response", (r) => {
+    if (r.request().resourceType() === "document" && r.status() === 200) siteVersion.set(new URL(r.url()).host, r.headers()["psibase-site-version"] ?? "");
+});
 const tops = [];
 page.on("framenavigated", (f) => {
     if (f === page.mainFrame()) tops.push(f.url());
@@ -386,7 +400,7 @@ console.log(`signed up as ${who} at ${originOf("home")}`);
 const table = [];
 for (const app of names) {
     const spec = APPS[app] ?? { shows: /\S/ };
-    const row = { app, listed: "-", opens: "-", shows: "-", acts: "-", header: "-", scheme: "-", quiet: "-", first: "" };
+    const row = { app, listed: "-", opens: "-", shows: "-", acts: "-", header: "-", scheme: "-", quiet: "-", store: "-", first: "" };
     const fail = (column, why) => {
         row[column] = `NO: ${why}`;
         row.first ||= `${column}: ${why}`;
@@ -478,6 +492,18 @@ for (const app of names) {
         else if (dark < 0.4 && light > 0.6) row.scheme = "follows";
         else fail("scheme", `does not follow (ground ${dark.toFixed(2)} in dark, ${light.toFixed(2)} in light)`);
     }
+    // Where the page came from.
+    const version = siteVersion.get(`${app}.${root}`);
+    if (version) row.store = `Files (Psibase-Site-Version ${version})`;
+    else if (FROM_FILES.has(app)) fail("store", version === undefined ? "no document of its host was answered" : "its document carries no Psibase-Site-Version: it is not served from Files");
+    else row.store = version === undefined ? "-" : "not Files (no Psibase-Site-Version)";
+    if (version && PLUGIN_IN_FOLDER.has(app)) {
+        const plugin = await context.request.get(`${originOf(app)}/client/client-plugin.wasm`).catch((e) => ({ status: () => 0, headers: () => ({}), failed: String(e) }));
+        const from = plugin.headers()["psibase-site-version"];
+        if (plugin.status() !== 200) fail("store", `/client/client-plugin.wasm is answered ${plugin.status()}${plugin.failed ? ` (${plugin.failed.slice(0, 120)})` : ""}`);
+        else if (from !== version) fail("store", `/client/client-plugin.wasm is not a file of the folder the page came from (Psibase-Site-Version ${from ?? "none"}, the page's ${version})`);
+        else row.store += "; its client plugin is a file of the same folder";
+    }
     await page.screenshot({ path: `${shots}/${label}-${app}.png` }).catch(() => {});
     const said = [...new Set(log.filter((l) => NOISE.test(l)).map((l) => l.slice(0, 240)))];
     if (said.length) fail("quiet", said[0]);
@@ -485,7 +511,7 @@ for (const app of names) {
     row.said = said.slice(0, 4);
     table.push(row);
     console.log(`${row.first ? "FAIL" : "PASS"} ${app}${row.first ? `: ${row.first}` : ""}   (${Math.round((Date.now() - began) / 1000)} s)`);
-    for (const column of ["listed", "opens", "shows", "acts", "header", "scheme", "quiet"]) console.log(`     ${column.padEnd(7)} ${row[column]}`);
+    for (const column of ["listed", "opens", "shows", "acts", "header", "scheme", "quiet", "store"]) console.log(`     ${column.padEnd(7)} ${row[column]}`);
 }
 
 const failed = table.filter((r) => r.first);
