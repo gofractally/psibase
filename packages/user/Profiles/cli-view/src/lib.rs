@@ -16,6 +16,9 @@ use std::cell::RefCell;
 struct Book {
     screen: Option<Screen>,
     mine: Option<api::Profile>,
+    /// The user's preferred provider (a node's origin); empty: none named.
+    /// Shown here; it is changed on Profiles' page.
+    provider: String,
     granted: Vec<api::Granted>,
     more: bool,
     selected: usize,
@@ -117,6 +120,7 @@ fn redraw() {
                     lines.push(Line::from(format!("  Account        {}", mine.account)));
                     lines.push(Line::from(format!("  Display name   {}", or(&mine.display_name))));
                     lines.push(Line::from(format!("  About you      {}", or(&mine.bio))));
+                    lines.push(Line::from(format!("  Provider       {}", or(&b.provider))));
                 }
             }
             lines.push(Line::from(""));
@@ -180,11 +184,13 @@ async fn load() -> Result<()> {
     watcher
         .run(|| async {
             let mine = plugin().my_profile().await?;
+            let provider = plugin().provider(mine.account.clone()).await?;
             let granted = plugin().permissions(Page::first(20)).await?;
             let waiting = plugin().requests(Page::first(20)).await?;
             with(|b| {
                 b.waiting = waiting.edges.into_iter().map(|e| e.node).collect();
                 b.mine = Some(mine);
+                b.provider = provider;
                 b.more = granted.page_info.has_next_page;
                 b.granted = granted.edges.into_iter().map(|e| e.node).collect();
                 b.selected = b.selected.min(b.granted.len().saturating_sub(1));
