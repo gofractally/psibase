@@ -56,7 +56,7 @@ fn push(m: &mut Market, who: Acct, amount: u64) -> u64 {
 fn pushing_the_price_before_the_moment_and_back_after() {
     let mut out = String::from("AT THE DAILY MOMENT. Relay 100,000,000 / 100,000,000; the redeemer has asked for 50,000,000 shares, so 5,000,000 leave at the moment; the lp (49,999,000 shares) stays. Differences against the same day without the manoeuvre, at 1 quote per base.\n\n1. A push one second before the moment (41,500,000 quote sold: spot 1.0 to 2.0), sold back right after it.\n  | who pushes | pusher | redeemer | the lp who stays | fees to relay equity |\n  |---|---|---|---|---|\n");
     let scene = |pusher: Option<Acct>, dir: usize| -> (Market, [i128; 4]) {
-        let mut m = market(Params::default());
+        let mut m = market(Params::daily());
         run(&mut m, Action::RequestRedeem { acct: RED, shares: 50_000_000 });
         run(&mut m, Action::NewBlock { dt: DAY - 1 });
         let mut got = 0;
@@ -98,7 +98,7 @@ fn pushing_the_price_before_the_moment_and_back_after() {
     // 2. A deposit that nets at a pushed share value.
     out.push_str("\n2. A depositor nets 5,000,000 pending shares: at the true price, and after pushing spot to 2.0 first (sold back after).\n  | case | depositor | redeemer | lp | fees |\n  |---|---|---|---|---|\n");
     let dep = |pushed: bool| -> [i128; 4] {
-        let mut m = market(Params::default());
+        let mut m = market(Params::daily());
         run(&mut m, Action::RequestRedeem { acct: RED, shares: 50_000_000 });
         run(&mut m, Action::NewBlock { dt: 3600 });
         let got = if pushed { push(&mut m, MAL, 41_500_000) } else { 0 };
@@ -110,7 +110,7 @@ fn pushing_the_price_before_the_moment_and_back_after() {
         [worth(&m, LP), worth(&m, RED), worth(&m, MAL), ((m.fees[0] + m.fees[1]) >> FP) as i128]
     };
     let none = {
-        let mut m = market(Params::default());
+        let mut m = market(Params::daily());
         run(&mut m, Action::RequestRedeem { acct: RED, shares: 50_000_000 });
         [worth(&m, LP), worth(&m, RED), worth(&m, MAL), 0]
     };
@@ -134,7 +134,7 @@ fn pushing_the_price_before_the_moment_and_back_after() {
         run(&mut m, Action::Poke { acct: ANN });
         let mo = m.events.iter().find_map(|e| if let Event::RedeemMoment { limit, left, .. } = e { Some((*limit, *left)) } else { None }).unwrap();
         writeln!(out, "  Without netting (the depositor chose not to net): the day's limit rises from 5,000,000 to {} shares; the redeemer is paid {} shares' worth where it would have had 5,000,000; mallory {}; worth: redeemer {:+}, mallory {:+}. The redeemer's exit is SLOWED by the fake demand and the added equity leaves again over the next days.", mo.0, m.rq_view(RED).1[0], m.rq_view(MAL).1[0], worth(&m, RED) - w_red, worth(&m, MAL) - w_mal).unwrap();
-        let mut m = market(Params::default());
+        let mut m = market(Params::daily());
         run(&mut m, Action::RequestRedeem { acct: RED, shares: 50_000_000 });
         run(&mut m, Action::NewBlock { dt: DAY - 1 });
         run(&mut m, Action::AddEquity { acct: MAL, shares: 20_000_000 });
@@ -146,7 +146,7 @@ fn pushing_the_price_before_the_moment_and_back_after() {
 
     // 4. Fake demand.
     out.push_str("\n4. Fake demand: ann wants 2,000,000 shares out (2% of the pool: alone she is paid whole at the next moment). Mallory holds 50,000,000 shares and asks for all of them at the same time.\n  | setting | mallory | ann paid after 1 day | 7 days | 14 days | days until ann is paid whole | what mallory has had to take out by then |\n  |---|---|---|---|---|---|---|\n");
-    for (name, plan, back) in [("default", "asks, withdraws the day after", true), ("default", "asks and stays in the queue", false), ("redeem-no-cancel", "asks (cannot withdraw)", false), ("redeem-cutoff-24h", "asks a second before each moment, withdraws after it", true)] {
+    for (name, plan, back) in [("redemption-daily-moment", "asks, withdraws the day after", true), ("redemption-daily-moment", "asks and stays in the queue", false), ("redeem-no-cancel", "asks (cannot withdraw)", false), ("redeem-cutoff-24h", "asks a second before each moment, withdraws after it", true)] {
         let mut m = Market::genesis(setting(name).unwrap(), &["lp", "redeemer", "mallory", "ann"], &[[10_000_000_000; 2]; 4], LP, 100_000_000, 100_000_000);
         run(&mut m, Action::TransferShares { acct: LP, to: MAL, shares: 50_000_000 });
         run(&mut m, Action::TransferShares { acct: LP, to: ANN, shares: 2_000_000 });
@@ -188,7 +188,7 @@ fn pushing_the_price_before_the_moment_and_back_after() {
 #[test]
 fn a_cover_at_the_known_moment_and_who_takes_its_slippage() {
     let mut out = String::from("COVERS AT THE KNOWN MOMENT. Relay 100,000,000 / 100,000,000, no orders. Alice owes 20,000,000 quote at the lowest admitted level; the LP has asked for everything, so the relay shrinks 5% a day and the bound rises under her.\n");
-    let p = Params::default();
+    let p = Params::daily();
     let mut m = Market::genesis(p, &["lp", "alice", "mallory", "arb"], &[[10_000_000_000; 2]; 4], LP, 100_000_000, 100_000_000);
     let mut level = m.min_creation_level(QUOTE).unwrap();
     while m.clone().apply(&Action::Borrow { acct: 1, debt: QUOTE, amount: 20_000_000, level }).is_err() {

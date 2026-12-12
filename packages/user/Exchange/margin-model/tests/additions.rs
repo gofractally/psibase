@@ -87,7 +87,7 @@ fn the_one_dollar_order_which_rule_refuses_it_and_the_variant() {
     ] {
         writeln!(text, "  {name}:").unwrap();
         for size in [100u64, 1_000, 10_000, 100_000] {
-            let p = Params { partial_cover: true, partial_small_fills: small, min_order: 1, min_borrow: 1, tick_den: den, ticks: 7 * den as i32, ratio_stride: stride, ..Params::default() };
+            let p = Params { partial_cover: true, partial_small_fills: small, min_order: 1, min_borrow: 1, tick_den: den, ticks: 7 * den as i32, ratio_stride: stride, ..Params::daily() };
             let mut m = market(p, 1_000_000);
             let mut level = m.min_creation_level(QUOTE).unwrap();
             while m.clone().apply(&Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level }).is_err() {
@@ -185,7 +185,7 @@ fn c3_sized(p: Params, split: bool, arb: ArbAt, next_block: bool, push: u64) -> 
 #[test]
 fn c3_with_an_arbitrageur_and_with_the_directional_fee() {
     let mut text = String::new();
-    let base = |fee: u64| Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, ..Params::default() };
+    let base = |fee: u64| Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, ..Params::daily() };
     writeln!(text, "  (a) an arbitrageur at an outside price of 1 (the opening price), no cost of its own, who trades until nothing more gains; flat fee. Mallory, alice and the arbitrageur at 1 quote per base; 'charged' = base taken from alice for her 100,000 of debt.").unwrap();
     for fee in [0u64, 1_000] {
         for (split, name) in [(false, "one order with a limit"), (true, "split: no limit to the edge, then 10,000 with a limit")] {
@@ -277,7 +277,7 @@ fn hold_and_cross(p: Params, hold: u64, arb: bool) -> (i64, i64, i64, u64, bool,
 #[test]
 fn the_reference_price_as_a_moving_average() {
     let mut text = String::new();
-    let base = |r: RefPrice| Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ref_price: r, ..Params::default() };
+    let base = |r: RefPrice| Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ref_price: r, ..Params::daily() };
     let refs = [("spot at the level (default)", RefPrice::Spot), ("(i) the displaced pay the average", RefPrice::AveragePays), ("(ii) the order stops until the average is there", RefPrice::AverageStops)];
     writeln!(text, "  C3 within one block (fee 0; the average's window is 600 s and it stands at the opening price):").unwrap();
     for (name, r) in refs {
@@ -337,7 +337,7 @@ fn the_reference_average_under_a_real_fall() {
     for path in [Path::JumpHold { size: -15 }, Path::Trend { total: -25 }] {
         writeln!(text, "  {}", path.name()).unwrap();
         for (name, r) in [("spot (default)", RefPrice::Spot), ("(i) average pays", RefPrice::AveragePays), ("(ii) average stops", RefPrice::AverageStops)] {
-            let mut m = with_longs(Params { ref_price: r, ..Params::default() });
+            let mut m = with_longs(Params { ref_price: r, ..Params::daily() });
             let open = ((m.res[1] as u128) << 32) / m.res[0] as u128;
             let offs = path.offsets(n);
             let tk = Takers { chance_pct: 50, lo_ppm: 100, hi_ppm: 1000, outside_cost_ppm: None, seed: 11 };

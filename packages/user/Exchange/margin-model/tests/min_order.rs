@@ -31,7 +31,7 @@ fn say(order: u32, text: String) {
     std::fs::write(dir.join("min-order.txt"), o.iter().map(|(_, t)| format!("{t}\n")).collect::<String>()).unwrap();
 }
 fn with_min(min: u64, fuel: u64) -> Params {
-    Params { min_order: min, min_borrow: min, min_trade: min, fuel, ..Params::default() }
+    Params { min_order: min, min_borrow: min, min_trade: min, fuel, ..Params::daily() }
 }
 fn market(p: Params, pool: u64) -> Market {
     let start = pool.saturating_mul(100).min(1 << 39);
@@ -125,7 +125,7 @@ fn the_smallest_order_that_goes_through_at_the_edge() {
         for debt_pct in [1u64, 5, 10] {
             let debt = pool / 100 * debt_pct;
             let edge = |small: bool| -> Market {
-                let p = Params { partial_cover: true, partial_small_fills: small, min_order: 1, min_borrow: 1, ..Params::default() };
+                let p = Params { partial_cover: true, partial_small_fills: small, min_order: 1, min_borrow: 1, ..Params::daily() };
                 let mut m = market(p, pool);
                 let level = lowest(&m, ALICE, debt);
                 run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: debt, level });
@@ -160,7 +160,7 @@ fn the_smallest_order_that_goes_through_at_the_edge() {
 #[test]
 fn repeated_tiny_covers_by_interest() {
     let mut text = String::new();
-    let d = Params::default();
+    let d = Params::daily();
     for min in [0u64, 100, 10_000, 100_000, 1_000_000] {
         let p = Params { partial_cover: true, rate_initial: d.rate_ceiling, rate_floor: d.rate_ceiling, min_order: 1, min_borrow: 1, min_trade: min, ..d.clone() };
         let mut m = market(p, 1_000_000);

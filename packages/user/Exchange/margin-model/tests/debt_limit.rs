@@ -63,7 +63,7 @@ fn most(p: &Params, level: i32) -> (u64, &'static str) {
 #[test]
 fn borrowing_capacity_against_the_creation_bound() {
     let mut out = String::from("BORROWING CAPACITY: the most quote one borrower is admitted on a relay of 100,000,000 / 100,000,000, at a given collateral ratio (base per quote of debt), by the creation bound alone and under each debt limit. In brackets what refuses the next atom.\n  | collateral ratio | creation bound alone | f = 0.1 | f = 0.25 | f = 0.5 | f = 1 | f = 2 |\n  |---|---|---|---|---|---|---|\n");
-    let none = Params { debt_limit_ppm: 0, ..Params::default() };
+    let none = Params { debt_limit_ppm: 0, ..Params::daily() };
     let m = market(none.clone());
     let mut binds: Vec<String> = vec![];
     for level in [24, 42, 70, 112, 162, 232, 464, 700] {
@@ -71,7 +71,7 @@ fn borrowing_capacity_against_the_creation_bound() {
         let (c, _) = most(&none, level);
         let mut line = format!("  | {ratio:.2} | {c} ({:.1}% of the reserve) |", c as f64 / 1e6);
         for f in SWEEP {
-            let (a, why) = most(&Params { debt_limit_ppm: f, ..Params::default() }, level);
+            let (a, why) = most(&Params { debt_limit_ppm: f, ..Params::daily() }, level);
             write!(line, " {a} ({}) |", if why.contains("limit") { "limit" } else { "creation" }).unwrap();
             if why.contains("limit") && !binds.iter().any(|b| b.starts_with(&format!("f = {}:", f_of(f)))) {
                 binds.push(format!("f = {}: from ratio {ratio:.2} up ({:.0}% of capacity lost there)", f_of(f), (1.0 - a as f64 / c as f64) * 100.0));
@@ -109,7 +109,7 @@ fn with_debt(p: Params, share_ppm: u64, ups: [i32; 3]) -> Market {
 fn a_price_move_used_to_pass_the_limit() {
     let mut out = String::from("A PRICE MOVE ALONE AGAINST THE LIMIT. Relay 100,000,000 / 100,000,000; three longs owe 96% of the limit between them, 30, 45 and 60 ratio levels above the lowest admitted, so that the limit is passed before any maintenance bound. Mallory sells base for quote: the relay's quote reserve falls under debt / f. Then she sells the quote back. Values at 1 quote per base.\n  | f | form | how | mallory | the borrowers | covered because of the limit | rate after |\n  |---|---|---|---|---|---|---|\n");
     for f in [100_000u64, 250_000, 500_000] {
-        for (name, form) in [("default", "the rate only"), ("limit-cover", "cover down at the time step"), ("limit-cover-trade-displaces", "cover down, the trade is the displacer")] {
+        for (name, form) in [("redemption-daily-moment", "the rate only"), ("limit-cover", "cover down at the time step"), ("limit-cover-trade-displaces", "cover down, the trade is the displacer")] {
             for held in [false, true] {
                 let mut m = with_debt(Params { debt_limit_ppm: f, ..setting(name).unwrap() }, 960_000, [30, 45, 60]);
                 run(&mut m, Action::NewBlock { dt: 60 });
@@ -158,7 +158,7 @@ fn how_long_and_how_far_debt_stays_above_the_limit() {
     for f in SWEEP {
         for event in ["redemption day", "price move"] {
             for no_ceiling in [false, true] {
-                let p = Params { debt_limit_ppm: f, limit_rate_no_ceiling: no_ceiling, ..Params::default() };
+                let p = Params { debt_limit_ppm: f, limit_rate_no_ceiling: no_ceiling, ..Params::daily() };
                 let mut m = with_debt(p, 960_000, [30, 45, 60]);
                 if event == "redemption day" {
                     run(&mut m, Action::RequestRedeem { acct: LP, shares: 5_000_000 });
@@ -205,8 +205,8 @@ fn how_long_and_how_far_debt_stays_above_the_limit() {
 #[test]
 fn who_can_use_the_rate_at_the_limit() {
     let mut out = String::from("WHO CAN USE IT. f = 0.1, where the limit sits under the rate's target utilisation (10.6%), so that the limit and nothing else moves the rate. Relay 100,000,000 / 100,000,000, no orders (all interest goes to relay equity); three longs owe 9,600,000 between them. 30 days, one action a day.\n  | what the LP does | cancel | highest rate in the 30 days | interest paid by the borrowers (= relay equity's income) | the LP took out | covered |\n  |---|---|---|---|---|---|\n");
-    let p = Params { debt_limit_ppm: 100_000, ..Params::default() };
-    for (what, name) in [("nothing", "default"), ("asks for 5% once", "default"), ("asks for everything, withdraws the request after the first moment", "default"), ("asks for everything (it cannot withdraw)", "redeem-no-cancel")] {
+    let p = Params { debt_limit_ppm: 100_000, ..Params::daily() };
+    for (what, name) in [("nothing", "redemption-daily-moment"), ("asks for 5% once", "redemption-daily-moment"), ("asks for everything, withdraws the request after the first moment", "redemption-daily-moment"), ("asks for everything (it cannot withdraw)", "redeem-no-cancel")] {
         let mut m = with_debt(Params { debt_limit_ppm: 100_000, ..setting(name).unwrap() }, 960_000, [8, 20, 60]);
         let all = m.eq[LP];
         match what {
@@ -226,7 +226,7 @@ fn who_can_use_the_rate_at_the_limit() {
             }
         }
         let out_shares = 100_000_000 - m.eq_total;
-        writeln!(out, "  | {what} | {} | {:.1}% | {} | {out_shares} shares | {covered} |", if name == "default" { "allowed" } else { "not allowed" }, apr(top), m.debt[QUOTE].cum_charged >> FP).unwrap();
+        writeln!(out, "  | {what} | {} | {:.1}% | {} | {out_shares} shares | {covered} |", if name == "redemption-daily-moment" { "allowed" } else { "not allowed" }, apr(top), m.debt[QUOTE].cum_charged >> FP).unwrap();
     }
     // The borrower held at the limit by others.
     {
@@ -259,7 +259,7 @@ fn who_can_use_the_rate_at_the_limit() {
 fn random_runs_for_each_limit() {
     let mut out = String::from("RANDOM RUNS FOR EACH DEBT LIMIT: 10 seeds of 3000 actions each, S1 to S4 after every action.\n  | f | form | S1-S4 | borrows refused at the limit | applied actions ending at or above a limit | levels covered because of the limit alone | their debt | all debt covered | cancels refused (maker cannot pay) |\n  |---|---|---|---|---|---|---|---|---|\n");
     for f in SWEEP {
-        for (name, form) in [("default", "the rate only"), ("limit-cover", "cover down"), ("limit-cover-trade-displaces", "cover down, trades displace"), ("limit-cuts-redemption", "redemption cut back")] {
+        for (name, form) in [("redemption-daily-moment", "the rate only"), ("limit-cover", "cover down"), ("limit-cover-trade-displaces", "cover down, trades displace"), ("limit-cuts-redemption", "redemption cut back")] {
             let p = Params { debt_limit_ppm: f, ..setting(name).unwrap() };
             let (mut refs, mut at, mut applied, mut lc, mut ld, mut cd, mut cancels) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             let mut bad: Vec<&'static str> = vec![];

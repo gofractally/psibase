@@ -13,7 +13,7 @@ fn market(p: Params) -> Market {
     Market::genesis(p, &["lp", "alice", "bob", "dave"], &[[100_000_000; 2]; 4], LP, 1_000_000, 1_000_000)
 }
 fn free() -> Params {
-    Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::default() }
+    Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::daily() }
 }
 fn ok(m: &mut Market, a: Action) {
     let f = apply_checked(m, &a, Depth::Plain);
@@ -82,7 +82,7 @@ fn the_batch_is_priced_before_the_trade() {
 /// fill the cancelling order at its own price.
 #[test]
 fn b3_a_cancel_comes_after_the_cover_it_causes() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     let level = lowest(&m, ALICE, QUOTE, 80_000);
     ok(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 80_000, level });
     let tick = m.spot_tick() - 1;

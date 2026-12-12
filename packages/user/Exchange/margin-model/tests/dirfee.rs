@@ -30,7 +30,7 @@ fn say(order: u32, text: String) {
     std::fs::write(dir.join("dfee-mechanics.txt"), o.iter().map(|(_, t)| format!("{t}\n")).collect::<String>()).unwrap();
 }
 fn params(mode: FeeMode) -> Params {
-    Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::default() }
+    Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::daily() }
 }
 fn market(p: Params, pool: u64) -> Market {
     Market::genesis(p, &["lp", "alice", "bob", "carol"], &[[START; 2]; 4], LP, pool, pool)

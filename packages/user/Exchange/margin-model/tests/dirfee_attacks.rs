@@ -32,8 +32,8 @@ fn say(order: u32, text: String) {
     std::fs::write(dir.join("dfee-attacks.txt"), o.iter().map(|(_, t)| format!("{t}\n")).collect::<String>()).unwrap();
 }
 fn modes() -> [(&'static str, Params); 3] {
-    let d = |mode| Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::default() };
-    [("flat", Params::default()), ("A", d(FeeMode::A)), ("B", d(FeeMode::B))]
+    let d = |mode| Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::daily() };
+    [("flat", Params::daily()), ("A", d(FeeMode::A)), ("B", d(FeeMode::B))]
 }
 fn market(p: Params) -> Market {
     Market::genesis(p, &["lp", "mallory", "vic", "carol"], &[[START; 2]; 4], LP, POOL, POOL)

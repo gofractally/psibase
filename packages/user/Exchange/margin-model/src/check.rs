@@ -101,7 +101,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         due[0] += d[0] as u128;
         due[1] += d[1] as u128;
     }
-    if shares > m.rq.shares as u128 || due[0] > m.rq.held[0] as u128 || due[1] > m.rq.held[1] as u128 || (m.rq.shares > 0) != (m.rq.units > 0) {
+    if shares > m.rq.shares as u128 || due[0] > m.rq.held[0] as u128 || due[1] > m.rq.held[1] as u128 || (!m.p.redeem_fifo && (m.rq.shares > 0) != (m.rq.units > 0)) || (m.p.redeem_fifo && m.rq.fifo.iter().map(|e| e.1).sum::<u64>() != m.rq.shares) {
         return Err(format!("pending-pool: units stand for {shares} shares and {due:?} of proceeds; the pool holds {} shares and {:?}", m.rq.shares, m.rq.held));
     }
     maintenance(m)
@@ -275,9 +275,12 @@ pub fn s4_equity_redeemable(after_cover_all: &Market) -> Option<(&'static str, S
 /// proceeds claimable. Returns the days it took.
 pub fn s4_drain(after_cover_all: &Market) -> Result<u64, (&'static str, String)> {
     let mut m = after_cover_all.clone();
-    if m.p.redeem_rule != RedeemRule::DailyLimit {
+    if m.p.redeem_rule == RedeemRule::Notice24h {
         return Ok(0);
     }
+    // Continuous: the drain is simulated a day at a time, so a block may pay a day's worth here.
+    m.p.redeem_gap_cap = m.p.redeem_day;
+    m.p.redeem_slice = 1;
     let n = m.eq.len();
     for a in 0..n {
         if m.eq[a] > 0 && m.apply(&Action::RequestRedeem { acct: a, shares: m.eq[a] }).is_err() {

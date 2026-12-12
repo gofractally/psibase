@@ -123,7 +123,7 @@ fn crash(p: Params, id: &str, kept_out: &mut String) -> String {
     r.finish(id, "A crash through several ratio levels", "The first large sale gives no limit and STOPS at the first liquidation level (most of it does not trade); the same sale with a limit crosses the levels one after another, each level covered as the sale reaches it at that moment's price, the seller paying each cover's cost above spot.")
 }
 fn band() -> String {
-    let mut r = market(Params::default());
+    let mut r = market(Params::daily());
     borrow(&mut r, ALICE, QUOTE, 80_000, 0);
     quiet(&mut r, 3, 600);
     r.block(600);
@@ -138,7 +138,7 @@ fn band() -> String {
     r.finish("band", "A large band order posted, then cancelled", "After dave's bid enters the band the maintenance line drops below the creation line; bob's borrow then leaves alice alive only by that bid; when dave cancels, alice is covered FIRST and the cover fills part of dave's own order at its own price, so he leaves partly in base; alice is charged only spot and dave pays the rest (had he not been able to, his cancel would have been refused).")
 }
 fn redemption() -> String {
-    let mut r = market(Params::default());
+    let mut r = market(Params::daily());
     borrowers(&mut r, QUOTE, &[(ALICE, 60_000, 1), (BOB, 60_000, 9)]);
     borrow(&mut r, CAROL, BASE, 30_000, 4);
     bid(&mut r, DAVE, 6, 50_000);
@@ -156,7 +156,7 @@ fn redemption() -> String {
 }
 /// A run on the pool, everyone staying: all three LPs ask for everything.
 fn run_on_pool() -> String {
-    let p = Params::default();
+    let p = Params::daily();
     let mut r = Recorder::new(Market::genesis(p, &["lp", "lp-b", "alice", "bob", "carol", "dave", "maker"], &[[100_000_000; 2]; 7], 0, 1_000_000, 1_000_000));
     let (lpb, alice, bob, carol, dave, maker) = (1, 2, 3, 4, 5, 6);
     r.act(Action::TransferShares { acct: LP, to: lpb, shares: 400_000 });
@@ -179,7 +179,7 @@ fn run_on_pool() -> String {
 }
 /// The cross-check's tiny-relay attack attempted under the 5% limit, on the tenth day.
 fn attack_tiny_relay() -> String {
-    let p = Params::default();
+    let p = Params::daily();
     let mut r = Recorder::new(Market::genesis(p, &["lp", "mallory", "carol", "mallory2"], &[[1_000_000_000; 2]; 4], 0, 1_000_000, 1_000_000));
     let (mallory, carol, m2) = (1, 2, 3);
     r.act(Action::Post { acct: carol, hold: QUOTE, tick: -12, amount: 600_000 });
@@ -197,7 +197,7 @@ fn attack_tiny_relay() -> String {
     r.finish("attack-tiny-relay", "Attack: the tiny-relay attack tried under the 5% limit (cross-check item 1)", "Under 24 hours' notice the lp's whole request left in a day, the relay stood at 1,000 / 1,000 beside 400,000 of debt, and 90 quote moved the price a hundredfold. Here 5% leaves a day. After ten days the relay is still 60% of what it was, and the attack ALREADY pays: mallory's second account sells 199,500 quote (spot 1.0 to 1.78), carol cancels her bid, mallory is displaced and charged the moved spot, and carol pays the rest: about 141,000 to the attacker on 400,000 of debt, against 399,000 with the tiny relay. The limit scales the attack down by how far the relay has shrunk under the debt; it does not close it. Meanwhile the rate has climbed to its ceiling and mallory pays it.")
 }
 fn quiet_market() -> String {
-    let mut r = market(Params::default());
+    let mut r = market(Params::daily());
     borrowers(&mut r, QUOTE, &[(ALICE, 90_000, 6), (BOB, 70_000, 12)]);
     borrow(&mut r, CAROL, BASE, 40_000, 8);
     bid(&mut r, DAVE, 4, 60_000);
@@ -208,7 +208,7 @@ fn quiet_market() -> String {
     r.finish("quiet", "A quiet market: interest only", "Nothing trades for ten days: quote debt sits above its target so its rate climbs 5% an hour until it stands at the ceiling (nobody here reacts), base debt sits below and its rate falls to the floor; dave's orders inside the band are paid interest, mallory's far bid lends but earns nothing, and relay equity takes its quarter and the relay's own lending.")
 }
 fn random(seed: u64) -> String {
-    let m = gen::start(Params::default(), seed);
+    let m = gen::start(Params::daily(), seed);
     let mut rng = gen::Rng::new(seed);
     let mut r = Recorder::new(m);
     let mut n = 0;
@@ -221,7 +221,7 @@ fn random(seed: u64) -> String {
     r.finish(&format!("random-{seed}"), &format!("Random actions, seed {seed}"), "Six accounts act at random, one of them adversarially; refused actions are shown struck through and change nothing.")
 }
 fn attack(id: &str, pays_trades: bool) -> String {
-    let p = Params { displacer_pays_trades: pays_trades, ..Params::default() };
+    let p = Params { displacer_pays_trades: pays_trades, ..Params::daily() };
     let mut r = market(p);
     match id {
         "attack-2d" => {
@@ -261,7 +261,7 @@ fn attack(id: &str, pays_trades: bool) -> String {
 fn fee_jump(mode: FeeMode, id: &str) -> String {
     const ARB: Acct = 1;
     const TAKER: Acct = 2;
-    let p = Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::default() };
+    let p = Params { dir: DirFee { mode, ..DirFee::default() }, ..Params::daily() };
     let mut r = Recorder::new(Market::genesis(p, &["lp", "arbitrageur", "taker"], &[[1 << 39; 2]; 3], LP, 100_000_000, 100_000_000));
     let n = 300u64;
     let path = sim::Path::JumpRevert { size: 10, hold: 100 };
@@ -301,10 +301,10 @@ fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runs");
     std::fs::create_dir_all(&dir).unwrap();
     let mut kept_out = String::from("What each borrower has at the end of the scripted scenarios, in quote at the closing relay price (wallets against the start, plus collateral less debt). Whole liquidation (default) against partial liquidation by minimum cover.\n");
-    let part = Params { partial_cover: true, ..Params::default() };
+    let part = Params { partial_cover: true, ..Params::daily() };
     let runs = [
-        ("drift", drift(Params::default(), "drift", &mut kept_out)),
-        ("crash", crash(Params::default(), "crash", &mut kept_out)),
+        ("drift", drift(Params::daily(), "drift", &mut kept_out)),
+        ("crash", crash(Params::daily(), "crash", &mut kept_out)),
         ("partial-crash", crash(part.clone(), "partial-crash", &mut kept_out)),
         ("partial-drift", drift(part, "partial-drift", &mut kept_out)),
         ("band", band()),

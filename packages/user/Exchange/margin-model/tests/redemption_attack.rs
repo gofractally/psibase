@@ -48,6 +48,19 @@ fn run(m: &mut Market, a: Action) {
     m.apply(&a).unwrap_or_else(|e| panic!("{a} refused: {}", e.0));
     invariants(m).unwrap_or_else(|e| panic!("after {a}: {e}"));
 }
+
+/// One day. Under the continuous rule a block every 600 s (the most one
+/// payout stands for), each with one action; else one block. The events of all of them.
+fn day_step(m: &mut Market, who: Acct) -> Vec<Event> {
+    let n = if m.p.redeem_rule == RedeemRule::Continuous { DAY / m.p.redeem_gap_cap.min(DAY) } else { 1 };
+    let mut evs = vec![];
+    for _ in 0..n {
+        run(m, Action::NewBlock { dt: DAY / n });
+        run(m, Action::Poke { acct: who });
+        evs.extend(m.events.iter().cloned());
+    }
+    evs
+}
 fn spot(m: &Market) -> f64 {
     m.res[1] as f64 / m.res[0] as f64
 }
@@ -147,13 +160,12 @@ fn table(label: &str, p: Params, days: u64, own: u64, show: &[u64]) -> (String, 
     let mut best_net: (i128, u64) = (i128::MIN, 0);
     for day in 0..=days {
         if day > 0 {
-            run(&mut m, Action::NewBlock { dt: DAY });
-            run(&mut m, Action::Poke { acct: LP });
-            for e in &m.events {
+            let evs = day_step(&mut m, LP);
+            for e in &evs {
                 if let Event::Batch(b) = e {
                     if gone.is_none() {
-                        gone = Some((day, b.cause, m.events.iter().any(|e| matches!(e, Event::LimitCover { .. })) || m.events.iter().any(|e| matches!(e, Event::VirtualLiquidation { .. }))));
-                        let limit = m.events.iter().any(|e| matches!(e, Event::LimitCover { .. }));
+                        gone = Some((day, b.cause, evs.iter().any(|e| matches!(e, Event::LimitCover { .. })) || evs.iter().any(|e| matches!(e, Event::VirtualLiquidation { .. }))));
+                        let limit = evs.iter().any(|e| matches!(e, Event::LimitCover { .. }));
                         writeln!(out, "  day {day}: mallory's position is covered at the time step ({}): {} quote of debt bought for {} base, at her own cost; her collateral was {}.", if limit { "the debt limit alone" } else if b.cause == "interest" { "interest carried it to the maintenance bound" } else { b.cause }, b.bought, b.sold, b.levels[0].collateral).unwrap();
                     }
                 }
@@ -211,7 +223,7 @@ const SHOW: [u64; 16] = [0, 1, 5, 10, 15, 20, 25, 30, 40, 60, 90, 120, 150, 180,
 #[test]
 fn the_tiny_relay_attack_under_the_daily_limit() {
     let mut out = String::from("THE TINY-RELAY ATTACK UNDER THE 5%-A-DAY LIMIT. Values at 1 quote per base. \"attack alone\": the attacker's two accounts and carol, after the push and carol's cancel, against the same day before them. \"since day 0\": the same with the interest mallory paid while waiting.\n");
-    let d = Params::default();
+    let d = Params::daily();
     // The control: the older rule reaches the tiny relay in one day.
     {
         let p = setting("redemption-24h-notice").unwrap();
@@ -245,7 +257,7 @@ fn the_tiny_relay_attack_under_each_debt_limit() {
     let mut sum = String::from("\nSUMMARY: the attacker's best result since day 0 (interest included), and the day.\n  | f | rate only (default form) | cover down to the limit | redemption cut back | only the relay's own lending counts, rate only |\n  |---|---|---|---|---|\n");
     for f in [100_000u64, 250_000, 500_000, 1_000_000, 2_000_000] {
         let mut line = format!("  | {} |", f as f64 / 1e6);
-        for (name, form) in [("default", "the rate only"), ("limit-cover", "cover down to the limit at the time step"), ("limit-cuts-redemption", "the redemption cut back"), ("limit-relay-debt-only", "the rate only, and only the relay's own lending counts toward the limit")] {
+        for (name, form) in [("redemption-daily-moment", "the rate only"), ("limit-cover", "cover down to the limit at the time step"), ("limit-cuts-redemption", "the redemption cut back"), ("limit-relay-debt-only", "the rate only, and only the relay's own lending counts toward the limit")] {
             let p = Params { debt_limit_ppm: f, ..setting(name).unwrap() };
             let (t, rows) = table(&format!("f = {}: {form}.", f as f64 / 1e6), p, 230, 600_000_000, &[0, 10, 20, 30, 60, 120, 230]);
             out.push_str(&t);
@@ -261,4 +273,21 @@ fn the_tiny_relay_attack_under_each_debt_limit() {
     }
     out.push_str(&sum);
     save("redemption-attack-by-limit.txt", &out);
+}
+
+/// The same attack with redemption continuous (rules r3 otherwise): the stage-0 default.
+#[test]
+fn the_tiny_relay_attack_under_continuous_redemption() {
+    let mut out = String::from("THE TINY-RELAY ATTACK UNDER CONTINUOUS REDEMPTION (rules r3 otherwise; 5% of the shares per 24 hours, a payout every 600 s). Values at 1 quote per base. Compare redemption-attack.txt, table B (one moment a day).\n");
+    let d = setting("r3-default").unwrap();
+    let (t, rows) = table("B. r3-default: continuous redemption and the debt limit f = 0.5 by the rate only.", d.clone(), 230, 0, &SHOW);
+    out.push_str(&t);
+    for day in [1usize, 5, 37] {
+        writeln!(out, "  day {day}: attack alone {:+}, since day 0 {:+}", rows[day].gain, rows[day].net).unwrap();
+    }
+    let (t, _) = table("B2. r3-default, the attacker resting 600,000,000 quote in the band while waiting.", d.clone(), 230, 600_000_000, &SHOW);
+    out.push_str(&t);
+    let (t, _) = table("FIRST-COME order (redeem-fifo): the same.", setting("redeem-fifo").unwrap(), 60, 0, &SHOW);
+    out.push_str(&t);
+    save("redemption-continuous-attack.txt", &out);
 }

@@ -41,7 +41,7 @@ fn lowest(m: &Market, acct: Acct, debt: usize, amount: u64) -> i32 {
 
 #[test]
 fn five_percent_a_day_pro_rata_and_the_rest_carries_over() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     ok(&mut m, Action::RequestRedeem { acct: ANN, shares: 300_000 });
     ok(&mut m, Action::RequestRedeem { acct: BEN, shares: 100_000 });
     // Nothing leaves before the moment, whoever acts.
@@ -74,7 +74,7 @@ fn five_percent_a_day_pro_rata_and_the_rest_carries_over() {
 #[test]
 fn a_day_nobody_acts_runs_one_moment_unless_every_missed_one_is_run() {
     for (all, left) in [(false, 50_000u64), (true, 50_000 + 47_500 + 45_125)] {
-        let mut m = market(Params { redeem_missed_all: all, ..Params::default() });
+        let mut m = market(Params { redeem_missed_all: all, ..Params::daily() });
         ok(&mut m, Action::RequestRedeem { acct: ANN, shares: 400_000 });
         ok(&mut m, Action::NewBlock { dt: 3 * DAY });
         ok(&mut m, Action::Poke { acct: DEP });
@@ -84,7 +84,7 @@ fn a_day_nobody_acts_runs_one_moment_unless_every_missed_one_is_run() {
 
 #[test]
 fn a_deposit_first_nets_pending_requests_and_the_reserves_do_not_change() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     ok(&mut m, Action::RequestRedeem { acct: ANN, shares: 300_000 });
     ok(&mut m, Action::RequestRedeem { acct: BEN, shares: 100_000 });
     // A deposit of 100,000 shares takes over pending shares: paid to the redeemers at today's share value.
@@ -104,7 +104,7 @@ fn a_deposit_first_nets_pending_requests_and_the_reserves_do_not_change() {
     day(&mut m);
     assert!(moment(&m).is_none());
     // The switch "the depositor chose not to net".
-    let mut m = market(Params { deposit_nets: false, ..Params::default() });
+    let mut m = market(Params { deposit_nets: false, ..Params::daily() });
     ok(&mut m, Action::RequestRedeem { acct: ANN, shares: 300_000 });
     ok(&mut m, Action::AddEquity { acct: DEP, shares: 100_000 });
     assert_eq!((m.rq.shares, m.eq_total), (300_000, 1_100_000));
@@ -112,7 +112,7 @@ fn a_deposit_first_nets_pending_requests_and_the_reserves_do_not_change() {
 
 #[test]
 fn the_cutoff_makes_a_late_request_wait_for_the_next_moment() {
-    for (name, late_takes_part) in [("default", true), ("redeem-cutoff-1h", false), ("redeem-cutoff-24h", false)] {
+    for (name, late_takes_part) in [("redemption-daily-moment", true), ("redeem-cutoff-1h", false), ("redeem-cutoff-24h", false)] {
         let mut m = market(setting(name).unwrap());
         ok(&mut m, Action::NewBlock { dt: DAY - 1800 });
         // Half an hour before the moment.
@@ -133,7 +133,7 @@ fn the_cutoff_makes_a_late_request_wait_for_the_next_moment() {
 
 #[test]
 fn a_request_can_be_withdrawn_unless_the_switch_says_not() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     ok(&mut m, Action::RequestRedeem { acct: ANN, shares: 300_000 });
     ok(&mut m, Action::RequestRedeem { acct: BEN, shares: 100_000 });
     day(&mut m);
@@ -162,7 +162,7 @@ fn the_older_24_hour_form_still_pays_a_request_whole() {
 /// nothing is paid twice.
 #[test]
 fn the_pending_pool_keeps_its_sums_over_many_generations() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     let mut r = exchange_margin_model::gen::Rng::new(4);
     let (mut gens, mut rescaled) = (0, 0);
     for i in 0..6000u64 {
@@ -201,7 +201,7 @@ fn the_pending_pool_keeps_its_sums_over_many_generations() {
 
 #[test]
 fn all_equity_is_redeemable_eventually() {
-    let mut m = market(Params::default());
+    let mut m = market(Params::daily());
     let l = lowest(&m, DEP, QUOTE, 200_000);
     ok(&mut m, Action::Borrow { acct: DEP, debt: QUOTE, amount: 200_000, level: l });
     let (covered, bad) = s2_liquidate_all(&m);
@@ -216,7 +216,7 @@ fn all_equity_is_redeemable_eventually() {
 #[test]
 fn a_borrow_that_would_pass_the_debt_limit_is_refused() {
     // f = 0.25: at most 500,000 of quote debt on a quote reserve of 2,000,000.
-    let mut m = market(Params { debt_limit_ppm: 250_000, ..Params::default() });
+    let mut m = market(Params { debt_limit_ppm: 250_000, ..Params::daily() });
     let l = lowest(&m, DEP, QUOTE, 500_000);
     assert_eq!(m.clone().apply(&Action::Borrow { acct: DEP, debt: QUOTE, amount: 500_001, level: l + 40 }), Err(Refusal("borrow: above the debt limit")));
     ok(&mut m, Action::Borrow { acct: DEP, debt: QUOTE, amount: 500_000, level: l });
@@ -229,7 +229,7 @@ fn a_borrow_that_would_pass_the_debt_limit_is_refused() {
 #[test]
 fn at_the_limit_the_rate_steps_up_every_period_whatever_utilisation_says() {
     // f = 0.05 is below the rate's target utilisation (10.6%): alone, utilisation would lower the rate.
-    let p = Params { debt_limit_ppm: 50_000, ..Params::default() };
+    let p = Params { debt_limit_ppm: 50_000, ..Params::daily() };
     let mut m = market(p.clone());
     let l = lowest(&m, DEP, QUOTE, 100_000);
     ok(&mut m, Action::Borrow { acct: DEP, debt: QUOTE, amount: 100_000, level: l + 20 });
@@ -269,7 +269,7 @@ fn the_limit_variants_at_a_redemption_cover_down_or_cut_back() {
         (m, covered, left)
     };
     // Default (the rate only): the redemption leaves in full and debt stands above the limit.
-    let (m, covered, left) = run("default");
+    let (m, covered, left) = run("redemption-daily-moment");
     assert_eq!((covered, left), (0, 50_000));
     assert!(m.limit_debt(QUOTE) > m.debt_limit(QUOTE).unwrap());
     // Cover down: the weakest level is covered at the step, before the shares are paid.

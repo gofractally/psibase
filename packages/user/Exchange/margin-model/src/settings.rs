@@ -1,8 +1,8 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 44] = [
-    "default",
+pub const SETTINGS: [&str; 48] = [
+    "redemption-daily-moment",
     "note-as-written",
     "fee-outside-bounds",
     "band-edge-relay-cover",
@@ -46,14 +46,25 @@ pub const SETTINGS: [&str; 44] = [
     "limit-relay-debt-only",
     "limit-f-1",
     "redeem-keeps-creation",
+    "r3-default",
+    "redeem-fifo",
+    "redeem-slice-60",
+    "default",
 ];
 
 pub fn setting(name: &str) -> Option<Params> {
-    let d = Params::default();
+    // Every older setting is a change to the daily-moment default it was recorded under.
+    let d = Params::daily();
     // The former default: 24 hours' notice, each request whole, no debt limit.
     let old = Params { redeem_rule: RedeemRule::Notice24h, debt_limit_ppm: 0, ..d.clone() };
     Some(match name {
-        "default" => d,
+        "default" => Params::default(),
+        // Rules revision 3 with continuous redemption: the default of stage 0.
+        "r3-default" => Params::r3(),
+        "redeem-fifo" => Params { redeem_fifo: true, ..Params::r3() },
+        "redeem-slice-60" => Params { redeem_slice: 60, ..Params::r3() },
+        // One moment a day (note section 16): the default before the owner's ruling of 2026-12-12.
+        "redemption-daily-moment" => d,
         // The default is the owner's decisions of note section 0a: catch-up
         // at the maintenance bound, the taker fee inside both bounds, a
         // cancel only if its maker can pay the displacement; and of item 5: a

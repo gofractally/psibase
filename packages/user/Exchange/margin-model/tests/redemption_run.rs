@@ -30,6 +30,19 @@ fn run(m: &mut Market, a: Action) {
     m.apply(&a).unwrap_or_else(|e| panic!("{a} refused: {}", e.0));
     invariants(m).unwrap_or_else(|e| panic!("after {a}: {e}"));
 }
+
+/// One day. Under the continuous rule a block every 600 s (the most one
+/// payout stands for), each with one action; else one block. The events of all of them.
+fn day_step(m: &mut Market, who: Acct) -> Vec<Event> {
+    let n = if m.p.redeem_rule == RedeemRule::Continuous { DAY / m.p.redeem_gap_cap.min(DAY) } else { 1 };
+    let mut evs = vec![];
+    for _ in 0..n {
+        run(m, Action::NewBlock { dt: DAY / n });
+        run(m, Action::Poke { acct: who });
+        evs.extend(m.events.iter().cloned());
+    }
+    evs
+}
 fn apr(rate: u128) -> f64 {
     rate as f64 / 18446744073709551616.0 * YEAR as f64 * 100.0
 }
@@ -123,13 +136,12 @@ fn pool_run(label: &str, p: Params, case: Case, requests: [u64; 4], days: u64) -
         let mut cov = String::new();
         if day > 0 {
             let spot = m.res;
-            run(&mut m, Action::NewBlock { dt: DAY });
-            run(&mut m, Action::Poke { acct: DEP });
-            for e in &m.events {
+            let evs = day_step(&mut m, DEP);
+            for e in &evs {
                 match e {
                     Event::RedeemMoment { left: l, paid: p, .. } => {
-                        left = *l;
-                        paid = *p;
+                        left += *l;
+                        paid = [paid[0] + p[0], paid[1] + p[1]];
                     }
                     Event::Batch(b) => {
                         let c = 1 - b.side;
@@ -248,7 +260,7 @@ fn pool_run(label: &str, p: Params, case: Case, requests: [u64; 4], days: u64) -
 
 #[test]
 fn a_run_on_the_pool() {
-    let d = Params::default();
+    let d = Params::daily();
     let mut out = String::from("A RUN ON THE POOL. Relay 100,000,000 / 100,000,000 held 25% each by four LPs; quote debt 24,000,000 in three positions (alice at the lowest admitted level, bob 6 levels above, carol 20), dave short 6,000,000 base; the maker rests bids of 10,000,000 at 3 and 10 ticks under the price and an ask of 10,000,000 4 ticks over. One action a day runs the moment. Default switches (debt limit 0.5, the rate only).\n");
     let all = [0u64; 4];
     let stay = pool_run("CASE 1: everyone asks on day 0; borrowers and makers all stay.", d.clone(), Case::Stay, all, 130);
@@ -271,9 +283,9 @@ fn a_run_on_the_pool() {
     }
     out.push_str("\nCASE 1 FOR EACH DEBT LIMIT f: what is covered, when, and how much of it because of the limit alone (the covered pay their own cover). The longs owe 8,000,000 each, or a third of 96% of the limit where that is less (f = 0.1: 3,200,000 each).\n");
     for f in [100_000u64, 250_000, 500_000, 1_000_000, 2_000_000] {
-        for name in ["default", "limit-cover", "limit-cuts-redemption"] {
+        for name in ["redemption-daily-moment", "limit-cover", "limit-cuts-redemption"] {
             let o = pool_run("", Params { debt_limit_ppm: f, ..setting(name).unwrap() }, Case::Stay, all, 130);
-            writeln!(out, "  f = {}, {}:", f as f64 / 1e6, match name { "default" => "the rate only", "limit-cover" => "cover down to the limit", _ => "the redemption cut back" }).unwrap();
+            writeln!(out, "  f = {}, {}:", f as f64 / 1e6, match name { "redemption-daily-moment" => "the rate only", "limit-cover" => "cover down to the limit", _ => "the redemption cut back" }).unwrap();
             for l in o.text.lines().filter(|l| l.starts_with("    day") || l.starts_with("  After")) {
                 let l = l.split(" Per share").next().unwrap();
                 writeln!(out, "  {l}").unwrap();
@@ -281,4 +293,25 @@ fn a_run_on_the_pool() {
         }
     }
     save("redemption-run.txt", &out);
+}
+
+/// The run incentive under the continuous rule: pro rata per slice against strict first-come order.
+#[test]
+fn a_run_on_the_pool_continuous_pro_rata_against_first_come() {
+    let mut out = String::from("A RUN ON THE POOL UNDER CONTINUOUS REDEMPTION (rules r3 otherwise): 5% of the shares per 24 hours, a payout every 600 s. Same start as redemption-run.txt. PRO RATA: every pending request is filled by the same fraction in each slice. FIRST-COME: the oldest request is paid whole before the next gets anything.\n");
+    let mut rows = String::from("\nRUN INCENTIVE, per share held at the start (fair value 2.0000), and the day each LP's last share left:\n  | order | case | lp (asks day 0) | lp-b (day 10) | lp-c (day 30) | lp-d (day 60) |\n  |---|---|---|---|---|---|\n");
+    for name in ["r3-default", "redeem-fifo"] {
+        let p = setting(name).unwrap();
+        let all = [0u64; 4];
+        let o = pool_run(&format!("{name}, CASE 1: everyone asks on day 0 (in the order lp, lp-b, lp-c, lp-d); borrowers and makers stay."), p.clone(), Case::Stay, all, 130);
+        out.push_str(&o.text);
+        writeln!(rows, "  | {name} | all ask on day 0, in that order; borrowers stay | {:.4} | {:.4} | {:.4} | {:.4} |", o.per_share[0], o.per_share[1], o.per_share[2], o.per_share[3]).unwrap();
+        for (case, label) in [(Case::Stay, "borrowers stay"), (Case::Repay, "borrowers repay")] {
+            let o = pool_run(&format!("{name}, EARLY OR LATE, {label}: the lp asks on day 0, lp-b on day 10, lp-c on day 30, lp-d on day 60."), p.clone(), case, [0, 10, 30, 60], 200);
+            out.push_str(&o.text);
+            writeln!(rows, "  | {name} | asked on day 0 / 10 / 30 / 60; {label} | {:.4} | {:.4} | {:.4} | {:.4} |", o.per_share[0], o.per_share[1], o.per_share[2], o.per_share[3]).unwrap();
+        }
+    }
+    out.push_str(&rows);
+    save("redemption-continuous-run.txt", &out);
 }

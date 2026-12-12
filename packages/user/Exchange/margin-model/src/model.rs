@@ -188,7 +188,7 @@ pub struct QPos {
 /// stays in `held`: tokens the contract holds for the pending pool and
 /// nobody can claim; named "pending pool remainder", relay equity's.
 /// Pending shares no unit stands for any more join the permanent lock.
-#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct RedeemQueue {
     pub shares: u64,
     pub units: u128,
@@ -203,6 +203,36 @@ pub struct RedeemQueue {
     /// Totals, for the reports: shares that left at moments, shares netted by deposits.
     pub left: u64,
     pub netted: u64,
+    /// The variant `redeem_fifo` only: the requests in the order they were
+    /// made, (account, shares still pending). The units and the index are
+    /// not used then; a payout walks this list from its head and pays each
+    /// account's wallet.
+    pub fifo: Vec<(Acct, u64)>,
+    /// Continuous redemption: the part of a share the payouts so far could
+    /// not pay, as a numerator over `PPM * redeem_day` (shares * ppm * seconds).
+    pub carry: u128,
+}
+impl std::hash::Hash for RedeemQueue {
+    /// As the derived hash was before `fifo` existed, so that the searches
+    /// of the older settings visit the same states; the list only when used.
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.shares.hash(h);
+        self.units.hash(h);
+        self.idx.hash(h);
+        self.gen.hash(h);
+        self.closed.hash(h);
+        self.acct.hash(h);
+        self.held.hash(h);
+        self.day.hash(h);
+        self.left.hash(h);
+        self.netted.hash(h);
+        if !self.fifo.is_empty() {
+            self.fifo.hash(h);
+        }
+        if self.carry != 0 {
+            self.carry.hash(h);
+        }
+    }
 }
 pub const RQ_IDX: u128 = 1 << 96;
 
@@ -1284,8 +1314,63 @@ impl Market {
 
     // ---------------------------------------------------------------- equity
 
-    fn daily(&self) -> bool {
-        self.p.redeem_rule == RedeemRule::DailyLimit
+    /// The rules that keep requests in the pending pool: the daily moment and the continuous rate.
+    pub fn daily(&self) -> bool {
+        self.p.redeem_rule != RedeemRule::Notice24h
+    }
+    pub fn continuous(&self) -> bool {
+        self.p.redeem_rule == RedeemRule::Continuous
+    }
+    /// Continuous redemption: what the payout of this block may pay, in
+    /// shares, and the fraction of a share carried to the next payout.
+    /// None: no payout is due yet (`redeem_slice` has not passed).
+    ///
+    /// The rate is `redeem_limit_ppm` of ALL shares as they stand per
+    /// `redeem_day`. The time paid for is the time since the last payout,
+    /// at most `redeem_gap_cap`. Whole shares are paid; the fraction is
+    /// carried as a numerator, so it is paid by a later block and not
+    /// lost. A pool too small for one share in `redeem_gap_cap` pays one
+    /// share then, so a queue always drains.
+    pub fn slice_due(&self) -> Option<(u64, u128)> {
+        let last = self.rq.day;
+        if self.now < last + self.p.redeem_slice.max(1) {
+            return None;
+        }
+        let cap = self.p.redeem_gap_cap.max(1);
+        let elapsed = (self.now - last).min(cap) as u128;
+        let per = self.eq_total as u128 * self.p.redeem_limit_ppm as u128;
+        let den = PPM * self.p.redeem_day as u128;
+        let num = per * elapsed + self.rq.carry.min(den - 1);
+        let n = num / den;
+        if n == 0 && elapsed >= cap as u128 {
+            return Some((1, 0));
+        }
+        Some((n.min(MAX as u128) as u64, num % den))
+    }
+    /// First-come order: pay `n` shares' worth `amt` to the head of the list.
+    fn fifo_pay(&mut self, n: u64, amt: [u64; 2]) {
+        let mut left = n;
+        let mut given = [0u64; 2];
+        while left > 0 && !self.rq.fifo.is_empty() {
+            let (a, s) = self.rq.fifo[0];
+            let k = left.min(s);
+            for t in 0..2 {
+                let part = (amt[t] as u128 * k as u128 / n as u128) as u64;
+                self.wallet[a][t] += part;
+                self.cash[t] -= part as i128;
+                given[t] += part;
+            }
+            left -= k;
+            if k == s {
+                self.rq.fifo.remove(0);
+            } else {
+                self.rq.fifo[0].1 = s - k;
+            }
+        }
+        for t in 0..2 {
+            // What the shares' floors leave: the pending pool's remainder, relay equity's.
+            self.rq.held[t] += amt[t] - given[t];
+        }
     }
     fn do_add_equity(&mut self, acct: Acct, shares: u64) -> Res {
         if shares == 0 {
@@ -1311,7 +1396,11 @@ impl Market {
                 self.wallet[acct][t] -= net[t];
                 self.cash[t] += net[t] as i128;
             }
-            self.rq_pay_in(net);
+            if self.p.redeem_fifo {
+                self.fifo_pay(take, net);
+            } else {
+                self.rq_pay_in(net);
+            }
             self.rq.shares -= take;
             self.rq.netted += take;
             self.eq[acct] += take;
@@ -1362,6 +1451,9 @@ impl Market {
     }
     /// The relay shares an account still has pending: in the pool and waiting for a cutoff.
     pub fn rq_pending_of(&self, a: Acct) -> u64 {
+        if self.p.redeem_fifo {
+            return self.rq.fifo.iter().filter(|e| e.0 == a).map(|e| e.1).sum();
+        }
         let (u, _) = self.rq_view(a);
         let pool = if u == 0 { 0 } else { muldiv(u, self.rq.shares as u128, self.rq.units) as u64 };
         pool + self.pending.values().map(|m| m.get(&a).copied().unwrap_or(0)).sum::<u64>()
@@ -1403,6 +1495,11 @@ impl Market {
         }
     }
     fn rq_join(&mut self, a: Acct, shares: u64) {
+        if self.p.redeem_fifo {
+            self.rq.fifo.push((a, shares));
+            self.rq.shares += shares;
+            return;
+        }
         self.rq_settle(a);
         let q = &mut self.rq;
         let mint = if q.shares == 0 { (shares as u128) << 16 } else { muldiv(shares as u128, q.units, q.shares as u128) };
@@ -1426,7 +1523,7 @@ impl Market {
         if self.daily() {
             let first = self.first_moment();
             self.eq[acct] -= shares;
-            if first == self.now / self.p.redeem_day + 1 {
+            if self.continuous() || first == self.now / self.p.redeem_day + 1 {
                 self.rq_join(acct, shares);
             } else {
                 *self.pending.entry(first).or_default().entry(acct).or_insert(0) += shares;
@@ -1449,7 +1546,12 @@ impl Market {
             back += m.remove(&acct).unwrap_or(0);
         }
         self.pending.retain(|_, m| !m.is_empty());
-        if self.daily() {
+        if self.p.redeem_fifo {
+            let mine: u64 = self.rq.fifo.iter().filter(|e| e.0 == acct).map(|e| e.1).sum();
+            self.rq.fifo.retain(|e| e.0 != acct);
+            self.rq.shares -= mine;
+            back += mine;
+        } else if self.daily() {
             self.rq_settle(acct);
             let u = self.rq.acct[acct].units;
             if u > 0 {
@@ -1514,7 +1616,12 @@ impl Market {
     /// One daily moment: at most the limit of the pool's shares leave, pro
     /// rata over the pending pool; the rest carries over.
     fn daily_moment(&mut self) {
-        let day = self.now / self.p.redeem_day;
+        self.pool_payout(None)
+    }
+    /// One payout from the pending pool. `slice`: the continuous rule's
+    /// limit for this block; None: the daily moment's.
+    fn pool_payout(&mut self, slice: Option<u64>) {
+        let day = if slice.is_some() { self.now } else { self.now / self.p.redeem_day };
         let due: Vec<u64> = self.pending.keys().copied().filter(|k| *k <= day).collect();
         for k in due {
             for (a, n) in self.pending.remove(&k).unwrap() {
@@ -1526,7 +1633,7 @@ impl Market {
             return;
         }
         let s = self.eq_total as u128;
-        let limit = ((s * self.p.redeem_limit_ppm as u128 / PPM) as u64).max(1);
+        let limit = slice.unwrap_or(((s * self.p.redeem_limit_ppm as u128 / PPM) as u64).max(1));
         let want = pending.min(limit);
         let after = |n: u64, r: u64| r - (r as u128 * n as u128 / s) as u64;
         let mut n = want;
@@ -1563,7 +1670,11 @@ impl Market {
             self.res[1] -= paid[1];
             self.eq_total -= n;
             self.k = self.res[0] as u128 * self.res[1] as u128;
-            self.rq_pay_in(paid);
+            if self.p.redeem_fifo {
+                self.fifo_pay(n, paid);
+            } else {
+                self.rq_pay_in(paid);
+            }
             self.rq.shares -= n;
             self.rq.left += n;
             self.rq_after();
@@ -1869,16 +1980,33 @@ impl Market {
         let daily = self.daily();
         let today = self.now / self.p.redeem_day;
         // The moments this step runs: one, however many days passed, unless every missed one is run.
-        let moments = if !daily || today <= self.rq.day { 0 } else if self.p.redeem_missed_all { (today - self.rq.day).min(400) } else { 1 };
-        if daily {
+        let cont = self.continuous();
+        let moments = if cont || !daily || today <= self.rq.day { 0 } else if self.p.redeem_missed_all { (today - self.rq.day).min(400) } else { 1 };
+        // Continuous: this block's slice, and the time the queue is paid up
+        // to. An empty queue earns no time.
+        let mut slice = 0u64;
+        if cont {
+            if self.rq.shares == 0 {
+                self.rq.day = self.now;
+                self.rq.carry = 0;
+            } else if let Some((n, carry)) = self.slice_due() {
+                slice = n;
+                self.rq.day = self.now;
+                self.rq.carry = carry;
+            }
+        } else if daily {
             self.rq.day = today;
         }
-        let matured = if daily { moments > 0 && self.rq_pending_total() > 0 } else { self.pending.keys().next().map_or(false, |h| h * 3600 <= self.now) };
+        let matured = if cont { slice > 0 } else if daily { moments > 0 && self.rq_pending_total() > 0 } else { self.pending.keys().next().map_or(false, |h| h * 3600 <= self.now) };
         let relay_only = matured && self.p.redemption_bound == RedemptionBound::RelayOnly;
         let open = self.res;
         let cause = if matured { "redemption" } else { "time" };
         let after = move |m: &mut Market| -> Res {
-            if daily {
+            if cont {
+                if slice > 0 {
+                    m.pool_payout(Some(slice));
+                }
+            } else if daily {
                 for _ in 0..moments {
                     m.daily_moment();
                 }

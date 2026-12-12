@@ -134,7 +134,7 @@ fn exhaustive(name: &str, budget: u64) -> String {
 #[test]
 fn exhaustive_search_on_tiny_numbers() {
     let mut out = String::new();
-    for (name, budget) in [("default", 1_200_000), ("partial", 1_200_000), ("partial-curve-price", 400_000), ("note-as-written", 600_000), ("fee-outside-bounds", 300_000), ("no-fee", 300_000), ("catch-up-at-break-even", 300_000), ("dir-fee-a", 600_000), ("dir-fee-b", 600_000), ("redemption-24h-notice", 600_000), ("no-debt-limit", 300_000), ("limit-cover", 400_000), ("limit-cover-trade-displaces", 300_000), ("limit-cuts-redemption", 300_000), ("redeem-cutoff-24h", 300_000), ("redeem-no-cancel", 300_000), ("redeem-missed-all", 300_000)] {
+    for (name, budget) in [("r3-default", 1_200_000), ("redeem-fifo", 400_000), ("redeem-slice-60", 300_000), ("redemption-daily-moment", 1_200_000), ("partial", 1_200_000), ("partial-curve-price", 400_000), ("note-as-written", 600_000), ("fee-outside-bounds", 300_000), ("no-fee", 300_000), ("catch-up-at-break-even", 300_000), ("dir-fee-a", 600_000), ("dir-fee-b", 600_000), ("redemption-24h-notice", 600_000), ("no-debt-limit", 300_000), ("limit-cover", 400_000), ("limit-cover-trade-displaces", 300_000), ("limit-cuts-redemption", 300_000), ("redeem-cutoff-24h", 300_000), ("redeem-no-cancel", 300_000), ("redeem-missed-all", 300_000)] {
         out.push_str(&exhaustive(name, budget));
     }
     println!("{out}");
@@ -147,7 +147,7 @@ fn exhaustive_search_on_tiny_numbers() {
 fn random_runs_under_stress() {
     let mut out = String::new();
     let mut steps = 0;
-    for name in ["default", "partial", "note-as-written", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "limit-cover", "limit-cuts-redemption", "redeem-missed-all"] {
+    for name in ["r3-default", "redeem-fifo", "redemption-daily-moment", "partial", "note-as-written", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "limit-cover", "limit-cuts-redemption", "redeem-missed-all"] {
         for (label, extra, mix) in [
             ("long gaps", "", Mix::LongGaps),
             ("cancel storms", "", Mix::CancelStorms),
@@ -193,8 +193,8 @@ fn random_runs_under_stress() {
                 writeln!(out, "  no violation of S1-S4").unwrap();
             }
             let bad = found.keys().any(|n| n.starts_with("S2-") || n.starts_with("S3-") || *n == "S4-equity-not-redeemable" || n.starts_with("S4-drain"));
-            if name == "default" {
-                assert!(!bad, "default, {label}: a violation of S1-S4; see findings/");
+            if name == "redemption-daily-moment" || name == "r3-default" {
+                assert!(!bad, "{name}, {label}: a violation of S1-S4; see findings/");
             }
         }
     }
@@ -217,6 +217,8 @@ fn settled(p: &Params, seed: u64) -> Option<Market> {
     // The pending pool too: its shares go back, its units are dropped.
     m.rq.shares = 0;
     m.rq.units = 0;
+    m.rq.fifo.clear();
+    m.rq.carry = 0;
     for a in m.rq.acct.iter_mut() {
         *a = QPos { units: 0, gen: m.rq.gen, ck: m.rq.idx };
     }
@@ -246,7 +248,7 @@ fn losses(m: &Market) -> (u64, u64) {
 #[test]
 fn no_shortfall_after_any_gap() {
     let mut text = String::new();
-    for name in ["default", "partial", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "no-debt-limit", "limit-cover", "limit-rate-no-ceiling"] {
+    for name in ["r3-default", "redeem-fifo", "redemption-daily-moment", "partial", "note-as-written", "fee-outside-bounds", "catch-up-at-break-even", "no-fee", "catch-up-joined-cover", "catch-up-off", "dir-fee-a", "dir-fee-b", "redemption-24h-notice", "no-debt-limit", "limit-cover", "limit-rate-no-ceiling"] {
         let p = setting(name).unwrap();
         let (mut runs, mut with_short, mut worst, mut worst_rel, mut covered, mut most_loops) = (0, 0, 0u64, 0f64, 0, 0);
         let (mut s1, mut s1_first) = (0, String::new());
@@ -278,9 +280,9 @@ fn no_shortfall_after_any_gap() {
             }
         }
         // The default must be clean; each negative test must still show its shortfall.
-        if name == "default" || name == "no-fee" || name == "redemption-24h-notice" {
+        if name == "redemption-daily-moment" || name == "r3-default" || name == "no-fee" || name == "redemption-24h-notice" {
             assert_eq!(with_short, 0, "{name}: a shortfall beyond rounding dust after a gap");
-        } else if name == "partial" || name.starts_with("dir-fee") || name.starts_with("limit-") || name == "no-debt-limit" {
+        } else if name == "partial" || name == "redeem-fifo" || name.starts_with("dir-fee") || name.starts_with("limit-") || name == "no-debt-limit" {
             // not decided, so measured and not asserted
         } else {
             assert!(with_short > 0, "{name} no longer shows a shortfall");
@@ -296,7 +298,7 @@ fn no_shortfall_after_any_gap() {
 #[test]
 fn one_gap_against_many_steps() {
     let mut text = String::new();
-    let d = Params::default();
+    let d = Params::daily();
     for (label, p) in [
         ("default (trigger at break-even)", d.clone()),
         ("default, rate frozen", Params { rate_gain_ppm: 0, ..d.clone() }),
@@ -355,7 +357,7 @@ fn one_gap_against_many_steps() {
 #[test]
 fn without_the_catch_up_the_smallest_gap_with_a_shortfall() {
     let run = |trigger: CatchUpTrigger, rate: u128, gap: u64| -> u64 {
-        let p = Params { catch_up_trigger: trigger, taker_fee_ppm: 0, rate_initial: rate, ..Params::default() };
+        let p = Params { catch_up_trigger: trigger, taker_fee_ppm: 0, rate_initial: rate, ..Params::daily() };
         let mut m = Market::genesis(p, &["lp", "alice"], &[[100_000_000; 2]; 2], 0, 1_000_000, 1_000_000);
         let mut level = m.min_creation_level(QUOTE).unwrap();
         while m.clone().apply(&Action::Borrow { acct: 1, debt: QUOTE, amount: 100_000, level }).is_err() {
@@ -367,7 +369,7 @@ fn without_the_catch_up_the_smallest_gap_with_a_shortfall() {
         m.events.iter().map(|e| if let Event::Loss { amount, .. } = e { *amount } else { 0 }).sum()
     };
     let mut text = String::new();
-    for (label, rate) in [("the opening rate, 5% a year", Params::default().rate_initial), ("the ceiling rate, 500% a year", Params::default().rate_ceiling)] {
+    for (label, rate) in [("the opening rate, 5% a year", Params::daily().rate_initial), ("the ceiling rate, 500% a year", Params::daily().rate_ceiling)] {
         let (mut lo, mut hi) = (0u64, 86_400 * 365 * 200);
         assert!(run(CatchUpTrigger::Off, rate, hi) > 0);
         while lo + 1 < hi {

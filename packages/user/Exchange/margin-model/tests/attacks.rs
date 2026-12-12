@@ -76,7 +76,7 @@ fn three_attacks_under_each_switch() {
     let mut out = String::new();
     let attacks: [(&str, fn(Params) -> ([i64; 2], [i64; 2], Batch)); 3] =
         [("2d borrow raises the bound", attack_2d), ("B1 borrow then cancel own band order", attack_b1), ("C3 push the price and trade back", attack_c3)];
-    for fee in [0u64, Params::default().taker_fee_ppm] {
+    for fee in [0u64, Params::daily().taker_fee_ppm] {
         writeln!(out, "taker fee {} ppm; relay 1,000,000 / 1,000,000; alice owes 100,000 quote; she keeps the 100,000 she borrowed", fee).unwrap();
         writeln!(out, "trades column: displacement for trades ON with the displaced charged the spot when the trade reaches their LEVEL (default), ON with the spot at the trade's START, or OFF").unwrap();
         writeln!(out, "{:<38} {:>9} {:>7} | {:>9} {:>9} | {:>9} {:>9} | {:>8} {:>8} {:>8}", "attack", "withdraw/", "trades", "mallory", "mallory", "alice", "alice", "cover", "alice", "mallory").unwrap();
@@ -84,7 +84,7 @@ fn three_attacks_under_each_switch() {
         for (name, f) in attacks {
             for dp in [true, false] {
                 for (dpt, spot, trades) in [(true, TradeSpot::AtLevel, "level"), (true, TradeSpot::AtStart, "start"), (false, TradeSpot::AtLevel, "OFF")] {
-                    let p = Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, displacer_pays: dp, displacer_pays_trades: dpt, trade_spot: spot, ..Params::default() };
+                    let p = Params { taker_fee_ppm: fee, min_order: 1, min_borrow: 1, displacer_pays: dp, displacer_pays_trades: dpt, trade_spot: spot, ..Params::daily() };
                     let (mal, alice, b) = f(p);
                     let on = |v: bool| if v { "ON" } else { "OFF" };
                     // S5: valued at the opening spot (1 quote per base), with no position or order left open.
@@ -140,7 +140,7 @@ fn band_and_own_order_attacks() {
     // gross (the accepted repair): the borrow needs its collateral whatever
     // the funds then do.
     {
-        let mut m = market(Params::default());
+        let mut m = market(Params::daily());
         let floor = m.min_creation_level(QUOTE).unwrap();
         let thin = m.clone().apply(&Action::Borrow { acct: MALLORY, debt: QUOTE, amount: 100_000, level: -m.p.ticks });
         let below = m.clone().apply(&Action::Borrow { acct: MALLORY, debt: QUOTE, amount: 100_000, level: floor - m.p.ratio_stride });
@@ -160,7 +160,7 @@ fn band_and_own_order_attacks() {
     // D9: a dust position at the creation bound moves the band's edge, and so who is paid.
     for (label, edge, pay, part) in [("default (edge at the worst ratio, pay by size)", BandEdge::RMin, PayRule::BySize, false), ("the same with minimum cover ON", BandEdge::RMin, PayRule::BySize, true), ("edge at the relay-only cover price", BandEdge::RelayCover, PayRule::BySize, false), ("pay nearest first", BandEdge::RMin, PayRule::NearestFirst, false)] {
         let run_it = |dust: bool| -> ([i64; 2], [i64; 2], u64) {
-            let mut m = market(Params { band_edge: edge, pay_rule: pay, partial_cover: part, ..Params::default() });
+            let mut m = market(Params { band_edge: edge, pay_rule: pay, partial_cover: part, ..Params::daily() });
             run(&mut m, Action::Borrow { acct: BOB, debt: QUOTE, amount: 100_000, level: 100 });
             run(&mut m, Action::Post { acct: CAROL, hold: QUOTE, tick: -60, amount: 200_000 });
             run(&mut m, Action::Post { acct: MALLORY, hold: QUOTE, tick: -5, amount: 200_000 });
@@ -184,7 +184,7 @@ fn band_and_own_order_attacks() {
     // D10: borrow, and earn the lenders' part of everybody's interest on a band order.
     for (label, same) in [("the order under the borrower's own account", true), ("the order under a second account", false)] {
         let run_it = |attack: bool| -> ([i64; 2], [i64; 2]) {
-            let mut m = market(Params::default());
+            let mut m = market(Params::daily());
             run(&mut m, Action::Borrow { acct: BOB, debt: QUOTE, amount: 100_000, level: 60 });
             if attack {
                 run(&mut m, Action::Borrow { acct: MALLORY, debt: QUOTE, amount: 100_000, level: 60 });
@@ -210,7 +210,7 @@ fn band_and_own_order_attacks() {
 /// liquidation level and stops there. Mallory's push covers nobody.
 #[test]
 fn c3_a_push_with_no_limit_stops_at_the_level() {
-    let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::default() });
+    let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::daily() });
     run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
     run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });
     assert!(batch(&m).is_none() && m.debt[QUOTE].pos[ALICE].is_some());
@@ -222,7 +222,7 @@ fn c3_a_push_with_no_limit_stops_at_the_level() {
     next.apply(&Action::Trade { acct: MALLORY, sell: BASE, amount: 2_000, min_out: 0 }).unwrap();
     assert!(batch(&next).is_some());
     // A limit that does not cover the crossing stops at the same place.
-    let mut m2 = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::default() });
+    let mut m2 = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, ..Params::daily() });
     run(&mut m2, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
     run(&mut m2, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 440_000 });
     assert!(batch(&m2).is_none() && m2.res == m.res);
@@ -238,7 +238,7 @@ fn c3_a_push_with_no_limit_stops_at_the_level() {
 fn c3_split_in_two_orders() {
     let mut out = String::new();
     for (name, spot) in [("spot when the trade reaches the level", TradeSpot::AtLevel), ("spot at the trade's start", TradeSpot::AtStart)] {
-        let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, trade_spot: spot, ..Params::default() });
+        let mut m = market(Params { taker_fee_ppm: 0, min_order: 1, min_borrow: 1, trade_spot: spot, ..Params::daily() });
         run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: 160 });
         let q0 = m.wallet[MALLORY][QUOTE];
         run(&mut m, Action::Trade { acct: MALLORY, sell: BASE, amount: 850_000, min_out: 0 });

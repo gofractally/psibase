@@ -32,7 +32,7 @@ fn market(p: Params, pool: u64) -> Market {
     Market::genesis(p, &["lp", "alice", "bob", "mallory", "mallory2"], &[[START; 2]; 5], LP, pool, pool)
 }
 fn partial(fee: u64, pay: PartialPay) -> Params {
-    Params { partial_cover: true, partial_pay: pay, taker_fee_ppm: fee, min_order: 1, min_borrow: 1, ..Params::default() }
+    Params { partial_cover: true, partial_pay: pay, taker_fee_ppm: fee, min_order: 1, min_borrow: 1, ..Params::daily() }
 }
 /// Apply with S1 to S4 checked; panics on any violation beyond dust.
 fn run(m: &mut Market, a: Action) -> bool {
@@ -240,7 +240,7 @@ fn repeated_partial_covers_against_one_whole_liquidation() {
 fn a_level_at_the_bound_is_covered_a_little_every_block() {
     let mut t = String::from("INTEREST AT THE BOUND. Pool 1,000,000; alice owes 100,000 at the lowest level; nothing trades; a block every 600 s for 30 days; the rate is held at the ceiling, 500% a year, so that interest reaches the bound within the month.\n");
     for (name, on) in [("minimum cover", true), ("whole liquidation (default)", false)] {
-        let d = Params::default();
+        let d = Params::daily();
         let mut m = market(Params { partial_cover: on, rate_initial: d.rate_ceiling, rate_floor: d.rate_ceiling, ..partial(1_000, PartialPay::TriggerPrice) }, 1_000_000);
         let level = lowest(&m, ALICE, QUOTE, 100_000);
         run(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level });

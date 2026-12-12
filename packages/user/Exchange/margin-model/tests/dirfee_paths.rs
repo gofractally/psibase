@@ -22,10 +22,10 @@ fn dir() -> std::path::PathBuf {
 fn with(mode: FeeMode, f: &dyn Fn(&mut DirFee)) -> Params {
     let mut d = DirFee { mode, ..DirFee::default() };
     f(&mut d);
-    Params { dir: d, ..Params::default() }
+    Params { dir: d, ..Params::daily() }
 }
 pub fn settings() -> Vec<(String, Params)> {
-    let mut v: Vec<(String, Params)> = vec![("flat 0.1%".into(), Params::default())];
+    let mut v: Vec<(String, Params)> = vec![("flat 0.1%".into(), Params::daily())];
     for (mode, tag) in [(FeeMode::A, "A"), (FeeMode::B, "B")] {
         v.push((format!("{tag} default"), with(mode, &|_| {})));
         for cap in [5_000u64, 10_000, 100_000] {
@@ -117,7 +117,7 @@ fn volume_lost_to_an_outside_venue() {
         "VOLUME LOST. The same runs, but each uninformed taker has an outside venue at the outside price plus a cost: it trades here only if what it loses here against the outside price (fee and slippage) is no more than that cost on its size. 'left' = share of the uninformed volume that went outside; equity as before (bp of holding), net of the lost volume.\n\n",
     );
     let caps = [5_000u64, 10_000, 30_000, 100_000];
-    let mut sets: Vec<(String, Params)> = vec![("flat 0.1%".into(), Params::default())];
+    let mut sets: Vec<(String, Params)> = vec![("flat 0.1%".into(), Params::daily())];
     for (mode, tag) in [(FeeMode::A, "A"), (FeeMode::B, "B")] {
         for cap in caps {
             sets.push((format!("{tag} cap {}%", cap as f64 / 10_000.0), with(mode, &|d| d.cap_ppm = cap)));

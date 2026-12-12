@@ -47,6 +47,12 @@ pub enum RedeemRule {
     /// Section 4a as first decided: each request takes effect whole,
     /// `redemption_delay` after it was made. Kept as a named older setting.
     Notice24h,
+    /// The owner's ruling of 2026-12-12 (rules r4, third dated section), the
+    /// default: the limit is a RATE. The first action of a block pays out
+    /// `redeem_limit_ppm` of the pool's shares per `redeem_day`, in
+    /// proportion to the time since the last payout, at most
+    /// `redeem_gap_cap` seconds' worth; no public moment, no cutoff.
+    Continuous,
 }
 /// What happens when both debt sides have levels to cover (review r3 C2).
 /// The owner ruled `Crossed` ("crossing is fair"); the other two are kept
@@ -295,6 +301,17 @@ pub struct Params {
     /// above the creation bound of the smaller relay; nothing leaves while
     /// a position is below it. A redemption then never causes a cover.
     pub redeem_keeps_creation: bool,
+    // ---- continuous redemption (rules r4, third dated section) ----
+    /// Seconds between payouts (a block is a second): 1 pays in every
+    /// block that has an action, 60 every 60 blocks.
+    pub redeem_slice: u64,
+    /// The most time one payout stands for, however long nobody acted: a
+    /// quiet gap cannot make a lump. Time beyond it is lost to the queue.
+    pub redeem_gap_cap: u64,
+    /// Variant: strict first-come order. The oldest request is paid whole
+    /// before the next gets anything. False: every pending request is
+    /// filled by the same fraction in each slice (the default).
+    pub redeem_fifo: bool,
 }
 
 impl Params {
@@ -306,6 +323,19 @@ impl Params {
 
 impl Default for Params {
     fn default() -> Self {
+        Params::r3()
+    }
+}
+impl Params {
+    /// The default as it stood before rules revision 4, with redemption
+    /// continuous (the owner's ruling of 2026-12-12): the setting `r3-default`.
+    pub fn r3() -> Params {
+        Params { redeem_rule: RedeemRule::Continuous, ..Params::daily() }
+    }
+    /// The default of note section 16: one redemption moment a day. The
+    /// setting `redemption-daily-moment`; every older named setting is a
+    /// change to this one, so that their recorded results still reproduce.
+    pub fn daily() -> Params {
         Params {
             tick_num: 1,
             tick_den: 100,
@@ -366,6 +396,9 @@ impl Default for Params {
             limit_cuts_redemption: false,
             limit_rate_no_ceiling: false,
             redeem_keeps_creation: false,
+            redeem_slice: 1,
+            redeem_gap_cap: 600,
+            redeem_fifo: false,
         }
     }
 }
