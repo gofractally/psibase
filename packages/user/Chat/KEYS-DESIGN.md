@@ -23,7 +23,8 @@ private derivation so their compromise doesn't hurt the root signing keys".
 4. A child private key never leaves the vault (2.2). A separate root for message SIGNING, derived the same way.
 5. Who publishes ("the app should publish"): read as one root pair per account, published once by the platform;
    being confirmed with the owner; 2.1 says what changes if it is per app.
-6. Not built in this run. Chat keeps its present stand-in (a random seed sealed by the vault, its own key rows)
+6. The terminal gets the roots at `cli-login` (2.5), and the same never-a-scalar rule holds there.
+7. Not built in this run. Chat keeps its present stand-in (a random seed sealed by the vault, its own key rows)
    until the vault operations exist; no shortcut that hands app code a derived key.
 
 ## 1. Findings: what the tree has
@@ -241,11 +242,20 @@ made (`Supervisor/ui/src/host/seal.ts:42-58`); a request has no field for an app
   going through the view would mean a second `sync_wanted`-style pump for every mail, in every view, and a
   terminal view that cannot do it at all. Nothing is signed for the chain and nobody is asked, so the "a page must
   be at the root" rule for transactions does not apply; a per-app rate cap does.
-- **The terminal** has no P. For Chat to work there, `/cli-login.html` would hand the terminal's vault module the
-  two root private keys beside the signing key (sealed the same way), `rust/psibase_vault` would gain `decap` /
-  `app-sign` with a Rust port of the tweak, and clpsi's driver would serve the two host calls. That puts the roots
-  on a disk outside the browser: open question 3. Until decided: the two host calls answer "not in the terminal"
-  and Chat's terminal view says to open Chat in a browser.
+- **The terminal gets the roots (the owner, 2026-12-12: "yes the terminal gets the roots").** At `cli-login` the
+  vault's page hands the terminal's vault (`rust/psibase_vault`, a process of its own under clpsi) the account's
+  two ROOT private keys with their chain codes (enc, sig), beside the account's signing key it already hands
+  over, so sealed apps (Chat, Mail) work in clpsi. IN TRANSIT exactly as the signing key travels today: after the
+  passkey was used on `/cli-login.html`, sealed with HPKE to a one-time key the terminal made and put in the
+  link it printed (`Vault/ui/src/cli-login/{hpke.ts,cli-login-link.ts,page.ts}`), posted only to
+  `http://127.0.0.1:*` (the page's `form-action`), and only after the page read the account's present key from
+  the chain. AT REST as the terminal keeps the signing key today: a key file per secret, the secret under
+  AES-256-GCM with a key made from the user's passphrase by PBKDF2-HMAC-SHA256, the file's name authenticated
+  with it (`rust/psibase_vault/src/lib.rs`, header). THE RULE "A CHILD SCALAR NEVER LEAVES THE VAULT" HOLDS IN THE
+  TERMINAL TOO: the roots live in the terminal's vault process and nowhere else; a client plugin or a view under
+  clpsi gets the same two operations as in a browser (decap, sign), named by the broker for the calling app,
+  never a scalar and never a root. So the two host calls are answered in the terminal as well, and Chat's
+  terminal view reads and writes sealed messages: it is not "open Chat in a browser".
 
 ### 2.6 Publication: the platform does it, once per account
 
@@ -363,7 +373,7 @@ the picker's three sentences (3); `cli-view`: "open Chat in a browser" until ope
 | 8 | Chat plugin | `Chat/client-plugin/src/{engine,lib,carrier,store,answers}.rs`, `api` | 700 | 500: mail to an account with no root waits and goes when the row appears; other-passkey device |
 | 9 | Chat views | `Chat/ui`, `cli-view` | -500 / +150 | `app.test.tsx` rewritten |
 | 10 | e2e | scratch chain | - | alice writes to bob who never opened Chat; bob opens it and reads; a fresh sign-up has its row before its first page settles; a second device with the same passkey reads the same mail |
-| 11 | (after question 3) terminal: roots hand-off, `rust/psibase_vault` decap/sign | `Vault/ui/src/cli-login`, `rust/psibase_vault`, `rust/clpsi` | 400 | 300 |
+| 11 | terminal (ruled 2026-12-12: it gets the roots): roots hand-off, `rust/psibase_vault` decap/sign | `Vault/ui/src/cli-login`, `rust/psibase_vault`, `rust/clpsi` | 400 | 300 |
 
 About 3,400 lines of code and 3,400 of tests without step 11, in five packages (Vault, Supervisor + common-lib,
 the plugin runtime, a new service, Chat). 1-5 are the platform and do not touch Chat; 6-10 must land together
@@ -387,7 +397,8 @@ is useful either way and touches nobody's files.
 
 ## 7. Open questions for the owner
 
-ANSWERED 2026-12-12 (section 0): question 1 (new roots, as extended keys on secp256k1; not the active key) and
+ANSWERED 2026-12-12: question 3 (the terminal gets the two root private keys at `cli-login`; section 2.5; step 11
+of the build order is no longer conditional). ANSWERED 2026-12-12 (section 0): question 1 (new roots, as extended keys on secp256k1; not the active key) and
 question 4 (no grant carries scalars). NEW from the ruling: where the private operation runs in a browser that
 partitions the vault's storage (2.2); and whether "the app should publish" means per account or per app (2.1).
 The remaining questions below stand as written.
