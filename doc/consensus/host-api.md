@@ -347,4 +347,5 @@ Not decided:
    2026-12-12, relayed); what the node does with one that does not, and how
    passed-on bytes are typed, are being settled. Section 4 is as approved
    before that.
-7. The node's fixed cause codes, one for each failure the node raises.
+7. The node's fixed cause codes (`causes` in the table): proposed, to be
+   checked against the failures the C++ node raises.
