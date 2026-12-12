@@ -192,6 +192,56 @@ await step(p, "SOMEBODY ELSE sells into the order's level: its left and to-claim
     return `${was}  ->  ${now}; ${how}`;
 }, false);
 
+await step(p, "the charts: depth from the book and the pool; candles from the service, then moved by a trade's event and equal to what the service answers after it", async () => {
+    const chart = (id) => page.evaluate((sel) => document.querySelector(sel)?.chart?.shown ?? null, id);
+    // Depth: what the book's two lists hold, and the pool.
+    await page.click("#chart-depth");
+    await page.waitForFunction(() => document.querySelector("#depth-chart")?.chart?.shown, null, { timeout: T });
+    const depth = await chart("#depth-chart");
+    const [asks, bids] = [await page.locator("#asks .trade-row:visible").count(), await page.locator("#bids .trade-row:visible").count()];
+    check(depth.asks === asks && depth.bids === bids && depth.bestBid < depth.price && depth.price < depth.bestAsk, `the depth chart shows ${JSON.stringify(depth)} beside a book of ${bids} bids and ${asks} asks`);
+    const poolWas = depth.price;
+    await shot("real-depth");
+    // Price: the service's candles.
+    await page.click("#chart-price");
+    await page.waitForFunction(() => ["ready", "none", "problem"].includes(document.querySelector("#price-chart")?.chart?.shown?.state) || /No price history|could not be read/.test(document.querySelector("#price-note")?.textContent ?? ""), null, { timeout: T });
+    const note = await page.locator("#price-note").innerText().catch(() => "");
+    if (/No price history/.test(note)) return `depth ${JSON.stringify(depth)}; CANDLES: this build has no candles query; the chart says "${note}"`;
+    check(!note, `the price chart says: ${note}`);
+    await frame();
+    const before = await chart("#price-chart");
+    check(before.state === "ready" && before.held >= 1 && before.trades >= 1, `the candles read ${JSON.stringify(before)}`);
+    // Somebody else trades: the newest candle moves by the event, with no request of the page's.
+    cli.push([trade(MAKER, "take", { market: MARKET, side: 0, amount: 30_000, limit: null, rest: false })]);
+    const how = await shown("the trade in the newest candle", where((was) => { const c = document.querySelector("#price-chart")?.chart?.shown; return !!c && (c.last > was.last || c.trades > was.trades); }, before));
+    const folded = await chart("#price-chart");
+    await shot("real-price");
+    // The depth chart followed the same trade (it was not on screen: it is drawn when shown).
+    await page.click("#chart-depth");
+    await page.waitForFunction((was) => document.querySelector("#depth-chart")?.chart?.shown?.price !== was, poolWas, { timeout: 15000 }).catch(() => {});
+    const depthNow = await chart("#depth-chart");
+    check(depthNow.price > poolWas, `the depth chart's pool price did not follow the buy: ${poolWas} -> ${depthNow.price}`);
+    await page.click("#chart-price");
+    // What the service answers for that candle a few blocks later is what the page folded.
+    await page.waitForTimeout(4000);
+    await page.goto(`${TRADE}/?market=${MARKET}`);
+    await page.waitForFunction(() => document.querySelector("#price-chart")?.chart?.shown?.state === "ready", null, { timeout: T });
+    await frame();
+    const asked = await chart("#price-chart");
+    const same = asked.last === folded.last ? asked.trades === folded.trades && asked.volume === folded.volume && asked.close === folded.close && asked.high >= folded.close && asked.low <= folded.close : true;
+    check(same, `folded ${JSON.stringify(folded)}, the service then answered ${JSON.stringify(asked)}`);
+    // The other intervals.
+    const held = {};
+    for (const interval of [300, 3600, 86400]) {
+        await page.click(`#interval-${interval}`);
+        await page.waitForFunction((i) => { const c = document.querySelector("#price-chart")?.chart?.shown; return c?.state === "ready" && c.held >= 1 && c.last % i === 0 && !document.querySelector("#price-note"); }, interval, { timeout: T });
+        held[interval] = (await chart("#price-chart")).held;
+    }
+    await page.click("#interval-60");
+    await page.waitForSelector("#orders .trade-row", { timeout: T });
+    return `depth: ${depth.bids} bids, ${depth.asks} asks, pool ${poolWas} -> ${depthNow.price}; candles: ${before.held} held of 1 m, newest ${JSON.stringify([before.last, before.trades])} -> ${JSON.stringify([folded.last, folded.trades])} (${how})${asked.last === folded.last ? "; the service's answer after it is the same candle, figure for figure" : "; (the minute had passed: not compared)"}; 5 m ${held[300]}, 1 h ${held[3600]}, 1 d ${held[86400]} held`;
+}, false);
+
 await step(p, "claim, then cancel", async () => {
     const before = (await orders())[0];
     await page.locator("#orders .trade-row:visible").first().locator('button[data-what="claim"]').click();
