@@ -1566,3 +1566,172 @@ TEST_CASE("chain: the same, the index rows read by the rule in db", "[chain][des
    Fixture f{true};
    replay(f);
 }
+
+// ── what an action costs (not a test: run with "[bench]") ─────────────────
+
+namespace
+{
+   const ActionTrace* find(const ActionTrace& a, AccountNumber service)
+   {
+      if (a.action.service == service)
+         return &a;
+      for (const auto& in : a.innerTraces)
+         if (const auto* inner = std::get_if<ActionTrace>(&in.inner))
+            if (const auto* found = find(*inner, service))
+               return found;
+      return nullptr;
+   }
+   void tree(const ActionTrace& a, int depth)
+   {
+      std::printf("%*s%s.%s %lld ns\n", depth * 2, "", a.action.service.str().c_str(),
+                  a.action.method.str().c_str(), static_cast<long long>(a.totalTime.count()));
+      for (const auto& in : a.innerTraces)
+         if (const auto* inner = std::get_if<ActionTrace>(&in.inner))
+            tree(*inner, depth + 1);
+   }
+   struct Times
+   {
+      std::vector<long long> whole, mine, opening;
+      void add(const TransactionTrace& t)
+      {
+         REQUIRE(!t.error);
+         long long all = 0;
+         for (const auto& a : t.actionTraces)
+         {
+            all += a.totalTime.count();
+            if (const auto* own = find(a, Trade::service))
+            {
+               mine.push_back(own->totalTime.count());
+               if (const auto* db = find(*own, SystemService::Db::service))
+                  opening.push_back(db->totalTime.count());
+            }
+         }
+         whole.push_back(all);
+      }
+      static long long at(std::vector<long long> v, unsigned percent)
+      {
+         if (v.empty())
+            return 0;
+         std::sort(v.begin(), v.end());
+         return v[(v.size() - 1) * percent / 100];
+      }
+      void print(const char* what) const
+      {
+         std::printf("bench %-34s n %4zu  transaction %7lld ns (99%%: %7lld)  trade %7lld ns  of it db.open %6lld ns\n",
+                     what, whole.size(), at(whole, 50), at(whole, 99), at(mine, 50), at(opening, 50));
+      }
+   };
+}  // namespace
+
+TEST_CASE("bench: what an action costs", "[.bench]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob, carol = f.carol;
+   for (auto a : {alice, bob, carol})
+   {
+      f.fund(a, f.base, u64{1} << 57);
+      f.fund(a, f.quote, u64{1} << 57);
+   }
+   REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000'000'000, 100'000'000'000'000).returnVal() == 1);
+   const int n = 200;
+
+   {
+      Times buys, sells;
+      for (int i = 0; i < n; ++i)
+      {
+         buys.add(f.as(bob).take(1, buy, 1'000'000, std::nullopt, false).trace());
+         sells.add(f.as(bob).take(1, sell, 1'000'000, std::nullopt, false).trace());
+      }
+      buys.print("buy, pool alone, empty book");
+      sells.print("sell, pool alone, empty book");
+      tree(f.as(bob).take(1, buy, 1'000'000, std::nullopt, false).trace().actionTraces.at(0), 0);
+   }
+   // A book: 40 asks above and 40 bids below, far enough not to be met
+   for (u32 i = 0; i < 40; ++i)
+   {
+      REQUIRE(f.as(carol).place(1, ask, static_cast<std::uint16_t>(900 + i), -3, 1'000'000).succeeded());
+      REQUIRE(f.as(carol).place(1, bid, static_cast<std::uint16_t>(700 - i), -3, 100'000'000).succeeded());
+   }
+   {
+      Times buys, sells;
+      for (int i = 0; i < n; ++i)
+      {
+         buys.add(f.as(bob).take(1, buy, 1'000'000, std::nullopt, false).trace());
+         sells.add(f.as(bob).take(1, sell, 1'000'000, std::nullopt, false).trace());
+      }
+      buys.print("buy, pool alone, a book behind");
+      sells.print("sell, pool alone, a book behind");
+   }
+   {
+      Times places, claims, cancels;
+      std::vector<u64> orders;
+      for (int i = 0; i < n; ++i)
+      {
+         auto r = f.as(carol).place(1, ask, static_cast<std::uint16_t>(900 + i % 40), -3, 1'000'000);
+         places.add(r.trace());
+         orders.push_back(r.returnVal());
+      }
+      for (u64 id : orders)
+         cancels.add(f.as(carol).cancel(id).trace());
+      places.print("place");
+      cancels.print("cancel");
+   }
+   // Takes through levels: k asks just above the pool, each reached by a
+   // pool leg
+   for (unsigned levels : {1u, 4u, 16u})
+   {
+      Times buys;
+      for (int i = 0; i < 30; ++i)
+      {
+         // the pool's price now, on the grid: asks one step apart above it
+         const World w  = look(f);
+         const auto& mk = w.market.at(1);
+         u32 m = 512;
+         int x = -64;
+         // the lowest price above poolQuote / poolBase
+         for (x = -20; x <= 20; ++x)
+         {
+            bool found = false;
+            for (m = 512; m <= 1023; ++m)
+            {
+               const long double p = static_cast<long double>(m) * std::pow(2.0L, x);
+               if (p * mk.poolBase > static_cast<long double>(mk.poolQuote) * 1.0005L)
+               {
+                  found = true;
+                  break;
+               }
+            }
+            if (found)
+               break;
+         }
+         u64 total = 0;
+         std::vector<u64> ids;
+         for (unsigned k = 0; k < levels; ++k)
+         {
+            u32 mk_ = m + k;
+            int xk  = x;
+            if (mk_ > 1023)
+            {
+               mk_ = 512 + (mk_ - 1024) / 2;
+               xk += 1;
+            }
+            auto r = f.as(carol).place(1, ask, static_cast<std::uint16_t>(mk_), static_cast<std::int8_t>(xk), 1'000'000);
+            if (!r.succeeded())
+               continue;
+            ids.push_back(r.returnVal());
+            total += 1'000'000;
+         }
+         // Enough to take every one of them and what of the pool lies between
+         auto r = f.as(bob).take(1, buy, total + mk.poolBase / 20, std::nullopt, false);
+         buys.add(r.trace());
+         if (i == 0)
+            std::printf("bench   levels %u: traded base %llu\n", levels,
+                        static_cast<unsigned long long>(r.returnVal().base));
+         for (u64 id : ids)
+            (void)f.as(carol).claim(id);
+         // back down
+         (void)f.as(bob).take(1, sell, mk.poolBase / 20, std::nullopt, false);
+      }
+      buys.print(std::format("buy through {} levels", levels).c_str());
+   }
+}
