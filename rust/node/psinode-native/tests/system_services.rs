@@ -33,6 +33,7 @@ const AUTH_ANY_WASM: &[u8] = include_bytes!("data/auth-any-service.wasm");
 const AUTH_NONE_WASM: &[u8] = include_bytes!("data/auth-none-service.wasm");
 const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
 const SETCODE_WASM: &[u8] = include_bytes!("data/setcode-service.wasm");
+const PRODUCERS_WASM: &[u8] = include_bytes!("data/producers-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
@@ -87,6 +88,7 @@ impl Chain {
                 service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM.to_vec()),
                 service(account("accounts"), 0, ACCOUNTS_WASM.to_vec()),
                 service(account("setcode"), CodeRow::IS_PRIVILEGED, SETCODE_WASM.to_vec()),
+                service(account("producers"), CodeRow::IS_PRIVILEGED, PRODUCERS_WASM.to_vec()),
                 service(account("auth-any"), 0, AUTH_ANY_WASM.to_vec()),
                 service(account("auth-none"), 0, AUTH_NONE_WASM.to_vec()),
                 service(
@@ -509,7 +511,7 @@ fn accounts_its_rows_checks_and_texts() {
 
     // init: every account with code, under auth-delg; a second init changes nothing
     assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), nothing);
-    for name in ["transact", "db", "accounts", "setcode", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
+    for name in ["transact", "db", "accounts", "setcode", "producers", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
         assert_eq!(
             get_account(&mut chain, name),
             Some((account(name), account("auth-delg"), 0, 0)),
@@ -525,7 +527,7 @@ fn accounts_its_rows_checks_and_texts() {
     key.extend_from_slice(&[0, 0, 0]);
     assert_eq!(
         bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
-        Some(&psio::to_pssz(&(9u32,))[..])
+        Some(&psio::to_pssz(&(10u32,))[..])
     );
     let mut key = account("accounts").value.to_be_bytes().to_vec();
     key.extend_from_slice(&[0, 1, 0]);
@@ -848,4 +850,193 @@ fn setcode_its_rows_checks_and_texts() {
     assert_eq!(code_of(&chain, "erin").map(|row| (row.flags, row.codeHash)), Some((4, [0u8; 32])));
     assert_eq!(sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("erin"), 0u64))), nothing);
     assert!(code_of(&chain, "erin").is_none());
+}
+
+// ---------------------------------------------------------------------
+// producers
+
+use psibase::{CftConsensus, ConsensusData, Producer, StatusRow};
+
+fn pr(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
+    chain.call(sender, "producers", method, args)
+}
+
+fn status(chain: &Chain) -> StatusRow {
+    chain.block().db.kv_get(DbId::Native, &psibase::status_key()).unwrap().unwrap()
+}
+
+fn producer(name: &str) -> Producer {
+    Producer { name: account(name), auth: Claim::default(), finality: None }
+}
+
+#[test]
+fn producers_its_rows_checks_and_texts() {
+    let mut chain = Chain::new("producers");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("producers", result, text);
+    let not_the_service = "sender must match service account";
+    let key = |service: &str| Claim { service: account(service), rawData: vec![1, 2, 3] };
+
+    // only the service itself changes the producers
+    no(pr(&mut chain, "alice", "init", Vec::new()), not_the_service);
+    no(pr(&mut chain, "alice", "setProducers", psio::to_pssz(&(vec![producer("alice")],))), not_the_service);
+    no(
+        pr(&mut chain, "alice", "setConsensus", psio::to_pssz(&(ConsensusData::default(),))),
+        not_the_service,
+    );
+    no(pr(&mut chain, "alice", "addProducer", psio::to_pssz(&(account("alice"),))), not_the_service);
+    no(pr(&mut chain, "alice", "removeProducer", psio::to_pssz(&(account("alice"),))), not_the_service);
+    no(pr(&mut chain, "alice", "setFinality", psio::to_pssz(&(None::<AccountNumber>,))), not_the_service);
+    no(pr(&mut chain, "alice", "setMaxProds", psio::to_pssz(&(3u8,))), not_the_service);
+
+    // The chain of the test has one producer, the account 0 that makes
+    // its blocks, with no key. init makes the producers' accounts: here
+    // `accounts` refuses (it has not started), and init fails with it.
+    let error = pr(&mut chain, "producers", "init", Vec::new()).unwrap_err();
+    println!("init: {error}");
+    assert_eq!(
+        pr(&mut chain, "alice", "getProducers", Vec::new()),
+        Ok(psio::to_pssz(&vec![AccountNumber::new(0)]))
+    );
+    assert_eq!(
+        pr(&mut chain, "alice", "getDlgsSys", psio::to_pssz(&(account("alice"),))),
+        Ok(psio::to_pssz(&vec![AccountNumber::new(0)]))
+    );
+    for name in ["producers+2", "producers+3"] {
+        assert_eq!(
+            pr(&mut chain, "alice", "getThreshold", psio::to_pssz(&(account(name),))),
+            Ok(psio::to_pssz(&1u32))
+        );
+        assert_eq!(
+            pr(&mut chain, "alice", "antiThreshold", psio::to_pssz(&(account(name),))),
+            Ok(psio::to_pssz(&1u32))
+        );
+    }
+    no(pr(&mut chain, "alice", "getThreshold", psio::to_pssz(&(account("alice"),))), "Invalid account");
+    no(pr(&mut chain, "alice", "antiThreshold", psio::to_pssz(&(account("alice"),))), "Invalid account");
+    let who = |names: &[u64]| {
+        psio::to_pssz(&(account("producers+3"), names.iter().map(|n| AccountNumber::new(*n)).collect::<Vec<_>>()))
+    };
+    assert_eq!(pr(&mut chain, "alice", "isAuthSys", who(&[account("alice").value])), Ok(psio::to_pssz(&false)));
+    assert_eq!(pr(&mut chain, "alice", "isAuthSys", who(&[0])), Ok(psio::to_pssz(&true)));
+    assert_eq!(pr(&mut chain, "alice", "isRejectSys", who(&[account("alice").value])), Ok(psio::to_pssz(&false)));
+    assert_eq!(pr(&mut chain, "alice", "isRejectSys", who(&[0])), Ok(psio::to_pssz(&true)));
+    // (a producer with no key asks for no claim)
+    let auth = |sender: &str| {
+        psio::to_pssz(&(0u32, account(sender), (account("x"), MethodNumber::from("y")), Vec::<Claim>::new()))
+    };
+    assert_eq!(pr(&mut chain, "alice", "checkAuthSys", auth("producers+3")), Ok(psio::to_pssz(&true)));
+    no(pr(&mut chain, "alice", "checkAuthSys", auth("alice")), "Invalid account");
+    no(
+        pr(&mut chain, "alice", "canAuthUserSys", psio::to_pssz(&(account("alice"),))),
+        "Can only authorize predefined accounts",
+    );
+    assert_eq!(pr(&mut chain, "alice", "canAuthUserSys", psio::to_pssz(&(account("producers+2"),))), nothing);
+
+    // the most producers
+    assert_eq!(pr(&mut chain, "alice", "getMaxProds", Vec::new()), Ok(psio::to_pssz(&13u8)));
+    assert_eq!(pr(&mut chain, "producers", "setMaxProds", psio::to_pssz(&(2u8,))), nothing);
+    assert_eq!(pr(&mut chain, "alice", "getMaxProds", Vec::new()), Ok(psio::to_pssz(&2u8)));
+    no(
+        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(Vec::<Producer>::new(),))),
+        "There must be at least one producer",
+    );
+    no(
+        pr(
+            &mut chain,
+            "producers",
+            "setProducers",
+            psio::to_pssz(&(vec![producer("alice"), producer("bob"), producer("carol")],)),
+        ),
+        "Maximum producers (2) exceeded",
+    );
+    let with_key = Producer { name: account("alice"), auth: key("nobody"), finality: None };
+    no(
+        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![with_key],))),
+        "Unknown service account: nobody",
+    );
+    let with_key = Producer { name: account("alice"), auth: key("auth-any"), finality: None };
+    no(
+        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![with_key],))),
+        "Service account auth-any cannot be used for block production",
+    );
+
+    // candidates
+    let candidate = |endpoint: &str, claim: &Claim, proof: &[u8]| {
+        psio::to_pssz(&(endpoint.to_string(), claim.clone(), proof.to_vec()))
+    };
+    no(
+        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &Claim::default(), b"proof")),
+        "A candidate with no key has nothing to prove",
+    );
+    no(
+        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &key("auth-any"), b"proof")),
+        "Service account auth-any cannot be used for block production",
+    );
+    no(
+        pr(&mut chain, "alice", "regCandidate", candidate("a:1", &key("nobody"), b"proof")),
+        "Service account nobody cannot be used for block production",
+    );
+    assert_eq!(pr(&mut chain, "alice", "regCandidate", candidate("a:1", &Claim::default(), b"")), nothing);
+    assert_eq!(
+        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("alice"),))),
+        Ok(psio::to_pssz(&Some((account("alice"), "a:1".to_string(), Claim::default(), None::<Claim>, false))))
+    );
+    assert_eq!(
+        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("bob"),))),
+        Ok(psio::to_pssz(&None::<(AccountNumber, String, Claim, Option<Claim>, bool)>))
+    );
+    no(
+        pr(&mut chain, "bob", "regFinality", psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new()))),
+        "Not a registered candidate",
+    );
+    no(
+        pr(&mut chain, "alice", "regFinality", psio::to_pssz(&(Some(key("auth-any")), Vec::<u8>::new()))),
+        "Service account auth-any cannot be used for block production",
+    );
+    assert_eq!(
+        pr(&mut chain, "alice", "regFinality", psio::to_pssz(&(None::<Claim>, Vec::<u8>::new()))),
+        nothing
+    );
+
+    // changes of the producers
+    no(
+        pr(&mut chain, "producers", "addProducer", psio::to_pssz(&(account("zed"),))),
+        "zed is not a registered candidate",
+    );
+    no(
+        pr(&mut chain, "producers", "removeProducer", psio::to_pssz(&(account("zed"),))),
+        "zed is not a producer",
+    );
+    no(
+        pr(&mut chain, "producers", "setFinality", psio::to_pssz(&(Some(account("verify-bls")),))),
+        "Finality by one aggregated signature cannot be chosen yet: no node proves or checks it",
+    );
+    // The first producers: asked for in the status row, for this block
+    let before = status(&chain);
+    assert!(before.consensus.next.is_none(), "{:?}", before.consensus.next);
+    assert_eq!(
+        pr(&mut chain, "producers", "setProducers", psio::to_pssz(&(vec![producer("alice")],))),
+        nothing
+    );
+    let after = status(&chain);
+    let asked = ConsensusData::CftConsensus(CftConsensus { producers: vec![producer("alice")] });
+    assert!(
+        after.consensus.next.as_ref().is_some_and(|next| next.consensus.data == asked)
+            || after.consensus.current.data == asked
+    );
+
+    // unregCand: not while it is, or is to become, a producer
+    let error = pr(&mut chain, "alice", "unregCand", Vec::new()).unwrap_err();
+    assert!(
+        error == "service 'producers' aborted with message: Cannot unregister: account is an active producer"
+            || error == "service 'producers' aborted with message: Cannot unregister: account is scheduled to become a producer",
+        "{error}"
+    );
+    assert_eq!(pr(&mut chain, "bob", "regCandidate", candidate("b:1", &Claim::default(), b"")), nothing);
+    assert_eq!(pr(&mut chain, "bob", "unregCand", Vec::new()), nothing);
+    assert_eq!(
+        pr(&mut chain, "bob", "getCandidate", psio::to_pssz(&(account("bob"),))),
+        Ok(psio::to_pssz(&None::<(AccountNumber, String, Claim, Option<Claim>, bool)>))
+    );
 }
