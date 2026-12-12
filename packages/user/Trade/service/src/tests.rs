@@ -1525,6 +1525,12 @@ fn candles_by_the_blocks_time(chain: psibase::Chain) -> Result<(), psibase::Erro
         let reply = ask(&w.chain, None, &format!("query {{ public {{ candles(market: 1, interval: {interval}) {{ nodes {{ start }} }} }} }}"));
         assert_eq!(reply["errors"][0]["message"], json!("bad interval"), "{reply}");
     }
+    // The interval is looked at first (Note 3): with a cursor that is none, and in a market that is none.
+    let reply = ask(&w.chain, None, "query { public { candles(market: 9, interval: 7, after: \"zz\") { nodes { start } } } }");
+    assert_eq!(reply["errors"][0]["message"], json!("bad interval"), "{reply}");
+    // A request that is no query (the app's page, where the package has one): not a query's answer.
+    let page = w.chain.get(TRADE, "/no-such-page.txt");
+    println!("a request that is no query: {:?}", page.as_ref().map(|r| (r.status, String::from_utf8_lossy(&r.body).chars().take(120).collect::<String>())).map_err(|e| e.to_string()));
     // A market that does not exist: an empty page.
     assert_eq!(answer(&w.chain, None, "query { public { candles(market: 9, interval: 300) { nodes { start } pageInfo { hasNextPage } } } }"), json!({"public": {"candles": {"nodes": [], "pageInfo": {"hasNextPage": false}}}}));
     // The same for everybody.
