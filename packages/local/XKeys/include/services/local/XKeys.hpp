@@ -39,12 +39,22 @@ namespace LocalService
 
       /// Signs a transaction
       ///
-      /// All the required keys myst have been created by the caller
+      /// All the required keys myst have been created by the caller.
+      ///
+      /// The transaction is not sequenced (gofractally/psibase#2512): it
+      /// names the head block and expires a few seconds after the HEAD
+      /// BLOCK's time. That is the chain's time, not this computer's
+      /// clock: the chain accepts an expiration that is after the time of
+      /// the block that takes the transaction and at most
+      /// `SystemService::hashWindow` after it. Sign just before the
+      /// transaction is sent; one that waited too long is signed again.
       psibase::SignedTransaction signTx(std::vector<psibase::Action> actions);
 
-      /// Like signTx, for a transaction that someone else submits: it stays
-      /// valid for `seconds` (at most 60) instead of the few seconds signTx
-      /// allows for a transaction the node pushes itself.
+      /// Like signTx, for a transaction that someone else submits: it
+      /// expires `seconds` after the head block's time, 1 to
+      /// `SystemService::hashSignAhead` (8), the most a signer may give,
+      /// instead of the few seconds signTx allows for a transaction the
+      /// node pushes itself.
       psibase::SignedTransaction signTxFor(std::vector<psibase::Action> actions,
                                            std::uint32_t                seconds);
    };
