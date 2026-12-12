@@ -56,6 +56,53 @@ namespace psibase
    };
    using StatusTable = Table<StatusRow, SingletonKey{}>;
 
+   // What a stored row is counted as (gofractally/psibase#2509,
+   // doc/consensus/storage-billing.md): with n = keySize + valueSize,
+   //
+   //   n + 12 + floor(n * n / 256)    for n <= 178
+   //   n + 136                        for n >= 179
+   //
+   // which is n + min(136, 12 + floor(n * n / 256)) without the square of
+   // a large n. keySize is the size of the WHOLE stored key: what a
+   // service passes with the prefix of the handle it writes through,
+   // which for a table of a service is the service's account and the
+   // table's number.
+   //
+   // This is the one function: the node calls it for every write it
+   // counts (kvPut, kvRemove), and a service that wants to know what a
+   // row will be counted as calls it too. A new row adds
+   // storageCost(new), a row that is replaced the difference of the two,
+   // a row that is removed takes off storageCost(old). The three integers
+   // are fixed in code: no row of a chain holds them and no action
+   // changes them. (The twin is psibase::storage_cost,
+   // rust/psibase/src/native_tables.rs.)
+   //
+   // A sum that does not fit 64 bits stays at 2^64 - 1, for the two sizes
+   // and for n + 136. No write reaches that: the node refuses a key over
+   // maxKeySize (at most 128) and a value over maxValueSize (at most
+   // 15 MiB) before it counts.
+   inline constexpr uint64_t storageCostBase    = 12;
+   inline constexpr uint64_t storageCostDivisor = 256;
+   inline constexpr uint64_t storageCostCap     = 136;
+   // The last n of the curve: the largest for which
+   // storageCostBase + n * n / storageCostDivisor is under storageCostCap.
+   // It follows from the three, and is held to them here.
+   inline constexpr uint64_t storageCostLastOfCurve = 178;
+   static_assert(storageCostBase +
+                     storageCostLastOfCurve * storageCostLastOfCurve / storageCostDivisor <
+                 storageCostCap);
+   static_assert(storageCostBase + (storageCostLastOfCurve + 1) * (storageCostLastOfCurve + 1) /
+                                       storageCostDivisor >=
+                 storageCostCap);
+   constexpr uint64_t storageCost(uint64_t keySize, uint64_t valueSize)
+   {
+      constexpr uint64_t most = ~uint64_t{0};
+      const uint64_t     n    = keySize > most - valueSize ? most : keySize + valueSize;
+      if (n <= storageCostLastOfCurve)
+         return n + storageCostBase + n * n / storageCostDivisor;
+      return n > most - storageCostCap ? most : n + storageCostCap;
+   }
+
    struct ConfigRow
    {
       uint32_t maxKeySize   = 128;
@@ -135,25 +182,16 @@ namespace psibase
          return maxServicesPerTransaction.value_or(defaultServicesPerTransaction);
       }
 
-      // What a stored row is billed as (gofractally/psibase#2437,
-      // doc/consensus/storage-billing.md):
-      //   storageRowOverhead + max(key size + value size, storageMinObject)
-      // storageRowOverhead: the fixed bytes of every row. storageMinObject:
-      // the least a row's key and value count as. Both default to one
-      // cache line of the store. A transaction is counted at the values of
-      // the row as it was when the transaction started.
+      // The two numbers of the rule before gofractally/psibase#2509
+      // (storageRowOverhead + max(key size + value size,
+      // storageMinObject), gofractally/psibase#2437). NOTHING is computed
+      // from them any more: a row is counted by psibase::storageCost
+      // above, whatever they are.
       static constexpr uint32_t defaultStorageRowOverhead = 128;
       static constexpr uint32_t defaultStorageMinObject   = 128;
       static constexpr uint32_t storageCostCeiling        = 65536;
       std::optional<uint32_t>   storageRowOverhead;
       std::optional<uint32_t>   storageMinObject;
-      constexpr uint64_t storageCost(uint64_t keySize, uint64_t valueSize) const
-      {
-         uint64_t object = keySize + valueSize;
-         uint64_t least  = storageMinObject.value_or(defaultStorageMinObject);
-         return storageRowOverhead.value_or(defaultStorageRowOverhead) +
-                (object < least ? least : object);
-      }
       // Why the two numbers are not ones a chain may have, or nullptr:
       // checked by the node whenever the row is written.
       constexpr const char* storageCostError() const
