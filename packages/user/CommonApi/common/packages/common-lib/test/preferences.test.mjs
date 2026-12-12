@@ -121,17 +121,20 @@ test("a device LEARNS what an account keeps only where it has nothing of that ac
 
 // ---- A sheet that is a file is answered in the frame it first counts in (`makeSheetWatch`).
 /** A page whose frames are run by hand: `frame()` runs what was asked for before the next frame's styles. */
-const framed = ({ forced = true, patience } = {}) => {
+const framed = ({ forced = true, patience, tail } = {}) => {
     const page = { forced, asked: [], answered: [], clock: 0 };
     const watch = makeSheetWatch({
         forced: () => page.forced,
         answer: (link) => {
             if (link.unreadable) throw new Error("another origin's");
-            if (link.arrived) page.answered.push(link.name);
+            if (!link.arrived) return undefined;
+            page.answered.push(link.name);
+            return link.imports ? "imports" : "whole";
         },
         frame: (run) => page.asked.push(run),
         now: () => page.clock,
         ...(patience ? { patience } : {}),
+        ...(tail ? { tail } : {}),
     });
     page.frame = () => {
         const run = page.asked.splice(0);
@@ -153,14 +156,50 @@ test("a sheet on its way is looked for at every frame, and answered in the first
     link.arrived = true;
     page.frame();
     assert.deepEqual(page.answered, ["style.css"], "answered in that frame's own callbacks, before its styles");
-    // Until the link has said `load`, each frame answers again (a sheet's imports may arrive after it).
-    page.frame();
-    assert.deepEqual(page.answered, ["style.css", "style.css"]);
-    watch.settled(link);
+    // IT WAS READ WHOLE: it is let go in that frame, whether or not it ever says `load`.
     assert.equal(watch.size, 0);
+    assert.equal(page.frame(), 0, "and nothing runs per frame after it");
+    watch.settled(link);
+    assert.deepEqual(page.answered, ["style.css"]);
+});
+
+test("a sheet that imports others is answered on for a short while (they may arrive after it), then let go: never for the whole patience", () => {
+    const { page, watch } = framed({ tail: 2000 });
+    const link = { name: "style.css", arrived: true, imports: true };
+    watch.await(link);
     page.frame();
-    assert.equal(page.frame(), 0, "and once every sheet has said load, nothing runs per frame");
+    page.clock = 1000;
+    page.frame();
+    assert.deepEqual(page.answered, ["style.css", "style.css"], "answered again while its imports may be arriving");
+    page.clock = 2001;
+    page.frame();
+    assert.equal(watch.size, 0, "let go after the tail, with no load event");
+    assert.equal(page.frame(), 0);
     assert.deepEqual(page.answered, ["style.css", "style.css"]);
+    // (Its `load`, when it has one, lets it go at once.)
+    const other = { name: "b.css", arrived: true, imports: true };
+    watch.await(other);
+    page.frame();
+    watch.settled(other);
+    page.frame();
+    assert.equal(page.frame(), 0);
+});
+
+test("AN IDLE PAGE ASKS FOR NO FRAME: a link that is enabled again (its sheet is there, and it will say no load) is answered once", () => {
+    const { page, watch } = framed();
+    const link = { name: "theme.css", arrived: true };
+    // (The theme switch of an app: disabled, enabled, sixty times.)
+    let frames = 0;
+    for (let i = 0; i < 60; i++) {
+        watch.await(link);
+        frames += page.frame();
+        frames += page.frame();
+        page.clock += 16;
+    }
+    assert.equal(page.answered.length, 60, "once for each time it was enabled, not once a frame");
+    assert.equal(frames, 60);
+    assert.equal(watch.size, 0);
+    assert.equal(page.asked.length, 0, "and between them the page asks for no frame");
 });
 
 test("one frame is asked for at a time however many sheets are awaited, and a sheet awaited twice is one", () => {
@@ -175,6 +214,7 @@ test("one frame is asked for at a time however many sheets are awaited, and a sh
     assert.equal(page.asked.length, 1);
     page.frame();
     assert.deepEqual(page.answered, ["a.css"]);
+    assert.equal(watch.size, 1, "the one that was answered is let go; the other is still awaited");
     assert.equal(page.asked.length, 1);
 });
 

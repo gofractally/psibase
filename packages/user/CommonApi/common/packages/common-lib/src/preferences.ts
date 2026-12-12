@@ -196,21 +196,25 @@ const answerMedia = (holder: { mediaText: string }, key: object, forced: Scheme 
     if (holder.mediaText !== to) holder.mediaText = to;
 };
 
-const answerRules = (sheet: CSSStyleSheet | CSSGroupingRule, forced: Scheme | undefined, depth = 0) => {
+/** Answers a sheet's rules. Says how it was read: not at all (another origin's), whole, or with sheets it imports (which may still be on their way). */
+const answerRules = (sheet: CSSStyleSheet | CSSGroupingRule, forced: Scheme | undefined, depth = 0): "unread" | "whole" | "imports" => {
     let rules: CSSRuleList;
+    let read: "whole" | "imports" = "whole";
     try {
         rules = sheet.cssRules;
     } catch {
         // A sheet of another origin: not this page's to read.
-        return;
+        return "unread";
     }
     for (const rule of Array.from(rules)) {
         const media = (rule as CSSMediaRule).media as MediaList | undefined;
         const imported = (rule as CSSImportRule).styleSheet as CSSStyleSheet | null | undefined;
         if (media && typeof media.mediaText === "string" && media.length) answerMedia(media, rule, forced);
+        if ((rule as CSSImportRule).href !== undefined && (rule as CSSImportRule).styleSheet !== undefined) read = "imports";
         if (imported && depth < 8) answerRules(imported, forced, depth + 1);
-        if ((rule as CSSGroupingRule).cssRules && depth < 8) answerRules(rule as CSSGroupingRule, forced, depth + 1);
+        if ((rule as CSSGroupingRule).cssRules && depth < 8 && answerRules(rule as CSSGroupingRule, forced, depth + 1) === "imports") read = "imports";
     }
+    return read;
 };
 
 /**
@@ -229,6 +233,11 @@ const answerRules = (sheet: CSSStyleSheet | CSSGroupingRule, forced: Scheme | un
  *     person's and not the device's (dark or light), every frame first answers the awaited sheets that have arrived.
  * Nothing runs per frame once every sheet has said `load` (or failed), nor under Auto.
  *
+ * AND A SHEET THAT HAS BEEN ANSWERED IS NO LONGER AWAITED, whether or not it ever says `load` (a link that was
+ * disabled and enabled again says none: it was walked at every frame for the whole patience, 20 s, on any page whose
+ * theme switch does that). One that is read whole is let go in that frame. One that imports other sheets, which may
+ * arrive after it, is answered for `tail` more (2 s) and then let go. So an idle page asks for no frame.
+ *
  * Made with what it asks of the page, so that it is tested without a browser.
  */
 export interface SheetWatch<Link extends object> {
@@ -244,28 +253,40 @@ export interface SheetWatch<Link extends object> {
 export const makeSheetWatch = <Link extends object>(page: {
     /** Whether a sheet's own words are to be answered at all: false under Auto. */
     forced(): boolean;
-    /** Answers the link's sheet if it has arrived. */
-    answer(link: Link): void;
+    /** Answers the link's sheet if it has arrived. Says "whole" when it was read to its end, "imports" when it was read and imports sheets that may still be on their way; anything else: not there yet. */
+    answer(link: Link): "whole" | "imports" | "unread" | undefined | void;
     /** Asks for `run` before the next frame's styles. */
     frame(run: () => void): void;
     now(): number;
     /** How long a link is awaited that says neither `load` nor `error` (one with nothing to load): then it is left to its event. */
     patience?: number;
+    /** How long a sheet that was answered, and imports others, is answered on. */
+    tail?: number;
 }): SheetWatch<Link> => {
     const awaited = new Map<Link, number>();
+    /** When a sheet with imports was first answered. */
+    const answered = new Map<Link, number>();
     const patience = page.patience ?? 20000;
+    const tail = page.tail ?? 2000;
+    const drop = (link: Link) => {
+        awaited.delete(link);
+        answered.delete(link);
+    };
     let asked = false;
     const turn = () => {
         asked = false;
         if (!page.forced()) return;
         const now = page.now();
         for (const [link, since] of [...awaited]) {
-            if (now - since > patience) {
-                awaited.delete(link);
+            const first = answered.get(link);
+            if (now - since > patience || (first !== undefined && now - first > tail)) {
+                drop(link);
                 continue;
             }
             try {
-                page.answer(link);
+                const read = page.answer(link);
+                if (read === "whole") drop(link);
+                else if (read === "imports" && first === undefined) answered.set(link, now);
             } catch {
                 // Not this page's to read: left.
             }
@@ -282,7 +303,7 @@ export const makeSheetWatch = <Link extends object>(page: {
             if (!awaited.has(link)) awaited.set(link, page.now());
             arm();
         },
-        settled: (link) => void awaited.delete(link),
+        settled: drop,
         arm,
         get size() {
             return awaited.size;
@@ -305,7 +326,8 @@ const sheetWatch = (): SheetWatch<HTMLLinkElement> =>
         answer: (link) => {
             const forced = forcedScheme();
             if (link.media) answerLink(link, forced);
-            if (link.sheet) answerRules(link.sheet, forced);
+            // (A sheet of another origin is never this page's to read: "unread" is waited for like one not there, to its `load`.)
+            return link.sheet ? answerRules(link.sheet, forced) : undefined;
         },
         frame: (run) => void window.requestAnimationFrame(run),
         now: () => Date.now(),

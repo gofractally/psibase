@@ -102,6 +102,30 @@ test("a file that arrives later is answered in the first frame after it arrived,
     assert.equal(frame(), 0, "nothing runs per frame once every sheet has said load");
 });
 
+test("a link whose sheet is loaded and is ENABLED AGAIN says no load: it is answered once, and the page then asks for no frame", () => {
+    const sheet = sheetOf();
+    const link = linkOf(sheet);
+    add(link);
+    link.say("load");
+    while (frame()) {
+        // (Whatever was asked for by the tests before.)
+    }
+    // The app's theme switch: disabled, then enabled. The browser tells the observer of the attribute; no `load` follows.
+    const toggle = () => {
+        for (const observer of observers) if (observer.options?.attributes && observer.options.attributeFilter?.includes("disabled")) observer.callback([{ type: "attributes", target: link, attributeName: "disabled" }]);
+    };
+    let reads = 0;
+    const rules = sheet.cssRules;
+    Object.defineProperty(sheet, "cssRules", { get: () => (reads++, rules) });
+    toggle();
+    let ran = 0;
+    for (let i = 0; i < 600; i++) ran += frame();
+    assert.ok(ran <= 1, `one frame at most is asked for (${ran})`);
+    assert.ok(reads <= 3, `and the sheet is read a few times, not once a frame for 20 s (${reads})`);
+    assert.equal(frames.length, 0, "an idle page asks for no frame");
+    assert.equal(sheet.media.mediaText, NEVER);
+});
+
 test("a link that fails is not watched for ever either", () => {
     const link = linkOf(null);
     add(link);
