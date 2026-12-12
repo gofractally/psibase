@@ -2049,4 +2049,95 @@ mod config_row_tests {
         assert_eq!(verify_bytes(&row, &longer), Err("ConfigRow has invalid format".to_string()));
         assert_eq!(verify_bytes(&row, &canonical), Ok(()));
     }
+
+    /// The row as it was before gofractally/psibase#2509, with the two
+    /// storage numbers after `maxServicesPerTransaction`. Only its bytes
+    /// are of interest here.
+    #[derive(psio::PsszPack)]
+    #[allow(non_snake_case)]
+    struct ConfigRowBefore2509 {
+        maxKeySize: u32,
+        maxValueSize: u32,
+        maxBlockSize: u32,
+        maxUiEvents: u32,
+        maxHistoryEvents: u32,
+        maxCallDepth: Option<u32>,
+        maxServicesPerTransaction: Option<u32>,
+        storageRowOverhead: Option<u32>,
+        storageMinObject: Option<u32>,
+    }
+
+    /// A config row of a chain made before gofractally/psibase#2509
+    /// (doc/consensus/storage-billing.md, "What a row costs"). The row in
+    /// the form it has now is accepted. A row with one of the two removed
+    /// members set is refused where it is written, whoever writes it. Where
+    /// such a row is already stored the node reads it: its other members
+    /// count and the two are not looked at.
+    #[test]
+    fn a_config_row_with_a_removed_storage_member_is_refused_when_written_and_read_without_it_when_stored() {
+        let unhex = |text: &str| -> Vec<u8> {
+            (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        };
+        let default = ConfigRow::default();
+        // What a stored read is: `Database::kv_get` decodes with this.
+        let stored = |bytes: &[u8]| psio::from_pssz::<ConfigRow>(bytes).map_err(|e| e.to_string());
+
+        // The form of today: the default row, and a row with both members
+        // it still has at its end.
+        let now = unhex("148000000000008000000040000020000000e00000");
+        assert_eq!(now, psio::to_pssz(&default));
+        assert_eq!(verify_bytes(&default, &now), Ok(()));
+        assert_eq!(stored(&now), Ok(default.clone()));
+        let limits = ConfigRow {
+            maxCallDepth: Some(ConfigRow::CALL_DEPTH_FLOOR),
+            maxServicesPerTransaction: Some(ConfigRow::SERVICES_PER_TRANSACTION_FLOOR),
+            ..default.clone()
+        };
+        let limits_bytes = psio::to_pssz(&limits);
+        assert_eq!(limits_bytes[0], 0x16);
+        assert_eq!(verify_bytes(&limits, &limits_bytes), Ok(()));
+        assert_eq!(stored(&limits_bytes), Ok(limits.clone()));
+
+        // The form before: the same five numbers, then four optional
+        // members, of which the last two were `storageRowOverhead` and
+        // `storageMinObject`.
+        let before = |depth: Option<u32>, overhead: Option<u32>, min_object: Option<u32>| {
+            psio::to_pssz(&ConfigRowBefore2509 {
+                maxKeySize: default.maxKeySize,
+                maxValueSize: default.maxValueSize,
+                maxBlockSize: default.maxBlockSize,
+                maxUiEvents: default.maxUiEvents,
+                maxHistoryEvents: default.maxHistoryEvents,
+                maxCallDepth: depth,
+                maxServicesPerTransaction: None,
+                storageRowOverhead: overhead,
+                storageMinObject: min_object,
+            })
+        };
+        // Neither set: the same bytes as today's row, and the same row.
+        assert_eq!(before(None, None, None), now);
+        for (overhead, min_object, bytes) in [
+            (Some(128), None, "178000000000008000000040000020000000e0000017171780000000"),
+            (None, Some(128), "188000000000008000000040000020000000e000001818181880000000"),
+            (Some(64), Some(32), "188000000000008000000040000020000000e000001818181c4000000020000000"),
+        ] {
+            let bytes = unhex(bytes);
+            assert_eq!(bytes, before(None, overhead, min_object));
+            assert_eq!(
+                verify_bytes(&default, &bytes),
+                Err("ConfigRow has invalid format".to_string()),
+                "{overhead:?} {min_object:?}"
+            );
+            assert_eq!(stored(&bytes), Ok(default.clone()), "{overhead:?} {min_object:?}");
+        }
+        // The members before the two are read from a stored row that has
+        // them all.
+        let all = before(Some(ConfigRow::CALL_DEPTH_FLOOR), Some(64), Some(32));
+        assert_eq!(all[0], 0x18);
+        assert_eq!(verify_bytes(&default, &all), Err("ConfigRow has invalid format".to_string()));
+        assert_eq!(
+            stored(&all),
+            Ok(ConfigRow { maxCallDepth: Some(ConfigRow::CALL_DEPTH_FLOOR), ..default.clone() })
+        );
+    }
 }

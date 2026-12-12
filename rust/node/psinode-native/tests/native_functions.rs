@@ -493,6 +493,60 @@ fn storage_usage_is_as_the_vectors_say() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A chain whose stored config row has the two members that
+/// gofractally/psibase#2509 removed (`storageRowOverhead`,
+/// `storageMinObject`: the last two of four optional members). Such a row
+/// can only be there from before: a write of it is refused
+/// (`config_row_tests` in src/native_functions.rs). The node reads it as
+/// the row without the two: a block starts, a write is counted by the
+/// curve, and the member before them is the stored one.
+#[test]
+fn a_stored_config_row_with_the_removed_storage_members_is_read_without_them() {
+    let mut chain = Chain::new("old-config-row");
+    chain.set_privileged(true);
+    // maxCallDepth 8, storageRowOverhead 64, storageMinObject 32
+    let old = unhex("188000000000008000000040000020000000e00000181c1c20080000004000000020000000");
+    let key = psio::to_key(&psibase::config_key());
+    {
+        let bc = chain.block();
+        // The node's own write: not `kvPut`, so not checked.
+        bc.db.kv_put_raw(psibase::ConfigRow::DB, &key, &old).unwrap();
+        chain.finish(bc);
+    }
+    {
+        let bc = chain.block();
+        assert_eq!(bc.db.kv_get_raw(psibase::ConfigRow::DB, &key).unwrap(), Some(old.clone()));
+        let row: psibase::ConfigRow =
+            bc.db.kv_get_or_default(psibase::ConfigRow::DB, &psibase::config_key()).unwrap();
+        assert_eq!(
+            row,
+            psibase::ConfigRow { maxCallDepth: Some(8), ..Default::default() }
+        );
+    }
+    // One new row of the service database, key of 16 bytes and value of
+    // 25: counted by the curve (41 -> 59), not 64 + max(41, 32).
+    let mut data = b"PSICONF\x01".to_vec();
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    let prefix = b"oldrow";
+    word(&mut data, 11);
+    word(&mut data, 0);
+    bytes(&mut data, prefix);
+    word(&mut data, 3);
+    word(&mut data, 31);
+    word(&mut data, 0);
+    bytes(&mut data, &[0u8; 16 - 6]);
+    word(&mut data, 25);
+    word(&mut data, 0x5a);
+    let (trace, usage) = chain.run_usage(data);
+    assert_eq!(trace.error_text(), None);
+    assert_eq!(usage.objectiveAdded, psibase::storage_cost(16, 25));
+    assert_eq!(usage.objectiveAdded, 59);
+}
+
 /// The tables of `native` a service may not write, it may not remove from
 /// either (doc/consensus/delta-set-attestation.md, section 9: the rows of
 /// the commits to delta sets, tables 25 and 26, are written by the node,
