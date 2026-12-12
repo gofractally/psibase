@@ -165,13 +165,40 @@ static PACKAGE_TABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// in a repository of its own beside the SDK all give the same names.
 fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableInputs {
     let workspace_root = metadata.workspace_root.as_std_path();
+    // A package from a source on this machine (a local registry) is known
+    // by its checksum, which only the lock file has.
+    let local_source = |package: &Package| {
+        package
+            .source
+            .as_ref()
+            .is_some_and(|source| source.repr.contains("+file:"))
+    };
+    let checksums = if metadata.packages.iter().any(local_source) {
+        fs::read_to_string(workspace_root.join("Cargo.lock"))
+            .map(|lock| lock_checksums(&lock))
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     let mut packages = Vec::new();
     for package in &metadata.packages {
         let Some(dir) = package.manifest_path.parent().map(|dir| dir.as_std_path()) else {
             continue;
         };
         let source = package.source.as_ref().map(|source| source.repr.as_str());
-        let identity = rustc_wrapper::package_identity(workspace_root, dir, source);
+        let checksum = source.and_then(|source| {
+            checksums.get(&(
+                package.name.to_string(),
+                package.version.to_string(),
+                source.to_string(),
+            ))
+        });
+        let identity = rustc_wrapper::package_identity(
+            workspace_root,
+            dir,
+            source,
+            checksum.map(|checksum| checksum.as_str()),
+        );
         packages.push((identity, dir.to_path_buf()));
     }
     PackageTableInputs {
@@ -179,6 +206,31 @@ fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableI
         workspace_root: workspace_root.to_path_buf(),
         packages,
     }
+}
+
+/// The checksums of a lock file, by name, version and source.
+fn lock_checksums(lock: &str) -> HashMap<(String, String, String), String> {
+    let mut checksums = HashMap::new();
+    let Ok(lock) = lock.parse::<toml::Table>() else {
+        return checksums;
+    };
+    for package in lock
+        .get("package")
+        .and_then(|packages| packages.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let field = |name: &str| package.get(name).and_then(|value| value.as_str());
+        if let (Some(name), Some(version), Some(source), Some(checksum)) =
+            (field("name"), field("version"), field("source"), field("checksum"))
+        {
+            checksums.insert(
+                (name.to_string(), version.to_string(), source.to_string()),
+                checksum.to_string(),
+            );
+        }
+    }
+    checksums
 }
 
 /// The table's file, written when it is first asked for. A target
@@ -1673,6 +1725,42 @@ mod tests {
         let inputs = package_table_inputs(&metadata, &blocked.join("target"));
         let error = format!("{:?}", inputs.write().unwrap_err());
         assert!(error.contains("table of packages") && error.contains("a-file"), "{error}");
+    }
+
+    #[test]
+    fn checksums_are_read_from_a_lock_file() {
+        let checksums = lock_checksums(
+            r#"
+version = 4
+
+[[package]]
+name = "service"
+version = "0.1.0"
+dependencies = ["dep"]
+
+[[package]]
+name = "dep"
+version = "1.0.0"
+source = "registry+file:///home/alice/mirror"
+checksum = "9c8d87e7"
+
+[[package]]
+name = "dep"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abcdef01"
+"#,
+        );
+        assert_eq!(checksums.len(), 2);
+        assert_eq!(
+            checksums[&(
+                "dep".to_string(),
+                "1.0.0".to_string(),
+                "registry+file:///home/alice/mirror".to_string()
+            )],
+            "9c8d87e7"
+        );
+        assert!(lock_checksums("not a lock file [").is_empty());
     }
 
     #[test]

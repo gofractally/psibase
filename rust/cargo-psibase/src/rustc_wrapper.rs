@@ -124,10 +124,32 @@ const OUTSIDE_PATH_PACKAGE: &str = "path package outside the workspace";
 /// What a package is, as far as a key may know. `source` is the package's
 /// `source` in `cargo metadata`: none for a path package, else the
 /// registry (`registry+https://github.com/rust-lang/crates.io-index`) or
-/// the repository and commit.
-pub fn package_identity(workspace_root: &Path, manifest_dir: &Path, source: Option<&str>) -> String {
+/// the repository and commit. `checksum` is the package's in the lock
+/// file, if it has one.
+///
+/// A source can itself be a place on this machine: a local registry
+/// (`registry+file:///home/u/mirror`) or a repository cloned beside the
+/// work (`git+file:///home/u/src/dep?branch=main#<commit>`). The path
+/// never goes into the identity: such a source is its kind, the commit
+/// (for a repository) and the checksum (for a registry), which say what
+/// the package's contents are wherever they are kept.
+pub fn package_identity(
+    workspace_root: &Path,
+    manifest_dir: &Path,
+    source: Option<&str>,
+    checksum: Option<&str>,
+) -> String {
     if let Some(source) = source {
-        return format!("source:{source}");
+        return match source.split_once('+') {
+            Some((kind, url)) if url.starts_with("file:") => {
+                let commit = url.split_once('#').map_or("", |(_, commit)| commit);
+                format!(
+                    "source:{kind}+file: commit:{commit} checksum:{}",
+                    checksum.unwrap_or_default()
+                )
+            }
+            _ => format!("source:{source}"),
+        };
     }
     match manifest_dir.strip_prefix(workspace_root) {
         Ok(relative) => {
@@ -1038,7 +1060,7 @@ mod tests {
     /// The environment of a call for the path package in `dir`, in a build
     /// whose workspace is `root` and which has no other package.
     fn crate_env(root: &Path, dir: &Path, name: &str, version: &str) -> CrateEnv {
-        let identity = package_identity(root, dir, None);
+        let identity = package_identity(root, dir, None, None);
         env_with_table(root, &[(identity, dir.to_path_buf())], dir, name, version)
     }
 
@@ -1140,8 +1162,8 @@ mod tests {
             let psibase = top.path().join(sdk).join("rust/psibase");
             std::fs::create_dir_all(&service).unwrap();
             std::fs::create_dir_all(&psibase).unwrap();
-            let service_identity = package_identity(&workspace, &service, None);
-            let psibase_identity = package_identity(&workspace, &psibase, None);
+            let service_identity = package_identity(&workspace, &service, None, None);
+            let psibase_identity = package_identity(&workspace, &psibase, None, None);
             assert_eq!(service_identity, "workspace:service");
             assert_eq!(psibase_identity, OUTSIDE_PATH_PACKAGE);
             let table = [
@@ -1161,7 +1183,7 @@ mod tests {
         assert_eq!(here, there);
         assert_ne!(here[0], here[1]);
         // The workspace's own root, and a package from a registry.
-        assert_eq!(package_identity(Path::new("/w"), Path::new("/w"), None), "workspace:");
+        assert_eq!(package_identity(Path::new("/w"), Path::new("/w"), None, None), "workspace:");
     }
 
     #[test]
@@ -1234,9 +1256,9 @@ mod tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         let table = [
-            (package_identity(&workspace, &member, None), member.clone()),
-            (package_identity(&workspace, &outside, None), outside.clone()),
-            (package_identity(&workspace, &registry, Some("registry+x")), registry.clone()),
+            (package_identity(&workspace, &member, None, None), member.clone()),
+            (package_identity(&workspace, &outside, None, None), outside.clone()),
+            (package_identity(&workspace, &registry, Some("registry+x"), None), registry.clone()),
         ];
         let prefixes = |dir: &Path, name: &str, out_dir: Option<&str>| -> Vec<String> {
             let env = CrateEnv {
@@ -1307,7 +1329,7 @@ mod tests {
             let home = tempfile::tempdir().unwrap();
             let dir = home.path().join(format!("registry/src/index-0123/serde-{version}"));
             std::fs::create_dir_all(&dir).unwrap();
-            let identity = package_identity(Path::new("/some/workspace"), &dir, source);
+            let identity = package_identity(Path::new("/some/workspace"), &dir, source, None);
             value_of(rewrite(
                 &lib_args("serde", cargo, features),
                 &env_with_table(home.path(), &[(identity, dir.clone())], &dir, "serde", version),
@@ -1327,9 +1349,50 @@ mod tests {
         let distinct: std::collections::HashSet<&String> = all.iter().collect();
         assert_eq!(distinct.len(), all.len(), "{all:?}");
         assert_eq!(
-            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/serde-1.0.228"), Some(CRATES_IO)),
+            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/serde-1.0.228"), Some(CRATES_IO), Some("abc")),
             format!("source:{CRATES_IO}")
         );
+    }
+
+    #[test]
+    fn a_source_on_this_machine_is_known_by_its_contents_not_its_path() {
+        let identity = |source: &str, checksum: Option<&str>| {
+            package_identity(Path::new("/w"), Path::new("/c/registry/src/i/dep-1.0.0"), Some(source), checksum)
+        };
+        // A local registry, in two places: the checksum of the lock file
+        // is what it is.
+        let here = identity("registry+file:///home/alice/mirror", Some("9c8d87e7"));
+        let there = identity("registry+file:///srv/build/crates-mirror", Some("9c8d87e7"));
+        assert_eq!(here, there);
+        for word in ["alice", "home", "mirror", "srv"] {
+            assert!(!here.contains(word), "{here}");
+        }
+        assert_ne!(here, identity("registry+file:///home/alice/mirror", Some("00000000")));
+        // A repository cloned on this machine: the commit.
+        let cloned = identity("git+file:///home/alice/src/dep?branch=main#0123abcd", None);
+        assert_eq!(cloned, identity("git+file:///tmp/dep#0123abcd", None));
+        assert!(!cloned.contains("alice") && cloned.contains("0123abcd"), "{cloned}");
+        assert_ne!(cloned, identity("git+file:///home/alice/src/dep?branch=main#ffff0000", None));
+        // The kinds stay apart, and from the same crate by other ways.
+        assert_ne!(here, cloned);
+        assert_ne!(here, identity("registry+https://github.com/rust-lang/crates.io-index", Some("9c8d87e7")));
+        // A source elsewhere is named as cargo names it.
+        assert_eq!(
+            identity("git+https://example.com/dep?rev=1#0123abcd", None),
+            "source:git+https://example.com/dep?rev=1#0123abcd"
+        );
+        // And it is the key that differs or not.
+        let key = |identity: String| {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("dep-1.0.0");
+            std::fs::create_dir_all(&dir).unwrap();
+            value_of(rewrite(
+                &lib_args("dep", "1111111111111111", &[]),
+                &env_with_table(home.path(), &[(identity, dir.clone())], &dir, "dep", "1.0.0"),
+            ))
+        };
+        assert_eq!(key(here.clone()), key(there));
+        assert_ne!(key(here), key(cloned));
     }
 
     #[test]
@@ -1607,7 +1670,7 @@ mod tests {
         for dir in [&outer_out, &inner_dir, &inner_outs[0], &inner_outs[1]] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        let identity = package_identity(root.path(), &dir, None);
+        let identity = package_identity(root.path(), &dir, None, None);
         let table = write_package_table(&target, root.path(), &[(identity, dir.clone())]).unwrap();
         let env = |manifest_dir: &Path, name: &str| CrateEnv {
             packages: Some(table.clone()),
