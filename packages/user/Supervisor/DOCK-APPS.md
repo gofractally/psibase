@@ -15,8 +15,29 @@ Every page of the app, the approval page included, is served with
 frame-ancestors 'self' home.{{root}}
 ```
 
-in the app's own content policy. Nothing else may frame it. Without it the
-dock shows an empty box.
+in the app's own content policy. Nothing else may frame it.
+
+**THE APP STATES THIS ITSELF. NOTHING ADDS IT FOR YOU.** A site that sets no
+policy gets the default, and the default is `frame-ancestors 'self'`: in the
+file store (`Ipfs/query-service/src/site.rs`, `DEFAULT_CSP`) and in the old
+store (`Sites/src/Sites.cpp`, `DEFAULT_CSP_HEADER`), the same words. Neither
+names the dock, and neither HttpServer nor the dock puts it in on the way:
+what HttpServer does for the dock is about the SESSION (it serves the
+document of a frame the dock asks for without one, section 2), never about
+who may frame the page. So:
+
+- an app whose site is in Files writes its whole policy in
+  `site-settings/_csp` of its package (Forum's is the example), an app
+  folder in its `site/_csp`; an app still in the old store sets it with
+  `sites.setCsp` in its `postinstall.json`;
+- that policy names `home.{{root}}` in `frame-ancestors`
+  (`{{root}}` is filled in by the node with the network's own host);
+- **an app with no policy of its own cannot open in the dock.** The browser
+  refuses to draw it there, its page never says hello, and after a moment
+  the dock says "<App> cannot open inside this page" and offers a tab of
+  its own (Home `desk.ts` `whyNotShown`). Escrow was found exactly so
+  (gofractally/psibase#2514: it had the default), and the Bitcoin wallet
+  with a policy of its own that forbade every frame.
 
 ## 2. Reach your plugin only through `clientPlugin()` — there
 
@@ -227,6 +248,7 @@ All of it is automatic once the page loads the library:
 | its route and title (the address bar follows) | a route to go to (Back, a link from another app) |
 | its height | who the dock is signed in as: the page's account |
 | a page of its own the tab should go to (`dock.leave`) | the user's preferences, in its hello and whenever they change (section 10) |
+| | whether it is shown to the person, in its hello and whenever that changes (section 12) |
 
 `dock.onRoute(handler)` lets a page that moves within itself take a route
 without a reload.
@@ -447,6 +469,63 @@ now", Forum's read positions (each needs a client-plugin method pair like
 the dock's `settings_read` / `settings_write`, or `app_list` for more than
 one file, and the `openSettings` lines above; none needs anything new of
 the platform).
+
+## 12. Shown or not: no periodic work in the back — there
+
+THE RULE: **an app does no periodic work while its page is not shown to the
+person, and reads once when it is shown again.** No timer that reads the
+chain, no poll, no clock drawn every second, no hashing, no animation loop.
+News the host delivers (your plugin's events) may still arrive; what it
+calls for is read when the page is shown, once, not as each event comes.
+
+WHY YOU CANNOT TELL BY YOURSELF. The dock keeps the page of every app a
+person opened and draws only the one in front. The browser's own word,
+`document.visibilityState` (and `document.hidden`, and the
+`visibilitychange` event), is about the TAB: in a frame that is not drawn it
+still says "visible", nothing fires when another app comes to the front, and
+timers run at full rate. A page that went by the document hashed, polled
+and drew behind another app (found in Mining, 2026-12-12). The dock knows
+which app is in front and tells every page (Home's README, decision 40).
+
+HOW TO ASK. One helper, in the dock and at your own address alike:
+
+```ts
+import { dock } from "@psibase/common-lib"; // or "/common/common-lib.js", or "…/account"
+
+dock.visible();                       // is this page shown to the person now?
+const stop = dock.onVisibility((visible) => {
+    if (!visible) pause();            // stop what repeats
+    else refresh();                   // read once, and go on
+});
+const end = dock.every(30_000, refresh);  // in place of setInterval: runs only while shown,
+                                          // and once at once when the page is shown again
+```
+
+- SHOWN means: your app is the one in front in the dock (for an approval
+  page: the app it was put on top of is) AND the dock's own tab is visible.
+  Another app brought forward, the dock's landing page, the tab hidden, the
+  installed app put away: all one thing to you, `false`.
+- AT YOUR OWN ADDRESS there is no dock, and the same calls answer by the
+  document's own visibility. Write the one code path.
+- DO NOT read `document.visibilityState`, `document.hidden` or listen for
+  `visibilitychange` yourself, and do not call `setInterval` for work that
+  is for the person's eyes.
+- A page loaded in the back is told so in the dock's hello, before
+  `dock.ready` resolves; until the dock has said anything the document's
+  word stands.
+- With React Query, hand it the same word once, in the page's entry:
+  `focusManager.setEventListener((set) => dock.onVisibility(set))`; then
+  `refetchInterval` stops in the back and a stale query is read again on
+  return. (No app of ours uses `refetchInterval` yet: this line is the
+  library's documented way, not something a test here runs.)
+- What must go on while nobody looks (waiting for a window you opened to
+  close, a transaction already sent) is not "periodic work for the page":
+  let it finish.
+
+The dock does not stop anything for you: it cannot reach into your frame.
+Examples: Favor (`ui/src/app.tsx`, its 30 second read), Exchange
+(`ui/src/app.js`, `whenShown`: its reads on news of the chain, and its
+footer's clock), the Wallet's approval page (`Tokens/ui/src/approve/main.ts`).
 
 ## Rules that do not change
 
