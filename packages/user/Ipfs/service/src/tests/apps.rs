@@ -188,3 +188,56 @@ fn files_stored_before_are_untouched_and_the_older_queries_still_answer(chain: p
     every_count_is_exact(&chain, "an app's folder beside the user's own files");
     Ok(())
 }
+
+/// A grant is no way into a SITE. `setAppPath` writes `apps/<app>/…` of
+/// THE SENDER'S files (`lib.rs` `setAppPath`: `get_sender()`;
+/// `apps.rs` `set_app_path`: the path is `/apps/<app>` and then names
+/// that `split_path` took, which has no `..`), and every other write is
+/// the sender's into the sender's own tree (`lib.rs` `setPath`, `unpin`).
+/// So an app with a grant, however large, changes nothing under `site`
+/// of the account that granted it, and nothing at all of any other
+/// account's; and the account that grants does not thereby let anybody
+/// else write: the folder id of a site (what a light client proves the
+/// pages by) moves only by its own account's writes.
+#[psibase::test_case(packages("Ipfs"))]
+fn an_apps_grant_reaches_no_site_its_own_users_or_another_accounts(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let (alice, bob) = people(&chain);
+    let a = Wrapper::push_from(&chain, alice);
+    let b = Wrapper::push_from(&chain, bob);
+    let page = core::handle_of(b"<p>alice's page</p>");
+    let files: Vec<(&str, &[u8])> = vec![("index.html", b"<p>alice's page</p>")];
+    a.setPath("/site".into(), put_tree(&chain, alice, &files).to_string()).get()?;
+    chain.finish_block();
+    let site = entry_at(&chain, alice, "/site").unwrap().cid;
+    let evil = store(&chain, alice, b"<script>evil()</script>");
+    let bobs = store(&chain, bob, b"<script>evil()</script>");
+
+    // Alice grants the app a megabyte.
+    a.grant(SHOP, 1 << 20).get()?;
+    // The app's write (sent as the user, as a plugin has it sent) cannot name anything outside `apps/shop`.
+    for path in ["../../site/index.html", "../site/index.html", "/../../site/index.html", "..", "./../../site/x", "%2e%2e/%2e%2e/site/index.html"] {
+        let said = a.setAppPath(SHOP, path.into(), evil.to_string()).get();
+        // (Refused, or stored as a file whose NAME is that text, inside the app's folder: either way not the site.)
+        assert_eq!(entry_at(&chain, alice, "/site").unwrap().cid, site, "{path}: {:?}", said.is_ok());
+    }
+    // A path that looks like the site's, inside the app's folder, is inside the app's folder.
+    a.setAppPath(SHOP, "site/index.html".into(), evil.to_string()).get()?;
+    assert_eq!(entry_at(&chain, alice, "/apps/shop/site/index.html").unwrap().cid, evil);
+    assert_eq!(entry_at(&chain, alice, "/site").unwrap().cid, site);
+    assert_eq!(entry_at(&chain, alice, "/site/index.html").unwrap().cid, page);
+
+    // Another account, with or without a grant of its own, writes its own files only: there is no action that names whose.
+    b.grant(SHOP, 1 << 20).get()?;
+    b.setAppPath(SHOP, "site/index.html".into(), bobs.to_string()).get()?;
+    let files: Vec<(&str, &[u8])> = vec![("index.html", b"<script>evil()</script>")];
+    b.setPath("/site".into(), put_tree(&chain, bob, &files).to_string()).get()?;
+    chain.finish_block();
+    assert_eq!(entry_at(&chain, bob, "/site/index.html").unwrap().cid, bobs);
+    assert_eq!(entry_at(&chain, alice, "/site").unwrap().cid, site, "alice's site is as she left it");
+    // And what her site serves is her page.
+    let reply = chain
+        .http(&HttpRequest { host: "alice.psibase.io".into(), method: "GET".into(), target: "/".into(), contentType: "".into(), body: Vec::new().into(), headers: Vec::new() })
+        .unwrap();
+    assert_eq!((reply.status, &reply.body[..]), (200, &b"<p>alice's page</p>"[..]));
+    Ok(())
+}
