@@ -322,24 +322,28 @@ namespace psibase
 
    /// The arguments of a field that returns a [TableIndex]: `gt`, `ge`, `lt`, `le`
    /// (of the index's key type), `first`, `last`, `before`, `after`
+   ///
+   /// (Not `IndexArgs`: that is the name of the arguments of an index
+   /// service's action `index`, in psibase/indexRequests.hpp and on the Rust
+   /// side. The two had one name, and a file could include only one of them.)
    template <typename K>
-   struct IndexArgs
+   struct TableIndexArgs
    {
       psio::graphql::key_range<K> range;
       psio::graphql::page_args    page;
-      PSIO_REFLECT(IndexArgs, range, page)
+      PSIO_REFLECT(TableIndexArgs, range, page)
    };
 }  // namespace psibase
 
 template <typename K>
-inline constexpr bool psio::graphql::argument_group<psibase::IndexArgs<K>> = true;
+inline constexpr bool psio::graphql::argument_group<psibase::TableIndexArgs<K>> = true;
 
 // A const method of a query object that returns a TableIndex is a connection
-// field with the arguments of IndexArgs: see IndexView.
+// field with the arguments of TableIndexArgs: see IndexView.
 template <typename T, typename K>
 struct psio::graphql::resolver<psibase::TableIndex<T, K>>
 {
-   using arguments = psibase::IndexArgs<K>;
+   using arguments = psibase::TableIndexArgs<K>;
    static auto resolve(psibase::TableIndex<T, K>&& index, const arguments& args)
    {
       return psio::graphql::paginate(psibase::IndexView<T, K>{std::move(index)}, args.range,

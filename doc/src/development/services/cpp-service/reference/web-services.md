@@ -27,7 +27,7 @@ These help implement basic functionality:
 - [psibase::servePackAction]
 - [psibase::serveGraphQL]
 - [psibase::IndexView]
-  - [psibase::IndexArgs]
+  - [psibase::TableIndexArgs]
   - [psibase::WithBlockContext]
 - [psibase::EventQuery]
 
@@ -60,6 +60,6 @@ std::optional<psibase::HttpReply> serveSys(psibase::HttpRequest request)
 {{#cpp-doc ::psibase::servePackAction}}
 {{#cpp-doc ::psibase::serveGraphQL}}
 {{#cpp-doc ::psibase::IndexView}}
-{{#cpp-doc ::psibase::IndexArgs}}
+{{#cpp-doc ::psibase::TableIndexArgs}}
 {{#cpp-doc ::psibase::WithBlockContext}}
 {{#cpp-doc ::psibase::EventQuery}}

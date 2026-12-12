@@ -2170,7 +2170,8 @@ nothing in psibase names `psio1` any more.
   (`psio::shared_pssz<T>`: a query reads the selected members in place),
   `row_bytes(it)` is `valueSize()`.
 * `psio::graphql::resolver<TableIndex<T, K>>` with the argument group
-  `IndexArgs<K>` (`key_range<K>`, `page_args`): a `Query` method that
+  `TableIndexArgs<K>` (`key_range<K>`, `page_args`; first named
+  `IndexArgs<K>`): a `Query` method that
   returns an index is a connection field with `gt/ge/lt/le/first/last/
   before/after`, unchanged in the service (5 methods: `owned`,
   `allCandidates`, Packages' `installed`, `users`, `sockets`).
@@ -2262,7 +2263,8 @@ the answer.
 `Config/ui/src/hooks/use-frozen-accounts.ts` and
 `use-accounts-by-prefix.ts` (`endCursor` nullable);
 `doc/src/development/services/cpp-service/reference/web-services.md`
-(names `IndexView`, `IndexArgs`, `WithBlockContext`). The Python tests and
+(names `IndexView`, `IndexArgs` (now `TableIndexArgs`), `WithBlockContext`).
+The Python tests and
 `test_event.cpp` / `Explorer-test.cpp` need no change (cursors are only
 handed back; no empty page is read).
 

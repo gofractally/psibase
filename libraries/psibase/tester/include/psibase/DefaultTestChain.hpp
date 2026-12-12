@@ -20,6 +20,11 @@ namespace psibase
                        const DatabaseConfig&           dbconfig  = {},
                        bool                            pub       = true);
 
+      /// Creates the account `acc` (auth-any) and sets its code.
+      ///
+      /// `acc` may be a sub-account (`name+1`): its primary account, which
+      /// is to exist and to need no signature (auth-any, as these make
+      /// it), sends the `newAccount`, as the accounts service requires.
       AccountNumber addService(const char* acc, const char* filename, bool show = false);
       AccountNumber addService(AccountNumber acc, const char* filename, bool show = false);
       AccountNumber addService(AccountNumber acc,
@@ -53,6 +58,8 @@ namespace psibase
          check(psibase::show(false, t2.trace()) == "", "Failed to setAuthServ for " + n);
       }
 
+      /// Creates an account. A sub-account (`name+1`) is created by its
+      /// primary account: see addService.
       AccountNumber addAccount(const char*                                         name,
                                const SystemService::AuthSig::SubjectPublicKeyInfo& public_key,
                                bool                                                show = false);

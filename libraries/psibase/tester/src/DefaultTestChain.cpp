@@ -281,12 +281,23 @@ DefaultTestChain::DefaultTestChain(const std::vector<std::string>& names,
    boot(names, installUI);
 }
 
+namespace
+{
+   // Who sends `newAccount` for an account: the accounts service, or, for a
+   // sub-account (`name+1`), its primary account, the only sender that may
+   // create it.
+   AccountNumber creatorOf(AccountNumber acc)
+   {
+      return acc.subaccount() ? acc.base() : Accounts::service;
+   }
+}  // namespace
+
 AccountNumber DefaultTestChain::addAccount(
     AccountNumber acc,
     AccountNumber authService /* = AccountNumber("auth-any") */,
     bool          show /* = false */)
 {
-   transactor<Accounts> asys(Accounts::service, Accounts::service);
+   transactor<Accounts> asys(creatorOf(acc), Accounts::service);
 
    auto trace = pushTransaction(  //
        makeTransaction({asys.newAccount(acc, authService, NewAccountMode::requireNew)}));
@@ -312,7 +323,7 @@ AccountNumber DefaultTestChain::addAccount(AccountNumber                        
    transactor<AuthSig::AuthSig> authsig(AuthSig::AuthSig::service, AuthSig::AuthSig::service);
 
    auto trace = pushTransaction(makeTransaction({
-       accounts.newAccount(name, AuthAny::service, NewAccountMode::requireNew),
+       accounts.from(creatorOf(name)).newAccount(name, AuthAny::service, NewAccountMode::requireNew),
        authsig.from(name).setKeys(AuthSig::KeySpec::of(public_key),
                                   AuthSig::KeySpec::of(public_key)),
        accounts.from(name).setAuthServ(AuthSig::AuthSig::service),
