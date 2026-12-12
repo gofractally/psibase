@@ -1,16 +1,19 @@
 // A NEW MESSAGE (pick one person: `open_dm`; one's own account is "Notes
-// to self") and A NEW GROUP (a name and NONE to 31 others: `create_group`,
-// then the group's own sheet). A group needs nobody else to be made: with
-// only its maker it is a place to write, and people are added later from
-// its sheet.
-import { ArrowLeft } from "lucide-react";
+// to self") and A NEW GROUP (a name and its members: `create_group`, then
+// the group's own sheet). THE MEMBER LIST STARTS WITH ITS MAKER ("You",
+// who cannot be taken out) and "+" adds people from the same picker a new
+// message has. One member is a group: it can be created as soon as it has
+// a name, and people are added later from its sheet too. The cap (32) is
+// said only when it is reached.
+import { ArrowLeft, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { Account } from "@/components/account";
+import { Face } from "@/components/face";
 import { PeoplePicker } from "@/components/people-picker";
 import { useChat } from "@/hooks/use-chat";
-import { why } from "@/plugin";
+import { type Person, why } from "@/plugin";
 
 /** The most members a group has, its maker among them (../../../DESIGN.md, "Groups"). */
 export const GROUP_CAP = 32;
@@ -56,23 +59,30 @@ export const NewMessage = () => {
 };
 
 export const NewGroup = () => {
-    const { plugin } = useChat();
+    const { plugin, user, person } = useChat();
     const navigate = useNavigate();
     const [name, setName] = useState("");
-    const [members, setMembers] = useState<string[]>([]);
+    /** The others, in the order they were added (the maker is a member without being listed). */
+    const [members, setMembers] = useState<Person[]>([]);
+    const [adding, setAdding] = useState(false);
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
+    const full = members.length + 1 >= GROUP_CAP;
+    const ready = !busy && !!name.trim();
     const create = () => {
+        if (!ready) return;
         setBusy(true);
         setError("");
         plugin
-            .call("create_group", { name: name.trim(), members })
+            .call("create_group", { name: name.trim(), members: members.map((m) => m.account) })
             .then(
                 (conv) => navigate(`/c/${conv}/info`),
                 (e) => setError(why(e)),
             )
             .finally(() => setBusy(false));
     };
+    const drop = (account: string) => setMembers(members.filter((m) => m.account !== account));
+    const me = person(user);
     return (
         <div className="sheet" data-testid="new-group">
             <Head title="New group" />
@@ -80,45 +90,71 @@ export const NewGroup = () => {
                 className="form"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (name.trim()) create();
+                    create();
                 }}
             >
                 <label>
                     <span>Name</span>
                     <input data-testid="group-name" value={name} maxLength={64} onChange={(e) => setName(e.target.value)} />
                 </label>
-                <p className="muted small" data-testid="group-count">
-                    {members.length + 1} of {GROUP_CAP} members, you included.
-                </p>
-                {members.length === 0 && (
-                    <p className="muted small" data-testid="group-alone">
-                        You can create the group with only you in it and add people later.
-                    </p>
-                )}
-                {members.length > 0 && (
-                    <p className="chosen" data-testid="group-chosen">
-                        {members.map((account) => (
-                            <button key={account} type="button" className="chip" aria-label={`Leave out ${account}`} onClick={() => setMembers(members.filter((m) => m !== account))}>
-                                <Account name={account} /> ×
+            </form>
+            <h2 className="section">Members</h2>
+            <ul className="people" data-testid="group-members">
+                <li className="person" data-testid="group-member" data-member={user}>
+                    <Face account={user} avatar={me?.avatar} size={40} />
+                    <span className="person-names">
+                        <span className="person-name">You</span>
+                        <Account name={user} />
+                    </span>
+                </li>
+                {members.map((member) => {
+                    const words = member.nickname || member.name;
+                    return (
+                        <li key={member.account} className="person" data-testid="group-member" data-member={member.account}>
+                            <Face account={member.account} avatar={member.avatar} size={40} />
+                            <span className="person-names">
+                                {words && <span className="person-name">{words}</span>}
+                                <Account name={member.account} />
+                            </span>
+                            <button type="button" className="icon-btn" data-testid="group-member-remove" aria-label={`Remove @${member.account}`} onClick={() => drop(member.account)}>
+                                <X aria-hidden />
                             </button>
-                        ))}
-                    </p>
+                        </li>
+                    );
+                })}
+                {!full && (
+                    <li>
+                        <button type="button" className="person add-row" data-testid="group-add" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+                            <span className="add-plus" aria-hidden>
+                                <Plus />
+                            </span>
+                            <span className="person-name">Add people</span>
+                        </button>
+                    </li>
                 )}
+            </ul>
+            {full && (
+                <p className="muted small pad" data-testid="group-full">
+                    A group has at most {GROUP_CAP} members, you included.
+                </p>
+            )}
+            {adding && !full && (
+                <PeoplePicker
+                    label="Add people"
+                    chosen={members.map((m) => m.account)}
+                    onPick={(picked) => (members.some((m) => m.account === picked.account) ? drop(picked.account) : setMembers([...members, picked]))}
+                />
+            )}
+            <div className="form">
                 {error && (
                     <p role="alert" className="error">
                         {error}
                     </p>
                 )}
-                <button type="submit" className="btn primary" data-testid="group-create" disabled={busy || !name.trim()}>
-                    {members.length === 0 ? "Create group with only me" : "Create group"}
+                <button type="button" className="btn primary" data-testid="group-create" disabled={!ready} onClick={create}>
+                    Create
                 </button>
-            </form>
-            <PeoplePicker
-                label="Members"
-                chosen={members}
-                full={members.length + 1 >= GROUP_CAP}
-                onPick={(person) => setMembers(members.includes(person.account) ? members.filter((m) => m !== person.account) : [...members, person.account])}
-            />
+            </div>
         </div>
     );
 };

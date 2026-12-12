@@ -148,17 +148,27 @@ try {
     note(`(${third} has an account and does NOT open Chat: it has no chat key.)`);
 
     // ============================================================ a group of one
-    await step(`${solo}: New group with a name and NOBODY picked can be created`, async () => {
+    await step(`${solo}: New group starts with its maker in it ("You"), has "+" and no "only me" button, and can be created once it has a name`, async () => {
         await at(S, "nav-new-group").click();
         await wait("the form", () => at(S, "group-name").isVisible());
         hold(await at(S, "group-create").isDisabled(), "Create is offered before a name is typed");
+        const members = await at(S, "group-member").evaluateAll((rows) => rows.map((r) => r.dataset.member));
+        hold(members.length === 1 && members[0] === solo, `the member list starts as: ${members}`);
+        const you = flat(await at(S, "group-member").first().innerText());
+        hold(/^You\b/.test(you) && you.includes(`@${solo}`), `the maker's row says "${you}"`);
+        hold((await at(S, "group-member-remove").count()) === 0, "the maker can be taken out of the group");
+        const form = flat(await at(S, "new-group").innerText());
+        hold(!/only me|2 to 32|at most/i.test(form), `the form says: "${form}"`);
         await at(S, "group-name").fill(group);
-        hold(await at(S, "group-create").isEnabled(), "Create is not offered with a name and no member");
+        hold(await at(S, "group-create").isEnabled(), "Create is not offered with a name and no other member");
         const height = await tall(at(S, "group-create"), "the Create button");
+        const plus = await tall(at(S, "group-add"), '"+"');
         // (The picker of a group does not offer the account itself: it is in the group already.)
+        await at(S, "group-add").click();
+        await wait("the picker", () => at(S, "people-filter").isVisible());
         hold((await person(S, solo).count()) === 0, "the account itself is offered as a member to pick");
         await shot(S, "solo-new-group");
-        return `count: "${flat(await at(S, "group-count").innerText())}"; hint: "${flat(await at(S, "group-alone").innerText())}"; button: "${flat(await at(S, "group-create").innerText())}" (${height} px)`;
+        return `members: "${you}"; "+": "${flat(await at(S, "group-add").innerText())}" (${plus} px); button: "${flat(await at(S, "group-create").innerText())}" (${height} px)`;
     });
     await step(`${solo} creates it: the group's sheet shows one member, and "Add people"`, async () => {
         await at(S, "group-create").click();

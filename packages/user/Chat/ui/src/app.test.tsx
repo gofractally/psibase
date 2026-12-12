@@ -791,10 +791,26 @@ describe("a group", () => {
     const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
     const members = () => all("member").map((m) => m.dataset.member);
 
-    it("is made of a name and the people ticked, and opens on its sheet", async () => {
+    const formMembers = () => all("group-member").map((m) => m.dataset.member);
+
+    it("starts with its maker in it, takes people by “+”, and opens on its sheet", async () => {
         const plugin = talking();
         await show(plugin, "/new-group");
+        // The maker is there already, as "You", and cannot be taken out. No count, no rule, no "only me".
+        expect(formMembers()).toEqual(["alice"]);
+        expect(text(find("group-member"))).toBe("You@alice");
+        expect(find("group-member-remove")).toBeNull();
+        expect(find("group-count")).toBeNull();
+        expect(find("group-alone")).toBeNull();
+        expect(find("group-full")).toBeNull();
+        expect(text(find("new-group"))).not.toMatch(/32|only me|2 to/i);
+        expect(text(find("group-create"))).toBe("Create");
         expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
+        // The picker comes with "+".
+        expect(find("people-filter")).toBeNull();
+        expect(text(find("group-add"))).toBe("Add people");
+        await press(find("group-add"));
+        expect(find("people-filter")).toBeTruthy();
         await type(find<HTMLInputElement>("group-name"), "Book club");
         await press(person("bob"));
         await press(person("carol"));
@@ -803,29 +819,32 @@ describe("a group", () => {
         expect(text(person("dave"))).toBe("@davehas not opened Chat yet: can be added after they open Chat");
         expect(find("person-waits")).toBeNull();
         expect(person("alice")).toBeNull();
-        expect(text(find("group-count"))).toBe("3 of 32 members, you included.");
-        expect(accountsIn(find("group-chosen"))).toEqual(["bob", "carol"]);
-        // Unticked again.
+        expect(formMembers()).toEqual(["alice", "bob", "carol"]);
+        expect(text(document.querySelector('[data-testid="group-member"][data-member="bob"]'))).toBe("Bobby@bob");
+        // Taken out again: by its row's own button, or by its tick.
+        await press(labelled("Remove @carol"));
+        expect(formMembers()).toEqual(["alice", "bob"]);
         await press(person("carol"));
-        expect(text(find("group-count"))).toBe("2 of 32 members, you included.");
-        await press(person("carol"));
+        await press(person("bob"));
+        expect(formMembers()).toEqual(["alice", "carol"]);
+        await press(person("bob"));
         await press(find("group-create"));
-        expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["bob", "carol"] }]);
+        expect(plugin.made("create_group")).toEqual([{ name: "Book club", members: ["carol", "bob"] }]);
         expect(find("info")).toBeTruthy();
-        expect(members()).toEqual(["alice", "bob", "carol"]);
+        expect(members()).toEqual(["alice", "carol", "bob"]);
         expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
         expect(find<HTMLInputElement>("group-name")!.value).toBe("Book club");
     });
 
-    it("is made with only its maker, written in, and people are added later", async () => {
+    it("can be created as soon as it has a name: one member is a group, and people are added later", async () => {
         const plugin = talking();
         await show(plugin, "/new-group");
         expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
-        expect(text(find("group-alone"))).toBe("You can create the group with only you in it and add people later.");
+        await type(find<HTMLInputElement>("group-name"), "   ");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
         await type(find<HTMLInputElement>("group-name"), "Shopping");
-        expect(text(find("group-count"))).toBe("1 of 32 members, you included.");
         expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(false);
-        expect(text(find("group-create"))).toBe("Create group with only me");
+        expect(text(find("group-create"))).toBe("Create");
         await press(find("group-create"));
         expect(plugin.made("create_group")).toEqual([{ name: "Shopping", members: [] }]);
         // Its sheet: one member, and the way to add people.
@@ -853,15 +872,23 @@ describe("a group", () => {
         expect(find("alone-bar")).toBeNull();
     });
 
-    it("holds at most 32, its maker among them", async () => {
+    it("says its cap (32, its maker among them) only when it is reached, and then takes nobody more", async () => {
         const plugin = alice();
         for (let i = 0; i < 40; i++) plugin.contact(`friend${String(i).padStart(2, "0")}`);
         await show(plugin, "/new-group");
-        for (let i = 0; i < 31; i++) await press(person(`friend${String(i).padStart(2, "0")}`), );
-        expect(text(find("group-count"))).toBe("32 of 32 members, you included.");
-        expect(person("friend31")!.disabled).toBe(true);
-        // One of the ticked can still be unticked.
-        expect(person("friend00")!.disabled).toBe(false);
+        await press(find("group-add"));
+        for (let i = 0; i < 30; i++) await press(person(`friend${String(i).padStart(2, "0")}`), );
+        expect(find("group-full")).toBeNull();
+        expect(text(find("new-group"))).not.toContain("at most");
+        await press(person("friend30"));
+        expect(formMembers()).toHaveLength(32);
+        expect(text(find("group-full"))).toBe("A group has at most 32 members, you included.");
+        expect(find("group-add")).toBeNull();
+        expect(find("people-filter")).toBeNull();
+        // One taken out: there is room again.
+        await press(labelled("Remove @friend00"));
+        expect(find("group-full")).toBeNull();
+        expect(find("group-add")).toBeTruthy();
     });
 
     it("lets the admin add, remove and rename", async () => {

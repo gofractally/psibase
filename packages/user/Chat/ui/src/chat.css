@@ -828,6 +828,21 @@ button.person:disabled {
     margin: 0;
     padding: 0 14px 10px 65px;
 }
+/* "+": the row that opens the picker, where a face would be. */
+.add-plus {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border-radius: 50%;
+    border: 1px dashed var(--border);
+    color: var(--muted-foreground);
+}
+.add-plus svg {
+    width: 20px;
+    height: 20px;
+}
 .tick {
     width: 18px;
     height: 18px;

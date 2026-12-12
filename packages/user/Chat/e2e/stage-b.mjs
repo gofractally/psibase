@@ -606,13 +606,14 @@ try {
         const done = await meter([A]);
         await F(A).locator('[data-testid="nav-new-group"]').click();
         await F(A).locator('[data-testid="new-group"] [data-testid="group-name"]').fill("trio");
+        await F(A).locator('[data-testid="group-add"]').click();
         for (const name of [bob, carol]) {
             await F(A).locator('[data-testid="people-filter"]').fill(name);
             const person = F(A).locator(`[data-testid="person"][data-person="${name}"]`);
             await wait(A, `${name} in the picker`, () => person.isVisible(), 30000);
             await person.click();
         }
-        const count = flat(await F(A).locator('[data-testid="group-count"]').innerText());
+        const count = `${await F(A).locator('[data-testid="group-member"]').count()} members in the form, the maker first`;
         await F(A).locator('[data-testid="group-create"]').click();
         await wait(A, "the group's sheet", () => F(A).locator('[data-testid="info"] [data-testid="member"]').first().isVisible(), 30000);
         const members = await F(A).locator('[data-testid="member"]').evaluateAll((rows) => rows.map((r) => r.dataset.member));
