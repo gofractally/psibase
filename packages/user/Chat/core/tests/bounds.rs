@@ -73,6 +73,19 @@ struct GroupOpsT {
     ops: Vec<SignedOp>,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct GroupPictureT {
+    op: SignedOp,
+    #[psio(max = 8193)]
+    bytes: Vec<u8>,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct PictureRefT {
+    hash: [u8; 32],
+    #[psio(max = 128)]
+    mime: String,
+    size: u32,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
 struct SdpT {
     #[psio(max = 12001)]
     sdp: String,
@@ -211,6 +224,10 @@ fn every_unpack_refuses_a_field_over_its_bound() {
     bounded::<Receipt, _>("Receipt.read", &receipt(0, MAX_RECEIPT_IDS), &receipt(0, MAX_RECEIPT_IDS + 1));
     let ops = |n: usize| GroupOpsT { ops: vec![SignedOp::default(); n] };
     bounded::<GroupOps, _>("GroupOps.ops", &ops(MAX_OPS), &ops(MAX_OPS + 1));
+    let picture = |n: usize| GroupPictureT { op: SignedOp::default(), bytes: vec![0; n] };
+    bounded::<chat_core::wire::GroupPicture, _>("GroupPicture.bytes", &picture(chat_core::wire::MAX_PICTURE_BYTES), &picture(chat_core::wire::MAX_PICTURE_BYTES + 1));
+    let named = |n: usize| PictureRefT { hash: [0; 32], mime: s(n), size: 1 };
+    bounded::<chat_core::wire::PictureRef, _>("PictureRef.mime", &named(MAX_MIME), &named(MAX_MIME + 1));
     bounded::<Sdp, _>("Sdp.sdp", &SdpT { sdp: s(MAX_SDP) }, &SdpT { sdp: s(MAX_SDP + 1) });
     let call = |n: usize| CallSdpT { video: true, sdp: s(n) };
     bounded::<CallSdp, _>("CallSdp.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
@@ -327,6 +344,7 @@ fn every_frame_and_body_round_trips() {
         Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Answer(Sdp { sdp: "v=0".into() }) }),
         Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Bye }),
         Body::Own(Own { entries: vec![entry.clone()] }),
+        Body::Picture(chat_core::wire::GroupPicture { op: op.clone(), bytes: vec![9, 8, 7] }),
     ];
     for body in bodies {
         let m = Message { id, conv: id, sent_ms: 1, body };

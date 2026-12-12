@@ -303,3 +303,41 @@ fn a_message_in_a_group_of_one_is_accepted_from_its_only_member() {
     let sealed = seal(&bob.id, bob.account, 1, &[alice.pin()], &text(id, 3, "hi"), &rnd(3)).unwrap();
     assert_eq!(receive(&alice.id, alice.account, 1, &sealed, &w), Received::Rejected(Reject::NotMember));
 }
+
+/// A group's picture: its operation with its bytes, from a member only.
+#[test]
+fn a_picture_is_taken_from_a_member_of_the_group_and_waits_or_is_refused_from_anybody_else() {
+    use chat_core::wire::{GroupPicture, PictureRef};
+    let (alice, bob, mallory) = (who(1), who(2), who(66));
+    let mut w = World::knowing(&[&alice, &bob, &mallory]);
+    let g = group_of(&w, &alice, &[&bob]);
+    let id = *g.id();
+    let bytes = b"a picture".to_vec();
+    let op = g.make_op(&alice.id, alice.account, 1, 5, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let m = msg(id, 1, Body::Picture(GroupPicture { op: op.clone(), bytes: bytes.clone() }));
+    // Bob has no log of the group yet: it waits for it (the caller holds what is of an unknown conversation).
+    let sealed = seal(&alice.id, alice.account, 1, &[bob.pin()], &m, &rnd(1)).unwrap();
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::UnknownConversation));
+    // With the group: taken from a member.
+    w.groups.insert(id, g.clone());
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Accepted(m.clone()));
+    // Not from somebody who is not in it, whatever operation she signs or forwards.
+    let hers = g.make_op(&mallory.id, mallory.account, 1, 6, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    for op in [hers, op.clone()] {
+        let m = msg(id, 2, Body::Picture(GroupPicture { op, bytes: bytes.clone() }));
+        let sealed = seal(&mallory.id, mallory.account, 1, &[bob.pin()], &m, &rnd(2)).unwrap();
+        assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::NotMember));
+    }
+    // An operation of another group than the message's conversation; and never in a conversation of two.
+    let (other, _) = (group_of(&w, &alice, &[&bob]), ());
+    let stray = Group::new([0x44; 16]).make_op(&alice.id, alice.account, 1, 7, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let m = msg(id, 3, Body::Picture(GroupPicture { op: stray, bytes: bytes.clone() }));
+    let sealed = seal(&alice.id, alice.account, 1, &[bob.pin()], &m, &rnd(3)).unwrap();
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::BadOps));
+    let _ = other;
+    let dm = conv::dm(alice.account, bob.account);
+    let in_dm = Group::new(dm).make_op(&alice.id, alice.account, 1, 8, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let m = msg(dm, 4, Body::Picture(GroupPicture { op: in_dm, bytes }));
+    let sealed = seal(&alice.id, alice.account, 1, &[bob.pin()], &m, &rnd(4)).unwrap();
+    assert_eq!(receive(&bob.id, bob.account, 1, &sealed, &w), Received::Rejected(Reject::BadOps));
+}

@@ -2,7 +2,7 @@ mod common;
 use chat_core::conv;
 use chat_core::group::{fold, op_hash, sign_op, Applied, Group, GroupError};
 use chat_core::seal::{open, seal, OpenError};
-use chat_core::wire::{Create, Members, Name, SignedOp, What};
+use chat_core::wire::{self, Body, Create, GroupOps, GroupPicture, Members, Message, Name, PictureRef, SignedOp, What, MAX_PICTURE_BYTES};
 use common::*;
 
 const SALT: [u8; 16] = [0x5A; 16];
@@ -349,4 +349,140 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
     solo.apply(&op, w.key_of()).unwrap();
     solo.apply(&leave(&solo, &alice), w.key_of()).unwrap();
     assert_eq!((solo.members().len(), solo.admin()), (0, None));
+}
+
+// ------------------------------------------------------------ the picture
+
+fn picture(g: &Group, by: &Who, bytes: &[u8], at_ms: u64) -> SignedOp {
+    g.make_op(&by.id, by.account, by.version, at_ms, What::Picture(PictureRef::of(bytes, "image/webp")))
+}
+
+#[test]
+fn any_member_sets_the_picture_the_fold_gives_the_last_one_and_it_can_be_taken_away() {
+    let (alice, bob, carol) = (who(1), who(2), who(3));
+    let w = World::knowing(&[&alice, &bob, &carol]);
+    let (mut g, c) = create(&alice, &[&bob], "g");
+    g.apply(&c, w.key_of()).unwrap();
+    assert_eq!(g.picture(), None);
+    // A member who is not the admin sets it; the audience is the members.
+    let first = picture(&g, &bob, b"first picture", 10);
+    assert_eq!(g.apply(&first, w.key_of()), Ok(Applied::New { audience: vec![alice.account, bob.account] }));
+    assert_eq!(g.picture(), Some(&PictureRef::of(b"first picture", "image/webp")));
+    assert_eq!(g.picture_op().map(|op| op.by), Some(bob.account));
+    // Something else in between leaves it.
+    let op = rename(&g, &alice, "named", 11);
+    g.apply(&op, w.key_of()).unwrap();
+    assert_eq!(g.picture().map(|p| p.hash), Some(PictureRef::of(b"first picture", "image/webp").hash));
+    // The admin changes it: the last one stands.
+    let second = picture(&g, &alice, b"second picture", 12);
+    g.apply(&second, w.key_of()).unwrap();
+    assert_eq!(g.picture(), Some(&PictureRef::of(b"second picture", "image/webp")));
+    assert_eq!(g.picture_op().map(|op| op.by), Some(alice.account));
+    // The bytes an operation names are known by their hash and size; others are not.
+    assert!(g.names_picture(b"first picture") && g.names_picture(b"second picture"));
+    assert!(!g.names_picture(b"second pictur3") && !g.names_picture(b""));
+    assert!(g.picture().unwrap().names(b"second picture") && !g.picture().unwrap().names(b"first picture"));
+    // The same log folds to the same picture anywhere.
+    assert_eq!(fold(g.log(), w.key_of()).unwrap().picture(), g.picture());
+    // Taken away.
+    let op = g.make_op(&bob.id, bob.account, 1, 13, What::Picture(PictureRef::none()));
+    g.apply(&op, w.key_of()).unwrap();
+    assert_eq!((g.picture(), g.picture_op()), (None, None));
+    assert_eq!(fold(g.log(), w.key_of()).unwrap().picture(), None);
+}
+
+#[test]
+fn a_non_member_cannot_set_the_picture_and_one_over_its_bounds_is_refused() {
+    let (alice, bob, carol) = (who(1), who(2), who(3));
+    let w = World::knowing(&[&alice, &bob, &carol]);
+    let (mut g, c) = create(&alice, &[&bob], "g");
+    g.apply(&c, w.key_of()).unwrap();
+    assert_eq!(g.apply(&picture(&g, &carol, b"mine", 5), w.key_of()), Err(GroupError::NotMember));
+    // A removed member cannot either.
+    let op = remove(&g, &alice, &[&bob]);
+    g.apply(&op, w.key_of()).unwrap();
+    assert_eq!(g.apply(&picture(&g, &bob, b"still mine", 6), w.key_of()), Err(GroupError::NotMember));
+    assert_eq!(g.picture(), None);
+    // Over the bound, of no kind a picture may be, or half "none".
+    let refused = |what: PictureRef| g.clone().apply(&g.make_op(&alice.id, alice.account, 1, 7, What::Picture(what)), w.key_of());
+    let good = PictureRef { hash: [7; 32], mime: "image/jpeg".into(), size: MAX_PICTURE_BYTES as u32 };
+    assert!(refused(good.clone()).is_ok());
+    assert_eq!(refused(PictureRef { size: MAX_PICTURE_BYTES as u32 + 1, ..good.clone() }), Err(GroupError::Invalid));
+    assert_eq!(refused(PictureRef { mime: "text/html".into(), ..good.clone() }), Err(GroupError::Invalid));
+    assert_eq!(refused(PictureRef { mime: "image/svg+xml".into(), ..good.clone() }), Err(GroupError::Invalid));
+    assert_eq!(refused(PictureRef { size: 0, ..good.clone() }), Err(GroupError::Invalid));
+    assert!(refused(PictureRef::none()).is_ok());
+    // A signed operation whose picture was altered after signing does not verify.
+    let mut altered = picture(&g, &alice, b"a", 8);
+    if let What::Picture(p) = &mut altered.op.what {
+        p.hash[0] ^= 1;
+    }
+    assert_eq!(g.apply(&altered, w.key_of()), Err(GroupError::BadSignature));
+}
+
+#[test]
+fn two_pictures_for_one_seq_converge_on_the_same_one_whatever_the_order() {
+    let (alice, bob, carol) = (who(1), who(2), who(3));
+    let w = World::knowing(&[&alice, &bob, &carol]);
+    let (mut g, c) = create(&alice, &[&bob, &carol], "g");
+    g.apply(&c, w.key_of()).unwrap();
+    // Two members who are not the admin set a picture at once.
+    let (b, k) = (picture(&g, &bob, b"bob's", 20), picture(&g, &carol, b"carol's", 20));
+    let (mut one, mut two) = (g.clone(), g.clone());
+    let _ = one.apply(&b, w.key_of());
+    let _ = one.apply(&k, w.key_of());
+    let _ = two.apply(&k, w.key_of());
+    let _ = two.apply(&b, w.key_of());
+    assert_eq!(one, two);
+    let winner = if op_hash(&b) < op_hash(&k) { &b"bob's"[..] } else { &b"carol's"[..] };
+    assert!(one.picture().unwrap().names(winner));
+    assert_eq!(one.log().len(), 2);
+    // The admin's stands over a member's.
+    let a = picture(&g, &alice, b"alice's", 20);
+    for device in [&mut one, &mut two] {
+        assert!(matches!(device.apply(&a, w.key_of()), Ok(Applied::Replaced { .. })));
+    }
+    assert_eq!(one, two);
+    assert!(one.picture().unwrap().names(b"alice's"));
+}
+
+#[test]
+fn what_was_packed_before_pictures_existed_packs_the_same_and_a_picture_fits_the_mailbox() {
+    let (alice, bob) = (who(1), who(2));
+    let w = World::knowing(&[&alice, &bob]);
+    let (mut g, c) = create(&alice, &[&bob], "g");
+    g.apply(&c, w.key_of()).unwrap();
+    // `What` grew at its end: the alternatives before it keep their numbers (the first byte of a packed `What`).
+    let index = |what: &What| psio::to_pssz(what)[0];
+    assert_eq!(index(&c.op.what), 0);
+    assert_eq!(index(&What::Add(Members::default())), 1);
+    assert_eq!(index(&What::Remove(Members::default())), 2);
+    assert_eq!(index(&What::Leave), 3);
+    assert_eq!(index(&What::Rename(Name::default())), 4);
+    assert_eq!(index(&What::Picture(PictureRef::none())), 5);
+    // `GroupOps` is what it was: its operations and nothing else, in the same bytes.
+    #[derive(psio::PsszPack, psio::PsszUnpack)]
+    struct GroupOpsBefore {
+        #[psio(max = 128)]
+        ops: Vec<SignedOp>,
+    }
+    let before = psio::to_pssz(&GroupOpsBefore { ops: g.log().to_vec() });
+    assert_eq!(psio::from_pssz::<GroupOps>(&before).unwrap(), GroupOps { ops: g.log().to_vec() });
+    assert_eq!(psio::to_pssz(&GroupOps { ops: g.log().to_vec() }), before);
+    // And `Body`'s alternatives before the new one keep theirs: a group message packs with selector 3.
+    assert_eq!(psio::to_pssz(&Body::Group(GroupOps { ops: vec![] }))[0], 3);
+
+    // A picture of the most bytes, with its operation, sealed to a full group, is within the mailbox.
+    let bytes = vec![0xA5u8; MAX_PICTURE_BYTES];
+    let op = g.make_op(&alice.id, alice.account, 1, 9, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let message = Message { id: [1; 16], conv: *g.id(), sent_ms: 9, body: Body::Picture(GroupPicture { op: op.clone(), bytes: bytes.clone() }) };
+    let everyone: Vec<Who> = (1..=32).map(who).collect();
+    let pins: Vec<_> = everyone.iter().map(|w| w.pin()).collect();
+    let sealed = seal(&alice.id, alice.account, 1, &pins, &message, &rnd(3)).unwrap();
+    let packed = wire::pack(&sealed).unwrap();
+    assert!(packed.len() <= wire::MAX_MAILBOX, "{} bytes", packed.len());
+    assert!(packed.len() > MAX_PICTURE_BYTES + 32 * 60);
+    // One byte more than the bound does not pack.
+    let over = Message { body: Body::Picture(GroupPicture { op, bytes: vec![0; MAX_PICTURE_BYTES + 1] }), ..message };
+    assert!(wire::pack(&over).is_err());
 }

@@ -140,6 +140,20 @@ fn check(
                 }
             }
         }
+        Body::Picture(picture) => {
+            // The operation is the caller's to apply, the bytes the
+            // caller's to check against it: here, only whether the sender
+            // may bring them. A member of the group as it is here; from
+            // anybody else it waits for the group's log.
+            if picture.op.op.group != *conv || is_dm {
+                return Err(Reject::BadOps);
+            }
+            match lookup.membership(conv, from) {
+                Membership::Group(true) => {}
+                Membership::Group(false) => return Err(Reject::NotMember),
+                _ => return Err(Reject::UnknownConversation),
+            }
+        }
         Body::Text(_) | Body::React(_) | Body::Receipt(_) | Body::Missed(_) => {
             if !is_dm {
                 match lookup.membership(conv, from) {

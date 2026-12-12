@@ -44,6 +44,12 @@ pub const MAX_RECEIPT_IDS: usize = 256;
 /// several messages, in order.
 pub const MAX_OPS: usize = 128;
 pub const MAX_GROUP_NAME: usize = 64;
+/// The most bytes of a group's picture. It rides in the message that
+/// brings its operation, which must fit the mailbox with a slot for each
+/// of 32 members (about 2.2 KiB of the 16).
+pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
+/// What a group's picture may be.
+pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
 /// Bytes of an SDP.
 pub const MAX_SDP: usize = 12_000;
 /// State entries of one `Own` message.
@@ -126,6 +132,8 @@ pub enum Body {
     Intro(Intro),
     /// Between the devices of one account only.
     Own(Own),
+    /// A group's picture: the operation that names it, and its bytes.
+    Picture(GroupPicture),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -167,6 +175,23 @@ pub struct Receipt {
 pub struct GroupOps {
     #[psio(max = 128)]
     pub ops: Vec<SignedOp>,
+}
+
+/// A group's `What::Picture` operation WITH THE BYTES IT NAMES: how a
+/// picture reaches the members, sealed like any message. The bytes are
+/// taken only where their SHA-256 and size are those in the signed
+/// operation (`PictureRef::names`), and the operation only as any
+/// operation of the group is (`Group::apply`). A member added later is
+/// sent the current one after the log (the operation is then one it has).
+///
+/// (Not a member of `GroupOps`: a record's offsets are as wide as its
+/// largest encoding needs, and 8 KiB more would have taken `GroupOps` over
+/// 64 KiB and so changed how every `GroupOps` is packed.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct GroupPicture {
+    pub op: SignedOp,
+    #[psio(max = 8192)]
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -257,6 +282,8 @@ pub enum What {
     #[default]
     Leave,
     Rename(Name),
+    /// The group's picture is this one from now on (or none).
+    Picture(PictureRef),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -280,6 +307,35 @@ pub struct Members {
 pub struct Name {
     #[psio(max = 64)]
     pub name: String,
+}
+
+/// A group's picture, as its signed log names it: the bytes travel sealed
+/// beside the operation (`GroupPicture`) and are whatever has this
+/// SHA-256. No picture: all of it zero and empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct PictureRef {
+    pub hash: [u8; 32],
+    #[psio(max = 127)]
+    pub mime: String,
+    pub size: u32,
+}
+
+impl PictureRef {
+    /// The operation that takes the picture away.
+    pub fn none() -> PictureRef {
+        PictureRef::default()
+    }
+    pub fn is_none(&self) -> bool {
+        self.size == 0
+    }
+    /// What names `bytes`.
+    pub fn of(bytes: &[u8], mime: &str) -> PictureRef {
+        PictureRef { hash: crate::keys::digest(b"", bytes), mime: mime.to_string(), size: bytes.len() as u32 }
+    }
+    /// Whether `bytes` are the picture this names.
+    pub fn names(&self, bytes: &[u8]) -> bool {
+        !self.is_none() && bytes.len() == self.size as usize && crate::keys::digest(b"", bytes) == self.hash
+    }
 }
 
 // --------------------------------------------------- the direct channel

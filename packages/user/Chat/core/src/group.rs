@@ -3,7 +3,9 @@
 //! Create is seq 0 and makes its author the admin and a member; the
 //! members it names are the OTHERS, and it may name nobody (a group of its
 //! creator alone, to which people are added later). Any
-//! member may Add (up to the cap) and Rename; only the admin may Remove
+//! member may Add (up to the cap), Rename and set or take away the group's
+//! Picture (as with the name: whoever is in the group may dress it, and
+//! the log says who did); only the admin may Remove
 //! others; anyone may Leave (the admin leaving passes admin to the
 //! longest-standing member). An operation is applied only if its seq is
 //! the next, its `prev` is the hash of the one before, its author is a
@@ -19,7 +21,7 @@
 
 use crate::conv;
 use crate::keys::{digest, verify_digest, Identity, Key};
-use crate::wire::{self, Account, Op, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS};
+use crate::wire::{self, Account, Op, PictureRef, SignedOp, What, MAX_GROUP_NAME, MAX_MEMBERS, MAX_PICTURE_BYTES, PICTURE_MIMES};
 use crate::Id;
 
 pub const DOMAIN_OP: &[u8] = b"psibase chat/1/op";
@@ -47,7 +49,8 @@ pub enum GroupError {
     /// More than 32 members.
     Full,
     /// An empty or repeated member list, adding a member, removing a
-    /// non-member or oneself, or a name over its bound.
+    /// non-member or oneself, a name over its bound, or a picture that is
+    /// over its bound, of no kind a picture may be, or half "none".
     Invalid,
     /// `fold` of an empty log.
     Empty,
@@ -169,6 +172,17 @@ fn transition(id: &Id, state: &State, op: &SignedOp) -> Result<State, GroupError
             }
             next.name = rename.name.clone();
         }
+        What::Picture(picture) => {
+            let valid = if picture.is_none() {
+                *picture == PictureRef::none()
+            } else {
+                picture.size as usize <= MAX_PICTURE_BYTES && PICTURE_MIMES.contains(&picture.mime.as_str())
+            };
+            if !valid {
+                return Err(GroupError::Invalid);
+            }
+            // (Which picture it is, is read from the log: `Group::picture`.)
+        }
     }
     Ok(next)
 }
@@ -204,6 +218,26 @@ impl Group {
     }
     pub fn name(&self) -> &str {
         &self.state.name
+    }
+    /// The operation that set the group's picture as it is now: the last
+    /// `Picture` of the log, unless that one took it away. None: the group
+    /// has no picture (a view draws its generated one).
+    pub fn picture_op(&self) -> Option<&SignedOp> {
+        self.log.iter().rev().find(|op| matches!(op.op.what, What::Picture(_))).filter(|op| self.picture_of(op).is_some())
+    }
+    fn picture_of<'a>(&self, op: &'a SignedOp) -> Option<&'a PictureRef> {
+        match &op.op.what {
+            What::Picture(picture) if !picture.is_none() => Some(picture),
+            _ => None,
+        }
+    }
+    /// The group's picture: its hash, kind and size. The bytes are whatever has that hash.
+    pub fn picture(&self) -> Option<&PictureRef> {
+        self.picture_op().and_then(|op| self.picture_of(op))
+    }
+    /// Whether an operation of the log names `bytes` as a picture of the group (the current one, or an earlier).
+    pub fn names_picture(&self, bytes: &[u8]) -> bool {
+        self.log.iter().any(|op| matches!(&op.op.what, What::Picture(picture) if picture.names(bytes)))
     }
     /// The seq and the hash of the last operation.
     pub fn head(&self) -> Option<(u32, [u8; 32])> {
