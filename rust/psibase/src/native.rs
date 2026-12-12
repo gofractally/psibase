@@ -351,6 +351,58 @@ pub fn kv_max<K: KeyPack, V: PsszPack<Pssz> + PsszUnpack<Pssz>>(db: &KvHandle, k
     bytes.map(|v| psio::from_pssz::<V>(&v[..]).unwrap())
 }
 
+/// A row a search found: its key (without the handle's prefix) and its value.
+pub type KvRow = (Vec<u8>, Vec<u8>);
+
+/// The first row of `[lower, upper)`, key and value together. An empty
+/// `upper` is no bound: the range runs to the end of the handle's keys.
+///
+/// This and [kv_last] are the searches to write new code with: a search
+/// that hands back the key it found needs no [get_key_bytes] after it.
+pub fn kv_first(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
+    first_within(lower, upper, |key| {
+        let value = kv_greater_equal_bytes(db, key, 0)?;
+        Some((get_key_bytes(), value))
+    })
+}
+
+/// The last row of `[lower, upper)`, key and value together. An empty
+/// `upper` is no bound: the range runs to the end of the handle's keys.
+pub fn kv_last(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
+    last_within(lower, upper, |below| {
+        let value = match below {
+            Some(key) => kv_less_than_bytes(db, key, 0)?,
+            None => kv_max_bytes(db, &[])?,
+        };
+        Some((get_key_bytes(), value))
+    })
+}
+
+/// [kv_first], given the search for the first row at or after a key.
+fn first_within(
+    lower: &[u8],
+    upper: &[u8],
+    at_or_after: impl FnOnce(&[u8]) -> Option<KvRow>,
+) -> Option<KvRow> {
+    if !upper.is_empty() && lower >= upper {
+        return None;
+    }
+    at_or_after(lower).filter(|(key, _)| upper.is_empty() || key.as_slice() < upper)
+}
+
+/// [kv_last], given the search for the last row before a key, or the last
+/// row of all for `None`.
+fn last_within(
+    lower: &[u8],
+    upper: &[u8],
+    before: impl FnOnce(Option<&[u8]>) -> Option<KvRow>,
+) -> Option<KvRow> {
+    if !upper.is_empty() && lower >= upper {
+        return None;
+    }
+    before((!upper.is_empty()).then_some(upper)).filter(|(key, _)| key.as_slice() >= lower)
+}
+
 /// What the writes of the current execution have added to and removed from
 /// the billed databases so far. Privileged services only (the transaction
 /// service reads it before and after a transaction's actions).
@@ -482,5 +534,54 @@ pub fn socket_set_flags(fd: i32, mask: u32, value: u32) -> Result<(), anyhow::Er
         Ok(())
     } else {
         Err(anyhow!("socket_set_flags: {}", err))
+    }
+}
+
+#[cfg(test)]
+mod range_search_tests {
+    use super::{first_within, last_within, KvRow};
+    use std::collections::BTreeMap;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+
+    /// Every pair of bounds over a small set of keys, against the range of
+    /// an ordered map.
+    #[test]
+    fn first_and_last_are_the_ends_of_the_range() {
+        let keys: Vec<Vec<u8>> = vec![
+            vec![], vec![0], vec![0, 0], vec![1], vec![1, 0], vec![1, 255], vec![2], vec![255], vec![255, 255],
+        ];
+        for present in 0u32..(1 << keys.len()) {
+            // Not every subset: enough of them
+            if present % 7 != 0 && present != (1 << keys.len()) - 1 {
+                continue;
+            }
+            let rows: BTreeMap<Vec<u8>, Vec<u8>> = keys
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| present & (1 << i) != 0)
+                .map(|(i, key)| (key.clone(), vec![i as u8]))
+                .collect();
+            let row = |(k, v): (&Vec<u8>, &Vec<u8>)| -> KvRow { (k.clone(), v.clone()) };
+            for lower in &keys {
+                for upper in &keys {
+                    let want: Vec<KvRow> = if !upper.is_empty() && lower >= upper {
+                        vec![]
+                    } else if upper.is_empty() {
+                        rows.range((Included(lower.clone()), Unbounded)).map(row).collect()
+                    } else {
+                        rows.range((Included(lower.clone()), Excluded(upper.clone()))).map(row).collect()
+                    };
+                    let first = first_within(lower, upper, |key| {
+                        rows.range((Included(key.to_vec()), Unbounded)).next().map(row)
+                    });
+                    let last = last_within(lower, upper, |below| match below {
+                        Some(key) => rows.range((Unbounded, Excluded(key.to_vec()))).next_back().map(row),
+                        None => rows.iter().next_back().map(row),
+                    });
+                    assert_eq!(first.as_ref(), want.first(), "first of {lower:?}..{upper:?} in {present:b}");
+                    assert_eq!(last.as_ref(), want.last(), "last of {lower:?}..{upper:?} in {present:b}");
+                }
+            }
+        }
     }
 }
