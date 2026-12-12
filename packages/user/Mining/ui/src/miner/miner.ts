@@ -32,7 +32,15 @@ export class Miner {
     private job: Job | undefined;
     private settings: Settings | undefined;
     private gpu: GpuMiner | undefined;
-    private gpuRun = 0;
+    /**
+     * WHICH RUN IS GOING: one more at every `stop()` (and so at every
+     * `start()`). A thread's message and a dispatch's answer are taken only
+     * while the run they belong to is still the one going, so nothing of a
+     * run that was stopped is counted, found or given work.
+     */
+    private run = 0;
+    /** The graphics loop's rest between two dispatches: the timer, and what ends the rest. */
+    private rest: { timer: ReturnType<typeof setTimeout>; end: () => void } | undefined;
 
     constructor(private events: Events) {}
 
@@ -55,15 +63,19 @@ export class Miner {
 
     start(settings: Settings, job: Job) {
         this.stop();
+        const run = this.run;
         this.settings = settings;
         this.job = job;
         if (settings.engine === "gpu" && this.gpu) {
-            void this.graphicsLoop(++this.gpuRun);
+            void this.graphicsLoop(run);
             return;
         }
         for (let i = 0; i < settings.threads; i++) {
             const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
             worker.onmessage = (event: MessageEvent) => {
+                // A message of a run that was stopped: it was posted before the thread was terminated and is
+                // delivered after. Dropped whole: its hashes are not counted and its proof is not found.
+                if (run !== this.run) return;
                 const message = event.data as { kind: string; id: number; count: number; header: Uint8Array };
                 if (message.kind === "ready") {
                     this.ready++;
@@ -74,7 +86,9 @@ export class Miner {
                     this.events.found(message.id, message.header);
                 }
             };
-            worker.onerror = (event) => this.events.failed(event.message || "a background thread could not start");
+            worker.onerror = (event) => {
+                if (run === this.run) this.events.failed(event.message || "a background thread could not start");
+            };
             this.workers.push(worker);
         }
     }
@@ -92,12 +106,33 @@ export class Miner {
         this.workers.forEach((worker, i) => this.give(worker, i));
     }
 
+    /**
+     * STOP. When this returns:
+     * - every background thread has been terminated (`terminate()` does
+     *   not wait for the batch a thread is in: the browser ends the thread
+     *   without running another line of it) and no longer has a handler
+     *   here, so nothing it had already posted is counted or found;
+     * - the graphics loop dispatches no more and its rest timer is gone.
+     *   The ONE dispatch that may be on the graphics processor cannot be
+     *   called back (WebGPU has no cancel): it ends by itself, about
+     *   100 ms by the loop's own tuning, and its answer is dropped;
+     * - no timer of the miner is left.
+     */
     stop() {
-        this.gpuRun++;
-        this.workers.forEach((worker) => worker.terminate());
+        this.run++;
+        this.workers.forEach((worker) => {
+            worker.onmessage = null;
+            worker.onerror = null;
+            worker.terminate();
+        });
         this.workers = [];
         this.ready = 0;
         this.settings = undefined;
+        if (this.rest) {
+            clearTimeout(this.rest.timer);
+            this.rest.end();
+            this.rest = undefined;
+        }
     }
 
     private give(worker: Worker, index: number) {
@@ -120,14 +155,15 @@ export class Miner {
         /** Rows of 65536 nonces a dispatch: adjusted towards dispatches of about 100 ms. */
         let rows = 16;
         try {
-            while (run === this.gpuRun && this.job && this.settings) {
+            while (run === this.run && this.job && this.settings) {
                 const job = this.job;
                 const header = withTime(job.header, time);
                 const count = Math.min(rows, Math.floor((2 ** 32 - start) / GpuMiner.width));
                 const began = performance.now();
                 const result = await gpu.scan(header, job.target, start, count);
                 const took = performance.now() - began;
-                if (run !== this.gpuRun) return;
+                // (Stopped while the dispatch was on the graphics processor: what it tried and found is dropped.)
+                if (run !== this.run || !this.settings) return;
                 this.events.hashes(result.tried);
                 if (result.count > 0 && job === this.job) {
                     const found = header.slice();
@@ -142,10 +178,17 @@ export class Miner {
                 if (took > 0) rows = Math.max(1, Math.min(4096, Math.round((rows * 100) / took)));
                 const effort = this.settings.effort;
                 const idle = effort >= 1 ? 0 : took * (1 / Math.max(effort, 0.05) - 1);
-                await new Promise((resume) => setTimeout(resume, idle));
+                // The rest, which `stop()` ends at once (and takes its timer away).
+                await new Promise<void>((end) => {
+                    const timer = setTimeout(() => {
+                        this.rest = undefined;
+                        end();
+                    }, idle);
+                    this.rest = { timer, end };
+                });
             }
         } catch (error) {
-            if (run === this.gpuRun) this.events.failed(error instanceof Error ? error.message : String(error));
+            if (run === this.run) this.events.failed(error instanceof Error ? error.message : String(error));
         }
     }
 }

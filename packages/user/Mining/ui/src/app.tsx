@@ -97,7 +97,7 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
                                     Mining for <AccountName name={m.user} />.
                                 </>
                             )}
-                            {m.phase === "paused" && "Paused while this page is hidden."}
+                            {m.phase === "paused" && "Paused while this page is not shown."}
                             {m.phase === "not-started" && "Mining has not been started on this network."}
                         </div>
                     </div>

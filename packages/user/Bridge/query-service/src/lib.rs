@@ -653,6 +653,10 @@ mod service {
         let root = psibase::services::http_server::Wrapper::call().rootHost(request.host.clone());
         let root = root.to_string_lossy();
         let user = (!crate::came_through_another_app(&request) && request.host.eq_ignore_ascii_case(&format!("bridge.{root}"))).then_some(user).flatten();
-        serve_graphql(&request, Query { user })
+        // The queries, then the site: the pages, the client plugin and the
+        // terminal view are the folder `site` of this account's files in
+        // the file store (`site-store = "files"` in ../service/Cargo.toml),
+        // which an account with a server of its own names itself.
+        serve_graphql(&request, Query { user }).or_else(|| psibase::serve_site(&request, "site"))
     }
 }

@@ -10,7 +10,13 @@
 //   acts      one real action of the app works in the frame (APPS below; "-" where none is written yet);
 //   header    the page draws no bar of its own (DOCK-APPS.md, section 10: "No header");
 //   scheme    the page's ground follows the person's appearance, dark and light (section 10);
-//   quiet     the browser said nothing of framing, storage or a handler that threw.
+//   quiet     the browser said nothing of framing, storage or a handler that threw;
+//   store     where the page's document came from. A site kept in Files (the `ipfs` service) is answered with a
+//             `Psibase-Site-Version` header, the content id of the folder served; the old store (`sites`) sends none.
+//             Said for every app; REQUIRED of the apps whose sites were moved to Files (FROM_FILES below), and of
+//             their client plugin too (`/client/client-plugin.wasm`, the address the client host loads it from
+//             (Supervisor's host/deps.ts), must be a file of the same folder: a light client proves an app's files
+//             from the file store's event). The host's own fetch is not seen from here.
 //
 //   node dock-apps.mjs <port> [app ...]        no names: every app of APPS
 //
@@ -97,7 +103,54 @@ const APPS = {
         shows: /mining|mine|hash/i,
         act: async (frame) => {
             await until(frame, /difficulty|reward|block|hash/i, "the miner's figures did not come up");
-            return "the miner's figures are read";
+            // MINING BEHIND ANOTHER APP (gofractally/psibase#2506). The dock keeps the frame of an app that is not in
+            // front; the page must not go on hashing there. Start; leave for the dock's own page by the browser's
+            // Back (no reload: the frame stays); no background thread of the page may be left; come back, and it
+            // mines again; Stop, and none is left. (Only on a chain where mining was started.)
+            const threads = () => page.workers().filter((w) => new URL(w.url()).host === `mining.${root}`).length;
+            const none = async (when) => {
+                const end = Date.now() + 1000;
+                while (threads() > 0) {
+                    if (Date.now() > end) throw new Error(`${threads()} background thread(s) of the miner still alive 1 s after ${when}`);
+                    await sleep(20);
+                }
+            };
+            // (On background threads, which the browser lists: the graphics processor's work cannot be seen from here.)
+            await frame.locator("#graphics").waitFor({ state: "attached", timeout: 20000 });
+            const graphics = frame.locator("#use-graphics");
+            if ((await graphics.count()) && (await graphics.getAttribute("aria-checked")) === "true") await graphics.click();
+            const says = async (pattern, what) => {
+                const end = Date.now() + 15000;
+                let status = "";
+                while (!pattern.test((status = (await frame.locator("#status").textContent().catch(() => "")) ?? ""))) {
+                    if (Date.now() > end) throw new Error(`${what}; its status line reads ${JSON.stringify(status)}`);
+                    await sleep(50);
+                }
+            };
+            await frame.locator("#start").click({ timeout: 15000 });
+            const began = await until(frame, /Mining for|has not been started/, "Start neither started mining nor said why");
+            if (/has not been started/.test(began)) return "the miner's figures are read (mining is not started on this chain: Start says so)";
+            const some = async (when) => {
+                const end = Date.now() + 20000;
+                while (threads() === 0) {
+                    if (Date.now() > end) throw new Error(`no background thread of the miner ${when}; the frame shows: ${JSON.stringify((await textOf(frame)).slice(0, 160))}`);
+                    await sleep(100);
+                }
+            };
+            await some("after Start");
+            await page.goBack();
+            await page.locator("#desktop:not([hidden])").waitFor({ timeout: 15000 });
+            if (appFrame("mining") !== frame) throw new Error("going back to the dock's own page took the miner's frame away: the walk meant to leave it behind another view");
+            await none("the dock's own page came to the front");
+            await says(/Paused/, "behind the dock's own page the miner does not say it is paused");
+            await sleep(2000);
+            if (threads() > 0) throw new Error(`${threads()} background thread(s) of the miner behind the dock's own page`);
+            await page.goForward();
+            await says(/Mining for/, "brought back, the page does not say it mines");
+            await some("when Mining was brought back to the front");
+            await frame.locator("#stop").click({ timeout: 15000 });
+            await none("Stop");
+            return "the miner's figures are read; Start mines; behind the dock's own page it says it is paused and no thread is left; brought back it mines again; Stop leaves none";
         },
     },
     // gofractally/psibase#2514, the two the owner named.
@@ -197,6 +250,10 @@ const APPS = {
     },
 };
 
+/** The apps whose site must be served from Files, and those of them whose client plugin is `/client/client-plugin.wasm` there. */
+const FROM_FILES = new Set(["bridge", "relay", "mining", "escrow"]);
+const PLUGIN_IN_FOLDER = new Set(["bridge", "relay", "mining"]);
+
 // ---------------------------------------------------------------------
 // A person: one browser profile, a virtual passkey device, and everything the page and its frames said.
 
@@ -210,6 +267,11 @@ page.on("response", (r) => {
     if (r.status() >= 400) log.push(`[http ${r.status()}] ${r.request().method()} ${r.url().slice(0, 160)}`);
 });
 page.on("requestfailed", (r) => log.push(`[failed] ${r.url().slice(0, 160)} ${r.failure()?.errorText}`));
+/** For each host, the `Psibase-Site-Version` of the last document it answered a frame with ("" where it sent none). */
+const siteVersion = new Map();
+page.on("response", (r) => {
+    if (r.request().resourceType() === "document" && r.status() === 200) siteVersion.set(new URL(r.url()).host, r.headers()["psibase-site-version"] ?? "");
+});
 const tops = [];
 page.on("framenavigated", (f) => {
     if (f === page.mainFrame()) tops.push(f.url());
@@ -352,7 +414,7 @@ console.log(`signed up as ${who} at ${originOf("home")}`);
 const table = [];
 for (const app of names) {
     const spec = APPS[app] ?? { shows: /\S/ };
-    const row = { app, listed: "-", opens: "-", shows: "-", acts: "-", header: "-", scheme: "-", quiet: "-", first: "" };
+    const row = { app, listed: "-", opens: "-", shows: "-", acts: "-", header: "-", scheme: "-", quiet: "-", store: "-", first: "" };
     const fail = (column, why) => {
         row[column] = `NO: ${why}`;
         row.first ||= `${column}: ${why}`;
@@ -444,6 +506,18 @@ for (const app of names) {
         else if (dark < 0.4 && light > 0.6) row.scheme = "follows";
         else fail("scheme", `does not follow (ground ${dark.toFixed(2)} in dark, ${light.toFixed(2)} in light)`);
     }
+    // Where the page came from.
+    const version = siteVersion.get(`${app}.${root}`);
+    if (version) row.store = `Files (Psibase-Site-Version ${version})`;
+    else if (FROM_FILES.has(app)) fail("store", version === undefined ? "no document of its host was answered" : "its document carries no Psibase-Site-Version: it is not served from Files");
+    else row.store = version === undefined ? "-" : "not Files (no Psibase-Site-Version)";
+    if (version && PLUGIN_IN_FOLDER.has(app)) {
+        const plugin = await context.request.get(`${originOf(app)}/client/client-plugin.wasm`).catch((e) => ({ status: () => 0, headers: () => ({}), failed: String(e) }));
+        const from = plugin.headers()["psibase-site-version"];
+        if (plugin.status() !== 200) fail("store", `/client/client-plugin.wasm is answered ${plugin.status()}${plugin.failed ? ` (${plugin.failed.slice(0, 120)})` : ""}`);
+        else if (from !== version) fail("store", `/client/client-plugin.wasm is not a file of the folder the page came from (Psibase-Site-Version ${from ?? "none"}, the page's ${version})`);
+        else row.store += "; its client plugin is a file of the same folder";
+    }
     await page.screenshot({ path: `${shots}/${label}-${app}.png` }).catch(() => {});
     const said = [...new Set(log.filter((l) => NOISE.test(l)).map((l) => l.slice(0, 240)))];
     if (said.length) fail("quiet", said[0]);
@@ -451,7 +525,7 @@ for (const app of names) {
     row.said = said.slice(0, 4);
     table.push(row);
     console.log(`${row.first ? "FAIL" : "PASS"} ${app}${row.first ? `: ${row.first}` : ""}   (${Math.round((Date.now() - began) / 1000)} s)`);
-    for (const column of ["listed", "opens", "shows", "acts", "header", "scheme", "quiet"]) console.log(`     ${column.padEnd(7)} ${row[column]}`);
+    for (const column of ["listed", "opens", "shows", "acts", "header", "scheme", "quiet", "store"]) console.log(`     ${column.padEnd(7)} ${row[column]}`);
 }
 
 const failed = table.filter((r) => r.first);
