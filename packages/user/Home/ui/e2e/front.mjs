@@ -150,7 +150,7 @@ const moved = async (app) => {
     const before = await read(app);
     await sleep(WATCH);
     const after = await read(app);
-    return { work: after.work - before.work, bare: after.bare - before.bare, ...after };
+    return { ...after, work: after.work - before.work, bare: after.bare - before.bare };
 };
 /** The dock's own tab hidden or shown: what the browser does when the tab goes to the back or the installed app is put away. */
 const tab = (state) =>
@@ -188,6 +188,8 @@ try {
     // --- A again.
     const atBack = (await read(A)).work;
     await bringForward(A);
+    // (The dock's word is a message: the page has it a moment after the dock drew.)
+    for (const end = Date.now() + 5000; Date.now() < end && (await read(A)).told.length < 2; ) await sleep(20);
     const atOnce = (await read(A)).work;
     a = await moved(A);
     b = await moved(B);
