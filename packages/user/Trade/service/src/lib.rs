@@ -155,8 +155,9 @@ pub mod service {
         apart: bool,
         /// The pages collected in this action, a bit each.
         collected: u8,
-        /// The one page in hand; `dirty`: to be written.
-        page: Page,
+        /// The one page in hand (the action's own space for one);
+        /// `dirty`: to be written.
+        page: &'a mut Page,
         have: bool,
         dirty: bool,
         funds: [Fund; FUNDS],
@@ -180,7 +181,8 @@ pub mod service {
 
     impl<'a> Me<'a> {
         /// One lookup: the account's row, or nothing.
-        fn new(db: &'a Db, who: u64) -> Me<'a> {
+        #[inline(always)]
+        fn new(db: &'a Db, who: u64, page: &'a mut Page) -> Me<'a> {
             let mut me = Me {
                 db,
                 who,
@@ -190,7 +192,7 @@ pub mod service {
                 stored: None,
                 apart: false,
                 collected: 0,
-                page: Page::empty(0),
+                page,
                 have: false,
                 dirty: false,
                 funds: [Fund::default(); FUNDS],
@@ -245,10 +247,10 @@ pub mod service {
             }
             self.put_page();
             if self.counts[p as usize] == 0 {
-                self.page = Page::empty(p);
-            } else {
-                let Some(page) = self.db.page(self.who, p) else { fail("page") };
-                self.page = page;
+                self.page.number = p;
+                self.page.n = 0;
+            } else if !self.db.page(self.who, p, self.page) {
+                fail("page")
             }
             self.have = true;
         }
@@ -513,7 +515,7 @@ pub mod service {
         /// (the balances, the turn, the counts) are written if they
         /// changed; the events held back and `balanceChanged` (once per
         /// token, the final balance) are sent.
-        fn done(mut self) {
+        fn done(&mut self) {
             self.put_page();
             self.tell_levels();
             // (The highest ids are of use, and kept, with two or more pages.)
@@ -554,8 +556,9 @@ pub mod service {
 
     /// The sender, its minimum collect made (M2): the first thing an
     /// action does after its checks that need no state.
-    fn begin(db: &Db, who: u64) -> Me<'_> {
-        let mut me = Me::new(db, who);
+    #[inline(always)]
+    fn begin<'a>(db: &'a Db, who: u64, page: &'a mut Page) -> Me<'a> {
+        let mut me = Me::new(db, who, page);
         me.collect_next();
         me
     }
@@ -570,7 +573,8 @@ pub mod service {
         }
         let sender = get_sender();
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender.value);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender.value, &mut page);
         let seen = Key::new(TOKEN).u32(token);
         if !db.has(&seen) {
             Tokens::call().accept(token);
@@ -593,7 +597,8 @@ pub mod service {
         }
         let sender = get_sender();
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender.value);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender.value, &mut page);
         let f = me.fund(token);
         if !me.covers(f, amount) {
             fail(NO_BALANCE)
@@ -615,7 +620,8 @@ pub mod service {
         }
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender, &mut page);
         let has_base = me.fund(base);
         if !me.covers(has_base, x0) {
             fail(NO_BALANCE)
@@ -648,7 +654,8 @@ pub mod service {
         }
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender, &mut page);
         let mut m = the_market(&db, market);
         let dx = amount(math::mul_div_ceil64(m.x, shares, m.t));
         let dy = amount(math::mul_div_ceil64(m.y, shares, m.t));
@@ -684,7 +691,8 @@ pub mod service {
     fn leave(market: u32, shares: u64) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender, &mut page);
         let mut m = the_market(&db, market);
         let mine = db.share(sender, market);
         if shares == 0 || mine < shares {
@@ -856,7 +864,8 @@ pub mod service {
         }
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender, &mut page);
         let mut mkt = the_market(&db, market);
         let best = mkt.best;
         match rest_order(&mut me, market, &mut mkt, side, p, amount) {
@@ -940,7 +949,8 @@ pub mod service {
     fn cancel(order: u64) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = Me::new(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = Me::new(&db, sender, &mut page);
         me.watch = order;
         me.collect_next();
         let (market, own) = match me.gone {
@@ -962,7 +972,8 @@ pub mod service {
     fn claim(order: u64) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = Me::new(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = Me::new(&db, sender, &mut page);
         me.watch = order;
         me.collect_next();
         let market = match me.gone {
@@ -990,7 +1001,8 @@ pub mod service {
     fn cancelAll(market: u32) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = Me::new(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = Me::new(&db, sender, &mut page);
         if market != 0 && db.market(market).is_none() {
             fail("no market")
         }
@@ -1038,7 +1050,8 @@ pub mod service {
         }
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut me = begin(&db, sender);
+        let mut page = Page::empty(0);
+        let mut me = begin(&db, sender, &mut page);
         let mut m = the_market(&db, market);
         let buy = side == 0;
         // What the sender pays with (a collect may add to it when a leg is

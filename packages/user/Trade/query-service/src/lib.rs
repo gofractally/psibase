@@ -424,9 +424,10 @@ mod service {
             // The account's row says which pages it has.
             let mut mine: Vec<(u64, u8, trade::store::Order)> = Vec::new();
             if let Some(a) = db.account(self.user) {
+                let mut page = Page::empty(0);
                 for p in 0..PAGES as u8 {
                     if a.counts[p as usize] != 0 {
-                        if let Some(page) = db.page(self.user, p) {
+                        if db.page(self.user, p, &mut page) {
                             for i in 0..page.n {
                                 let o = page.order(i);
                                 if (market == 0 || o.market == market) && place(p, page.id(i)) > from {

@@ -1314,3 +1314,25 @@ fn bench_pages_storage(chain: psibase::Chain) -> Result<(), psibase::Error> {
     }
     Ok(())
 }
+
+/// The take of the pool by an account that has no order, alone (for
+/// comparing builds back to back).
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_take0(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 10);
+    let carol = w.accounts[2];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let mut sides = [Stat::default(), Stat::default()];
+    for i in 0..6400 {
+        let _ = timed!(sides[i % 2], i >= 400, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
+        if i % 100 == 99 {
+            finish(&w);
+        }
+    }
+    sides[0].report(0, "TAKE0 BUY pool alone");
+    sides[1].report(0, "TAKE0 SELL pool alone");
+    Ok(())
+}

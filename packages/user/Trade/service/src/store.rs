@@ -448,7 +448,16 @@ impl Page {
 
     /// The page of a row; every order is `owner`'s.
     pub fn decode(owner: u64, row: &[u8]) -> Page {
-        let mut page = Page::empty(row[0]);
+        let mut page = Page::empty(0);
+        page.read(owner, row);
+        page
+    }
+
+    /// Makes this the page of a row.
+    pub fn read(&mut self, owner: u64, row: &[u8]) {
+        let page = self;
+        page.number = row[0];
+        page.n = 0;
         let mut at = 1;
         let mut take = |len: usize, at: &mut usize| {
             let mut v = [0u8; 16];
@@ -470,7 +479,6 @@ impl Page {
             page.set(page.n, id, &Order { owner, market, side: h2 >> 5 & 1, x, m, g, taken, s, acc0 });
             page.n += 1;
         }
-        page
     }
 
     /// The page's row; its length.
@@ -656,13 +664,18 @@ impl Db {
         self.get(&account_key(account), &mut row).then(|| Account::decode(&row))
     }
 
-    /// A page of an account's orders (one that exists).
-    pub fn page(&self, account: u64, number: u8) -> Option<Page> {
+    /// Reads a page of an account's orders into `page`; whether it exists.
+    pub fn page(&self, account: u64, number: u8, page: &mut Page) -> bool {
         let mut row = core::mem::MaybeUninit::<[u8; PAGE_MAX]>::uninit();
         // (Only the bytes the read filled are looked at.)
         let row = unsafe { &mut *row.as_mut_ptr() };
-        let size = self.read(&page_key(account, number), row)?;
-        Some(Page::decode(account, &row[..size]))
+        match self.read(&page_key(account, number), row) {
+            Some(size) => {
+                page.read(account, &row[..size]);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Reads a row as it is stored: its size, the first `out.len()`
