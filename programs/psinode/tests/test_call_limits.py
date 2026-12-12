@@ -182,7 +182,7 @@ class TestCallLimits(unittest.TestCase):
         self.boot(a)
         a.wait(new_block())
         for n in [100, 100000]:
-            trx = Transaction(a.get_tapos(timeout=30), actions=[Action('alice', 'nest', 'nest',
+            trx = Transaction(a.get_tapos(), actions=[Action('alice', 'nest', 'nest',
                               {'n': n, 'print': False, 'abortAtBottom': False, 'width': 0})], claims=[])
             packed = a.pack_signed_transaction(trx, [])
             started = time.time()

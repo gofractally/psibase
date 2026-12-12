@@ -77,6 +77,13 @@ struct PKCS8PrivateKeyK1 {
 pub trait Signer: std::fmt::Debug + Sync + Send {
     fn get_claim(&self) -> crate::Claim;
     fn sign(&self, data: &[u8]) -> Vec<u8>;
+    /// Whether signing is done by a device or a person (a PKCS #11 token, a
+    /// hardware key), which may ask for a PIN or a touch and take longer
+    /// than the few seconds a hash-mode transaction lives: such a key's
+    /// transactions are sequenced (gofractally/psibase#2512).
+    fn confirmed_by_device(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -271,6 +278,9 @@ impl Signer for PKCS11PrivateKey {
         // The token returns whichever s it computed.
         let signature = session.sign(&Mechanism::Ecdsa, self.key, &digest).unwrap();
         normalize_signature(signature, &self.pubkey)
+    }
+    fn confirmed_by_device(&self) -> bool {
+        true
     }
 }
 
@@ -788,6 +798,9 @@ impl Signer for WithVerifier {
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         self.key.sign(data)
     }
+    fn confirmed_by_device(&self) -> bool {
+        self.key.confirmed_by_device()
+    }
 }
 
 /// Splits `VERIFIER=KEY`, the form in which a key is given together with
@@ -824,6 +837,27 @@ impl AnyPrivateKey {
 
     pub fn claim(&self) -> crate::Claim {
         self.key.get_claim()
+    }
+
+    /// Whether the key is held by a device (given as a PKCS #11 URI): see
+    /// [`Signer::confirmed_by_device`].
+    pub fn confirmed_by_device(&self) -> bool {
+        self.key.confirmed_by_device()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl crate::ReplayMode {
+    /// The mode a tool signs in: sequenced if it was asked for, or if any
+    /// of the keys is one a person or a device confirms (the few seconds
+    /// of the hash mode can pass at a PIN prompt); the hash mode
+    /// otherwise.
+    pub fn for_keys(sequenced_asked: bool, keys: &[AnyPrivateKey]) -> Self {
+        if sequenced_asked || keys.iter().any(|k| k.confirmed_by_device()) {
+            Self::Sequenced
+        } else {
+            Self::Hash
+        }
     }
 }
 
@@ -1053,6 +1087,45 @@ pub fn generate_keypair() -> Result<(String, String), anyhow::Error> {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
+    /// A key as a signing tool sees one: `device` says whether a person
+    /// or a device confirms each signature.
+    #[derive(Debug)]
+    struct KeyOfKind {
+        device: bool,
+    }
+    impl super::Signer for KeyOfKind {
+        fn get_claim(&self) -> crate::Claim {
+            crate::Claim { service: crate::AccountNumber::new(0), rawData: vec![].into() }
+        }
+        fn sign(&self, _data: &[u8]) -> Vec<u8> {
+            vec![]
+        }
+        fn confirmed_by_device(&self) -> bool {
+            self.device
+        }
+    }
+
+    #[test]
+    fn the_mode_a_tool_signs_in_follows_the_kind_of_key() {
+        use crate::ReplayMode;
+        let key = |device| super::AnyPrivateKey { key: std::sync::Arc::new(KeyOfKind { device }) };
+        let (file, token) = (key(false), key(true));
+        // No key (an account anybody may sign for), or keys in files: hash
+        assert_eq!(ReplayMode::for_keys(false, &[]), ReplayMode::Hash);
+        assert_eq!(ReplayMode::for_keys(false, &[file.clone(), file.clone()]), ReplayMode::Hash);
+        // A key a device confirms, alone or among others: sequenced
+        assert_eq!(ReplayMode::for_keys(false, &[token.clone()]), ReplayMode::Sequenced);
+        assert_eq!(ReplayMode::for_keys(false, &[file.clone(), token.clone()]), ReplayMode::Sequenced);
+        // Asked for: sequenced whatever the keys
+        assert_eq!(ReplayMode::for_keys(true, &[]), ReplayMode::Sequenced);
+        assert_eq!(ReplayMode::for_keys(true, &[file.clone()]), ReplayMode::Sequenced);
+        // The verifier named for a key does not change who confirms
+        let wrapped = super::AnyPrivateKey {
+            key: std::sync::Arc::new(super::WithVerifier { key: token.key.clone(), verifier: crate::AccountNumber::new(0) }),
+        };
+        assert!(wrapped.confirmed_by_device());
+    }
+
     use super::*;
     use p256::ecdsa::signature::Verifier;
     use p256::pkcs8::DecodePublicKey;

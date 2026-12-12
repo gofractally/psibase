@@ -19,12 +19,6 @@ using namespace psibase;
 
 static constexpr bool enable_print = false;
 
-// TODO: remove this limit after billing accounts for the storage
-static constexpr auto maxTrxLifetime = psibase::Seconds{60 * 60};  // 1 hour
-// The most rows of included transactions (one row is one second of
-// expiration) a block's start removes: see Transact::startBlock.
-static constexpr int maxIncludedRemoved = 64;
-
 namespace SystemService
 {
 
@@ -260,33 +254,9 @@ namespace SystemService
       const auto& stat = getStatus();
       emit().history().blockStart(stat.current.blockNum, stat.current.time);
 
-      // Remove the rows of the seconds that have passed: the transactions
-      // they list have expired and are refused as expired from here on
-      // (gofractally/psibase#2475).
-      //
-      // THE BOUND, and why it cannot fall behind. There is one row for a
-      // second of expiration, however many transactions the second has, so
-      // in normal running a block finds as many rows to remove as seconds
-      // have passed since the block before: one or two. Up to
-      // `maxIncludedRemoved` are removed at a block's start. A chain that
-      // was stopped finds every standing row expired when it starts again:
-      // at most one for each second of the longest lifetime a transaction
-      // may have (`maxTrxLifetime`, 3600), which is 57 blocks of this
-      // bound; it catches up by itself, and while it does a row that
-      // stays a little longer refuses nothing that would have been applied.
-      auto includedTable = tables.open<IncludedTrxTable>();
-      auto includedIndex = includedTable.getIndex<0>();
-      auto includedEnd   = includedIndex.end();
-      for (int i = 0; i < maxIncludedRemoved; ++i)
-      {
-         auto it = includedIndex.begin();
-         if (it == includedEnd)
-            break;
-         auto obj = *it;
-         if (obj.expiration > stat.current.time)
-            break;
-         includedTable.remove(obj);
-      }
+      // (Nothing is removed here of the transactions that were applied:
+      // each transaction that adds a row removes up to two expired ones
+      // first. See AppliedTrx.)
 
       auto snap    = tables.open<SnapshotInfoTable>();
       auto snapRow = snap.get({});
@@ -918,6 +888,24 @@ namespace SystemService
 
    namespace
    {
+      // `Tapos::expiration` of a sequenced transaction: its sequence.
+      // (The field is 64 bits wide in the header. A sequence that is not
+      // above 0 can pass no account's check, and one that is not a 32-bit
+      // number is above every block time there will be.)
+      std::int64_t sequenceOf(const Tapos& tapos)
+      {
+         return tapos.expiration.time_since_epoch().count();
+      }
+
+      // THE HEADER OF A TRANSACTION (gofractally/psibase#2512): its flags,
+      // its time or its sequence's bound, its reference block. Nothing is
+      // written here but the list of boot transactions. Returns whether
+      // authority is checked.
+      //
+      // What is NOT checked here: that a sequence is above its account's
+      // last (the accounts service, with the write: `Accounts::useTxSeq`),
+      // and that a transaction which is not sequenced was not applied
+      // before (`recordApplied`).
       bool checkTapos(const Checksum256& id,
                       const Tapos&       tapos,
                       bool               speculative,
@@ -932,9 +920,10 @@ namespace SystemService
          const auto& stat = getStatus();
 
          check(!(tapos.flags & ~Tapos::valid_flags), "unsupported flags on transaction");
-         check(stat.current.time < tapos.expiration, "transaction has expired");
-         check(tapos.expiration < stat.current.time + maxTrxLifetime,
-               "transaction was submitted too early");
+         const bool sequenced = tapos.flags & Tapos::sequenced_flag;
+         // Not sequenced: `expiration` is a time, and it has not passed.
+         if (!sequenced)
+            check(stat.current.time < tapos.expiration, "transaction has expired");
          auto transactStatus = statusIdx.get(std::tuple{});
 
          std::optional<BlockSummary> summary;
@@ -945,6 +934,11 @@ namespace SystemService
 
          if (isStartBlock)
          {
+            // The node's own transaction: flags 0, a time one second ahead,
+            // no reference block.
+            check(!sequenced, "startBlock is not a sequenced transaction");
+            check(tapos.expiration <= stat.current.time + hashWindow,
+                  "transaction was submitted too early");
             if (summary)
             {
                check(summary->blockNum + 1 >= getStatus().current.blockNum,
@@ -967,6 +961,34 @@ namespace SystemService
                check(summary->blockNum == getStatus().current.blockNum,
                      "startBlock has not been run");
             }
+         }
+         // BOOT: the transactions of the first block, which has no block
+         // before it, and those the boot named for the blocks after it
+         // (`startBoot`). There is no block for them to name. They are not
+         // sequenced, and their expiration is not held to `hashWindow`:
+         // whoever boots the chain signs them before it runs.
+         const bool boot = (transactStatus && transactStatus->bootTransactions) || !summary;
+         if (sequenced)
+         {
+            check(!boot,
+                  "a sequenced transaction must name a reference block: there is none during boot");
+            // The long form names one block in 8,192 and would give a
+            // lifetime of days: not for a sequenced transaction. What must
+            // live long is a staged transaction.
+            check(!(tapos.refBlockIndex & 0x80),
+                  "a sequenced transaction must name one of the last 128 blocks");
+            auto sequence = sequenceOf(tapos);
+            check(sequence > 0, "transaction sequence must be above 0");
+            auto now      = std::chrono::floor<Seconds>(stat.current.time).time_since_epoch().count();
+            check(sequence <= now + std::int64_t{maxSequenceAhead},
+                  "transaction sequence is more than " + std::to_string(maxSequenceAhead) +
+                      " above the block's time in seconds");
+         }
+         else if (!boot)
+         {
+            check(tapos.expiration <= stat.current.time + hashWindow,
+                  "transaction was submitted too early: it may expire at most " +
+                      std::to_string(hashWindow.count()) + " seconds after the block's time");
          }
          if (transactStatus && transactStatus->bootTransactions)
          {
@@ -992,6 +1014,9 @@ namespace SystemService
          }
          else if (summary)
          {
+            // The index names a block that exists: the first block is
+            // number 2, so index i is in use once block 2 + ((i - 2) mod
+            // 128) is the head or below it.
             if (tapos.refBlockIndex & 0x80)
                check(((tapos.refBlockIndex - 2) & 0x7f) <= (stat.head->header.blockNum >> 13) - 2,
                      "transaction references non-existing block");
@@ -1002,6 +1027,17 @@ namespace SystemService
             // printf("expected suffix: ", summary->blockSuffixes[tapos.refBlockIndex], "\n");
             check(tapos.refBlockSuffix == summary->blockSuffixes[tapos.refBlockIndex],
                   "transaction references non-existing block");
+
+            // A SEQUENCED TRANSACTION LIVES AS LONG AS ITS REFERENCE BLOCK
+            // IS RECENT: the head is at most `sequencedLifetimeBlocks`
+            // blocks after it. (The suffix has just been matched, so the
+            // block named is the latest one with that index: see
+            // `referenceBlockAge`.)
+            if (sequenced)
+               check(referenceBlockAge(stat.head->header.blockNum, tapos.refBlockIndex) <=
+                         sequencedLifetimeBlocks,
+                     "transaction's reference block is more than " +
+                         std::to_string(sequencedLifetimeBlocks) + " blocks old");
          }
          else
          {
@@ -1013,12 +1049,45 @@ namespace SystemService
          return transactStatus && transactStatus->enforceAuth;
       }
 
-      void checkAuth(psio::pssz_view<Action>  act,
-                     const std::vector<Claim>& claims,
-                     bool                      first,
-                     bool                      readOnly)
+      // A TRANSACTION THAT IS NOT SEQUENCED IS RECORDED, before anything
+      // of it runs: up to `maxExpiredRemoved` rows whose expiration has
+      // passed are removed, oldest first; its key present, it is refused;
+      // its row is written. See AppliedTrx. The system's own write: the
+      // caller has a `SystemStorage` span open.
+      [[gnu::noinline]] void recordApplied(const Checksum256& id, const Tapos& tapos)
       {
-         auto authService = to<Accounts>().getAuthOf(act.sender());
+         auto seconds = tapos.expiration.time_since_epoch().count();
+         // (Only a boot transaction can be this far ahead.)
+         check(seconds <= std::int64_t{0xffff'ffff}, "transaction expires too far ahead");
+         auto table = Transact::Tables(Transact::service, KvMode::readWrite).open<AppliedTrxTable>();
+         auto index = table.getIndex<0>();
+         auto now   = getStatus().current.time;
+         for (int i = 0; i < maxExpiredRemoved; ++i)
+         {
+            auto it = index.begin();
+            if (it == index.end())
+               break;
+            auto oldest = *it;
+            if (TimePointSec{Seconds{oldest.expiration}} > now)
+               break;
+            table.remove(oldest);
+         }
+         AppliedTrx row{static_cast<std::uint32_t>(seconds), AppliedTrx::id64(id)};
+         check(!index.get(std::tuple{row.expiration, row.id}), "duplicate transaction");
+         table.put(row);
+      }
+
+      // `authService`: the sender's, if the caller has it already (the
+      // sender of the first action of a sequenced transaction: the call
+      // that checks its sequence returns it).
+      void checkAuth(psio::pssz_view<Action>      act,
+                     const std::vector<Claim>&     claims,
+                     bool                          first,
+                     bool                          readOnly,
+                     std::optional<AccountNumber> knownAuthService = {})
+      {
+         auto authService =
+             knownAuthService ? *knownAuthService : to<Accounts>().getAuthOf(act.sender());
 
          if constexpr (enable_print)
             std::printf("call checkAuthSys on %s for sender account %s\n",
@@ -1074,6 +1143,9 @@ namespace SystemService
    {
       check(trx.actions().size() > 0, "transaction has no actions");
       auto _           = recurse();
+      // (A sequenced transaction's sequence is not looked at here: nothing
+      // is stored by this action, and whether a sequence is used up is a
+      // lookup whoever asks can make: `Account::txSequence`.)
       bool enforceAuth = checkTapos(id, trx.tapos(), true, false);
       if (enforceAuth)
          checkAuth(trx.actions().front(), trx.claims().unpack(), true, true);
@@ -1217,17 +1289,43 @@ namespace SystemService
       auto tapos  = trx.tapos().unpack();
       auto claims = trx.claims().unpack();
 
-      auto tables        = Transact::Tables(Transact::service, KvMode::readWrite);
-      auto includedTable = tables.open<IncludedTrxTable>();
-      {
-         // (Refused before anything of it runs. See IncludedTrx.)
-         auto second = includedTable.getIndex<0>().get(tapos.expiration);
-         check(!second || !second->contains(id), IncludedTrx::duplicateText);
-         check(!second || second->ids.size() < IncludedTrx::maxIds,
-               "too many transactions expire in this second: send it with another expiration");
-      }
+      auto tables = Transact::Tables(Transact::service, KvMode::readWrite);
 
-      bool enforceAuth = checkTapos(id, tapos, speculative, isStartBlock(trx));
+      const bool startBlockTrx = isStartBlock(trx);
+      bool       enforceAuth   = checkTapos(id, tapos, speculative, startBlockTrx);
+
+      // NO TRANSACTION IS APPLIED TWICE (gofractally/psibase#2512), and
+      // that is settled HERE, check and write, before anything of the
+      // transaction runs. Nothing a transaction runs can come back to
+      // either write: `execTrx` refuses to be entered while a transaction
+      // runs, `processTransaction` is the node's alone, and the accounts
+      // service stores a sequence for this service only.
+      //
+      // A transaction that fails takes both writes with it, like every
+      // write of its own: it used no sequence and left no row. So does a
+      // trial run (`execTrx`): the node runs it in a session it never
+      // commits.
+      //
+      // The node's own start-of-block transaction is neither: nothing can
+      // repeat it (`checkTapos`: "startBlock has already been run").
+      const bool sequenced = tapos.flags & Tapos::sequenced_flag;
+      // The sequenced transaction's first sender's auth service
+      std::optional<AccountNumber> firstAuthService;
+      if (sequenced)
+      {
+         // ONE CALL of the accounts service, which the check of authority
+         // makes for every transaction to find the auth service: here it
+         // also checks the sequence and stores it. One read and one write,
+         // at the same size, of a row that is read anyway.
+         SystemStorage sys;
+         firstAuthService = to<Accounts>().useTxSeq(
+             trxSender.value(), static_cast<std::uint32_t>(sequenceOf(tapos)));
+      }
+      else if (!startBlockTrx)
+      {
+         SystemStorage sys;
+         recordApplied(id, tapos);
+      }
 
       Actor<CpuLimit> cpuLimit(Transact::service, CpuLimit::service, CallFlags::runModeRpc);
       Actor<Accounts> accounts(Transact::service, Accounts::service);
@@ -1242,7 +1340,8 @@ namespace SystemService
          if (enforceAuth)
          {
             auto first = psio::bytes(act).data() == psio::bytes(trx.actions()[0]).data();
-            checkAuth(act, claims, first, false);
+            checkAuth(act, claims, first, false,
+                      first ? firstAuthService : std::optional<AccountNumber>{});
 
             if (first)
             {
@@ -1286,15 +1385,6 @@ namespace SystemService
       // the system's.
       auto stored   = closeStorageWindow();
       auto closedAt = stored.windowEnd;
-
-      {
-         // The transaction's entry, in its place in its second's list. (The
-         // row as it is now: read again, after the actions.)
-         auto second = includedTable.getIndex<0>().get(tapos.expiration)
-                           .value_or(IncludedTrx{tapos.expiration, {}});
-         check(second.insert(id), IncludedTrx::duplicateText);
-         includedTable.put(second);
-      }
 
       // Who is told it was applied (gofractally/psibase#2311): see
       // announceApplied

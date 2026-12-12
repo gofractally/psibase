@@ -430,6 +430,15 @@ format = %s
 NOT_IMPLEMENTED = 'not implemented in psinode-rs yet'
 
 
+# The cost of the row that records a transaction that is not sequenced
+# (gofractally/psibase#2512): key + value are 35 bytes, and
+# `storage_cost` of 35 is 35 + 12 + 35 * 35 // 256 = 51
+# (doc/consensus/storage-billing.md). A transaction removes at most two
+# such rows whose expiration has passed before its own is written.
+RECORD_ROW_COST = 35 + 12 + 35 * 35 // 256
+EXPIRED_RECORD_ROWS_REMOVED = (0, RECORD_ROW_COST, 2 * RECORD_ROW_COST)
+
+
 class RustNode:
     """A psinode-rs process on a database directory, started as the C++ test
     harness starts a C++ node: a `config` file in the directory, `-l
@@ -1347,6 +1356,9 @@ class Live(cc.Capture):
 
         masked = {}
         sizes = []
+        # Of every `finishtx` masked, how many expired record rows its
+        # transaction removed (0, 1 or 2), in the order the traces are read.
+        removed_rows = []
 
         def mask(node):
             """What in a trace is of the chain it ran on and not of the
@@ -1367,18 +1379,34 @@ class Live(cc.Capture):
                those blocks is timing (report: `status_row_sizes`); the
                rows themselves are objective state, which the C++
                followers of the Rust producer hold byte for byte.
-            6. `vserver::finishtx`: the first figure of its `system`
-               argument, the bytes the system stored for the
-               transaction. Transact records a transaction in the row
-               of its expiration second, and a row is billed by its
-               size, `storage_cost(key, value)`
-               (doc/consensus/storage-billing.md): so the figure is
-               the whole cost of the row for the first transaction of
-               a second and, for each after, what the row's cost grows
-               by, which depends on how long the row already is. How
-               many transactions share a second is the pace of the
-               pushes (48 at once against one at a time), not the
-               node. The rest of the argument is compared.
+            6. `vserver::finishtx(storage, system)`: the SECOND figure of
+               its `system` argument, `objectiveRemoved`, and only when
+               it is 0, 1 or 2 times the cost of a record row. A
+               transaction that is not sequenced is recorded in a row
+               of its own in Transact (key + value 35 bytes,
+               `storage_cost` 51, doc/consensus/storage-billing.md),
+               and before its row is written up to two rows whose
+               expiration has passed are removed
+               (gofractally/psibase#2512). So `system` is
+               objectiveAdded = 51, the same for every such
+               transaction, and objectiveRemoved = 0, 51 or 102 for
+               the 0, 1 or 2 expired rows it removed. Which expired
+               rows stand when a transaction is applied is the state
+               and the block time of the chain it is applied on: two
+               nodes that apply the same block agree on it. The two
+               sides compared here are two chains, each producing its
+               own blocks, and how many expired rows a transaction
+               finds is the pace of the pushes before it (48 at once,
+               all in a block or two, against one at a time, a block
+               each): seen in run-pool as 0 for 47 of the 48 transfers
+               on the one side and 51 for 44 of them on the other,
+               with nothing else of the trace different and the same
+               number of inner actions. Any other value of that figure is not masked,
+               and the rest of the argument is compared: the first
+               figure of `system` (it was masked while the record was
+               a shared row per second and the figure its growth), and
+               every figure of `storage`, which is what the
+               transaction's own actions stored.
             """
             action = node.get('action')
             if not isinstance(action, dict):
@@ -1398,9 +1426,16 @@ class Live(cc.Capture):
                 masked['cpu time'] = masked.get('cpu time', 0) + 1
             if method.startswith('usecpu') and isinstance(action.get('rawData'), str):
                 action['rawData'] = action['rawData'][:-16] + '<cpu time>'
-            if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 32:
-                action['rawData'] = action['rawData'][:16] + '<bytes the system stored>' + action['rawData'][32:]
-                masked['finishtx system bytes'] = masked.get('finishtx system bytes', 0) + 1
+            if (service, method) == ('vserver', 'finishtx') and isinstance(action.get('rawData'), str) and len(action['rawData']) >= 48:
+                raw = action['rawData']
+                try:
+                    removed = int.from_bytes(bytes.fromhex(raw[32:48]), 'little')
+                except ValueError:
+                    removed = None
+                if removed in EXPIRED_RECORD_ROWS_REMOVED:
+                    removed_rows.append(removed // RECORD_ROW_COST)
+                    action['rawData'] = raw[:32] + '<expired record rows removed>' + raw[48:]
+                    masked['finishtx expired rows removed'] = masked.get('finishtx expired rows removed', 0) + 1
             if method == 'kvnotify' and isinstance(action.get('rawData'), str) and action['rawData'][18:34] == '0200000003000000':
                 sizes.append(int.from_bytes(bytes.fromhex(action['rawData'][-8:]), 'little'))
                 action['rawData'] = action['rawData'][:-16] + '<size of the status row>'
@@ -1445,6 +1480,7 @@ class Live(cc.Capture):
         equal, different, retries = 0, [], []
         lines = []
         row_sizes = {'rust': [], 'cpp': []}
+        rows_removed = {'rust': [], 'cpp': []}
 
         def run_lengths(values):
             out = []
@@ -1459,11 +1495,15 @@ class Live(cc.Capture):
                 continue
             r, c = rs_steps[name], cpp_steps[name]
             del sizes[:]
+            del removed_rows[:]
             nr = normal(r[-1], rs_keys)
             row_sizes['rust'] += sizes
+            rows_removed['rust'] += removed_rows
             del sizes[:]
+            del removed_rows[:]
             nc = normal(c[-1], cpp_keys)
             row_sizes['cpp'] += sizes
+            rows_removed['cpp'] += removed_rows
             if nr == nc:
                 equal += 1
             else:
@@ -1486,6 +1526,12 @@ class Live(cc.Capture):
         rl = {k: run_lengths(v) for k, v in row_sizes.items()}
         self.note('the size of the status row as the pushes saw it, as (size, pushes in a row): Rust %s, C++ %s' % (rl['rust'], rl['cpp']))
         self.report['status_row_sizes'] = rl
+        # The expired record rows the compared transactions removed, as
+        # (rows, how many transactions in a row), in push order.
+        rr = {k: run_lengths(v) for k, v in rows_removed.items()}
+        self.note('expired record rows removed by the compared transactions, as (rows, transactions in a row): %s %s, %s %s'
+                  % (sides[0], rr['rust'], sides[1], rr['cpp']))
+        self.report['expired_record_rows_removed'] = rr
         self.note('masked in the traces as the chain\'s and not the node\'s (both sides together): %s' % masked)
         self.report['pushes'] = {'steps': len(rs_order), 'equal': equal, 'different': different, 'failing': failing, 'retries': retries,
                                  'masked': masked}

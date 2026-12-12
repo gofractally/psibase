@@ -146,7 +146,8 @@ def main():
     parser.add_argument('--fuel', type=float, default=500000)
     parser.add_argument('--signers', type=int, default=4)
     parser.add_argument('--queue', type=int, default=4096)
-    parser.add_argument('--expire-seconds', type=int, default=60)
+    parser.add_argument('--expire-seconds', type=int, default=8,
+                     help='seconds a transaction lives after the head block it was signed at: 1 to 8 (gofractally/psibase#2512)')
     parser.add_argument('--service-threads', type=int, default=4)
     parser.add_argument('--boot-only', action='store_true',
                         help='no load: compare the rows of --tables after the boot (for a build whose services are older than psibase-load)')

@@ -360,37 +360,58 @@ fn the_systems_writes_are_bytes_nobody_paid_for(chain: psibase::Chain) -> Result
     let disk_before = get_disk_state(&chain);
     let records_before = super::helpers::transaction_record_rows(&chain);
 
-    // A block triggers system writes (startBlock) with no payer.
-    // Even while billing is enabled, these move the bytes left and the
-    // count of unpaid bytes, and no account and no collateral.
+    // THE START OF A BLOCK STORES NOTHING AND FREES NOTHING: the rows of
+    // applied transactions are removed by later transactions, not by the
+    // block (gofractally/psibase#2512).
     chain.start_block();
+    chain.finish_block();
+    let disk_idle = get_disk_state(&chain);
+    assert_eq!(super::helpers::transaction_record_rows(&chain), records_before);
+    assert_eq!(disk_idle.remaining_capacity, disk_before.remaining_capacity);
+    assert_eq!(disk_idle.unpaid, disk_before.unpaid);
+
+    // THE SYSTEM'S WRITES IN A TRANSACTION have no payer. Even while
+    // billing is enabled they move the bytes left and the count of unpaid
+    // bytes, and no account and no collateral. Here they are the record of
+    // the transaction and nothing else: its own row in transact's table,
+    // a key of 23 bytes and a value of 12 (35: counted 51,
+    // gofractally/psibase#2509), and the rows of expired transactions it
+    // removes first, up to two, each counted the same when it was
+    // written. Every transaction before this one has expired by now and
+    // more than two of their rows stand, so two rows go and one comes: 51
+    // freed.
+    chain.start_block_after(MicroSeconds::from_ticks(15_000_000));
+    let records = super::helpers::records(&chain);
+    // (The producer account has fuel, and bob holds the token: the
+    // transfer stores nothing of its own.)
+    let bob = account!("bob");
+    let sent = send(&chain, token, PRODUCER_ACCOUNT, bob, 1_0000);
+    sent.get()?;
+    let settled = sent.trace.storage_settled().expect("the transaction was settled");
+    let user = settled.user.objectiveAdded as i128 - settled.user.objectiveRemoved as i128;
+    println!("a transfer while billing is on: user {user}, system {:?}", settled.system);
+    assert_eq!(records.changed(&chain), (2, 1), "two expired rows removed, its own written");
+    assert_eq!(super::helpers::TRANSACTION_RECORD, 51);
+    assert_eq!((settled.system.objectiveAdded, settled.system.objectiveRemoved), (51, 2 * 51));
+    assert_eq!(system_writes(&records, &chain, &sent.trace), Vec::<i64>::new());
+    assert_eq!(super::helpers::stored_after(&sent.trace), 0);
+    assert_eq!(user, 0);
     chain.finish_block();
 
     let disk_after = get_disk_state(&chain);
-
-    // What is freed is transact's records of applied transactions: the
-    // row of each second that has passed is removed
-    // (gofractally/psibase#2475), and counted what the node counted it as
-    // when it was written, which is by how many transactions it lists
-    // (gofractally/psibase#2509: 59 for one, 67 for two; there is no one
-    // figure of a small row). Nothing else of the system's moved.
     let records_after = super::helpers::transaction_record_rows(&chain);
-    let gone: Vec<_> = records_before.iter().filter(|row| !records_after.contains(row)).cloned().collect();
-    let new: Vec<_> = records_after.iter().filter(|row| !records_before.contains(row)).cloned().collect();
-    println!("startBlock: rows of transaction records removed {:?}, written {:?} (sizes of value)",
-        gone.iter().map(|row| row.1).collect::<Vec<_>>(), new.iter().map(|row| row.1).collect::<Vec<_>>());
-    assert!(!gone.is_empty(), "a second passed");
     let records_freed = (super::helpers::rows_bytes(&records_before) - super::helpers::rows_bytes(&records_after)) as i128;
+    assert_eq!(records_freed, 51);
     let freed_bytes =
         disk_after.remaining_capacity as i128 - disk_before.remaining_capacity as i128;
     assert_eq!(
         freed_bytes, records_freed,
-        "Expected the rows of transaction records freed by startBlock system writes, got {}",
+        "Expected the rows of transaction records freed by the transaction's system writes, got {}",
         freed_bytes,
     );
     assert_eq!((disk_before.unpaid - disk_after.unpaid) as i128, records_freed, "such a byte freed again moves the count the other way");
     assert_eq!(disk_after.collateral.quantity.value, disk_before.collateral.quantity.value);
-    // (A few hundred bytes of 499 GB: under a unit of the price per MB.)
+    // (51 bytes of 499 GB: under a unit of the price per MB.)
     assert!(disk_after.spot_price.quantity.value <= disk_before.spot_price.quantity.value);
 
     chain.finish_block();
@@ -452,12 +473,16 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
     // The same for alice's first transaction; and then no transaction
     // allocates anything there, whether it only pays fees or also writes
     // rows.
+    let records = super::helpers::records;
+    let before = records(&chain);
     let first = send(&chain, token, alice, bob, 1);
     first.get()?;
-    assert_eq!(system_writes(&first.trace), vec![row_bytes(alice)]);
+    assert_eq!(system_writes(&before, &chain, &first.trace), vec![row_bytes(alice)]);
+    let before = records(&chain);
     let transfer = send(&chain, token, alice, bob, 1);
     transfer.get()?;
-    assert_eq!(system_writes(&transfer.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&before, &chain, &transfer.trace), Vec::<i64>::new());
+    let before = records(&chain);
     let writes_disk = Wrapper::push_from(&chain, alice).conf_buffer(Some(
         crate::tables::tables::BufferConfig {
             threshold_percent: 0,
@@ -465,7 +490,7 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
         },
     ));
     writes_disk.get()?;
-    assert_eq!(system_writes(&writes_disk.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&before, &chain, &writes_disk.trace), Vec::<i64>::new());
 
     // The fees are owed, and nothing has been paid yet.
     let collected = owed(FEES)?;
@@ -474,9 +499,10 @@ fn fees_are_owed_at_settlement_and_paid_on_request(
 
     // Anybody has them paid: one transfer, into the receiver's escrow. Alice's
     // own transaction is settled after it, so its fees are owed again.
+    let before = records(&chain);
     let paying = Wrapper::push_from(&chain, alice).pay_fees();
     paying.get()?;
-    assert_eq!(system_writes(&paying.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&before, &chain, &paying.trace), Vec::<i64>::new());
     let paid = fees_held(&chain, token, FEES);
     // Exactly what was owed: asking what is owed is a read as the receiver
     // and costs nothing. (When the question was a pushed transaction its own
@@ -574,6 +600,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         assert!(reserve_row(&chain, alice, "games").is_none());
         top_up(guess)?;
         let tokens_rows = tokens_rows_bytes();
+        let before = super::helpers::records(&chain);
         let billed = Wrapper::push_from(&chain, alice).bill_to_sub("games".to_string());
         if billed.trace.error.is_some() {
             assert_error(billed, "alice.games has insufficient resource balance");
@@ -586,7 +613,7 @@ fn a_named_reserve_leaves_no_row_when_it_is_used_up(chain: psibase::Chain) -> Re
         assert_eq!(escrow_balance(&chain, token, games.clone()), 0);
         let left = credit_of(&chain, alice, Some("games"));
         if left == 0 {
-            emptied = Some((system_writes(&billed.trace), super::helpers::stored_after(&billed.trace), tokens_rows - tokens_rows_bytes()));
+            emptied = Some((system_writes(&before, &chain, &billed.trace), super::helpers::stored_after(&billed.trace), tokens_rows - tokens_rows_bytes()));
             break;
         }
         guess -= left;
@@ -1175,12 +1202,13 @@ fn a_transfer_proven_by_a_merkle_event_is_settled_like_any_other(chain: psibase:
     plain.get()?;
     // (Alice's first transaction took her escrow, and her credit row was
     // written on the system's account: not that one.)
+    let before = super::helpers::records(&chain);
     let plain = proven(0);
     plain.get()?;
     // A TRANSACTION WITH NO MERKLE EVENT WRITES NOTHING ON THE SYSTEM'S
     // ACCOUNT for the tree: the tree's row keeps its size, so the budget
     // the system write is given is not drawn on.
-    assert_eq!(system_writes(&plain.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&before, &chain, &plain.trace), Vec::<i64>::new());
     assert_eq!(super::helpers::stored_after(&plain.trace), 0);
     let first = proven(1);
     first.get()?;

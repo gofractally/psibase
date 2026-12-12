@@ -184,6 +184,35 @@ const MAX_VAULT_ROUNDS = 16;
 const STALE_SIGNATURE_MS = 700;
 /** How many times one call's transaction is made again for its age. */
 const MAX_REMADE = 2;
+// (What the rule above is for now, gofractally/psibase#2512: a page's
+// transaction is SEQUENCED, its header has no time in it, and it lives 120
+// blocks after its reference block. Made again after a slow signature it is
+// the same bytes, and the signature that was just made is used: the vault
+// is not asked twice. What still has this computer's clock in it is a login
+// (`get-query-token`: three seconds), and a transaction a plugin's hook
+// gave another sender, which expires eight seconds after the head block's
+// time and does not change when it is made again either.)
+
+/**
+ * A SEQUENCED TRANSACTION THAT LOST ITS SEQUENCE (gofractally/psibase#2512).
+ * The account's transactions are numbered, and the chain takes one only
+ * above the last. Two devices (or two browsers that share no storage) that
+ * sign for one account in the same second give the same number; the node
+ * takes one and refuses the other. The legacy `transact` plugin, which
+ * signed it, knows that the refused one was not applied (it sent those
+ * bytes once, and the answer to that push is the refusal), has read the
+ * account's last sequence from the chain into its memory, and says so in
+ * these words (Transact plugin/admin `sequence_used`).
+ *
+ * The call is then made again ONCE, from the start, as a new call: its
+ * queries are asked again (a new head block), the transaction has the next
+ * sequence and is signed again. Nothing of the refused one is sent again.
+ * If the second is refused the same way, the person reads the plugin's
+ * sentence: "Another transaction of <account> was signed elsewhere a moment
+ * ago: try again."
+ */
+const SIGNED_ELSEWHERE = "was signed elsewhere a moment ago";
+export const signedElsewhere = (e: unknown): boolean => getRecoverableError(e)?.message.includes(SIGNED_ELSEWHERE) ?? false;
 
 // The supervisor facilitates all communication
 /** The id of a call this frame makes for itself (`seedFromVault`): no page asked, so nothing is posted for it. */
@@ -1444,6 +1473,8 @@ export class Supervisor implements AppInterface {
                 this.keyStoreWork.clear();
                 let heldAt = Date.now();
                 let remade = 0;
+                // Whether the transaction was signed again for its sequence (`signedElsewhere`): once.
+                let resigned = false;
                 holdPluginClock(heldAt);
                 for (let round = 0; ; ++round) {
                     beginQueryRound(round > 0);
@@ -1557,6 +1588,33 @@ export class Supervisor implements AppInterface {
                         });
                         break;
                     } catch (e) {
+                        // THE NODE REFUSED IT FOR ITS SEQUENCE, and it was
+                        // not applied (`signedElsewhere`): the submit
+                        // starts over, once, as if it had just been asked.
+                        // The one push of the first signing passed the
+                        // door, was answered with the refusal, and is
+                        // over; the counts begin again, so that what is
+                        // required of the second signing is what was
+                        // required of the first: exactly one push, the
+                        // checked one. Everything else of the submit's
+                        // state is per round already and is reset where
+                        // the round begins. `hostTx` stays set throughout:
+                        // nothing else runs in between.
+                        if (!resigned && signedElsewhere(e) && guard.seen === 1 && guard.passed === 1) {
+                            resigned = true;
+                            console.debug("client host: the transaction's sequence was used by one signed elsewhere; it is signed again with the next");
+                            guard.seen = 0;
+                            guard.passed = 0;
+                            remade = 0;
+                            round = -1;
+                            this.vaultAnswers.clear();
+                            heldAt = Date.now();
+                            holdPluginClock(heldAt);
+                            this.plugins.disposeAll();
+                            this.context = undefined;
+                            await this.plugins.instantiateAll();
+                            continue;
+                        }
                         // The one thing the vault is asked here: the
                         // transaction's signature, once it is complete.
                         const signature =
@@ -1661,14 +1719,21 @@ export class Supervisor implements AppInterface {
                             }
                             throw new Error(`host: ${answer.message ?? "the vault did not sign"}`);
                         }
+                        // The signature is kept under the digest it is
+                        // of: it is used only by a round that makes the
+                        // same transaction.
+                        this.vaultAnswers.set(e.key, answer);
                         if (remade < MAX_REMADE && Date.now() - heldAt > STALE_SIGNATURE_MS) {
                             // Too old to be sure of being sent in time
-                            // (STALE_SIGNATURE_MS): made anew, signed again.
+                            // (STALE_SIGNATURE_MS): made anew with the
+                            // time as it is now. A transaction with no
+                            // time of this computer in it (every one a
+                            // page sends: see MAX_REMADE) is the same
+                            // bytes and has its signature; one that
+                            // differs is signed again.
                             remade += 1;
                             heldAt = Date.now();
                             holdPluginClock(heldAt);
-                        } else {
-                            this.vaultAnswers.set(e.key, answer);
                         }
                         // The plugins were stopped part way: they start afresh.
                         this.plugins.disposeAll();
@@ -1935,6 +2000,8 @@ export class Supervisor implements AppInterface {
             let waited = 0;
             let heldAt = Date.now();
             let remade = 0;
+            // Whether the call was made again for its transaction's sequence (`signedElsewhere`): once.
+            let resigned = false;
             holdPluginClock(heldAt);
             let result: any;
             let lastRound = began;
@@ -1975,6 +2042,26 @@ export class Supervisor implements AppInterface {
                     });
                     break;
                 } catch (e) {
+                    // The node refused the call's transaction for its
+                    // sequence, and it was not applied (`signedElsewhere`):
+                    // the call is made again, once, as a new call. Its
+                    // queries are asked again and its transaction has the
+                    // next sequence. (What the plugins wrote outside the
+                    // transaction is written, as after any call that
+                    // failed; what they wrote inside it was dropped.)
+                    if (!resigned && signedElsewhere(e)) {
+                        resigned = true;
+                        console.debug("Supervisor: the transaction's sequence was used by one signed elsewhere; the call is made again with the next");
+                        remade = 0;
+                        round = -1;
+                        this.vaultAnswers.clear();
+                        heldAt = Date.now();
+                        holdPluginClock(heldAt);
+                        this.plugins.disposeAll();
+                        this.context = undefined;
+                        await this.plugins.instantiateAll();
+                        continue;
+                    }
                     if (!(e instanceof VaultSignal) || round >= MAX_VAULT_ROUNDS) throw e;
                     const asking = performance.now();
                     // What the call handed to the key store is there
@@ -1987,23 +2074,27 @@ export class Supervisor implements AppInterface {
                     asked += 1;
                     waited += took;
                     const signature = (e.request as { op?: string })?.op === "ks/sign";
+                    // An answer is kept under what was asked (a signature:
+                    // under the digest it is of), so it is used only by a
+                    // round that asks the same.
+                    this.vaultAnswers.set(e.key, answer);
                     if (
                         signature &&
                         answer.ok &&
                         remade < MAX_REMADE &&
                         Date.now() - heldAt > STALE_SIGNATURE_MS
                     ) {
-                        // The transaction is too old to be sure of being
+                        // What was signed is too old to be sure of being
                         // sent in time (see STALE_SIGNATURE_MS): it is made
-                        // anew with the time as it is now, and signed
-                        // again. Its queries are not asked again: the
-                        // answers of the first run stand (the block it
-                        // refers to is a second or two old).
+                        // anew with the time as it is now. A page's
+                        // transaction has no time of this computer in it
+                        // (see MAX_REMADE): it is the same bytes and has
+                        // its signature. A login differs and is signed
+                        // again. The queries are not asked again: the
+                        // answers of the first run stand.
                         remade += 1;
                         heldAt = Date.now();
                         holdPluginClock(heldAt);
-                    } else {
-                        this.vaultAnswers.set(e.key, answer);
                     }
                     // The plugins were stopped part way: they start afresh.
                     this.plugins.disposeAll();

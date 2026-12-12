@@ -102,16 +102,26 @@ namespace psibase
    // network activity. If we assume a max sustained block rate of 4 per sec, then this still allows 3 days.
    //
    // A transaction will be rejected if:
-   // * It is expired.
-   // * It arrives earlier than (expired - maxTrxLifetime). maxTrxLifetime
-   //   is defined in Transact.cpp and may be changed in the future.
+   // * It is not sequenced and it is expired, or expires further ahead than
+   //   Transact allows (SystemService::hashWindow).
+   // * It is sequenced (`sequenced_flag`) and its sequence, carried in
+   //   `expiration`, is not above the last one its account used, or is too
+   //   far ahead of the block's time, or its reference block is too old
+   //   (Transact.hpp; gofractally/psibase#2512).
    // * It references a block that isn't on the current fork, or a block which
    //   is too old. For best results, use the most-recent irreversible block which
    //   meets the criteria.
    struct Tapos
    {
       static constexpr uint16_t do_not_broadcast_flag = 1u << 0;
-      static constexpr uint16_t valid_flags           = 0x0001;
+      // The transaction is SEQUENCED (gofractally/psibase#2512): its
+      // `expiration` is not a time but a sequence number of the account
+      // that sends its first action, and its lifetime is that of its
+      // reference block. Clear: `expiration` is a time. The signer chooses
+      // for each transaction. No code may read `expiration` without looking
+      // at this flag.
+      static constexpr uint16_t sequenced_flag = 1u << 1;
+      static constexpr uint16_t valid_flags    = 0x0003;
 
       TimePointSec expiration;
       uint32_t     refBlockSuffix = 0;

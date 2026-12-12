@@ -299,6 +299,59 @@ describe("Supervisor.hostSubmit", () => {
         expect(pushed).toHaveLength(1);
     });
 
+    // A SEQUENCED TRANSACTION THAT LOST ITS SEQUENCE (gofractally/psibase#2512): the legacy `transact` plugin sent it,
+    // the node refused it because a transaction of the account signed elsewhere used the sequence, and the plugin says
+    // so in its own words (a plugin's error, as the glue throws it). The submit is made again, ONCE.
+    const elsewhere = () =>
+        Object.assign(new Error("ComponentError"), {
+            payload: { code: 0, message: "Another transaction of alice was signed elsewhere a moment ago: try again.", producer: { service: "transact", plugin: "admin" } },
+        });
+
+    it("a transaction refused for its sequence is signed again once: each push is the checked one, and the submit ends well", async () => {
+        let finishes = 0;
+        const { supervisor, calls, pushed } = supervisorWith("alice", -1, (added, push) => {
+            push(added);
+            if (finishes++ === 0) throw elsewhere();
+        });
+        const actions = [action("tokens", "transfer"), action("tokens", "burn")];
+        await supervisor.hostSubmit(ORIGIN, "alice", tx(actions));
+        expect(finishes).toBe(2);
+        // Two transactions left, one for each signing; both have exactly the checked actions.
+        expect(pushed).toHaveLength(2);
+        for (const sent of pushed) expect(actionsOf(transactionOfSigned(sent))).toEqual(actionsOf(packTransaction(actions.map((a) => ({ sender: "alice", ...a })))));
+        // The second making began again from `start-tx`, and the legacy refill stayed off throughout.
+        expect(txCalls(calls).filter((m) => m === "start-tx").length).toBeGreaterThanOrEqual(2);
+        expect(calls.some((c) => c.plugin === "vserver:plugin")).toBe(false);
+        // Nothing of the submit is left open.
+        expect((supervisor as unknown as { hostTx?: unknown }).hostTx).toBeUndefined();
+        expect(queryRoundsOpen()).toBe(false);
+    });
+
+    it("refused for its sequence a second time, it is not signed a third time: the person reads the plugin's sentence", async () => {
+        let finishes = 0;
+        const { supervisor, pushed } = supervisorWith("alice", -1, (added, push) => {
+            finishes++;
+            push(added);
+            throw elsewhere();
+        });
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(
+            /^chain: Another transaction of alice was signed elsewhere a moment ago: try again\.$/,
+        );
+        expect(finishes).toBe(2);
+        expect(pushed).toHaveLength(2);
+    });
+
+    it("the words alone sign nothing again: a call that says them and sent nothing fails as it is", async () => {
+        let finishes = 0;
+        const { supervisor, pushed } = supervisorWith("alice", -1, () => {
+            finishes++;
+            throw elsewhere();
+        });
+        await expect(supervisor.hostSubmit(ORIGIN, "alice", tx([action("tokens")]))).rejects.toThrow(/signed elsewhere a moment ago/);
+        expect(finishes).toBe(1);
+        expect(pushed).toEqual([]);
+    });
+
     it("THE SIGNED TRANSACTION'S ACTION LIST EQUALS THE CHECKED LIST EXACTLY: the legacy refill is switched off and nothing is added", async () => {
         const { supervisor, calls, pushed } = supervisorWith("alice");
         const actions = [action("tokens", "transfer"), action("tokens", "burn")];

@@ -148,7 +148,10 @@ class TestTransactionQueue(unittest.TestCase):
         delayed.join()
 
         # Submit another transaction to b
-        tx2 = b.pack_signed_transaction(Transaction(b.get_tapos(), actions=[Action('bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, "back"))], claims=[]))
+        # (Sequenced: b has just restarted without its peer, so its head,
+        # which a hash-mode expiration is counted from, is seconds behind
+        # a's; a sequenced transaction is valid for 120 blocks after it.)
+        tx2 = b.pack_signed_transaction(Transaction(b.get_sequenced_tapos('bob'), actions=[Action('bob', SERVICE, 'transfer', transfer_args('bob', 'alice', 1, 10000, "back"))], claims=[]))
         traces = []
         t2thread = Thread(target=lambda: traces.append(b.push_transaction(tx2)))
         t2thread.start()

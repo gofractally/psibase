@@ -133,6 +133,7 @@ namespace SystemService
           .accountNum   = name,
           .authService  = authService,
           .authSequence = 0,
+          .txSequence   = 0,
       };
       accountTable.put(account);
 
@@ -171,6 +172,20 @@ namespace SystemService
    {
       auto accountRow = getAccount(account);
       check(accountRow.has_value(), "account " + account.str() + " does not exist");
+      return accountRow->authService;
+   }
+
+   psibase::AccountNumber Accounts::useTxSeq(psibase::AccountNumber account,
+                                             std::uint32_t          sequence)
+   {
+      check(getSender() == Transact::service, "only transact may use a transaction sequence");
+      auto accountTable = open<AccountTable>();
+      auto accountRow   = accountTable.getIndex<0>().get(account);
+      check(accountRow.has_value(), "account " + account.str() + " does not exist");
+      if (sequence <= accountRow->txSequence)
+         abortMessage(txSequenceUsed(account, sequence, accountRow->txSequence));
+      accountRow->txSequence = sequence;
+      accountTable.put(*accountRow);
       return accountRow->authService;
    }
 

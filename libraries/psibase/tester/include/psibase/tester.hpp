@@ -1,6 +1,7 @@
 #pragma once
 #include <catch2/catch_tostring.hpp>
 #include <iostream>
+#include <map>
 #include <psibase/Actor.hpp>
 #include <psibase/Rpc.hpp>
 #include <psibase/UiEvent.hpp>
@@ -449,6 +450,7 @@ namespace psibase
       uint32_t                          id;
       std::optional<psibase::StatusRow> status;
       bool                              producing        = false;
+      std::map<AccountNumber, uint32_t> sequences;  // nextSequence: the last given
       bool                              isAutoBlockStart = true;
       bool                              isAutoRun        = true;
       bool                              isPublicChain;
@@ -566,6 +568,19 @@ namespace psibase
        * Set the reference block of the transaction to the head block.
        */
       void fillTapos(Transaction& t, uint32_t expire_sec = 2) const;
+
+      /// Makes `t` a sequenced transaction (gofractally/psibase#2512): its
+      /// `expiration` carries `sequence`, a number of the account that
+      /// sends its first action, and it names the head as its reference
+      /// block.
+      void fillTaposSequenced(Transaction& t, uint32_t sequence) const;
+
+      /// The next sequence to sign for `account` on this chain: the time of
+      /// the block being built in seconds, or one above the last this
+      /// function gave for the account, whichever is higher
+      /// (`Chain::next_sequence` of the Rust tester). Nothing is asked of
+      /// the chain: a burst for one account runs ahead of the block's time.
+      uint32_t nextSequence(AccountNumber account);
 
       /*
        * Creates a transaction.

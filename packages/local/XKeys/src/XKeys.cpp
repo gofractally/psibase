@@ -108,7 +108,9 @@ SignedTransaction XKeys::signTx(std::vector<psibase::Action> actions)
 
 SignedTransaction XKeys::signTxFor(std::vector<psibase::Action> actions, std::uint32_t seconds)
 {
-   check(seconds >= 1 && seconds <= 60, "transaction lifetime must be 1 to 60 seconds");
+   check(seconds >= 1 && seconds <= hashSignAhead.count(),
+         "transaction lifetime must be 1 to " + std::to_string(hashSignAhead.count()) +
+             " seconds after the head block's time");
    auto sender = getSender();
 
    // Get available keys
@@ -142,10 +144,16 @@ SignedTransaction XKeys::signTxFor(std::vector<psibase::Action> actions, std::ui
       }
    }
 
-   // Construct and sign transaction
+   // Construct and sign transaction. Its expiration is counted from the
+   // time of the HEAD block, which is also its reference block: the
+   // chain's time, never this computer's clock. Transact accepts an
+   // expiration at most `hashWindow` after the time of the block that
+   // takes the transaction (gofractally/psibase#2512), so a clock that is
+   // a few seconds off, or a chain whose blocks are behind the clock,
+   // would otherwise be refused.
+   auto head                            = to<Transact>().headBlock();
    auto [refBlockIndex, refBlockSuffix] = to<Transact>().headTapos();
-   Transaction trx{.tapos   = {.expiration = std::chrono::time_point_cast<Seconds>(
-                                   std::chrono::system_clock::now() + std::chrono::seconds(seconds)),
+   Transaction trx{.tapos   = {.expiration     = hashExpiration(head.time, Seconds{seconds}),
                                .refBlockSuffix = refBlockSuffix,
                                .refBlockIndex  = refBlockIndex},
                    .actions = std::move(actions),

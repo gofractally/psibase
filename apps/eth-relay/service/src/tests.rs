@@ -36,15 +36,14 @@ fn push(chain: &Chain, actions: Vec<Action>, proofs: &[Value]) -> TransactionTra
         });
         witnesses.push(serde_json::to_vec(&p["witness"]).unwrap().into());
     }
-    chain.fill_tapos(&mut trx, 120);
     // Each transaction is a different one, so that a refusal is the relay's
     // and not the duplicate check's.
-    std::thread_local! { static SERIAL: std::cell::Cell<i64> = const { std::cell::Cell::new(0) }; }
-    trx.tapos.expiration += psibase::Seconds::from_ticks(SERIAL.with(|s| {
-        let n = s.get() + 1;
-        s.set(n);
-        n
-    }));
+    // SEQUENCED (gofractally/psibase#2512): each has the next sequence of
+    // its first action's sender, so no two are the same bytes. (An
+    // expiration of its own for each, as before, does not fit the ten
+    // seconds a transaction that is not sequenced may have.)
+    let sequence = chain.next_sequence(trx.actions[0].sender);
+    chain.fill_tapos_sequenced(&mut trx, sequence);
     chain.push(&SignedTransaction {
         transaction: psio::pssz::Nested::new(&trx).unwrap(),
         proofs: witnesses,

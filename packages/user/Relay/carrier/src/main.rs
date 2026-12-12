@@ -35,7 +35,7 @@
 
 use anyhow::{anyhow, bail, Context};
 use clap::Parser;
-use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, Tapos, TimePointSec, Transaction};
+use psibase::{AccountNumber, Action, ServiceWrapper, SignedTransaction, Tapos, Transaction};
 use relay_core::{hex, message_key, unhex, unhex32, ChainId, ClaimProof, Record, RelayClaim, RelayProof, Voided};
 use reqwest::Url;
 use serde_json::Value;
@@ -140,16 +140,13 @@ impl Node {
         }
     }
 
+    /// The header of a transaction signed now: HASH mode
+    /// (gofractally/psibase#2512). The carrier is software that signs and
+    /// sends at once: the transaction expires eight seconds after the
+    /// receiving chain's HEAD BLOCK'S time, read with the reference block
+    /// in one answer of its node. This computer's clock is not read.
     async fn tapos(&self) -> anyhow::Result<Tapos> {
-        let url = self.root.join("common/tapos/head")?;
-        let head: Value = self.client.get(url).send().await?.json().await?;
-        let now = TimePointSec::now().map_err(|_| anyhow!("the clock is before 1970"))?;
-        Ok(Tapos {
-            expiration: now + psibase::Seconds::from_ticks(30),
-            refBlockSuffix: head["refBlockSuffix"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u32,
-            refBlockIndex: head["refBlockIndex"].as_u64().ok_or_else(|| anyhow!("no tapos"))? as u8,
-            ..Default::default()
-        })
+        psibase::get_hash_tapos(&self.root, self.client.clone()).await
     }
 }
 
@@ -200,17 +197,24 @@ impl Carrier<'_> {
     /// account's own key and signature if it has one.
     async fn post(&self, proofs: Vec<(RelayClaim, RelayProof)>, actions: Vec<Action>) -> anyhow::Result<Value> {
         let mut claims: Vec<psibase::Claim> = proofs.iter().map(|(claim, _)| claim.to_claim()).collect();
-        let mut carried: Vec<Vec<u8>> = proofs.iter().map(|(claim, proof)| ClaimProof::pack(claim, proof)).collect();
+        let carried: Vec<Vec<u8>> = proofs.iter().map(|(claim, proof)| ClaimProof::pack(claim, proof)).collect();
         if let Some(key) = &self.key {
             claims.push(key.get_claim());
         }
-        let trx = Transaction { tapos: self.to.tapos().await?, actions, claims };
-        let packed = psio::to_pssz(&trx);
-        if let Some(key) = &self.key {
-            carried.push(key.sign(&packed));
-        }
-        let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: carried.into_iter().map(Into::into).collect(), subjectiveData: None };
-        self.to.push(&signed).await
+        // Signed against the receiving chain's head and sent at once;
+        // signed again, once, if that chain says the expiration is outside
+        // its window (its head moved on between the reading and the push).
+        psibase::with_one_resign(|| async {
+            let trx = Transaction { tapos: self.to.tapos().await?, actions: actions.clone(), claims: claims.clone() };
+            let packed = psio::to_pssz(&trx);
+            let mut proofs = carried.clone();
+            if let Some(key) = &self.key {
+                proofs.push(key.sign(&packed));
+            }
+            let signed = SignedTransaction { transaction: psio::pssz::Nested::unchecked(packed), proofs: proofs.into_iter().map(Into::into).collect(), subjectiveData: None };
+            self.to.push(&signed).await
+        })
+        .await
     }
 
     /// REGISTERS THE SENDING CHAIN on the receiving chain AND PROVES WHAT

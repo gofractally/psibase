@@ -21,7 +21,7 @@ class TestWaitEnded(unittest.TestCase):
         a.boot(packages=['Minimal', 'Explorer'])
         a.wait(new_block())
         b.wait(new_block())
-        trx = Transaction(b.get_tapos(timeout=60), actions=[
+        trx = Transaction(b.get_tapos(), actions=[
             Action('root', 'accounts', 'newAccount', {'name': 'heldpush', 'authService': 'auth-any', 'mode': 2})],
             claims=[])
         packed = b.pack_signed_transaction(trx, [])

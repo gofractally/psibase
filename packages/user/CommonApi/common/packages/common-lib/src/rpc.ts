@@ -5,6 +5,7 @@ import {
     publicKeyPairToDER,
     signDigest,
 } from "./key-conversions";
+import { fetchHead, hashTapos } from "./tapos";
 import { requireVerifierFor } from "./verifier";
 
 export class RPCError extends Error {
@@ -326,9 +327,15 @@ export async function postArrayBufferGetJson(url: string, arrayBuffer: any) {
     return res.json();
 }
 
+/**
+ * The header of a HASH-MODE transaction signed now against the node's head
+ * (gofractally/psibase#2512): the reference block, `flags` 0, and an
+ * `expiration` eight seconds after the HEAD BLOCK'S time. For a
+ * transaction that is signed and sent at once. One that a person confirms
+ * is sequenced: `sequencedTapos(await fetchHead(baseUrl), account)`.
+ */
 export async function getTaposForHeadBlock(baseUrl = "") {
-    const url = baseUrl.replace(/\/+$/, "") + "/common/tapos/head";
-    return getJson(url);
+    return hashTapos(await fetchHead(baseUrl));
 }
 
 export async function packAction(baseUrl: string, action: any) {

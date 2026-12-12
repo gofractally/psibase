@@ -18,15 +18,22 @@ The common-api service endpoints start with the `/common/*` path across all doma
 
 `GET /common/tapos/head` returns the TaPoS information for the current head block. To learn more about TaPoS and its purpose, see the the [specification document](../specifications/blockchain/tapos.md).
 
-The TaPoS information returned from this endpoint has these fields:
+The endpoint answers with the head block as a signer needs it, all four members of one block:
 ```json
 {
-  "refBlockIndex": ...,   // Identifies block
-  "refBlockSuffix": ...   // Identifies block
+  "refBlockIndex": 7,                       // Identifies block
+  "refBlockSuffix": 3141592653,             // Identifies block
+  "blockNum": 135,                          // The head block's number
+  "time": "2027-01-15T08:00:00.750000Z"     // The head block's time, as its header has it
 }
 ```
 
-TaPoS must be attached to every transaction submitted to a psibase network. In addition to the `refBlockIndex` and `refBlockSuffix`, TaPoS information in a transaction requires an additional `expiration` field identifying a time after which the transaction is considered expired and can no longer be applied.
+While the chain has no head block it answers `404` with a plain text.
+
+TaPoS must be attached to every transaction submitted to a psibase network. In addition to the `refBlockIndex` and `refBlockSuffix`, a transaction's header has an `expiration` and `flags`, which the signer fills in one of two ways. Either way it counts from the head block's `time`, not from its own clock:
+
+- **Hash mode** (`flags` 0): for software that signs and sends at once. `expiration` is a time, at most 10 seconds after the time of the block that takes the transaction; a signer uses the head's `time` + 8 seconds.
+- **Sequenced mode** (`flags` 2): for anything a person confirms. `expiration` carries a sequence number of the account that sends the first action, written as the time that many seconds after 1970: `max(the head's time in seconds, the last sequence signed for the account + 1)`. It must be above the account's last and at most 3600 above the block's time. The transaction is good for 120 blocks after its reference block.
 
 ### Pack transaction
 
@@ -38,9 +45,10 @@ TaPoS must be attached to every transaction submitted to a psibase network. In a
   "tapos": {                // See [tapos](#tapos)
     "refBlockIndex": ...,   // Identifies block
     "refBlockSuffix": ...,  // Identifies block
-    "expiration": "...",    // When transaction expires (UTC), in whole seconds
+    "expiration": "...",    // Hash mode: when the transaction expires (UTC), in whole seconds
                             // Example value: "2022-05-31T21:32:23Z"
-    "flags": 0              // Required
+                            // Sequenced mode: the sequence, written the same way
+    "flags": 0              // Required. 0: hash mode; 2: sequenced mode
   },
   "actions": [],            // See Action
   "claims": []              // See Claim

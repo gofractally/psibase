@@ -10,6 +10,9 @@ pub struct Account {
     pub accountNum: AccountNumber,
     pub authService: AccountNumber,
     pub authSequence: u64,
+    /// The sequence of the account's last sequenced transaction
+    /// (gofractally/psibase#2512); 0 if none
+    pub txSequence: u32,
 }
 
 /// What `newAccount` does when the account exists (C++
@@ -68,6 +71,13 @@ mod service {
 
     #[action]
     fn setAuthServ(authService: AccountNumber) {
+        unimplemented!()
+    }
+
+    /// Records `sequence` as the account's last and returns its auth
+    /// service (gofractally/psibase#2512). Only `transact` may call it.
+    #[action]
+    fn useTxSeq(account: AccountNumber, sequence: u32) -> AccountNumber {
         unimplemented!()
     }
 

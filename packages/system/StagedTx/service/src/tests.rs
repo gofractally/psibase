@@ -29,6 +29,62 @@ mod tests {
         Ok(owned)
     }
 
+    /// A sequenced transaction (gofractally/psibase#2512) built by the Rust
+    /// tester: its sequence is its first sender's, greater each time, and
+    /// stored in the account's row; a propose made that way is a staged
+    /// transaction like any other.
+    #[psibase::test_case(packages("StagedTx"))]
+    fn test_sequenced_transactions(chain: psibase::Chain) -> Result<(), psibase::Error> {
+        Wrapper::push(&chain).init();
+        let alice = account!("alice");
+        chain.new_account(alice).unwrap();
+        let bob = account!("bob");
+        chain.new_account(bob).unwrap();
+        chain.start_block();
+
+        let last = |who: AccountNumber| -> Result<u32, psibase::Error> {
+            Ok(Accounts::push(&chain).getAccount(who).get()?.unwrap().txSequence)
+        };
+        let push = |sender: AccountNumber, sequence: u32| {
+            let propose = Wrapper::pack_from(sender).propose(
+                vec![Action {
+                    sender: bob,
+                    service: account!("nop"),
+                    method: MethodNumber::from("nop"),
+                    rawData: psio::to_pssz(&sequence).into(),
+                }],
+                false,
+            );
+            let mut trx = Transaction { actions: vec![propose], ..Default::default() };
+            chain.fill_tapos_sequenced(&mut trx, sequence);
+            ChainEmptyResult {
+                trace: chain.push(&SignedTransaction {
+                    transaction: psio::pssz::Nested::new(&trx).unwrap(),
+                    proofs: vec![],
+                    subjectiveData: None,
+                }),
+            }
+        };
+        assert_eq!(last(alice)?, 0);
+        push(alice, 1_000).get()?;
+        assert_eq!(last(alice)?, 1_000);
+        push(alice, 1_001).get()?;
+        // Equal and lower are refused, and use nothing.
+        push(alice, 1_001).match_error("is not above the last of alice")?;
+        push(alice, 7).match_error("is not above the last of alice")?;
+        assert_eq!(last(alice)?, 1_001);
+        // Bob's are his own.
+        push(bob, 5).get()?;
+        assert_eq!(last(bob)?, 5);
+        assert_eq!(last(alice)?, 1_001);
+        // A gap is fine, and holds in a later block.
+        push(alice, 2_000).get()?;
+        chain.start_block();
+        push(alice, 1_999).match_error("is not above the last of alice")?;
+        push(alice, 2_001).get()?;
+        Ok(())
+    }
+
     #[psibase::test_case(packages("StagedTx", "Nft", "AuthSig"))]
     fn test_propose(chain: psibase::Chain) -> Result<(), psibase::Error> {
         Wrapper::push(&chain).init();
