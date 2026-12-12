@@ -51,6 +51,7 @@ pub mod service {
     const NO_BALANCE: &str = "insufficient balance";
     const TOO_SMALL: &str = "order too small";
     const CROSS: &str = "would cross";
+    const TOO_MANY: &str = "too many orders";
 
     fn fail(why: &str) -> ! {
         abort_message(why)
@@ -68,23 +69,6 @@ pub mod service {
             fail(OVERFLOW)
         }
         v as u64
-    }
-
-    fn set_balance(db: &Db, account: u64, token: u32, value: u64) {
-        let key = balance_key(account, token);
-        if value == 0 {
-            db.remove(&key);
-        } else {
-            db.put(&key, &value.to_le_bytes());
-        }
-    }
-
-    /// Writes a balance that changed and tells its owner.
-    fn settle(db: &Db, account: u64, token: u32, before: u64, after: u64) {
-        if before != after {
-            set_balance(db, account, token, after);
-            events::balance_changed(account, token, after);
-        }
     }
 
     fn set_share(db: &Db, account: u64, market: u32, value: u64) {
@@ -120,7 +104,7 @@ pub mod service {
     }
 
     /// An action's entry in its account's history: the UI event, and
-    /// the one index request of the action.
+    /// the one index request of the entry.
     #[allow(clippy::too_many_arguments)]
     fn log(account: u64, market: u32, kind: u8, token: u32, amount: u64, base: u64, quote: u64, fee: u64, order: u64) {
         events::activity(account, market, kind, token, amount, base, quote, fee, order);
@@ -129,6 +113,417 @@ pub mod service {
 
     fn no_memo() -> Memo {
         Memo::new(String::new()).unwrap()
+    }
+
+    /// A balance of the sender this action has read: what it was, what it is.
+    #[derive(Clone, Copy, Default)]
+    struct Fund {
+        token: u32,
+        before: u64,
+        now: u64,
+    }
+
+    /// The balances kept on the stack; an action that touches more
+    /// tokens (a collect of orders of many markets) keeps the rest apart.
+    const FUNDS: usize = 6;
+
+    /// THE SENDER WITHIN ONE ACTION (Amendment 15): its pages of orders,
+    /// its turn, which pages this action has collected, and its balances,
+    /// each read once and written once, when the action is done
+    /// ([`Me::done`]): a balance is written and told (`balanceChanged`)
+    /// once per token with its final figure.
+    ///
+    /// THE ROWS. A page is one row (`store::Page`). An account with TWO
+    /// OR MORE pages has one more row, sorting before its pages: its turn
+    /// and how many orders each page has; one lookup ("the first row of
+    /// the account") reads it, or else the account's one page, or finds
+    /// that the account has no order. With one page the turn is not
+    /// stored: the next page is that page whatever the turn, and a second
+    /// page is only ever made by an action that began by collecting the
+    /// one page P, which makes the turn P + 1 (Note 3 (69)'s case).
+    struct Me<'a> {
+        db: &'a Db,
+        who: u64,
+        turn: u8,
+        counts: [u8; PAGES],
+        /// The account's row as it was read: none, or (turn, counts).
+        stored: Option<(u8, [u8; PAGES])>,
+        /// The pages collected in this action, a bit each.
+        collected: u8,
+        /// The one page in hand; `dirty`: to be written.
+        page: Page,
+        have: bool,
+        dirty: bool,
+        funds: [Fund; FUNDS],
+        used: usize,
+        more: Vec<Fund>,
+        /// The order a `cancel` or `claim` names: what this action's
+        /// collects paid for it (base, quote), and its market if one
+        /// removed it.
+        watch: u64,
+        paid: (u64, u64),
+        gone: Option<u32>,
+        /// `levelChanged` held back (a take: its own events come after
+        /// every collect's; `cancelAll`: one per level, the final state).
+        hold: bool,
+        held: Vec<(u32, u8, P, Level, bool)>,
+        /// The tokens of the markets a collect has paid in.
+        tokens: [(u32, u32, u32); 4],
+        /// A market's row in hand (cancel).
+        market: Option<(u32, Market)>,
+    }
+
+    impl<'a> Me<'a> {
+        /// One lookup: the account's row of turn and counts, or its one page, or nothing.
+        fn new(db: &'a Db, who: u64) -> Me<'a> {
+            let mut me = Me {
+                db,
+                who,
+                turn: 0,
+                counts: [0; PAGES],
+                stored: None,
+                collected: 0,
+                page: Page::empty(0),
+                have: false,
+                dirty: false,
+                funds: [Fund::default(); FUNDS],
+                used: 0,
+                more: Vec::new(),
+                watch: 0,
+                paid: (0, 0),
+                gone: None,
+                hold: false,
+                held: Vec::new(),
+                tokens: [(0, 0, 0); 4],
+                market: None,
+            };
+            let mut row = [0u8; PAGE_MAX];
+            let first = account_key(who);
+            if let Some(size) = db.read_first(&first, first.len, &mut row) {
+                if row[0] & ACCOUNT_MARK != 0 {
+                    me.turn = row[0] & 7;
+                    let n = size.min(ACCOUNT_ROW);
+                    me.counts[..n - 1].copy_from_slice(&row[1..n]);
+                    me.stored = Some((me.turn, me.counts));
+                } else {
+                    me.page = Page::decode(who, &row[..size]);
+                    me.have = true;
+                    me.counts[me.page.number as usize] = me.page.n as u8;
+                }
+            }
+            me
+        }
+
+        /// Writes the page in hand if it changed; an empty page is deleted.
+        fn put_page(&mut self) {
+            if self.have && self.dirty {
+                let key = page_key(self.who, self.page.number);
+                if self.page.n == 0 {
+                    self.db.remove(&key);
+                } else {
+                    let mut row = [0u8; PAGE_MAX];
+                    let size = self.page.encode(&mut row);
+                    self.db.put_whole(&key, &row[..size]);
+                }
+            }
+            self.dirty = false;
+        }
+
+        /// Takes page `p` in hand.
+        fn load(&mut self, p: u8) {
+            if self.have && self.page.number == p {
+                return;
+            }
+            self.put_page();
+            if self.counts[p as usize] == 0 {
+                self.page = Page::empty(p);
+            } else {
+                let mut row = [0u8; PAGE_MAX];
+                let Some(size) = self.db.read(&page_key(self.who, p), &mut row) else { fail("page") };
+                self.page = Page::decode(self.who, &row[..size]);
+            }
+            self.have = true;
+        }
+
+        /// M1: the first existing page at or after the turn, going on
+        /// from 7 to 0, not collected in this action.
+        fn next(&self) -> Option<u8> {
+            (0..PAGES as u8).map(|i| (self.turn + i) % PAGES as u8).find(|p| self.counts[*p as usize] != 0 && self.collected & 1 << p == 0)
+        }
+
+        /// Collects the next page; whether there was one.
+        fn collect_next(&mut self) -> bool {
+            match self.next() {
+                Some(p) => {
+                    self.collect(p);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        /// The tokens of a market (base, quote).
+        fn tokens_of(&mut self, market: u32) -> (u32, u32) {
+            if let Some(t) = self.tokens.iter().find(|t| t.0 == market) {
+                return (t.1, t.2);
+            }
+            let m = the_market(self.db, market);
+            self.tokens.copy_within(0..3, 1);
+            self.tokens[0] = (market, m.base, m.quote);
+            (m.base, m.quote)
+        }
+
+        /// Pays `offered` of the order's own asset and `proceeds` of the
+        /// other into the balances: (base, quote) paid.
+        fn pay(&mut self, o: &Order, offered: u64, proceeds: u64) -> (u64, u64) {
+            let (base, quote) = if o.side == BID { (proceeds, offered) } else { (offered, proceeds) };
+            if base | quote != 0 {
+                let tokens = self.tokens_of(o.market);
+                for (token, plus) in [(tokens.0, base), (tokens.1, quote)] {
+                    if plus != 0 {
+                        let f = self.fund(token);
+                        self.plus(f, plus);
+                    }
+                }
+            }
+            (base, quote)
+        }
+
+        /// P2: settles every order of page `p` as `claim` settles one.
+        /// A level's row is read once for all its orders in the page.
+        fn collect(&mut self, p: u8) {
+            self.load(p);
+            self.collected |= 1 << p;
+            self.turn = (p + 1) % PAGES as u8;
+            let db = self.db;
+            let mut levels = [(0u32, 0u32, None::<Level>); PAGE_ORDERS];
+            let mut known = 0;
+            let mut kept = 0;
+            let mut changed = false;
+            for i in 0..self.page.n {
+                let (id, mut o) = (self.page.ids[i], self.page.orders[i]);
+                let price = o.price();
+                let tag = (o.side as u32) << 24 | price.rank();
+                let open = match levels[..known].iter().find(|l| l.0 == o.market && l.1 == tag) {
+                    Some(l) => l.2,
+                    None => {
+                        let l = db.book(o.market, o.side, price);
+                        levels[known] = (o.market, tag, l);
+                        known += 1;
+                        l
+                    }
+                };
+                let mut stays = true;
+                let mut paid = (0, 0);
+                match open {
+                    Some(l) if l.g == o.g => {
+                        let earned = claimable(&o, l.acc);
+                        if earned != 0 {
+                            o.taken = add(o.taken, earned);
+                            paid = self.pay(&o, 0, earned);
+                            events::order_changed(id, &o, true);
+                            changed = true;
+                        }
+                    }
+                    _ => {
+                        let Some(mut l) = db.closed(o.market, o.side, price, o.g) else { fail("no order") };
+                        let left = math::remaining(o.s, l.r, l.s);
+                        let earned = claimable(&o, l.acc);
+                        leave_closed(db, o.market, o.side, price, &mut l);
+                        o.taken = add(o.taken, earned);
+                        paid = self.pay(&o, left, earned);
+                        events::order_changed(id, &o, false);
+                        changed = true;
+                        stays = false;
+                        if id == self.watch {
+                            self.gone = Some(o.market);
+                        }
+                    }
+                }
+                if id == self.watch {
+                    self.paid = (add(self.paid.0, paid.0), add(self.paid.1, paid.1));
+                }
+                if stays {
+                    self.page.ids[kept] = id;
+                    self.page.orders[kept] = o;
+                    kept += 1;
+                }
+            }
+            if changed {
+                self.page.n = kept;
+                self.counts[p as usize] = kept as u8;
+                self.dirty = true;
+            }
+        }
+
+        /// The place of a token's balance among those in hand (read once).
+        fn fund(&mut self, token: u32) -> usize {
+            for i in 0..self.used.min(FUNDS) {
+                if self.funds[i].token == token {
+                    return i;
+                }
+            }
+            if let Some(i) = self.more.iter().position(|f| f.token == token) {
+                return FUNDS + i;
+            }
+            let has = self.db.balance(self.who, token);
+            let f = Fund { token, before: has, now: has };
+            self.used += 1;
+            if self.used <= FUNDS {
+                self.funds[self.used - 1] = f;
+            } else {
+                self.more.push(f);
+            }
+            self.used - 1
+        }
+        fn at(&mut self, f: usize) -> &mut Fund {
+            if f < FUNDS {
+                &mut self.funds[f]
+            } else {
+                &mut self.more[f - FUNDS]
+            }
+        }
+        fn has(&mut self, f: usize) -> u64 {
+            self.at(f).now
+        }
+        fn plus(&mut self, f: usize, v: u64) {
+            let fund = self.at(f);
+            fund.now = add(fund.now, v);
+        }
+        fn minus(&mut self, f: usize, v: u64) {
+            self.at(f).now -= v;
+        }
+
+        /// P3: whether the balance covers `need`, collecting the next
+        /// page, and the next, while it does not.
+        fn covers(&mut self, f: usize, need: u64) -> bool {
+            while self.has(f) < need {
+                if !self.collect_next() {
+                    return false;
+                }
+            }
+            true
+        }
+
+        /// P4: whether a page has room, collecting while none has.
+        fn room(&mut self) -> bool {
+            loop {
+                if self.counts.iter().any(|n| (*n as usize) < PAGE_ORDERS) {
+                    return true;
+                }
+                if !self.collect_next() {
+                    return false;
+                }
+            }
+        }
+
+        /// P1: a new order goes into the lowest page that has room. Its id
+        /// is above every other: it is the page's last.
+        fn insert(&mut self, id: u64, o: &Order) {
+            let Some(p) = self.counts.iter().position(|n| (*n as usize) < PAGE_ORDERS) else { fail(TOO_MANY) };
+            self.load(p as u8);
+            self.page.ids[self.page.n] = id;
+            self.page.orders[self.page.n] = *o;
+            self.page.n += 1;
+            self.counts[p] += 1;
+            self.dirty = true;
+        }
+
+        /// Takes the order at `at` of the page in hand out of it.
+        fn remove(&mut self, at: usize) {
+            self.page.remove(at);
+            self.counts[self.page.number as usize] -= 1;
+            self.dirty = true;
+        }
+
+        /// P5: where an order of the sender is: its place in the page
+        /// then in hand. The page in hand is looked at first.
+        fn find(&mut self, id: u64) -> Option<usize> {
+            if self.have {
+                if let Some(at) = self.page.find(id) {
+                    return Some(at);
+                }
+            }
+            let seen = if self.have { self.page.number } else { u8::MAX };
+            for p in 0..PAGES as u8 {
+                if p != seen && self.counts[p as usize] != 0 {
+                    self.load(p);
+                    if let Some(at) = self.page.find(id) {
+                        return Some(at);
+                    }
+                }
+            }
+            None
+        }
+
+        /// A market's row, as the database has it or as this action wrote it.
+        fn market_row(&mut self, id: u32) -> Market {
+            match self.market {
+                Some((have, m)) if have == id => m,
+                _ => {
+                    let m = the_market(self.db, id);
+                    self.market = Some((id, m));
+                    m
+                }
+            }
+        }
+
+        /// `levelChanged`, now or when the action's collects are over.
+        fn level_changed(&mut self, market: u32, side: u8, p: P, l: &Level, open: bool) {
+            if !self.hold {
+                return events::level_changed(market, side, p, l, open);
+            }
+            match self.held.iter_mut().find(|e| e.0 == market && e.1 == side && e.2 == p && e.3.g == l.g) {
+                Some(e) => *e = (market, side, p, *l, open),
+                None => self.held.push((market, side, p, *l, open)),
+            }
+        }
+
+        fn tell_levels(&mut self) {
+            for (market, side, p, l, open) in self.held.drain(..) {
+                events::level_changed(market, side, p, &l, open);
+            }
+            self.hold = false;
+        }
+
+        /// The action is done: the page in hand, the turn and the counts,
+        /// and every balance that changed are written; the events held
+        /// back and `balanceChanged` are sent.
+        fn done(mut self) {
+            self.put_page();
+            let pages = self.counts.iter().filter(|n| **n != 0).count();
+            if pages >= 2 {
+                if self.stored != Some((self.turn, self.counts)) {
+                    let mut row = [0u8; ACCOUNT_ROW];
+                    row[0] = ACCOUNT_MARK | self.turn;
+                    row[1..].copy_from_slice(&self.counts);
+                    self.db.put(&account_key(self.who), &row);
+                }
+            } else if self.stored.is_some() {
+                self.db.remove(&account_key(self.who));
+            }
+            self.tell_levels();
+            for i in 0..self.used {
+                let f = *self.at(i);
+                if f.now != f.before {
+                    let key = balance_key(self.who, f.token);
+                    if f.now == 0 {
+                        self.db.remove(&key);
+                    } else {
+                        self.db.put(&key, &f.now.to_le_bytes());
+                    }
+                    events::balance_changed(self.who, f.token, f.now);
+                }
+            }
+        }
+    }
+
+    /// The sender, its minimum collect made (M2): the first thing an
+    /// action does after its checks that need no state.
+    fn begin(db: &Db, who: u64) -> Me<'_> {
+        let mut me = Me::new(db, who);
+        me.collect_next();
+        me
     }
 
     /// The sender has put `amount` of `token` at `{sender, trade, 16}`
@@ -141,6 +536,7 @@ pub mod service {
         }
         let sender = get_sender();
         let db = Db::open(KvMode::ReadWrite);
+        let mut me = begin(&db, sender.value);
         let seen = Key::new(TOKEN).u32(token);
         if !db.has(&seen) {
             Tokens::call().accept(token);
@@ -148,8 +544,9 @@ pub mod service {
         }
         let from = Address { trustee: sender, beneficiary: SERVICE, kind: crate::FUNDING_KIND, tag: String::new() };
         Tokens::call().transfer(token, from, Address::own(SERVICE), amount.into(), no_memo(), Vec::new(), 0, 0);
-        let before = db.balance(sender.value, token);
-        settle(&db, sender.value, token, before, add(before, amount));
+        let f = me.fund(token);
+        me.plus(f, amount);
+        me.done();
         log(sender.value, 0, kind::DEPOSIT, token, amount, 0, 0, 0, 0);
     }
 
@@ -162,11 +559,13 @@ pub mod service {
         }
         let sender = get_sender();
         let db = Db::open(KvMode::ReadWrite);
-        let before = db.balance(sender.value, token);
-        if before < amount {
+        let mut me = begin(&db, sender.value);
+        let f = me.fund(token);
+        if !me.covers(f, amount) {
             fail(NO_BALANCE)
         }
-        settle(&db, sender.value, token, before, before - amount);
+        me.minus(f, amount);
+        me.done();
         Tokens::call().transfer(token, Address::own(SERVICE), Address::own(sender), amount.into(), no_memo(), Vec::new(), 0, 0);
         log(sender.value, 0, kind::WITHDRAW, token, amount, 0, 0, 0, 0);
     }
@@ -182,9 +581,13 @@ pub mod service {
         }
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let has_base = db.balance(sender, base);
-        let has_quote = db.balance(sender, quote);
-        if has_base < x0 || has_quote < y0 {
+        let mut me = begin(&db, sender);
+        let has_base = me.fund(base);
+        if !me.covers(has_base, x0) {
+            fail(NO_BALANCE)
+        }
+        let has_quote = me.fund(quote);
+        if !me.covers(has_quote, y0) {
             fail(NO_BALANCE)
         }
         let mut count = counters(&db);
@@ -194,8 +597,9 @@ pub mod service {
         let m = Market { base, quote, x: x0, y: y0, t: x0, fx: 0, fy: 0, best: [0, 0] };
         events::market_created(id, base, quote);
         put_market(&db, id, &m);
-        settle(&db, sender, base, has_base, has_base - x0);
-        settle(&db, sender, quote, has_quote, has_quote - y0);
+        me.minus(has_base, x0);
+        me.minus(has_quote, y0);
+        me.done();
         set_share(&db, sender, id, x0);
         log(sender, id, kind::CREATE, 0, 0, x0, y0, 0, 0);
         id
@@ -205,21 +609,25 @@ pub mod service {
     /// and of the fee pot.
     #[action]
     fn join(market: u32, shares: u64) {
-        let sender = get_sender().value;
-        let db = Db::open(KvMode::ReadWrite);
-        let mut m = the_market(&db, market);
         if shares == 0 {
             fail("zero amount")
         }
+        let sender = get_sender().value;
+        let db = Db::open(KvMode::ReadWrite);
+        let mut me = begin(&db, sender);
+        let mut m = the_market(&db, market);
         let dx = amount(math::mul_div_ceil64(m.x, shares, m.t));
         let dy = amount(math::mul_div_ceil64(m.y, shares, m.t));
         let dfx = amount(math::mul_div_ceil64(m.fx, shares, m.t));
         let dfy = amount(math::mul_div_ceil64(m.fy, shares, m.t));
         let pay_base = add(dx, dfx);
         let pay_quote = add(dy, dfy);
-        let has_base = db.balance(sender, m.base);
-        let has_quote = db.balance(sender, m.quote);
-        if has_base < pay_base || has_quote < pay_quote {
+        let has_base = me.fund(m.base);
+        if !me.covers(has_base, pay_base) {
+            fail(NO_BALANCE)
+        }
+        let has_quote = me.fund(m.quote);
+        if !me.covers(has_quote, pay_quote) {
             fail(NO_BALANCE)
         }
         m.x = add(m.x, dx);
@@ -228,8 +636,9 @@ pub mod service {
         m.fy = add(m.fy, dfy);
         m.t = add(m.t, shares);
         put_market(&db, market, &m);
-        settle(&db, sender, m.base, has_base, has_base - pay_base);
-        settle(&db, sender, m.quote, has_quote, has_quote - pay_quote);
+        me.minus(has_base, pay_base);
+        me.minus(has_quote, pay_quote);
+        me.done();
         let mine = db.share(sender, market);
         set_share(&db, sender, market, add(mine, shares));
         log(sender, market, kind::JOIN, 0, 0, pay_base, pay_quote, 0, 0);
@@ -241,6 +650,7 @@ pub mod service {
     fn leave(market: u32, shares: u64) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
+        let mut me = begin(&db, sender);
         let mut m = the_market(&db, market);
         let mine = db.share(sender, market);
         if shares == 0 || mine < shares {
@@ -259,26 +669,28 @@ pub mod service {
         m.fy -= dfy;
         m.t -= shares;
         put_market(&db, market, &m);
-        let has_base = db.balance(sender, m.base);
-        let has_quote = db.balance(sender, m.quote);
         let get_base = add(dx, dfx);
         let get_quote = add(dy, dfy);
-        settle(&db, sender, m.base, has_base, add(has_base, get_base));
-        settle(&db, sender, m.quote, has_quote, add(has_quote, get_quote));
+        let f = me.fund(m.base);
+        me.plus(f, get_base);
+        let f = me.fund(m.quote);
+        me.plus(f, get_quote);
+        me.done();
         set_share(&db, sender, market, mine - shares);
         log(sender, market, kind::LEAVE, 0, 0, get_base, get_quote, 0, 0);
     }
 
     /// Takes a level's open generation out of the book as it is: it is
     /// closed. With orders it is kept, frozen; without, only its number.
-    fn close(db: &Db, market: u32, side: u8, p: P, l: &Level) {
+    fn close(me: &mut Me, market: u32, side: u8, p: P, l: &Level) {
+        let db = me.db;
         db.remove(&book_key(market, side, p));
         if l.n > 0 {
             db.put(&gen_key(market, side, p, l.g), &l.encode());
         } else {
             db.put(&last_key(market, side, p), &Last { g: l.g, open: false, acc: 0 }.encode());
         }
-        events::level_changed(market, side, p, l, false);
+        me.level_changed(market, side, p, l, false);
     }
 
     /// An order of a closed generation went: the generation is deleted
@@ -297,14 +709,17 @@ pub mod service {
         }
     }
 
-    /// The rules of `place`, the market and the balance of the offered
-    /// asset being in hand. Nothing is written before every check has
-    /// passed. The order's id, or why not.
-    fn rest_order(db: &Db, sender: u64, market: u32, m: &mut Market, side: u8, p: P, offered: u64, balance: &mut u64) -> Result<u64, &'static str> {
+    /// The rules of `place`, the market being in hand. Nothing of the
+    /// book is written before every check has passed; the collects the
+    /// checks of funds (P3) and of room (P4) make are made where those
+    /// checks stand. The order's id, or why not.
+    fn rest_order(me: &mut Me, market: u32, m: &mut Market, side: u8, p: P, offered: u64) -> Result<u64, &'static str> {
         if offered < MIN_ORDER {
             return Err(TOO_SMALL);
         }
-        if *balance < offered {
+        let db = me.db;
+        let fund = me.fund(if side == BID { m.quote } else { m.base });
+        if !me.covers(fund, offered) {
             return Err(NO_BALANCE);
         }
         // The other side's best level is named by the market's row.
@@ -361,9 +776,14 @@ pub mod service {
         if l.s + s >= math::SHARE_LIMIT {
             return Err(OVERFLOW);
         }
+        // The last check: a page with room (a collect touches no row read above
+        // but a closed generation's, whose number is in hand already).
+        if !me.room() {
+            return Err(TOO_MANY);
+        }
         // Every check has passed.
         if let Some(old) = stale {
-            close(db, market, side, p, &old);
+            close(me, market, side, p, &old);
         }
         if reopened {
             db.remove(&last_key(market, side, p));
@@ -372,7 +792,7 @@ pub mod service {
         l.s += s;
         l.n += 1;
         db.put(&book_key(market, side, p), &l.encode());
-        events::level_changed(market, side, p, &l, true);
+        me.level_changed(market, side, p, &l, true);
         // (The caller writes the market's row if this changed it.)
         m.offer(side, p);
 
@@ -380,20 +800,16 @@ pub mod service {
         let id = count.next_order;
         count.next_order += 1;
         db.put(&Key::new(COUNT), &count.encode());
-        let order = Order { owner: sender, market, side, x: p.x, m: p.m, g: l.g, taken: 0, s, acc0: l.acc };
-        db.put(&order_key(id), &order.encode());
-        db.put(&mine_key(sender, market, id), &[]);
+        let order = Order { owner: me.who, market, side, x: p.x, m: p.m, g: l.g, taken: 0, s, acc0: l.acc };
+        me.insert(id, &order);
         events::order_changed(id, &order, true);
-        *balance -= offered;
+        me.minus(fund, offered);
         Ok(id)
     }
 
     /// A resting order of `amount` of the offered asset (bid: quote, ask: base).
     #[action]
     fn place(market: u32, side: u8, m: u16, x: i8, amount: u64) -> u64 {
-        let sender = get_sender().value;
-        let db = Db::open(KvMode::ReadWrite);
-        let mut mkt = the_market(&db, market);
         if side > ASK {
             fail("bad side")
         }
@@ -404,32 +820,24 @@ pub mod service {
         if amount < MIN_ORDER {
             fail(TOO_SMALL)
         }
-        let token = if side == BID { mkt.quote } else { mkt.base };
-        let before = db.balance(sender, token);
-        let mut balance = before;
+        let sender = get_sender().value;
+        let db = Db::open(KvMode::ReadWrite);
+        let mut me = begin(&db, sender);
+        let mut mkt = the_market(&db, market);
         let best = mkt.best;
-        match rest_order(&db, sender, market, &mut mkt, side, p, amount, &mut balance) {
+        match rest_order(&mut me, market, &mut mkt, side, p, amount) {
             Ok(id) => {
                 if mkt.best != best {
                     // A new best level: the row says so (no reserve changed: no event).
                     db.put(&market_key(market), &mkt.encode());
                 }
-                settle(&db, sender, token, before, balance);
+                me.done();
                 let (base, quote) = if side == BID { (0, amount) } else { (amount, 0) };
                 log(sender, market, kind::PLACE, 0, 0, base, quote, 0, id);
                 id
             }
             Err(why) => fail(why),
         }
-    }
-
-    /// The order, for its owner.
-    fn own_order(db: &Db, id: u64, sender: u64) -> Order {
-        let Some(o) = db.order(id) else { fail("no order") };
-        if o.owner != sender {
-            fail("not owner")
-        }
-        o
     }
 
     fn claimable(o: &Order, acc: u128) -> u64 {
@@ -439,32 +847,13 @@ pub mod service {
         }
     }
 
-    /// Pays `offered` of the order's own asset and `proceeds` of the other.
-    fn pay(db: &Db, m: &Market, o: &Order, offered: u64, proceeds: u64) -> (u64, u64) {
-        let (base, quote) = if o.side == BID { (proceeds, offered) } else { (offered, proceeds) };
-        for (token, plus) in [(m.base, base), (m.quote, quote)] {
-            if plus != 0 {
-                let before = db.balance(o.owner, token);
-                settle(db, o.owner, token, before, add(before, plus));
-            }
-        }
-        (base, quote)
-    }
-
-    fn drop_order(db: &Db, id: u64, o: &Order) {
-        db.remove(&order_key(id));
-        db.remove(&mine_key(o.owner, o.market, id));
-        events::order_changed(id, o, false);
-    }
-
-    /// Takes the order out of its level: what is left of it and what it
-    /// earned go to the balance.
-    #[action]
-    fn cancel(order: u64) {
-        let sender = get_sender().value;
-        let db = Db::open(KvMode::ReadWrite);
-        let mut o = own_order(&db, order, sender);
-        let mut m = the_market(&db, o.market);
+    /// `cancel` of the order at `at` of the page in hand: it leaves its
+    /// level, what is left of it and what it earned go to the balance,
+    /// and it leaves its page. (base, quote) paid.
+    fn cancel_at(me: &mut Me, at: usize) -> (u64, u64) {
+        let db = me.db;
+        let (id, mut o) = (me.page.ids[at], me.page.orders[at]);
+        let mut m = me.market_row(o.market);
         let p = o.price();
         let (left, earned) = match db.book(o.market, o.side, p) {
             Some(mut l) if l.g == o.g => {
@@ -475,21 +864,22 @@ pub mod service {
                 l.n -= 1;
                 if l.s != 0 {
                     db.put(&book_key(o.market, o.side, p), &l.encode());
-                    events::level_changed(o.market, o.side, p, &l, true);
+                    me.level_changed(o.market, o.side, p, &l, true);
                 } else {
                     if l.r != 0 {
                         // Dust nobody has a share of: closed, and it stays.
-                        close(&db, o.market, o.side, p, &l);
+                        close(me, o.market, o.side, p, &l);
                     } else {
                         // Open and empty: joined again under the same number.
                         db.remove(&book_key(o.market, o.side, p));
                         db.put(&last_key(o.market, o.side, p), &Last { g: l.g, open: true, acc: l.acc }.encode());
-                        events::level_changed(o.market, o.side, p, &l, true);
+                        me.level_changed(o.market, o.side, p, &l, true);
                     }
                     // The level left the book: if it was the side's best, the next one is.
                     if m.best_of(o.side) == Some(p) {
                         m.set_best(o.side, db.best(o.market, o.side).map(|(next, _)| next));
                         db.put(&market_key(o.market), &m.encode());
+                        me.market = Some((o.market, m));
                     }
                 }
                 (left, earned)
@@ -497,47 +887,103 @@ pub mod service {
             _ => {
                 let Some(mut l) = db.closed(o.market, o.side, p, o.g) else { fail("no order") };
                 let paid = (math::remaining(o.s, l.r, l.s), claimable(&o, l.acc));
-                leave_closed(&db, o.market, o.side, p, &mut l);
+                leave_closed(db, o.market, o.side, p, &mut l);
                 paid
             }
         };
         o.taken = add(o.taken, earned);
-        let (base, quote) = pay(&db, &m, &o, left, earned);
-        drop_order(&db, order, &o);
-        log(sender, o.market, kind::CANCEL, 0, 0, base, quote, 0, order);
+        let paid = me.pay(&o, left, earned);
+        me.remove(at);
+        events::order_changed(id, &o, false);
+        paid
     }
 
-    /// Pays what the order has earned. Of a closed generation it also
-    /// pays what is left of the order, and the order is gone.
+    /// Takes the order out of its level: what is left of it and what it
+    /// earned go to the balance. The entry says what this action paid for
+    /// the order, its minimum collect's part included (Note 3 (67)); an
+    /// order that collect removed is cancelled already (M4).
+    #[action]
+    fn cancel(order: u64) {
+        let sender = get_sender().value;
+        let db = Db::open(KvMode::ReadWrite);
+        let mut me = Me::new(&db, sender);
+        me.watch = order;
+        me.collect_next();
+        let (market, own) = match me.gone {
+            Some(market) => (market, (0, 0)),
+            None => {
+                let Some(at) = me.find(order) else { fail("no order") };
+                (me.page.orders[at].market, cancel_at(&mut me, at))
+            }
+        };
+        let paid = (add(me.paid.0, own.0), add(me.paid.1, own.1));
+        me.done();
+        log(sender, market, kind::CANCEL, 0, 0, paid.0, paid.1, 0, order);
+    }
+
+    /// Collects the page that holds the order (P5), if this action has
+    /// not already (M4); done whether or not anything was paid. The
+    /// entry says what this action paid for the order.
     #[action]
     fn claim(order: u64) {
         let sender = get_sender().value;
         let db = Db::open(KvMode::ReadWrite);
-        let mut o = own_order(&db, order, sender);
-        let p = o.price();
-        match db.book(o.market, o.side, p) {
-            Some(l) if l.g == o.g => {
-                let earned = claimable(&o, l.acc);
-                if earned == 0 {
-                    fail("nothing done")
+        let mut me = Me::new(&db, sender);
+        me.watch = order;
+        me.collect_next();
+        let market = match me.gone {
+            Some(market) => market,
+            None => {
+                let Some(at) = me.find(order) else { fail("no order") };
+                let market = me.page.orders[at].market;
+                let p = me.page.number;
+                if me.collected & 1 << p == 0 {
+                    me.collect(p);
                 }
-                o.taken = add(o.taken, earned);
-                db.put(&order_key(order), &o.encode());
-                let (base, quote) = pay(&db, &the_market(&db, o.market), &o, 0, earned);
-                events::order_changed(order, &o, true);
-                log(sender, o.market, kind::CLAIM, 0, 0, base, quote, 0, order);
+                market
             }
-            _ => {
-                let Some(mut l) = db.closed(o.market, o.side, p, o.g) else { fail("no order") };
-                let left = math::remaining(o.s, l.r, l.s);
-                let earned = claimable(&o, l.acc);
-                leave_closed(&db, o.market, o.side, p, &mut l);
-                o.taken = add(o.taken, earned);
-                let (base, quote) = pay(&db, &the_market(&db, o.market), &o, left, earned);
-                drop_order(&db, order, &o);
-                log(sender, o.market, kind::CLAIM, 0, 0, base, quote, 0, order);
+        };
+        let paid = me.paid;
+        me.done();
+        log(sender, market, kind::CLAIM, 0, 0, paid.0, paid.1, 0, order);
+    }
+
+    /// Cancels every order of the sender in `market`, or in every market
+    /// for 0: page by page, in order of id, each as `cancel` does. The
+    /// other orders of a page are not settled; no page is collected and
+    /// the turn is not moved (P6, M2).
+    #[action]
+    fn cancelAll(market: u32) {
+        let sender = get_sender().value;
+        let db = Db::open(KvMode::ReadWrite);
+        let mut me = Me::new(&db, sender);
+        if market != 0 && db.market(market).is_none() {
+            fail("no market")
+        }
+        // One `levelChanged` per level, with its final figures.
+        me.hold = true;
+        let mut any = false;
+        for p in 0..PAGES as u8 {
+            if me.counts[p as usize] == 0 {
+                continue;
+            }
+            me.load(p);
+            let mut at = 0;
+            while at < me.page.n {
+                let (id, of) = (me.page.ids[at], me.page.orders[at].market);
+                if market != 0 && of != market {
+                    at += 1;
+                    continue;
+                }
+                let (base, quote) = cancel_at(&mut me, at);
+                log(sender, of, kind::CANCEL, 0, 0, base, quote, 0, id);
+                any = true;
             }
         }
+        if !any {
+            fail("nothing done")
+        }
+        me.done();
     }
 
     /// Trades `amount` of base now (side 0: buys it, 1: sells it), the
@@ -546,9 +992,6 @@ pub mod service {
     /// rests at the limit.
     #[action]
     fn take(market: u32, side: u8, amount: u64, limit: Option<Price>, rest: bool) -> TakeResult {
-        let sender = get_sender().value;
-        let db = Db::open(KvMode::ReadWrite);
-        let mut m = the_market(&db, market);
         if side > 1 {
             fail("bad side")
         }
@@ -559,12 +1002,17 @@ pub mod service {
         if limit.is_some_and(|l| !l.valid()) {
             fail("bad price")
         }
+        let sender = get_sender().value;
+        let db = Db::open(KvMode::ReadWrite);
+        let mut me = begin(&db, sender);
+        let mut m = the_market(&db, market);
         let buy = side == 0;
-        let base_before = db.balance(sender, m.base);
-        let quote_before = db.balance(sender, m.quote);
-        // What the sender has left to pay with, and what it has received.
-        let mut funds = if buy { quote_before } else { base_before };
+        // What the sender pays with (a collect may add to it when a leg is
+        // short: P3), and what it has received.
+        let funds = me.fund(if buy { m.quote } else { m.base });
         let mut received = 0u64;
+        // The quote paid, without the fees (a buy).
+        let mut cost_of_buy = 0u64;
         let mut left = amount;
         let mut legs = 0u32;
         // Bid levels a sell closed and passed over: each counts toward
@@ -572,13 +1020,19 @@ pub mod service {
         let mut passed = 0u32;
         let mut fees = 0u64;
         let mut pool_base = 0u64;
+        // The take's own `levelChanged` are sent after every collect's
+        // events (P8): a leg that is short collects in the middle.
+        me.hold = true;
         // The side of the book this take meets, and its best level: its
         // price (the market's row names it), and its row once it is read.
         // Nothing here (`None`): to be found in the book.
         let book_side = if buy { ASK } else { BID };
         let book_before = m.best;
         let mut best: Option<Option<(P, Option<Level>)>> = Some(m.best_of(book_side).map(|p| (p, None)));
-        // The best level was filled in part and is not written yet.
+        // The best level was filled in part and is not written yet. (No
+        // leg follows such a fill: it used the amount up. So a collect in
+        // the middle of the legs finds every level this take changed in
+        // the database: the closed ones are written as they close.)
         let mut unwritten = false;
 
         while left > 0 && legs + passed < MAX_LEGS {
@@ -597,7 +1051,7 @@ pub mod service {
                 let l = row.unwrap_or_else(|| the_level(&db, market, BID, p));
                 if !math::can_buy(l.r, p) {
                     // It cannot buy: closed as it is, and passed over.
-                    close(&db, market, BID, p, &l);
+                    close(&mut me, market, BID, p, &l);
                     passed += 1;
                     best = None;
                     continue;
@@ -632,10 +1086,11 @@ pub mod service {
                         let dy = amount_of(math::buy_cost(m.x, m.y, dx));
                         let fee = math::fee(dy);
                         let cost = add(dy, fee);
-                        if funds < cost {
+                        if !me.covers(funds, cost) {
                             fail(NO_BALANCE)
                         }
-                        funds -= cost;
+                        me.minus(funds, cost);
+                        cost_of_buy += dy;
                         received += dx;
                         m.x -= dx;
                         m.y = add(m.y, dy);
@@ -655,10 +1110,10 @@ pub mod service {
                     if dx > 0 && dy > 0 {
                         let fee = math::fee(dx);
                         let cost = add(dx, fee);
-                        if funds < cost {
+                        if !me.covers(funds, cost) {
                             fail(NO_BALANCE)
                         }
-                        funds -= cost;
+                        me.minus(funds, cost);
                         received = add(received, dy);
                         m.x = add(m.x, dx);
                         m.y -= dy;
@@ -683,10 +1138,11 @@ pub mod service {
                 };
                 let fee = math::fee(q);
                 let cost = add(q, fee);
-                if funds < cost {
+                if !me.covers(funds, cost) {
                     fail(NO_BALANCE)
                 }
-                funds -= cost;
+                me.minus(funds, cost);
+                cost_of_buy += q;
                 received += d;
                 l.r -= d;
                 l.acc = grow(l.acc, q, l.s);
@@ -705,10 +1161,10 @@ pub mod service {
                 }
                 let fee = math::fee(d);
                 let cost = add(d, fee);
-                if funds < cost {
+                if !me.covers(funds, cost) {
                     fail(NO_BALANCE)
                 }
-                funds -= cost;
+                me.minus(funds, cost);
                 received = add(received, q);
                 l.r -= q;
                 l.acc = grow(l.acc, d, l.s);
@@ -719,7 +1175,7 @@ pub mod service {
             }
             legs += 1;
             if closed {
-                close(&db, market, book_side, p, &l);
+                close(&mut me, market, book_side, p, &l);
                 best = None;
                 unwritten = false;
             } else {
@@ -733,23 +1189,28 @@ pub mod service {
             None => m.set_best(book_side, db.best(market, book_side).map(|(p, _)| p)),
             Some(Some((p, Some(l)))) if unwritten => {
                 db.put(&book_key(market, book_side, p), &l.encode());
-                events::level_changed(market, book_side, p, &l, true);
+                me.level_changed(market, book_side, p, &l, true);
             }
             _ => {}
         }
 
         let done = amount - left;
-        let (base, quote) = if buy { (done, quote_before - funds - fees) } else { (done, received) };
+        let (base, quote) = if buy { (done, cost_of_buy) } else { (done, received) };
         // The remainder rests at the limit.
         let mut order = 0;
         if let (true, Some(l), true, true) = (rest, limit, left > 0, legs + passed < MAX_LEGS) {
             let offered = if buy { math::quote_ceil(left, l) } else { Some(left) };
             if let Some(offered) = offered {
-                if let Ok(id) = rest_order(&db, sender, market, &mut m, if buy { BID } else { ASK }, l, offered, &mut funds) {
+                if let Ok(id) = rest_order(&mut me, market, &mut m, if buy { BID } else { ASK }, l, offered) {
                     order = id;
                 }
             }
         }
+        if legs == 0 && order == 0 {
+            fail("nothing done")
+        }
+        // Every collect of the action is made: its own events follow.
+        me.tell_levels();
         if legs > 0 {
             put_market(&db, market, &m);
             events::traded(market, side, base, quote, fees, pool_base, legs);
@@ -757,12 +1218,9 @@ pub mod service {
             // Only the book's best levels changed (a level passed over, the order resting).
             db.put(&market_key(market), &m.encode());
         }
-        if legs == 0 && order == 0 {
-            fail("nothing done")
-        }
-        let (base_after, quote_after) = if buy { (add(base_before, received), funds) } else { (funds, add(quote_before, received)) };
-        settle(&db, sender, m.base, base_before, base_after);
-        settle(&db, sender, m.quote, quote_before, quote_after);
+        let gets = me.fund(if buy { m.base } else { m.quote });
+        me.plus(gets, received);
+        me.done();
         // One index request for both of the take's records.
         events::activity(sender, market, kind::TAKE, 0, 0, base, quote, fees, order);
         let trade = if legs > 0 { Some((side, pool_base, legs)) } else { None };

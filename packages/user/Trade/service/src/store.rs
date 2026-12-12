@@ -22,8 +22,8 @@
 //! | BOOK  | market u32, side u8, rank 3           | generation: g, n u32; R u64; S, acc u128|
 //! | GEN   | market u32, side u8, rank 3, g u32    | a CLOSED generation, same record        |
 //! | LAST  | market u32, side u8, rank 3           | g u32, open u8, acc u128                |
-//! | ORDER | id u64                                | the order                               |
-//! | MINE  | account u64, market u32, id u64       | (empty: an index for `orders`)          |
+//! | PAGE  | account u64, page u8                  | a page of the account's orders (below)  |
+//! | PAGE  | account u64                           | the account's turn and pages (below)    |
 //!
 //! BOOK holds a level's open generation while it has `R > 0`, and only
 //! then: the best level of a side is the first row under `market, side`
@@ -50,8 +50,11 @@ pub const SHARE: u8 = 4;
 pub const BOOK: u8 = 5;
 pub const GEN: u8 = 6;
 pub const LAST: u8 = 7;
-pub const ORDER: u8 = 8;
-pub const MINE: u8 = 9;
+pub const PAGE: u8 = 8;
+
+/// The pages of an account and the orders of a page (Amendment 15, P1).
+pub const PAGES: usize = 8;
+pub const PAGE_ORDERS: usize = 32;
 
 /// The account's number, big-endian: the prefix the database is opened under.
 pub const SERVICE_KEY: [u8; 8] = crate::SERVICE.value.to_be_bytes();
@@ -154,14 +157,13 @@ pub fn gen_key(market: u32, side: u8, p: Price, g: u32) -> Key {
 pub fn last_key(market: u32, side: u8, p: Price) -> Key {
     Key::new(LAST).u32(market).u8(side).rank(p, false)
 }
-pub fn order_key(id: u64) -> Key {
-    Key::new(ORDER).u64(id)
+/// The account's row of turn and counts; and the prefix of its pages,
+/// which sort after it.
+pub fn account_key(account: u64) -> Key {
+    Key::new(PAGE).u64(account)
 }
-pub fn mine_prefix(account: u64, market: u32) -> Key {
-    Key::new(MINE).u64(account).u32(market)
-}
-pub fn mine_key(account: u64, market: u32, id: u64) -> Key {
-    mine_prefix(account, market).u64(id)
+pub fn page_key(account: u64, page: u8) -> Key {
+    account_key(account).u8(page)
 }
 
 fn rd32(b: &[u8], at: usize) -> u32 {
@@ -317,35 +319,124 @@ pub struct Order {
     pub acc0: u128,
 }
 impl Order {
-    pub const SIZE: usize = 60;
     pub fn price(&self) -> Price {
         Price { m: self.m, x: self.x }
     }
-    pub fn decode(b: &[u8; 60]) -> Order {
-        Order {
-            owner: rd64(b, 0),
-            market: rd32(b, 8),
-            side: b[12],
-            x: b[13] as i8,
-            m: u16::from_le_bytes([b[14], b[15]]),
-            g: rd32(b, 16),
-            taken: rd64(b, 20),
-            s: rd128(b, 28),
-            acc0: rd128(b, 44),
-        }
+}
+
+/// The bytes a number needs: none for 0.
+fn width(v: u128) -> usize {
+    (128 - v.leading_zeros() as usize).div_ceil(8)
+}
+
+/// The most bytes an order takes in a page, and a page's row.
+pub const ORDER_MAX: usize = 5 + 8 + 4 + 4 + 16 + 8 + 16;
+pub const PAGE_MAX: usize = 1 + PAGE_ORDERS * ORDER_MAX;
+/// The account's row: the turn, and how many orders each page has.
+pub const ACCOUNT_ROW: usize = 1 + PAGES;
+/// The first byte of the account's row has this bit; a page's first
+/// byte is its number.
+pub const ACCOUNT_MARK: u8 = 0x80;
+
+/// A PAGE OF AN ACCOUNT'S ORDERS, in order of id: one row.
+///
+/// The row: one byte, the page's number (so that the lowest page of an
+/// account is found and read by one lookup without fetching its key);
+/// then the orders one after the other, each written with only the bytes
+/// its numbers need:
+///
+/// ```text
+/// byte 0: bytes of shares - 1 (4 bits) | bytes of taken (4 bits)
+/// byte 1: bytes of acc0 (5 bits)       | bytes of generation (3 bits)
+/// byte 2: bytes of id - 1 (3 bits) | bytes of market - 1 (2 bits) | side (1 bit) | m's top 2 bits
+/// byte 3: m's low 8 bits
+/// byte 4: x
+/// then, little-endian: id, market, generation, shares, taken, acc0
+/// ```
+///
+/// An order just placed on a level nothing has filled is 11 to 14 bytes
+/// (5 + id 2..4 + market 1 + shares 3..4); the most is 61.
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub number: u8,
+    pub n: usize,
+    pub ids: [u64; PAGE_ORDERS],
+    pub orders: [Order; PAGE_ORDERS],
+}
+
+impl Page {
+    pub fn empty(number: u8) -> Page {
+        Page { number, n: 0, ids: [0; PAGE_ORDERS], orders: [Order { owner: 0, market: 0, side: 0, x: 0, m: 0, g: 0, taken: 0, s: 0, acc0: 0 }; PAGE_ORDERS] }
     }
-    pub fn encode(&self) -> [u8; 60] {
-        let mut b = [0u8; 60];
-        b[0..8].copy_from_slice(&self.owner.to_le_bytes());
-        b[8..12].copy_from_slice(&self.market.to_le_bytes());
-        b[12] = self.side;
-        b[13] = self.x as u8;
-        b[14..16].copy_from_slice(&self.m.to_le_bytes());
-        b[16..20].copy_from_slice(&self.g.to_le_bytes());
-        b[20..28].copy_from_slice(&self.taken.to_le_bytes());
-        b[28..44].copy_from_slice(&self.s.to_le_bytes());
-        b[44..60].copy_from_slice(&self.acc0.to_le_bytes());
-        b
+
+    /// The page of a row; every order is `owner`'s.
+    pub fn decode(owner: u64, row: &[u8]) -> Page {
+        let mut page = Page::empty(row[0]);
+        let mut at = 1;
+        let mut take = |len: usize, at: &mut usize| {
+            let mut v = [0u8; 16];
+            v[..len].copy_from_slice(&row[*at..*at + len]);
+            *at += len;
+            u128::from_le_bytes(v)
+        };
+        while at < row.len() && page.n < PAGE_ORDERS {
+            let (h0, h1, h2) = (row[at] as usize, row[at + 1] as usize, row[at + 2]);
+            let m = (h2 as u16 >> 6) << 8 | row[at + 3] as u16;
+            let x = row[at + 4] as i8;
+            at += 5;
+            let id = take((h2 as usize & 7) + 1, &mut at) as u64;
+            let market = take((h2 as usize >> 3 & 3) + 1, &mut at) as u32;
+            let g = take(h1 >> 5, &mut at) as u32;
+            let s = take((h0 & 15) + 1, &mut at);
+            let taken = take(h0 >> 4, &mut at) as u64;
+            let acc0 = take(h1 & 31, &mut at);
+            page.ids[page.n] = id;
+            page.orders[page.n] = Order { owner, market, side: h2 >> 5 & 1, x, m, g, taken, s, acc0 };
+            page.n += 1;
+        }
+        page
+    }
+
+    /// The page's row; its length.
+    pub fn encode(&self, row: &mut [u8; PAGE_MAX]) -> usize {
+        row[0] = self.number;
+        let mut at = 1;
+        let mut give = |v: u128, len: usize, at: &mut usize| {
+            row[*at..*at + len].copy_from_slice(&v.to_le_bytes()[..len]);
+            *at += len;
+        };
+        for i in 0..self.n {
+            let (id, o) = (self.ids[i], &self.orders[i]);
+            let (ws, wt, wa, wg) = (width(o.s).max(1), width(o.taken as u128), width(o.acc0), width(o.g as u128));
+            let (wi, wm) = (width(id as u128).max(1), width(o.market as u128).max(1));
+            let head = [
+                (ws - 1) as u8 | (wt as u8) << 4,
+                wa as u8 | (wg as u8) << 5,
+                (wi - 1) as u8 | ((wm - 1) as u8) << 3 | (o.side & 1) << 5 | ((o.m >> 8) as u8) << 6,
+                o.m as u8,
+                o.x as u8,
+            ];
+            give(u128::from_le_bytes({ let mut v = [0u8; 16]; v[..5].copy_from_slice(&head); v }), 5, &mut at);
+            give(id as u128, wi, &mut at);
+            give(o.market as u128, wm, &mut at);
+            give(o.g as u128, wg, &mut at);
+            give(o.s, ws, &mut at);
+            give(o.taken as u128, wt, &mut at);
+            give(o.acc0, wa, &mut at);
+        }
+        at
+    }
+
+    /// Where an order is in the page.
+    pub fn find(&self, id: u64) -> Option<usize> {
+        self.ids[..self.n].iter().position(|have| *have == id)
+    }
+
+    /// Takes the order at `at` out; the later ones move down.
+    pub fn remove(&mut self, at: usize) {
+        self.ids.copy_within(at + 1..self.n, at);
+        self.orders.copy_within(at + 1..self.n, at);
+        self.n -= 1;
     }
 }
 
@@ -483,9 +574,33 @@ impl Db {
         self.get(&share_key(account, market), &mut b);
         u64::from_le_bytes(b)
     }
-    pub fn order(&self, id: u64) -> Option<Order> {
-        let mut b = [0u8; Order::SIZE];
-        self.get(&order_key(id), &mut b).then(|| Order::decode(&b))
+    /// Reads a row as it is stored: its size, the first `out.len()`
+    /// bytes of it in `out` (what follows them in `out` is not touched).
+    pub fn read(&self, key: &Key, out: &mut [u8]) -> Option<usize> {
+        let size = unsafe { raw::kvGet(self.0, key.bytes.as_ptr(), key.len as u32) };
+        Self::taken(size, out)
+    }
+
+    /// The same of the first row at or after `from` whose key starts
+    /// with the first `prefix` bytes of it. Its key is not fetched.
+    pub fn read_first(&self, from: &Key, prefix: usize, out: &mut [u8]) -> Option<usize> {
+        let size = unsafe { raw::kvGreaterEqual(self.0, from.bytes.as_ptr(), from.len as u32, prefix as u32) };
+        Self::taken(size, out)
+    }
+
+    fn taken(size: u32, out: &mut [u8]) -> Option<usize> {
+        if size == MISSING {
+            return None;
+        }
+        if size != 0 {
+            unsafe { raw::getResult(out.as_mut_ptr(), out.len() as u32, 0) };
+        }
+        Some(size as usize)
+    }
+
+    /// Writes a row as it is given, under a [`Key`].
+    pub fn put_whole(&self, key: &Key, value: &[u8]) {
+        unsafe { raw::kvPut(self.0, key.bytes.as_ptr(), key.len as u32, value.as_ptr(), value.len() as u32) }
     }
     /// A level's open generation with `R > 0`.
     pub fn book(&self, market: u32, side: u8, p: Price) -> Option<Level> {
