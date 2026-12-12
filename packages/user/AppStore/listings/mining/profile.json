@@ -1,0 +1,8 @@
+{
+    "name": "Mining",
+    "summary": "A faucet for a network's first days: your browser hashes, and proofs share a pot.",
+    "category": "network",
+    "links": {
+        "source": "https://github.com/gofractally/psibase/tree/main/packages/user/Mining"
+    }
+}
