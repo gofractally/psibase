@@ -43,16 +43,24 @@ mod service {
         // HIST: kind, token, amount, base, quote, fee, order as they lie; time.
         let mut h = [0u8; HIST_VALUE];
         h[..HIST_TIME].copy_from_slice(&v[12..12 + HIST_TIME]);
-        h[HIST_TIME..].copy_from_slice(&now.to_le_bytes());
+        h[HIST_TIME..HIST_TIME + 4].copy_from_slice(&now.to_le_bytes());
+        h[HIST_TIME + 4..].copy_from_slice(&blockNum.to_le_bytes());
         let (k, len) = hist_key(account, market, Some(seq));
         db.put_raw(&k[..len], &h);
+        // ALL: the same entry with its market, under the account alone.
+        let mut a = [0u8; ALL_VALUE];
+        a[..4].copy_from_slice(&v[8..12]);
+        a[4..].copy_from_slice(&h);
+        let (k, len) = all_key(account, Some(seq));
+        db.put_raw(&k[..len], &a);
         if v.len() > ACTIVITY_SIZE {
             // TRADES: side, base, quote, fee, poolBase, legs; time.
             let mut t = [0u8; TRADES_VALUE];
             t[0] = v[57];
             t[1..25].copy_from_slice(&v[25..49]);
             t[25..37].copy_from_slice(&v[58..70]);
-            t[TRADES_TIME..].copy_from_slice(&now.to_le_bytes());
+            t[TRADES_TIME..TRADES_TIME + 4].copy_from_slice(&now.to_le_bytes());
+            t[TRADES_TIME + 4..].copy_from_slice(&blockNum.to_le_bytes());
             let (k, len) = trades_key(market, Some(seq));
             db.put_raw(&k[..len], &t);
             // CANDLES: the trade's (quote, base) into each interval's

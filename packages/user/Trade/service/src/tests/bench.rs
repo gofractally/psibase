@@ -964,3 +964,331 @@ fn bench_hot(chain: psibase::Chain) -> Result<(), psibase::Error> {
     println!("BENCH (the first column of the HOT lines is the account's open orders, not the book's)");
     Ok(())
 }
+
+// ---------------------------------------------------------------------
+// AMENDMENT 15: the measurements of P10 and M6.
+
+/// The rows of an account's pages: (255 for its row of turn and counts
+/// or the page's number, key bytes, value bytes).
+fn page_rows(w: &World, a: AccountNumber) -> Vec<(u8, usize, usize)> {
+    let mut prefix = crate::store::SERVICE_KEY.to_vec();
+    prefix.push(crate::store::PAGE);
+    prefix.extend(a.value.to_be_bytes());
+    w.chain.database_rows(DbId::Service).into_iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(k, size)| (if k.len() == prefix.len() { 255 } else { k[prefix.len()] }, k.len(), size)).collect()
+}
+
+fn counted(rows: &[(u8, usize, usize)]) -> u64 {
+    rows.iter().map(|r| psibase::storage_cost(r.1 as u64, r.2 as u64)).sum()
+}
+
+/// How many `orderChanged` trade sent since the events were last taken.
+fn orders_told(w: &World) -> usize {
+    w.chain.take_events().iter().filter(|e| e.service == TRADE).filter(|e| event_text(e).starts_with("orderChanged")).count()
+}
+
+/// The account's stored balance of a token and what all its orders
+/// would pay in the market-2 quote if collected (asks: what they can claim).
+fn stored_and_owed(w: &World, a: AccountNumber, token: u32) -> (u64, u64) {
+    let mut owed = 0;
+    let mut after = String::new();
+    let mut stored = 0;
+    loop {
+        let v = answer(&w.chain, Some(a), &format!("query {{ me(user: \"{a}\") {{ balances {{ nodes {{ token amount }} }} orders(market: 0{after}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ claimable }} }} }} }}"));
+        stored = v["me"]["balances"]["nodes"].as_array().unwrap().iter().find(|n| n["token"] == json!(token)).map_or(0, |n| n["amount"].as_u64().unwrap());
+        let list = &v["me"]["orders"];
+        owed += list["nodes"].as_array().unwrap().iter().map(|n| n["claimable"].as_u64().unwrap()).sum::<u64>();
+        if list["pageInfo"]["hasNextPage"] != json!(true) {
+            return (stored, owed);
+        }
+        after = format!(", after: \"{}\"", list["pageInfo"]["endCursor"].as_str().unwrap());
+    }
+}
+
+/// M6 AND P10. One maker (carol) with `n` asks; `paying`: all of them on
+/// ONE level of a second market, which another account buys a little of
+/// before every measured action, so that every order of the page the
+/// action collects is paid; otherwise on levels of the first market far
+/// from the pool, `spread` of them on a level of its own (a page of 32
+/// then asks for 32 level rows) or all on one.
+fn pages_case(chain: Chain, n: usize, paying: bool, spread: bool) {
+    let w = book(chain, 1_000);
+    let [alice, _bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    // The second market, on the same pair, and its pool brought to the level.
+    trade(alice).create(w.tokens[0], w.tokens[1], POOL_X, POOL_Y).get().unwrap();
+    let near2 = near(POOL_X, POOL_Y, 2);
+    let level = Price { m: near2.0, x: near2.1 };
+    let name = format!("{n:>3} orders, {}", if paying { "ALL PAYING" } else if spread { "nothing to pay, a level each" } else { "nothing to pay, one level" });
+    for i in 0..n {
+        if paying {
+            trade(carol).place(2, 1, level.m, level.x, 50_000_000).get().unwrap();
+        } else {
+            let p = near(POOL_X, POOL_Y, 300 + if spread { (i % 100) as i32 } else { 0 });
+            trade(carol).place(1, 1, p.0, p.1, 50_000 + i as u64).get().unwrap();
+        }
+        if i % 50 == 49 {
+            finish(&w);
+        }
+    }
+    if paying {
+        trade(dave).take(2, 0, POOL_X / 20, Some(Price { m: near(POOL_X, POOL_Y, 1).0, x: near(POOL_X, POOL_Y, 1).1 }), false).get().unwrap();
+        trade(dave).take(2, 0, POOL_X / 20 + 1_000, Some(level), false).get();
+    }
+    finish(&w);
+    let rows = page_rows(&w, carol);
+    println!("BENCH pages | {name} | rows (page or 255, key, value) {rows:?} | counted {} ({} an order)", counted(&rows), counted(&rows) / n.max(1) as u64);
+    // Before every measured action: every order of the maker earns something.
+    let feed = || {
+        if paying {
+            trade(dave).take(2, 0, 1_000_000, Some(level), false).get().unwrap();
+        }
+    };
+    let mut told = Vec::new();
+    let mut sides = [Stat::default(), Stat::default()];
+    for i in 0..700 {
+        feed();
+        w.chain.take_events();
+        let _ = timed!(sides[i % 2], i >= 100, trade(carol).take(1, (i % 2) as u8, 100_000, None, false));
+        told.push(orders_told(&w));
+        if i % 50 == 49 {
+            finish(&w);
+        }
+    }
+    sides[0].report(n, &format!("PAGES take BUY pool | {name}"));
+    sides[1].report(n, &format!("PAGES take SELL pool | {name}"));
+    let mut out = Stat::default();
+    for i in 0..400 {
+        feed();
+        let _ = timed!(out, i >= 50, trade(carol).withdraw(w.tokens[0], 1));
+        if i % 50 == 49 {
+            finish(&w);
+        }
+    }
+    out.report(n, &format!("PAGES withdraw | {name}"));
+    if n < 256 {
+        let (mut place, mut cancel) = (Stat::default(), Stat::default());
+        for i in 0..400u64 {
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            feed();
+            let id = timed!(place, i >= 50, trade(carol).place(1, 1, p.0, p.1, 50_000)).get().unwrap();
+            feed();
+            let _ = timed!(cancel, i >= 50, trade(carol).cancel(id));
+            if i % 25 == 24 {
+                finish(&w);
+            }
+        }
+        place.report(n, &format!("PAGES place | {name}"));
+        cancel.report(n, &format!("PAGES cancel (the newest) | {name}"));
+    } else {
+        // At the cap: the cancel of an old order and the place that takes its room.
+        let (mut place, mut cancel) = (Stat::default(), Stat::default());
+        let all = answer(&w.chain, Some(carol), "query { me(user: \"carol\") { orders(market: 0, first: 100) { nodes { id page } } } }");
+        let mut id = all["me"]["orders"]["nodes"][40]["id"].as_u64().unwrap();
+        for i in 0..400u64 {
+            feed();
+            let _ = timed!(cancel, i >= 50, trade(carol).cancel(id));
+            feed();
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            id = timed!(place, i >= 50, trade(carol).place(1, 1, p.0, p.1, 50_000)).get().unwrap();
+            if i % 25 == 24 {
+                finish(&w);
+            }
+        }
+        place.report(n, &format!("PAGES place (the 256th) | {name}"));
+        cancel.report(n, &format!("PAGES cancel (in page 1) | {name}"));
+    }
+    told.sort();
+    println!("BENCH pages | {name} | `orderChanged` of a take's collect: median {} (least {}, most {})", told[told.len() / 2], told[0], told[told.len() - 1]);
+}
+
+macro_rules! pages_bench {
+    ($name:ident, $n:expr, $paying:expr, $spread:expr) => {
+        #[psibase::test_case(packages("Tokens", "Trade"))]
+        fn $name(chain: psibase::Chain) -> Result<(), psibase::Error> {
+            if enabled() {
+                pages_case(chain, $n, $paying, $spread);
+            }
+            Ok(())
+        }
+    };
+}
+pages_bench!(bench_pages_000, 0, false, true);
+pages_bench!(bench_pages_001_quiet, 1, false, true);
+pages_bench!(bench_pages_032_quiet, 32, false, true);
+pages_bench!(bench_pages_032_quiet_one_level, 32, false, false);
+pages_bench!(bench_pages_256_quiet, 256, false, true);
+pages_bench!(bench_pages_256_quiet_one_level, 256, false, false);
+pages_bench!(bench_pages_001_paying, 1, true, false);
+pages_bench!(bench_pages_032_paying, 32, true, false);
+pages_bench!(bench_pages_256_paying, 256, true, false);
+
+/// P10: a shortage that the LAST page in the turn's order covers (eight
+/// pages collected: seven with nothing to pay, a level each order, and
+/// one with all 32 paying), and one that needs ALL of 256 paying orders;
+/// `cancelAll(0)` of 32 and of 256.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_pages_full(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 1_000);
+    let [alice, bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let quote = w.tokens[1];
+    trade(alice).create(w.tokens[0], w.tokens[1], POOL_X, POOL_Y).get().unwrap();
+    let near2 = near(POOL_X, POOL_Y, 2);
+    let level = Price { m: near2.0, x: near2.1 };
+    let one = near(POOL_X, POOL_Y, 1);
+    trade(dave).take(2, 0, POOL_X / 20, Some(Price { m: one.0, x: one.1 }), false).get().unwrap();
+
+    // CAROL: pages 0 to 6 in market 1, a level each order of a page; page 7 on the level of market 2.
+    for i in 0..256usize {
+        if i < 224 {
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            trade(carol).place(1, 1, p.0, p.1, 50_000 + i as u64).get().unwrap();
+        } else {
+            trade(carol).place(2, 1, level.m, level.x, 50_000_000).get().unwrap();
+        }
+    }
+    // BOB: 256 orders on the level (he has none before: his book orders are alice's and bob's... so a third maker is used below).
+    let _ = bob;
+    trade(dave).take(2, 0, POOL_X / 20 + 1_000, Some(level), false).get();
+    finish(&w);
+    // The turn is brought to page 0: the action that collects page 7 says so by its events.
+    let mut at_zero = false;
+    for _ in 0..9 {
+        trade(dave).take(2, 0, 1_000_000, Some(level), false).get().unwrap();
+        w.chain.take_events();
+        trade(carol).withdraw(w.tokens[0], 1).get().unwrap();
+        if orders_told(&w) == 32 {
+            at_zero = true;
+            break;
+        }
+    }
+    assert!(at_zero);
+    let mut last = Stat::default();
+    let mut told = Vec::new();
+    for i in 0..120 {
+        trade(dave).take(2, 0, 1_000_000, Some(level), false).get().unwrap();
+        let (stored, owed) = stored_and_owed(&w, carol, quote);
+        w.chain.take_events();
+        // Everything stored and owed: the eight pages, the last one paying; the turn is at 0 again.
+        let _ = timed!(last, i >= 20, trade(carol).withdraw(quote, stored + owed));
+        told.push(orders_told(&w));
+        finish(&w);
+    }
+    last.report(256, "PAGES withdraw, 8 pages collected, the last paying");
+    println!("BENCH pages | of those: `orderChanged` {:?}", (told.iter().min(), told.iter().max()));
+
+    // ERIN is not in this world: carol's orders are cancelled (measured) and placed anew, all on the level.
+    let mut all = Stat::default();
+    for round in 0..8 {
+        let before = rows_of_trade(&w.chain);
+        w.chain.take_events();
+        let r = timed!(all, trade(carol).cancelAll(0));
+        let _ = r;
+        let events = w.chain.take_events().iter().filter(|e| e.service == TRADE).count();
+        if round == 0 {
+            println!("BENCH pages | cancelAll(0) of 256 (224 on 100 levels, 32 on one): {} | UI events {events}", row_change(&before, &rows_of_trade(&w.chain)));
+        }
+        finish(&w);
+        for i in 0..256usize {
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            trade(carol).place(1, 1, p.0, p.1, 50_000 + i as u64).get().unwrap();
+            if i % 50 == 49 {
+                finish(&w);
+            }
+        }
+        finish(&w);
+    }
+    all.report(256, "PAGES cancelAll(0) of 256, 100 levels");
+    trade(carol).cancelAll(0).get().unwrap();
+    finish(&w);
+    let mut all = Stat::default();
+    for round in 0..40 {
+        for i in 0..32usize {
+            let p = near(POOL_X, POOL_Y, 300 + (i % 100) as i32);
+            trade(carol).place(1, 1, p.0, p.1, 50_000 + i as u64).get().unwrap();
+        }
+        finish(&w);
+        let before = rows_of_trade(&w.chain);
+        w.chain.take_events();
+        let _ = timed!(all, round >= 5, trade(carol).cancelAll(0));
+        if round == 0 {
+            let events = w.chain.take_events().iter().filter(|e| e.service == TRADE).count();
+            println!("BENCH pages | cancelAll(0) of 32 on 32 levels: {} | UI events {events}", row_change(&before, &rows_of_trade(&w.chain)));
+        }
+        finish(&w);
+    }
+    all.report(32, "PAGES cancelAll(0) of 32, 32 levels");
+
+    // ALL 256 PAYING, and a withdrawal of everything: eight pages, 256 orders paid.
+    for i in 0..256usize {
+        trade(carol).place(2, 1, level.m, level.x, 50_000_000).get().unwrap();
+        if i % 50 == 49 {
+            finish(&w);
+        }
+    }
+    finish(&w);
+    let mut full = Stat::default();
+    let mut told = Vec::new();
+    for i in 0..60 {
+        trade(dave).take(2, 0, 1_000_000, Some(level), false).get().unwrap();
+        let (stored, owed) = stored_and_owed(&w, carol, quote);
+        w.chain.take_events();
+        let before = rows_of_trade(&w.chain);
+        let _ = timed!(full, i >= 10, trade(carol).withdraw(quote, stored + owed));
+        if i == 0 {
+            println!("BENCH pages | a withdrawal that collects 8 pages, all 256 paying: {}", row_change(&before, &rows_of_trade(&w.chain)));
+        }
+        told.push(orders_told(&w));
+        finish(&w);
+    }
+    full.report(256, "PAGES withdraw, 8 pages collected, all 256 paying");
+    println!("BENCH pages | of those: `orderChanged` {:?}", (told.iter().min(), told.iter().max()));
+    Ok(())
+}
+
+/// What storage counts for a page of 1, 5, 16 and 32 orders: orders just
+/// placed on levels nothing has filled, and orders on a level that has
+/// been filled and that have been paid (`acc0` and `taken` not 0).
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_pages_storage(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let w = book(chain, 1_000);
+    let [_alice, _bob, carol, dave] = [w.accounts[0], w.accounts[1], w.accounts[2], w.accounts[3]];
+    let trade = |a: AccountNumber| Wrapper::push_from(&w.chain, a);
+    let near2 = near(POOL_X, POOL_Y, 2);
+    let level = Price { m: near2.0, x: near2.1 };
+    for filled in [false, true] {
+        let mut have = 0;
+        for n in [1usize, 5, 16, 32, 33, 64, 256] {
+            while have < n {
+                if filled {
+                    // A fill before each order joins, so `acc0` is not 0; one after, and a claim, so `taken` is not 0.
+                    trade(carol).place(1, 1, level.m, level.x, 50_000_000 + have as u64).get().unwrap();
+                    trade(dave).take(1, 0, POOL_X / 20 + 100_000, Some(level), false).get();
+                } else {
+                    let p = near(POOL_X, POOL_Y, 300 + (have % 100) as i32);
+                    trade(carol).place(1, 1, p.0, p.1, 50_000 + have as u64 * 1_000).get().unwrap();
+                }
+                have += 1;
+            }
+            if filled {
+                for _ in 0..8 {
+                    trade(carol).withdraw(w.tokens[0], 1).get().unwrap();
+                }
+            }
+            finish(&w);
+            let rows = page_rows(&w, carol);
+            let c = counted(&rows);
+            let bytes: usize = rows.iter().map(|r| r.1 + r.2).sum();
+            println!("BENCH pages storage | {} | {n:>3} orders | rows {} | key + value bytes {bytes} ({:.1} an order) | counted {c} ({:.1} an order)", if filled { "filled and paid" } else { "just placed   " }, rows.len(), bytes as f64 / n as f64, c as f64 / n as f64);
+        }
+        trade(carol).cancelAll(0).get().unwrap();
+        finish(&w);
+    }
+    Ok(())
+}

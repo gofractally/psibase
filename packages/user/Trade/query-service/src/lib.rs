@@ -54,6 +54,15 @@ mod service {
         pub shares: u64,
         pub fee_base: u64,
         pub fee_quote: u64,
+        /// The best level of each side: the first of `levels` (Amendment 16, R4).
+        pub best_bid: Option<Price>,
+        pub best_ask: Option<Price>,
+    }
+
+    #[derive(psio::GraphqlObject)]
+    pub struct Price {
+        pub m: u16,
+        pub x: i8,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -109,6 +118,8 @@ mod service {
         pub pool_base: u64,
         pub legs: u32,
         pub time: u32,
+        /// The block the take was in (Amendment 16, R2).
+        pub block: u32,
     }
 
     /// A candle of a market (Amendment 11, C1): the trades of the blocks
@@ -145,6 +156,25 @@ mod service {
         pub fee: u64,
         pub order: u64,
         pub time: u32,
+        /// The block the action was in (Amendment 16, R2).
+        pub block: u32,
+    }
+
+    /// An entry of a HIST row.
+    fn entry(account: AccountNumber, market: u32, row: &[u8]) -> Activity {
+        Activity {
+            account,
+            market,
+            kind: row[0],
+            token: u32::from_le_bytes(row[1..5].try_into().unwrap()),
+            amount: u64_at(row, 5),
+            base: u64_at(row, 13),
+            quote: u64_at(row, 21),
+            fee: u64_at(row, 29),
+            order: u64_at(row, 37),
+            time: u32::from_le_bytes(row[45..49].try_into().unwrap()),
+            block: u32::from_le_bytes(row[49..53].try_into().unwrap()),
+        }
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -198,7 +228,9 @@ mod service {
     }
 
     fn market_of(id: u32, m: &trade::store::Market) -> Market {
-        Market { id, base: m.base, quote: m.quote, pool_base: m.x, pool_quote: m.y, shares: m.t, fee_base: m.fx, fee_quote: m.fy }
+        // The market's row names each side's first level in the book.
+        let best = |side: u8| m.best_of(side).map(|p| Price { m: p.m, x: p.x });
+        Market { id, base: m.base, quote: m.quote, pool_base: m.x, pool_quote: m.y, shares: m.t, fee_base: m.fx, fee_quote: m.fy, best_bid: best(BID), best_ask: best(ASK) }
     }
 
     /// The index service's rows: its standard database on its index
@@ -290,7 +322,7 @@ mod service {
             let mut prefix = Key { bytes: [0u8; 32], len };
             prefix.bytes[..len].copy_from_slice(&k[..len]);
             page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::TRADES_VALUE]| {
-                Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()), time: u32::from_le_bytes(row[37..41].try_into().unwrap()) })
+                Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()), time: u32::from_le_bytes(row[37..41].try_into().unwrap()), block: u32::from_le_bytes(row[41..45].try_into().unwrap()) })
             })
         }
 
@@ -335,16 +367,24 @@ mod service {
         }
 
         /// The account's orders in a market, by id, with what is left of
-        /// each and what it can claim now. The orders are in at most
-        /// eight rows (pages); a level's row is read once for all of its
-        /// orders listed.
+        /// each and what it can claim now; for market 0 its orders of
+        /// every market, by page and then by id (Amendment 16, R1). The
+        /// orders are in at most eight rows (pages); a level's row is
+        /// read once for all of its orders listed. A cursor is the id
+        /// (of market 0's list: the page, then the id).
         fn orders(&self, market: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Order>> {
             let db = Db::open(KvMode::Read);
             let limit = rows(first);
-            let mut from = 0u64;
+            // Where a listed order stands in its list.
+            let place = |page: u8, id: u64| if market == 0 { (page, id) } else { (0, id) };
+            let mut from = (0u8, 0u64);
             if let Some(text) = &after {
                 let tail = psio::hex::from_hex(text).map_err(|_| NOT_A_CURSOR)?;
-                from = u64::from_be_bytes(tail.as_slice().try_into().map_err(|_| NOT_A_CURSOR)?);
+                let id = tail.len().checked_sub(8).ok_or(NOT_A_CURSOR)?;
+                if id != (market == 0) as usize {
+                    return Err(NOT_A_CURSOR.into());
+                }
+                from = place(tail[0], u64::from_be_bytes(tail[id..].try_into().unwrap()));
             }
             // The account's first row: its turn and counts, or its one page.
             let mut row = [0u8; PAGE_MAX];
@@ -352,7 +392,7 @@ mod service {
             let mut mine: Vec<(u64, u8, trade::store::Order)> = Vec::new();
             let mut keep = |page: &Page| {
                 for i in 0..page.n {
-                    if page.orders[i].market == market && page.ids[i] > from {
+                    if (market == 0 || page.orders[i].market == market) && place(page.number, page.ids[i]) > from {
                         mine.push((page.ids[i], page.number, page.orders[i]));
                     }
                 }
@@ -373,7 +413,7 @@ mod service {
                     }
                 }
             }
-            mine.sort_by_key(|o| o.0);
+            mine.sort_by_key(|o| place(o.1, o.0));
             let more = mine.len() > limit;
             mine.truncate(limit);
             let mut levels: Vec<(u32, u8, math::Price, Option<trade::store::Level>)> = Vec::new();
@@ -396,8 +436,11 @@ mod service {
                         None => continue,
                     },
                 };
+                let mut cursor = [0u8; 9];
+                cursor[0] = page;
+                cursor[1..].copy_from_slice(&id.to_be_bytes());
                 out.push((
-                    hex(&id.to_be_bytes()),
+                    hex(&cursor[(market != 0) as usize..]),
                     Order {
                         id,
                         market: o.market,
@@ -434,20 +477,18 @@ mod service {
             let mut prefix = Key { bytes: [0u8; 32], len };
             prefix.bytes[..len].copy_from_slice(&k[..len]);
             let account = AccountNumber::new(self.user);
-            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::HIST_VALUE]| {
-                Some(Activity {
-                    account,
-                    market,
-                    kind: row[0],
-                    token: u32::from_le_bytes(row[1..5].try_into().unwrap()),
-                    amount: u64_at(row, 5),
-                    base: u64_at(row, 13),
-                    quote: u64_at(row, 21),
-                    fee: u64_at(row, 29),
-                    order: u64_at(row, 37),
-                    time: u32::from_le_bytes(row[45..49].try_into().unwrap()),
-                })
-            })
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::HIST_VALUE]| Some(entry(account, market, row)))
+        }
+
+        /// The account's history in every market, newest first (Amendment
+        /// 16, R3): the same entries, kept by the index service under the
+        /// account alone.
+        fn activity(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Activity>> {
+            let (k, len) = trade::index::all_key(self.user, None);
+            let mut prefix = Key { bytes: [0u8; 32], len };
+            prefix.bytes[..len].copy_from_slice(&k[..len]);
+            let account = AccountNumber::new(self.user);
+            page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; trade::index::ALL_VALUE]| Some(entry(account, u32::from_le_bytes(row[..4].try_into().unwrap()), &row[4..])))
         }
     }
 

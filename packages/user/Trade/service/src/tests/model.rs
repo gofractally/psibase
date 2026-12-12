@@ -289,10 +289,12 @@ pub struct Model {
     /// The time of the block the next action is in, in whole seconds
     /// (Amendment 12): set by whoever runs the action.
     pub now: u64,
-    /// Every `traded` record so far, oldest first: (market, its block's time).
-    pub trade_times: Vec<(u32, u64)>,
-    /// Every `activity` record so far, oldest first: (account, market, its block's time).
-    pub history_times: Vec<(u64, u32, u64)>,
+    /// The number of that block (Amendment 16, R2).
+    pub block: u32,
+    /// Every `traded` record so far, oldest first: (market, its block's time and number).
+    pub trade_times: Vec<(u32, u64, u32)>,
+    /// Every `activity` record so far, oldest first: (account, market, its block's time and number).
+    pub history_times: Vec<(u64, u32, u64, u32)>,
     /// Amendment 15, P1: an account's pages 0 to 7, the ids of each in order.
     pub pages: BTreeMap<u64, [Vec<u64>; PAGES]>,
     /// M1: an account's turn; always kept (Note 3 (69)); 0 when never set.
@@ -373,8 +375,8 @@ impl Model {
                     let w: Vec<&str> = e.split(' ').collect();
                     let n = |i: usize| w[i].parse::<u64>().unwrap();
                     match w[0] {
-                        "traded" => self.trade_times.push((n(2) as u32, self.now)),
-                        "activity" => self.history_times.push((n(2), n(3) as u32, self.now)),
+                        "traded" => self.trade_times.push((n(2) as u32, self.now, self.block)),
+                        "activity" => self.history_times.push((n(2), n(3) as u32, self.now, self.block)),
                         _ => {}
                     }
                 }
@@ -417,6 +419,12 @@ impl Model {
         let turn = self.turn.get(&a).copied().unwrap_or(0);
         let pages = self.pages.get(&a)?;
         (0..PAGES).map(|i| (turn + i) % PAGES).find(|p| !pages[*p].is_empty() && !self.collected.contains(p))
+    }
+    /// The page the account's next action collects first.
+    pub fn next_of(&self, a: u64) -> Option<usize> {
+        let turn = self.turn.get(&a).copied().unwrap_or(0);
+        let pages = self.pages.get(&a)?;
+        (0..PAGES).map(|i| (turn + i) % PAGES).find(|p| !pages[*p].is_empty())
     }
     /// The page an order is in.
     pub fn page_of(&self, id: u64) -> usize {

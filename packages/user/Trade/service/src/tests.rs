@@ -235,7 +235,9 @@ impl World {
     /// Gives the model the time of the block being built, which the next
     /// action goes into (Amendment 12): before every action.
     pub fn stamp(&mut self) -> u64 {
-        self.model.now = self.now();
+        let status = self.chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap();
+        self.model.now = status.current.time.ticks().div_euclid(1_000_000) as u64;
+        self.model.block = status.current.blockNum;
         self.model.now
     }
 
@@ -334,6 +336,8 @@ impl World {
         let m = &self.model;
         let mut want = json!({ "markets": { "pageInfo": { "hasNextPage": false }, "nodes": m.markets.iter().enumerate().map(|(i, m)| json!({
             "id": i + 1, "base": m.base, "quote": m.quote, "poolBase": m.x, "poolQuote": m.y, "shares": m.t.to_string(), "feeBase": m.fx, "feeQuote": m.fy,
+            // Amendment 16, R4: the first level of each side, by the rule of `levels`.
+            "bestBid": m.best(0).map(|p| json!({ "m": p.0, "x": p.1 })), "bestAsk": m.best(1).map(|p| json!({ "m": p.0, "x": p.1 })),
         })).collect::<Vec<_>>() } });
         for id in 1..=m.markets.len() as u32 {
             let k = &m.markets[id as usize - 1];
@@ -378,6 +382,21 @@ impl World {
         want
     }
 
+    /// What `orders(market: 0)` of `a` must answer: its orders of every
+    /// market, by page then by id (from the model).
+    fn every_order(&self, a: AccountNumber) -> Value {
+        let m = &self.model;
+        let mut nodes = Vec::new();
+        for (page, ids) in m.pages.get(&a.value).cloned().unwrap_or_default().iter().enumerate() {
+            for oid in ids {
+                let o = &m.orders[oid];
+                let (remaining, claimable) = m.figures(*oid);
+                nodes.push(json!({ "id": oid, "market": o.market, "side": o.side, "m": o.p.0, "x": o.p.1, "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken, "remaining": remaining, "claimable": claimable, "open": m.is_open(*oid), "page": page }));
+            }
+        }
+        json!(nodes)
+    }
+
     /// THE AUDIT: every query of every account answers what the model
     /// holds; a page that only applied the events holds the same (the
     /// replay test of every query); and the token service holds what the
@@ -387,7 +406,7 @@ impl World {
         self.events();
         let markets = self.model.markets.len() as u32;
         // Public.
-        let mut q = String::from("query { public { markets { pageInfo { hasNextPage } nodes { id base quote poolBase poolQuote shares feeBase feeQuote } }");
+        let mut q = String::from("query { public { markets { pageInfo { hasNextPage } nodes { id base quote poolBase poolQuote shares feeBase feeQuote bestBid { m x } bestAsk { m x } } }");
         for id in 1..=markets {
             for side in 0..2 {
                 q += &format!(" l{id}_{side}: levels(market: {id}, side: {side}) {{ pageInfo {{ hasNextPage }} nodes {{ m x generation remaining shares acc }} }}");
@@ -398,6 +417,11 @@ impl World {
         let want = self.public_wanted();
         assert_eq!(got, want, "the public queries after {what}");
         assert_eq!(self.page.public(), want, "the page that applied the events, public, after {what}");
+        // `market(id)` answers what `markets` does.
+        if markets > 0 {
+            let one = answer(&self.chain, None, "query { public { market(id: 1) { id base quote poolBase poolQuote shares feeBase feeQuote bestBid { m x } bestAsk { m x } } } }");
+            assert_eq!(one["public"]["market"], want["markets"]["nodes"][0], "market(1) after {what}");
+        }
 
         // Personal.
         for a in self.accounts.clone() {
@@ -405,11 +429,24 @@ impl World {
             for id in 1..=markets {
                 q += &format!(" o{id}: orders(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ {ORDER_FIELDS} }} }}");
             }
+            // Amendment 16, R1: the orders of every market, by page then id.
+            q += &format!(" o0: orders(market: 0) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {ORDER_FIELDS} }} }}");
             q += " } }";
             let login = self.login(a);
             let reply = ask_as(&self.chain, &login, &q);
             assert!(reply.get("errors").is_none(), "{q}: {reply}");
             let mut got = reply["data"]["me"].clone();
+            let mut every = got.as_object_mut().unwrap().remove("o0").unwrap();
+            while every["pageInfo"]["hasNextPage"] == json!(true) {
+                let q = format!("query {{ me(user: \"{a}\") {{ orders(market: 0, after: \"{}\") {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {ORDER_FIELDS} }} }} }} }}", every["pageInfo"]["endCursor"].as_str().unwrap());
+                let reply = ask_as(&self.chain, &login, &q);
+                assert!(reply.get("errors").is_none(), "{q}: {reply}");
+                let more = reply["data"]["me"]["orders"].clone();
+                assert_eq!(every["nodes"].as_array().unwrap().len() % 100, 0, "a page before the last is full");
+                every["nodes"].as_array_mut().unwrap().extend(more["nodes"].as_array().unwrap().iter().cloned());
+                every["pageInfo"] = more["pageInfo"].clone();
+            }
+            assert_eq!(every["nodes"], self.every_order(a), "orders(market: 0) of {a} after {what}");
             // An account may have more orders in a market than a page of
             // the query holds (up to 256): the rest is read by the cursors.
             for id in 1..=markets {
@@ -451,7 +488,7 @@ impl World {
         let markets = self.model.markets.len() as u32;
         let mut q = String::from("query { public {");
         for id in 1..=markets {
-            q += &format!(" t{id}: trades(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ market side base quote fee poolBase legs time }} }}");
+            q += &format!(" t{id}: trades(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ market side base quote fee poolBase legs time block }} }}");
         }
         q += " } }";
         if markets > 0 {
@@ -463,15 +500,18 @@ impl World {
         for a in self.accounts.clone() {
             let mut q = format!("query {{ me(user: \"{a}\") {{");
             for id in 0..=markets {
-                q += &format!(" h{id}: history(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ account market kind token amount base quote fee order time }} }}");
+                q += &format!(" h{id}: history(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ account market kind token amount base quote fee order time block }} }}");
             }
+            // Amendment 16, R3: the entries of every market, newest first.
+            q += " all: activity { pageInfo { hasNextPage } nodes { account market kind token amount base quote fee order time block } }";
             q += " } }";
             let login = self.login(a);
             let reply = ask_as(&self.chain, &login, &q);
             assert!(reply.get("errors").is_none(), "{q}: {reply}");
             for id in 0..=markets {
-                assert_eq!(reply["data"]["me"][format!("h{id}")], self.page.history(a, id, &self.model), "history of {a} in market {id} after {what}");
+                assert_eq!(reply["data"]["me"][format!("h{id}")], self.page.history(a, Some(id), &self.model), "history of {a} in market {id} after {what}");
             }
+            assert_eq!(reply["data"]["me"]["all"], self.page.history(a, None, &self.model), "activity of {a} after {what}");
         }
     }
 }
@@ -548,8 +588,9 @@ impl Page {
     fn public(&self) -> Value {
         let mut out = json!({ "markets": { "pageInfo": { "hasNextPage": false }, "nodes": self.markets.iter().map(|(id, m)| json!({
             "id": id, "base": m[0], "quote": m[1], "poolBase": m[2], "poolQuote": m[3], "shares": m[4].to_string(), "feeBase": m[5], "feeQuote": m[6],
+            "bestBid": Value::Null, "bestAsk": Value::Null,
         })).collect::<Vec<_>>() } });
-        for id in self.markets.keys() {
+        for (at, id) in self.markets.keys().enumerate() {
             for side in 0..2u8 {
                 // Only the last generation of a level, if it is open and has something left.
                 let mut live: Vec<(i8, u16, u32, (u64, u128, u128, bool))> = self
@@ -563,6 +604,10 @@ impl Page {
                     live.reverse();
                 }
                 let nodes: Vec<Value> = live.iter().map(|(x, m, g, v)| json!({ "m": m, "x": x, "generation": g, "remaining": v.0, "shares": v.1.to_string(), "acc": v.2.to_string() })).collect();
+                // R4: the best level is the first of the side's levels.
+                if let Some(first) = nodes.first() {
+                    out["markets"]["nodes"][at][if side == 0 { "bestBid" } else { "bestAsk" }] = json!({ "m": first["m"], "x": first["x"] });
+                }
                 out[format!("l{id}_{side}")] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": nodes });
             }
         }
@@ -596,7 +641,7 @@ impl Page {
     /// The newest 100 of a list, each entry with its `time` (Amendment
     /// 12): the records are the events', the times the model's, which
     /// has the block's time of every action (the events carry none).
-    fn newest(all: Vec<Value>, times: Vec<u64>, what: &str) -> Value {
+    fn newest(all: Vec<Value>, times: Vec<(u64, u32)>, what: &str) -> Value {
         assert_eq!(all.len(), times.len(), "{what}: the events' records and the model's");
         let more = all.len() > 100;
         let nodes: Vec<Value> = all
@@ -604,20 +649,22 @@ impl Page {
             .zip(times)
             .rev()
             .take(100)
-            .map(|(mut v, time)| {
+            .map(|(mut v, (time, block))| {
                 v["time"] = json!(time);
+                v["block"] = json!(block);
                 v
             })
             .collect();
         json!({ "pageInfo": { "hasNextPage": more }, "nodes": nodes })
     }
     fn trades(&self, market: u32, model: &Model) -> Value {
-        let times = model.trade_times.iter().filter(|(m, _)| *m == market).map(|(_, t)| *t).collect();
+        let times = model.trade_times.iter().filter(|(m, _, _)| *m == market).map(|(_, t, b)| (*t, *b)).collect();
         Self::newest(self.trades.iter().filter(|(m, _)| *m == market).map(|(_, v)| v.clone()).collect(), times, "trades")
     }
-    fn history(&self, a: AccountNumber, market: u32, model: &Model) -> Value {
-        let times = model.history_times.iter().filter(|(who, m, _)| *who == a.value && *m == market).map(|(_, _, t)| *t).collect();
-        Self::newest(self.history.iter().filter(|(who, m, _)| *who == a.value && *m == market).map(|(_, _, v)| v.clone()).collect(), times, "history")
+    /// The account's entries of a market, or of every market (`None`).
+    fn history(&self, a: AccountNumber, market: Option<u32>, model: &Model) -> Value {
+        let times = model.history_times.iter().filter(|(who, m, _, _)| *who == a.value && market.is_none_or(|of| *m == of)).map(|(_, _, t, b)| (*t, *b)).collect();
+        Self::newest(self.history.iter().filter(|(who, m, _)| *who == a.value && market.is_none_or(|of| *m == of)).map(|(_, _, v)| v.clone()).collect(), times, "history")
     }
 }
 
@@ -636,7 +683,7 @@ fn same<T: PartialEq + std::fmt::Debug>(got: &Result<T, String>, want: &Result<T
 }
 
 /// An emitted event as the model writes one.
-fn event_text(e: &EmittedEvent) -> String {
+pub fn event_text(e: &EmittedEvent) -> String {
     let b = &e.event;
     let body_at = 2 + u16::from_le_bytes([b[4], b[5]]) as usize;
     let to = if b[6] == 1 {
@@ -930,7 +977,7 @@ fn every_refusal_and_nothing_changes(chain: psibase::Chain) -> Result<(), psibas
 }
 
 /// One random action of one account, sensible or not.
-fn random_action(w: &mut World, rng: &mut Rng) -> String {
+pub fn random_action(w: &mut World, rng: &mut Rng) -> String {
     let a = w.accounts[rng.below(w.accounts.len() as u64) as usize];
     let markets = w.model.markets.len() as u32;
     let market = 1 + rng.below(markets as u64) as u32;
@@ -1911,3 +1958,5 @@ fn a_candle_folds_exactly() {
     assert_eq!(crate::index::seconds(1_799_999_999_999_999), 1_799_999_999);
     assert_eq!(crate::index::seconds(86_400_000_000), 86_400);
 }
+
+mod pages;

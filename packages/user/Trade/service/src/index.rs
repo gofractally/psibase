@@ -21,8 +21,9 @@
 //!
 //! | table | key after the table's byte               | value                                         |
 //! |-------|------------------------------------------|-----------------------------------------------|
-//! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64, time u32 |
-//! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32, time u32 |
+//! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64, time u32, block u32 |
+//! | ALL   | account u64, !seq u64                    | market u32, then the HIST row (Amendment 16, R3: `activity`) |
+//! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32, time u32, block u32 |
 //! | CANDLE| market u32, interval u8, !start u32      | a candle: 84 bytes (below)                    |
 //! | NEWEST| market u32                               | the newest candle of each interval: 6 x (start u32, candle) |
 //!
@@ -64,26 +65,28 @@ pub const THREAD: u32 = 2;
 /// each operator the index service runs, 500 a host call, 5,000 a
 /// database call and one a byte; the same event uses the same gas on
 /// every node. Measured by building with other figures (`TRADE_INDEX_GAS`)
-/// and looking for the rows: an activity alone (one row written) uses
-/// between 14,000 and 15,500.
+/// and looking for the rows: an activity alone (two rows written: under
+/// its market and, since Amendment 16, R3, under the account alone) uses
+/// more than 20,500 and at most 20,750 (`bench_index_gas`). (With the one
+/// row before Amendment 16: 14,000 to 15,500, and 20,000 was stated.)
 pub const GAS: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
-    None => 20_000,
+    None => 26_000,
 };
-/// The same for a take that traded: nine rows written and one read (its
-/// history entry, its trade, six candles and the market's newest
-/// candles; Amendments 11 and 13). The dearest case is a trade folded
+/// The same for a take that traded: ten rows written and one read (its
+/// history entry twice, its trade, six candles and the market's newest
+/// candles; Amendments 11, 13 and 16). The dearest case is a trade folded
 /// into six candles that exist (two comparisons each).
 /// New candles cost about 2,500 less, and sharing the block with other
-/// events saves little. With 70,000 stated every such event fails, with
-/// 70,250 every one fits (the same on both testers at 70,000 and 70,500),
-/// alone in its block or eight in one, with new highs and lows, amounts
-/// from 1,000 to 2^57 (`bench_candle_gas`). Stated with a margin of
-/// 9,750 over the 70,250 that fits (13.9%). (With the four series of
-/// Amendment 11: 57,500 fitted and 64,000 was stated.)
+/// events saves little. With 75,000 stated such events fail, with
+/// 75,500 every one fits, alone in its block or eight in one, with new
+/// highs and lows, amounts from 1,000 to 2^57 (`bench_candle_gas`).
+/// Stated with a margin of 10,500 over the 75,500 that fits (13.9%).
+/// (Before Amendment 16: 70,250 fitted and 80,000 was stated; with the
+/// four series of Amendment 11: 57,500 and 64,000.)
 pub const GAS_TRADED: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
-    None => 80_000,
+    None => 86_000,
 };
 
 const fn parse(text: &str) -> u64 {
@@ -103,13 +106,16 @@ pub const TRADES: u8 = 1;
 pub const ACTIVITY_SIZE: usize = 57;
 pub const TRADED_EXTRA: usize = 13;
 /// What HIST keeps of an activity: all but the account and the market
-/// (45 bytes), then the block's time (4).
-pub const HIST_VALUE: usize = 49;
-/// What TRADES keeps of a take that traded (37 bytes), then the block's time (4).
-pub const TRADES_VALUE: usize = 41;
+/// (45 bytes), then the block's time (4) and its number (4; Amendment 16, R2).
+pub const HIST_VALUE: usize = 53;
+/// What TRADES keeps of a take that traded (37 bytes), then the block's
+/// time (4) and its number (4).
+pub const TRADES_VALUE: usize = 45;
 /// The bytes of a row before its time.
-pub const HIST_TIME: usize = HIST_VALUE - 4;
-pub const TRADES_TIME: usize = TRADES_VALUE - 4;
+pub const HIST_TIME: usize = HIST_VALUE - 8;
+pub const TRADES_TIME: usize = TRADES_VALUE - 8;
+/// What ALL keeps: the market (4), then the HIST row.
+pub const ALL_VALUE: usize = 4 + HIST_VALUE;
 
 /// Asks the index service to keep an action's entry (and, with `trade`,
 /// the take's `traded` record: the taker's side, the pool's base, the legs).
@@ -172,6 +178,22 @@ pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 13], usize) {
 
 pub const CANDLE: u8 = 2;
 pub const NEWEST: u8 = 3;
+/// An account's entries of every market, newest first (Amendment 16, R3).
+pub const ALL: u8 = 4;
+
+/// The key of an ALL row; `seq` absent: the prefix of an account's.
+pub fn all_key(account: u64, seq: Option<u64>) -> ([u8; 17], usize) {
+    let mut k = [0u8; 17];
+    k[0] = ALL;
+    k[1..9].copy_from_slice(&account.to_be_bytes());
+    match seq {
+        Some(seq) => {
+            k[9..17].copy_from_slice(&seq.to_be_bytes());
+            (k, 17)
+        }
+        None => (k, 9),
+    }
+}
 
 /// The intervals of the candles, in seconds (Amendment 11, C1, as
 /// Amendment 13, F1 has them).

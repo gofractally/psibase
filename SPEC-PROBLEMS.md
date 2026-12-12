@@ -386,3 +386,29 @@ has the same reading, written apart from the service):
     (Note 3 (69)'s case: page 0 full and collected, a place makes page 1, the turn written is
     1). No sequence of actions tells this from a turn kept always; the oracle keeps it always
     and is compared after every action.
+
+## Amendment 16 (queries)
+
+17. R3, SAID BEFORE BUILDING: THE STATED GAS OF AN INDEX REQUEST MUST RISE. `activity(first,
+    after)` over every market needs the entry under a second key (account, newest first):
+    one more database write per request on the index thread. A write costs 5,000 gas and one
+    a byte of key and value, about 5,100 here. Today an activity uses 14,000 to 15,500 of the
+    20,000 stated and a take that traded 70,250 of the 80,000: the first does not fit any
+    more (about 20,600 against 20,000), the second would be left a margin of 5%. ESTIMATE,
+    before measuring: 20,000 -> 26,000 for a request without a trade, 80,000 -> 86,000 with
+    one. MEASURED after building (`bench_index_gas`, `bench_candle_gas` with
+    `TRADE_INDEX_GAS=<n>`): an activity fails with 20,500 and fits with 20,750; a take that
+    traded fails with 75,000 and fits with 75,500 (it was 70,250). STATED NOW: 26,000 and
+    86,000, as estimated (margins 5,250 and 10,500). (R2's `block` adds 4
+    bytes to two rows: 8 gas, within the margin.) The alternative that keeps the figure (the
+    query filtering one key order for the other) does not page in bounded work and was not
+    taken.
+18. R1: `orders(market: 0)` IS BY PAGE THEN ID; `orders(market: n)` STAYS BY ID alone ("as
+    before", A11), so one market's orders of a later page with lower ids come before those of
+    an earlier page with higher ids. The two lists therefore have cursors of their own (both
+    opaque): a cursor of one is `not a cursor` of the other only by its length, and a page
+    builder must not carry a cursor from one to the other.
+19. R4: THE RUST BUILD ANSWERS `bestBid` / `bestAsk` FROM THE MARKET'S ROW, which names each
+    side's first level in the book (the take relies on it): no lookup. It is the same level
+    as `levels(first: 1)` gives, including a bid level that can no longer buy and has not
+    been passed over yet (H1): such a level is still the best bid by the rule R4 names.
