@@ -117,6 +117,22 @@ The Rust build emits exactly `psio::to_pssz(record)` for a default record (heade
 included); a build that declares its records `definition_will_not_change` would emit the
 same bytes without the first one. One page must know which.
 
+A9. OPEN, INTEROP: A FAULT OF THE TEXT found by the seeded test (seed 0x9E3779B97F4A7C15,
+step 364; both the service and the second implementation follow the text and agree).
+**A bid level can take base for nothing, leg after leg.** Rule 9, sell, level leg:
+`d = min(left, floor(R / price))`, `q = quote_floor(d, price)`, `R -= q`, closed when
+`floor(R / price) = 0`. With a price below 1 and a small `R` the two floors do not meet:
+market at about 0.0326 quote per base, a bid level at `(534, -14)` left with `R = 1`:
+`floor(1 / 0.03259) = 30` so the level "can buy" 30 atoms, but `quote_floor(30, P) = 0`.
+The leg takes 30 base from the seller (plus the fee), pays 0, leaves `R = 1`, and the level
+is still the best bid: the next leg is the same. One `take` did this 29 times running to
+its 32nd leg; the seller gave 870 base for nothing (the level's makers earn it).
+- Correction proposed: a level leg whose `q` is 0 is not made: the level is closed as it is
+  and passed over (it counts toward MAX_LEGS as X2 has it). Equivalently: a bid level "can
+  buy one atom" only if `quote_floor(floor(R / price), price) >= 1`.
+- The Rust build follows the TEXT (it is what the other two implementations of the text do)
+  until an amendment says otherwise; the change is one condition.
+
 ## B. Still open after Amendment 3 (the Rust build's choice; INTEROP where marked)
 
 (Amendments 1, 2 and 3 are read and built to.
