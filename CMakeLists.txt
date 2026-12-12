@@ -963,7 +963,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Symbol.psi
     PATH packages/user/Symbol
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ClientPlugins
+    DEPENDS ClientPlugins Symbol_js
 )
 # cargo_psibase_package takes ONE value after DEPENDS: the package also
 # serves the symbol app's page (packages/user/Symbol/ui, web-apps.cmake).
@@ -1039,7 +1039,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Relay.psi
     PATH packages/user/Relay
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Relay_js_DEP}
+    DEPENDS ${Relay_js_DEP} ClientPlugins
 )
 # Its site holds its page (packages/user/Relay/ui: the networks this one is
 # connected to) and its client plugin. cargo_psibase_package takes ONE value
@@ -1094,7 +1094,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Mining.psi
     PATH packages/user/Mining
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Mining_js_DEP}
+    DEPENDS ${Mining_js_DEP} ClientPlugins
 )
 add_dependencies(Mining_ext ClientPlugins)
 
@@ -1114,7 +1114,7 @@ cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Bridge.psi
     PATH packages/user/Bridge
     TARGET_DIR ${USER_WORKSPACE_TARGET}
-    DEPENDS ${Bridge_js_DEP}
+    DEPENDS ${Bridge_js_DEP} ClientPlugins
 )
 # cargo_psibase_package takes ONE value after DEPENDS (the page's target);
 # the rest is dropped. The package takes `/client/client-plugin.wasm` and
