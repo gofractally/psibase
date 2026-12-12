@@ -1754,8 +1754,9 @@ mod tests {
     #[test]
     fn a_cargo_configuration_file_does_not_reach_the_polyfill() {
         // A developer's configuration, in a directory above the build (as
-        // ~/.cargo/config.toml or one in the checkout would be): flags and
-        // a linker for the target, and the linker does not exist.
+        // ~/.cargo/config.toml or one in the checkout would be): another
+        // profile, per-package overrides, incremental builds, and a linker
+        // for the target that does not exist.
         let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(polyfill_build::POLYFILL_NAME);
         let top = tempfile::tempdir().unwrap();
@@ -1763,6 +1764,30 @@ mod tests {
         fs::write(
             top.path().join(".cargo/config.toml"),
             r#"
+[build]
+incremental = true
+
+[profile.release]
+opt-level = 0
+lto = false
+debug = true
+codegen-units = 1
+strip = "none"
+overflow-checks = true
+
+[profile.release.package."*"]
+opt-level = 3
+debug = true
+
+[profile.release.package.wasi]
+opt-level = 1
+codegen-units = 3
+overflow-checks = true
+
+[profile.release.package.service_wasi_polyfill]
+opt-level = 2
+debug-assertions = true
+
 [target.wasm32-wasip1]
 linker = "/no/such/linker"
 rustflags = ["-C", "target-cpu=bleeding-edge"]
