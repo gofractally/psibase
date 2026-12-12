@@ -262,28 +262,6 @@ mod service {
         unimplemented!()
     }
 
-    /// Sets the fixed bytes billed for each stored row
-    /// (`ConfigRow::storageRowOverhead`, gofractally/psibase#2437).
-    ///
-    /// A row is billed as `storageRowOverhead + max(key + value,
-    /// storageMinObject)`, the key with the node's prefix for the service.
-    /// 128 unless set; from 0 to `ConfigRow::STORAGE_COST_CEILING` (65536),
-    /// which the node enforces whoever writes the row. A row is charged at
-    /// the values in force when it is written and refunded at those in
-    /// force when it is removed. This is a consensus rule and applies from
-    /// the next transaction.
-    #[action]
-    fn setStorageRowOverhead(bytes: u32) {
-        unimplemented!()
-    }
-
-    /// Sets the least a row's key and value are billed as
-    /// (`ConfigRow::storageMinObject`). As `setStorageRowOverhead`.
-    #[action]
-    fn setStorageMinObject(bytes: u32) {
-        unimplemented!()
-    }
-
     /// Adds a callback that will be run whenever the trigger happens.
     /// - onTransaction is run at the end of every transaction
     /// - onBlock runs at the end of every block

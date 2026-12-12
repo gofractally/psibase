@@ -1016,9 +1016,9 @@ fn kv_put_impl(
         let w = get_db_write(bucket_db, &db_mode).map_err(Error::msg)?;
         if w.chargeable {
             // Storage billing (doc/consensus/storage-billing.md): the two
-            // counters of the database only grow, by what the row costs at
-            // the configuration this execution started with.
-            let cost = tc.config.borrow().storage_cost(full_key.len(), value.len());
+            // counters of the database only grow, by what the row costs:
+            // a fixed function of the two lengths, the same on every chain.
+            let cost = psibase::storage_cost(full_key.len() as u64, value.len() as u64);
             if w.refundable {
                 let existing = database.kv_get_raw(bucket_db, &full_key)?;
                 {
@@ -1026,7 +1026,7 @@ fn kv_put_impl(
                     match &existing {
                         None => usage.objectiveAdded += cost,
                         Some(existing) => {
-                            let old = tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                            let old = psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                             if cost > old {
                                 usage.objectiveAdded += cost - old;
                             } else {
@@ -1095,7 +1095,7 @@ fn kv_remove_impl(
                     verify_remove_constrained(tc, &full_key, &existing)?;
                 }
                 let mut usage = tc.storage_usage.get();
-                usage.objectiveRemoved += tc.config.borrow().storage_cost(full_key.len(), existing.len());
+                usage.objectiveRemoved += psibase::storage_cost(full_key.len() as u64, existing.len() as u64);
                 tc.storage_usage.set(usage);
             }
         }
@@ -1983,33 +1983,39 @@ mod config_row_tests {
         );
     }
 
-    /// Storage billing (gofractally/psibase#2437): the bytes of a row with
-    /// the two numbers, and their range, as the shared vectors have them.
+    /// Storage billing (gofractally/psibase#2509): what a row is counted
+    /// as, and the bytes of a result, as the shared vectors have them. The
+    /// function is the one `kvPut` and `kvRemove` call.
     #[test]
-    fn the_storage_numbers_are_as_the_vectors_say() {
+    fn the_storage_cost_is_as_the_vectors_say() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../doc/consensus/vectors/storage-billing.json"
         ))
         .unwrap();
-        let cases = vectors["config"].as_array().unwrap();
-        assert!(cases.len() >= 9);
-        let number = |v: &serde_json::Value| v.as_u64().map(|n| n as u32);
+        // Every number is an exact u64 (some are over 2^53): `as_u64` is
+        // None for one that was read as floating point.
+        let cases = vectors["cost"].as_array().unwrap();
+        assert!(cases.len() >= 320);
         for case in cases {
-            let row = ConfigRow {
-                storageRowOverhead: number(&case["storageRowOverhead"]),
-                storageMinObject: number(&case["storageMinObject"]),
-                ..ConfigRow::default()
-            };
-            let bytes = psio::to_pssz(&row);
-            let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            assert_eq!(hex, case["pssz"].as_str().unwrap(), "{case}");
-            assert_eq!(psio::from_pssz::<ConfigRow>(&bytes).unwrap(), row);
-            assert_eq!(verify(&row).err().as_deref(), case["error"].as_str(), "{case}");
+            let n = case["n"].as_u64().unwrap();
+            let cost = case["cost"].as_u64().unwrap();
+            assert_eq!(psibase::storage_cost(0, n), cost, "{case}");
+            assert_eq!(psibase::storage_cost(n, 0), cost, "{case}");
+            assert_eq!(psibase::storage_cost(n / 2, n - n / 2), cost, "{case}");
+        }
+        let cases = vectors["costOfLengths"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
             assert_eq!(
-                (u64::from(row.storage_row_overhead()), u64::from(row.storage_min_object())),
-                (case["rowOverhead"].as_u64().unwrap(), case["minObject"].as_u64().unwrap())
+                psibase::storage_cost(
+                    case["keyLen"].as_u64().unwrap(),
+                    case["valueLen"].as_u64().unwrap()
+                ),
+                case["cost"].as_u64().unwrap(),
+                "{case}"
             );
         }
+        assert!(vectors["usage"].as_array().unwrap().len() >= 4);
         for case in vectors["usage"].as_array().unwrap() {
             let n = |name: &str| case[name].as_u64().unwrap();
             let usage = psibase::StorageUsage {

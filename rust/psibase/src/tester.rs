@@ -797,10 +797,10 @@ impl Chain {
     }
 
     /// What every row of a database is billed as, in all
-    /// (`ConfigRow::storage_cost`, gofractally/psibase#2437): what the
+    /// ([`crate::storage_cost`], gofractally/psibase#2509): what the
     /// node's storage counters add up to for the rows that are there.
-    pub fn database_storage_cost(&self, db: DbId, config: &crate::ConfigRow) -> u64 {
-        self.database_usage_as(db, |key, value| config.storage_cost(key, value))
+    pub fn database_storage_cost(&self, db: DbId) -> u64 {
+        self.database_usage_as(db, |key, value| crate::storage_cost(key as u64, value as u64))
     }
 
     /// The sum over every row of a database of `row(key size, value size)`

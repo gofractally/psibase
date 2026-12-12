@@ -474,8 +474,9 @@ mod service {
         unimplemented!()
     }
 
-    /// What a stored row is billed as, in force now: the two numbers of
-    /// the chain's `ConfigRow`.
+    /// The return type holds the two numbers of the rule before
+    /// gofractally/psibase#2509; a row is billed as
+    /// [`crate::storage_cost`] says, whatever they are.
     #[action]
     fn get_storage_cost() -> StorageCost {
         unimplemented!()
@@ -748,11 +749,16 @@ mod service {
 
 }
 
-/// What a stored row is billed as (gofractally/psibase#2437): the two
-/// numbers of the chain's configuration row
-/// (`ConfigRow::storageRowOverhead`, `ConfigRow::storageMinObject`; the
-/// producers set them through `transact`). Read with the service's
-/// `get_storage_cost` or its query `storageCost`.
+/// What a stored row is billed as. Since gofractally/psibase#2509 that is
+/// one fixed function, [`crate::storage_cost`]
+/// (doc/consensus/storage-billing.md), and no chain has numbers of its own:
+/// [`StorageCost::row_cost`] calls it and reads neither member.
+///
+/// The two members are what the rule before had (gofractally/psibase#2437:
+/// `row_overhead + max(key + value, min_object)`). They are here only
+/// because this is the return type of the service's `get_storage_cost` and
+/// of its query `storageCost`, whose form is the service's to change. They
+/// say nothing about what a row costs.
 ///
 /// Each root action of a transaction is settled for the NET of the billed
 /// bytes its rows add and remove: add up [`StorageCost::row_cost`] of
@@ -776,43 +782,30 @@ mod service {
     psio::Serde,
 )]
 pub struct StorageCost {
-    /// The fixed bytes billed for each row.
+    /// Not part of the rule any more (see the type).
     pub row_overhead: u32,
-    /// The least a row's key and value are billed as.
+    /// Not part of the rule any more (see the type).
     pub min_object: u32,
 }
 
 impl Default for StorageCost {
-    /// What a chain that set neither reads.
+    /// The numbers of the rule before, as a chain that set neither read
+    /// them. Nothing is computed from them.
     fn default() -> Self {
         StorageCost { row_overhead: 128, min_object: 128 }
     }
 }
 
 impl StorageCost {
-    /// The two numbers a chain's configuration row says.
-    pub fn of(config: &crate::ConfigRow) -> StorageCost {
-        StorageCost {
-            row_overhead: config.storage_row_overhead(),
-            min_object: config.storage_min_object(),
-        }
-    }
-
-    /// What a row is billed as: `row_overhead + max(key_len + value_len,
-    /// min_object)`. The rule is the node's
-    /// ([`crate::ConfigRow::storage_cost`], doc/consensus/storage-billing.md),
-    /// called here and not written again.
+    /// What a row is billed as: the node's rule
+    /// ([`crate::storage_cost`], doc/consensus/storage-billing.md), called
+    /// here and not written again. The same for every value of `self`.
     ///
     /// `key_len` is the length of the WHOLE stored key: what a service
     /// passes with the prefix of the handle it writes through, which for a
     /// table of a service is the service's account and the table's number.
     pub fn row_cost(&self, key_len: usize, value_len: usize) -> u64 {
-        crate::ConfigRow {
-            storageRowOverhead: Some(self.row_overhead),
-            storageMinObject: Some(self.min_object),
-            ..crate::ConfigRow::default()
-        }
-        .storage_cost(key_len, value_len)
+        crate::storage_cost(key_len as u64, value_len as u64)
     }
 
     /// What a root action's net of rows is billed: the bytes it uses
@@ -988,26 +981,27 @@ impl Default for DiskParams {
     }
 }
 
-/// What a row is billed as on a chain that has not changed the two numbers
-/// (128 each): `128 + max(key_len + value_len, 128)`. See
-/// [`StorageCost::row_cost`].
+/// What a row is billed as, on every chain: [`crate::storage_cost`] of the
+/// two lengths.
 pub fn row_cost(key_len: usize, value_len: usize) -> u64 {
-    crate::ConfigRow::default().storage_cost(key_len, value_len)
+    crate::storage_cost(key_len as u64, value_len as u64)
 }
 
 #[test]
-fn a_row_is_billed_its_overhead_and_at_least_the_minimum() {
-    // Any small row is two cache lines.
-    assert_eq!(row_cost(1, 3), 256);
-    assert_eq!(row_cost(28, 100), 256);
-    assert_eq!(row_cost(29, 100), 257);
-    assert_eq!(row_cost(128, 5000), 128 + 5128);
+fn a_row_is_billed_by_the_one_function() {
+    // n + 12 + n * n / 256 up to 178 bytes, n + 136 after
+    assert_eq!(row_cost(1, 3), 16);
+    assert_eq!(row_cost(28, 100), 204);
+    assert_eq!(row_cost(29, 100), 206);
+    assert_eq!(row_cost(128, 5000), 5128 + 136);
+    // the two members of the struct change nothing
     let bare = StorageCost { row_overhead: 0, min_object: 0 };
-    assert_eq!(bare.row_cost(10, 20), 30);
+    assert_eq!(bare.row_cost(10, 20), row_cost(10, 20));
+    assert_eq!(bare.row_cost(10, 20), 30 + 12 + 3);
     // Removing one row and adding another of equal cost is no net.
     let cost = StorageCost::default();
-    assert_eq!(cost.net(&[(20, 40)], &[(30, 90)]), 0);
-    assert_eq!(cost.net(&[(20, 400)], &[(30, 90)]), 420 - 128);
+    assert_eq!(cost.net(&[(20, 40)], &[(30, 30)]), 0);
+    assert_eq!(cost.net(&[(20, 400)], &[(30, 90)]), (420 + 136) - (120 + 12 + 56));
 }
 
 /// An account's choice of billing events (`set_billing_events`): a record

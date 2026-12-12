@@ -414,7 +414,7 @@ fn modes_and_local_checks() {
 
 const STORAGE_BILLING: &str = include_str!("../../../../doc/consensus/vectors/storage-billing.json");
 
-/// Storage billing (gofractally/psibase#2437): the sequences of
+/// Storage billing (gofractally/psibase#2437, #2509): the sequences of
 /// doc/consensus/vectors/storage-billing.json, each run as one execution of
 /// the conformance service, end with the counters the vectors give.
 #[test]
@@ -471,17 +471,6 @@ fn storage_usage_is_as_the_vectors_say() {
     let mut failures = Vec::new();
     for (index, case) in cases.iter().enumerate() {
         let name = case["name"].as_str().unwrap();
-        // the chain's two numbers
-        {
-            let bc = chain.block();
-            let row = psibase::ConfigRow {
-                storageRowOverhead: Some(case["storageRowOverhead"].as_u64().unwrap() as u32),
-                storageMinObject: Some(case["storageMinObject"].as_u64().unwrap() as u32),
-                ..Default::default()
-            };
-            bc.db.kv_put(psibase::ConfigRow::DB, &row.key(), &row).unwrap();
-            chain.finish(bc);
-        }
         // every case has rows of its own
         let prefix = format!("case{index:04}");
         if !case["setup"].as_array().unwrap().is_empty() {
