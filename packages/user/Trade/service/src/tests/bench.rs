@@ -851,3 +851,58 @@ fn bench_index_service(chain: psibase::Chain) -> Result<(), psibase::Error> {
     );
     Ok(())
 }
+
+/// THE GAS OF A TAKE'S INDEX EVENT WITH THE CANDLES (Amendment 11): whether
+/// every event fits the gas its request states (`TRADE_INDEX_GAS` at build
+/// time states another figure for all requests). The cases: a take alone
+/// in its block, days apart (four NEW candle rows; the first: the
+/// market's first trade); takes alone in their blocks a second apart and
+/// eight in one block (folds, with new highs and lows); small and large
+/// amounts. An event that runs out of gas leaves no row at all, so the
+/// take is then missing from `trades`.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_candle_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let mut w = World::new(chain, 2, 2, 1 << 62);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let [t0, t1] = [w.tokens[0], w.tokens[1]];
+    for t in [t0, t1] {
+        w.deposit(alice, t, 1 << 61).unwrap();
+        w.deposit(bob, t, 1 << 61).unwrap();
+    }
+    w.create(alice, t0, t1, 1 << 60, 1 << 60).unwrap();
+    w.events();
+    let mut takes = 0;
+    // Alone in its block, days apart: four new rows each (the first: no NEWEST row yet).
+    for i in 0..10u64 {
+        w.block_at_next(86400, 86399);
+        w.take(bob, 1, (i % 2) as u8, if i < 5 { 1_000 + i } else { (1 << 57) + i }, None, false).unwrap();
+        takes += 1;
+    }
+    // Alone in its block, a second apart, and then eight in one block: folds.
+    w.block_at_next(86400, 5);
+    for i in 0..12u64 {
+        w.take(bob, 1, (i % 2) as u8, (1 << 56) + (i * 7919) % 1000, None, false).unwrap();
+        takes += 1;
+    }
+    w.chain.set_auto_block_start(false);
+    for i in 0..8u64 {
+        w.take(bob, 1, ((i / 2) % 2) as u8, (1 << 55) + i, None, false).unwrap();
+        takes += 1;
+    }
+    w.chain.set_auto_block_start(true);
+    w.chain.start_block();
+    w.chain.start_block();
+    let v = answer(&w.chain, None, "query { public { trades(market: 1) { nodes { base } } a: candles(market: 1, interval: 60) { nodes { trades } } b: candles(market: 1, interval: 300) { nodes { trades } } c: candles(market: 1, interval: 3600) { nodes { trades } } d: candles(market: 1, interval: 86400) { nodes { trades } } } }");
+    let in_trades = v["public"]["trades"]["nodes"].as_array().unwrap().len();
+    let in_candles: Vec<u64> = ["a", "b", "c", "d"].iter().map(|k| v["public"][k]["nodes"].as_array().unwrap().iter().map(|n| n["trades"].as_u64().unwrap()).sum()).collect();
+    let fits = in_trades == takes && in_candles.iter().all(|n| *n == takes as u64);
+    if !fits {
+        // Which are there (newest first), by their base: the first ten are 1,000.. and 2^57.., the next twelve 2^56.., the eight of one block 2^55..
+        println!("BENCH candle gas: the base of the takes in trades: {:?}", v["public"]["trades"]["nodes"].as_array().unwrap().iter().map(|n| n["base"].as_u64().unwrap()).collect::<Vec<_>>());
+    }
+    println!("BENCH candle gas {}: of {takes} takes that traded, {in_trades} are in trades; in the candles of each interval {in_candles:?}: {}", crate::index::GAS_TRADED, if fits { "FITS" } else { "TOO LITTLE" });
+    Ok(())
+}

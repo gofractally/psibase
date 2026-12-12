@@ -95,6 +95,16 @@ pub struct World {
     logins: std::collections::BTreeMap<u64, String>,
     /// What a page that only ever applied trade's events holds (rule 12).
     pub page: Page,
+    /// The candles the model's trades make at their blocks' times (Amendment 11).
+    pub candles: model::Candles,
+}
+
+pub const CANDLE_FIELDS: &str = "start openQuote openBase highQuote highBase lowQuote lowBase closeQuote closeBase volumeBase volumeQuote trades";
+
+/// A candle of the model as the query answers it.
+pub fn candle_json(start: u64, c: &model::Candle) -> Value {
+    json!({ "start": start, "openQuote": c.open.0, "openBase": c.open.1, "highQuote": c.high.0, "highBase": c.high.1, "lowQuote": c.low.0, "lowBase": c.low.1,
+        "closeQuote": c.close.0, "closeBase": c.close.1, "volumeBase": c.volume_base, "volumeQuote": c.volume_quote, "trades": c.trades })
 }
 
 pub const NAMES: [&str; 5] = ["alice", "bob", "carol", "dave", "erin"];
@@ -120,7 +130,7 @@ impl World {
             }
             ids.push(id);
         }
-        World { chain, tokens: ids, accounts, issuer, model: Model::default(), dust: Default::default(), logins: Default::default(), page: Page::default() }
+        World { chain, tokens: ids, accounts, issuer, model: Model::default(), dust: Default::default(), logins: Default::default(), page: Page::default(), candles: Default::default() }
     }
 
     pub fn set_aside(&self, a: AccountNumber, token: u32, amount: u64) {
@@ -174,10 +184,67 @@ impl World {
         got
     }
     pub fn take(&mut self, a: AccountNumber, market: u32, side: u8, amount: u64, limit: Option<Px>, rest: bool) -> Result<TakeResult, String> {
+        // (The block the action goes into: a block is started after every action.)
+        let now = self.now();
         let got = text(Wrapper::push_from(&self.chain, a).take(market, side, amount, limit.map(|(m, x)| Price { m, x }), rest).get());
         let want = self.model.take(a.value, market, side, amount, limit, rest).map(|(base, quote, fee, order)| TakeResult { base, quote, fee, order });
         same(&got, &want, "take");
+        // A take that traded: the model's `traded` record, at the time of
+        // its block, goes into the candles.
+        if got.is_ok() {
+            if let Some(traded) = self.model.events.iter().find(|e| e.starts_with("traded ")) {
+                let w: Vec<&str> = traded.split(' ').collect();
+                let n = |i: usize| w[i].parse::<u64>().unwrap();
+                self.candles.trade(n(2) as u32, now, n(5), n(4));
+            }
+        }
         got
+    }
+
+    /// The time of the block being built, in whole seconds.
+    pub fn now(&self) -> u64 {
+        let status = self.chain.kv_get::<StatusRow, _>(StatusRow::DB, &status_key()).unwrap().unwrap();
+        status.current.time.ticks().div_euclid(1_000_000) as u64
+    }
+
+    /// Finishes the block being built and starts one at `at` seconds.
+    pub fn block_at(&mut self, at: u64) -> u64 {
+        self.chain.start_block_at(BlockTime::from_ticks(at as i64 * 1_000_000));
+        self.logins.clear();
+        assert_eq!(self.now(), at);
+        at
+    }
+
+    /// Finishes the block being built and starts one whose time is the
+    /// next multiple of `interval` seconds plus `plus`.
+    pub fn block_at_next(&mut self, interval: u64, plus: u64) -> u64 {
+        self.block_at((self.now() / interval + 1) * interval + plus)
+    }
+
+    /// `candles` of every market at each of the four intervals answers
+    /// the newest 100 of what the model's trades make (Amendment 11). The
+    /// index is a block behind: a block is finished first.
+    pub fn audit_candles(&mut self, what: &str) {
+        self.chain.start_block();
+        let markets = self.model.markets.len() as u32;
+        if markets == 0 {
+            return;
+        }
+        let mut q = String::from("query { public {");
+        for id in 1..=markets {
+            for interval in model::CANDLE_INTERVALS {
+                q += &format!(" c{id}_{interval}: candles(market: {id}, interval: {interval}) {{ pageInfo {{ hasNextPage }} nodes {{ {CANDLE_FIELDS} }} }}");
+            }
+        }
+        q += " } }";
+        let got = answer(&self.chain, None, &q)["public"].clone();
+        for id in 1..=markets {
+            for interval in model::CANDLE_INTERVALS {
+                let all = self.candles.of(id, interval);
+                let want = json!({ "pageInfo": { "hasNextPage": all.len() > 100 }, "nodes": all.iter().take(100).map(|(start, c)| candle_json(*start, c)).collect::<Vec<_>>() });
+                assert_eq!(got[format!("c{id}_{interval}")], want, "candles of market {id} at {interval} s after {what}");
+            }
+        }
     }
 
     /// What the token service holds at an address, asked by `asker`.
@@ -322,7 +389,7 @@ impl World {
     /// collected from the `traded` and `activity` events. The index is a
     /// block behind: a block is finished first.
     pub fn audit_lists(&mut self, what: &str) {
-        self.chain.start_block();
+        self.audit_candles(what);
         let markets = self.model.markets.len() as u32;
         let mut q = String::from("query { public {");
         for id in 1..=markets {
@@ -852,8 +919,17 @@ fn a_sequence(chain: Chain, seed: u64, steps: usize) {
     w.create(bob, t2, t1, 40_000_000_000, 1_300_000_000).unwrap();
     w.audit("the two markets");
     let mut rng = Rng(seed);
+    // The blocks' times (a stream of its own, so the actions of a seed are
+    // what they were): mostly a second apart; sometimes seconds, minutes,
+    // an hour, two hours or days pass, over every interval's boundary.
+    let mut clock = Rng(seed ^ 0xC0FFEE);
     let mut done = 0;
     for step in 0..steps {
+        if clock.chance(12) {
+            let quiet = [7, 45, 61, 290, 400, 3_500, 3_700, 7_300, 80_000, 86_400, 200_000][clock.below(11) as usize];
+            w.chain.start_block_after(MicroSeconds::from_ticks(quiet * 1_000_000 + clock.below(1_000_000) as i64));
+            w.logins.clear();
+        }
         let what = format!("seed {seed} step {step}: {}", random_action(&mut w, &mut rng));
         if what.contains("Ok(") {
             done += 1;
@@ -862,13 +938,16 @@ fn a_sequence(chain: Chain, seed: u64, steps: usize) {
         }
         w.check_events(&what);
         w.audit(&what);
+        w.audit_candles(&what);
         if step % 50 == 49 {
             w.audit_lists(&what);
         }
     }
     w.audit_lists("the end of the sequence");
     let orders = w.model.orders.len();
-    println!("seed {seed}: {done} of {steps} actions done, {orders} orders left, dust {:?}", w.dust);
+    let candles: Vec<usize> = model::CANDLE_INTERVALS.iter().map(|i| w.candles.rows.keys().filter(|k| k.1 == *i).count()).collect();
+    println!("seed {seed}: {done} of {steps} actions done, {orders} orders left, dust {:?}, candles by interval {candles:?}", w.dust);
+    assert!(candles[0] > candles[1] && candles[1] > candles[2] && candles[2] > candles[3] && candles[3] > 2, "the blocks' times do not cross every interval: {candles:?}");
     assert!(done > steps / 3, "most random actions are refused: the test tests little");
 }
 
@@ -1314,4 +1393,248 @@ fn the_open_actions_are_the_library_s() {
     assert_eq!(packed(TRADE, KvMode::ReadWrite), crate::store::open_action(TRADE.value, KvMode::ReadWrite));
     let index = crate::index::SERVICE;
     assert_eq!(packed(index, KvMode::Write), crate::store::open_action(index.value, KvMode::Write));
+}
+
+/// The nodes of `candles(market, interval)`, read `size` rows at a time
+/// following the cursors.
+fn candles_read(w: &World, market: u32, interval: u64, size: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut after = String::new();
+    loop {
+        let q = format!("query {{ public {{ candles(market: {market}, interval: {interval}, first: {size}{after}) {{ edges {{ cursor node {{ {CANDLE_FIELDS} }} }} pageInfo {{ hasNextPage hasPreviousPage endCursor }} }} }} }}");
+        let data = answer(&w.chain, None, &q);
+        let list = &data["public"]["candles"];
+        let edges = list["edges"].as_array().unwrap();
+        assert!(edges.len() <= size.min(100));
+        assert_eq!(list["pageInfo"]["hasPreviousPage"], json!(!after.is_empty()));
+        out.extend(edges.iter().map(|e| e["node"].clone()));
+        if list["pageInfo"]["hasNextPage"] != json!(true) {
+            break;
+        }
+        assert_eq!(edges.len(), size.min(100), "a page before the last is full");
+        assert_eq!(list["pageInfo"]["endCursor"], edges.last().unwrap()["cursor"]);
+        after = format!(", after: \"{}\"", list["pageInfo"]["endCursor"].as_str().unwrap());
+    }
+    out
+}
+
+/// Amendment 11: the candles of a market, by the blocks' times. The last
+/// second of a day and the first of the next; trades of one block in
+/// order; equal prices; a quiet gap; a take that does not trade; pages;
+/// a wrong interval; `trades` and `history` as before.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn candles_by_the_blocks_time(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 2);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let [t0, t1] = [w.tokens[0], w.tokens[1]];
+    w.create(alice, t0, t1, 1_000_000_000, 100_000_000_000).unwrap();
+    w.events();
+    // Nothing traded: no candle at any interval.
+    w.audit_candles("a market without a trade");
+    for interval in model::CANDLE_INTERVALS {
+        assert!(candles_read(&w, 1, interval, 100).is_empty());
+    }
+
+    // THE LAST SECOND OF A DAY, then THE FIRST OF THE NEXT (a trade exactly
+    // at the boundary of every interval): two candles at each interval.
+    let last = w.block_at_next(86400, 86399);
+    let a = w.take(bob, 1, 0, 1_000, None, false).unwrap();
+    // (A block is started after every action: the next is a second later.)
+    let day = w.now();
+    assert_eq!((day, day % 86400), (last + 1, 0));
+    w.chain.set_auto_block_start(false);
+    let b = w.take(bob, 1, 0, 2_000, None, false).unwrap();
+    // A second trade in the same block: the same candle, in emission order.
+    let c = w.take(bob, 1, 1, 500, None, false).unwrap();
+    assert_eq!(w.now(), day);
+    w.chain.set_auto_block_start(true);
+    w.events();
+    w.audit_candles("the day's boundary");
+    for interval in model::CANDLE_INTERVALS {
+        let got = candles_read(&w, 1, interval, 100);
+        assert_eq!(got.len(), 2, "{interval}");
+        // Newest first. The first trade of an interval is its open, high, low and close.
+        assert_eq!(got[1], json!({ "start": last + 1 - interval, "openQuote": a.quote, "openBase": a.base, "highQuote": a.quote, "highBase": a.base, "lowQuote": a.quote, "lowBase": a.base,
+            "closeQuote": a.quote, "closeBase": a.base, "volumeBase": a.base, "volumeQuote": a.quote, "trades": 1 }), "{interval}");
+        // The second block's two trades: whichever is dearer is the high, the other the low.
+        let dearer = model::price_cmp((c.quote, c.base), (b.quote, b.base));
+        assert_ne!(dearer, std::cmp::Ordering::Equal);
+        let (high, low) = if dearer == std::cmp::Ordering::Greater { (c, b) } else { (b, c) };
+        assert_eq!(got[0], json!({ "start": day, "openQuote": b.quote, "openBase": b.base, "highQuote": high.quote, "highBase": high.base, "lowQuote": low.quote, "lowBase": low.base,
+            "closeQuote": c.quote, "closeBase": c.base, "volumeBase": b.base + c.base, "volumeQuote": b.quote + c.quote, "trades": 2 }), "{interval}");
+    }
+
+    // EQUAL PRICES: the earlier trade keeps high and low. An ask level at
+    // (801, -3) = 100.125; a buy brings the pool to it; then, in a new
+    // hour, two buys from the level alone at exactly its price.
+    w.place(alice, 1, 1, (801, -3), 3_000_000).unwrap();
+    w.take(bob, 1, 0, 3_000_000, Some((801, -3)), false).unwrap();
+    w.events();
+    let hour = w.block_at_next(3600, 0);
+    w.chain.set_auto_block_start(false);
+    let first = w.take(bob, 1, 0, 200_000, None, false).unwrap();
+    let second = w.take(bob, 1, 0, 400_000, None, false).unwrap();
+    w.chain.set_auto_block_start(true);
+    assert_eq!((first.quote, first.base, second.quote, second.base), (20_025_000, 200_000, 40_050_000, 400_000));
+    w.events();
+    w.audit_candles("equal prices");
+    for interval in [60, 300, 3600] {
+        assert_eq!(candles_read(&w, 1, interval, 1)[0], json!({ "start": hour, "openQuote": 20_025_000, "openBase": 200_000, "highQuote": 20_025_000, "highBase": 200_000,
+            "lowQuote": 20_025_000, "lowBase": 200_000, "closeQuote": 40_050_000, "closeBase": 400_000, "volumeBase": 600_000, "volumeQuote": 60_075_000, "trades": 2 }), "{interval}");
+    }
+    // In the day's candle (dearer than everything before it) the first of the two set the high.
+    let of_day = candles_read(&w, 1, 86400, 1)[0].clone();
+    assert_eq!((&of_day["highQuote"], &of_day["highBase"], &of_day["start"]), (&json!(20_025_000), &json!(200_000), &json!(day)));
+
+    // A QUIET GAP of more than two hours: no candle for the time without a trade.
+    let before: Vec<usize> = model::CANDLE_INTERVALS.iter().map(|i| candles_read(&w, 1, *i, 100).len()).collect();
+    let later = w.block_at_next(3600, 2 * 3600 + 125);
+    w.take(bob, 1, 1, 100_000, None, false).unwrap();
+    w.events();
+    w.audit_candles("a quiet gap");
+    for (i, interval) in model::CANDLE_INTERVALS.iter().enumerate() {
+        let got = candles_read(&w, 1, *interval, 100);
+        let same_day = later / 86400 == hour / 86400;
+        assert_eq!(got.len(), before[i] + if *interval == 86400 && same_day { 0 } else { 1 }, "{interval}");
+        assert_eq!(got[0]["start"], json!(later - later % interval));
+    }
+    assert_eq!(candles_read(&w, 1, 3600, 100)[1]["start"], json!(hour), "the hours between have no candle");
+
+    // A TAKE THAT DOES NOT TRADE (it only rests an order), and a refused
+    // one, in a minute of their own: no candle.
+    let minute = w.block_at_next(60, 0);
+    let rested = w.take(bob, 1, 0, 50_000, Some(near(1_000_000_000, 100_000_000_000, -30)), true).unwrap();
+    assert!(rested.base == 0 && rested.order != 0);
+    assert!(w.take(bob, 1, 0, 0, None, false).is_err());
+    w.events();
+    w.audit_candles("a take that did not trade");
+    assert_ne!(candles_read(&w, 1, 60, 1)[0]["start"], json!(minute));
+
+    // PAGES: every size reads the same series; the cursors are followed.
+    for interval in model::CANDLE_INTERVALS {
+        let want: Vec<Value> = w.candles.of(1, interval).iter().map(|(start, c)| candle_json(*start, c)).collect();
+        for size in [1usize, 2, 3, 100, 1000] {
+            assert_eq!(candles_read(&w, 1, interval, size), want, "{interval} by {size}");
+        }
+    }
+    assert_eq!(answer(&w.chain, None, "query { public { candles(market: 1, interval: 60, first: 0) { nodes { start } pageInfo { hasNextPage } } } }")["public"]["candles"]["nodes"], json!([]));
+    let reply = ask(&w.chain, None, "query { public { candles(market: 1, interval: 60, after: \"zz\") { nodes { start } } } }");
+    assert!(reply["errors"][0]["message"].as_str().unwrap().contains("not a cursor"), "{reply}");
+    // A WRONG INTERVAL is an error: `bad interval`.
+    for interval in [0u32, 1, 59, 61, 600, 3601, 604800, u32::MAX] {
+        let reply = ask(&w.chain, None, &format!("query {{ public {{ candles(market: 1, interval: {interval}) {{ nodes {{ start }} }} }} }}"));
+        assert_eq!(reply["errors"][0]["message"], json!("bad interval"), "{reply}");
+    }
+    // A market that does not exist: an empty page.
+    assert_eq!(answer(&w.chain, None, "query { public { candles(market: 9, interval: 300) { nodes { start } pageInfo { hasNextPage } } } }"), json!({"public": {"candles": {"nodes": [], "pageInfo": {"hasNextPage": false}}}}));
+    // The same for everybody.
+    let q = format!("query {{ public {{ candles(market: 1, interval: 3600, first: 2) {{ nodes {{ {CANDLE_FIELDS} }} }} }} }}");
+    assert_eq!(ask(&w.chain, None, &q), ask(&w.chain, Some(alice), &q));
+    // GraphQL text through the node's `http`: the same data as pql.
+    if w.chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]) {
+        let reply = w.chain.post_auth(TRADE, "/graphql", HttpBody::graphql(&q), "").unwrap();
+        assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+        let as_text: Value = serde_json::from_str(&String::from_utf8_lossy(&reply.body)).unwrap();
+        assert_eq!(as_text, ask_as(&w.chain, "", &q), "{q}");
+        let reply = w.chain.post_auth(TRADE, "/graphql", HttpBody::graphql("query { public { candles(market: 1, interval: 7) { nodes { start } } } }"), "").unwrap();
+        assert!(String::from_utf8_lossy(&reply.body).contains("bad interval"), "{}", String::from_utf8_lossy(&reply.body));
+        println!("GraphQL text through http: candles checked");
+    } else {
+        println!("GraphQL text through http: candles NOT checked (this chain's http has no compiler)");
+    }
+    // `trades` and `history` are what they were.
+    w.audit_lists("the candles");
+    w.audit("the candles");
+    Ok(())
+}
+
+/// Amendment 11: prices are compared exactly. A pool of 2^61 a side and
+/// takes of about 2^60: prices that differ by a part in 10^18, which
+/// doubles cannot tell apart; and volumes that pass a u64 and hold at
+/// its maximum.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn candles_compare_prices_exactly(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = World::new(chain, 2, 2, 1 << 62);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let [t0, t1] = [w.tokens[0], w.tokens[1]];
+    for t in [t0, t1] {
+        w.deposit(alice, t, 1 << 61).unwrap();
+    }
+    w.deposit(bob, t0, 1 << 58).unwrap();
+    w.deposit(bob, t1, (1 << 61) + (1 << 58)).unwrap();
+    w.create(alice, t0, t1, 1 << 61, 1 << 61).unwrap();
+    w.events();
+    w.block_at_next(86400, 10);
+    let mut pairs: Vec<(u64, u64)> = Vec::new();
+    for round in 0..9u64 {
+        // A buy and the sell that brings the pool back, a little more each round.
+        let bought = w.take(bob, 1, 0, (1 << 60) + round, None, false).unwrap();
+        pairs.push((bought.quote, bought.base));
+        let sold = w.take(bob, 1, 1, bought.base, None, false).unwrap();
+        pairs.push((sold.quote, sold.base));
+        w.events();
+        w.audit_candles(&format!("round {round}"));
+    }
+    // The day's candle, from the pairs directly: the first of the dearest, the first of the cheapest.
+    let (mut high, mut low) = (pairs[0], pairs[0]);
+    let mut doubles_fail = 0;
+    for p in &pairs[1..] {
+        let (q, b, hq, hb, lq, lb) = (p.0 as u128, p.1 as u128, high.0 as u128, high.1 as u128, low.0 as u128, low.1 as u128);
+        let as_double = |v: (u64, u64)| v.0 as f64 / v.1 as f64;
+        if q * hb > hq * b {
+            doubles_fail += (as_double(*p) <= as_double(high)) as u32;
+            high = *p;
+        }
+        if q * lb < lq * b {
+            doubles_fail += (as_double(*p) >= as_double(low)) as u32;
+            low = *p;
+        }
+    }
+    assert!(doubles_fail >= 2, "the test has no new high or low that doubles would miss ({doubles_fail}): {pairs:?}");
+    let got = candles_read(&w, 1, 86400, 1)[0].clone();
+    assert_eq!((&got["highQuote"], &got["highBase"], &got["lowQuote"], &got["lowBase"]), (&json!(high.0), &json!(high.1), &json!(low.0), &json!(low.1)));
+    assert_ne!((high, low), (pairs[0], pairs[1]), "a later trade set the high or the low");
+    // 18 trades of 2^60 base and about 2^61 quote: both sums pass a u64 and hold.
+    assert_eq!((&got["volumeBase"], &got["volumeQuote"], &got["trades"]), (&json!(u64::MAX), &json!(u64::MAX), &json!(18)));
+    println!("new highs and lows that doubles would have missed: {doubles_fail}");
+    w.audit_lists("the large trades");
+    Ok(())
+}
+
+/// The index service's fold of a trade into a candle, on prices one part
+/// in 2^126 apart (as doubles all three are 1.0), on equal prices, and
+/// at the maxima of the sums and of the count.
+#[test]
+fn a_candle_folds_exactly() {
+    use crate::index::{candle_fold, candle_of, CANDLE_VALUE};
+    let at = |c: &[u8], i: usize| u64::from_le_bytes(c[i * 8..i * 8 + 8].try_into().unwrap());
+    let big = 1u64 << 63;
+    let mut c = [0u8; CANDLE_VALUE];
+    candle_of(&mut c, big, big); // exactly 1
+    candle_fold(&mut c, big, big - 1); // 1 + 1/(2^63 - 1): a new high
+    candle_fold(&mut c, big + 1, big); // 1 + 1/2^63: between the two
+    candle_fold(&mut c, big - 1, big); // below 1: a new low
+    candle_fold(&mut c, big - 2, big - 1); // 1 - 1/(2^63 - 1): lower still
+    candle_fold(&mut c, 2 * (big - 2) / 2, big - 1); // equal to the low: the earlier keeps it
+    candle_fold(&mut c, 7, 7); // 1 again: neither
+    assert_eq!((big as f64 / (big - 1) as f64, (big + 1) as f64 / big as f64, (big - 2) as f64 / (big - 1) as f64), (1.0, 1.0, 1.0));
+    assert_eq!([at(&c, 0), at(&c, 1)], [big, big], "open");
+    assert_eq!([at(&c, 2), at(&c, 3)], [big, big - 1], "high");
+    assert_eq!([at(&c, 4), at(&c, 5)], [big - 2, big - 1], "low");
+    assert_eq!([at(&c, 6), at(&c, 7)], [7, 7], "close");
+    assert_eq!((at(&c, 8), at(&c, 9)), (u64::MAX, u64::MAX), "the volumes hold at the maximum");
+    assert_eq!(u32::from_le_bytes(c[80..84].try_into().unwrap()), 7);
+    // Equal prices in other terms: 1/2 and 2/4 and 3/6.
+    candle_of(&mut c, 1, 2);
+    candle_fold(&mut c, 2, 4);
+    candle_fold(&mut c, 3, 6);
+    assert_eq!([at(&c, 2), at(&c, 3), at(&c, 4), at(&c, 5), at(&c, 6), at(&c, 7), at(&c, 8), at(&c, 9)], [1, 2, 1, 2, 3, 6, 12, 6]);
+    // The count holds at its maximum.
+    c[80..84].copy_from_slice(&(u32::MAX - 1).to_le_bytes());
+    candle_fold(&mut c, 1, 2);
+    candle_fold(&mut c, 1, 2);
+    assert_eq!(c[80..84], u32::MAX.to_le_bytes());
+    // The seconds of a block's time, and the starts.
+    assert_eq!(crate::index::seconds(1_799_999_999_999_999), 1_799_999_999);
+    assert_eq!(crate::index::seconds(86_400_000_000), 86_400);
 }

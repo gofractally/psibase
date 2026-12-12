@@ -2,14 +2,14 @@
 //!
 //! Two roots, so that a request is wholly one or the other:
 //!
-//! - `public { markets market levels trades }`: the same answer for every
+//! - `public { markets market levels trades candles }`: the same answer for every
 //!   caller. Nothing under it reads who is asking, so one answer per
 //!   block can be cached for everybody.
 //! - `me(user) { balances orders poolShares history }`: answered only
 //!   when the request's user is `user`; anything else is the field's
 //!   error.
 //!
-//! `trades` and `history` are read from the index service's tables
+//! `trades`, `candles` and `history` are read from the index service's tables
 //! (`trade+2`, `trade::index`): no SQL, no text.
 //!
 //! Served as pql (`POST /pql`, `GET /pql-schema`); GraphQL text POSTed to
@@ -105,6 +105,26 @@ mod service {
         pub fee: u64,
         pub pool_base: u64,
         pub legs: u32,
+    }
+
+    /// A candle of a market (Amendment 11, C1): the trades of the blocks
+    /// whose time, in whole seconds, is in `start .. start + interval`.
+    /// Open, high, low and close are each the `(quote, base)` of the
+    /// trade that set it: the price is `quote / base`.
+    #[derive(psio::GraphqlObject)]
+    pub struct Candle {
+        pub start: u32,
+        pub open_quote: u64,
+        pub open_base: u64,
+        pub high_quote: u64,
+        pub high_base: u64,
+        pub low_quote: u64,
+        pub low_base: u64,
+        pub close_quote: u64,
+        pub close_base: u64,
+        pub volume_base: u64,
+        pub volume_quote: u64,
+        pub trades: u32,
     }
 
     /// An `activity` record, as the index service keeps it.
@@ -265,6 +285,35 @@ mod service {
             prefix.bytes[..len].copy_from_slice(&k[..len]);
             page(&index_db(), &prefix, 8, first, &after, |_, row: &[u8; 37]| {
                 Some(Trade { market, side: row[0], base: u64_at(row, 1), quote: u64_at(row, 9), fee: u64_at(row, 17), pool_base: u64_at(row, 25), legs: u32::from_le_bytes(row[33..37].try_into().unwrap()) })
+            })
+        }
+
+        /// A market's candles of one interval (60, 300, 3600 or 86400
+        /// seconds), newest first: what the index service folded the
+        /// `traded` records into. A time with no trade has no candle. A
+        /// block behind the rest at most.
+        fn candles(&self, market: u32, interval: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Candle>> {
+            let Some(which) = trade::index::INTERVALS.iter().position(|i| *i == interval) else {
+                return Err("bad interval".into());
+            };
+            let (k, len) = trade::index::candle_key(market, which as u8, None);
+            let mut prefix = Key { bytes: [0u8; 32], len };
+            prefix.bytes[..len].copy_from_slice(&k[..len]);
+            page(&index_db(), &prefix, 4, first, &after, |tail, row: &[u8; 84]| {
+                Some(Candle {
+                    start: !u32::from_be_bytes(tail.try_into().ok()?),
+                    open_quote: u64_at(row, 0),
+                    open_base: u64_at(row, 8),
+                    high_quote: u64_at(row, 16),
+                    high_base: u64_at(row, 24),
+                    low_quote: u64_at(row, 32),
+                    low_base: u64_at(row, 40),
+                    close_quote: u64_at(row, 48),
+                    close_base: u64_at(row, 56),
+                    volume_base: u64_at(row, 64),
+                    volume_quote: u64_at(row, 72),
+                    trades: u32::from_le_bytes(row[80..84].try_into().unwrap()),
+                })
             })
         }
     }

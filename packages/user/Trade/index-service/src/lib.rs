@@ -5,7 +5,9 @@
 //! and `history` are answered from (`trade::index`): one row for an
 //! action's entry in its account's history, one more for a take that
 //! traded. Each is one write under a key made of the request's own block
-//! and number: nothing is read.
+//! and number. A take that traded is also folded into its market's four
+//! candles (Amendment 11): one read (the market's newest candles) and
+//! five writes, with the block's time the node gives with the request.
 //!
 //! An ordinary service with no flag. On an index thread its standard
 //! database is that thread's `events` database.
@@ -15,8 +17,9 @@
 mod service {
     use psibase::*;
     use trade::index::*;
+    use trade::store::Key;
 
-    const OPEN_WRITE: [u8; trade::store::OPEN_ACTION] = trade::store::open_action(SERVICE.value, KvMode::Write);
+    const OPEN_READ_WRITE: [u8; trade::store::OPEN_ACTION] = trade::store::open_action(SERVICE.value, KvMode::ReadWrite);
 
     /// An index request made to this service.
     #[action]
@@ -33,7 +36,7 @@ mod service {
         let seq = inverted(blockNum, eventNum);
         let account = u64::from_le_bytes(v[0..8].try_into().unwrap());
         let market = u32::from_le_bytes(v[8..12].try_into().unwrap());
-        let db = trade::store::Db::open_own(&OPEN_WRITE);
+        let db = trade::store::Db::open_own(&OPEN_READ_WRITE);
         // HIST: kind, token, amount, base, quote, fee, order as they lie.
         let (k, len) = hist_key(account, market, Some(seq));
         db.put_raw(&k[..len], &v[12..12 + HIST_VALUE]);
@@ -45,6 +48,27 @@ mod service {
             t[25..37].copy_from_slice(&v[58..70]);
             let (k, len) = trades_key(market, Some(seq));
             db.put_raw(&k[..len], &t);
+            // CANDLES: the trade's (quote, base) into each interval's
+            // candle of this block's time.
+            let (base, quote) = (u64::from_le_bytes(v[25..33].try_into().unwrap()), u64::from_le_bytes(v[33..41].try_into().unwrap()));
+            let now = seconds(blockTime.ticks());
+            let mut key = Key { bytes: [0u8; 32], len: 5 };
+            key.bytes[..5].copy_from_slice(&newest_key(market));
+            let mut newest = [0u8; NEWEST_VALUE];
+            let known = db.get(&key, &mut newest);
+            for (i, interval) in INTERVALS.iter().enumerate() {
+                let part = &mut newest[i * NEWEST_PART..(i + 1) * NEWEST_PART];
+                let start = now - now % interval;
+                if known && part[0..4] == start.to_le_bytes() {
+                    candle_fold(&mut part[4..], quote, base);
+                } else {
+                    part[0..4].copy_from_slice(&start.to_le_bytes());
+                    candle_of(&mut part[4..], quote, base);
+                }
+                let (k, len) = candle_key(market, i as u8, Some(start));
+                db.put_raw(&k[..len], &part[4..]);
+            }
+            db.put_raw(key.as_slice(), &newest);
         }
     }
 }

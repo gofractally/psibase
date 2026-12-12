@@ -870,3 +870,62 @@ impl Model {
         sum
     }
 }
+
+/// CANDLES (Amendment 11, C1), from the text: every trade `(quote, base)`
+/// of a market at a block time, folded into the candle of each interval.
+/// Kept the plain way: a map, and the prices compared as wide products.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Candle {
+    pub open: (u64, u64),
+    pub high: (u64, u64),
+    pub low: (u64, u64),
+    pub close: (u64, u64),
+    pub volume_base: u64,
+    pub volume_quote: u64,
+    pub trades: u32,
+}
+
+pub const CANDLE_INTERVALS: [u64; 4] = [60, 300, 3600, 86400];
+
+/// `a` against `b` as prices `quote / base`.
+pub fn price_cmp(a: (u64, u64), b: (u64, u64)) -> Ordering {
+    Big::of(a.0 as u128).mul(Big::of(b.1 as u128)).cmp(&Big::of(b.0 as u128).mul(Big::of(a.1 as u128)))
+}
+
+#[derive(Default)]
+pub struct Candles {
+    /// (market, interval, start) to the candle.
+    pub rows: BTreeMap<(u32, u64, u64), Candle>,
+}
+
+impl Candles {
+    /// A trade of `market` in a block of time `seconds`.
+    pub fn trade(&mut self, market: u32, seconds: u64, quote: u64, base: u64) {
+        let t = (quote, base);
+        for interval in CANDLE_INTERVALS {
+            let start = seconds / interval * interval;
+            match self.rows.get_mut(&(market, interval, start)) {
+                None => {
+                    self.rows.insert((market, interval, start), Candle { open: t, high: t, low: t, close: t, volume_base: base, volume_quote: quote, trades: 1 });
+                }
+                Some(c) => {
+                    if price_cmp(t, c.high) == Ordering::Greater {
+                        c.high = t;
+                    }
+                    if price_cmp(t, c.low) == Ordering::Less {
+                        c.low = t;
+                    }
+                    c.close = t;
+                    c.volume_base = c.volume_base.checked_add(base).unwrap_or(u64::MAX);
+                    c.volume_quote = c.volume_quote.checked_add(quote).unwrap_or(u64::MAX);
+                    c.trades = c.trades.checked_add(1).unwrap_or(u32::MAX);
+                }
+            }
+        }
+    }
+
+    /// A market's candles of an interval, newest first.
+    pub fn of(&self, market: u32, interval: u64) -> Vec<(u64, Candle)> {
+        self.rows.range((market, interval, 0)..=(market, interval, u64::MAX)).rev().map(|((_, _, start), c)| (*start, *c)).collect()
+    }
+}

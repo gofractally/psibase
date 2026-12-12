@@ -23,6 +23,21 @@
 //! |-------|------------------------------------------|-----------------------------------------------|
 //! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64 |
 //! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32 |
+//! | CANDLE| market u32, interval u8, !start u32      | a candle: 84 bytes (below)                    |
+//! | NEWEST| market u32                               | the newest candle of each interval: 4 x (start u32, candle) |
+//!
+//! CANDLES (Amendment 11). The request is not changed: the node gives the
+//! index service the block's time with every request (`blockTime`, the
+//! last argument of `index`). For a take that traded the index service
+//! folds the trade into one CANDLE row for each of the four intervals
+//! (`interval u8` is the interval's place in [`INTERVALS`]; `start` is the
+//! block's time in whole seconds rounded down to the interval; newest
+//! first). A candle: `openQuote, openBase, highQuote, highBase, lowQuote,
+//! lowBase, closeQuote, closeBase, volumeBase, volumeQuote` (u64 each)
+//! and `trades u32`, little-endian. NEWEST holds a copy of the four
+//! candles a market's last trade wrote, so a trade costs one read and
+//! five writes instead of four reads and four writes. A cursor of
+//! `candles` is the four bytes of `!start`.
 //!
 //! `seq` is the request's block number and its number in the block, which
 //! the node gives the index service: no counter is read or written. A
@@ -38,18 +53,28 @@ pub const SERVICE_KEY: [u8; 8] = SERVICE.value.to_be_bytes();
 /// gas (thread 1 is for the services flagged as unable to fail).
 pub const THREAD: u32 = 2;
 /// The gas an index request states: the most its event may use, which
-/// its sender is billed. Measured (by building with less, `TRADE_INDEX_GAS`,
-/// until the rows are missing): an activity alone uses between 14,000 and
-/// 15,500, a take that traded (two rows) between 20,000 and 22,500; an
-/// event's gas does not depend on its content.
+/// its sender is billed. An event's gas is counted, not timed: one for
+/// each operator the index service runs, 500 a host call, 5,000 a
+/// database call and one a byte; the same event uses the same gas on
+/// every node. Measured by building with other figures (`TRADE_INDEX_GAS`)
+/// and looking for the rows: an activity alone (one row written) uses
+/// between 14,000 and 15,500.
 pub const GAS: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
     None => 20_000,
 };
-/// The same for a take that traded.
+/// The same for a take that traded: seven rows written and one read (its
+/// history entry, its trade, four candles and the market's newest
+/// candles; Amendment 11). The dearest case is a trade folded into four
+/// candles that exist (two comparisons each); new candles cost about
+/// 2,000 less, and sharing the block with other events saves little.
+/// With 57,000 stated every such event fails, with 57,500 every one fits,
+/// alone in its block or eight in one, with new highs and lows, amounts
+/// from 1,000 to 2^57 (`bench_candle_gas`). Stated with a margin of
+/// 6,500 over the 57,500 that fits (11%).
 pub const GAS_TRADED: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
-    None => 28_000,
+    None => 64_000,
 };
 
 const fn parse(text: &str) -> u64 {
@@ -129,4 +154,83 @@ pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 13], usize) {
         }
         None => (k, 5),
     }
+}
+
+pub const CANDLE: u8 = 2;
+pub const NEWEST: u8 = 3;
+
+/// The intervals of the candles, in seconds (Amendment 11, C1).
+pub const INTERVALS: [u32; 4] = [60, 300, 3600, 86400];
+pub const CANDLE_VALUE: usize = 84;
+/// One interval's part of a NEWEST row: `start u32`, then the candle.
+pub const NEWEST_PART: usize = 4 + CANDLE_VALUE;
+pub const NEWEST_VALUE: usize = 4 * NEWEST_PART;
+
+/// The key of a CANDLE row; `start` absent: the prefix of an interval's series.
+pub fn candle_key(market: u32, interval: u8, start: Option<u32>) -> ([u8; 10], usize) {
+    let mut k = [0u8; 10];
+    k[0] = CANDLE;
+    k[1..5].copy_from_slice(&market.to_be_bytes());
+    k[5] = interval;
+    match start {
+        Some(start) => {
+            k[6..10].copy_from_slice(&(!start).to_be_bytes());
+            (k, 10)
+        }
+        None => (k, 6),
+    }
+}
+
+pub fn newest_key(market: u32) -> [u8; 5] {
+    let mut k = [0u8; 5];
+    k[0] = NEWEST;
+    k[1..5].copy_from_slice(&market.to_be_bytes());
+    k
+}
+
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]])
+}
+
+/// A candle whose only trade is `(quote, base)`.
+pub fn candle_of(c: &mut [u8], quote: u64, base: u64) {
+    let (q, b) = (quote.to_le_bytes(), base.to_le_bytes());
+    for i in 0..4 {
+        c[i * 16..i * 16 + 8].copy_from_slice(&q);
+        c[i * 16 + 8..i * 16 + 16].copy_from_slice(&b);
+    }
+    c[64..72].copy_from_slice(&b);
+    c[72..80].copy_from_slice(&q);
+    c[80..84].copy_from_slice(&1u32.to_le_bytes());
+}
+
+/// Folds a later trade `(quote, base)` into a candle. A price is
+/// `quote / base`; two are compared by cross-multiplication, exact in 128
+/// bits (both factors are below 2^64). On equal prices the earlier trade
+/// keeps high and low. The volumes and the count hold at their maximum.
+pub fn candle_fold(c: &mut [u8], quote: u64, base: u64) {
+    let (q, b) = (quote.to_le_bytes(), base.to_le_bytes());
+    let ours = |their_quote: u64, their_base: u64| (quote as u128 * their_base as u128, their_quote as u128 * base as u128);
+    let (new, high) = ours(u64_at(c, 16), u64_at(c, 24));
+    if new > high {
+        c[16..24].copy_from_slice(&q);
+        c[24..32].copy_from_slice(&b);
+    }
+    let (new, low) = ours(u64_at(c, 32), u64_at(c, 40));
+    if new < low {
+        c[32..40].copy_from_slice(&q);
+        c[40..48].copy_from_slice(&b);
+    }
+    c[48..56].copy_from_slice(&q);
+    c[56..64].copy_from_slice(&b);
+    let (volume_base, volume_quote) = (u64_at(c, 64).saturating_add(base), u64_at(c, 72).saturating_add(quote));
+    c[64..72].copy_from_slice(&volume_base.to_le_bytes());
+    c[72..80].copy_from_slice(&volume_quote.to_le_bytes());
+    let trades = u32::from_le_bytes([c[80], c[81], c[82], c[83]]).saturating_add(1);
+    c[80..84].copy_from_slice(&trades.to_le_bytes());
+}
+
+/// A block's time in whole seconds (the candles' clock).
+pub fn seconds(ticks: i64) -> u32 {
+    ticks.div_euclid(1_000_000) as u32
 }
