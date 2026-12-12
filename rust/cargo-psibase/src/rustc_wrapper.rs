@@ -128,7 +128,7 @@ pub fn package_identity(workspace_root: &Path, manifest_dir: &Path, source: Opti
 /// cargo names it), then a line for each package,
 /// `<identity><tab><directory of the manifest, resolved>`. The file is
 /// named by its content, so two builds that share a target directory do
-/// not write over each other. Returns the file.
+/// not write over each other. Returns the file, by an absolute path.
 pub fn write_package_table(
     directory: &Path,
     workspace_root: &Path,
@@ -148,6 +148,9 @@ pub fn write_package_table(
         .map(|byte| format!("{byte:02x}"))
         .collect();
     std::fs::create_dir_all(directory)?;
+    // The wrapper is started in another directory (the crate's): the
+    // file's path must not be relative to this one.
+    let directory = &directory.canonicalize()?;
     let file = directory.join(format!("psibase-packages-{digest}.tsv"));
     if !file.exists() {
         let partial = directory.join(format!("psibase-packages-{digest}.{}.tmp", std::process::id()));
@@ -487,6 +490,12 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
         let Some(table) = &crate_env.packages else {
             return Rewrite::Failed(format!("{PACKAGES} is not set: no table of packages"));
         };
+        if !table.is_file() {
+            return Rewrite::Failed(format!(
+                "the table of packages {} cannot be read",
+                table.display()
+            ));
+        }
         match find_in_table(table, manifest_dir) {
             Some((root, identity)) => (Some(root), identity),
             None => {
@@ -1122,6 +1131,29 @@ mod tests {
             value_of(rewrite(&lib_args("psibase", "1111111111111111", &[]), &env))
         };
         assert_eq!(key(&home), key(Path::new("/another/home")));
+    }
+
+    #[test]
+    fn the_table_is_found_from_any_directory() {
+        // `--target-dir` may be relative; the wrapper runs in the
+        // directory of the crate it compiles.
+        let here = tempfile::tempdir_in(".").unwrap();
+        let relative = Path::new(here.path().file_name().unwrap()).join("target");
+        assert!(relative.is_relative());
+        let table = write_package_table(&relative, Path::new("/w"), &[]).unwrap();
+        assert!(table.is_absolute(), "{}", table.display());
+        assert!(table.is_file());
+        // A table that is not there is said to be that, not an unknown
+        // package.
+        let (root, dir) = tree("rust/psibase");
+        let env = CrateEnv {
+            packages: Some(PathBuf::from("no/such/table.tsv")),
+            ..crate_env(root.path(), &dir, "psibase", "0.29.0")
+        };
+        match rewrite(&lib_args("psibase", "1111111111111111", &[]), &env) {
+            Rewrite::Failed(why) => assert!(why.contains("cannot be read"), "{why}"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
