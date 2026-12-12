@@ -149,9 +149,12 @@ pub fn candidate_key_digest(account: AccountNumber, claim: &Claim) -> crate::Che
 /// network activity. If we assume a max sustained block rate of 4 per sec, then this still allows 3 days.
 ///
 /// A transaction will be rejected if:
-/// * It is expired.
-/// * It arrives earlier than (expired - maxTrxLifetime). maxTrxLifetime
-///   is defined in Transact.cpp and may be changed in the future.
+/// * It is not sequenced and it is expired, or expires further ahead than
+///   Transact allows.
+/// * It is sequenced (`SEQUENCED_FLAG`) and its sequence, carried in
+///   `expiration`, is not above the last one its account used, or is too
+///   far ahead of the block's time, or its reference block is too old
+///   (gofractally/psibase#2512).
 /// * It references a block that isn't on the current fork, or a block which
 ///   is too old. For best results, use the most-recent irreversible block which
 ///   meets the criteria.
@@ -182,7 +185,12 @@ pub struct Tapos {
 
 impl Tapos {
     pub const DO_NOT_BROADCAST_FLAG: u16 = 1 << 0;
-    pub const VALID_FLAGS: u16 = 0x0001;
+    /// The transaction is sequenced (gofractally/psibase#2512): its
+    /// `expiration` is not a time but a sequence number of the account that
+    /// sends its first action. No code may read `expiration` without
+    /// looking at this flag.
+    pub const SEQUENCED_FLAG: u16 = 1 << 1;
+    pub const VALID_FLAGS: u16 = 0x0003;
 }
 
 #[derive(
