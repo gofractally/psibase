@@ -146,10 +146,24 @@ so the body is only:
 After either, the transaction may still be applied. There is no lookup by
 id. A caller that must know **pushes the same bytes again**: while the
 transaction is in a block that is not yet final it is answered from the
-record (`block`: ok, with that block); if it is still queued the caller
-joins the wait; once it is final and forgotten the trial refuses it as a
-duplicate (`trial_failed`, the error says it is already in the chain); and
-past its expiration it is `expired`.
+record (`block`: ok, with that block), on a node that has the record; if it
+is still queued the caller joins the wait; once it is final and forgotten
+the trial refuses it as a duplicate (`trial_failed`, the error says it is
+already in the chain); and past its expiration it is `expired`.
+
+**Which node has the record** (gofractally/psibase#2511). The record of an
+application is made on a node where somebody waited for the transaction
+when it was applied, and nowhere else: not on a producer that had the
+transaction from another producer, and not where its only caller asked for
+`speculative` and was answered. A push to a node that has no record of a
+transaction that is in its chain is refused as a duplicate, at once,
+whether the block is final or not: `trial_failed`, level `speculative`,
+and the error ends in `duplicate transaction`, in the words of a refused
+trial. Where the node still had the transaction queued no trial is run for
+that answer, and it has no `head` and no `trace`. A push that arrives after
+the transaction was applied and before its block is published is told the
+same when that block is published. No push is held for a transaction that
+its node can know is in the chain.
 
 ### What is NOT an outcome
 

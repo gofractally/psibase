@@ -303,6 +303,21 @@ namespace SystemService
    using HeldTotalsTable = psibase::Table<HeldTotalsRecord, psibase::SingletonKey{}>;
    PSIO_REFLECT_TYPENAME(HeldTotalsTable)
 
+   // A transaction somebody began to wait for when this node had it already
+   // (gofractally/psibase#2511). Whoever waited when it was applied is
+   // answered from the record of that (TxSuccessTable); nobody waiting, no
+   // record is made. A push that joins afterwards cannot always tell: the
+   // transaction may be applied in a block that is not published yet, which
+   // the push does not read. So the transaction is noted here and looked at
+   // once, at the end of the next block (onBlock), which reads it.
+   struct LateWaitRow
+   {
+      psibase::Checksum256 id;
+   };
+   PSIO_REFLECT(LateWaitRow, id)
+   using LateWaitTable = psibase::Table<LateWaitRow, &LateWaitRow::id>;
+   PSIO_REFLECT_TYPENAME(LateWaitTable)
+
    struct JWTKeyRecord
    {
       std::vector<char> key;
@@ -523,7 +538,9 @@ namespace SystemService
                                              PendingVerifyTable,
                                              ReverifySignaturesTable,
                                              SpeculativeTransactionTable,
-                                             TxStatsTable>;
+                                             TxStatsTable,
+                                             // New tables go last.
+                                             LateWaitTable>;
       using WriteOnly               = psibase::WriteOnlyTables<UnappliedTransactionTable,
                                                                ReversibleBlocksTable,
                                                                TxSuccessTable,

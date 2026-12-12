@@ -884,6 +884,46 @@ namespace
       clients.put(*row);
    }
 
+   // What a trial of a transaction that is in the chain is refused with
+   // (Transact's words as the node reports them): a duplicate reads the
+   // same whether a trial found it or a lookup did.
+   constexpr std::string_view duplicateWords =
+       "service 'transact' aborted with message: duplicate transaction";
+
+   // IN THE CHAIN, AND NO RECORD OF IT HERE (gofractally/psibase#2511).
+   // The record of an application (TxSuccessTable) is made only when
+   // somebody waits on this node at that moment (onTrx). A transaction
+   // that came from another producer (recv), or whose only client asked
+   // for `speculative`, is applied with nobody waiting; it stays queued
+   // here until it expires, and is not offered again (next). Whoever
+   // waits for such a transaction waits for an application that is past:
+   // nothing would answer but the expiration. It can never be applied
+   // again in this chain, so the answer is the one a trial of it gives.
+   //
+   // `included` and `success` are read in one state: the published head
+   // (a push) or the block that is ending (onBlock).
+   //
+   // (isIncluded answers by 48 bits of the id: one time in 2^48 this is
+   // said of a transaction that is not in the chain, as in `next`.)
+   template <typename Included, typename Success>
+   bool appliedUnrecorded(const Included&       included,
+                          const Success&        success,
+                          const Checksum256&    id,
+                          psibase::TimePointSec expiration)
+   {
+      return isIncluded(included, expiration, id) && !success.getView(id);
+   }
+
+   // Everyone who waits for the transaction is told that it is in the
+   // chain already, in the words of a trial that was refused for it. No
+   // trial was made: no head and no trace.
+   void sendDuplicate(const psibase::Checksum256& id)
+   {
+      sendReply(id, Answer{.level   = PushLevel::speculative,
+                           .outcome = outcomeTrialFailed,
+                           .error   = duplicateWords});
+   }
+
    // The transaction is applied in a block. Everyone who still waits is
    // told at the level they asked for and no higher: `final` only when
    // `isFinal`.
@@ -1247,6 +1287,41 @@ namespace
       }
    }
 
+   // Run at the end of every block, for the transactions somebody joined
+   // the wait for since the last one (LateWaitTable). This block's state
+   // is read: a transaction that is in the chain by now and has no record
+   // was applied with nobody waiting (appliedUnrecorded), and whoever
+   // waits is told so. Any other is either recorded, and answered from the
+   // record, or not applied yet, and then it is applied with somebody
+   // waiting and recorded. Each is looked at once.
+   //
+   // Sent from onBlock, the reply is held by the node until this block is
+   // published, like every other (PUSH-LEVELS.md, "the hold").
+   void answerLate()
+   {
+      auto                     late = RTransact{}.open<LateWaitTable>();
+      std::vector<Checksum256> ids;
+      // Reading only, no section: empty nearly always
+      for (const auto& row : late.getIndex<0>())
+         ids.push_back(row.id);
+      if (ids.empty())
+         return;
+      PSIBASE_SUBJECTIVE_TX
+      {
+         for (const auto& id : ids)
+            late.erase(id);
+      }
+      auto clients  = RTransact{}.open<TraceClientTable>();
+      auto success  = RTransact::WriteOnly{}.open<TxSuccessTable>();
+      auto included = Transact::Tables{Transact::service}.open<IncludedTrxTable>();
+      for (const auto& id : ids)
+      {
+         if (auto row = clients.get(id);
+             row && appliedUnrecorded(included, success, id, row->expiration))
+            sendDuplicate(id);
+      }
+   }
+
 }  // namespace
 
 void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> trace)
@@ -1333,6 +1408,7 @@ void RTransact::onBlock()
    checkReverify(stat->head->blockId);
 
    answerBlock(*stat->head);
+   answerLate();
    wakeHeld();
 
    if (!isResMonitoring())
@@ -1770,17 +1846,17 @@ namespace
          queued = false;
          if (client)
             addClient(id, trx, *client);
-         auto pending = Session{}.open<PendingTransactionTable>();
-         if (pending.get(id))
-         {
-            result = false;
-            queued = true;
-            continue;
-         }
+         auto pending    = Session{}.open<PendingTransactionTable>();
          auto unverified = RTransact{}.open<UnverifiedTransactionTable>();
-         if (auto row = unverified.get(id))
+         queued          = pending.get(id).has_value();
+         if (queued || unverified.get(id))
          {
+            // This node has it already. If anybody waits now, it is looked
+            // at when the next block ends (answerLate): it may be applied
+            // already where this run cannot read it.
             result = false;
+            if (RTransact{}.open<TraceClientTable>().get(id))
+               Session{}.open<LateWaitTable>().put({id});
             continue;
          }
          auto speculative = speculate ? std::optional{scheduleSpeculative(id, trx)} : std::nullopt;
@@ -1792,6 +1868,20 @@ namespace
          ++stats.unprocessed;
          ++stats.total;
          statsTable.put(stats);
+      }
+      // This node has it, and it is in the chain this run reads with no
+      // record of that here: nothing is left to wait for, and whoever
+      // waits is told now (appliedUnrecorded).
+      if (!result)
+      {
+         auto state = WriteOnly{RTransact::service, KvMode::read};
+         if (appliedUnrecorded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(),
+                               state.open<TxSuccessTable>(), id,
+                               trx.transaction()->tapos().expiration()))
+         {
+            sendDuplicate(id);
+            return false;
+         }
       }
       // No trace: this run made no trial (the transaction is one that is
       // not tried, or its trial was answered to whoever pushed it first).
