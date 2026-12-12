@@ -46,6 +46,22 @@ pub fn start(config: &NodeConfig, options: &LightOptions) -> Result<Arc<Light>, 
         .iter()
         .map(|peer| Provider::of_peer(peer, &names[0]).ok_or(format!("--peer {peer}: light mode asks a provider over plain HTTP (http://host:port)")))
         .collect::<Result<Vec<_>, _>>()?;
+    // ONE NAME. What the window asks is passed to a provider under the
+    // window's own address (serve.rs, "the network's address is this
+    // program's"), and a node answers only to the names it was given. So a
+    // provider named by another name than the window's is refused here,
+    // rather than found out page by page.
+    if let Some(other) = providers.iter().find(|provider| !names.iter().any(|name| name == provider.name())) {
+        return Err(format!(
+            "the provider {} is named {}, and the window would show the network as {}. A node answers only to its own names: give --{} {}, or name the provider by a number (http://127.0.0.1:<port>) if it does answer to {}",
+            other.address,
+            other.name(),
+            names[0],
+            if config.name.is_some() { "name" } else { "host" },
+            other.name(),
+            names[0]
+        ));
+    }
     let light = Light::start(Config { directory: place.join("light"), names: names.clone(), show_unverified: options.show_unverified }, providers, options.chain, Vec::new())?;
     // Bound before anything is said to be served.
     let plain = TcpListener::bind(("127.0.0.1", config.port)).map_err(|e| format!("127.0.0.1:{}: {e}", config.port))?;

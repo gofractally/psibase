@@ -94,6 +94,11 @@ impl Provider {
         Some(Provider { address, network })
     }
 
+    /// The provider's name for the network, without a port.
+    pub fn name(&self) -> &str {
+        self.network.rsplit_once(':').map_or(self.network.as_str(), |(name, _)| name)
+    }
+
     pub fn connect(&self) -> Result<TcpStream, String> {
         use std::net::ToSocketAddrs;
         let mut last = "no address".to_string();
@@ -112,7 +117,12 @@ impl Provider {
         let limit = Some(Duration::from_secs(30));
         stream.set_read_timeout(limit).map_err(|e| e.to_string())?;
         stream.set_write_timeout(limit).map_err(|e| e.to_string())?;
-        let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {app}.{}\r\nAccept: */*\r\nConnection: close\r\n", self.network);
+        // (`X-Forwarded-Proto`: under a name that is not a local one a
+        // node sends a plain request on to its TLS door, which this
+        // program does not use. These are this program's own questions:
+        // every answer is checked by a signature or a hash, whatever it
+        // came over, and no cookie or key of a person's goes with them.)
+        let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {app}.{}\r\nAccept: */*\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n", self.network);
         if let Some(content_type) = content_type {
             head.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len()));
         }
@@ -371,6 +381,8 @@ mod tests {
         assert_eq!(Provider::of_peer("http://127.0.0.1:8391", "psinet.example"), at("127.0.0.1:8391", "psinet.example:8391"));
         assert_eq!(Provider::of_peer("http://node.example/", "psinet.example"), at("node.example:80", "node.example"));
         assert_eq!(Provider::of_peer("node.example:8080", "psinet.example"), at("node.example:8080", "node.example:8080"));
+        assert_eq!(Provider::of_peer("node.example:8080", "psinet.example").unwrap().name(), "node.example");
+        assert_eq!(Provider::of_peer("http://node.example/", "psinet.example").unwrap().name(), "node.example");
         for other in ["https://node.example", "http://", "http://a@b:1", "http://x:notaport", "/tmp/socket"] {
             assert_eq!(Provider::of_peer(other, "psinet.example"), None, "{other}");
         }
