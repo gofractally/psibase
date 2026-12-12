@@ -257,13 +257,22 @@ export class DepthChart extends Chart {
     }
 }
 
-const rangeWords = (percent: number) => (percent === 0 ? "All held" : `±${percent}%`);
+/** The next range out (`by` 1) or in (-1): the presets in turn; from a typed figure, the nearest preset that way. */
+export const rangeStep = (percent: number, by: number): number => {
+    if (percent === 0) return by > 0 ? 0 : 25;
+    const presets = RANGES.filter((r) => r !== 0) as number[];
+    if (by > 0) return presets.find((r) => r > percent + 1e-9) ?? 0;
+    return [...presets].reverse().find((r) => r < percent - 1e-9) ?? presets[0];
+};
 
-/** The depth chart with its window's control. */
+/** The depth chart with its window's control: the presets by − and + (or the wheel over the chart), or any figure typed, 0.05 to 25. */
 export const DepthView = ({ store }: { store: Store }) => {
     const ref = useRef<HTMLCanvasElement>(null);
     const chart = useRef<DepthChart | null>(null);
     const [percent, setPercent] = useState(2);
+    // (What is in the field while it is typed: a figure that is not yet a range leaves the chart as it is.)
+    const [typed, setTyped] = useState("2");
+    const [problem, setProblem] = useState("");
     useEffect(() => {
         const c = new DepthChart(ref.current!, store);
         chart.current = c;
@@ -271,7 +280,35 @@ export const DepthView = ({ store }: { store: Store }) => {
         return () => c.destroy();
     }, [store]);
     useEffect(() => chart.current?.setPercent(percent), [percent]);
-    const step = (by: number) => setPercent((p) => RANGES[Math.max(0, Math.min(RANGES.length - 1, RANGES.indexOf(p as (typeof RANGES)[number]) + by))]);
+    const choose = (next: number) => {
+        setPercent(next);
+        setProblem("");
+        if (next !== 0) setTyped(String(next));
+    };
+    const step = (by: number) => choose(rangeStep(percent, by));
+    const type = (text: string) => {
+        setTyped(text);
+        const value = Number(text);
+        if (text.trim() !== "" && Number.isFinite(value) && value >= 0.05 && value <= 25) {
+            setPercent(value);
+            setProblem("");
+        } else setProblem(text.trim() === "" ? "" : "From 0.05 to 25.");
+    };
+    // The wheel over the chart: wider and closer (the page does not scroll while the pointer is on the chart).
+    useEffect(() => {
+        const canvas = ref.current!;
+        const wheel = (e: WheelEvent) => {
+            if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+            e.preventDefault();
+            setPercent((p) => {
+                const next = rangeStep(p, e.deltaY > 0 ? 1 : -1);
+                if (next !== 0) setTyped(String(next));
+                return next;
+            });
+        };
+        canvas.addEventListener("wheel", wheel, { passive: false });
+        return () => canvas.removeEventListener("wheel", wheel);
+    }, []);
     return (
         <>
             <div className="trade-chart-controls">
@@ -279,17 +316,27 @@ export const DepthView = ({ store }: { store: Store }) => {
                     <i className="buy" /> Buy orders <i className="sell" /> Sell orders <i className="pool" /> Pool
                 </span>
                 <span className="trade-grow" />
+                {problem && (
+                    <span className="trade-warn trade-small" id="depth-problem">
+                        {problem}
+                    </span>
+                )}
                 <button type="button" className="trade-pill" id="depth-wider" aria-label="Show a wider range of prices" onClick={() => step(1)} disabled={percent === 0}>
                     −
                 </button>
-                <select id="depth-range" className="trade-pill" aria-label="Range of prices shown" value={percent} onChange={(e) => setPercent(Number(e.target.value))}>
-                    {RANGES.map((r) => (
-                        <option key={r} value={r}>
-                            {rangeWords(r)}
-                        </option>
+                <label className="trade-depth-typed" htmlFor="depth-range">
+                    ±
+                    <input id="depth-range" inputMode="decimal" autoComplete="off" aria-label="Range of prices shown, in percent around the price" value={percent === 0 ? "" : typed} placeholder={percent === 0 ? "all" : ""} list="depth-presets" onChange={(e) => type(e.target.value)} />%
+                </label>
+                <datalist id="depth-presets">
+                    {RANGES.filter((r) => r !== 0).map((r) => (
+                        <option key={r} value={r} />
                     ))}
-                </select>
-                <button type="button" className="trade-pill" id="depth-closer" aria-label="Show a narrower range of prices" onClick={() => step(-1)} disabled={percent === RANGES[0]}>
+                </datalist>
+                <button type="button" className={`trade-pill${percent === 0 ? " on" : ""}`} id="depth-all" aria-pressed={percent === 0} onClick={() => choose(percent === 0 ? 2 : 0)}>
+                    All held
+                </button>
+                <button type="button" className="trade-pill" id="depth-closer" aria-label="Show a narrower range of prices" onClick={() => step(-1)} disabled={percent !== 0 && percent <= 0.5}>
                     +
                 </button>
             </div>

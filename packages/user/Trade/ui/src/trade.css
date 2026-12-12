@@ -727,3 +727,324 @@ dialog.trade-dialog::backdrop {
     padding: 4px 8px;
     cursor: pointer;
 }
+
+/* ---- the market's view: strip, ladder, charts, ticket ---- */
+.trade-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px 24px;
+    margin-bottom: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.trade-strip-main {
+    min-width: 150px;
+}
+.trade-strip .trade-big {
+    font-size: 26px;
+    line-height: 1.15;
+}
+.trade-up {
+    color: var(--t-buy);
+}
+.trade-down {
+    color: var(--t-sell);
+}
+.trade-desk {
+    display: grid;
+    grid-template-columns: 290px minmax(0, 1fr) 320px;
+    grid-template-areas: "book chart ticket" "book yours ticket";
+    grid-template-rows: auto 1fr;
+    gap: 12px;
+    align-items: start;
+}
+.trade-area-book {
+    grid-area: book;
+    min-width: 0;
+}
+.trade-area-chart {
+    grid-area: chart;
+    min-width: 0;
+}
+.trade-area-ticket {
+    grid-area: ticket;
+    min-width: 0;
+}
+.trade-area-yours {
+    grid-area: yours;
+    min-width: 0;
+}
+@media (max-width: 1100px) {
+    .trade-desk {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-areas: "chart chart" "book ticket" "yours yours";
+        grid-template-rows: auto;
+    }
+}
+@media (max-width: 760px) {
+    /* On a phone the ticket comes first: the invitation to act. */
+    .trade-desk {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "ticket" "chart" "book" "yours";
+    }
+}
+[hidden] {
+    display: none !important;
+}
+.trade-ladder {
+    padding: 8px 6px;
+}
+.trade-row-ladder {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    height: 24px;
+    gap: 6px;
+    font-size: 13px;
+}
+.trade-row-ladder > i {
+    position: absolute;
+    top: 1px;
+    bottom: 1px;
+    right: 0;
+    width: 0;
+    border-radius: 2px;
+    pointer-events: none;
+    opacity: 0.16;
+}
+.trade-row-ladder.trade-bid > i {
+    background: var(--t-buy);
+}
+.trade-row-ladder.trade-ask > i {
+    background: var(--t-sell);
+}
+.trade-row-ladder > span {
+    position: relative;
+}
+.trade-row-ladder .trade-price {
+    text-align: left;
+}
+.trade-total {
+    color: var(--t-muted);
+}
+.trade-ladder-side .trade-row {
+    cursor: pointer;
+}
+.trade-ladder-side .trade-row:hover {
+    background: var(--t-soft);
+}
+.trade-ladder-mid {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 8px 4px;
+    margin: 4px 0;
+    border-top: 1px solid var(--t-border);
+    border-bottom: 1px solid var(--t-border);
+    font-variant-numeric: tabular-nums;
+}
+.trade-ladder-mid strong {
+    font-size: 18px;
+}
+.trade-ladder-mid span {
+    color: var(--t-muted);
+    font-size: 12px;
+}
+.trade-ladder-mid span:last-child {
+    margin-left: auto;
+}
+.trade-ladder-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 4px 4px 0;
+}
+.trade-ladder-foot .trade-link {
+    margin: 0;
+}
+.trade-available {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    justify-content: space-between;
+}
+.trade-available .trade-link {
+    margin: 0;
+}
+.trade-parts {
+    display: flex;
+    margin: -2px 0 8px;
+}
+.trade-parts .trade-pill {
+    flex: 1;
+}
+.trade-warn {
+    color: var(--t-sell);
+}
+.trade-estimate {
+    margin: 0 0 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--t-border);
+    border-radius: 10px;
+    font-variant-numeric: tabular-nums;
+}
+.trade-estimate > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 0;
+}
+.trade-estimate dt {
+    color: var(--t-muted);
+}
+.trade-estimate dd {
+    margin: 0;
+    text-align: right;
+}
+.trade-estimate .trade-line {
+    margin: 4px 0 0;
+    font-size: 12px;
+}
+.trade-chart-heading {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin: 0 0 6px;
+    font-variant-numeric: tabular-nums;
+}
+.trade-chart-heading strong {
+    font-size: 26px;
+    line-height: 1.1;
+}
+.trade-chart-heading span {
+    color: var(--t-muted);
+    font-size: 12px;
+}
+.trade-depth-typed {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    border: 1px solid var(--t-border);
+    border-radius: 999px;
+    padding: 0 8px;
+    min-height: 26px;
+}
+.trade-depth-typed input {
+    width: 44px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--t-fg);
+    font: inherit;
+    text-align: right;
+}
+.trade-plain {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--t-border);
+}
+.trade-small {
+    font-size: 12px;
+}
+.trade-toasts {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: min(360px, calc(100vw - 24px));
+    pointer-events: none;
+}
+.trade-toast {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--t-border);
+    border-left: 3px solid var(--t-buy);
+    border-radius: 10px;
+    background: var(--t-card);
+    color: var(--t-fg);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.25);
+    pointer-events: auto;
+    cursor: pointer;
+    animation: trade-toast 6s linear forwards;
+}
+.trade-toast[data-what="cancelled"],
+.trade-toast[data-what="withdrawal"] {
+    border-left-color: var(--t-muted);
+}
+@keyframes trade-toast {
+    0% {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    4% {
+        opacity: 1;
+        transform: none;
+    }
+    92% {
+        opacity: 1;
+    }
+    100% {
+        opacity: 0;
+    }
+}
+.trade-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 16px;
+    margin-top: 16px;
+    padding-top: 8px;
+    border-top: 1px solid var(--t-border);
+    color: var(--t-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.trade-footer i {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--t-muted);
+    margin-right: 2px;
+}
+.trade-footer i.on {
+    background: var(--t-buy);
+}
+.trade-ladder-none {
+    padding: 14px 4px;
+    margin: 0;
+    font-size: 12px;
+}
+.trade-created {
+    margin: 0 0 12px;
+}
+.trade-link-tight {
+    margin: 0 0 0 4px;
+    padding: 1px 6px;
+}
+.trade-inline .trade-link {
+    margin: 0 0 2px;
+}
+.trade-header,
+.trade-first {
+    flex-wrap: wrap;
+}
+@media (max-width: 480px) {
+    .trade-header h1 {
+        display: none;
+    }
+    .trade-sections button {
+        padding: 8px 7px;
+    }
+}

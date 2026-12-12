@@ -1,111 +1,126 @@
-// The Trade page: one market at a time. For everybody: the pool, the
-// book by price level, the newest trades. For the account signed in: a
-// ticket for every action, its balances, its orders with what is left
-// and what can be claimed, its part of the pool, its history.
+// The Trade page. Three sections: TRADE (one market: its strip, the book
+// as a ladder, the charts, the newest trades, the ticket, the account's
+// orders and history there), MARKETS (every market, a new one, the pools)
+// and YOUR ACCOUNT (one balance for each token, every open order, the
+// history as a table). Deposit and withdraw are a dialog over any of them.
 //
 // It is a VIEW of the trade app's client plugin and speaks to nothing
 // else. A visitor is shown the public part only, and only the public
 // queries are made for them.
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
+import { Ladder } from "@/components/book";
 import { Charts } from "@/components/charts";
-import { BookSideList, TradesList } from "@/components/lists";
-import { ActivityPanel, FundsPanel, NewMarket, OrderTicket, OrdersPanel, PoolPanel } from "@/components/tickets";
+import { TradesList } from "@/components/lists";
+import { MarketPicker, MarketStrip, marketName } from "@/components/strip";
+import { NewMarketForm, PoolDialog } from "@/components/pool";
+import { ActivityPanel, OrderTicket, OrdersPanel } from "@/components/tickets";
+import { Footer, Toasts } from "@/components/toasts";
+import { AccountDialog, AccountView, MarketsView } from "@/components/views";
 import { type Trade, useStorePart, useTrade } from "@/hooks/use-trade";
-import { amountWords, priceWords } from "@/lib/num";
+import { amountWords } from "@/lib/num";
 import type { TradePlugin } from "@/lib/plugin";
+import { leaveGets, poolOf, shareWords } from "@/lib/pool";
 
 import "./trade.css";
 
-const PoolCard = ({ trade }: { trade: Trade }) => {
-    useStorePart(trade.store, (d) => d.pool);
-    const { store } = trade;
-    const m = store.market();
-    if (!m) return null;
-    const base = store.tokens.get(m.base);
-    const quote = store.tokens.get(m.quote);
-    const [pb, pq] = [base?.precision ?? 0, quote?.precision ?? 0];
-    const price = Number(m.pool_base) > 0 ? (Number(m.pool_quote) / Number(m.pool_base)) * 10 ** (pb - pq) : 0;
-    return (
-        <section className="trade-card trade-pool" id="pool" aria-label="The pool">
-            <div>
-                <div className="trade-label">Price</div>
-                <div className="trade-big" id="pool-price">
-                    {priceWords(price)} <small>{quote?.label}</small>
-                </div>
-            </div>
-            <div>
-                <div className="trade-label">In the pool</div>
-                <div id="pool-reserves">
-                    {amountWords(m.pool_base, pb)} {base?.label} · {amountWords(m.pool_quote, pq)} {quote?.label}
-                </div>
-            </div>
-            <div>
-                <div className="trade-label">Fees earned by the pool</div>
-                <div id="pool-fees">
-                    {amountWords(m.fee_base, pb)} {base?.label} · {amountWords(m.fee_quote, pq)} {quote?.label}
-                </div>
-            </div>
-        </section>
-    );
+const TABS = ["Orders", "History"] as const;
+const VIEWS = ["trade", "markets", "account"] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_WORDS: Record<View, string> = { trade: "Trade", markets: "Markets", account: "Your account" };
+
+/** The section the address names (`#markets`, `#account`): a reload or a link opens it again. Nothing is kept on the device for it. */
+const viewOfAddress = (): View => {
+    const named = location.hash.replace(/^#/, "");
+    return (VIEWS as readonly string[]).includes(named) ? (named as View) : "trade";
 };
 
-const MarketPicker = ({ trade }: { trade: Trade }) => {
-    useStorePart(trade.store, (d) => d.markets);
-    const { store } = trade;
-    const name = (id: number) => {
-        const m = store.markets.get(id);
-        return m ? `${store.tokens.get(m.base)?.label ?? `#${m.base}`} / ${store.tokens.get(m.quote)?.label ?? `#${m.quote}`}` : "";
-    };
-    if (store.markets.size < 2) return <span className="trade-market">{name(store.marketId)}</span>;
-    return (
-        <select id="market" className="trade-market" value={store.marketId} onChange={(e) => trade.open(Number(e.target.value))} aria-label="Market">
-            {[...store.markets.keys()].map((id) => (
-                <option key={id} value={id}>
-                    {id === store.marketId ? name(id) : `Market ${id}`}
-                </option>
-            ))}
-        </select>
-    );
-};
-
-const TABS = ["Orders", "Funds", "Pool", "History"] as const;
+const Sections = ({ view, setView, user }: { view: View; setView: (v: View) => void; user: string }) => (
+    <nav className="trade-sections" id="sections" aria-label="Sections">
+        {VIEWS.filter((v) => v !== "account" || user).map((v) => (
+            <button key={v} type="button" id={`section-${v}`} className={view === v ? "on" : ""} aria-current={view === v ? "page" : undefined} onClick={() => setView(v)}>
+                {VIEW_WORDS[v]}
+            </button>
+        ))}
+    </nav>
+);
 
 /**
  * `ownTab`: this page is the top of its own tab (common-lib `ownsTab`). False in a frame of the dock
  * (`home.<network>`), where the dock's bar names the app and the account and the rounds of the account are the
  * dock's (Supervisor/DOCK-APPS.md, sections 3 and 10): the page then draws NO header and no sign-in control of its
- * own; its first line is which market is shown.
+ * own; its first line is its sections and which market is shown.
  */
 export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePlugin; chrome: ReactNode; signIn: () => void; ownTab?: boolean }) => {
-    const trade = useTrade(plugin);
+    const trade: Trade = useTrade(plugin);
     useStorePart(trade.store, (d) => d.markets && d.pool);
-    // (`/?funds=back`: the wallet led back here after its question; the deposit ticket is where the person left it.)
-    const [tab, setTab] = useState<(typeof TABS)[number]>(() => (new URLSearchParams(location.search).has("funds") ? "Funds" : "Orders"));
+    const [view, setViewState] = useState<View>(viewOfAddress);
+    const [tab, setTab] = useState<(typeof TABS)[number]>("Orders");
+    // (`/?funds=back`: the wallet led back here after its question; the deposit is where the person left it, in the dialog.)
+    const [funds, setFunds] = useState<{ open: boolean; token?: number }>(() => ({ open: new URLSearchParams(location.search).has("funds") }));
+    // The pool dialog (Add to the pool / Take out): the market it is of, 0 for shut. (`/?pool=N`: the wallet led back
+    // here after its question about the transfers of an addition to market N's pool.)
+    const [pool, setPool] = useState<{ market: number; tab: "add" | "out" }>(() => ({ market: Number(new URLSearchParams(location.search).get("pool")) || 0, tab: "add" }));
+    // The market this person opened a moment ago: said in a line over its view.
+    const [created, setCreated] = useState(0);
     const [picked, setPicked] = useState<{ m: number; x: number; n: number } | null>(null);
     const onPick = useCallback((m: number, x: number) => setPicked((p) => ({ m, x, n: (p?.n ?? 0) + 1 })), []);
+    const setView = useCallback((next: View) => {
+        setViewState(next);
+        history.replaceState(null, "", `${location.pathname}${location.search}${next === "trade" ? "" : `#${next}`}`);
+    }, []);
+    useEffect(() => {
+        const changed = () => setViewState(viewOfAddress());
+        addEventListener("hashchange", changed);
+        return () => removeEventListener("hashchange", changed);
+    }, []);
     const { store } = trade;
     const none = !trade.loading && store.marketId === 0;
     const shown = store.market();
     // (A token the wallet has not said how to write: only for a visitor, who is not answered by the wallet.)
     const unknown = !!shown && [shown.base, shown.quote].some((id) => store.tokens.get(id)?.known === false);
-    const more = (side: 0 | 1) => void plugin.call("more_levels", { side }).then((page) => store.addLevels(side, page.levels, page.more));
+    // A visitor has no account view: the address may still name it.
+    const at: View = view === "account" && !trade.user ? "trade" : view;
+    const openMarket = useCallback(
+        (market: number) => {
+            if (market !== store.marketId) trade.open(market);
+            setView("trade");
+        },
+        [store, trade, setView],
+    );
+    const openFunds = useCallback((token?: number) => (setPool((p) => ({ ...p, market: 0 })), setFunds({ open: true, token })), []);
+    const openPool = useCallback((market: number, tab: "add" | "out" = "add") => setPool({ market, tab }), []);
+    const onCreated = useCallback(
+        (market: number) => {
+            setCreated(market);
+            openMarket(market);
+        },
+        [openMarket],
+    );
+    const made = created !== 0 && created === store.marketId ? store.market() : undefined;
+    const madeWords = () => {
+        if (!made) return "";
+        const [tb, tq] = [store.tokens.get(made.base), store.tokens.get(made.quote)];
+        const mine = BigInt(store.shares.get(made.id) ?? "0");
+        const worth = leaveGets(poolOf(made), mine);
+        return `Your market ${marketName(store, made.id)} is open. You provided ${shareWords(mine, BigInt(made.shares))} of its pool: ${amountWords(`${worth.base}`, tb?.precision ?? 0)} ${tb?.label ?? ""} and ${amountWords(`${worth.quote}`, tq?.precision ?? 0)} ${tq?.label ?? ""}.`;
+    };
 
     return (
         <div className="trade-page">
             {ownTab ? (
                 <header className="trade-header" id="own-header">
                     <h1>Trade</h1>
-                    <MarketPicker trade={trade} />
+                    <Sections view={at} setView={setView} user={trade.user} />
+                    {at === "trade" && <MarketPicker trade={trade} />}
                     <span className="trade-grow" />
                     {chrome}
                 </header>
             ) : (
-                store.marketId !== 0 && (
-                    <div className="trade-first" id="first-line">
-                        <MarketPicker trade={trade} />
-                    </div>
-                )
+                <div className="trade-first" id="first-line">
+                    <Sections view={at} setView={setView} user={trade.user} />
+                    {at === "trade" && store.marketId !== 0 && <MarketPicker trade={trade} />}
+                </div>
             )}
 
             {trade.user && trade.status !== "live" && trade.status !== "starting" && (
@@ -135,11 +150,14 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
             )}
             {trade.loading && store.marketId === 0 && <p className="trade-line">Loading…</p>}
 
-            {none && (
+            {at === "markets" && <MarketsView trade={trade} onOpen={openMarket} onPool={openPool} onCreated={onCreated} />}
+            {at === "account" && <AccountView trade={trade} onFunds={openFunds} onOpen={openMarket} />}
+
+            {none && at === "trade" && (
                 <section className="trade-card">
                     <h2>No market yet</h2>
                     {trade.user ? (
-                        <NewMarket trade={trade} />
+                        <NewMarketForm trade={trade} onCreated={onCreated} onPool={openPool} />
                     ) : ownTab ? (
                         <button type="button" className="trade-button" onClick={signIn}>
                             Sign in to open one
@@ -147,98 +165,84 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
                     ) : (
                         <p className="trade-line">Sign in at the top right to open one.</p>
                     )}
-                    {trade.user && <FundsPanel trade={trade} />}
                 </section>
             )}
 
+            {/* The market's own view stays mounted behind the other sections (hidden, and its charts are then not
+                drawn): coming back to it asks nothing again. */}
             {store.marketId !== 0 && (
-                <>
-                    <PoolCard trade={trade} />
-                    {/* The charts, and the newest trades beside them (under them on a phone). */}
-                    <div className="trade-top">
-                        <Charts trade={trade} />
-                        <section className="trade-card" aria-label="Recent trades">
-                            <div className="trade-row trade-row-4 trade-head">
-                                <span>Trades</span>
-                                <span className="trade-price">Price</span>
-                                <span className="trade-num">Size</span>
-                                <span className="trade-time">Time</span>
-                            </div>
-                            <TradesList store={store} />
-                        </section>
-                    </div>
-                <div className="trade-grid">
-                    <div className="trade-col">
-                        <section className="trade-card" aria-label="The book">
-                            <div className="trade-book">
-                                <div>
-                                    <div className="trade-row trade-row-2 trade-head">
-                                        <span>Buyers pay</span>
-                                        <span className="trade-num">Size</span>
-                                    </div>
-                                    <BookSideList store={store} side={0} onPick={onPick} />
-                                    {store.sides[0].more && (
-                                        <button type="button" className="trade-link" onClick={() => more(0)}>
-                                            More
-                                        </button>
-                                    )}
+                <div id="trade-view" hidden={at !== "trade"}>
+                    {made && (
+                        <p className="trade-ok trade-created" id="created" role="status">
+                            {madeWords()}{" "}
+                            <button type="button" className="trade-link" id="created-add" onClick={() => openPool(made.id, "add")}>
+                                Add to the pool
+                            </button>{" "}
+                            <button type="button" className="trade-link" id="created-out" onClick={() => openPool(made.id, "out")}>
+                                Take out
+                            </button>
+                        </p>
+                    )}
+                    <MarketStrip trade={trade} onPool={() => openPool(store.marketId)} />
+                    <div className="trade-desk">
+                        <div className="trade-area-book trade-stack">
+                            <Ladder trade={trade} onPick={onPick} />
+                            <section className="trade-card" aria-label="Recent trades">
+                                <div className="trade-row trade-row-4 trade-head">
+                                    <span>Trades</span>
+                                    <span className="trade-price">Price</span>
+                                    <span className="trade-num">Size</span>
+                                    <span className="trade-time">Time</span>
                                 </div>
-                                <div>
-                                    <div className="trade-row trade-row-2 trade-head">
-                                        <span>Sellers ask</span>
-                                        <span className="trade-num">Size</span>
-                                    </div>
-                                    <BookSideList store={store} side={1} onPick={onPick} />
-                                    {store.sides[1].more && (
-                                        <button type="button" className="trade-link" onClick={() => more(1)}>
-                                            More
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-                        </section>
-                    </div>
-
-                    <div className="trade-col">
-                        {trade.user ? (
-                            <>
-                                <OrderTicket trade={trade} picked={picked} />
-                                <section className="trade-card" id="yours" aria-label="Yours">
-                                    <div className="trade-tabs trade-tabs-small" role="tablist">
-                                        {TABS.map((name) => (
-                                            <button key={name} type="button" role="tab" id={`tab-${name.toLowerCase()}`} aria-selected={tab === name} className={tab === name ? "on" : ""} onClick={() => setTab(name)}>
-                                                {name}
+                                <TradesList store={store} />
+                            </section>
+                        </div>
+                        <div className="trade-area-chart">
+                            <Charts trade={trade} />
+                        </div>
+                        <div className="trade-area-ticket">
+                            {trade.user ? (
+                                <OrderTicket trade={trade} picked={picked} onFunds={() => openFunds()} />
+                            ) : (
+                                <section className="trade-card" id="signed-out">
+                                    <h2>Buy, sell, or earn fees in the pool.</h2>
+                                    {ownTab ? (
+                                        <>
+                                            <p className="trade-line">Anyone can watch. Sign in to trade.</p>
+                                            <button type="button" id="sign-in" className="trade-button" onClick={signIn}>
+                                                Sign in
                                             </button>
-                                        ))}
-                                    </div>
-                                    {tab === "Orders" && <OrdersPanel trade={trade} />}
-                                    {tab === "Funds" && <FundsPanel trade={trade} />}
-                                    {tab === "Pool" && <PoolPanel trade={trade} />}
-                                    {tab === "History" && <ActivityPanel trade={trade} />}
+                                        </>
+                                    ) : (
+                                        // (In the dock signing in is the dock's: the bar's top right. No control of the page's own.)
+                                        <p className="trade-line" id="sign-in-where">
+                                            Anyone can watch. To trade, sign in at the top right.
+                                        </p>
+                                    )}
                                 </section>
-                            </>
-                        ) : (
-                            <section className="trade-card" id="signed-out">
-                                <h2>Buy, sell, or earn fees in the pool.</h2>
-                                {ownTab ? (
-                                    <>
-                                        <p className="trade-line">Anyone can watch. Sign in to trade.</p>
-                                        <button type="button" id="sign-in" className="trade-button" onClick={signIn}>
-                                            Sign in
+                            )}
+                        </div>
+                        {trade.user && (
+                            <section className="trade-card trade-area-yours" id="yours" aria-label="Yours">
+                                <div className="trade-tabs trade-tabs-small" role="tablist">
+                                    {TABS.map((name) => (
+                                        <button key={name} type="button" role="tab" id={`tab-${name.toLowerCase()}`} aria-selected={tab === name} className={tab === name ? "on" : ""} onClick={() => setTab(name)}>
+                                            {name === "Orders" ? "Your orders here" : "Your history here"}
                                         </button>
-                                    </>
-                                ) : (
-                                    // (In the dock signing in is the dock's: the bar's top right. No control of the page's own.)
-                                    <p className="trade-line" id="sign-in-where">
-                                        Anyone can watch. To trade, sign in at the top right.
-                                    </p>
-                                )}
+                                    ))}
+                                </div>
+                                {tab === "Orders" && <OrdersPanel trade={trade} />}
+                                {tab === "History" && <ActivityPanel trade={trade} />}
                             </section>
                         )}
                     </div>
                 </div>
-                </>
             )}
+
+            {trade.user && <AccountDialog trade={trade} open={funds.open} token={funds.token} onClose={() => setFunds({ open: false })} onAccount={() => (setFunds({ open: false }), setView("account"))} />}
+            {trade.user && <PoolDialog trade={trade} market={pool.market} tab={pool.tab} onClose={() => setPool((p) => ({ ...p, market: 0 }))} onFunds={openFunds} />}
+            {trade.user && <Toasts trade={trade} />}
+            <Footer trade={trade} />
         </div>
     );
 };
