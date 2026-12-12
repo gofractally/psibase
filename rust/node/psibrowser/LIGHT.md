@@ -110,11 +110,38 @@ differs is refused. From it alone:
 1. `merkle`'s `descent` gives the first block's header and every change
    of producers since. `relay_core::check_descent` (`lib.rs:931`) holds
    the header to the chain id and each change to the set before it; the
-   signatures are checked here. The result is the consensus in force (its
-   hash) and how many changes led to it.
-2. From then on every proof of a block (`BlockProof`) starts from that
-   consensus and carries the changes since (`changesKnown`), so the line
-   is followed forward as a by-product of each proof.
+   signatures are checked here. The result is THE LINE (`chain::Line`):
+   every consensus the chain has had, each with the first block of its
+   time (the block after the change that brought it in).
+2. A block is proven UNDER THE CONSENSUS OF ITS OWN TIME. The door
+   proves forward only, from the consensus the asker says it knows
+   (`changesKnown`), and refuses a block from before it. So a block is
+   asked for with the number of changes that had ended before it
+   (`Line::at`): a site published before a change is asked for, and
+   checked, under the consensus of then. A proof may start from any
+   consensus of the line; the changes it carries must be the ones
+   followed, or go on from the newest, which is how the line is followed
+   forward as a by-product (`Line::stand`). And a consensus vouches for
+   blocks of its own time only: a block offered under a later one ("not
+   yet in office"), or under an earlier one after its change ("had left
+   office"), is refused, however truly signed.
+
+**What counts as a change.** The consensus is the producers AND the code
+of every verify service the chain has (H3). Setting the code of ANY
+verify service is a change the chain records, whether or not a
+producer's key names that service (installing a new build of a package
+that has one does it; installing the same build again does not). The
+line gains a consensus; the producers may be the same. What this program
+checks signatures with does not change by it: it pins, at first run, the
+code hashes of the verify services the producers' keys NAME
+(`anchor.json`), and checks those schemes natively. A change that gives
+one of THOSE services other code, or brings in a producer whose key
+names another service, is refused (`relay_core::check_change`: "register
+the chain again"), and so is a start against such a chain ("the
+network's producers sign with other verify services, or other code of
+them ... Nothing is taken from it"): this program cannot know that its
+native check still does what the chain's new code does, so it does not
+call those signatures checked.
 
 Not offered: starting from a checkpoint or "the producers at sign-up".
 The whole line from the first block is a few kilobytes a change and is
@@ -229,7 +256,8 @@ What it can NOT do:
 - **sign for another producer**, or make a BFT chain's finality (the
   kind of consensus is read from bytes that hash to what is held);
 - **start from other producers than the client holds**: every proof
-  begins at the consensus held, which descends from the chain id;
+  begins at a consensus of the line held, which descends from the chain
+  id, and proves only a block of that consensus's own time;
 - **move a client back**: a site root from a block below the one held
   for that app is refused, and a signed header above the highest block
   taken in a LOWER term is refused (the term, below). A header in a
@@ -275,7 +303,7 @@ be followed at all: open question 2 for the node's owners.
 
 **The term.** `term` is in the signed header and never goes down along a
 chain. This program keeps the highest block it took on a leader's word,
-with its term (in `chain.json`, beside the consensus held, so a restart
+with its term (in `chain.json`, beside the line held, so a restart
 does not forget it), and refuses a signed header ABOVE that block in a
 LOWER term: a deposed leader's late fork. It never refuses an ancestor of
 what it holds for its lower term (an older block was made in an older
@@ -481,7 +509,7 @@ Not built: telling an open page that its site moved (the book's IP-O11);
 <data>/                                   as --mode full: --data, default the user's application data directory
   light/
     anchor.json                           the chain id; the verify services and their code hashes; never rewritten
-    chain.json                            the consensus held (hash), changes followed, the newest proven final block
+    chain.json                            the line: each consensus followed (hash, kind, first block of its time); the newest proven final block
     sites/<account>.json                  the app's root: folder id, block number and id it was proven at, when
     blocks/<two of the id>/<id>           a chunk's bytes; `<id>.folder`: a folder's entries (ipfs_core::folder_pack); `<id>.file`: a large file's chunks (pssz)
   tls/  passkeys in the login keychain, the web view's store: unchanged
