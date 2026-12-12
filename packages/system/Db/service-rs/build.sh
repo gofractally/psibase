@@ -2,7 +2,7 @@
 # Builds the service with cargo-psibase (rust/cargo-psibase, built first:
 # `cargo build --release -p cargo-psibase` in rust/) and stores the module
 # the node's test of it runs
-# (rust/node/psinode-native/tests/db_service.rs).
+# (rust/node/psinode-native/tests/system_services.rs).
 set -e
 cd "$(dirname "$0")"
 root=../../../..

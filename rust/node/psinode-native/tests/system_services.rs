@@ -1,12 +1,14 @@
-//! The `db` service in Rust (`packages/system/Db/service-rs`): the rules of
-//! `open` with the texts of `packages/system/Db/src/Db.cpp`, a handle it
-//! granted in use, and the header reads against the block log's rows.
+//! The system services in Rust (`packages/system/<Name>/service-rs`), run
+//! on the node: `db` (the rules of `open` with the texts of
+//! `packages/system/Db/src/Db.cpp`, a handle it granted in use, the header
+//! reads against the block log's rows) and `accounts` (its tables through
+//! that `db`, its checks and their texts, its calls of an auth service).
 //!
-//! The chain is the one of `native_functions.rs` with `db` beside it:
-//! a `transact` that does nothing, the conformance service (which calls
-//! `db` and uses the handle it is given), and `db`, privileged.
-//! `tests/data/db-service.wasm` is the built service
-//! (`packages/system/Db/service-rs/build.sh` rebuilds it).
+//! The chain is the one of `native_functions.rs` with the services beside
+//! it: a `transact` that does nothing, the conformance service (which
+//! calls `db` and uses the handle it is given), and the Rust services.
+//! `tests/data/*-service.wasm` are the built services (each crate's
+//! `build.sh` rebuilds its own; `db`'s stores it too).
 
 mod common;
 use common::Scratch;
@@ -26,6 +28,10 @@ use psinode_storage::{DatabaseConfig, OpenMode};
 use std::rc::Rc;
 
 const DB_WASM: &[u8] = include_bytes!("data/db-service.wasm");
+const ACCOUNTS_WASM: &[u8] = include_bytes!("data/accounts-service.wasm");
+const AUTH_ANY_WASM: &[u8] = include_bytes!("data/auth-any-service.wasm");
+const AUTH_NONE_WASM: &[u8] = include_bytes!("data/auth-none-service.wasm");
+const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
@@ -78,6 +84,14 @@ impl Chain {
                     wat::parse_str(TRANSACT_WAT).unwrap(),
                 ),
                 service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM.to_vec()),
+                service(account("accounts"), 0, ACCOUNTS_WASM.to_vec()),
+                service(account("auth-any"), 0, AUTH_ANY_WASM.to_vec()),
+                service(account("auth-none"), 0, AUTH_NONE_WASM.to_vec()),
+                service(
+                    account("cpu-limit"),
+                    CodeRow::IS_PRIVILEGED | CodeRow::ALLOW_SUBJECTIVE_MODE,
+                    CPU_LIMIT_WASM.to_vec(),
+                ),
                 service(account("conformcap"), 0, CONFORMANCE_WASM.to_vec()),
                 // (an account with the privilege, to open as)
                 service(account("root"), CodeRow::IS_PRIVILEGED, CONFORMANCE_WASM.to_vec()),
@@ -138,6 +152,20 @@ impl Chain {
         answer
     }
 
+    /// An action of a transaction: its return value, or the text it
+    /// failed with.
+    fn call(&mut self, sender: &str, service: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
+        self.act(
+            DbMode::transaction(),
+            Action {
+                sender: account(sender),
+                service: account(service),
+                method: MethodNumber::from(method),
+                rawData: args.into(),
+            },
+        )
+    }
+
     fn open(&mut self, sender: &str, db: DbId, prefix: &[u8], mode: u8) -> Result<Vec<u8>, String> {
         self.open_number(sender, db as u32, prefix, mode)
     }
@@ -175,9 +203,13 @@ fn key(name: &str) -> Vec<u8> {
 }
 
 fn refused(result: Result<Vec<u8>, String>, text: &str) {
+    refused_by("db", result, text)
+}
+
+fn refused_by(service: &str, result: Result<Vec<u8>, String>, text: &str) {
     let error = result.expect_err(text);
     assert!(
-        error == format!("service 'db' aborted with message: {text}"),
+        error == format!("service '{service}' aborted with message: {text}"),
         "{error:?} is not the refusal {text:?}"
     );
 }
@@ -441,4 +473,222 @@ fn the_header_reads_are_the_block_logs() {
         )
         .unwrap_err();
     println!("in a transaction: {error}");
+}
+
+// ---------------------------------------------------------------------
+// accounts
+
+use psibase::services::accounts::{Account, NewAccountMode};
+
+fn acc(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
+    chain.call(sender, "accounts", method, args)
+}
+
+fn new_account(chain: &mut Chain, sender: &str, name: &str, auth: &str, mode: NewAccountMode) -> Result<Vec<u8>, String> {
+    acc(chain, sender, "newAccount", psio::to_pssz(&(account(name), account(auth), mode)))
+}
+
+fn get_account(chain: &mut Chain, name: &str) -> Option<(AccountNumber, AccountNumber, u64, u32)> {
+    let answer = acc(chain, "alice", "getAccount", psio::to_pssz(&(account(name),))).unwrap();
+    let row: Option<Account> = psio::from_pssz(&answer).unwrap();
+    row.map(|row| (row.accountNum, row.authService, row.authSequence, row.txSequence))
+}
+
+#[test]
+fn accounts_its_rows_checks_and_texts() {
+    let mut chain = Chain::new("accounts");
+    let yes: Result<Vec<u8>, String> = Ok(psio::to_pssz(&true));
+    let no: Result<Vec<u8>, String> = Ok(psio::to_pssz(&false));
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let no_refusal = |result: Result<Vec<u8>, String>, text: &str| refused_by("accounts", result, text);
+    use NewAccountMode::*;
+
+    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), "not started");
+
+    // init: every account with code, under auth-delg; a second init changes nothing
+    assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), nothing);
+    for name in ["transact", "db", "accounts", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
+        assert_eq!(
+            get_account(&mut chain, name),
+            Some((account(name), account("auth-delg"), 0, 0)),
+            "{name}"
+        );
+    }
+    assert_eq!(get_account(&mut chain, "alice"), None);
+    assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), nothing);
+    // The rows as they lie in the service database: status (table 0, a
+    // singleton) and one account (table 1)
+    let bc = chain.block();
+    let mut key = account("accounts").value.to_be_bytes().to_vec();
+    key.extend_from_slice(&[0, 0, 0]);
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
+        Some(&psio::to_pssz(&(8u32,))[..])
+    );
+    let mut key = account("accounts").value.to_be_bytes().to_vec();
+    key.extend_from_slice(&[0, 1, 0]);
+    key.extend_from_slice(&account("db").value.to_be_bytes());
+    assert_eq!(
+        bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
+        Some(&psio::to_pssz(&(account("db"), account("auth-delg"), 0u64, 0u32))[..])
+    );
+    drop(bc);
+
+    // newAccount: the name checks, in order
+    no_refusal(
+        acc(&mut chain, "accounts", "newAccount", psio::to_pssz(&(AccountNumber::new(0), account("auth-any"), RequireNew))),
+        "invalid account name",
+    );
+    no_refusal(
+        new_account(&mut chain, "bob", "alice", "auth-any", RequireNew),
+        "account name must be at least 8 characters: alice",
+    );
+    no_refusal(
+        new_account(&mut chain, "bob", "x-provider", "auth-any", RequireNew),
+        "The 'x-' account prefix is reserved for infrastructure providers",
+    );
+    no_refusal(
+        new_account(&mut chain, "bob", "longname+1", "auth-any", RequireNew),
+        "Subaccounts can only be created by the primary account",
+    );
+    no_refusal(new_account(&mut chain, "bob", "longname1", "nobody", RequireNew), "unknown auth service");
+    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), yes);
+    assert_eq!(new_account(&mut chain, "bob", "longname1", "auth-any", RequireNew), yes);
+    assert_eq!(new_account(&mut chain, "longname1", "longname1+1", "auth-any", RequireNew), yes);
+    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-any"), 0, 0)));
+
+    // an account that exists
+    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-any", RequireNew), "account already exists");
+    no_refusal(new_account(&mut chain, "accounts", "alice", "auth-none", MatchExisting), "account already exists");
+    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-any", MatchExisting), no);
+    assert_eq!(new_account(&mut chain, "accounts", "alice", "auth-none", KeepExisting), no);
+    // (the name checks come before the look for the row)
+    no_refusal(
+        new_account(&mut chain, "bob", "alice", "auth-any", KeepExisting),
+        "account name must be at least 8 characters: alice",
+    );
+
+    // preapproveAcc
+    no_refusal(acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("carol"),))), "unauthorized");
+    no_refusal(
+        acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("x-carol"),))),
+        "The 'x-' account prefix is reserved for infrastructure providers",
+    );
+    no_refusal(
+        acc(&mut chain, "bob", "preapproveAcc", psio::to_pssz(&(account("alice+2"),))),
+        "subaccount alice+2 can only be created by alice",
+    );
+    assert_eq!(acc(&mut chain, "namemarket", "preapproveAcc", psio::to_pssz(&(account("carol"),))), nothing);
+
+    // exists, getAuthOf
+    assert_eq!(acc(&mut chain, "bob", "exists", psio::to_pssz(&(account("alice"),))), yes);
+    assert_eq!(acc(&mut chain, "bob", "exists", psio::to_pssz(&(account("zed"),))), no);
+    assert_eq!(
+        acc(&mut chain, "bob", "getAuthOf", psio::to_pssz(&(account("alice"),))),
+        Ok(psio::to_pssz(&account("auth-any")))
+    );
+    no_refusal(
+        acc(&mut chain, "bob", "getAuthOf", psio::to_pssz(&(account("zed"),))),
+        "account zed does not exist",
+    );
+
+    // useTxSeq
+    no_refusal(
+        acc(&mut chain, "bob", "useTxSeq", psio::to_pssz(&(account("alice"), 1u32))),
+        "only transact may use a transaction sequence",
+    );
+    assert_eq!(
+        acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("alice"), 5u32))),
+        Ok(psio::to_pssz(&account("auth-any")))
+    );
+    for sequence in [5u32, 2] {
+        no_refusal(
+            acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("alice"), sequence))),
+            &format!("transaction sequence {sequence} is not above the last of alice, 5: this or a later transaction of the account was applied"),
+        );
+    }
+    no_refusal(
+        acc(&mut chain, "transact", "useTxSeq", psio::to_pssz(&(account("zed"), 1u32))),
+        "account zed does not exist",
+    );
+    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-any"), 0, 5)));
+
+    // setAuthServ asks the auth service (canAuthUserSys), then counts
+    assert_eq!(acc(&mut chain, "alice", "setAuthServ", psio::to_pssz(&(account("auth-none"),))), nothing);
+    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 1, 5)));
+    no_refusal(
+        acc(&mut chain, "zed", "setAuthServ", psio::to_pssz(&(account("auth-none"),))),
+        "account zed does not exist",
+    );
+    // incAuthSeq: the account's auth service only
+    assert_eq!(acc(&mut chain, "bob", "incAuthSeq", psio::to_pssz(&(account("alice"),))), nothing);
+    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 1, 5)));
+    assert_eq!(acc(&mut chain, "auth-none", "incAuthSeq", psio::to_pssz(&(account("alice"),))), nothing);
+    assert_eq!(get_account(&mut chain, "alice"), Some((account("alice"), account("auth-none"), 2, 5)));
+
+    // freeze and unfreeze
+    let both = psio::to_pssz(&(vec![account("longname1")], Some("why".to_string())));
+    no_refusal(acc(&mut chain, "bob", "freeze", both.clone()), "unauthorized");
+    no_refusal(acc(&mut chain, "bob", "unfreeze", both.clone()), "unauthorized");
+    no_refusal(
+        acc(&mut chain, "accounts", "freeze", psio::to_pssz(&(vec![account("zed")], None::<String>))),
+        "account zed does not exist",
+    );
+    assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
+    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-none"), 1, 0)));
+    assert_eq!(acc(&mut chain, "accounts", "freeze", both.clone()), nothing);
+    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-none"), 1, 0)));
+    assert_eq!(acc(&mut chain, "accounts", "unfreeze", both.clone()), nothing);
+    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-any"), 2, 0)));
+    assert_eq!(acc(&mut chain, "accounts", "unfreeze", both), nothing);
+    assert_eq!(get_account(&mut chain, "longname1"), Some((account("longname1"), account("auth-any"), 2, 0)));
+}
+
+#[test]
+fn the_small_services_answer() {
+    let mut chain = Chain::new("small-services");
+    let list = psio::to_pssz(&(account("alice"), vec![account("bob"), account("alice")]));
+    let other = psio::to_pssz(&(account("alice"), vec![account("bob")]));
+    assert_eq!(chain.call("x", "auth-any", "isAuthSys", list.clone()), Ok(psio::to_pssz(&true)));
+    assert_eq!(chain.call("x", "auth-any", "isAuthSys", other.clone()), Ok(psio::to_pssz(&false)));
+    assert_eq!(chain.call("x", "auth-any", "isRejectSys", list.clone()), Ok(psio::to_pssz(&true)));
+    assert_eq!(chain.call("x", "auth-any", "isRejectSys", other), Ok(psio::to_pssz(&false)));
+    assert_eq!(chain.call("x", "auth-none", "isAuthSys", list.clone()), Ok(psio::to_pssz(&false)));
+    assert_eq!(chain.call("x", "auth-none", "isRejectSys", list), Ok(psio::to_pssz(&true)));
+    let user = psio::to_pssz(&(account("alice"),));
+    for service in ["auth-any", "auth-none"] {
+        assert_eq!(chain.call("x", service, "canAuthUserSys", user.clone()), Ok(Vec::new()));
+        assert_eq!(
+            chain.call("x", service, "getDlgsSys", user.clone()),
+            Ok(psio::to_pssz(&Vec::<AccountNumber>::new()))
+        );
+    }
+    refused_by(
+        "cpu-limit",
+        chain.call("alice", "cpu-limit", "setCpuLimit", psio::to_pssz(&(Some(1_000_000_000u64),))),
+        "Unauthorized call to setCpuLimit",
+    );
+    assert_eq!(
+        chain.call("vserver", "cpu-limit", "setCpuLimit", psio::to_pssz(&(None::<u64>,))),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        chain.call("vserver", "cpu-limit", "setCpuLimit", psio::to_pssz(&(Some(10_000_000_000u64),))),
+        Ok(Vec::new())
+    );
+    // The clock is not a transaction's
+    let error = chain.call("transact", "cpu-limit", "getCpuTime", Vec::new()).unwrap_err();
+    assert_eq!(error, "clockGetTime cannot be called in a deterministic context");
+    let time = chain
+        .act(
+            DbMode::rpc(),
+            Action {
+                sender: account("transact"),
+                service: account("cpu-limit"),
+                method: MethodNumber::from("getCpuTime"),
+                rawData: Vec::new().into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(time.len(), 8);
 }
