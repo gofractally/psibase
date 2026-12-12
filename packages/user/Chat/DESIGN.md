@@ -306,3 +306,22 @@ group operation signed at a key version this device never saw and the chain no l
    are). (d) An app opened outside the dock has no access to the building block: a clear error, no second path.
    (e) How the dock's connection is authenticated as the account: determine from how Home knows who is signed in
    today, and state exactly what the provider's service verifies.
+
+## Work queue from the owner after first use on :8380 (in order; none dropped)
+
+1. Contacts approval dead end (no button for `resolve`); Chat asks only on an explicit name search; first-run prompt list.
+2. (A) A group may be created with only its creator, members added later; "Notes to self" (1:1 with one's own account).
+   (B1) Any EXISTING account is recognised in the picker: no such account / exists but cannot receive sealed
+   messages yet (say what happens) / ready; one's own account is listed.
+   (B2) Account-level ENCRYPTION ROOT public key, published once by the dock/vault, from which anyone derives the
+   per-app public key by a public tweak, so a sender can seal to an account that never opened the app; a general
+   building block beside the introducer; no dual path. Build only whole; else a concrete design (KEYS-DESIGN.md).
+3. Stage C (direct channels over the dock's introducer, typing, receipts, own-device convergence), stage E (calls).
+4. Stage G, public rooms: registry on chain (name, title, description, branding, creator, admins, bans, keeper),
+   landing page "Rooms" with the person's conversations one press away, a room page, lines signed and checked
+   against the registry, NOT sealed ("Public: anyone on <network> can read"), mesh among present members (capped),
+   history from present members, nothing of a room's lines on chain; the room transport an interface; CLI: list
+   rooms, show a room, say a line. Larger rooms (node fan-out, an orderer, history in Files, proof-of-account
+   gating) are a later stage. Open decisions reported, not decided: who may create and what it costs, what
+   "featured" means, name squatting, charging or gating membership.
+5. Stage F: terminal view, phone-width pass, dark/light, README.
