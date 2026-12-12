@@ -32,6 +32,7 @@ const ACCOUNTS_WASM: &[u8] = include_bytes!("data/accounts-service.wasm");
 const AUTH_ANY_WASM: &[u8] = include_bytes!("data/auth-any-service.wasm");
 const AUTH_NONE_WASM: &[u8] = include_bytes!("data/auth-none-service.wasm");
 const CPU_LIMIT_WASM: &[u8] = include_bytes!("data/cpu-limit-service.wasm");
+const SETCODE_WASM: &[u8] = include_bytes!("data/setcode-service.wasm");
 const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 const MAGIC: &[u8] = b"PSICONF\x02";
 const TRANSACT_WAT: &str = r#"
@@ -85,6 +86,7 @@ impl Chain {
                 ),
                 service(account("db"), CodeRow::IS_PRIVILEGED, DB_WASM.to_vec()),
                 service(account("accounts"), 0, ACCOUNTS_WASM.to_vec()),
+                service(account("setcode"), CodeRow::IS_PRIVILEGED, SETCODE_WASM.to_vec()),
                 service(account("auth-any"), 0, AUTH_ANY_WASM.to_vec()),
                 service(account("auth-none"), 0, AUTH_NONE_WASM.to_vec()),
                 service(
@@ -507,7 +509,7 @@ fn accounts_its_rows_checks_and_texts() {
 
     // init: every account with code, under auth-delg; a second init changes nothing
     assert_eq!(acc(&mut chain, "alice", "init", Vec::new()), nothing);
-    for name in ["transact", "db", "accounts", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
+    for name in ["transact", "db", "accounts", "setcode", "auth-any", "auth-none", "cpu-limit", "conformcap", "root"] {
         assert_eq!(
             get_account(&mut chain, name),
             Some((account(name), account("auth-delg"), 0, 0)),
@@ -523,7 +525,7 @@ fn accounts_its_rows_checks_and_texts() {
     key.extend_from_slice(&[0, 0, 0]);
     assert_eq!(
         bc.db.kv_get_raw(DbId::Service, &key).unwrap().as_deref(),
-        Some(&psio::to_pssz(&(8u32,))[..])
+        Some(&psio::to_pssz(&(9u32,))[..])
     );
     let mut key = account("accounts").value.to_be_bytes().to_vec();
     key.extend_from_slice(&[0, 1, 0]);
@@ -691,4 +693,159 @@ fn the_small_services_answer() {
         )
         .unwrap();
     assert_eq!(time.len(), 8);
+}
+
+// ---------------------------------------------------------------------
+// setcode
+
+/// A module that does nothing, different for each `n`
+fn module(n: u32) -> Vec<u8> {
+    wat::parse_str(format!(
+        r#"(module (memory 1) (global i32 (i32.const {n}))
+             (func (export "called") (param i64 i64 i64 i32 i32)))"#
+    ))
+    .unwrap()
+}
+
+fn sc(chain: &mut Chain, sender: &str, method: &str, args: Vec<u8>) -> Result<Vec<u8>, String> {
+    chain.call(sender, "setcode", method, args)
+}
+
+/// setcode's row of table `table` at `key`, and a row of `native`
+fn setcode_row(chain: &Chain, table: u16, key: &[u8]) -> Option<Vec<u8>> {
+    let bc = chain.block();
+    let mut at = psio::to_key(&(account("setcode"), table, 0u8));
+    at.extend_from_slice(key);
+    bc.db.kv_get_raw(DbId::Service, &at).unwrap().map(|row| row.to_vec())
+}
+
+fn code_of(chain: &Chain, name: &str) -> Option<CodeRow> {
+    chain.block().db.kv_get(CodeRow::DB, &psibase::code_key(account(name))).unwrap()
+}
+
+fn code_by_hash(chain: &Chain, hash: &psibase::Checksum256) -> Option<psibase::CodeByHashRow> {
+    chain.block().db.kv_get(DbId::Native, &psibase::code_by_hash_key(hash, 0, 1)).unwrap()
+}
+
+fn refs(chain: &Chain, hash: &psibase::Checksum256) -> Option<u32> {
+    setcode_row(chain, 0, &psio::to_key(&(*hash, 0u8, 1u8))).map(|row| {
+        let (h, t, v, n): (psibase::Checksum256, u8, u8, u32) = psio::from_pssz(&row).unwrap();
+        assert_eq!((h, t, v), (*hash, 0, 1));
+        n
+    })
+}
+
+#[test]
+fn setcode_its_rows_checks_and_texts() {
+    let mut chain = Chain::new("setcode");
+    let nothing: Result<Vec<u8>, String> = Ok(Vec::new());
+    let no = |result: Result<Vec<u8>, String>, text: &str| refused_by("setcode", result, text);
+    let one = module(1);
+    let two = module(2);
+    let h1 = psibase::sha256(&one);
+    let h2 = psibase::sha256(&two);
+
+    // init counts what the code table names: the conformance module is two accounts'
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(refs(&chain, &psibase::sha256(CONFORMANCE_WASM)), Some(2));
+    assert_eq!(refs(&chain, &psibase::sha256(DB_WASM)), Some(1));
+    assert_eq!(sc(&mut chain, "alice", "init", Vec::new()), nothing);
+    assert_eq!(refs(&chain, &psibase::sha256(CONFORMANCE_WASM)), Some(2));
+
+    // the default version
+    assert_eq!(sc(&mut chain, "alice", "defaultVmVersion", Vec::new()), Ok(psio::to_pssz(&1u8)));
+    no(
+        sc(&mut chain, "alice", "setDefaultVmVersion", psio::to_pssz(&(1u8,))),
+        "only setcode may set the default version",
+    );
+    no(sc(&mut chain, "setcode", "setDefaultVmVersion", psio::to_pssz(&(2u8,))), "unsupported type or version");
+    assert_eq!(sc(&mut chain, "setcode", "setDefaultVmVersion", psio::to_pssz(&(1u8,))), nothing);
+    assert_eq!(setcode_row(&chain, 3, &[]), Some(psio::to_pssz(&(1u8,))));
+
+    // setCode: the account itself
+    let set = |service: &str, vm_type: u8, version: u8, code: &[u8]| {
+        psio::to_pssz(&(account(service), vm_type, version, code.to_vec()))
+    };
+    no(
+        sc(&mut chain, "bob", "setCode", set("alice", 0, 0, &one)),
+        "sender must match service account, or the account must have authorised this code, with this vmType and vmVersion, (authCode) in this transaction",
+    );
+    no(sc(&mut chain, "alice", "setCode", set("alice", 1, 0, &one)), "unsupported type or version");
+    no(sc(&mut chain, "alice", "setCode", set("alice", 0, 2, &one)), "unsupported type or version");
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &one)), nothing);
+    let row = code_of(&chain, "alice").unwrap();
+    assert_eq!((row.codeNum, row.flags, row.codeHash, row.vmType, row.vmVersion), (account("alice"), 0, h1, 0, 1));
+    assert_eq!(code_by_hash(&chain, &h1).map(|row| row.code), Some(one.clone()));
+    assert_eq!(refs(&chain, &h1), Some(1));
+    // the same code again changes nothing; a second account shares it
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 1, &one)), nothing);
+    assert_eq!(refs(&chain, &h1), Some(1));
+    assert_eq!(sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &one)), nothing);
+    assert_eq!(refs(&chain, &h1), Some(2));
+    // other code: the old count drops, and the code goes with its last user
+    assert_eq!(sc(&mut chain, "alice", "setCode", set("alice", 0, 0, &two)), nothing);
+    assert_eq!((refs(&chain, &h1), refs(&chain, &h2)), (Some(1), Some(1)));
+    assert_eq!(sc(&mut chain, "bob", "setCode", set("bob", 0, 0, &[])), nothing);
+    assert_eq!(refs(&chain, &h1), None);
+    assert!(code_by_hash(&chain, &h1).is_none());
+    assert!(code_of(&chain, "bob").is_none());
+
+    // authCode
+    no(
+        sc(&mut chain, "bob", "authCode", psio::to_pssz(&(account("alice"), h1, 0u8, 0u8))),
+        "only the account itself, or the primary account of a sub-account, may authorise its code",
+    );
+    no(
+        sc(&mut chain, "alice", "authCode", psio::to_pssz(&(account("alice"), [0u8; 32], 0u8, 0u8))),
+        "authCode names the hash of the code to be set",
+    );
+    assert_eq!(sc(&mut chain, "alice", "authCode", psio::to_pssz(&(account("alice+1"), h1, 0u8, 0u8))), nothing);
+
+    // staged code
+    let stage = |service: &str, id: u64, code: &[u8]| psio::to_pssz(&(account(service), id, 0u8, 0u8, code.to_vec()));
+    no(sc(&mut chain, "carol", "stageCode", stage("bob", 7, &[])), "Cannot stage empty code");
+    assert_eq!(sc(&mut chain, "carol", "stageCode", stage("bob", 7, &one)), nothing);
+    no(sc(&mut chain, "carol", "stageCode", stage("bob", 7, &two)), "staged code id must be unique");
+    assert_eq!(refs(&chain, &h1), Some(1));
+    assert_eq!(code_by_hash(&chain, &h1).map(|row| row.code), Some(one.clone()));
+    assert_eq!(
+        setcode_row(&chain, 1, &psio::to_key(&(account("carol"), 7u64, account("bob")))),
+        Some(psio::to_pssz(&(account("carol"), account("bob"), 7u64, h1, 0u8, 1u8)))
+    );
+    let staged = |from: &str, id: u64, version: u8, hash: psibase::Checksum256| {
+        psio::to_pssz(&(account(from), id, 0u8, version, hash))
+    };
+    no(sc(&mut chain, "bob", "setCodeStaged", staged("carol", 8, 0, h1)), "staged code does not exist");
+    no(sc(&mut chain, "alice", "setCodeStaged", staged("carol", 7, 0, h1)), "staged code does not exist");
+    no(sc(&mut chain, "bob", "setCodeStaged", staged("carol", 7, 0, h2)), "staged code does not match");
+    no(
+        sc(&mut chain, "bob", "setCodeStaged", psio::to_pssz(&(account("carol"), 7u64, 1u8, 0u8, h1))),
+        "unsupported type or version",
+    );
+    assert_eq!(sc(&mut chain, "bob", "setCodeStaged", staged("carol", 7, 0, h1)), nothing);
+    assert_eq!(code_of(&chain, "bob").map(|row| row.codeHash), Some(h1));
+    assert_eq!(refs(&chain, &h1), Some(1));
+    assert!(setcode_row(&chain, 1, &psio::to_key(&(account("carol"), 7u64, account("bob")))).is_none());
+    // unstage: the stager's own
+    assert_eq!(sc(&mut chain, "carol", "stageCode", stage("dave", 1, &two)), nothing);
+    assert_eq!(refs(&chain, &h2), Some(2));
+    no(sc(&mut chain, "bob", "unstageCode", psio::to_pssz(&(account("dave"), 1u64))), "staged code does not exist");
+    assert_eq!(sc(&mut chain, "carol", "unstageCode", psio::to_pssz(&(account("dave"), 1u64))), nothing);
+    assert_eq!(refs(&chain, &h2), Some(1));
+
+    // flags, and the verify sequence
+    no(sc(&mut chain, "alice", "setFlags", psio::to_pssz(&(account("alice"), 1u64))), "incorrect sender");
+    assert_eq!(sc(&mut chain, "alice", "verifySeq", Vec::new()), Ok(psio::to_pssz(&0u64)));
+    assert_eq!(
+        sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("alice"), CodeRow::IS_VERIFY))),
+        nothing
+    );
+    assert_eq!(code_of(&chain, "alice").map(|row| row.flags), Some(CodeRow::IS_VERIFY));
+    assert_eq!(sc(&mut chain, "alice", "verifySeq", Vec::new()), Ok(psio::to_pssz(&1u64)));
+    assert_eq!(setcode_row(&chain, 2, &[]), Some(psio::to_pssz(&(1u64,))));
+    // an account with flags and no code keeps its row; with neither it has none
+    assert_eq!(sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("erin"), 4u64))), nothing);
+    assert_eq!(code_of(&chain, "erin").map(|row| (row.flags, row.codeHash)), Some((4, [0u8; 32])));
+    assert_eq!(sc(&mut chain, "setcode", "setFlags", psio::to_pssz(&(account("erin"), 0u64))), nothing);
+    assert!(code_of(&chain, "erin").is_none());
 }
