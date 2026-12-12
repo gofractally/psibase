@@ -159,7 +159,7 @@ the one write that changes it, and is part of the version.
 | File | Meaning |
 |---|---|
 | `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
-| `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. A file that is not that is not used (the default applies) |
+| `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. **A `_csp` that is there and is not that closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, as for an unreadable `_csp-paths`. The default applies only where there is no `_csp` |
 
 | `_csp-paths` | the policies of SINGLE PATHS, where they differ from the site's: a JSON object, path to policy (`{ "/frame.html": "default-src 'none';frame-ancestors {{root}} *.{{root}};" }`). What `sites` calls `setCsp(path, csp)`, as `_csp` is its `setCsp("*", csp)`. A key that ends in `/` is every path under it; any other is that one path. The path is that of the FILE SENT: `/` is `/index.html`, a folder's address its `index.html`, and the page a single-page site sends for a route is `/index.html`. Which applies: the path's own entry, else the longest `…/` entry it is under, else `_csp`, else the default. At most 65,536 bytes, one chunk, stored as it is. **A `_csp-paths` that cannot be read closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, rather than a page getting a policy its developer did not choose for it |
 
@@ -233,12 +233,27 @@ An app's own server calling `serve_site` pays only the first table.
 - A file stored compressed is sent as Brotli to a client that says
   `Accept-Encoding: br` (browsers do over https; most do not over plain
   http) and decoded for one that does not: the whole stored stream is
-  read and decoded in the query, so only up to 8 MiB stored; above that
-  such a client gets `406`. The length of a decoded file is not known
-  before it is decoded: its `HEAD` promises none. `_csp`, `_csp-paths`
-  and `_spa` are stored as they are (the uploaders never compress them; a
-  `_csp` that was stored compressed is not used, a `_csp-paths` that was
-  closes the site).
+  read and decoded in the query, so only up to 8 MiB stored AND up to
+  8 MiB decoded (a small stream can be of a very large file; decoding
+  stops at the limit); above either such a client gets `406`. `HEAD`
+  decodes nothing: it promises no length, and is answered 200 even where
+  `GET` would be 406. `_csp`, `_csp-paths` and `_spa` are stored as they
+  are (the uploaders never compress them; either policy file stored
+  compressed closes the site).
+- THE PATH OF A FILE IS OF ITS NAMES. `//frame.html`, `/frame.html/` and
+  `/%2Fframe.html` all send the file `frame.html`; its policy, its
+  caching and a folder's redirect are those of `/frame.html` (`/` and
+  the names, each once), never of the path as it was written. A redirect
+  to a folder's address is to that path (`//docs` goes to `/docs/`, not
+  to `//docs/`, which a browser reads as a host).
+- A site answers for EVERY path of its host: one that is no path of a
+  site at all (more than 16 names, a name over 255 bytes, a control
+  character) gets the site's own 404 under the site's policy, not
+  another service's page.
+- `?v=<id>` keeps a file for a year, EXCEPT A DOCUMENT (`text/html`):
+  the id is public, and a page framed as `frame.html?v=<id>` would stay
+  in its visitors' browsers after it was replaced. (`sites` has the same
+  `?v=` rule without the exception.)
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.
 

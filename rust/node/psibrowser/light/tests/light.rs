@@ -383,6 +383,31 @@ fn a_paths_own_policy_and_a_compressed_file_are_from_the_proven_folder() {
     assert_eq!(policy(&closed, "/frame.html"), ipfs_core::site_policy::UNREADABLE);
     assert_eq!(policy(&closed, "/"), ipfs_core::site_policy::UNREADABLE);
 
+    // (The review's findings, as on the node.) Every spelling of a path is the file's path: its entry applies.
+    for target in ["//frame.html", "/frame.html/", "/%2Fframe.html", "/frame%2Ehtml"] {
+        assert_eq!(policy(&root, target), "default-src 'none'; frame-ancestors psinet.example *.psinet.example", "{target}");
+    }
+    // A path that is no path of a site (17 names): the site's own not-found, under the site's policy.
+    let seventeen = "/a".repeat(17);
+    let reply = site::answer(&content, &root, &get(&seventeen)).unwrap().unwrap();
+    assert_eq!((reply.status, reply.header("Content-Security-Policy")), (404, Some("default-src 'self'; frame-ancestors 'none'")));
+    // `?v=<id>` does not keep a document.
+    let frame = site::answer(&content, &root, &get("/frame.html")).unwrap().unwrap();
+    let tag = frame.header("ETag").unwrap().trim_matches('"').to_string();
+    assert_eq!(site::answer(&content, &root, &get(&format!("/frame.html?v={tag}"))).unwrap().unwrap().header("Cache-Control"), Some("no-cache"));
+    // A `_csp` that is there and cannot be used closes the site too.
+    let two_lines = memory.add_folder("", vec![index.clone(), memory.add_file("frame.html", b"<p>frame</p>"), memory.add_file("_csp", b"default-src 'self'\n# a note\n")]).cid.digest;
+    assert_eq!(policy(&two_lines, "/frame.html"), ipfs_core::site_policy::UNREADABLE);
+    // A small stream of a very large file is not decoded past the limit (406), and HEAD decodes nothing.
+    let large = ipfs_core::compress::compress(&vec![b'a'; ipfs_core::site_policy::MAX_DECODED + 1], 5);
+    let mut bomb = memory.add_file("large.js", &large);
+    bomb.encoding = ipfs_core::BR;
+    let with_bomb = memory.add_folder("", vec![index.clone(), bomb]).cid.digest;
+    let plain = site::Request { accept_encoding: "gzip", ..get("/large.js") };
+    assert_eq!(site::answer(&content, &with_bomb, &plain).unwrap().unwrap().status, 406);
+    let head = site::answer(&content, &with_bomb, &site::Request { method: "HEAD", ..plain }).unwrap().unwrap();
+    assert_eq!((head.status, &head.body), (200, &Body::None));
+
     // The page, to a client that takes Brotli: the stored stream, and it says so.
     let reply = site::answer(&content, &root, &get("/")).unwrap().unwrap();
     assert_eq!((reply.status, reply.header("Content-Encoding"), reply.header("Vary"), &reply.body), (200, Some("br"), Some("Accept-Encoding"), &Body::Bytes(stored.clone())));

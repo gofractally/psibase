@@ -147,28 +147,8 @@ fn cross_origin() -> Vec<(String, String)> {
     .collect()
 }
 
-pub fn has_hashed_name(path: &str) -> bool {
-    if !path.contains("/assets/") {
-        return false;
-    }
-    let name = path.rsplit('/').next().unwrap_or("");
-    let Some((stem, _)) = name.rsplit_once('.') else { return false };
-    let stem = stem.as_bytes();
-    if stem.len() < 10 {
-        return false;
-    }
-    let separator = stem[stem.len() - 9];
-    if separator != b'-' && separator != b'.' {
-        return false;
-    }
-    let hash = &stem[stem.len() - 8..];
-    hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
-}
-
-fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
-    let versioned = query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
-    versioned || (own_name && has_hashed_name(path))
-}
+pub use site_policy::has_hashed_name;
+use site_policy::{names_content, sent_path};
 
 /// A folder's entries, and lookups in them.
 struct Folder(Vec<Entry>);
@@ -187,11 +167,14 @@ impl Folder {
     }
 }
 
-fn own_policy(content: &Content, site: &Folder) -> Result<Option<String>, Refused> {
-    let Some(entry) = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == ipfs_core::PLAIN) else {
-        return Ok(None);
-    };
-    Ok(site_policy::site(&content.chunk(&entry.cid.digest)?))
+/// None: no `_csp`. Some(None): one that is not usable, which closes the
+/// site (`ipfs_core::site_policy::of`), as the node.
+fn own_policy(content: &Content, site: &Folder) -> Result<Option<Option<String>>, Refused> {
+    let Some(entry) = site.get(CSP_FILE) else { return Ok(None) };
+    if entry.kind != FILE || !entry.cid.is_raw() || entry.tsize > MAX_CSP || entry.encoding != ipfs_core::PLAIN {
+        return Ok(Some(None));
+    }
+    Ok(Some(site_policy::site(&content.chunk(&entry.cid.digest)?)))
 }
 
 /// The policies of single paths (`_csp-paths`), as the node reads them
@@ -199,8 +182,8 @@ fn own_policy(content: &Content, site: &Folder) -> Result<Option<String>, Refuse
 /// fetched by its content id from the proven folder, so the policy this
 /// program sends is the one the network published, not a provider's.
 fn path_policies(content: &Content, site: &Folder) -> Result<Option<Option<site_policy::Paths>>, Refused> {
-    let Some(entry) = site.file(site_policy::PATHS_FILE) else { return Ok(None) };
-    if !entry.cid.is_raw() || entry.tsize > site_policy::MAX_PATHS || entry.encoding != ipfs_core::PLAIN {
+    let Some(entry) = site.get(site_policy::PATHS_FILE) else { return Ok(None) };
+    if entry.kind != FILE || !entry.cid.is_raw() || entry.tsize > site_policy::MAX_PATHS || entry.encoding != ipfs_core::PLAIN {
         return Ok(Some(None));
     }
     Ok(Some(site_policy::Paths::read(&content.chunk(&entry.cid.digest)?)))
@@ -209,7 +192,9 @@ fn path_policies(content: &Content, site: &Folder) -> Result<Option<Option<site_
 /// A file stored compressed is decoded for a client that does not take
 /// Brotli only if what is stored is at most this (as the node:
 /// `MAX_DECODED_FROM` in the store's `site.rs`).
-pub const MAX_DECODED_FROM: u64 = 8 * ipfs_core::CHUNK as u64;
+pub const MAX_DECODED_FROM: u64 = site_policy::MAX_DECODED_FROM;
+/// … and the file it decodes to at most this.
+pub const MAX_DECODED: usize = site_policy::MAX_DECODED;
 
 /// What `request` gets from the folder `root`, as an app's site. `None`:
 /// the folder has no answer (it is not a GET or HEAD, it is under
@@ -225,7 +210,11 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
     if path.starts_with(COMMON_PREFIX) {
         return Ok(None);
     }
-    let Ok(names) = ipfs_core::split_path(&path) else { return Ok(None) };
+    // (None: not a path of any site. The site's own not-found, below, once the site is known: as the node.)
+    let parsed = ipfs_core::split_path(&path).ok();
+    let names: Vec<&str> = parsed.clone().unwrap_or_default();
+    // The path as the site has it, of the names (`site_policy::sent_path`).
+    let norm = sent_path(&names);
 
     let version = Cid::node(*root).to_string();
     let top = Folder::open(content, root)?;
@@ -272,14 +261,28 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
     let root_domain = root_domain(request.host);
     // (`sent`: the path of the FILE sent, in the site.)
     let common = |headers: &mut Vec<(String, String)>, sent: &str| {
-        let policy = site_policy::of(sent, paths.as_ref().map(Option::as_ref), own.as_deref(), DEFAULT_CSP).replace("{{root}}", &root_domain);
+        let policy = site_policy::of(sent, paths.as_ref().map(Option::as_ref), own.as_ref().map(Option::as_deref), DEFAULT_CSP).replace("{{root}}", &root_domain);
         headers.push(("Content-Security-Policy".to_string(), policy));
         headers.push(("X-Content-Type-Options".to_string(), "nosniff".to_string()));
         headers.push((VERSION_HEADER.to_string(), version.clone()));
     };
 
+    let not_found = |sent: &str| {
+        let mut headers = vec![("Cache-Control".to_string(), "no-cache".to_string())];
+        headers.extend(cross_origin());
+        common(&mut headers, sent);
+        let body = b"Not found".to_vec();
+        Reply { status: 404, content_type: "text/plain".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact: false }
+    };
+    if parsed.is_none() {
+        if !app && index.is_none() {
+            return Ok(None);
+        }
+        return Ok(Some(not_found("/")));
+    }
+
     let mut file: Option<(Entry, String)> = None;
-    let mut sent = path.clone();
+    let mut sent = norm.clone();
     let mut own_name = false;
     if !missing {
         match found {
@@ -289,17 +292,19 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
             }
             folder_entry => {
                 if !raw_path.ends_with('/') {
+                    // (To the path of the names, as the node: `//assets` written back would name a host.)
+                    let folder = if names.is_empty() { "/".to_string() } else { format!("{norm}/") };
                     let mut headers = vec![
                         (
                             "Location".to_string(),
                             match query {
-                                Some(query) => format!("{raw_path}/?{query}"),
-                                None => format!("{raw_path}/"),
+                                Some(query) => format!("{folder}?{query}"),
+                                None => folder,
                             },
                         ),
                         ("Cache-Control".to_string(), "no-cache".to_string()),
                     ];
-                    common(&mut headers, &path);
+                    common(&mut headers, &norm);
                     return Ok(Some(Reply { status: 302, content_type: "text/html".into(), headers, body: Body::None, length: 0, exact: true }));
                 }
                 let page = match folder_entry {
@@ -307,7 +312,7 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
                     None => index.clone(),
                 };
                 file = page.map(|entry| (entry, INDEX.to_string()));
-                sent = format!("{}{INDEX}", if path.ends_with('/') { path.clone() } else { format!("{path}/") });
+                sent = if names.is_empty() { format!("/{INDEX}") } else { format!("{norm}/{INDEX}") };
             }
         }
     }
@@ -321,15 +326,11 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
         if !app && index.is_none() {
             return Ok(None);
         }
-        let mut headers = vec![("Cache-Control".to_string(), "no-cache".to_string())];
-        headers.extend(cross_origin());
-        common(&mut headers, &path);
-        let body = b"Not found".to_vec();
-        return Ok(Some(Reply { status: 404, content_type: "text/plain".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact: false }));
+        return Ok(Some(not_found(&norm)));
     };
 
     let id = entry.cid.to_string();
-    let mut headers = vec![("ETag".to_string(), format!("\"{id}\"")), ("Cache-Control".to_string(), if names_content(query, &path, &id, own_name) { KEEP_FOREVER } else { REVALIDATE }.to_string())];
+    let mut headers = vec![("ETag".to_string(), format!("\"{id}\"")), ("Cache-Control".to_string(), if names_content(query, &sent, &id, own_name) { KEEP_FOREVER } else { REVALIDATE }.to_string())];
     headers.extend(cross_origin());
     common(&mut headers, &sent);
     // A FILE STORED COMPRESSED: what the folder's id covers, and what is
@@ -355,18 +356,28 @@ pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Opt
             let headers = vec![("Vary".to_string(), "Accept-Encoding".to_string()), ("Cache-Control".to_string(), "no-store".to_string()), ("X-Content-Type-Options".to_string(), "nosniff".to_string()), (VERSION_HEADER.to_string(), version)];
             return Ok(Some(Reply { status: 406, content_type: "text/plain; charset=utf-8".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact }));
         }
-        let mut decoder = ipfs_core::compress::Decompressor::new();
-        let mut body = Vec::new();
-        let broken = |_| Refused(format!("{path}: what the network published for it is marked compressed and is not a Brotli stream"));
-        for (digest, _) in &chunks {
-            body.extend(decoder.write(&content.chunk(digest)?).map_err(broken)?);
-        }
-        body.extend(decoder.finish().map_err(broken)?);
+        let too_large = |version: String| {
+            let body = b"This file is stored compressed (Brotli) and is sent only that way. Ask for it with the header \"Accept-Encoding: br\".\n".to_vec();
+            let headers = vec![("Vary".to_string(), "Accept-Encoding".to_string()), ("Cache-Control".to_string(), "no-store".to_string()), ("X-Content-Type-Options".to_string(), "nosniff".to_string()), (VERSION_HEADER.to_string(), version)];
+            Reply { status: 406, content_type: "text/plain; charset=utf-8".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact }
+        };
         let content_type = ipfs_core::content_type_of(&name).to_string();
-        // (To HEAD: no body and no length promised, as the node.)
+        // To HEAD: no body, no length promised, and NOTHING FETCHED OR DECODED (as the node).
         if request.method == "HEAD" {
             return Ok(Some(Reply { status: 200, content_type, headers, body: Body::None, length: 0, exact }));
         }
+        // Decoded up to `MAX_DECODED` bytes and no further (a small
+        // stream can be of a very large file): above it, 406, as the node.
+        // (Each chunk is checked against its id as it is had; only then is anything decoded.)
+        let mut all = Vec::with_capacity(stored as usize);
+        for (digest, _) in &chunks {
+            all.extend(content.chunk(digest)?);
+        }
+        let body = match ipfs_core::compress::decompress_up_to(&all, MAX_DECODED) {
+            Ok(body) => body,
+            Err(ipfs_core::compress::NotDecoded::TooLarge) => return Ok(Some(too_large(version))),
+            Err(ipfs_core::compress::NotDecoded::NotBrotli) => return Err(Refused(format!("{path}: what the network published for it is marked compressed and is not a Brotli stream"))),
+        };
         return Ok(Some(Reply { status: 200, content_type, headers, length: body.len() as u64, body: Body::Bytes(body), exact }));
     }
     let content_type = ipfs_core::content_type_of(&name).to_string();
