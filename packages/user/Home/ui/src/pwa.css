@@ -29,6 +29,9 @@ body[data-width="narrow"] .pwa-steps { font-size: 15px; }
 
 #pwa-card .pwa-after { margin: 12px 0 0; color: var(--soft); font-size: 13px; }
 body[data-width="narrow"] #pwa-card .pwa-after { font-size: 15px; }
+/* The card's link ("Other ways to use it") is a control like any other: on a phone it is a line of its own, 44 pt
+   high (an inline link is as high as its text, 18 px, whatever `min-height` says). */
+body[data-width="narrow"] #pwa-card .pwa-after .link { display: flex; align-items: center; min-height: 44px; padding: 0; }
 
 /* THE LEVEL: the first thing of the network's panel. How this device reaches the network, and the next step up. */
 #pwa-level { padding: 10px 12px 12px; }
