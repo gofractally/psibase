@@ -541,6 +541,17 @@ pub fn kv_first(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {
     one_row(db, lower, upper, 0)
 }
 
+/// [kv_first], with the size of the row's value in place of the value: for
+/// a walk that counts rows and copies none of them.
+pub fn kv_first_size(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<(Vec<u8>, u32)> {
+    if !upper.is_empty() && lower >= upper {
+        return None;
+    }
+    // One row, and none of its value: the scan says the value's size
+    let mut found = kv_scan(db, lower, upper, 0, 1, 0);
+    Some((found.keys.0.pop()?.0, found.value_sizes.0.pop()?))
+}
+
 /// The last row of `[lower, upper)`, key and value together. An empty
 /// `upper` is no bound: the range runs to the end of the handle's keys.
 pub fn kv_last(db: &KvHandle, lower: &[u8], upper: &[u8]) -> Option<KvRow> {

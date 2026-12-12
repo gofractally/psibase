@@ -246,13 +246,13 @@ mod service {
     fn db_used_bytes(db: DbId, counted: impl Fn(&[u8]) -> bool) -> u64 {
         let handle = KvHandle::open_direct(db, &[], KvMode::Read);
         let mut total: u64 = 0;
-        let mut key: Vec<u8> = Vec::new();
-        while let Some(value_size) = kv_greater_equal_value_size(&handle, &key, 0) {
-            key = get_key_bytes();
+        let mut from: Vec<u8> = Vec::new();
+        while let Some((key, value_size)) = kv_first_size(&handle, &from, &[]) {
             if counted(&key) {
                 total += storage_cost(key.len() as u64, value_size as u64);
             }
-            key.push(0); // advance the cursor past the matched key
+            from = key;
+            from.push(0); // the next search starts past this row
         }
         total
     }
