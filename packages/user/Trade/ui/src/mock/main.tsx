@@ -29,6 +29,11 @@ export const start = (root: Root) => {
     plugin.noCandles = params.has("no-candles");
     plugin.user = params.get("user") ?? "";
     plugin.walletAsksOnce = params.has("wallet-asks");
+    // (`?gate`: a network that lets nobody in unidentified; `?as-before`: the plugin as it was before the visitor's fault was mended.)
+    plugin.gate = params.has("gate");
+    plugin.asksWalletForVisitor = params.has("as-before");
+    plugin.noTime = params.has("no-time");
+    plugin.blockTimes = !params.has("no-block-times");
     const theme = params.get("theme") ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
     document.documentElement.classList.toggle("dark", theme === "dark");
     if (params.has("bot")) bot(plugin);

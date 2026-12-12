@@ -253,3 +253,20 @@ fn a_trade_and_a_history_entry_carry_their_blocks_time_where_the_build_gives_it(
     assert!(query::market(1).contains("poolBase legs }"));
     assert!(query::history("alice", 1, "").contains("fee order }"));
 }
+
+#[test]
+fn nothing_that_needs_an_account_is_asked_for_a_visitor() {
+    use trade_client_plugin::fold::{asks_the_wallet, follows, unknown_token};
+    // The fault: for a visitor the wallet's plugin was asked a token's name; its read of the token
+    // service's host was answered "sign-in required" and the host ended the visitor's session.
+    assert!(!asks_the_wallet(""));
+    assert!(asks_the_wallet("alice"));
+    assert!(!follows(""));
+    assert!(follows("alice"));
+    let token = unknown_token(2);
+    assert_eq!((token.label.as_str(), token.precision, token.known), ("Token 2", 0, false));
+    // Every text a visitor's page sends is of the public root and names no account.
+    for text in [query::markets(), query::market(1), query::levels(1, 1, ""), query::candles(1, 60, 100, "", true), query::probe(1)] {
+        assert!(text.starts_with("query { public {") && !text.contains("me("), "{text}");
+    }
+}

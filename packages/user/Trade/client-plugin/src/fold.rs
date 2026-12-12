@@ -16,7 +16,7 @@
 //! after the last (Amendment 1, A10: the order of events inside an action
 //! is not part of the standard).
 
-use crate::api::{Activity, Balance, Delta, Level, Market, Order, Share, Trade};
+use crate::api::{Activity, Balance, Delta, Level, Market, Order, Share, TokenInfo, Trade};
 use crate::math;
 use crate::wire::{self, Event};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -546,4 +546,23 @@ pub fn same_trade(a: &Trade, b: &Trade) -> bool {
 /// The same for a history entry: every field of `activity`.
 pub fn same_activity(a: &Activity, b: &Activity) -> bool {
     Activity { time: 0, ..a.clone() } == Activity { time: 0, ..b.clone() }
+}
+
+/// Whether the wallet's plugin is asked how a token is written: only for
+/// an account. (`user`: the host's word for who is signed in; empty for a
+/// visitor.) The wallet reads a host that is not public.
+pub fn asks_the_wallet(user: &str) -> bool {
+    !user.is_empty()
+}
+
+/// Whether the service's events are followed: only for an account (the
+/// node gives a guest's connection the blocks and no service's events).
+pub fn follows(user: &str) -> bool {
+    !user.is_empty()
+}
+
+/// A token nothing is known of but its number: no name, and its decimal
+/// places not known (amounts of it are in its smallest unit).
+pub fn unknown_token(id: u32) -> TokenInfo {
+    TokenInfo { id, precision: 0, label: format!("Token {id}"), known: false }
 }

@@ -86,6 +86,9 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
     const onPick = useCallback((m: number, x: number) => setPicked((p) => ({ m, x, n: (p?.n ?? 0) + 1 })), []);
     const { store } = trade;
     const none = !trade.loading && store.marketId === 0;
+    const shown = store.market();
+    // (A token the wallet has not said how to write: only for a visitor, who is not answered by the wallet.)
+    const unknown = !!shown && [shown.base, shown.quote].some((id) => store.tokens.get(id)?.known === false);
     const more = (side: 0 | 1) => void plugin.call("more_levels", { side }).then((page) => store.addLevels(side, page.levels, page.more));
 
     return (
@@ -105,9 +108,24 @@ export const App = ({ plugin, chrome, signIn, ownTab = true }: { plugin: TradePl
                 )
             )}
 
-            {trade.status !== "live" && trade.status !== "starting" && (
+            {trade.user && trade.status !== "live" && trade.status !== "starting" && (
                 <p className="trade-stale" id="stale" role="status">
                     Not live: what you see may be behind. It catches up by itself.
+                </p>
+            )}
+            {/* A visitor is not sent the service's events (the network follows a market for an account only): what
+                is shown is as of when it was read, and says so; a press reads it again. */}
+            {!trade.user && store.marketId !== 0 && (
+                <p className="trade-line" id="visitor-line" role="status">
+                    The market as of block {store.block}. Sign in to trade and to see it change as it happens.{" "}
+                    <button type="button" className="trade-link" id="visitor-refresh" disabled={trade.loading} onClick={() => trade.open(store.marketId)}>
+                        Read again
+                    </button>
+                </p>
+            )}
+            {unknown && (
+                <p className="trade-line" id="units-note">
+                    Token names and decimal places are shown once you sign in: until then a token is shown by its number and amounts are in its smallest unit.
                 </p>
             )}
             {trade.failure && (

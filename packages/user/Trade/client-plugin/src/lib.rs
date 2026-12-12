@@ -160,8 +160,18 @@ fn side_of(list: &Value, block: u32) -> Side {
 }
 
 /// How the tokens are written: the wallet's word, asked once for each.
+///
+/// NEVER FOR A VISITOR (`fold::asks_the_wallet`): the wallet's plugin reads
+/// the token service's own host, which is not public; on a network that
+/// lets nobody in unidentified the node answers that read "sign-in
+/// required", and the client host then takes the whole session for ended
+/// (every later call of the page fails "signed-out", and what it shows is
+/// said to be stale). A visitor is shown the token's number, said as not
+/// known; the public queries of the standard give a market's token ids
+/// and nothing else of a token (SPEC-PROBLEMS P16, F2-PROPOSALS S6).
 async fn learn(ids: &[u32]) -> Vec<TokenInfo> {
     let mut out = Vec::new();
+    let visitor = !fold::asks_the_wallet(&host::user());
     for id in ids {
         if *id == 0 || out.iter().any(|t: &TokenInfo| t.id == *id) {
             continue;
@@ -170,9 +180,13 @@ async fn learn(ids: &[u32]) -> Vec<TokenInfo> {
             out.push(known);
             continue;
         }
+        if visitor {
+            out.push(fold::unknown_token(*id));
+            continue;
+        }
         let info = match others::wallet::wallet::Proxy(Remote::new(WALLET)).token(*id).await {
             Ok(Some(info)) => TokenInfo { id: *id, precision: info.precision, label: info.label(), known: true },
-            _ => TokenInfo { id: *id, precision: 0, label: format!("#{id}"), known: false },
+            _ => fold::unknown_token(*id),
         };
         if info.known {
             with(|s| s.tokens.insert(*id, info.clone()));
@@ -250,7 +264,9 @@ fn start() {
         }
         !std::mem::replace(&mut s.started, true)
     });
-    if first {
+    // (A visitor is not followed: the node tells a guest of blocks only, and the host refuses the
+    // subscription "not-signed-in" each time it is asked. What a visitor sees is as of its read.)
+    if first && fold::follows(&host::user()) {
         pcp::spawn(follow());
     }
 }
