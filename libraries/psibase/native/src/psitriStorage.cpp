@@ -769,10 +769,15 @@ namespace psibase::storage
    }  // namespace
    void walked::insert(stretch&& made)
    {
+      // Not kept: the stretches that are there stay, and are as true
+      if (made.from.size() > longest || made.to.size() > longest)
+         return;
       made.changed = made.used = ++clock;
       // Whatever begins inside the new stretch is part of it now. (It cannot
-      // reach past the new one's end: that end is a row, or an end the
-      // stretch it was taken from had.)
+      // reach past the new one's end. That end is a row; or the end of the
+      // stretch the new one was made from; or the bound a search from the top
+      // was asked for when no stretch reached that bound, and one that begins
+      // below a bound and reaches past it is one that reaches it.)
       auto first = std::lower_bound(stretches.begin(), stretches.end(), made.from,
                                     [](const stretch& s, const std::string& key)
                                     { return s.from < key; });
@@ -1024,6 +1029,7 @@ namespace psibase::storage
          }
       };
       static_assert(adb::mergeable_cursor<CountedCursor>);
+      static_assert(walked::longest == psitri::max_key_size + 1);
 
       // The last key before `bound`, searched for from the top: upper_bound
       // is the last key at or before its argument, so one step back when

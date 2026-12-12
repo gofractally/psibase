@@ -1138,7 +1138,8 @@ TEST_CASE("a tree replaced or edited in place takes what its searches remembered
    }
    SECTION("what is remembered, as the node has it")
    {
-      // A hundred rows r000 to r099 that stand in the tree, and one after
+      // A hundred rows r000 to r099 that stand in the tree, one before them
+      // and one after
       std::vector<std::string> many;
       for (int i = 0; i < 100; ++i)
          many.push_back("r" + std::to_string(1000 + i).substr(1));
@@ -1148,6 +1149,7 @@ TEST_CASE("a tree replaced or edited in place takes what its searches remembered
          auto     session = db.startWrite(writer);
          for (const auto& key : many)
             put(db, DbId::service, "old", key);
+         put(db, DbId::service, "old", "p");
          put(db, DbId::service, "old", "s");
          standing = session.writeRevision(blockId(3));
       }
@@ -1162,10 +1164,32 @@ TEST_CASE("a tree replaced or edited in place takes what its searches remembered
          // a hundred are: nothing from "r" up to "s"
          for (const auto& key : many)
             db.kvRemoveRaw(DbId::service, span(key));
+         // (Not when the search is asked from a key longer than a tree
+         // takes: the stretch would keep that key, and a search key has no
+         // limit of its own. From either side.)
+         const std::string tail(psibase::storage::walked::longest, 'z');
+         CHECK(first(db, DbId::service, "q" + tail) == "s");
+         CHECK(before(db, DbId::service, "r1" + tail) == "p");
+         CHECK(db.testingRemembered(DbId::service) == 0);
+         CHECK(first(db, DbId::service, "r") == "s");
+         CHECK(db.testingRemembered(DbId::service) == 1);
+         {
+            // A put of such a key inside the stretch: the stretch goes and
+            // nothing of the key is kept, nor when a search finds it. (In a
+            // nested session that is abandoned: no tree would take the row.)
+            auto nested = db.startWrite(writer);
+            put(db, DbId::service, "new", "r0" + tail);
+            CHECK(db.testingRemembered(DbId::service) == 0);
+            CHECK(first(db, DbId::service, "r") == "r0" + tail);
+            CHECK(before(db, DbId::service, "s") == "r0" + tail);
+            CHECK(db.testingRemembered(DbId::service) == 0);
+         }
+         // What the nested session forgot is not back with the row gone
+         CHECK(db.testingRemembered(DbId::service) == 0);
          CHECK(first(db, DbId::service, "r") == "s");
          CHECK(db.testingRemembered(DbId::service) == 1);
          CHECK(first(db, DbId::service, "r0") == "s");
-         CHECK(before(db, DbId::service, "s") != "r099");
+         CHECK(before(db, DbId::service, "s") == "p");
          CHECK(db.testingRemembered(DbId::service) == 1);
          // A row put inside it splits it, and is found from either side
          put(db, DbId::service, "new", "r050");
