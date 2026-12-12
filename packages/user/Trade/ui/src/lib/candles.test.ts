@@ -143,7 +143,7 @@ describe("the page's fold equals the service's candles", () => {
         let now = 1_000_000_000 - (1_000_000_000 % 86400) + 86400 - 570;
         s.clock = () => now;
         s.create("alice", 1, 2, 1_000_000_000n, 100_000_000_000n);
-        const series = [60, 300, 3600, 86400].map((interval) => new Series(1, interval));
+        const series = [5, 15, 60, 300, 3600, 86400].map((interval) => new Series(1, interval));
         const seen: Seen[] = [];
         s.onBlock((_, events) => {
             for (const e of events) {
@@ -191,7 +191,7 @@ describe("the page's fold equals the service's candles", () => {
                 };
             });
     };
-    it("for 1 m, 5 m, 1 h and 1 d, candle for candle and field for field", () => {
+    it("for all six intervals (5 s to 1 d), candle for candle and field for field", () => {
         const { s, series, seen } = stream();
         expect(seen.length).toBe(22);
         for (const one of series) {
@@ -214,7 +214,7 @@ describe("the page's fold equals the service's candles", () => {
             expect(answered).toEqual(reference(seen, one.interval));
         }
         // The stream did cross what it was made to cross: several candles of each interval, and no candle for the gap.
-        expect(series.map((one) => one.rows.length)).toEqual([13, 7, 5, 3]);
+        expect(series.map((one) => one.rows.length)).toEqual([19, 17, 13, 7, 5, 3]);
         const minutes = series[0].rows.map((c) => c.start);
         expect(minutes.some((start, i) => i > 0 && start - minutes[i - 1] >= 7200)).toBe(true);
     });

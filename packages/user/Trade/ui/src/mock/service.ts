@@ -175,6 +175,8 @@ export class MockService {
         }
         return false;
     }
+    /** A build from before Amendment 13: the candles of 5 and 15 seconds are `bad interval`. */
+    fourIntervals = false;
     /** How many pages each action collected, newest last (for the tests). */
     collected: number[] = [];
 
@@ -673,7 +675,7 @@ export class MockService {
      */
     candles(market: number, interval: number, first: number, after?: string | null) {
         this.requests.public++;
-        if (!(INTERVALS as readonly number[]).includes(interval)) throw new Error("bad interval");
+        if (!(INTERVALS as readonly number[]).includes(interval) || (this.fourIntervals && interval < 60)) throw new Error("bad interval");
         const rows: Candle[] = [];
         for (const t of this.log) if (t.market === market && t.block <= this.block - this.indexLag) foldTrade(rows, interval, t.time, t.base, t.quote);
         const text = rows.reverse().map((c) => ({

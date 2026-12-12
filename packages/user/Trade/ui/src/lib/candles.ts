@@ -20,9 +20,11 @@
 // in src/mock/perf.ts. Nothing is drawn by it: the chart is marked.
 import type { Candle as WireCandle, Trade } from "./plugin";
 
-export const INTERVALS = [60, 300, 3600, 86400] as const;
+/** Amendment 13, F1: six series. A build from before it has the last four, and answers `bad interval` for 5 and 15. */
+export const INTERVALS = [5, 15, 60, 300, 3600, 86400] as const;
+export const SHORT_INTERVALS: readonly number[] = [5, 15];
 export type Interval = (typeof INTERVALS)[number];
-export const INTERVAL_WORDS: Record<number, string> = { 60: "1 m", 300: "5 m", 3600: "1 h", 86400: "1 d" };
+export const INTERVAL_WORDS: Record<number, string> = { 5: "5 s", 15: "15 s", 60: "1 m", 300: "5 m", 3600: "1 h", 86400: "1 d" };
 
 const U64 = (1n << 64n) - 1n;
 const U32 = 4294967295;
