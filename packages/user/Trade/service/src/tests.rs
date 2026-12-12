@@ -1302,3 +1302,16 @@ fn a_random_sequence_5(chain: psibase::Chain) -> Result<(), psibase::Error> {
     a_sequence(chain, 0xDA3E39CB94B95BDB, 600);
     Ok(())
 }
+
+/// The packed `db.open` actions the services send are what the service
+/// library would pack.
+#[test]
+fn the_open_actions_are_the_library_s() {
+    use psibase::services::db::Wrapper as DbService;
+    let packed = |sender: AccountNumber, mode: KvMode| {
+        psio::to_pssz(&DbService::pack_from(sender).open(DbId::Service, sender.value.to_be_bytes().to_vec(), mode as u8))
+    };
+    assert_eq!(packed(TRADE, KvMode::ReadWrite), crate::store::open_action(TRADE.value, KvMode::ReadWrite));
+    let index = crate::index::SERVICE;
+    assert_eq!(packed(index, KvMode::Write), crate::store::open_action(index.value, KvMode::Write));
+}

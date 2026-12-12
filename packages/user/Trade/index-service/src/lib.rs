@@ -13,9 +13,10 @@
 #[psibase::service(name = "trade+2")]
 #[allow(non_snake_case)]
 mod service {
-    use psibase::native_raw as raw;
     use psibase::*;
     use trade::index::*;
+
+    const OPEN_WRITE: [u8; trade::store::OPEN_ACTION] = trade::store::open_action(SERVICE.value, KvMode::Write);
 
     /// An index request made to this service.
     #[action]
@@ -32,11 +33,10 @@ mod service {
         let seq = inverted(blockNum, eventNum);
         let account = u64::from_le_bytes(v[0..8].try_into().unwrap());
         let market = u32::from_le_bytes(v[8..12].try_into().unwrap());
-        let db = psibase::services::db::Wrapper::call().open(DbId::Service, SERVICE_KEY.to_vec(), KvMode::Write as u8);
-        let db = unsafe { KvHandle::import_raw(db) };
+        let db = trade::store::Db::open_own(&OPEN_WRITE);
         // HIST: kind, token, amount, base, quote, fee, order as they lie.
         let (k, len) = hist_key(account, market, Some(seq));
-        unsafe { raw::kvPut(db, k.as_ptr(), len as u32, v[12..].as_ptr(), HIST_VALUE as u32) };
+        db.put_raw(&k[..len], &v[12..12 + HIST_VALUE]);
         if v.len() > ACTIVITY_SIZE {
             // TRADES: side, base, quote, fee, poolBase, legs.
             let mut t = [0u8; TRADES_VALUE];
@@ -44,8 +44,7 @@ mod service {
             t[1..25].copy_from_slice(&v[25..49]);
             t[25..37].copy_from_slice(&v[58..70]);
             let (k, len) = trades_key(market, Some(seq));
-            unsafe { raw::kvPut(db, k.as_ptr(), len as u32, t.as_ptr(), TRADES_VALUE as u32) };
+            db.put_raw(&k[..len], &t);
         }
-        unsafe { raw::kvClose(db) };
     }
 }

@@ -57,6 +57,33 @@ pub const MINE: u8 = 9;
 pub const SERVICE_KEY: [u8; 8] = crate::SERVICE.value.to_be_bytes();
 pub const MISSING: u32 = u32::MAX;
 
+/// The size of a packed call of `db.open` for a prefix of 8 bytes.
+pub const OPEN_ACTION: usize = 53;
+
+/// The packed action `db.open(service database, the sender's account as
+/// prefix, mode)` sent by `sender`: an `Action` (its fixed part of 28
+/// bytes: sender, service `db`, method `open`, where the arguments
+/// start) and the arguments (their fixed part of 9 bytes: the database,
+/// where the prefix starts, the mode; then the prefix). A test holds it
+/// to what the service library packs.
+pub const fn open_action(sender: u64, mode: KvMode) -> [u8; OPEN_ACTION] {
+    let mut a = [
+        28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 30, 72, 120, 113, 11, 31, 6, 55, 119, 152, 0, 0, 0, 0, 0, 28, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0,
+    ];
+    let (le, be) = (sender.to_le_bytes(), sender.to_be_bytes());
+    let mut i = 0;
+    while i < 8 {
+        a[4 + i] = le[i];
+        a[45 + i] = be[i];
+        i += 1;
+    }
+    a[44] = mode as u8;
+    a
+}
+
+const OPEN_READ_WRITE: [u8; OPEN_ACTION] = open_action(crate::SERVICE.value, KvMode::ReadWrite);
+
 /// A key, built on the stack.
 #[derive(Clone, Copy)]
 pub struct Key {
@@ -327,7 +354,10 @@ pub struct Db(raw::KvHandle);
 
 impl Db {
     pub fn open(mode: KvMode) -> Db {
-        Self::open_at(DbId::Service, &SERVICE_KEY, mode)
+        match mode {
+            KvMode::ReadWrite => Self::open_own(&OPEN_READ_WRITE),
+            _ => Self::open_at(DbId::Service, &SERVICE_KEY, mode),
+        }
     }
 
     /// Asks the platform's `db` service for a database under `prefix`,
@@ -339,6 +369,31 @@ impl Db {
     pub fn open_at(db: DbId, prefix: &[u8; 8], mode: KvMode) -> Db {
         let granted = psibase::services::db::Wrapper::call().open(db, prefix.to_vec(), mode as u8);
         Db(unsafe { psibase::KvHandle::import_raw(granted) })
+    }
+
+    /// The same for a service's own rows in the `service` database, with
+    /// the call to `db` packed beforehand ([`open_action`]) and its
+    /// answer read on the stack: nothing is allocated or packed when an
+    /// action starts.
+    pub fn open_own(action: &[u8; OPEN_ACTION]) -> Db {
+        unsafe {
+            let size = raw::call(action.as_ptr(), OPEN_ACTION as u32, 0);
+            // (A call that aborted: the transaction has failed.)
+            if size != 4 {
+                psibase::abort_message("db");
+            }
+            let mut index = [0u8; 4];
+            raw::getResult(index.as_mut_ptr(), 4, 0);
+            let index = u32::from_le_bytes(index) as usize;
+            // The handles granted: four bytes each.
+            let mut handles = [0u8; 64];
+            let size = raw::importHandles() as usize;
+            if (index + 1) * 4 > size.min(64) {
+                psibase::abort_message("db");
+            }
+            raw::getResult(handles.as_mut_ptr(), 64, 0);
+            Db(core::mem::transmute::<u32, raw::KvHandle>(rd32(&handles, index * 4)))
+        }
     }
 
     /// A database given by its handle; closed when this is dropped.
@@ -375,6 +430,11 @@ impl Db {
             len -= 1;
         }
         unsafe { raw::kvPut(self.0, key.bytes.as_ptr(), key.len as u32, value.as_ptr(), len as u32) }
+    }
+
+    /// Writes a row as it is given (the index service's records keep their zeros).
+    pub fn put_raw(&self, key: &[u8], value: &[u8]) {
+        unsafe { raw::kvPut(self.0, key.as_ptr(), key.len() as u32, value.as_ptr(), value.len() as u32) }
     }
 
     pub fn remove(&self, key: &Key) {
