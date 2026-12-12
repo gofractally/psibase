@@ -392,3 +392,42 @@ export const keysMayGo = (href: unknown, where: { protocol: string; host: string
     if (to.origin === originOf("vault", where)) return to.pathname === "/passkey.html";
     return to.origin === originOf("home", where);
 };
+
+/**
+ * WHICH FRAMES ARE SHOWN TO THE PERSON, AND TELLING EACH PAGE SO (README, decision 40). The dock keeps the frame of
+ * every app the account opened and draws one: the others are `display: none`, where a browser still tells the page
+ * that its document is visible and runs its timers at full rate. Only the dock knows which is in front, so it says:
+ * `shown` in its hello to a page, and a `shown` message when that changes.
+ *
+ * A PAGE IS SHOWN when the dock's own tab is (`visible`: the top document's `visibilityState`; false while the tab
+ * is hidden or the installed app is put away) AND its place on the stage is the one in front: an app's page when
+ * that app is `active`; an app's approval page, which is put on top of the app that asked, when THAT app is.
+ */
+export const isShown = (page: { app: string; asked?: { askerApp: string } }, at: { active: string | undefined; visible: boolean }): boolean =>
+    at.visible && (page.asked ? page.asked.askerApp : page.app) === at.active;
+
+/**
+ * What each page was last told, and so who is told what now: a page hears only a CHANGE (its hello said how it
+ * started: `greeted`). `pages`: every frame the dock holds, with whether it is shown now. Returns the pages to tell,
+ * each with its new word; a page that has not said hello is told nothing (its hello will say), and one that is gone
+ * is forgotten.
+ */
+export const makeFront = <Id>() => {
+    const told = new Map<Id, boolean>();
+    return {
+        /** The page said hello and was answered with `shown`. */
+        greeted: (id: Id, shown: boolean) => void told.set(id, shown),
+        changes: (pages: Iterable<readonly [Id, boolean]>): [Id, boolean][] => {
+            const out: [Id, boolean][] = [];
+            const here = new Set<Id>();
+            for (const [id, shown] of pages) {
+                here.add(id);
+                if (!told.has(id) || told.get(id) === shown) continue;
+                told.set(id, shown);
+                out.push([id, shown]);
+            }
+            for (const id of [...told.keys()]) if (!here.has(id)) told.delete(id);
+            return out;
+        },
+    };
+};

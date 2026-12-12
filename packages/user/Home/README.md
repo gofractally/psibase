@@ -840,6 +840,52 @@ Each with the alternative that was not taken.
     page says "Build from source"). KNOWN GAP: a psibrowser that does not
     yet put its name in the user agent reads as the light app when its
     replies are marked, and in full mode as a tab of a browser.
+40. **The dock tells each page whether it is shown to the person; a frame
+    in the back is kept, and told.** WHAT THE DOCK DOES WITH FRAMES: one
+    frame per app the account opened since the dock's page loaded, made
+    when the app is first brought to the front (`main.ts` `frameFor`) and
+    KEPT, with no limit on how many; only the one in front is drawn (the
+    others are `display: none`, `dock.css`). A frame is thrown away when
+    the dock's account changes (all of them: decision 18), when a welcome
+    page is left behind, and with the dock's page itself; after a reload
+    only the app in front is loaded again, the others when they are next
+    opened, each at its last route (`desk.ts`, `routes`). WHAT WAS WRONG:
+    a browser tells a page whether its TAB is visible, so in a frame that
+    is not drawn `document.visibilityState` stays "visible" and timers run
+    at full rate. A page that paused by the document's word went on behind
+    another app (the services team found Mining hashing at full effort
+    there); any page with a timer, a poll or a clock had the same blind
+    spot, and no page can find out by itself. THE DOCK KNOWS, SO IT SAYS:
+    `shown` in its hello to a page (a page loaded in the back starts
+    knowing it) and a `shown` message whenever that changes, to every
+    frame it holds, an approval page included (`desk.ts` `isShown`,
+    `makeFront`; `main.ts` `tellShown`, run by every draw and by the top
+    document's `visibilitychange`). ONE NOTION FOR A PAGE, "shown to the
+    person or not": shown is the app in front (for an approval page: the
+    app it is on top of) AND the dock's own tab visible; so hiding the
+    tab, or putting the installed app away, tells the app in front the
+    same thing as bringing another app forward. A page asks common-lib,
+    never the document: `dock.visible()`, `dock.onVisibility(handler)`,
+    `dock.every(ms, work)` (DOCK-APPS.md, section 12); at its own address
+    the same calls answer by the document, which is the same question
+    where there is no dock. THE RULE FOR AN APP: no periodic work while it
+    is not shown, and one read when it is shown again. The dock enforces
+    nothing: a frame's timers cannot be stopped from outside it.
+    ALTERNATIVE NOT TAKEN: tearing a frame down after it has been in the
+    back for a while (or keeping only the last few), and loading the app
+    again at its last route when it is next opened. That would bound
+    memory and stop every timer whatever the app does, and it is cheap to
+    build (the routes are kept already). It is not done because it loses
+    what the page holds and the route does not say: a reply half written,
+    a form, where a list was scrolled to, an approval the app is waiting
+    on, a window of another network it asked for; an app would have to be
+    written to survive losing its page at any moment, which none is, and
+    a person who looks at the wallet and comes back would find their post
+    gone. Nor is memory known to be a problem: nothing was measured that
+    says so. TO REVISIT if a measurement says the kept frames cost a
+    phone too much: tear down the least recently shown beyond a small
+    number, and only pages that told the dock they hold nothing (a word
+    an app would say; there is none today).
 
 ## Ways to use the network (`/ways.html`)
 
@@ -1301,6 +1347,8 @@ listed apps), so the chain under test is booted WITHOUT the Bridge package.
 cd packages/user/Home/ui && yarn vitest run
 cd packages/user/Supervisor/ui && yarn vitest run
 cd packages/user/CommonApi/common/packages/common-lib && yarn test
+# decision 40 (shown or not): Home `src/desk.test.ts`, common-lib `test/dock.test.mjs`; in a browser, against a
+# chain with sign-up open: `node e2e/front.mjs <port>` (PSIBASE_HOST, PSIBASE_SCHEME as for dock-apps.mjs)
 # a browser against a chain booted by tools/tokens-demo/demo-chain.sh with the Home package installed;
 # from a directory that holds lib.mjs, home.mjs and node_modules/playwright-core:
 PSIBASE_HOST=<name>.lvh.me NODE_EXTRA_CA_CERTS=~/.psibase-dev-ca-lvh/ca.pem PSIBASE=<build>/rust/release/psibase \

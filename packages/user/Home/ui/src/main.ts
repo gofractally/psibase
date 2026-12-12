@@ -51,7 +51,7 @@ import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./
 // (The one list of what each app is called: read as text, as it is written.)
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
+import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, isShown, keysMayGo, keysPage, makeFront, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -143,6 +143,21 @@ type Shown = { app: string; frame: HTMLIFrameElement; asked?: Asked };
 const pages = new Map<PageId, Shown>();
 let nextPage = 1;
 const pageOfFrame = (frame: HTMLIFrameElement) => [...pages].find(([, shown]) => shown.frame === frame)?.[0];
+/**
+ * SHOWN TO THE PERSON OR NOT (README, decision 40; desk.ts `isShown`). Every frame is kept while the account is
+ * signed in and only the one in front is drawn; a page that is not drawn is still told by its browser that it is
+ * visible. So the dock tells each page: in its hello, and here whenever that changes (another app in front, the
+ * desktop, this tab hidden or shown again, the installed app put away). common-lib's `dock.visible()` is how a page asks.
+ */
+const front = makeFront<PageId>();
+const shownNow = (page: Shown) => isShown(page, { active, visible: document.visibilityState === "visible" });
+const tellShown = () => {
+    for (const [id, shown] of front.changes([...pages].map(([id, page]) => [id, shownNow(page)] as const))) {
+        const page = pages.get(id);
+        page?.frame.contentWindow?.postMessage({ dock: 1, type: "shown", shown }, originOf(page.app, here));
+    }
+};
+document.addEventListener("visibilitychange", tellShown);
 const forget = (frame: HTMLIFrameElement | undefined) => {
     const id = frame && pageOfFrame(frame);
     if (id === undefined) return;
@@ -408,6 +423,7 @@ const draw = () => {
     drawPanels();
 
     for (const [app, frame] of frames) frame.classList.toggle("on", app === active);
+    tellShown();
     $("desktop").hidden = !!active || !who || apart !== undefined;
     $("tiles").hidden = !!stray;
     $("welcome").hidden = !!who;
@@ -1378,21 +1394,27 @@ window.addEventListener("message", (event: MessageEvent) => {
                 // (Said after the wait ran out, by a slow page: it is there after all.)
                 page.frame.hidden = false;
             }
-            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme }, originOf(app, here));
+            const shown = shownNow(page);
+            front.greeted(page.id, shown);
+            page.frame.contentWindow?.postMessage({ dock: 1, type: "hello", account: who, supervisor: true, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown }, originOf(app, here));
             drawAsking();
         }
         return;
     }
     switch (m.type) {
-        case "hello":
+        case "hello": {
             greeted.set(app, Date.now());
             delete page.frame.dataset.waiting;
             // (Said after the wait ran out, by a slow page: the page is there after all.)
             if (silent.delete(app) && app === active) draw();
             // (THE LOOK: the account's preferences, which every page under the bar takes from this word; `scheme` is
             // what they come to here, for a page built against the library from before them.)
-            tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme });
+            // (SHOWN OR NOT: a page loaded in the back, or under a hidden tab, starts knowing it; `tellShown` says every change.)
+            const shown = shownNow(page);
+            front.greeted(page.id, shown);
+            tell(app, { type: "hello", account: who, supervisor: !!carry, carries: CARRIES, preferences: preferences.current, scheme: preferences.scheme, shown });
             return void keyboardTo(app);
+        }
         case "height":
             // KEPT, AND NOT USED TO SIZE THE FRAME. The mock made each frame as tall as its page, so that the
             // tab has one scroll bar. Tried with the real apps, that breaks what they place against the window:
