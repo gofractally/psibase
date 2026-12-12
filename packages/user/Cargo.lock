@@ -819,6 +819,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chat-core"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "p256",
+ "psio",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "chat-pkg"
 version = "0.29.0"
 dependencies = [

@@ -43,6 +43,7 @@ members = [
     "Forum/cli-view",
     "Chat",
     "Chat/wire",
+    "Chat/core",
     "Chat/service",
     "Chat/query-service",
     "Profiles",
