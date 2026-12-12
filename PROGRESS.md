@@ -1,7 +1,7 @@
 # trade (Rust build): progress
 
 Branch `claude/trade-rs` on https://github.com/gofractally/psibase (base `c6b235727`, bytemaster/head).
-Service account: `trade`. QUERY SERVICE ACCOUNT: `r-trade` (the platform's `trade+1`; its host is `trade.<root>`: `POST /pql`, `GET /pql-schema`, and GraphQL text at `/graphql` through the node's `http`).
+Service account: `trade`. QUERY SERVICE ACCOUNT: `trade+1` (the platform's pattern; the crate is `r-trade`, registered as trade's server; its host is `trade.<root>`: `POST /pql`, `GET /pql-schema`, and GraphQL text at `/graphql` through the node's `http`).
 Deposit funding address in the token service: `{trustee: sender, beneficiary: trade, kind: 16, tag: ""}` (SPEC-PROBLEMS.md A1).
 
 BUILD, from a clean checkout of the branch (needs the tree's Rust toolchain with the wasm32-wasip1 target, and a built `cargo-psibase` of this tree):

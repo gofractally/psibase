@@ -91,6 +91,7 @@ members = [
     "Trade",
     "Trade/service",
     "Trade/query-service",
+    "Trade/index-service",
     "Tokens",
     "Tokens/core",
     "Tokens/service",

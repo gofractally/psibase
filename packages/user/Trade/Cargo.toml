@@ -10,12 +10,10 @@ publish.workspace = true
 
 [package.metadata.psibase]
 package-name = "Trade"
-services = ["trade"]
+services = ["trade", "trade-index"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
-Events = "0.29.0"
-EventsService = "0.29.0"
 HttpServer = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
@@ -26,4 +24,5 @@ crate-type = ["rlib"]
 [dependencies]
 trade = { path = "service", version = "0.29.0" }
 r-trade = { path = "query-service", version = "0.29.0" }
+trade-index = { path = "index-service", version = "0.29.0" }
 psibase-user-workspace-hack.workspace = true

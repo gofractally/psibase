@@ -8,14 +8,6 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-trade"
-postinstall = [
-    # `trades(market)` reads the stored `traded` events of one market: its
-    # column 1 (column 0 is the audience). `history(user, market)` reads
-    # the stored `activity` events of one account in one market: columns
-    # 1 and 2. (`db = 0` is the history events.)
-    { sender = "trade", service = "events", method = "addIndex", data = { db = 0, service = "trade", event = "traded", column = 1 } },
-    { sender = "trade", service = "events", method = "addCompositeIndex", data = { db = 0, service = "trade", event = "activity", column = 1, second = 2 } },
-]
 
 [dependencies]
 psio.workspace = true

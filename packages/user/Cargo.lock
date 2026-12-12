@@ -4073,8 +4073,6 @@ dependencies = [
  "psibase-user-workspace-hack",
  "psibase_service",
  "psio",
- "serde",
- "serde_json",
  "trade",
 ]
 
@@ -5596,12 +5594,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "trade-index"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "trade",
+]
+
+[[package]]
 name = "trade-pkg"
 version = "0.29.0"
 dependencies = [
  "psibase-user-workspace-hack",
  "r-trade",
  "trade",
+ "trade-index",
 ]
 
 [[package]]

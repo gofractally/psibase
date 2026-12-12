@@ -6,12 +6,15 @@
 //! - [`math`]: the numbers, exact, with every rounding direction.
 //! - [`store`]: the rows and why they are laid out as they are.
 //! - [`events`]: the UI events' records and numbers.
+//! - [`index`]: what is asked of the index service (`trade+2`), which
+//!   keeps `trades` and `history`, and the rows it keeps.
 //!
 //! What one action costs (rows read / written, events) is in the report
 //! of the package (`packages/user/Trade/REPORT.md`).
 #![allow(non_snake_case)]
 
 pub mod events;
+pub mod index;
 pub mod math;
 pub mod store;
 #[cfg(test)]
@@ -115,9 +118,12 @@ pub mod service {
         c
     }
 
+    /// An action's entry in its account's history: the UI event, and
+    /// the one index request of the action.
+    #[allow(clippy::too_many_arguments)]
     fn log(account: u64, market: u32, kind: u8, token: u32, amount: u64, base: u64, quote: u64, fee: u64, order: u64) {
-        let account = AccountNumber::new(account);
-        Wrapper::emit().history().activity(Audience::of(&[account]), account, market, kind, token, amount, base, quote, fee, order);
+        events::activity(account, market, kind, token, amount, base, quote, fee, order);
+        crate::index::request(account, market, kind, token, amount, base, quote, fee, order, None);
     }
 
     fn no_memo() -> Memo {
@@ -518,18 +524,6 @@ pub mod service {
         }
     }
 
-    /// The highest bid level that can buy one atom. A level met on the
-    /// way that cannot is closed as it is.
-    fn best_bid(db: &Db, market: u32) -> Option<(P, Level)> {
-        loop {
-            let (p, l) = db.best(market, BID)?;
-            if math::max_base(l.r, p) >= 1 {
-                return Some((p, l));
-            }
-            close(db, market, BID, p, &l);
-        }
-    }
-
     /// Trades `amount` of base now (side 0: buys it, 1: sells it), the
     /// pool and the book each where it is the better, to at most
     /// `MAX_LEGS` legs and not beyond `limit`; with `rest`, what is left
@@ -557,15 +551,28 @@ pub mod service {
         let mut received = 0u64;
         let mut left = amount;
         let mut legs = 0u32;
+        // Bid levels a sell closed and passed over: each counts toward
+        // MAX_LEGS (Amendment 5, X2), none is a leg that traded.
+        let mut passed = 0u32;
         let mut fees = 0u64;
         let mut pool_base = 0u64;
         let mut best: Option<Option<(P, Level)>> = None;
+        // The best level was filled in part and is not written yet.
+        let mut unwritten = false;
 
-        while left > 0 && legs < MAX_LEGS {
+        while left > 0 && legs + passed < MAX_LEGS {
             let level = match best {
                 Some(known) => known,
                 None => {
-                    let found = if buy { db.best(market, ASK) } else { best_bid(&db, market) };
+                    let found = db.best(market, if buy { ASK } else { BID });
+                    if let (false, Some((p, l))) = (buy, found) {
+                        if math::max_base(l.r, p) == 0 {
+                            // It cannot buy one atom: closed as it is.
+                            close(&db, market, BID, p, &l);
+                            passed += 1;
+                            continue;
+                        }
+                    }
                     best = Some(found);
                     found
                 }
@@ -678,22 +685,28 @@ pub mod service {
             if closed {
                 close(&db, market, side_of_level, p, &l);
                 best = None;
+                unwritten = false;
             } else {
-                db.put(&book_key(market, side_of_level, p), &l.encode());
-                events::level_changed(market, side_of_level, p, &l, true);
+                // It stays the best level: written once, when the legs are done.
                 best = Some(Some((p, l)));
+                unwritten = true;
             }
+        }
+        if let (true, Some(Some((p, l)))) = (unwritten, best) {
+            let side_of_level = if buy { ASK } else { BID };
+            db.put(&book_key(market, side_of_level, p), &l.encode());
+            events::level_changed(market, side_of_level, p, &l, true);
         }
 
         let done = amount - left;
         let (base, quote) = if buy { (done, quote_before - funds - fees) } else { (done, received) };
         if legs > 0 {
             put_market(&db, market, &m);
-            Wrapper::emit().history().traded(Audience::public(), market, side, base, quote, fees, pool_base, legs);
+            events::traded(market, side, base, quote, fees, pool_base, legs);
         }
         // The remainder rests at the limit.
         let mut order = 0;
-        if let (true, Some(l), true, true) = (rest, limit, left > 0, legs < MAX_LEGS) {
+        if let (true, Some(l), true, true) = (rest, limit, left > 0, legs + passed < MAX_LEGS) {
             let offered = if buy { math::quote_ceil(left, l) } else { Some(left) };
             if let Some(offered) = offered {
                 if let Ok(id) = rest_order(&db, sender, market, &m, if buy { BID } else { ASK }, l, offered, &mut funds) {
@@ -707,7 +720,10 @@ pub mod service {
         let (base_after, quote_after) = if buy { (add(base_before, received), funds) } else { (funds, add(quote_before, received)) };
         settle(&db, sender, m.base, base_before, base_after);
         settle(&db, sender, m.quote, quote_before, quote_after);
-        log(sender, market, kind::TAKE, 0, 0, base, quote, fees, order);
+        // One index request for both of the take's records.
+        events::activity(sender, market, kind::TAKE, 0, 0, base, quote, fees, order);
+        let trade = if legs > 0 { Some((side, pool_base, legs)) } else { None };
+        crate::index::request(sender, market, kind::TAKE, 0, 0, base, quote, fees, order, trade);
         TakeResult { base, quote, fee: fees, order }
     }
 
@@ -722,16 +738,6 @@ pub mod service {
             None => fail(OVERFLOW),
         }
     }
-
-    /// One `take` that traded. `side`: the taker's (0 buy, 1 sell);
-    /// `quote` without the fee; `fee` in the asset paid; `poolBase`: the
-    /// base of the pool legs.
-    #[event(history)]
-    pub fn traded(audience: Audience, market: u32, side: u8, base: u64, quote: u64, fee: u64, poolBase: u64, legs: u32) {}
-
-    /// An account's own history (`events::kind`).
-    #[event(history)]
-    pub fn activity(audience: Audience, account: AccountNumber, market: u32, kind: u8, token: u32, amount: u64, base: u64, quote: u64, fee: u64, order: u64) {}
 }
 
 /// The kind of the address a deposit is funded at in the token service:

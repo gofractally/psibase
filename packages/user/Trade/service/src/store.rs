@@ -297,6 +297,11 @@ impl Db {
         Db(unsafe { psibase::native::psibase_proxy_kv_open(DbId::Service, SERVICE_KEY.as_ptr(), 8, mode) })
     }
 
+    /// A database given by its handle; closed when this is dropped.
+    pub fn from_raw(handle: raw::KvHandle) -> Db {
+        Db(handle)
+    }
+
     /// Reads a row into `out`, which is zeroed first (a row is stored
     /// without its trailing zeros). Whether the row exists.
     pub fn get(&self, key: &Key, out: &mut [u8]) -> bool {
