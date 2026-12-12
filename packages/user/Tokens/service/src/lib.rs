@@ -159,6 +159,11 @@ pub mod service {
         }
     }
 
+    /// `run`, of an action that creates a token: the token's number.
+    fn run_create(action: Action) -> u32 {
+        run(action).unwrap()
+    }
+
     /// This service's tables, to read: for the actions that only answer.
     fn reading() -> Chain {
         Chain::reader(get_service())
@@ -233,7 +238,7 @@ pub mod service {
     /// reads nothing of it but what it is a party of.
     #[action]
     fn create(precision: Precision, max_issued: Quantity) -> u32 {
-        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0, may_proxy: 0 }).unwrap()
+        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: 0, may_proxy: 0 })
     }
 
     /// `create`, with what the token starts with. `settings` (the bits
@@ -247,8 +252,7 @@ pub mod service {
     /// and let its issuer see all.
     #[action]
     fn createWith(precision: Precision, max_issued: Quantity, settings: u8, may_proxy: u8) -> u32 {
-        run(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
-            .unwrap()
+        run_create(Action::Create { precision: precision.value(), max_issued: max_issued.value, flags: settings, may_proxy })
     }
 
     /// `createWith` and `setName` as one action: a token that has its
@@ -259,14 +263,13 @@ pub mod service {
         let Some(name) = tokens_core::name::TokenName::parse(&group, &name) else {
             abort_message(Error::BadName.message());
         };
-        run(Action::CreateNamed {
+        run_create(Action::CreateNamed {
             precision: precision.value(),
             max_issued: max_issued.value,
             flags: settings,
             may_proxy,
             name,
         })
-        .unwrap()
     }
 
     /// ALIAS of `transfer`: from `{sender, sender, unissued}` to the
@@ -789,17 +792,19 @@ pub(crate) mod stored {
     /// library's formatting of one brought its own data into the
     /// service's one page.)
     fn digits(mut v: u128) -> String {
+        // (Filled from the end, with no place indexed: an index is a
+        // check, and a check's place is more data.)
         let mut out = [0u8; 39];
-        let mut at = out.len();
-        loop {
-            at -= 1;
-            out[at] = b'0' + (v % 10) as u8;
+        let mut used = 0;
+        for digit in out.iter_mut().rev() {
+            *digit = b'0' + (v % 10) as u8;
+            used += 1;
             v /= 10;
             if v == 0 {
                 break;
             }
         }
-        out[at..].iter().map(|b| *b as char).collect()
+        out.iter().rev().take(used).rev().map(|b| *b as char).collect()
     }
 
     pub fn record(event: &Event) {
