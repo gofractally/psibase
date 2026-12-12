@@ -124,22 +124,69 @@ How a request is answered (`light/src/serve.rs`):
 | Request | Answer | Marked |
 |---|---|---|
 | `GET`/`HEAD` of a path that names a file (or a folder's `index.html`) in the app's proven `site` folder | from that folder, every block hashed to its content id, headers made here by the node's own site rule | `Psibase-Light: verified` |
-| `GET` of a path the folder has nothing at | the provider (the app's server) is asked. Data is passed back. If it offers a page or code, or a 404, the folder's own answer for such a path is sent instead (its `index.html` where it has `_spa`, else its not-found) | `unverified`, or `verified` for the folder's answer |
-| anything else (`POST`, queries, `/common/…`, an app with no proven folder) | the provider's answer, as it came, never a page, script, stylesheet or wasm (those are refused unless `--show-unverified`) | `Psibase-Light: unverified` |
+| `GET` of a path the folder has nothing at | the provider (the app's server) is asked. Data is passed back. If it offers a page or code, or a 404, the folder's own answer for such a path is sent instead (its `index.html` where it has `_spa`, else its not-found). Code where the folder has only its not-found means the node serves that app from somewhere besides its folder (the old store answers before the files): it is unverified code like any other, shown on the provider's word and named in the title when unverified pages are shown, else not shown and named | `unverified`, or `verified` for the folder's answer |
+| anything else (`POST`, queries, `/common/…`, an app with no proven folder) | the provider's answer, as it came, never a page, script, stylesheet or wasm (those are refused unless unverified pages are shown: `--show-unverified`, or the button of the refusal page). A redirect is passed on as a redirect only, with no body | `Psibase-Light: unverified` |
+| a refusal of code the chain gives nothing to check against | this program's page: whose pages they are, the option, the apps checked so far and, when it is the window's own page (`Sec-Fetch-Dest: document`), a button that shows unverified pages on the provider's word until the program is quit. The button posts a token of this run that no page of the network can read (a refusal a page fetched or framed has none), so the press is the person's | `Psibase-Light: refused` |
 | `POST /push_transaction` | passed to the first provider that answers, and a copy to every other | `unverified` |
 | anything that fails a check | a page of this program's that says what failed; 502 | `Psibase-Light: refused` |
 
 The window's title says `light: files verified` (on a crash-tolerant
 chain `light: files verified, on one producer's signature`) or `light:
-UNVERIFIED, on the provider's word` for the page's host. It does not say who is signed
-in: in light mode only a provider could be asked, and the title holds what
-this program vouches for.
+UNVERIFIED, on the provider's word` for the page's host, then whose pages
+or code were let through on the provider's word in this run, and whose
+were not shown (`NOT SHOWN, nothing to check against: …`). It does not say
+who is signed in: in light mode only a provider could be asked, and the
+title holds what this program vouches for.
 
-The provider is sent requests under the name it was given by (`--peer
-http://psinet.example` gets `Host: <app>.psinet.example`); named by a
-number, it is taken to answer to `--name` (or `--host`).
+**The network's address is this program's.** The window starts at the
+Home app (`https://home.<network>/`). What a page asks is passed to the
+provider for the network AS THE WINDOW HAS IT: the `Host` the window sent
+(name and port) and `X-Forwarded-Proto` with the window's scheme. A node
+builds every address it gives out from those (the redirect of the
+network's own address, the hosts in a policy, a sign-up or sign-in link, a
+sibling app's URL), so replies name this program's address and never the
+provider's own, and nothing in a reply is rewritten: not a header, not a
+body. A verified file is sent byte for byte, so an address written into
+one could not be made this program's; `dev/light-walk.py --embeds-not
+<text>` checks that none holds one. It follows that the provider and the
+window have ONE name for the network: a provider named otherwise than
+`--name`/`--host` is refused at start (a node answers only to its own
+names); named by a number, it is taken to answer to `--name` (or `--host`).
+This program's own questions (proofs, blocks) go under the provider's name.
+
+**What points outside the network** is never opened on a page's say-so (a
+redirect, a script, a frame and a link all arrive the same way). The
+person is asked by this program, one address at a time; with nobody at
+the program (`PSIBROWSER_UNATTENDED_PASSKEYS=1`) nothing is opened.
+
+**Signing in needs a name that is not a `*.localhost` one**, as in full
+mode ("The network's own name" above): under a local name a sign-up in the
+window stops at the vault ("started in another browser"). With a node that
+also answers to such a name (`psinode --host <name>` beside its local
+one): `NAME=<name> dev/light-peer.sh http://psibase.localhost:<port>`.
 
 ### What was checked (2026-12-12, arm64 macOS)
+
+The address, the start and sign-up (after the faults of the first use):
+
+* a keyed demo chain (one crash-tolerant producer; Home, Vault and the
+  supervisor still in `sites`), read only, headless and in the window:
+  the window starts at Home's address and shows this program's refusal
+  page; its button, or `--show-unverified`, shows Home; the network's own
+  address leads to `www.<network>` at this program's port; no request of
+  a Chromium walk went to the provider's port; 13 apps walked file by
+  file, each file verified, bytes equal to the node's, none holding the
+  provider's port; one byte of Forum's page changed by
+  `dev/tamper-proxy.py`: that file refused, the other 5 verified.
+* a scratch chain of the same packages whose node also answers to
+  `psilight.example`, in the window with the unattended authenticator
+  (`NAME=psilight.example dev/light-peer.sh http://psilight.localhost:8391`):
+  a new account signs up INSIDE light mode (refusal page, button, Sign in,
+  Create an account, the sign-up service, the vault's passkey page) and
+  ends at `https://home.psilight.example/` signed in; the network menu's
+  first row reads "Light app: pages checked on this device". The same in
+  Chromium against the headless listener under the local name. Under the
+  local name in the window the sign-up stops at the vault, as said above.
 
 Against a scratch chain (`psinode-rs` of `bytemaster/head`, one BFT
 producer with a secp256k1 block key, the dev packages, `Merkle`, `Forum`):

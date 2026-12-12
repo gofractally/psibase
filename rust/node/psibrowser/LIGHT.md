@@ -373,16 +373,19 @@ policy into `ipfs-core` so both link one copy.
 
 **A query** (`POST /graphql`, `POST /pql`, any `GET` of a path the site
 folder has nothing at, the events socket): passed to the first provider
-that takes the connection, as it came but for the `Host` (the provider's
-own name for the network: the one `--peer` gave it by, or `--name` when it
-was given by a number), and the answer passed back with `Psibase-Light:
-unverified` and `X-Content-Type-Options: nosniff`. It is the provider's
+that takes the connection, as it came: under the `Host` the window sent
+(this program's address for the network, so that every address the node
+builds in its answer is this program's: README, "The network's address is
+this program's"), with `X-Forwarded-Proto` for the window's scheme, and
+the answer passed back unchanged with `Psibase-Light: unverified` and
+`X-Content-Type-Options: nosniff`. It is the provider's
 word. The owner's ruling (above) is that this is acceptable; no second
 provider is asked. A passed-through answer that is a page, a script, a
 stylesheet, an SVG, XML or a wasm module is never passed on: where the
 app's verified folder has an answer for the path (M2) that is sent, else
-the request is **refused**, unless the program was started with
-`--show-unverified`.
+the request is **refused**, unless unverified pages are shown: the program
+was started with `--show-unverified`, or the person pressed the button of
+the refusal page in this run.
 
 **A transaction** (`POST /push_transaction`): passed to the first
 provider, whose answer the page gets, and copied to every other provider
