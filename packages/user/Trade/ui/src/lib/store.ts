@@ -61,11 +61,24 @@ export type Dirty = {
     activity: boolean;
     /** A block's notice came (its number, and its time where the host says it): the liveness line. */
     head: boolean;
+    /** Something of the account's own happened that a person is told in a line (`Store.notes`). */
+    notes: boolean;
 };
+
+/**
+ * What a person is told in a passing line (a toast): an order of theirs was filled by somebody else's trade, an
+ * order was cancelled, a deposit arrived, a withdrawal left. Made from the events as they are applied.
+ */
+export type Note =
+    | { what: "filled"; order: Order; gained: bigint; done: boolean }
+    | { what: "cancelled"; entry: Activity }
+    | { what: "deposit"; entry: Activity }
+    | { what: "withdrawal"; entry: Activity };
 
 const MOST_DIRTY = 256;
 export const MOST_TRADES = 200;
-const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, candles: false, pool: false, funds: false, markets: false, activity: false, head: false });
+const clean = (): Dirty => ({ levels: [[], []], levelsMoved: [false, false], orders: [], ordersMoved: false, trades: false, candles: false, pool: false, funds: false, markets: false, activity: false, head: false, notes: false });
+const MOST_NOTES = 20;
 
 const afterIndex = (ids: number[], id: number): number => {
     let low = 0;
@@ -94,12 +107,27 @@ export class Store {
     trades: Trade[] = [];
     balances = new Map<number, string>();
     shares = new Map<number, string>();
+    /** The account's orders: of EVERY market where the plugin holds them (`wholeOrders`), else of the open market. */
     orders = new Map<number, Order>();
-    /** Ascending. */
+    /** The ids of the orders in the OPEN market, ascending: what the market's own list shows. */
     orderIds: number[] = [];
     moreOrders = false;
+    /**
+     * The orders of every market are held, so the one balance and "in open orders" are whole. False: of the open
+     * market only (a build that lists orders a market at a time, before the others were asked, or with too many
+     * markets to ask each): a figure over all markets is then a floor, and the page says "in this market".
+     */
+    wholeOrders = false;
+    /** What the service's build is known to do, from its answers: for the footer. */
+    build = { known: false, collects: false, allMarkets: false };
+    /** Lines for the person (toasts), oldest first; a view takes them out as it shows them. */
+    notes: Note[] = [];
     /** The user's newest history rows that came by events, newest first. */
     activity: Activity[] = [];
+    /** How many entries ever came by events: a view that read the history at one count shows the entries since as the first `activityCount - then` of `activity`. */
+    activityCount = 0;
+    /** How long the reads of the page's load took, in ms (the first of each since the page opened): for the measurements. */
+    timing: { enter?: number; mine?: number; others?: number; shown?: number } = {};
     ownLoaded = false;
     /** The candles the price chart shows (one market, one interval), or none: each `traded` event is folded into them. */
     series: Series | null = null;
@@ -158,6 +186,22 @@ export class Store {
         return usable(token, this.balances, this.orders.values(), this.markets);
     }
 
+    /** What the account's open orders still offer of `token` (it is not part of the balance): "in open orders". */
+    reserved(token: number): bigint {
+        let sum = 0n;
+        for (const o of this.orders.values()) {
+            const m = this.markets.get(o.market);
+            if (!m || o.gone || o.closed) continue;
+            if ((o.side === 0 ? m.quote : m.base) === token) sum += BigInt(o.remaining);
+        }
+        return sum;
+    }
+
+    /** Every order held, newest first. */
+    allOrders(): Order[] {
+        return [...this.orders.values()].sort((a, b) => b.id - a.id);
+    }
+
     // ---- the first reads ----
 
     setEntered(e: Entered) {
@@ -178,7 +222,16 @@ export class Store {
         this.waiting = [];
         this.entered += 1;
         this.series = null;
+        // (The orders held stay; the open market's list is of the market now open.)
+        this.orderIds = [...this.orders.values()].filter((o) => o.market === e.market).map((o) => o.id).sort((a, b) => a - b);
         this.everything();
+    }
+
+    /** The markets read again with their best prices (the Markets view was opened). */
+    setMarkets(markets: Market[]) {
+        for (const m of markets) this.markets.set(m.id, m);
+        this.dirty.markets = this.dirty.pool = true;
+        this.schedule();
     }
 
     setMine(mine: Mine) {
@@ -190,7 +243,10 @@ export class Store {
         this.orderIds = [];
         this.addOrders(mine.orders);
         this.moreOrders = mine.more_orders;
+        this.wholeOrders = mine.all_orders;
+        this.build = { known: true, collects: mine.collects, allMarkets: mine.all_orders };
         this.activity = [];
+        this.notes = [];
         this.ownLoaded = true;
         this.everything();
     }
@@ -202,18 +258,28 @@ export class Store {
         this.orders = new Map();
         this.orderIds = [];
         this.activity = [];
+        this.notes = [];
+        this.wholeOrders = false;
         this.ownLoaded = false;
         this.everything();
     }
 
-    addOrders(orders: Order[]) {
+    /** Orders read by a query (the first read, more of the open market's, or the other markets'). `whole`: every market's are held now. */
+    addOrders(orders: Order[], whole?: boolean) {
         for (const o of orders) {
             const id = (o.id = idOf(o.id));
-            if (!this.orders.has(id)) this.orderIds.splice(afterIndex(this.orderIds, id), 0, id);
+            if (o.market === this.marketId && !this.orders.has(id)) this.orderIds.splice(afterIndex(this.orderIds, id), 0, id);
             this.orders.set(id, o);
         }
-        this.dirty.ordersMoved = true;
+        if (whole !== undefined) this.wholeOrders = whole;
+        this.dirty.ordersMoved = this.dirty.funds = true;
         this.schedule();
+    }
+
+    private note(note: Note) {
+        if (this.notes.length >= MOST_NOTES) this.notes.shift();
+        this.notes.push(note);
+        this.dirty.notes = true;
     }
 
     addLevels(side: number, levels: Level[], more: boolean) {
@@ -381,35 +447,55 @@ export class Store {
                 else this.shares.set(shares[i].market, shares[i].shares);
                 d.funds = true;
             }
+            // The account's orders, EACH BY ITS ID: nothing rests on the order they come in (the orders a service
+            // settled by itself come in the order their pages were collected, not lowest first: note 3 to
+            // Amendment 15, point 68). An order of a market that is not open is held too (the plugin sends it
+            // only where it holds every market's): it counts for the one balance and is listed in the account's view.
             const orders = delta.orders;
             for (let i = 0; i < orders.length; i++) {
                 const o = orders[i];
-                if (o.market !== this.marketId) continue;
                 const id = (o.id = idOf(o.id));
-                const held = this.orders.has(id);
+                const before = this.orders.get(id);
+                const here = o.market === this.marketId;
                 if (o.gone) {
-                    if (held) {
+                    if (before !== undefined) {
                         this.orders.delete(id);
-                        this.orderIds.splice(afterIndex(this.orderIds, id), 1);
+                        if (here) this.orderIds.splice(afterIndex(this.orderIds, id), 1);
                         d.ordersMoved = true;
                     }
-                } else if (held) {
+                } else if (before !== undefined) {
                     this.orders.set(id, o);
+                    // Filled by somebody else's trade: what it has earned in all grew (its own settling moves
+                    // `taken` up and `claimable` down by the same, and is no news).
+                    if (o.claimable !== before.claimable || o.taken !== before.taken) {
+                        const gained = BigInt(o.claimable) + BigInt(o.taken) - BigInt(before.claimable) - BigInt(before.taken);
+                        if (gained > 0n) this.note({ what: "filled", order: o, gained, done: o.remaining === "0" || o.closed });
+                    }
                     if (!d.ordersMoved) {
                         if (d.orders.length < MOST_DIRTY) d.orders.push(id);
                         else d.ordersMoved = true;
                     }
                 } else {
                     this.orders.set(id, o);
-                    const ids = this.orderIds;
-                    if (ids.length === 0 || ids[ids.length - 1] < id) ids.push(id);
-                    else ids.splice(afterIndex(ids, id), 0, id);
+                    if (here) {
+                        const ids = this.orderIds;
+                        if (ids.length === 0 || ids[ids.length - 1] < id) ids.push(id);
+                        else ids.splice(afterIndex(ids, id), 0, id);
+                    }
                     d.ordersMoved = true;
                 }
             }
             this.applied.rows += orders.length;
             if (delta.activity.length !== 0) {
-                for (let i = 0; i < delta.activity.length; i++) this.activity.unshift(delta.activity[i]);
+                for (let i = 0; i < delta.activity.length; i++) {
+                    const a = delta.activity[i];
+                    if (!a.block) a.block = delta.block;
+                    this.activity.unshift(a);
+                    this.activityCount += 1;
+                    if (a.kind === 6) this.note({ what: "cancelled", entry: a });
+                    else if (a.kind === 0) this.note({ what: "deposit", entry: a });
+                    else if (a.kind === 1) this.note({ what: "withdrawal", entry: a });
+                }
                 if (this.activity.length > 50) this.activity.length = 50;
                 d.activity = true;
             }

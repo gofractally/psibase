@@ -54,7 +54,7 @@ export const fill = (held: number) => {
     }
     const entered: Entered = {
         block: 1,
-        markets: [{ id: 1, base: 1, quote: 2, pool_base: "1000000000", pool_quote: "100000000000", shares: "1000000000", fee_base: "0", fee_quote: "0" }],
+        markets: [{ id: 1, base: 1, quote: 2, pool_base: "1000000000", pool_quote: "100000000000", shares: "1000000000", fee_base: "0", fee_quote: "0", bid_m: 0, bid_x: 0, bid_known: false, ask_m: 0, ask_x: 0, ask_known: false }],
         more_markets: false,
         market: 1,
         tokens: [
@@ -69,7 +69,7 @@ export const fill = (held: number) => {
     };
     const orders: Order[] = [];
     for (let id = 1; id <= held; id++) orders.push(order(id, 5_000_000 + id, id));
-    const mine: Mine = { block: 1, user: "alice", market: 1, balances: [{ token: 1, amount: "1" }], shares: [], orders, more_orders: false, tokens: [] };
+    const mine: Mine = { block: 1, user: "alice", market: 1, balances: [{ token: 1, amount: "1" }], shares: [], orders, more_orders: false, tokens: [], all_orders: false, collects: false };
     store.setEntered(entered);
     store.setMine(mine);
     store.flush();

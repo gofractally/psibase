@@ -15,6 +15,11 @@ type Held = { id: number; market: number; side: number; m: number; x: number; ge
 
 const genKey = (market: number, side: number, m: number, x: number, generation: number) => `${market}/${side}/${priceKey(m, x)}/${generation}`;
 const emptyDelta = (block: number): Delta => ({ block, time: 0, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] });
+/** A side's best price as far as known (the twin of `fold::Best`): null: not known; m 0: the side is empty. */
+type Best = { m: number; x: number } | null;
+const EMPTY: Best = { m: 0, x: 0 };
+/** For a build that lists orders one market at a time: the most markets each of which is asked. */
+export const MOST_MARKETS_ASKED = 8;
 
 const SIGNED_OUT = "signed-out: the network no longer takes this sign-in; sign in again";
 const unknownToken = (id: number): TokenInfo => ({ id, precision: 0, label: `Token ${id}`, known: false });
@@ -22,6 +27,7 @@ const unknownToken = (id: number): TokenInfo => ({ id, precision: 0, label: `Tok
 export const TOKENS: TokenInfo[] = [
     { id: 1, precision: 4, label: "PSI", known: true },
     { id: 2, precision: 4, label: "USD", known: true },
+    { id: 3, precision: 6, label: "GOLD", known: true },
 ];
 
 export class MockPlugin implements TradePlugin {
@@ -59,11 +65,16 @@ export class MockPlugin implements TradePlugin {
     /** False: as under a service that settles what an action needs by itself: nothing is put in front. */
     front = true;
     /** For the tests: the claims put in front of the last spending action, and how often the orders were read again after a stale refusal. */
-    sent = { claims: [] as number[], rereads: 0 };
+    sent = { claims: [] as number[], rereads: 0, funded: [] as [number, string][] };
     /** As against a build from before Amendment 12: a listed trade and a history entry have no `time`. */
     noTime = false;
     /** As a host that says a block's time on the block's notice, after the block's events (false: a host that says none). */
     blockTimes = true;
+    /** The orders of every market are held and followed (Amendment 16, R1, or read market by market). */
+    private allOrders = false;
+    /** Each market's best prices as far as known (read by `spreads`, then kept by `levelChanged` where that suffices). */
+    private best = new Map<number, [Best, Best]>();
+    private marketsMore = false;
 
     constructor(readonly service: MockService) {
         service.onBlock((block, events, time) => {
@@ -85,12 +96,13 @@ export class MockPlugin implements TradePlugin {
         for (const e of events) {
             switch (e.name) {
                 case "marketCreated":
-                    delta.markets.push({ id: e.market, base: e.base, quote: e.quote, pool_base: "0", pool_quote: "0", shares: "0", fee_base: "0", fee_quote: "0" });
+                    if (this.best.size > 0 && !this.best.has(e.market)) this.best.set(e.market, [EMPTY, EMPTY]);
+                    if (!delta.markets.some((row) => row.id === e.market)) delta.markets.push(this.marketRow({ id: e.market, base: e.base, quote: e.quote, poolBase: "0", poolQuote: "0", shares: "0", feeBase: "0", feeQuote: "0" }));
                     break;
                 case "poolChanged": {
                     const m = this.service.markets[e.market - 1];
                     delta.markets = delta.markets.filter((row) => row.id !== e.market);
-                    delta.markets.push({ id: e.market, base: m.base, quote: m.quote, pool_base: `${e.poolBase}`, pool_quote: `${e.poolQuote}`, shares: `${e.shares}`, fee_base: `${e.feeBase}`, fee_quote: `${e.feeQuote}` });
+                    delta.markets.push(this.marketRow({ id: e.market, base: m.base, quote: m.quote, poolBase: `${e.poolBase}`, poolQuote: `${e.poolQuote}`, shares: `${e.shares}`, feeBase: `${e.feeBase}`, feeQuote: `${e.feeQuote}` }));
                     break;
                 }
                 case "levelChanged": {
@@ -98,6 +110,11 @@ export class MockPlugin implements TradePlugin {
                     const gen = { r: e.remaining, s: e.shares, acc: e.acc, open: e.open };
                     this.gens.set(key, gen);
                     touchedGens.push(key);
+                    if (this.bestChanged(e)) {
+                        const row = delta.markets.find((r) => r.id === e.market) ?? this.marketRow(this.service.public.market(e.market)!);
+                        delta.markets = delta.markets.filter((r) => r.id !== e.market);
+                        delta.markets.push(this.marketRow({ id: row.id, base: row.base, quote: row.quote, poolBase: row.pool_base, poolQuote: row.pool_quote, shares: row.shares, feeBase: row.fee_base, feeQuote: row.fee_quote }));
+                    }
                     if (e.market !== this.market) break;
                     const side = this.book[e.side];
                     const price = priceKey(e.m, e.x);
@@ -125,7 +142,7 @@ export class MockPlugin implements TradePlugin {
                     if (this.ownLoaded) delta.shares.push({ market: e.market, shares: `${e.shares}` });
                     break;
                 case "orderChanged": {
-                    if (!this.ownLoaded || e.market !== this.market) break;
+                    if (!this.ownLoaded || (e.market !== this.market && !this.allOrders)) break;
                     const before = this.orders.get(e.order);
                     if (!e.open) {
                         if (before) this.drop(before);
@@ -137,7 +154,7 @@ export class MockPlugin implements TradePlugin {
                     break;
                 }
                 case "activity":
-                    if (this.ownLoaded) delta.activity.push({ market: e.market, kind: e.kind, token: e.token, amount: `${e.amount}`, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, order: e.order, time: 0 });
+                    if (this.ownLoaded) delta.activity.push({ market: e.market, kind: e.kind, token: e.token, amount: `${e.amount}`, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, order: e.order, time: 0, block });
                     break;
             }
         }
@@ -153,9 +170,33 @@ export class MockPlugin implements TradePlugin {
         for (const key of touchedGens) if (!this.byGen.has(key)) this.gens.delete(key);
         if (delta.markets.length + delta.levels.length + delta.trades.length + delta.balances.length + delta.shares.length + delta.orders.length + delta.activity.length > 0) this.emit("block", { delta });
     }
+    /** A market's row as a view is told it: with its best prices as far as known (the twin of `State::with_best`). */
+    private marketRow(m: { id: number; base: number; quote: number; poolBase: string; poolQuote: string; shares: string; feeBase: string; feeQuote: string }) {
+        const [bid, ask] = this.best.get(m.id) ?? [null, null];
+        return { id: m.id, base: m.base, quote: m.quote, pool_base: m.poolBase, pool_quote: m.poolQuote, shares: m.shares, fee_base: m.feeBase, fee_quote: m.feeQuote, bid_m: bid?.m ?? 0, bid_x: bid?.x ?? 0, bid_known: !!bid, ask_m: ask?.m ?? 0, ask_x: ask?.x ?? 0, ask_known: !!ask };
+    }
+    private marketRows() {
+        return this.service.public.markets(50).edges.map((e) => this.marketRow(e.node));
+    }
+    /** A `levelChanged` of any market against what is known of its best prices (the twin of `State::best_changed`). True: the side's best changed. */
+    private bestChanged(e: { market: number; side: number; m: number; x: number; remaining: bigint; open: boolean }): boolean {
+        const best = this.best.get(e.market);
+        if (!best) return false;
+        const was = best[e.side];
+        if (was === null) return false;
+        const offers = e.open && e.remaining > 0n;
+        const price = priceKey(e.m, e.x);
+        let next: Best = was;
+        if (was.m === 0) next = offers ? { m: e.m, x: e.x } : was;
+        else if (offers) next = (e.side === 0 ? price > priceKey(was.m, was.x) : price < priceKey(was.m, was.x)) ? { m: e.m, x: e.x } : was;
+        else if (priceKey(was.m, was.x) === price) next = null;
+        best[e.side] = next;
+        return next !== was;
+    }
     private genOf(h: Held): Gen | undefined {
         const said = this.gens.get(genKey(h.market, h.side, h.m, h.x, h.generation));
         if (said) return said;
+        if (h.market !== this.market) return undefined;
         const row = this.book[h.side].get(priceKey(h.m, h.x));
         return row && row.generation === h.generation ? row.gen : undefined;
     }
@@ -187,7 +228,7 @@ export class MockPlugin implements TradePlugin {
     }
     private row(h: Held): Order {
         const said = this.gens.get(genKey(h.market, h.side, h.m, h.x, h.generation));
-        const inBook = this.book[h.side].get(priceKey(h.m, h.x));
+        const inBook = h.market === this.market ? this.book[h.side].get(priceKey(h.m, h.x)) : undefined;
         const closed = !!h.saidClosed || (said ? !said.open : !!inBook && inBook.generation > h.generation);
         return { id: h.id, market: h.market, side: h.side, m: h.m, x: h.x, generation: h.generation, taken: `${h.taken}`, remaining: `${h.remaining}`, claimable: `${h.earned - h.taken}`, closed, gone: false };
     }
@@ -243,12 +284,16 @@ export class MockPlugin implements TradePlugin {
         this.over = false;
         this.session += 1;
         this.ownLoaded = false;
+        this.allOrders = false;
         this.orders.clear();
         this.byGen.clear();
         for (const handler of this.stateHandlers) handler(this.state());
         for (const handler of this.sessionHandlers) handler(this.state());
     }
 
+    private holdNode(node: { id: number; market: number; side: number; m: number; x: number; generation: number; shares: string; acc0: string; taken: string; remaining: string; claimable: string; open: boolean }) {
+        this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken), saidClosed: !node.open });
+    }
     private readMine(market: number): Mine {
         const s = this.service;
         const user = this.user;
@@ -256,14 +301,27 @@ export class MockPlugin implements TradePlugin {
         this.orders.clear();
         this.byGen.clear();
         this.ownLoaded = true;
-        const orders = me.orders(market, 100);
-        for (const { node } of orders.edges) {
-            this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken), saidClosed: !node.open });
-        }
+        // (Amendment 16, R1: a build that has it lists the orders of every market under market 0; one that has not
+        // refused the first text, which asked `activity` too, and is asked the open market's.)
+        const all = s.sixteen && s.collects;
+        // (The real plugin's first text is refused by such a build, once, and asked again without what it lacks.)
+        if (!all) s.requests.personal++;
+        let orders = me.orders(all ? 0 : market, 100);
+        let more = orders.pageInfo.hasNextPage;
+        for (const { node } of orders.edges) this.holdNode(node);
         // (An order's `page` is answered by a build with Amendment 15: it settles what an action needs by itself, and nothing is put in front.)
-        this.front = !orders.edges.some(({ node }) => "page" in node) && !s.collects;
+        this.front = !s.collects;
+        while (all && more) {
+            orders = s.me(user, user).orders(0, 100, orders.pageInfo.endCursor);
+            more = orders.pageInfo.hasNextPage;
+            for (const { node } of orders.edges) this.holdNode(node);
+        }
+        this.allOrders = all;
         const balances = me.balances(100).edges.map((e) => e.node);
         this.balances = new Map(balances.map((b) => [b.token, b.amount]));
+        const tokens = new Set(TOKENS.slice(0, 2).map((t) => t.id));
+        for (const b of balances) tokens.add(b.token);
+        for (const h of this.orders.values()) for (const t of [s.markets[h.market - 1].base, s.markets[h.market - 1].quote]) tokens.add(t);
         return {
             block: s.block,
             user,
@@ -271,8 +329,10 @@ export class MockPlugin implements TradePlugin {
             balances,
             shares: me.poolShares(100).edges.map((e) => e.node),
             orders: [...this.orders.values()].map((h) => this.row(h)),
-            more_orders: orders.pageInfo.hasNextPage,
-            tokens: this.learn(TOKENS.map((t) => t.id)),
+            more_orders: !all && more,
+            tokens: this.learn([...tokens]),
+            all_orders: all,
+            collects: s.collects,
         };
     }
     /**
@@ -308,6 +368,30 @@ export class MockPlugin implements TradePlugin {
             });
         });
     }
+    /**
+     * An action with the deposits it needs in front, ONE transaction (the twin of the plugin's `funded`): the
+     * wallet's plugin is asked for each transfer first (it may ask the person: `needs-user`, and nothing is sent);
+     * a transfer the wallet cannot make fails the whole in the wallet's words.
+     */
+    private funded(deposits: [number, bigint][], action: () => void) {
+        const s = this.service;
+        for (const [token, amount] of deposits) {
+            this.wallet();
+            if (this.walletAsksOnce) {
+                this.walletAsksOnce = false;
+                // (As the client library hands it to a page: the wallet's own sentence, and where it asks.)
+                throw Object.assign(new Error("needs-user: tokens mock-1: Your wallet asks you to allow the transfers to Trade."), { source: "plugin", needs: { app: "tokens", hop: "mock-1" } });
+            }
+            const held = s.wallet.get(this.user)?.get(token) ?? 0n;
+            const t = TOKENS.find((k) => k.id === token) ?? unknownToken(token);
+            if (held < amount) throw new Error(`plugin: your wallet does not hold that much ${t.label}`);
+        }
+        this.sent.funded = deposits.map(([token, amount]) => [token, `${amount}`]);
+        s.transaction(() => {
+            for (const [token, amount] of deposits) s.deposit(this.user, token, amount);
+            action();
+        });
+    }
     private levelsOf(market: number, side: number, after?: string) {
         const answer = this.service.public.levels(market, side, 50, after);
         this.service.requests.public++;
@@ -336,14 +420,14 @@ export class MockPlugin implements TradePlugin {
             case "enter": {
                 const markets = s.public.markets(50).edges.map((e) => e.node);
                 const id = (a.market as number) || markets[0]?.id || 0;
-                const list = markets.map((m) => ({ id: m.id, base: m.base, quote: m.quote, pool_base: m.poolBase, pool_quote: m.poolQuote, shares: m.shares, fee_base: m.feeBase, fee_quote: m.feeQuote }));
+                const list = markets.map((m) => this.marketRow(m));
                 if (!id) return answer({ block: s.block, markets: [], more_markets: false, market: 0, tokens: [], bids: [], more_bids: false, asks: [], more_asks: false, trades: [] } satisfies Entered);
                 if (!s.public.market(id)) throw new Error("there is no such market");
                 this.market = id;
                 this.book = [new Map(), new Map()];
                 const bids = this.levelsOf(id, 0);
                 const asks = this.levelsOf(id, 1);
-                const trades = s.public.trades(id, 30).edges.map(({ node }) => ({ market: id, side: node!.side, base: node!.base, quote: node!.quote, fee: node!.fee, pool_base: node!.poolBase, legs: node!.legs, block: 0, time: this.noTime ? 0 : node!.time }));
+                const trades = s.public.trades(id, 30).edges.map(({ node }) => ({ market: id, side: node!.side, base: node!.base, quote: node!.quote, fee: node!.fee, pool_base: node!.poolBase, legs: node!.legs, block: node!.block, time: this.noTime ? 0 : node!.time }));
                 const m = s.markets[id - 1];
                 return answer({ block: s.block, markets: list, more_markets: false, market: id, tokens: this.learn([m.base, m.quote]), bids: bids.rows, more_bids: bids.more, asks: asks.rows, more_asks: asks.more, trades } satisfies Entered);
             }
@@ -365,11 +449,52 @@ export class MockPlugin implements TradePlugin {
                 signed();
                 return answer(this.readMine(a.market as number));
             case "more_orders":
-                return answer({ orders: [], more: false });
+                return answer({ orders: [], more: false, whole: this.allOrders });
+            case "other_orders": {
+                const user = signed();
+                if (!this.ownLoaded || this.allOrders) return answer({ orders: [], more: false, whole: this.allOrders });
+                const others = s.markets.map((m) => m.id).filter((id) => id !== this.market);
+                if (others.length > MOST_MARKETS_ASKED) return answer({ orders: [], more: false, whole: false });
+                const ids: number[] = [];
+                let whole = true;
+                for (const market of others) {
+                    const page = s.me(user, user).orders(market, 100);
+                    whole &&= !page.pageInfo.hasNextPage;
+                    for (const { node } of page.edges) {
+                        ids.push(node.id);
+                        this.holdNode(node);
+                    }
+                }
+                this.allOrders = whole;
+                const rows = ids.map((id) => this.row(this.orders.get(id)!));
+                this.learn(rows.flatMap((o) => [s.markets[o.market - 1].base, s.markets[o.market - 1].quote]));
+                return answer({ orders: rows, more: false, whole });
+            }
+            case "spreads": {
+                // (Amendment 16, R4. A build without it: said as that, and the markets as they are held.)
+                let page;
+                try {
+                    page = s.public.marketsWithBest(50);
+                } catch {
+                    return answer({ block: s.block, markets: this.marketRows(), more_markets: false, unavailable: true });
+                }
+                for (const { node } of page.edges) this.best.set(node.id, [node.bestBid ?? EMPTY, node.bestAsk ?? EMPTY]);
+                return answer({ block: s.block, markets: page.edges.map((e) => this.marketRow(e.node)), more_markets: page.pageInfo.hasNextPage, unavailable: false });
+            }
             case "history": {
                 const user = signed();
                 const page = s.me(user, user).history(a.market as number, 20, (a.after as string) || null);
-                return answer({ rows: page.edges.map((e) => ({ ...e.node!, time: this.noTime ? 0 : e.node!.time })), next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "" });
+                return answer({ rows: page.edges.map((e) => ({ ...e.node!, time: this.noTime ? 0 : e.node!.time })), next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "", unavailable: false });
+            }
+            case "activity": {
+                const user = signed();
+                let page;
+                try {
+                    page = s.me(user, user).activity(20, (a.after as string) || null);
+                } catch {
+                    return answer({ rows: [], next: "", unavailable: true });
+                }
+                return answer({ rows: page.edges.map((e) => ({ ...e.node!, time: this.noTime ? 0 : e.node!.time })), next: page.pageInfo.hasNextPage ? page.pageInfo.endCursor : "", unavailable: false });
             }
             case "wallet":
                 signed();
@@ -390,12 +515,34 @@ export class MockPlugin implements TradePlugin {
             case "withdraw":
                 this.spend([[a.token, BigInt(a.amount)]], () => s.withdraw(signed(), a.token, BigInt(a.amount)));
                 return done();
-            case "create":
-                s.create(signed(), a.base, a.quote, BigInt(a.x0), BigInt(a.y0));
+            case "holdings": {
+                const user = signed();
+                this.wallet();
+                if (!this.walletGranted) return answer({ state: "ask", rows: [], more: false });
+                const rows = [...(s.wallet.get(user) ?? [])].filter(([, amount]) => amount > 0n).sort(([x], [y]) => x - y).map(([token, amount]) => {
+                    const t = TOKENS.find((k) => k.id === token) ?? unknownToken(token);
+                    return { token, precision: t.precision, label: t.label, issuer_name: token === 3 ? "bob.GOLD" : "", wallet: `${amount}` };
+                });
+                return answer({ state: "granted", rows, more: false });
+            }
+            case "create": {
+                const user = signed();
+                const deposits: [number, bigint][] = ([[a.base, BigInt(a.deposit_base)], [a.quote, BigInt(a.deposit_quote)]] as [number, bigint][]).filter(([, amount]) => amount > 0n);
+                if (deposits.length === 0) {
+                    s.create(user, a.base, a.quote, BigInt(a.x0), BigInt(a.y0));
+                    return done();
+                }
+                this.funded(deposits, () => s.create(user, a.base, a.quote, BigInt(a.x0), BigInt(a.y0)));
                 return done();
+            }
             case "join": {
                 const m = s.markets[(a.market as number) - 1];
                 const shares = BigInt(a.shares);
+                const deposits: [number, bigint][] = m ? ([[m.base, BigInt(a.deposit_base)], [m.quote, BigInt(a.deposit_quote)]] as [number, bigint][]).filter(([, amount]) => amount > 0n) : [];
+                if (deposits.length > 0) {
+                    this.funded(deposits, () => s.join(signed(), a.market, shares));
+                    return done();
+                }
                 const part = (v: bigint) => (m && m.t > 0n ? ceilDiv(v * shares, m.t) : 0n);
                 this.spend(m ? [[m.base, part(m.x) + part(m.fx)], [m.quote, part(m.y) + part(m.fy)]] : [], () => s.join(signed(), a.market, shares));
                 return done();
@@ -410,12 +557,14 @@ export class MockPlugin implements TradePlugin {
             }
             case "cancel_all": {
                 signed();
-                const before = this.orders.size;
-                const ids = () => [...this.orders.keys()].sort((x, y) => x - y).slice(0, MOST_CLAIMS);
+                const market = a.market as number;
+                const held = () => [...this.orders.values()].filter((h) => market === 0 || h.market === market).map((h) => h.id).sort((x, y) => x - y);
+                const before = held().length;
+                const ids = () => held().slice(0, MOST_CLAIMS);
                 if (before === 0) return answer({ block: s.block, cancelled: 0, left: 0 });
                 if (!this.front) {
-                    // Amendment 15, P6: the service's own action.
-                    s.cancelAll(this.user, this.market);
+                    // Amendment 15, P6: the service's own action (0: every market).
+                    s.cancelAll(this.user, market);
                     return answer({ block: s.block, cancelled: before, left: 0 });
                 }
                 const sent = ids().length;
@@ -459,6 +608,20 @@ export const seeded = (levels = 12, history = 0): MockPlugin => {
     s.take("carol", 1, 0, 700_000n, null, false);
     s.take("carol", 1, 1, 150_000n, null, false);
     if (history > 0) s.seedHistory(1, history);
+    // Two more markets (the Markets view; an account's orders of every market): GOLD (token 3, six decimal places)
+    // against USD and against PSI. Bob makes them and their books; carol trades once in each.
+    for (const who of ["alice", "bob", "carol"]) s.fund(who, 3, 10n ** 12n);
+    s.deposit("bob", 3, 5n * 10n ** 11n);
+    s.deposit("carol", 3, 10n ** 10n);
+    s.create("bob", 3, 2, 310_000_000n, 7_478_750_000n);
+    s.create("bob", 3, 1, 120_000_000n, 28_932_000n);
+    for (let i = 1; i <= 4; i++) {
+        s.place("bob", 2, 1, 772 + 2 * i, -5, BigInt(2_000_000 + 500_000 * i));
+        s.place("bob", 2, 0, 772 - 2 * i, -5, BigInt(40_000_000 + 9_000_000 * i));
+    }
+    s.place("bob", 3, 1, 1000, -12, 3_000_000n);
+    s.take("carol", 2, 0, 1_500_000n, null, false);
+    s.take("carol", 3, 1, 400_000n, null, false);
     return new MockPlugin(s);
 };
 

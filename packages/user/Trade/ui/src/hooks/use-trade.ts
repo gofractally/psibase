@@ -23,6 +23,8 @@ export type Trade = {
     loading: boolean;
     failure: string;
     open: (market: number) => void;
+    /** How the tokens named are written, asked of the plugin for those the page does not know yet (an account's only: its own balances and orders). */
+    learn: (ids: number[]) => Promise<void>;
 };
 
 export const useTrade = (plugin: TradePlugin): Trade => {
@@ -39,13 +41,33 @@ export const useTrade = (plugin: TradePlugin): Trade => {
             setLoading(true);
             setFailure("");
             try {
+                const t0 = performance.now();
                 const entered = await plugin.call("enter", { market });
                 if (mine !== turn.current) return;
+                store.timing.enter ??= performance.now() - t0;
                 store.setEntered({ ...entered, tokens: withKept(entered.tokens) });
-                if (who && entered.market) {
+                // (An account with no market yet has balances all the same: its own rows are read with market 0.)
+                if (who) {
+                    const t1 = performance.now();
                     const own = await plugin.call("mine", { market: entered.market });
                     if (mine !== turn.current) return;
+                    store.timing.mine ??= performance.now() - t1;
                     store.setMine({ ...own, tokens: withKept(own.tokens) });
+                    // A build that lists an account's orders one market at a time: the other markets' are asked
+                    // AFTER the page is shown (one personal request a market, at most 8 markets), so that the one
+                    // balance counts every order. Until they are in, and where there are too many markets, the page
+                    // says where a figure is of the open market only.
+                    if (!own.all_orders && store.markets.size > 1) {
+                        const t2 = performance.now();
+                        void plugin.call("other_orders", {}).then(
+                            (others) => {
+                                if (mine !== turn.current) return;
+                                store.timing.others ??= performance.now() - t2;
+                                store.addOrders(others.orders, others.whole);
+                            },
+                            () => undefined,
+                        );
+                    }
                 } else {
                     store.clearMine();
                 }
@@ -58,9 +80,45 @@ export const useTrade = (plugin: TradePlugin): Trade => {
         [plugin, store],
     );
 
+    const asked = useRef(new Map<number, Promise<void>>());
+    const learn = useCallback(
+        async (ids: number[]) => {
+            const waits: Promise<void>[] = [];
+            for (const id of new Set(ids)) {
+                if (!id || store.tokens.get(id)?.known) continue;
+                let wait = asked.current.get(id);
+                if (!wait) {
+                    wait = plugin.call("token", { id }).then(
+                        (info) => {
+                            store.tokens.set(id, info);
+                            store.setMarkets([]);
+                        },
+                        () => undefined,
+                    );
+                    asked.current.set(id, wait);
+                }
+                waits.push(wait);
+            }
+            await Promise.all(waits);
+        },
+        [plugin, store],
+    );
+
     useEffect(() => {
         // Subscribe first, then read: events are not replayed.
-        const offBlock = plugin.on("block", ({ delta }) => store.applyDelta(delta));
+        const offBlock = plugin.on("block", ({ delta }) => {
+            store.applyDelta(delta);
+            // A balance of a token, or an order in a market, that the page has not been told how to write (it came
+            // by its event): asked once. Only an account has such rows.
+            if (delta.balances.length !== 0 || delta.orders.length !== 0) {
+                const ids = delta.balances.map((b) => b.token);
+                for (const o of delta.orders) {
+                    const m = store.markets.get(o.market);
+                    if (m) ids.push(m.base, m.quote);
+                }
+                if (ids.some((id) => !store.tokens.get(id)?.known)) void learn(ids);
+            }
+        });
         const offReset = plugin.on("reset", () => void load(store.marketId, plugin.state().user ?? ""));
         let known = plugin.state().user ?? "";
         const offState = plugin.onState((s) => {
@@ -84,10 +142,10 @@ export const useTrade = (plugin: TradePlugin): Trade => {
             offState();
             offSession();
         };
-    }, [plugin, store, load]);
+    }, [plugin, store, load, learn]);
 
     const open = useCallback((market: number) => void load(market, plugin.state().user ?? ""), [load, plugin]);
-    return { store, plugin, user, status, loading, failure, open };
+    return { store, plugin, user, status, loading, failure, open, learn };
 };
 
 /** Draws its component again in the frame after `pick` says its part of the store changed. */

@@ -75,7 +75,7 @@ describe("the one balance", () => {
         expect(before.fromOrders).toBe(BigInt(store.orders.get(ask.id)!.claimable));
         // An action of alice's that needs no funds of the quote token: the service collects her page first.
         totals.length = 0;
-        await plugin.call("join", { market: 1, shares: "0" }).catch(() => undefined); // refused (zero): nothing happens
+        await plugin.call("join", { market: 1, shares: "0", deposit_base: "0", deposit_quote: "0", back: "" }).catch(() => undefined); // refused (zero): nothing happens
         s.deposit("alice", BASE, 1n);
         const after = store.usable(QUOTE);
         expect(after.stored).toBe(before.stored + before.fromOrders);
@@ -154,12 +154,12 @@ describe("Cancel all orders", () => {
         const held = store.orderIds.length;
         expect(held).toBeGreaterThanOrEqual(20);
         const before = s.transactions.length;
-        const answer = await plugin.call("cancel_all", {});
+        const answer = await plugin.call("cancel_all", { market: 1 });
         expect(answer).toMatchObject({ cancelled: held, left: 0 });
         expect(store.orderIds.length).toBe(0);
         expect(s.transactions.length).toBe(before);
         expect(store.usable(QUOTE).fromOrders).toBe(0n);
-        expect(await plugin.call("cancel_all", {})).toMatchObject({ cancelled: 0, left: 0 });
+        expect(await plugin.call("cancel_all", { market: 1 })).toMatchObject({ cancelled: 0, left: 0 });
     });
 
     it("a build from before: the cancels themselves, sixteen to a transaction, until none is left", async () => {
@@ -168,9 +168,9 @@ describe("Cancel all orders", () => {
         const before = s.transactions.length;
         const held = store.orderIds.length;
         expect(held).toBeGreaterThan(16);
-        const first = await plugin.call("cancel_all", {});
+        const first = await plugin.call("cancel_all", { market: 1 });
         expect(first).toMatchObject({ cancelled: 16, left: held - 16 });
-        const second = await plugin.call("cancel_all", {});
+        const second = await plugin.call("cancel_all", { market: 1 });
         expect(second).toMatchObject({ cancelled: held - 16, left: 0 });
         expect(s.transactions.slice(before)).toEqual([16, held - 16]);
         expect(store.orderIds.length).toBe(0);
@@ -196,5 +196,127 @@ describe("the mock follows Amendment 15", () => {
         expect(() => s.claim("alice", bid.id)).not.toThrow();
         s.collects = false;
         expect(() => s.claim("alice", bid.id)).toThrow("nothing done");
+    });
+});
+
+describe("the account's orders of every market (Amendment 16, R1), and a build without it", () => {
+    /** Alice's page on market 1, with an ask of hers in market 2 (GOLD / USD) that carol then buys from. */
+    const elsewhere = async (mode: "sixteen" | "fifteen" | "before") => {
+        const plugin = seeded(4);
+        const s = plugin.service;
+        s.collects = mode !== "before";
+        s.sixteen = mode === "sixteen";
+        s.deposit("alice", 3, 50_000_000n);
+        // (An ask at a price of its own, between bob's two lowest: the second best seller of market 2.)
+        const order = s.place("alice", 2, 1, 775, -5, 5_000_000n);
+        plugin.signIn("alice");
+        const store = new Store();
+        store.frame = () => undefined;
+        plugin.on("block", ({ delta }) => store.applyDelta(delta));
+        store.setEntered(await plugin.call("enter", { market: 1 }));
+        const asked = s.requests.personal;
+        const mine = await plugin.call("mine", { market: 1 });
+        store.setMine(mine);
+        return { plugin, s, store, order, mine, asked };
+    };
+
+    it("a build with R1: one read holds them all; a fill in a market that is not open is usable at once", async () => {
+        const { s, store, order, mine, asked } = await elsewhere("sixteen");
+        expect(mine.all_orders && mine.collects && store.wholeOrders).toBe(true);
+        expect(s.requests.personal - asked).toBe(1);
+        expect(store.orders.get(order)?.market).toBe(2);
+        expect(store.orderIds.includes(order)).toBe(false);
+        expect(store.reserved(3)).toBe(5_000_000n);
+        const before = store.usable(QUOTE).total;
+        s.take("carol", 2, 0, 3_000_000n, null, false);
+        const earned = BigInt(store.orders.get(order)!.claimable);
+        expect(earned).toBeGreaterThan(0n);
+        expect(store.usable(QUOTE).total).toBe(before + earned);
+        expect(store.notes.some((n) => n.what === "filled" && n.order.id === order)).toBe(true);
+        // And it can be spent as shown, from the market that is open: an order of all of it.
+        const all = store.usable(QUOTE).total;
+        s.place("alice", 1, 0, 520, -4, all);
+        expect(store.usable(QUOTE).total).toBe(0n);
+    });
+
+    for (const mode of ["fifteen", "before"] as const) {
+        it(`a build ${mode === "fifteen" ? "with Amendment 15 and without 16" : "from before Amendment 15"}: the open market's first; the others asked each in turn, then all are followed`, async () => {
+            const { plugin, s, store, order, mine, asked } = await elsewhere(mode);
+            expect(mine.all_orders).toBe(false);
+            expect(mine.collects).toBe(mode === "fifteen");
+            expect(store.wholeOrders).toBe(false);
+            expect(store.orders.has(order)).toBe(false);
+            // (The first read was refused once for the fields this build lacks, and asked again.)
+            expect(s.requests.personal - asked).toBe(2);
+            const before = s.requests.personal;
+            const others = await plugin.call("other_orders", {});
+            store.addOrders(others.orders, others.whole);
+            // One personal request for each OTHER market: two here.
+            expect(s.requests.personal - before).toBe(s.markets.length - 1);
+            expect(others.whole && store.wholeOrders).toBe(true);
+            expect(store.orders.get(order)?.market).toBe(2);
+            const total = store.usable(QUOTE).total;
+            s.take("carol", 2, 0, 3_000_000n, null, false);
+            expect(store.usable(QUOTE).total).toBe(total + BigInt(store.orders.get(order)!.claimable));
+            // Asked again, nothing more is read.
+            expect((await plugin.call("other_orders", {})).whole).toBe(true);
+            expect(s.requests.personal - before).toBe(s.markets.length - 1);
+        });
+    }
+
+    it("too many markets to ask each: not asked, and the page knows its figures are of the open market", async () => {
+        const { plugin, s, store } = await elsewhere("fifteen");
+        for (let i = 0; i < 8; i++) s.create("bob", 1, 2, 1_000_000n, 100_000_000n);
+        const before = s.requests.personal;
+        const others = await plugin.call("other_orders", {});
+        store.addOrders(others.orders, others.whole);
+        expect(s.requests.personal).toBe(before);
+        expect(others.whole || store.wholeOrders).toBe(false);
+    });
+
+    it("Cancel all orders of every market: the service's one action with market 0", async () => {
+        const { plugin, s, store, order } = await elsewhere("sixteen");
+        expect(store.orders.size).toBeGreaterThan(1);
+        const answer = await plugin.call("cancel_all", { market: 0 });
+        expect(answer.left).toBe(0);
+        expect(store.orders.size).toBe(0);
+        expect(s.orders.has(order)).toBe(false);
+        expect([...s.orders.values()].some((o) => o.owner === "alice")).toBe(false);
+    });
+
+    it("the history over every market (R3), with each entry's block (R2); a build without says so", async () => {
+        const { plugin } = await elsewhere("sixteen");
+        const all = await plugin.call("activity", { after: "" });
+        expect(all.unavailable).toBe(false);
+        expect(all.rows[0]).toMatchObject({ market: 2, kind: 5 });
+        expect(all.rows.every((a) => a.block > 0)).toBe(true);
+        expect(new Set(all.rows.map((a) => a.market)).size).toBeGreaterThan(1);
+        const old = await elsewhere("fifteen");
+        expect((await old.plugin.call("activity", { after: "" })).unavailable).toBe(true);
+        expect((await old.plugin.call("history", { market: 2, after: "" })).rows[0]).toMatchObject({ market: 2, kind: 5, block: 0 });
+    });
+
+    it("every market's best prices (R4): read once, then kept by the levels' events where they suffice", async () => {
+        const { plugin, s, store } = await elsewhere("sixteen");
+        expect(store.markets.get(2)).toMatchObject({ bid_known: false, ask_known: false });
+        const got = await plugin.call("spreads", {});
+        store.setMarkets(got.markets);
+        expect(got.unavailable).toBe(false);
+        const m2 = () => store.markets.get(2)!;
+        // (Bob's ask at 774 is the best seller, alice's at 775 the next; bob's bids start at 770.)
+        expect([m2().bid_m, m2().bid_known, m2().ask_m, m2().ask_known]).toEqual([770, true, 774, true]);
+        // A better bid in a market that is not open: its row comes by the event.
+        s.place("bob", 2, 0, 771, -5, 5_000_000n);
+        expect(m2().bid_m).toBe(771);
+        // The best seller's level goes: the next is not known to the page until it reads again.
+        s.cancel("bob", [...s.orders.values()].find((o) => o.owner === "bob" && o.market === 2 && o.side === 1 && o.m === 774)!.id);
+        expect([m2().ask_m, m2().ask_known]).toEqual([0, false]);
+        store.setMarkets((await plugin.call("spreads", {})).markets);
+        expect([m2().ask_m, m2().ask_known]).toEqual([775, true]);
+        // An empty side is known to be empty (market 3 has no buyer).
+        expect(store.markets.get(3)).toMatchObject({ bid_m: 0, bid_known: true, ask_known: true });
+        // A build without the fields: said, and nothing is known.
+        const old = await elsewhere("fifteen");
+        expect(await old.plugin.call("spreads", {})).toMatchObject({ unavailable: true });
     });
 });

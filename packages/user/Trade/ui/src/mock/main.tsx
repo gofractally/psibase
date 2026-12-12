@@ -32,6 +32,9 @@ export const start = (root: Root) => {
     // (`?gate`: a network that lets nobody in unidentified; `?as-before`: the plugin as it was before the visitor's fault was mended.)
     // (`?no-collect`: a build of the service from before Amendment 15: the plugin's claims go in front, out of sight.)
     plugin.service.collects = !params.has("no-collect");
+    // (`?no-16`: a build with Amendment 15 and without 16: orders are listed a market at a time, no history over
+    // every market, no best prices of a market, no block on an entry. A build without 15 has none of 16 either.)
+    plugin.service.sixteen = !params.has("no-16") && !params.has("no-collect");
     plugin.service.fourIntervals = params.has("four-intervals");
     plugin.gate = params.has("gate");
     plugin.asksWalletForVisitor = params.has("as-before");
