@@ -146,6 +146,10 @@ pub mod service {
         who: u64,
         turn: u8,
         counts: [u8; PAGES],
+        /// The highest order id of each page: right for every page the
+        /// account's row gave it for (two or more pages) and for every
+        /// page this action has had in hand.
+        highest: [u64; PAGES],
         /// The account's row as it was read, if it has one.
         stored: Option<Account>,
         /// Some balance of the account is in a BAL row.
@@ -183,6 +187,7 @@ pub mod service {
                 who,
                 turn: 0,
                 counts: [0; PAGES],
+                highest: [0; PAGES],
                 stored: None,
                 apart: false,
                 collected: 0,
@@ -207,6 +212,7 @@ pub mod service {
                     let a = Account::decode(&row[..size]);
                     me.turn = a.turn;
                     me.counts = a.counts;
+                    me.highest = a.highest;
                     me.apart = a.more;
                     for i in 0..a.n {
                         me.funds[i] = Fund { token: a.held[i].0, before: a.held[i].1, now: a.held[i].1, apart: false };
@@ -224,6 +230,9 @@ pub mod service {
 
         /// Writes the page in hand if it changed; an empty page is deleted.
         fn put_page(&mut self) {
+            if self.have {
+                self.highest[self.page.number as usize] = if self.page.n == 0 { 0 } else { self.page.ids[self.page.n - 1] };
+            }
             if self.have && self.dirty {
                 let key = page_key(self.who, self.page.number);
                 if self.page.n == 0 {
@@ -459,16 +468,24 @@ pub mod service {
                     return Some(at);
                 }
             }
-            let seen = if self.have { self.page.number } else { u8::MAX };
-            for p in 0..PAGES as u8 {
-                if p != seen && self.counts[p as usize] != 0 {
-                    self.load(p);
-                    if let Some(at) = self.page.find(id) {
-                        return Some(at);
+            // The other pages (the account then has a row, with each
+            // page's highest id): those that can hold the id, the one
+            // with the lowest such first (pages mostly fill in turn).
+            let mut tried = if self.have { 1u8 << self.page.number } else { 0 };
+            loop {
+                let mut best = None;
+                for p in 0..PAGES {
+                    if tried & 1 << p == 0 && self.counts[p] != 0 && self.highest[p] >= id && best.is_none_or(|b: usize| self.highest[p] < self.highest[b]) {
+                        best = Some(p);
                     }
                 }
+                let p = best?;
+                tried |= 1 << p;
+                self.load(p as u8);
+                if let Some(at) = self.page.find(id) {
+                    return Some(at);
+                }
             }
-            None
         }
 
         /// A market's row, as the database has it or as this action wrote it.
@@ -508,7 +525,9 @@ pub mod service {
         fn done(mut self) {
             self.put_page();
             self.tell_levels();
-            let mut a = Account { turn: self.turn, more: self.apart, counts: self.counts, ..Default::default() };
+            let pages = self.counts.iter().filter(|n| **n != 0).count();
+            let highest = if pages >= 2 { self.highest } else { [0; PAGES] };
+            let mut a = Account { turn: self.turn, more: self.apart, counts: self.counts, highest, ..Default::default() };
             for i in 0..self.used {
                 let f = *self.at(i);
                 if f.now != f.before {
@@ -529,7 +548,7 @@ pub mod service {
                 }
             }
             let key = account_key(self.who);
-            if a.n != 0 || a.more || a.counts.iter().filter(|n| **n != 0).count() >= 2 {
+            if a.n != 0 || a.more || pages >= 2 {
                 if self.stored != Some(a) {
                     let mut row = [0u8; ACCOUNT_MAX];
                     let size = a.encode(&mut row);

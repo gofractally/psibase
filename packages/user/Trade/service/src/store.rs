@@ -337,7 +337,7 @@ pub const PAGE_MAX: usize = 1 + PAGE_ORDERS * ORDER_MAX;
 pub const ACCOUNT_MARK: u8 = 0x80;
 /// The balances kept in the account's row; a ninth token's is a BAL row.
 pub const HELD: usize = 8;
-pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES;
+pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES + PAGES * 8;
 
 /// THE ACCOUNT'S ROW, which sorts before its pages, so that ONE lookup
 /// ("the first row of the account") gives an action its sender's
@@ -349,7 +349,13 @@ pub const ACCOUNT_MAX: usize = 2 + HELD * 12 + PAGES;
 /// byte 1: how many balances follow (at most 8)
 /// then:   token u32, amount u64 for each
 /// then:   the orders in each of the eight pages, a byte each
+/// then:   the highest order id in each page, u64 each (only while the
+///         account has two or more pages: all 0 otherwise)
 /// ```
+///
+/// The highest ids tell `cancel` and `claim` which pages can hold an
+/// order (ids only grow, and a page is filled in order): the pages whose
+/// highest id is below the order's are not read.
 ///
 /// The row exists while the account has a balance in it, a BAL row, or
 /// two or more pages. (With one page and no row the turn is not kept:
@@ -366,6 +372,7 @@ pub struct Account {
     pub n: usize,
     pub held: [(u32, u64); HELD],
     pub counts: [u8; PAGES],
+    pub highest: [u64; PAGES],
 }
 
 impl Account {
@@ -379,6 +386,9 @@ impl Account {
             a.held[i] = (rd32(&row, 2 + i * 12), rd64(&row, 6 + i * 12));
         }
         a.counts.copy_from_slice(&row[2 + a.n * 12..10 + a.n * 12]);
+        for p in 0..PAGES {
+            a.highest[p] = rd64(&row, 10 + a.n * 12 + p * 8);
+        }
         a
     }
     pub fn encode(&self, row: &mut [u8; ACCOUNT_MAX]) -> usize {
@@ -389,7 +399,10 @@ impl Account {
             row[6 + i * 12..14 + i * 12].copy_from_slice(&self.held[i].1.to_le_bytes());
         }
         row[2 + self.n * 12..10 + self.n * 12].copy_from_slice(&self.counts);
-        10 + self.n * 12
+        for p in 0..PAGES {
+            row[10 + self.n * 12 + p * 8..18 + self.n * 12 + p * 8].copy_from_slice(&self.highest[p].to_le_bytes());
+        }
+        ACCOUNT_MAX - (HELD - self.n) * 12
     }
 }
 
