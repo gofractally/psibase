@@ -13,6 +13,7 @@ license = "MIT"
 # `exclude`). The lock started as a copy of the node's, so the crates the
 # two share are at the node's versions.
 [workspace]
+members = ["light"]
 
 # As in ../Cargo.toml: a patch only applies from the root in use.
 [patch.crates-io.psibase-rust-workspace-hack]

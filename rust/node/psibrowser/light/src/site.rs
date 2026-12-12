@@ -1,0 +1,327 @@
+//! What a request to an app's address gets from its verified folder.
+//!
+//! THE RULE IS NOT THIS FILE'S: it is `serve` in
+//! `packages/user/Ipfs/query-service/src/site.rs`, described in
+//! `packages/user/Ipfs/SITES.md` and `APP.md` ("The whole folder is the
+//! site"), which a node applies to the folder in its own state. Here it
+//! is applied to the folder this program fetched and hashed, so that a
+//! verified reply is made of nothing a provider said: not the bytes, not
+//! the type, not the policy, not a redirect. It is a second copy and
+//! should become one (`../LIGHT.md`, open question 9). If the two drift,
+//! what is served here is still a file of the app's own verified folder.
+//!
+//! Not here: a range of a file (the whole file is sent), and the 406 for
+//! a request that does not take Brotli is the same sentence.
+
+use crate::content::Content;
+use crate::Refused;
+use ipfs_core::{Cid, Digest, Entry, FILE, FOLDER};
+
+pub const VERSION_HEADER: &str = "Psibase-Site-Version";
+pub const SPA_FILE: &str = "_spa";
+pub const CSP_FILE: &str = "_csp";
+pub const INDEX: &str = "index.html";
+pub const COMMON_PREFIX: &str = "/common/";
+pub const MAX_CSP: u64 = 4096;
+pub const KEEP_FOREVER: &str = "max-age=31536000, immutable";
+pub const REVALIDATE: &str = "no-cache";
+
+/// THE SAME WORDS as `DEFAULT_CSP` in the node's `site.rs` (and
+/// `DEFAULT_CSP_HEADER` of `sites`).
+pub const DEFAULT_CSP: &str = concat!(
+    "default-src 'self';",
+    "script-src 'self';",
+    "style-src 'self' 'unsafe-inline';",
+    "img-src 'self' data: profiles.{{root}}/avatar/ tokens.{{root}}/icon/ branding.{{root}};",
+    "font-src 'self';",
+    "connect-src 'self' profiles.{{root}} tokens.{{root}};",
+    "frame-src supervisor.{{root}};",
+    "frame-ancestors 'self';",
+    "base-uri 'none';",
+    "form-action 'self';",
+    "object-src 'none';",
+);
+
+/// What is asked.
+#[derive(Debug, Clone, Default)]
+pub struct Request<'a> {
+    pub method: &'a str,
+    /// The path and query, as on the request line.
+    pub target: &'a str,
+    /// The `Host` header.
+    pub host: &'a str,
+    pub if_none_match: Option<&'a str>,
+    pub accept_encoding: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    None,
+    Bytes(Vec<u8>),
+    /// A file of more than one chunk: each is read (and hashed) as it is sent.
+    Chunks(Vec<(Digest, u32)>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Body,
+    /// The `Content-Length`: of the body, or for HEAD of the body GET would send.
+    pub length: u64,
+    /// The path names this very file or folder. Not so: the folder has
+    /// nothing at the path, and this is its page for such a path (`_spa`)
+    /// or its not-found. An app's own server may have an answer where the
+    /// folder has none (`packages/user/Ipfs/SITES.md`, "Who answers"), so
+    /// the caller asks it first, and uses this where it has none.
+    pub exact: bool,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[at], bytes.get(at + 1).copied().and_then(hex), bytes.get(at + 2).copied().and_then(hex)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                at += 3;
+            }
+            (byte, _, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The network's host as a policy names it: the request's host without
+/// its first label, with the port the browser used.
+fn root_domain(host: &str) -> String {
+    let (name, port) = match host.rfind(':').filter(|at| !host[*at..].contains(']') && host[*at + 1..].bytes().all(|b| b.is_ascii_digit())) {
+        Some(at) => (&host[..at], &host[at..]),
+        None => (host, ""),
+    };
+    let root = name.split_once('.').map_or("", |(_, root)| root);
+    format!("{root}{port}")
+}
+
+fn names_tag(if_none_match: Option<&str>, id: &str) -> bool {
+    let Some(value) = if_none_match else { return false };
+    value.split(',').any(|tag| {
+        let tag = tag.trim();
+        let tag = tag.strip_prefix("W/").unwrap_or(tag);
+        tag == "*" || tag.trim_matches('"') == id
+    })
+}
+
+fn cross_origin() -> Vec<(String, String)> {
+    [
+        ("Access-Control-Allow-Origin", "*".to_string()),
+        ("Access-Control-Allow-Methods", "GET, OPTIONS, HEAD".to_string()),
+        ("Access-Control-Allow-Headers", "*".to_string()),
+        ("Access-Control-Expose-Headers", format!("ETag, {VERSION_HEADER}")),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value))
+    .collect()
+}
+
+pub fn has_hashed_name(path: &str) -> bool {
+    if !path.contains("/assets/") {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or("");
+    let Some((stem, _)) = name.rsplit_once('.') else { return false };
+    let stem = stem.as_bytes();
+    if stem.len() < 10 {
+        return false;
+    }
+    let separator = stem[stem.len() - 9];
+    if separator != b'-' && separator != b'.' {
+        return false;
+    }
+    let hash = &stem[stem.len() - 8..];
+    hash.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-') && hash.iter().any(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+}
+
+fn names_content(query: Option<&str>, path: &str, id: &str, own_name: bool) -> bool {
+    let versioned = query.is_some_and(|query| query.split('&').any(|part| part.strip_prefix("v=").is_some_and(|v| v.eq_ignore_ascii_case(id))));
+    versioned || (own_name && has_hashed_name(path))
+}
+
+/// A folder's entries, and lookups in them.
+struct Folder(Vec<Entry>);
+
+impl Folder {
+    fn open(content: &Content, digest: &Digest) -> Result<Folder, Refused> {
+        content.folder(digest).map(Folder)
+    }
+
+    fn get(&self, name: &str) -> Option<Entry> {
+        self.0.binary_search_by(|entry| entry.name.as_bytes().cmp(name.as_bytes())).ok().map(|at| self.0[at].clone())
+    }
+
+    fn file(&self, name: &str) -> Option<Entry> {
+        self.get(name).filter(|entry| entry.kind == FILE)
+    }
+}
+
+fn own_policy(content: &Content, site: &Folder) -> Result<Option<String>, Refused> {
+    let Some(entry) = site.file(CSP_FILE).filter(|entry| entry.cid.is_raw() && entry.tsize <= MAX_CSP && entry.encoding == ipfs_core::PLAIN) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(content.chunk(&entry.cid.digest)?) else { return Ok(None) };
+    let text = text.trim();
+    Ok((!text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())).then(|| text.to_string()))
+}
+
+/// What `request` gets from the folder `root`, as an app's site. `None`:
+/// the folder has no answer (it is not a GET or HEAD, it is under
+/// `/common/`, or the folder is not a site): the request is not the
+/// site's. `Err`: something under `root` could not be had as what the
+/// network published.
+pub fn answer(content: &Content, root: &Digest, request: &Request) -> Result<Option<Reply>, Refused> {
+    if request.method != "GET" && request.method != "HEAD" {
+        return Ok(None);
+    }
+    let (raw_path, query) = request.target.split_once('?').map_or((request.target, None), |(path, query)| (path, Some(query)));
+    let path = percent_decode(raw_path);
+    if path.starts_with(COMMON_PREFIX) {
+        return Ok(None);
+    }
+    let Ok(names) = ipfs_core::split_path(&path) else { return Ok(None) };
+
+    let version = Cid::node(*root).to_string();
+    let top = Folder::open(content, root)?;
+    let app = top.file(ipfs_core::APP_MANIFEST).is_some();
+    let reserved = app && names.first().is_some_and(|name| ipfs_core::APP_RESERVED.contains(name));
+    let pages = if app {
+        match top.get(ipfs_core::APP_PAGES).filter(|entry| entry.kind == FOLDER) {
+            Some(entry) => Folder::open(content, &entry.cid.digest)?,
+            None => Folder(Vec::new()),
+        }
+    } else {
+        Folder(Vec::new())
+    };
+    let site = if app { &pages } else { &top };
+    let index = site.file(INDEX);
+    let spa = site.get(SPA_FILE).is_some();
+    let start = if reserved { &top } else { site };
+
+    let mut found: Option<Entry> = None;
+    let mut inside: Option<Folder> = None;
+    let mut missing = false;
+    for (i, name) in names.iter().enumerate() {
+        let entry = match &inside {
+            Some(folder) => folder.get(name),
+            None => start.get(name),
+        };
+        let last = i + 1 == names.len();
+        match entry {
+            Some(entry) if last => found = Some(entry),
+            Some(entry) if entry.kind == FOLDER => inside = Some(Folder::open(content, &entry.cid.digest)?),
+            _ => {
+                missing = true;
+                break;
+            }
+        }
+    }
+    if !reserved && names.len() == 1 && (names[0] == SPA_FILE || names[0] == CSP_FILE) {
+        found = None;
+        missing = true;
+    }
+
+    let policy = own_policy(content, site)?.unwrap_or_else(|| DEFAULT_CSP.to_string()).replace("{{root}}", &root_domain(request.host));
+    let common = |headers: &mut Vec<(String, String)>| {
+        headers.push(("Content-Security-Policy".to_string(), policy.clone()));
+        headers.push(("X-Content-Type-Options".to_string(), "nosniff".to_string()));
+        headers.push((VERSION_HEADER.to_string(), version.clone()));
+    };
+
+    let mut file: Option<(Entry, String)> = None;
+    let mut own_name = false;
+    if !missing {
+        match found {
+            Some(entry) if entry.kind == FILE => {
+                own_name = true;
+                file = Some((entry, names.last().copied().unwrap_or(INDEX).to_string()));
+            }
+            folder_entry => {
+                if !raw_path.ends_with('/') {
+                    let mut headers = vec![
+                        (
+                            "Location".to_string(),
+                            match query {
+                                Some(query) => format!("{raw_path}/?{query}"),
+                                None => format!("{raw_path}/"),
+                            },
+                        ),
+                        ("Cache-Control".to_string(), "no-cache".to_string()),
+                    ];
+                    common(&mut headers);
+                    return Ok(Some(Reply { status: 302, content_type: "text/html".into(), headers, body: Body::None, length: 0, exact: true }));
+                }
+                let page = match folder_entry {
+                    Some(entry) => Folder::open(content, &entry.cid.digest)?.file(INDEX),
+                    None => index.clone(),
+                };
+                file = page.map(|entry| (entry, INDEX.to_string()));
+            }
+        }
+    }
+    let exact = file.is_some();
+    if file.is_none() && spa && !reserved && names.last().map_or(true, |name| !name.contains('.')) {
+        file = index.clone().map(|entry| (entry, INDEX.to_string()));
+    }
+
+    let Some((entry, name)) = file else {
+        if !app && index.is_none() {
+            return Ok(None);
+        }
+        let mut headers = vec![("Cache-Control".to_string(), "no-cache".to_string())];
+        headers.extend(cross_origin());
+        common(&mut headers);
+        let body = b"Not found".to_vec();
+        return Ok(Some(Reply { status: 404, content_type: "text/plain".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact: false }));
+    };
+
+    let id = entry.cid.to_string();
+    let mut headers = vec![("ETag".to_string(), format!("\"{id}\"")), ("Cache-Control".to_string(), if names_content(query, &path, &id, own_name) { KEEP_FOREVER } else { REVALIDATE }.to_string())];
+    headers.extend(cross_origin());
+    common(&mut headers);
+    if entry.encoding == ipfs_core::BR {
+        headers.push(("Content-Encoding".to_string(), "br".to_string()));
+        headers.push(("Vary".to_string(), "Accept-Encoding".to_string()));
+    }
+    if names_tag(request.if_none_match, &id) {
+        return Ok(Some(Reply { status: 304, content_type: String::new(), headers, body: Body::None, length: 0, exact }));
+    }
+    if entry.encoding == ipfs_core::BR && !ipfs_core::compress::accepts_br(request.accept_encoding) {
+        let body = b"This file is stored compressed (Brotli) and is sent only that way. Ask for it with the header \"Accept-Encoding: br\".\n".to_vec();
+        let headers = vec![("Vary".to_string(), "Accept-Encoding".to_string()), ("Cache-Control".to_string(), "no-store".to_string()), (VERSION_HEADER.to_string(), version)];
+        return Ok(Some(Reply { status: 406, content_type: "text/plain; charset=utf-8".into(), headers, length: body.len() as u64, body: Body::Bytes(body), exact }));
+    }
+    let content_type = ipfs_core::content_type_of(&name).to_string();
+    let head = request.method == "HEAD";
+    if entry.cid.is_raw() {
+        // (HEAD of a chunk not yet held: its length is the entry's, which the folder's id covers.)
+        if head {
+            return Ok(Some(Reply { status: 200, content_type, headers, body: Body::None, length: entry.tsize, exact }));
+        }
+        let bytes = content.chunk(&entry.cid.digest)?;
+        return Ok(Some(Reply { status: 200, content_type, headers, length: bytes.len() as u64, body: Body::Bytes(bytes), exact }));
+    }
+    let chunks = content.file(&entry.cid)?;
+    let length = chunks.iter().map(|(_, size)| *size as u64).sum();
+    Ok(Some(Reply { status: 200, content_type, headers, length, body: if head { Body::None } else { Body::Chunks(chunks) }, exact }))
+}

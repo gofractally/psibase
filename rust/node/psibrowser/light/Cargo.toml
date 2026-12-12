@@ -1,0 +1,30 @@
+[package]
+name = "psibrowser-light"
+version = "0.29.0"
+rust-version = "1.97"
+repository = "https://github.com/gofractally/psibase"
+homepage = "https://psibase.io"
+edition = "2021"
+publish = false
+description = "The light mode of psibrowser: follows a psibase network by its producers' signatures, checks every static file of an app against the chain before it is served, and passes queries to a provider. No node, no state (../LIGHT.md)"
+license = "MIT"
+
+[dependencies]
+psibase = { path = "../../../psibase" }
+psio = { path = "../../../../external/psio/rust/psio" }
+# The checks themselves are the chain's own, written once, with no chain
+# access: a chain's line of producers and a block's finality from headers
+# (relay-core), an event under a header's event root (merkle-core), a
+# file or folder under its content id (ipfs-core).
+relay-core = { path = "../../../../packages/user/Relay/core" }
+merkle-core = { path = "../../../../packages/user/Merkle/core" }
+ipfs-core = { path = "../../../../packages/user/Ipfs/core" }
+# The producers' signatures (verify-k1, verify-r1), checked natively.
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# TLS of the loopback listener the window is served on (as psinode-http:
+# rustls with ring).
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
