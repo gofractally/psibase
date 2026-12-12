@@ -1,0 +1,586 @@
+{
+ "description": "The host functions a service may import and the functions it must export, with the numbers both nodes build from. One file for both nodes, both SDKs and tools/check-wasm-imports.py; doc/consensus/host-api.md is the prose and quotes this file. gate: 'chain' = any service; 'local' = node-local services only; 'debug' = a service on a chain only when the chain's debug status is set, a node-local service always. indexGas: what an index service's call pays per call ('HOST_CALL', 'DATABASE_CALL', 'free'), or 'refused'; the per-byte and per-row amounts are in numbers. exports: 'required' always | never (optional) | 'arguments' (needed to be called with arguments or to use the alloc form).",
+ "numbers": {
+  "HOST_CALL": {
+   "value": 500,
+   "status": "set"
+  },
+  "DATABASE_CALL": {
+   "value": 5000,
+   "status": "set"
+  },
+  "HOST_BYTE": {
+   "value": 1,
+   "status": "set"
+  },
+  "SHA256_BYTE": {
+   "value": 20,
+   "status": "set"
+  }
+ },
+ "imports": [
+  {
+   "module": "env",
+   "name": "getResult",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "getKey",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "writeConsole",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "abortMessage",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "free"
+  },
+  {
+   "module": "env",
+   "name": "clockTimeGet",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "getRandom",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "setMaxCpuTime",
+   "params": [
+    "i64"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "getCurrentAction",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "call",
+   "params": [
+    "i32",
+    "i32",
+    "i64"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "setRetval",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvOpen",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "kvOpenAt",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvClose",
+   "params": [
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "exportHandles",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "importHandles",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvPut",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvRemove",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvGet",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvGreaterEqual",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvLessThan",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvMax",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL"
+  },
+  {
+   "module": "env",
+   "name": "kvGetStorageUsage",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "checkoutSubjective",
+   "params": [],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "commitSubjective",
+   "params": [],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "abortSubjective",
+   "params": [],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketOpen",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketSend",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketSetFlags",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "readFile",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "emitEvent",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "sha256",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "indexEvent",
+   "params": [
+    "i64",
+    "i32",
+    "i64",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "indexSetRoot",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "gate": "chain",
+   "indexGas": "HOST_CALL"
+  },
+  {
+   "module": "env",
+   "name": "indexGasStated",
+   "params": [],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileAppend",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileCommit",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileRemove",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileSize",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "fileRead",
+   "params": [
+    "i32",
+    "i32",
+    "i64",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "socketSubscribe",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "eventsRegion",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "eventsWait",
+   "params": [
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused"
+  }
+ ],
+ "exports": [
+  {
+   "name": "start",
+   "params": [
+    "i64"
+   ],
+   "results": [],
+   "required": "always"
+  },
+  {
+   "name": "called",
+   "params": [
+    "i64",
+    "i64"
+   ],
+   "results": [],
+   "required": "always"
+  },
+  {
+   "name": "serve",
+   "params": [],
+   "results": [],
+   "required": "never"
+  },
+  {
+   "name": "processTransaction",
+   "params": [],
+   "results": [],
+   "required": "never"
+  }
+ ]
+}
