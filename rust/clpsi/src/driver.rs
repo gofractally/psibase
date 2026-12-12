@@ -1418,7 +1418,7 @@ impl Driver {
                     .filter(|sub| sub.answered.map_or(false, |at| head.block > at))
                     .filter_map(|sub| sub.tells_of(head.block, 0).then_some(sub.call))
                     .collect();
-                let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![] });
+                let update = psio::to_pssz(&host::Update { block: head.block, answer: None, events: vec![], time: Some(head.time) });
                 for call in calls {
                     self.broker.host_reply(call, NEXT, update.clone());
                 }
@@ -1489,6 +1489,7 @@ impl Driver {
                     // As the service gave it, or as it was read above.
                     answer: Some(body),
                     events: vec![],
+                    time: None,
                 };
                 self.broker.host_reply(call, NEXT, psio::to_pssz(&update));
             }
@@ -1502,7 +1503,7 @@ impl Driver {
                     if !entry.tells_of(block, bodies.len()) {
                         return;
                     }
-                    let update = host::Update { block, answer: None, events: bodies };
+                    let update = host::Update { block, answer: None, events: bodies, time: None };
                     self.broker.host_reply(entry.call, NEXT, psio::to_pssz(&update));
                 }
             }
@@ -1675,7 +1676,7 @@ impl Driver {
                     self.events_socket();
                     let block = self.head.map_or(0, |head| head.block);
                     self.subs.insert(sub, Sub { call: id, app: call.app.clone(), answered: Some(block), answered_at: Some(Instant::now()), command: None, asked_again: 0, at_least: 0, told: block, compiled: None });
-                    let update = host::Update { block, answer: Some(Vec::new()), events: vec![] };
+                    let update = host::Update { block, answer: Some(Vec::new()), events: vec![], time: None };
                     self.broker.host_reply(id, NEXT, psio::to_pssz(&update));
                     return Ok(());
                 }

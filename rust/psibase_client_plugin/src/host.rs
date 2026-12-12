@@ -101,6 +101,18 @@ pub struct Update {
     pub block: u32,
     pub answer: Option<Vec<u8>>,
     pub events: Vec<Vec<u8>>,
+    /// THE TIME OF BLOCK `block`, in microseconds since 1970 (the block's
+    /// own time, as the node says it), on a block's own NOTICE: the
+    /// update that says the block became the head and carries no events.
+    /// `None` on the answer and on a message with events: the node sends
+    /// a transaction's events when the transaction is applied, before
+    /// its block's notice, and neither names the time. And `None` from a
+    /// host that does not give it. So: a plugin that needs the time of
+    /// the block an event was in keeps a [`subscribe_head`] stream beside
+    /// its own (it is told every block there, a little after the block's
+    /// events) and joins by `block`. A subscription to a service is not
+    /// told again of a block it was sent events of.
+    pub time: Option<i64>,
 }
 
 /// An action of the plugin's own service, for a transaction: the method's

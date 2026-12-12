@@ -288,7 +288,7 @@ fn a_subscription_is_a_stream_that_ends_with_a_reason() {
     ask("test/view", 1, "watch", psio::to_pssz(&("q".to_string(),)));
     let sub = one(host::sent());
     assert_eq!(sub.method, "subscribe");
-    let update = |block: u32| psio::to_pssz(&broker::Update { block, answer: None, events: vec![] });
+    let update = |block: u32| psio::to_pssz(&broker::Update { block, answer: None, events: vec![], time: None });
     host::reply(__dispatcher, sub.request, NEXT, update(5));
     // Long after the time a single reply may take: a stream has no limit
     // after its first item.
