@@ -5,9 +5,9 @@ import type { ClientPluginError } from "@psibase/common-lib";
 const REFUSALS: [string, string][] = [
     ["would cross", "That price would trade right away. Choose “Now”, or a price on your side of the market."],
     ["insufficient balance", "Not enough in your trading balance. Deposit first."],
-    ["insufficient shares", "You do not have that many pool shares."],
+    ["insufficient shares", "That is more than your share of the pool."],
     ["order too small", "That order is too small."],
-    ["pool too small", "The pool would be left too small."],
+    ["pool too small", "A pool needs more of both tokens than that."],
     ["nothing done", "Nothing to do: nothing would be traded, paid or placed."],
     ["too many orders", "You have 256 open orders, the most an account can have. Cancel one first."],
     ["zero amount", "The amount is zero."],
