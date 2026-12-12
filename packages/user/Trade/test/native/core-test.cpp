@@ -858,6 +858,119 @@ namespace
       }
    }
 
+   // ── the largest dx, against the search without a first guess ────────
+   //
+   // The service looks for the end of a leg from an estimate of where it
+   // is. Here the same end is found by plain bisection of the whole range,
+   // for pools, amounts and prices of every size.
+   u64 plainLeg(u64 x, u64 y, u64 cap, bool sell, bool bounded, u32 bound)
+   {
+      const u128 k    = u128{x} * y;
+      const auto fits = [&](u64 dx)
+      {
+         const u128 n = sell ? u128{x} + dx : u128{x - dx};
+         const u128 r = quoteReserveAt(k, n);
+         if (!sell)
+            return quoteFloor(n, bound) >= r;
+         return r >= minPool && (!bounded || quoteCeil(n, bound) <= r);
+      };
+      if (cap == 0 || fits(cap))
+         return cap;
+      u64 lo = 0, hi = cap - 1;
+      while (lo < hi)
+      {
+         const u64 mid = lo + (hi - lo + 1) / 2;
+         if (fits(mid))
+            lo = mid;
+         else
+            hi = mid - 1;
+      }
+      return lo;
+   }
+   void poolLegsWide()
+   {
+      std::printf("pool legs of every size against plain bisection\n");
+      Rng      rng{std::mt19937_64{13}};
+      unsigned searched = 0, zero = 0, whole = 0;
+      for (int i = 0; i < 400000; ++i)
+      {
+         // reserves of any width from minPool up
+         const auto reserve = [&]
+         {
+            const unsigned bits = static_cast<unsigned>(rng.range(20, 63));
+            const u64      v    = rng.range(u64{1} << (bits - 1), (u64{1} << bits) - 1);
+            return v < minPool ? minPool : v;
+         };
+         const u64 x = reserve(), y = reserve();
+         // a price near the pool's, or any price at all
+         u32 p = priceKey(static_cast<u32>(rng.range(512, 1023)), static_cast<int>(rng.range(0, 128)) - 64);
+         if (rng.chance(85))
+         {
+            u32 lo = priceKey(512, -64), hi = priceKey(1023, 64);
+            while (lo < hi)
+            {
+               const u32 mid = (lo + hi + 1) / 2;
+               if (priceM(mid) < 512 || quoteFloor(x, mid) > y)
+                  hi = mid - 1;
+               else
+                  lo = mid;
+            }
+            const int step = static_cast<int>(rng.below(41)) - 20;
+            u32       m    = priceM(lo);
+            int       e    = priceX(lo);
+            for (int s = 0; s < (step < 0 ? -step : step); ++s)
+            {
+               if (step > 0)
+               {
+                  if (m == 1023)
+                  {
+                     if (e == 64)
+                        break;
+                     m = 512;
+                     ++e;
+                  }
+                  else
+                     ++m;
+               }
+               else
+               {
+                  if (m == 512)
+                  {
+                     if (e == -64)
+                        break;
+                     m = 1023;
+                     --e;
+                  }
+                  else
+                     --m;
+               }
+            }
+            p = priceKey(m, e);
+         }
+         const bool sell    = rng.chance(50);
+         const bool bounded = !sell || rng.chance(85);
+         const u64  most    = sell ? ~u64{0} - x : x - minPool;
+         u64        cap     = rng.chance(30) ? most : rng.below(most + (most != ~u64{0}));
+         if (rng.chance(20))
+            cap = rng.below(1000);
+         const u64 want = plainLeg(x, y, cap, sell, bounded, p);
+         const u64 got  = sell ? poolSell(x, y, cap, bounded, p) : poolBuy(x, y, cap, p);
+         CHECK(got == want);
+         if (got != want && failures < 5)
+            std::printf("  x %llu y %llu cap %llu sell %d bounded %d price %u * 2^%d: %llu, plainly %llu\n",
+                        static_cast<unsigned long long>(x), static_cast<unsigned long long>(y),
+                        static_cast<unsigned long long>(cap), sell, bounded, priceM(p), priceX(p),
+                        static_cast<unsigned long long>(got), static_cast<unsigned long long>(want));
+         if (want == cap)
+            ++whole;
+         else if (want == 0)
+            ++zero;
+         else
+            ++searched;
+      }
+      std::printf("  %u legs ended inside their range, %u took all, %u nothing\n", searched, whole, zero);
+   }
+
    void wide()
    {
       std::printf("wide arithmetic\n");
@@ -903,6 +1016,7 @@ int main(int argc, char** argv)
    cheap();
    errors();
    poolLegs();
+   poolLegsWide();
    wide();
    std::printf("random streams: %u seeds of %u actions\n", seeds, steps);
    const auto start = std::chrono::steady_clock::now();

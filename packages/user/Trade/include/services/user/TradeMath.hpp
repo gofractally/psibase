@@ -63,7 +63,7 @@ namespace UserService
       /// d * m * 2^x, rounded down or up, for d below 2^65. Exact when it is
       /// below 2^128; anything larger is 2^128 - 1, which is larger than
       /// every value it is compared with (all of them are below 2^127).
-      constexpr u128 quoteWide(u128 d, std::uint32_t price, bool up)
+      [[gnu::noinline]] constexpr u128 quoteWide(u128 d, std::uint32_t price, bool up)
       {
          const u128         v = d * priceM(price);  // below 2^75
          const std::int32_t x = priceX(price);
@@ -124,20 +124,87 @@ namespace UserService
          return q + (q * n != k);
       }
 
-      /// The largest dx <= cap for which the pool, after selling dx base, is
-      /// not dearer than `bound`: quoteFloor(X - dx, bound) >= the quote
-      /// reserve then. `cap` is at most X - minPool. 0: no dx at all.
-      constexpr std::uint64_t poolBuy(std::uint64_t x,
-                                      std::uint64_t y,
-                                      std::uint64_t cap,
-                                      std::uint32_t bound)
+      // The largest dx of a pool leg is the end of a run: `fits(dx)` holds up
+      // to it and for none above. It is found by bisection, which is exact
+      // whatever it starts from; what makes it short is where it starts. With
+      // a bound P the leg ends where the pool's price is P, where the base
+      // reserve is sqrt(K / P): `near` works that out in integers, a little
+      // roughly, and the search first steps outward from there (1, 2, 4, ...)
+      // until it has the end between two probes. A leg that would have taken
+      // some forty divisions of 128 bits takes about seven.
+
+      /// About sqrt(K / (m * 2^x)), by Newton's rule from `from`; 0 when it
+      /// is not worth knowing (the quotient does not fit)
+      constexpr u128 near(u128 k, std::uint32_t price, std::uint64_t from)
       {
-         const u128 k    = u128{x} * y;
-         const auto fits = [&](std::uint64_t dx)
-         { return quoteFloor(x - dx, bound) >= quoteReserveAt(k, x - dx); };
-         if (cap == 0 || fits(cap))
-            return cap;
-         std::uint64_t lo = 0, hi = cap - 1;  // every dx <= lo fits, none above hi does
+         u128               t = k / priceM(price);
+         const std::int32_t x = priceX(price);
+         if (x >= 0)
+            t >>= x;
+         else if ((t >> (128 + x)) != 0)
+            return 0;
+         else
+            t <<= -x;
+         if (from == 0)
+            return 0;
+         // One step lands at or above the root wherever it starts; from
+         // there the steps only come down
+         u128 r = (u128{from} + t / from) >> 1;
+         for (int i = 0; i < 8 && r != 0; ++i)
+         {
+            const u128 next = (r + t / r) >> 1;
+            if (next >= r)
+               break;
+            r = next;
+         }
+         return r;
+      }
+
+      /// The largest dx in [0, hi] that fits, where every dx up to it fits
+      /// and none above does, and 0 needs no fitting. `guess` is where to
+      /// look first.
+      template <typename Fits>
+      constexpr std::uint64_t largest(std::uint64_t hi, u128 guess, Fits&& fits)
+      {
+         std::uint64_t lo = 0;  // every dx <= lo fits, none above hi does
+         if (guess != 0 && lo < hi)
+         {
+            std::uint64_t at = guess < hi ? static_cast<std::uint64_t>(guess) : hi;
+            if (fits(at))
+            {
+               // upward: the end is at `at` or above
+               lo = at;
+               for (std::uint64_t step = 1; lo < hi; step <<= 1)
+               {
+                  at = hi - lo > step ? lo + step : hi;
+                  if (!fits(at))
+                  {
+                     hi = at - 1;
+                     break;
+                  }
+                  lo = at;
+                  if (step >> 62)
+                     break;
+               }
+            }
+            else
+            {
+               // downward: the end is below `at`
+               hi = at - 1;
+               for (std::uint64_t step = 1; lo < hi; step <<= 1)
+               {
+                  at = hi - lo > step ? hi - step : lo;
+                  if (at == lo || fits(at))
+                  {
+                     lo = at;
+                     break;
+                  }
+                  hi = at - 1;
+                  if (step >> 62)
+                     break;
+               }
+            }
+         }
          while (lo < hi)
          {
             const std::uint64_t mid = lo + (hi - lo + 1) / 2;
@@ -149,34 +216,60 @@ namespace UserService
          return lo;
       }
 
-      /// The largest dx <= cap for which the pool, after buying dx base,
-      /// keeps a quote reserve of at least minPool and, with a bound, is not
-      /// cheaper than it: quoteCeil(X + dx, bound) <= the quote reserve then.
+      /// The largest dx <= cap of a pool leg. A buy takes dx base out: after
+      /// it the pool must not be dearer than `bound`, quoteFloor(X - dx,
+      /// bound) >= the quote reserve then (`cap` is at most X - minPool). A
+      /// sell puts dx base in: after it the quote reserve must be at least
+      /// minPool and, with a bound, the pool not cheaper than it,
+      /// quoteCeil(X + dx, bound) <= the quote reserve. 0: no dx at all.
+      /// (One function for both, and not inlined: it is the largest piece
+      /// of arithmetic the service has.)
+      [[gnu::noinline]] constexpr std::uint64_t poolLeg(std::uint64_t x,
+                                                        std::uint64_t y,
+                                                        std::uint64_t cap,
+                                                        bool          sell,
+                                                        bool          bounded,
+                                                        std::uint32_t bound)
+      {
+         const u128 k    = u128{x} * y;
+         const auto fits = [&](std::uint64_t dx)
+         {
+            const u128 n = sell ? u128{x} + dx : u128{x - dx};
+            const u128 r = quoteReserveAt(k, n);
+            if (!sell)
+               return quoteFloor(n, bound) >= r;
+            return r >= minPool && (!bounded || quoteCeil(n, bound) <= r);
+         };
+         if (cap == 0 || fits(cap))
+            return cap;
+         // Where the leg ends: just short of the base reserve at the bound
+         // (below X for a buy, above it for a sell); with no bound, where
+         // the quote reserve would fall under minPool
+         const u128 n     = bounded ? near(k, bound, x) : k / minPool;
+         u128       guess = 0;
+         if (n != 0)
+         {
+            if (sell)
+               guess = n > u128{x} + 1 ? n - x - 1 : 0;
+            else
+               guess = n + 1 < x ? x - n - 1 : 0;
+         }
+         return largest(cap - 1, guess, fits);
+      }
+      constexpr std::uint64_t poolBuy(std::uint64_t x,
+                                      std::uint64_t y,
+                                      std::uint64_t cap,
+                                      std::uint32_t bound)
+      {
+         return poolLeg(x, y, cap, false, true, bound);
+      }
       constexpr std::uint64_t poolSell(std::uint64_t x,
                                        std::uint64_t y,
                                        std::uint64_t cap,
                                        bool          bounded,
                                        std::uint32_t bound)
       {
-         const u128 k    = u128{x} * y;
-         const auto fits = [&](std::uint64_t dx)
-         {
-            const u128 n = u128{x} + dx;
-            const u128 r = quoteReserveAt(k, n);
-            return r >= minPool && (!bounded || quoteCeil(n, bound) <= r);
-         };
-         if (cap == 0 || fits(cap))
-            return cap;
-         std::uint64_t lo = 0, hi = cap - 1;
-         while (lo < hi)
-         {
-            const std::uint64_t mid = lo + (hi - lo + 1) / 2;
-            if (fits(mid))
-               lo = mid;
-            else
-               hi = mid - 1;
-         }
-         return lo;
+         return poolLeg(x, y, cap, true, bounded, bound);
       }
 
       // ── Levels and orders ───────────────────────────────────────────────

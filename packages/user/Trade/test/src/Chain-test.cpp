@@ -26,6 +26,7 @@
 #include "Probe.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <format>
 #include <map>
@@ -2029,4 +2030,66 @@ TEST_CASE("chain: what is not an action of trade is refused", "[chain][entry]")
    CHECK(contains(push("take", with(limit, 16, 2)), "invalid argument encoding for take"));
    CHECK(contains(push("burn", bare), "unknown service action"));
    CHECK(f.told().empty());
+}
+
+// ── what a query costs (not a test: run with "[qbench]") ──────────────────
+
+
+TEST_CASE("bench: what a query costs", "[.qbench]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob;
+   for (auto a : {alice, bob})
+   {
+      f.fund(a, f.base, u64{1} << 57);
+      f.fund(a, f.quote, u64{1} << 57);
+   }
+   // 110 markets; in the first a book of 110 asks and 110 bids, all
+   // alice's, and 110 trades by bob
+   for (u32 i = 0; i < 110; ++i)
+      REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).succeeded());
+   for (u32 i = 0; i < 110; ++i)
+   {
+      REQUIRE(f.as(alice).place(1, ask, static_cast<std::uint16_t>(820 + i), -3, 1'000'000).succeeded());
+      REQUIRE(f.as(alice).place(1, bid, static_cast<std::uint16_t>(780 - i), -3, 100'000'000).succeeded());
+      REQUIRE(f.as(bob).take(1, i % 2 ? buy : sell, 1'000, std::nullopt, false).succeeded());
+   }
+   f.t.startBlock();
+   f.t.startBlock();
+   const auto time = [&](const char* what, std::optional<AccountNumber> user, const std::string& text)
+   {
+      std::vector<long long> ns;
+      std::size_t            bytes = 0;
+      for (int i = 0; i < 40; ++i)
+      {
+         const auto t0   = std::chrono::steady_clock::now();
+         const auto body = user ? f.queryAs(*user, text) : f.query(text);
+         const auto t1   = std::chrono::steady_clock::now();
+         ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+         bytes = body.size();
+         REQUIRE(!contains(body, "errors"));
+      }
+      std::printf("qbench %-26s %8lld ns  (99%%: %8lld)  answer %6zu bytes\n", what, Times::at(ns, 50),
+                  Times::at(ns, 99), bytes);
+   };
+   const auto pub = [](const std::string& inner) { return "{ public { " + inner + " } }"; };
+   const auto me  = [](const std::string& inner) { return "{ me(user: \"alice\") { " + inner + " } }"; };
+   const auto conn = [](const char* fields)
+   { return std::format(" {{ edges {{ node {{ {} }} cursor }} pageInfo {{ hasNextPage }} }}", fields); };
+   time("market(id)", {}, pub(std::format("market(id: 1) {{ {} }}", QMarket::fields)));
+   for (int n : {10, 100})
+   {
+      const auto tag = [&](const char* q) { return std::format("{} first {}", q, n); };
+      time(tag("markets").c_str(), {}, pub(std::format("markets(first: {})", n) + conn(QMarket::fields)));
+      time(tag("levels").c_str(), {},
+           pub(std::format("levels(market: 1, side: 1, first: {})", n) + conn(QLevel::fields)));
+      time(tag("trades").c_str(), {},
+           pub(std::format("trades(market: 1, first: {})", n) + conn(QTrade::fields)));
+      time(tag("balances").c_str(), alice, me(std::format("balances(first: {})", n) + conn(QBalance::fields)));
+      time(tag("orders").c_str(), alice,
+           me(std::format("orders(market: 1, first: {})", n) + conn(QOrder::fields)));
+      time(tag("poolShares").c_str(), alice, me(std::format("poolShares(first: {})", n) + conn(QShare::fields)));
+      time(tag("history").c_str(), alice,
+           me(std::format("history(market: 1, first: {})", n) + conn(QHistory::fields)));
+   }
 }
