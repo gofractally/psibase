@@ -73,7 +73,17 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
     /** What this page remembers of each account's key between two checks (./identity.ts `Memo`). */
     const memos = useRef(new Map<string, Memo>());
     const again = useRef(false);
+    /**
+     * THE PERSON PUT FILES' QUESTION OFF (the account and session it was for): nothing asks it again but their own
+     * press. (A check asks Files to write, and in the dock that IS the question, over this page: one that the
+     * plugin's `status` event starts would put it back up the moment they said "Not now".)
+     */
+    const putOff = useRef("");
     const check = useCallback(() => setAsked((n) => n + 1), []);
+    const askAgain = useCallback(() => {
+        putOff.current = "";
+        check();
+    }, [check]);
     useEffect(() => plugin.on("status", check), [plugin, check]);
     useEffect(() => plugin.onSession(check), [plugin, check]);
     useEffect(() => {
@@ -81,6 +91,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
         if (running.current) return void (again.current = true);
         const session = state.session;
         if (!user) return setIdentity({ user, session, is: { kind: "signed-out" } });
+        if (putOff.current === `${user}.${session}`) return;
         running.current = true;
         setBusy(true);
         let memo = memos.current.get(user);
@@ -89,6 +100,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
             running.current = false;
             setBusy(false);
             setIdentity({ user, session, is });
+            putOff.current = is.kind === "grant" ? `${user}.${session}` : "";
             if (again.current) {
                 again.current = false;
                 check();
@@ -107,7 +119,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
                 ownTab={ownTab}
                 busy={busy}
                 onSignIn={onSignIn}
-                onRetry={check}
+                onRetry={askAgain}
                 onProceed={onProceed}
                 onPublish={() => {
                     // (One thing at a time about the key: a check the plugin asks for meanwhile is made after this.)
@@ -129,7 +141,7 @@ export const App = ({ plugin, rtc, router, seeds, ownTab, onSignIn, onProceed }:
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

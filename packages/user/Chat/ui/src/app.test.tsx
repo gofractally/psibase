@@ -1051,15 +1051,23 @@ describe("the account's chat key", () => {
         const plugin = new FakePlugin("alice");
         const call = plugin.call.bind(plugin);
         let allowed = false;
+        let asked = 0;
         plugin.call = ((method: string, args: never) =>
             method === "settings_write" && !allowed
-                ? Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files"))
+                ? (++asked, Promise.reject(new Error("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files")))
                 : call(method as "status", args)) as typeof plugin.call;
         await show(plugin);
         expect(text(find("gate-grant"))).toContain("whether chat may keep files for you is yours to decide, in Files");
         expect(text(find("gate-grant"))).not.toContain("needs-user");
         expect(Array.from(find("gate-grant")!.querySelectorAll("button")).map((b) => text(b))).toEqual(["Ask me again"]);
         expect(plugin.made("unlock")).toEqual([]);
+        // Nothing but the person's press asks again: a `status` event of the plugin's would put Files' question
+        // back over the page the moment they said "Not now" (seen on the scratch chain).
+        expect(asked).toBe(1);
+        await act(async () => plugin.emit("status", {}));
+        await settle();
+        expect(asked).toBe(1);
+        expect(find("gate-grant")).toBeTruthy();
         allowed = true;
         await press(button("Ask me again"));
         expect(plugin.made("unlock")).toHaveLength(1);
