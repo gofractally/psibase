@@ -856,9 +856,29 @@ async fn build_service(
     schema_file: &Path,
     dep_dirs: &HashSet<PathBuf>,
 ) -> Result<(), Error> {
-    if !lib.is_newer_than((output_file, &schema_file))? {
+    // WHICH LIBRARY THE SERVICE WAS MADE FROM, not which file is newer.
+    // Cargo keeps every build of a crate (one for each set of features
+    // its dependencies were built with) and puts the one an invocation
+    // asked for at `lib`, with the time it was first built. So a library
+    // put back there is older than a service made from another build of
+    // the same crate, and a comparison of times would keep that service.
+    // The hash of the library the service was made from is written beside
+    // the service when the service and its schema are complete; the
+    // service is made again when that is not the hash of `lib` (or there
+    // is none: a service made before this was recorded).
+    let made_from = service_made_from_path(output_file);
+    let lib_hash = {
+        let lib = lib.to_owned();
+        spawn_blocking(move || file_sha256(&lib)).await??
+    };
+    if output_file.exists()
+        && schema_file.exists()
+        && fs::read_to_string(&made_from).is_ok_and(|recorded| recorded.trim() == lib_hash)
+    {
         return Ok(());
     }
+    // (a run that stops below leaves no record: the service is made again)
+    let _ = fs::remove_file(&made_from);
     pretty(
         "Creating",
         &format!(
@@ -914,6 +934,8 @@ async fn build_service(
     match status {
         Ok(status) if status.success() => {
             std::fs::rename(&partial, schema_file)?;
+            fs::write(&made_from, format!("{lib_hash}\n"))
+                .with_context(|| format!("Failed to write {}", made_from.display()))?;
             Ok(())
         }
         Ok(status) => {
@@ -925,6 +947,22 @@ async fn build_service(
             Err(e).with_context(|| format!("Failed to run {}", args.psitest.to_string_lossy()))
         }
     }
+}
+
+/// Where the hash of the library a service was made from is kept:
+/// `<service>.wasm.from`, beside the service.
+fn service_made_from_path(service: &Path) -> PathBuf {
+    let mut name = service.as_os_str().to_owned();
+    name.push(".from");
+    PathBuf::from(name)
+}
+
+fn file_sha256(path: &Path) -> Result<String, Error> {
+    use sha2::Digest;
+    let mut file = File::open(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 #[derive(Clone)]

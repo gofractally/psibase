@@ -738,7 +738,33 @@ impl<'a> FlattenServices<'a> {
     }
 }
 
+/// Builds the packages `roots`, EACH IN ITS OWN CARGO INVOCATIONS (one
+/// for its plugins, one for its services): the bytes of a package are the
+/// same whether it is built alone (`package`) or among others (`test`,
+/// `install`, `package` of several).
+///
+/// Cargo resolves the features of a dependency from the crates one
+/// invocation is told to build. Built together, the crates of two
+/// packages share each dependency with the union of the features either
+/// asks for, so a crate's code depended on which other packages were
+/// built with it: a service whose dependency gained a feature from
+/// another package's service was a different service.
 pub async fn build_packages(
+    jobs: &AsyncJobServer,
+    args: &Args,
+    metadata: &MetadataIndex<'_>,
+    roots: &[&PackageId],
+) -> Result<Vec<PackageInfo>, anyhow::Error> {
+    let mut result = Vec::new();
+    for root in roots {
+        result.extend(build_packages_together(jobs, args, metadata, std::slice::from_ref(root)).await?);
+    }
+    Ok(result)
+}
+
+/// Builds `roots` in one invocation for their plugins and one for their
+/// services (see [`build_packages`], which gives one root at a time).
+async fn build_packages_together(
     jobs: &AsyncJobServer,
     args: &Args,
     metadata: &MetadataIndex<'_>,
