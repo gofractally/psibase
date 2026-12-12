@@ -248,8 +248,15 @@ fn a_trade_and_a_history_entry_carry_their_blocks_time_where_the_build_gives_it(
     assert_eq!(joined, vec![listed], "the list's row, with the service's time, stands");
 
     // A build from before the amendment refuses the field: asked ONCE more without it, then never with it.
-    assert!(query::without_time());
-    assert!(!query::without_time());
+    // (Two calls were on their way with the field; each is refused, and EACH is asked once more: the second,
+    // though the first had already turned the asking off. This was a fault on the demo: the market did not
+    // open for an account, whose page makes two reads at once.)
+    let (first, second) = (query::asks_time(), query::asks_time());
+    assert!(first && second);
+    assert!(query::without_time(first));
+    assert!(query::without_time(second));
+    assert!(!query::asks_time());
+    assert!(!query::without_time(query::asks_time()), "a text that did not ask it is not sent again");
     assert!(query::market(1).contains("poolBase legs }"));
     assert!(query::history("alice", 1, "").contains("fee order }"));
 }
