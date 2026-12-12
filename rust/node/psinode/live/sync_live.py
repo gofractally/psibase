@@ -1370,14 +1370,15 @@ class Live(cc.Capture):
             6. `vserver::finishtx`: the first figure of its `system`
                argument, the bytes the system stored for the
                transaction. Transact records a transaction in the row
-               of its expiration second, and a row is billed
-               `storageRowOverhead + max(key + value, storageMinObject)`
-               (128 + 128): so the figure is 256 for the first
-               transaction of a second, 0 while the row is under the
-               128-byte floor, 3 for the one that crosses it and 6 for
-               each after. How many transactions share a second is the
-               pace of the pushes (48 at once against one at a time),
-               not the node. The rest of the argument is compared.
+               of its expiration second, and a row is billed by its
+               size, `storage_cost(key, value)`
+               (doc/consensus/storage-billing.md): so the figure is
+               the whole cost of the row for the first transaction of
+               a second and, for each after, what the row's cost grows
+               by, which depends on how long the row already is. How
+               many transactions share a second is the pace of the
+               pushes (48 at once against one at a time), not the
+               node. The rest of the argument is compared.
             """
             action = node.get('action')
             if not isinstance(action, dict):
