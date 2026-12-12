@@ -86,11 +86,13 @@ export const workAnswer = (n: number) => ({
 
 /**
  * The client plugin at its API. `work` answers the next block each time,
- * at once, unless the test holds it (`holdWork`); every call is recorded.
+ * at once, unless the test holds it (`holdWork`); `submit` answers at once
+ * unless held (`holdSubmit`); every call is recorded.
  */
 export const fakePlugin = (user = "alice") => {
     let block = 0;
     let holding: ReturnType<typeof held<ReturnType<typeof workAnswer>>>[] | undefined;
+    let sending: ReturnType<typeof held<string>>[] | undefined;
     const sessions: ((state: ClientPluginState) => void)[] = [];
     const state = { status: "ready", user } as unknown as ClientPluginState;
     const calls: { method: string; args: unknown }[] = [];
@@ -104,7 +106,14 @@ export const fakePlugin = (user = "alice") => {
             }
             return workAnswer(++block);
         }
-        if (method === "submit") return hexOf(0xab, 32);
+        if (method === "submit") {
+            if (sending) {
+                const wait = held<string>();
+                sending.push(wait);
+                return wait.promise;
+            }
+            return hexOf(0xab, 32);
+        }
         if (method === "collect") return (args as { headers: string[] }).headers.map((header) => ({ header, state: "waiting", amount: 0 }));
         throw new Error(`the fake plugin has no ${method}`);
     });
@@ -120,6 +129,14 @@ export const fakePlugin = (user = "alice") => {
             const waiting = holding ?? [];
             holding = undefined;
             waiting.forEach((wait) => wait.resolve(workAnswer(++block)));
+        },
+        /** From now on `submit` does not answer until the test lets it: a transaction takes about a second. */
+        holdSubmit: () => void (sending = []),
+        /** The oldest `submit` that is held is answered. False: none was held. */
+        letSubmit: () => {
+            const wait = sending?.shift();
+            wait?.resolve(hexOf(0xab, 32));
+            return !!wait;
         },
         /** The session the page talked to is over (another account, or nobody). */
         endSession: () => sessions.forEach((handler) => handler(state)),

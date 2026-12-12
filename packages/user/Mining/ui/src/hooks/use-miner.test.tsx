@@ -173,6 +173,68 @@ describe("Stop", () => {
     });
 });
 
+describe("proofs found faster than they can be sent (a faucet's target, many threads)", () => {
+    const numbered = (n: number) => new Uint8Array(80).fill(n);
+    const sent = (fake: ReturnType<typeof fakePlugin>) => fake.calls.filter((c) => c.method === "submit").map((c) => parseInt((c.args as { header: string }).header.slice(0, 2), 16));
+    const find = (n: number) => act(async () => FakeWorker.alive()[0]!.say({ kind: "found", id: 1, header: numbered(n) }));
+
+    it("are sent one at a time, in the order found", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        fake.holdSubmit();
+        for (const n of [1, 2, 3]) await find(n);
+        expect(sent(fake)).toEqual([1]);
+        await act(async () => void fake.letSubmit());
+        expect(sent(fake)).toEqual([1, 2]);
+        await act(async () => void fake.letSubmit());
+        await act(async () => void fake.letSubmit());
+        expect(sent(fake)).toEqual([1, 2, 3]);
+        expect(m.found).toHaveLength(3);
+    });
+
+    it("Stop: those not yet sent are dropped, and the one being sent is the last", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        fake.holdSubmit();
+        for (const n of [1, 2, 3, 4, 5]) await find(n);
+        await press(m.stop);
+        while (fake.letSubmit()) await pass(0);
+        await pass(60_000);
+        expect(sent(fake)).toEqual([1]);
+        // The one that was sent is shown.
+        expect(m.found).toHaveLength(1);
+    });
+
+    it("hidden: those not yet sent are dropped as well", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        fake.holdSubmit();
+        for (const n of [1, 2, 3]) await find(n);
+        await hide(true);
+        while (fake.letSubmit()) await pass(0);
+        await pass(10_000);
+        expect(sent(fake)).toEqual([1]);
+    });
+
+    it("at most 16 wait: of more, the oldest, which go stale first, are dropped", async () => {
+        const fake = fakePlugin();
+        await mount(fake.plugin);
+        await press(m.start);
+        await ready();
+        fake.holdSubmit();
+        for (let n = 1; n <= 40; n++) await find(n);
+        while (fake.letSubmit()) await pass(0);
+        // The one that was being sent, and the 16 newest.
+        expect(sent(fake)).toEqual([1, ...Array.from({ length: 16 }, (_, i) => 25 + i)]);
+    });
+});
+
 describe("the page is hidden", () => {
     it("pauses: no thread, no new commitment, no note; a proof of a batch that was running is dropped", async () => {
         const fake = fakePlugin();
