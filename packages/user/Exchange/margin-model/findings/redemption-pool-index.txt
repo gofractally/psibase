@@ -1,0 +1,1 @@
+pending pool over 6000 random steps: 739 generations, 140 ended because units per share passed 2^48; unclaimable remainder held at the end: [1148, 1155] atoms; shares added to the permanent lock: 0

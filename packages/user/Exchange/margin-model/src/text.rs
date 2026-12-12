@@ -27,6 +27,7 @@ impl fmt::Display for Action {
             Action::CancelRedeem { acct } => write!(f, "unredeem {acct}"),
             Action::TransferShares { acct, to, shares } => write!(f, "shares {acct} {to} {shares}"),
             Action::ClaimInterest { acct, token } => write!(f, "claim {acct} {}", t(token)),
+            Action::ClaimRedeemed { acct } => write!(f, "claimredeemed {acct}"),
         }
     }
 }
@@ -59,6 +60,7 @@ impl FromStr for Action {
             "unredeem" => Action::CancelRedeem { acct: a(1)? },
             "shares" => Action::TransferShares { acct: a(1)?, to: a(2)?, shares: n(3)? },
             "claim" => Action::ClaimInterest { acct: a(1)?, token: token(2)? },
+            "claimredeemed" => Action::ClaimRedeemed { acct: a(1)? },
             _ => return Err(bad()),
         })
     }

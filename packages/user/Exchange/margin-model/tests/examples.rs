@@ -108,7 +108,8 @@ fn b3_a_cancel_comes_after_the_cover_it_causes() {
 /// opening spot and only the excess of one side goes to the market.
 #[test]
 fn c2_both_sides_are_crossed() {
-    let mut m = market(free());
+    // Half the relay leaving in one step is the older 24-hour form of redemption (note section 16 limits a day to 5%).
+    let mut m = market(Params { redeem_rule: exchange_margin_model::params::RedeemRule::Notice24h, ..free() });
     let l = lowest(&m, ALICE, QUOTE, 100_000);
     ok(&mut m, Action::Borrow { acct: ALICE, debt: QUOTE, amount: 100_000, level: l });
     let s = lowest(&m, BOB, BASE, 60_000);

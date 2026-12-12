@@ -1,7 +1,7 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 29] = [
+pub const SETTINGS: [&str; 43] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
@@ -31,10 +31,26 @@ pub const SETTINGS: [&str; 29] = [
     "partial-small-fills",
     "ref-average-pays",
     "ref-average-stops",
+    "redemption-24h-notice",
+    "no-debt-limit",
+    "redeem-cutoff-1h",
+    "redeem-cutoff-24h",
+    "redeem-no-cancel",
+    "redeem-missed-all",
+    "deposit-does-not-net",
+    "limit-cover",
+    "limit-cover-trade-displaces",
+    "limit-cuts-redemption",
+    "limit-cover-and-cut",
+    "limit-rate-no-ceiling",
+    "limit-relay-debt-only",
+    "limit-f-1",
 ];
 
 pub fn setting(name: &str) -> Option<Params> {
     let d = Params::default();
+    // The former default: 24 hours' notice, each request whole, no debt limit.
+    let old = Params { redeem_rule: RedeemRule::Notice24h, debt_limit_ppm: 0, ..d.clone() };
     Some(match name {
         "default" => d,
         // The default is the owner's decisions of note section 0a: catch-up
@@ -48,14 +64,29 @@ pub fn setting(name: &str) -> Option<Params> {
         "pay-nearest-first" => Params { pay_rule: PayRule::NearestFirst, ..d },
         "redemption-relay-only-bound" => Params { redemption_bound: RedemptionBound::RelayOnly, ..d },
         // The author's section 4a as first written; the owner fixed "after the covers" (note 0a item 5). Kept as a negative.
-        "redemption-from-opening-reserves" => Params { redemption_pay: RedemptionPay::OpeningReserves, ..d },
+        "redemption-from-opening-reserves" => Params { redemption_pay: RedemptionPay::OpeningReserves, ..old },
+        // Note section 16: the older form of redemption, exactly the default as it was before the ruling.
+        "redemption-24h-notice" => old,
+        "no-debt-limit" => Params { debt_limit_ppm: 0, ..d },
+        "redeem-cutoff-1h" => Params { redeem_cutoff: 3600, ..d },
+        "redeem-cutoff-24h" => Params { redeem_cutoff: 86_400, ..d },
+        "redeem-no-cancel" => Params { redeem_cancel: false, ..d },
+        "redeem-missed-all" => Params { redeem_missed_all: true, ..d },
+        "deposit-does-not-net" => Params { deposit_nets: false, ..d },
+        "limit-cover" => Params { limit_cover: true, ..d },
+        "limit-cover-trade-displaces" => Params { limit_cover: true, limit_trade_displaces: true, ..d },
+        "limit-cuts-redemption" => Params { limit_cuts_redemption: true, ..d },
+        "limit-cover-and-cut" => Params { limit_cover: true, limit_cuts_redemption: true, ..d },
+        "limit-rate-no-ceiling" => Params { limit_rate_no_ceiling: true, ..d },
+        "limit-relay-debt-only" => Params { limit_counts_order_debt: false, ..d },
+        "limit-f-1" => Params { debt_limit_ppm: 1_000_000, ..d },
         "rate-after-covers" => Params { rate_after_covers: true, ..d },
         "displacer-pays-off" => Params { displacer_pays: false, ..d },
         "displacer-pays-trades-off" => Params { displacer_pays_trades: false, ..d },
         "trade-spot-at-start" => Params { trade_spot: TradeSpot::AtStart, ..d },
         "market-order-crosses" => Params { market_order_crosses: true, ..d },
         "partial" => Params { partial_cover: true, ..d },
-        "partial-redemption-opening-reserves" => Params { partial_cover: true, redemption_pay: RedemptionPay::OpeningReserves, ..d },
+        "partial-redemption-opening-reserves" => Params { partial_cover: true, redemption_pay: RedemptionPay::OpeningReserves, ..old },
         "partial-curve-price" => Params { partial_cover: true, partial_pay: PartialPay::CurvePrice, ..d },
         "displaced-bear-cover-fee" => Params { displacer_pays_cover_fee: false, ..d },
         "fee-on-crossed" => Params { fee_on_crossed: true, ..d },

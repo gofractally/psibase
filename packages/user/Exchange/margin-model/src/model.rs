@@ -88,6 +88,8 @@ pub enum Action {
     CancelRedeem { acct: Acct },
     TransferShares { acct: Acct, to: Acct, shares: u64 },
     ClaimInterest { acct: Acct, token: usize },
+    /// Take what the daily moments and deposits have paid this account's pending shares.
+    ClaimRedeemed { acct: Acct },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +152,59 @@ pub enum Event {
     RedeemCancelled { acct: Acct, shares: u64 },
     SharesMoved { acct: Acct, to: Acct, shares: u64 },
     InterestClaimed { acct: Acct, token: usize, amount: u64 },
+    /// A daily redemption moment: shares pending before it, the day's
+    /// limit, what left, what carries over, and what a limit rule cut.
+    RedeemMoment { day: u64, pending: u64, limit: u64, left: u64, carried: u64, cut: u64, paid: [u64; 2] },
+    /// A deposit took over pending shares: the redeemers are paid, the reserves do not change.
+    Netted { acct: Acct, shares: u64, paid: [u64; 2] },
+    RedeemClaimed { acct: Acct, paid: [u64; 2] },
+    /// A level covered at the time step because of the debt limit alone.
+    LimitCover { side: usize, tick: i32, debt: u64 },
 }
+
+/// One account's place in the pending pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub struct QPos {
+    pub units: u128,
+    pub gen: u64,
+    pub ck: [u128; 2],
+}
+/// The pending pool of note section 16: requests are units of ONE pool,
+/// paid through an index, so a daily moment and a deposit's netting touch
+/// no account.
+///
+/// Formats. `shares`: relay shares still pending, u64 (they stay in
+/// `eq_total` and in the curve until paid). `units`: u128, minted 2^16 a
+/// share into an empty pool and `shares * units / pool shares` (floor)
+/// after; a payment lowers the pool's shares and not its units, so units
+/// per share only grows. `idx`: proceeds per unit, atoms * 2^96, floor.
+/// A generation ends when the pool is paid out whole (its units are then
+/// worth proceeds only) or when units per share passes 2^48 (units are
+/// then divided by 2^32, floor: an account that has less than 2^-32 of a
+/// unit left has less than one share in 65,536 of what it asked).
+/// `closed[g]` keeps a finished generation's last index.
+///
+/// Remainders. A payout floors to the shares that stay. A unit's floor
+/// stays in `held`: tokens the contract holds for the pending pool and
+/// nobody can claim; named "pending pool remainder", relay equity's.
+/// Pending shares no unit stands for any more join the permanent lock.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Hash)]
+pub struct RedeemQueue {
+    pub shares: u64,
+    pub units: u128,
+    pub idx: [u128; 2],
+    pub gen: u64,
+    pub closed: Vec<([u128; 2], bool)>,
+    pub acct: Vec<QPos>,
+    /// Proceeds paid in and not yet claimed, atoms.
+    pub held: [u64; 2],
+    /// The last moment run (chain time / `redeem_day`).
+    pub day: u64,
+    /// Totals, for the reports: shares that left at moments, shares netted by deposits.
+    pub left: u64,
+    pub netted: u64,
+}
+pub const RQ_IDX: u128 = 1 << 96;
 
 struct Lv {
     tick: i32,
@@ -221,6 +275,9 @@ pub struct Market {
     pub eq_locked: u64,
     /// Shares under notice, by the hour they take effect.
     pub pending: BTreeMap<u64, BTreeMap<Acct, u64>>,
+    /// The pending pool of the daily rule. Under it `pending` holds only
+    /// the requests a cutoff makes wait, by the first moment they take part in.
+    pub rq: RedeemQueue,
     pub wallet: Vec<[u64; 2]>,
     /// Tokens the contract holds. Signed so that a shortage is seen by the
     /// property test instead of hidden by a refusal.
@@ -291,6 +348,7 @@ impl Market {
             eq: vec![0; n],
             eq_locked: p.min_equity_lock,
             pending: BTreeMap::new(),
+            rq: RedeemQueue { acct: vec![QPos::default(); n], ..RedeemQueue::default() },
             wallet: wallets.to_vec(),
             cash: [x as i128, y as i128],
             supply: [0, 0],
@@ -336,7 +394,7 @@ impl Market {
         for salt in [0x51u64, 0xA7] {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             salt.hash(&mut h);
-            (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending).hash(&mut h);
+            (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending, &self.rq).hash(&mut h);
             (&self.wallet, self.cash, &self.book, &self.debt, &self.claims, self.claims_paid).hash(&mut h);
             (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees, self.surcharge, self.avg, self.fuel_sink).hash(&mut h);
             out = (out << 64) | h.finish() as u128;
@@ -472,8 +530,19 @@ impl Market {
     }
     /// What the planner adds to the batch next: nothing when all is well.
     fn failing(&self, relay_only: bool) -> Vec<(usize, i32)> {
+        self.failing_with(relay_only, self.p.limit_cover && self.p.limit_trade_displaces)
+    }
+    fn failing_with(&self, relay_only: bool, with_limit: bool) -> Vec<(usize, i32)> {
         let pick = |d: usize| -> Vec<(usize, i32)> {
-            let f = self.failing_levels(d, relay_only);
+            let mut f = self.failing_levels(d, relay_only);
+            if with_limit {
+                for j in self.limit_failing(d) {
+                    if !f.contains(&j) {
+                        f.push(j);
+                    }
+                }
+                f.sort();
+            }
             match self.p.plan_search {
                 PlanSearch::All => f.into_iter().map(|t| (d, t)).collect(),
                 PlanSearch::WorstFirst => f.first().map(|t| (d, *t)).into_iter().collect(),
@@ -1161,6 +1230,9 @@ impl Market {
         if !self.creation_ok(d, level) {
             return no("borrow: below the creation bound");
         }
+        if self.debt_limit(d).map_or(false, |l| self.limit_debt(d) > l) {
+            return no("borrow: above the debt limit");
+        }
         self.events.push(Event::Borrowed { acct, side: d, amount, level });
         Ok(())
     }
@@ -1212,38 +1284,155 @@ impl Market {
 
     // ---------------------------------------------------------------- equity
 
+    fn daily(&self) -> bool {
+        self.p.redeem_rule == RedeemRule::DailyLimit
+    }
     fn do_add_equity(&mut self, acct: Acct, shares: u64) -> Res {
         if shares == 0 {
             return no("equity: nothing");
         }
+        // A deposit first takes over pending shares at the share value of
+        // this moment: the redeemers are paid, the reserves do not change.
+        let take = if self.daily() && self.p.deposit_nets { shares.min(self.rq.shares) } else { 0 };
+        let rest = shares - take;
         let s = self.eq_total as u128;
-        let dx = ceil_div(shares as u128 * self.res[0] as u128, s);
-        let dy = ceil_div(shares as u128 * self.res[1] as u128, s);
-        if self.res[0] as u128 + dx > MAX as u128 || self.res[1] as u128 + dy > MAX as u128 || s + shares as u128 > MAX as u128 {
+        let cost = |n: u64, r: u64| ceil_div(n as u128 * r as u128, s);
+        let (dx, dy) = (cost(rest, self.res[0]), cost(rest, self.res[1]));
+        if self.res[0] as u128 + dx > MAX as u128 || self.res[1] as u128 + dy > MAX as u128 || s + rest as u128 > MAX as u128 {
             return no("equity: amount limit");
         }
         let (dx, dy) = (dx as u64, dy as u64);
-        if self.wallet[acct][0] < dx || self.wallet[acct][1] < dy {
+        let net = [cost(take, self.res[0]) as u64, cost(take, self.res[1]) as u64];
+        if self.wallet[acct][0] < dx + net[0] || self.wallet[acct][1] < dy + net[1] {
             return no("equity: funds");
         }
-        self.wallet[acct][0] -= dx;
-        self.wallet[acct][1] -= dy;
-        self.cash[0] += dx as i128;
-        self.cash[1] += dy as i128;
-        self.res[0] += dx;
-        self.res[1] += dy;
-        self.k = self.res[0] as u128 * self.res[1] as u128;
-        self.eq_total += shares;
-        self.eq[acct] += shares;
-        self.events.push(Event::EquityAdded { acct, shares, paid: [dx, dy] });
+        if take > 0 {
+            for t in 0..2 {
+                self.wallet[acct][t] -= net[t];
+                self.cash[t] += net[t] as i128;
+            }
+            self.rq_pay_in(net);
+            self.rq.shares -= take;
+            self.rq.netted += take;
+            self.eq[acct] += take;
+            self.rq_after();
+            self.events.push(Event::Netted { acct, shares: take, paid: net });
+        }
+        if rest > 0 {
+            self.wallet[acct][0] -= dx;
+            self.wallet[acct][1] -= dy;
+            self.cash[0] += dx as i128;
+            self.cash[1] += dy as i128;
+            self.res[0] += dx;
+            self.res[1] += dy;
+            self.k = self.res[0] as u128 * self.res[1] as u128;
+            self.eq_total += rest;
+            self.eq[acct] += rest;
+            self.events.push(Event::EquityAdded { acct, shares: rest, paid: [dx, dy] });
+        }
         Ok(())
     }
     pub fn effect_hour(&self, at: u64) -> u64 {
         (at + self.p.redemption_delay + 3599) / 3600
     }
+
+    // ---- the pending pool (note section 16) ----
+
+    /// An account's units at the pool's current generation and the proceeds it can claim.
+    pub fn rq_view(&self, a: Acct) -> (u128, [u64; 2]) {
+        let q = &self.rq;
+        let p = q.acct[a];
+        let (mut u, mut g, mut ck) = (p.units, p.gen, p.ck);
+        let mut due = [0u64; 2];
+        while u > 0 && g < q.gen {
+            let (last, rescaled) = q.closed[g as usize];
+            for t in 0..2 {
+                due[t] += muldiv(u, last[t] - ck[t], RQ_IDX) as u64;
+            }
+            u = if rescaled { u >> 32 } else { 0 };
+            ck = [0, 0];
+            g += 1;
+        }
+        if u > 0 {
+            for t in 0..2 {
+                due[t] += muldiv(u, q.idx[t] - ck[t], RQ_IDX) as u64;
+            }
+        }
+        (u, due)
+    }
+    /// The relay shares an account still has pending: in the pool and waiting for a cutoff.
+    pub fn rq_pending_of(&self, a: Acct) -> u64 {
+        let (u, _) = self.rq_view(a);
+        let pool = if u == 0 { 0 } else { muldiv(u, self.rq.shares as u128, self.rq.units) as u64 };
+        pool + self.pending.values().map(|m| m.get(&a).copied().unwrap_or(0)).sum::<u64>()
+    }
+    /// All shares pending: the pool and the requests waiting for a cutoff.
+    pub fn rq_pending_total(&self) -> u64 {
+        self.rq.shares + if self.daily() { self.pending.values().flat_map(|m| m.values()).sum::<u64>() } else { 0 }
+    }
+    /// Pay an account what its units have earned; bring it to the current generation.
+    fn rq_settle(&mut self, a: Acct) -> [u64; 2] {
+        let (u, due) = self.rq_view(a);
+        for t in 0..2 {
+            self.wallet[a][t] += due[t];
+            self.cash[t] -= due[t] as i128;
+            self.rq.held[t] -= due[t];
+        }
+        self.rq.acct[a] = QPos { units: u, gen: self.rq.gen, ck: self.rq.idx };
+        due
+    }
+    fn rq_pay_in(&mut self, amt: [u64; 2]) {
+        for t in 0..2 {
+            self.rq.held[t] += amt[t];
+            self.rq.idx[t] += muldiv(amt[t] as u128, RQ_IDX, self.rq.units);
+        }
+    }
+    /// After the pool's shares fell: end the generation if it is paid out or its units have grown too fine.
+    fn rq_after(&mut self) {
+        let q = &mut self.rq;
+        if q.shares == 0 && q.units > 0 {
+            q.closed.push((q.idx, false));
+            q.gen += 1;
+            q.idx = [0, 0];
+            q.units = 0;
+        } else if q.units > (q.shares as u128) << 48 {
+            q.closed.push((q.idx, true));
+            q.gen += 1;
+            q.idx = [0, 0];
+            q.units >>= 32;
+        }
+    }
+    fn rq_join(&mut self, a: Acct, shares: u64) {
+        self.rq_settle(a);
+        let q = &mut self.rq;
+        let mint = if q.shares == 0 { (shares as u128) << 16 } else { muldiv(shares as u128, q.units, q.shares as u128) };
+        q.shares += shares;
+        q.units += mint;
+        q.acct[a].units += mint;
+    }
+    /// The moment (chain time / `redeem_day`) a request made now first takes part in.
+    pub fn first_moment(&self) -> u64 {
+        let next = self.now / self.p.redeem_day + 1;
+        if next * self.p.redeem_day - self.now < self.p.redeem_cutoff {
+            next + 1
+        } else {
+            next
+        }
+    }
     fn do_request_redeem(&mut self, acct: Acct, shares: u64) -> Res {
         if shares == 0 || self.eq[acct] < shares {
             return no("redeem: shares");
+        }
+        if self.daily() {
+            let first = self.first_moment();
+            self.eq[acct] -= shares;
+            if first == self.now / self.p.redeem_day + 1 {
+                self.rq_join(acct, shares);
+            } else {
+                *self.pending.entry(first).or_default().entry(acct).or_insert(0) += shares;
+            }
+            self.events.push(Event::RedeemRequested { acct, shares, hour: (first * self.p.redeem_day + 3599) / 3600 });
+            return Ok(());
         }
         let hour = self.effect_hour(self.now);
         self.eq[acct] -= shares;
@@ -1252,17 +1441,126 @@ impl Market {
         Ok(())
     }
     fn do_cancel_redeem(&mut self, acct: Acct) -> Res {
+        if self.daily() && !self.p.redeem_cancel {
+            return no("redeem: a request cannot be withdrawn");
+        }
         let mut back = 0;
         for m in self.pending.values_mut() {
             back += m.remove(&acct).unwrap_or(0);
         }
         self.pending.retain(|_, m| !m.is_empty());
+        if self.daily() {
+            self.rq_settle(acct);
+            let u = self.rq.acct[acct].units;
+            if u > 0 {
+                let q = &mut self.rq;
+                let mine = muldiv(u, q.shares as u128, q.units) as u64;
+                q.shares -= mine;
+                q.units -= u;
+                q.acct[acct].units = 0;
+                back += mine;
+                if q.units == 0 && q.shares > 0 {
+                    // Shares no unit stands for: the permanent lock's.
+                    self.eq_locked += q.shares;
+                    q.shares = 0;
+                }
+            }
+        }
         if back == 0 {
             return no("redeem: nothing under notice");
         }
         self.eq[acct] += back;
         self.events.push(Event::RedeemCancelled { acct, shares: back });
         Ok(())
+    }
+    /// The debt of side `d` that counts toward the debt limit, atoms.
+    pub fn limit_debt(&self, d: usize) -> u64 {
+        let sd = self.debt[d].sd;
+        if self.p.limit_counts_order_debt {
+            ceil_atoms(sd)
+        } else {
+            let order_cash: u128 = self.book[d].values().map(|l| fp(l.out)).sum();
+            ceil_atoms(sd - sd.min(order_cash))
+        }
+    }
+    /// The debt limit of side `d`: a fraction of the relay's curve reserve of that asset. None: no limit.
+    pub fn debt_limit(&self, d: usize) -> Option<u64> {
+        if self.p.debt_limit_ppm == 0 {
+            None
+        } else {
+            Some((self.res[d] as u128 * self.p.debt_limit_ppm as u128 / PPM) as u64)
+        }
+    }
+    /// At or above the limit: the rate steps up.
+    pub fn at_limit(&self, d: usize) -> bool {
+        self.debt[d].shares > 0 && self.debt_limit(d).map_or(false, |l| self.limit_debt(d) >= l)
+    }
+    /// The weakest levels of side `d` whose cover brings debt down to the
+    /// limit, reckoned on the reserves as they stand.
+    fn limit_failing(&self, d: usize) -> Vec<i32> {
+        let Some(limit) = self.debt_limit(d) else { return vec![] };
+        let db = &self.debt[d];
+        let mut over = self.limit_debt(d).saturating_sub(limit) as u128;
+        let mut v = vec![];
+        for (j, lvl) in &db.levels {
+            if over == 0 {
+                break;
+            }
+            v.push(*j);
+            over = over.saturating_sub(ceil_atoms(muldiv(lvl.units, db.sd, db.shares)) as u128);
+        }
+        v
+    }
+    /// One daily moment: at most the limit of the pool's shares leave, pro
+    /// rata over the pending pool; the rest carries over.
+    fn daily_moment(&mut self) {
+        let day = self.now / self.p.redeem_day;
+        let due: Vec<u64> = self.pending.keys().copied().filter(|k| *k <= day).collect();
+        for k in due {
+            for (a, n) in self.pending.remove(&k).unwrap() {
+                self.rq_join(a, n);
+            }
+        }
+        let pending = self.rq.shares;
+        if pending == 0 {
+            return;
+        }
+        let s = self.eq_total as u128;
+        let limit = ((s * self.p.redeem_limit_ppm as u128 / PPM) as u64).max(1);
+        let want = pending.min(limit);
+        let after = |n: u64, r: u64| r - (r as u128 * n as u128 / s) as u64;
+        let mut n = want;
+        if self.p.limit_cuts_redemption && self.p.debt_limit_ppm > 0 {
+            let ok = |n: u64| (0..2).all(|d| self.debt[d].shares == 0 || self.limit_debt(d) as u128 * PPM <= after(n, self.res[d]) as u128 * self.p.debt_limit_ppm as u128);
+            if !ok(n) {
+                let (mut lo, mut hi) = (0u64, n);
+                if !ok(0) {
+                    hi = 0;
+                }
+                while lo + 1 < hi {
+                    let mid = lo + (hi - lo) / 2;
+                    if ok(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                n = lo.min(hi);
+            }
+        }
+        let paid = [self.res[0] - after(n, self.res[0]), self.res[1] - after(n, self.res[1])];
+        if n > 0 {
+            self.res[0] -= paid[0];
+            self.res[1] -= paid[1];
+            self.eq_total -= n;
+            self.k = self.res[0] as u128 * self.res[1] as u128;
+            self.rq_pay_in(paid);
+            self.rq.shares -= n;
+            self.rq.left += n;
+            self.rq_after();
+            self.events.push(Event::Redeemed { shares: n, paid, fallback: false });
+        }
+        self.events.push(Event::RedeemMoment { day, pending, limit, left: n, carried: pending - n, cut: want - n, paid });
     }
     /// Pay the redemptions whose hour has come. `open` is the reserves as
     /// they stood before the covers of this step.
@@ -1310,16 +1608,29 @@ impl Market {
         let dev = p.rate_gain_ppm as i128 * (util_ppm as i128 - p.util_target_ppm as i128) / p.util_target_ppm as i128;
         let dev = dev.clamp(-(p.rate_max_step_ppm as i128), p.rate_max_step_ppm as i128);
         let next = rate as i128 + rate as i128 * dev / PPM as i128;
-        (next.max(0) as u128).clamp(p.rate_floor, p.rate_ceiling)
+        (next.max(0) as u128).clamp(p.rate_floor, p.rate_ceiling.max(rate.min(next.max(0) as u128)))
     }
     /// The rate after `periods` whole periods at one utilisation, and the
     /// steps it took. A step that changes nothing is a fixed point (the
     /// utilisation is the same for the whole gap), so the loop ends there;
     /// it also ends at `max_catchup_steps`.
-    pub fn catch_up(&self, mut rate: u128, util_ppm: u64, periods: u64) -> (u128, u64) {
+    pub fn catch_up(&self, rate: u128, util_ppm: u64, periods: u64) -> (u128, u64) {
+        self.catch_up_at(rate, util_ppm, periods, false)
+    }
+    /// The most the rate may be: section 9's ceiling, unless the variant lifts it at the debt limit.
+    pub fn rate_cap(&self) -> u128 {
+        if self.p.limit_rate_no_ceiling {
+            self.p.rate_ceiling * 1000
+        } else {
+            self.p.rate_ceiling
+        }
+    }
+    /// The same with the second input: at the debt limit every period is a
+    /// largest step up, whatever utilisation says.
+    pub fn catch_up_at(&self, mut rate: u128, util_ppm: u64, periods: u64, at_limit: bool) -> (u128, u64) {
         let mut steps = 0;
         while steps < periods.min(self.p.max_catchup_steps) {
-            let next = self.rate_step(rate, util_ppm);
+            let next = if at_limit { (rate + rate * self.p.rate_max_step_ppm as u128 / PPM).clamp(self.p.rate_floor, self.rate_cap().max(rate)) } else { self.rate_step(rate, util_ppm) };
             if next == rate {
                 break;
             }
@@ -1339,7 +1650,8 @@ impl Market {
         }
         let util = self.utilisation_ppm(d);
         let old = self.debt[d].rate;
-        let (rate, steps) = self.catch_up(old, util, periods);
+        // The debt limit is read once, on the debt as it stands after the gap's interest.
+        let (rate, steps) = self.catch_up_at(old, util, periods, self.at_limit(d));
         let db = &mut self.debt[d];
         db.rate = rate;
         db.rate_time += periods * self.p.rate_period;
@@ -1545,15 +1857,40 @@ impl Market {
                 self.rate_steps(d);
             }
         }
-        let matured = self.pending.keys().next().map_or(false, |h| h * 3600 <= self.now);
+        let daily = self.daily();
+        let today = self.now / self.p.redeem_day;
+        // The moments this step runs: one, however many days passed, unless every missed one is run.
+        let moments = if !daily || today <= self.rq.day { 0 } else if self.p.redeem_missed_all { (today - self.rq.day).min(400) } else { 1 };
+        if daily {
+            self.rq.day = today;
+        }
+        let matured = if daily { moments > 0 && self.rq_pending_total() > 0 } else { self.pending.keys().next().map_or(false, |h| h * 3600 <= self.now) };
         let relay_only = matured && self.p.redemption_bound == RedemptionBound::RelayOnly;
         let open = self.res;
         let cause = if matured { "redemption" } else { "time" };
-        self.plan(cause, None, relay_only, &|m: &mut Market| {
-            m.pay_redemptions(open);
+        let after = move |m: &mut Market| -> Res {
+            if daily {
+                for _ in 0..moments {
+                    m.daily_moment();
+                }
+            } else {
+                m.pay_redemptions(open);
+            }
             Ok(())
-        })
-        .expect("the time step is never refused");
+        };
+        // What the bounds alone would cover, to name the levels the debt limit alone covers.
+        let usual: Option<Vec<(usize, i32)>> = if self.p.limit_cover && self.p.debt_limit_ppm > 0 {
+            let mut t = self.clone();
+            t.plan(cause, None, relay_only, false, &after).expect("the time step is never refused");
+            Some(t.events.iter().filter_map(|e| if let Event::Batch(b) = e { Some(b.levels.iter().map(|l| (b.side, l.tick)).collect::<Vec<_>>()) } else { None }).flatten().collect())
+        } else {
+            None
+        };
+        self.plan(cause, None, relay_only, self.p.limit_cover, &after).expect("the time step is never refused");
+        if let Some(usual) = usual {
+            let extra: Vec<Event> = self.events.iter().filter_map(|e| if let Event::Batch(b) = e { Some(b.levels.iter().filter(|l| !usual.contains(&(b.side, l.tick))).map(|l| Event::LimitCover { side: b.side, tick: l.tick, debt: l.debt }).collect::<Vec<_>>()) } else { None }).flatten().collect();
+            self.events.extend(extra);
+        }
         if self.p.rate_after_covers {
             for d in 0..2 {
                 self.rate_steps(d);
@@ -2062,10 +2399,10 @@ impl Market {
     /// Run `after` with the covers it makes necessary done FIRST, from the
     /// state as it stood: add failing levels to the batch until none fails
     /// in the state after "batch, then the action".
-    fn plan(&mut self, cause: &'static str, displacer: Option<Acct>, relay_only: bool, after: &dyn Fn(&mut Market) -> Res) -> Res {
+    fn plan(&mut self, cause: &'static str, displacer: Option<Acct>, relay_only: bool, with_limit: bool, after: &dyn Fn(&mut Market) -> Res) -> Res {
         let base = self.clone();
         after(self)?;
-        let mut fails = self.failing(relay_only);
+        let mut fails = self.failing_with(relay_only, with_limit);
         if fails.is_empty() {
             return Ok(());
         }
@@ -2080,7 +2417,7 @@ impl Market {
             let mut trial = base.clone();
             trial.cover(&sets, cause, displacer)?;
             after(&mut trial)?;
-            fails = trial.failing(relay_only);
+            fails = trial.failing_with(relay_only, with_limit);
             if fails.is_empty() {
                 *self = trial;
                 return Ok(());
@@ -2112,6 +2449,14 @@ impl Market {
                 self.events.push(Event::SharesMoved { acct, to, shares });
                 Ok(())
             }
+            Action::ClaimRedeemed { acct } => {
+                let paid = self.rq_settle(acct);
+                if paid == [0, 0] {
+                    return no("redeem: nothing to claim");
+                }
+                self.events.push(Event::RedeemClaimed { acct, paid });
+                Ok(())
+            }
             Action::ClaimInterest { acct, token } => {
                 let amount = (self.claims[acct][token] >> FP) as u64;
                 if amount == 0 {
@@ -2141,6 +2486,7 @@ impl Market {
             | Action::RequestRedeem { acct, .. }
             | Action::CancelRedeem { acct }
             | Action::TransferShares { acct, .. }
+            | Action::ClaimRedeemed { acct }
             | Action::ClaimInterest { acct, .. } => Some(acct),
         }
     }
@@ -2202,7 +2548,7 @@ impl Market {
             }
             return r;
         }
-        let r = self.plan(cause, displacer, false, &move |m: &mut Market| m.act(&a2, cancel_size));
+        let r = self.plan(cause, displacer, false, false, &move |m: &mut Market| m.act(&a2, cancel_size));
         if r.is_err() {
             *self = snapshot;
         }

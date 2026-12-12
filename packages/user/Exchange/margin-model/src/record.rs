@@ -110,6 +110,7 @@ impl Recorder {
             Action::CancelRedeem { acct } => format!("{} withdraws its redemption notice", self.name(acct)),
             Action::TransferShares { acct, to, shares } => format!("{} hands {} relay shares to {}", self.name(acct), shares, self.name(to)),
             Action::ClaimInterest { acct, token } => format!("{} claims its {} interest", self.name(acct), tok(token)),
+            Action::ClaimRedeemed { acct } => format!("{} takes what its pending shares have been paid", self.name(acct)),
         }
     }
     fn event(&self, e: &Event) -> String {
@@ -202,6 +203,13 @@ impl Recorder {
                 format!("{{\"k\":\"notice\",\"txt\":{}}}", q(&format!("{} gave notice: {} shares leave the relay at hour {} ({} s from now).", self.name(*acct), shares, hour, hour * 3600 - m.now)))
             }
             Event::RedeemCancelled { acct, shares } => format!("{{\"k\":\"notice\",\"txt\":{}}}", q(&format!("{} withdrew the notice on {} shares.", self.name(*acct), shares))),
+            Event::RedeemMoment { day, pending, limit, left, carried, cut, paid } => format!(
+                "{{\"k\":\"redeemed\",\"txt\":{}}}",
+                q(&format!("Daily redemption moment {}: {} shares were pending, the day's limit is {}; {} left for {} base and {} quote, pro rata; {} carry over{}.", day, pending, limit, left, paid[0], paid[1], carried, if *cut > 0 { format!(" ({} held back by the debt limit)", cut) } else { String::new() }))
+            ),
+            Event::Netted { acct, shares, paid } => format!("{{\"k\":\"equity\",\"txt\":{}}}", q(&format!("{}'s deposit took over {} pending shares: it paid {} base and {} quote to the redeemers; the reserves did not change.", self.name(*acct), shares, paid[0], paid[1]))),
+            Event::RedeemClaimed { acct, paid } => format!("{{\"k\":\"claim\",\"txt\":{}}}", q(&format!("{} took {} base and {} quote paid to its pending shares.", self.name(*acct), paid[0], paid[1]))),
+            Event::LimitCover { side: d, tick, debt } => format!("{{\"k\":\"limit\",\"txt\":{}}}", q(&format!("Ratio level {} of the {} ({} of debt) was covered because of the debt limit alone.", tick, side(*d), debt))),
             Event::InterestClaimed { acct, token, amount } => format!("{{\"k\":\"claim\",\"txt\":{}}}", q(&format!("{} was paid {} {} of interest.", self.name(*acct), amount, tok(*token)))),
         }
     }

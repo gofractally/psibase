@@ -17,7 +17,7 @@ use exchange_margin_model::settings::{setting, SETTINGS};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-const DEEP: [&str; 3] = ["one-at-a-time", "all-at-once", "band-cancel"];
+const DEEP: [&str; 4] = ["one-at-a-time", "all-at-once", "band-cancel", "S4-drain"];
 
 fn findings_dir() -> std::path::PathBuf {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("findings");
@@ -26,7 +26,7 @@ fn findings_dir() -> std::path::PathBuf {
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 4000 } else { 3000 })).collect()
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" || *n == "redemption-24h-notice" { 100 } else if *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 40 } else { 8 }, if *n == "default" || *n == "redemption-24h-notice" || *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") || n.starts_with("ref-average") { 4000 } else { 3000 })).collect()
 }
 
 #[test]

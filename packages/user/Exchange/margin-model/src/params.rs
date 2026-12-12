@@ -37,6 +37,17 @@ pub enum RedemptionPay {
     /// (note section 0a item 5), and the default.
     AfterCovers,
 }
+/// When and how fast relay equity leaves (note sections 4a and 16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedeemRule {
+    /// The owner's ruling of note section 16, and the default: one moment a
+    /// day, at most `redeem_limit_ppm` of the pool's shares leave at it,
+    /// pro rata, the rest carries over; a deposit first nets pending requests.
+    DailyLimit,
+    /// Section 4a as first decided: each request takes effect whole,
+    /// `redemption_delay` after it was made. Kept as a named older setting.
+    Notice24h,
+}
 /// What happens when both debt sides have levels to cover (review r3 C2).
 /// The owner ruled `Crossed` ("crossing is fair"); the other two are kept
 /// only so that the property test can show what they would do.
@@ -239,6 +250,46 @@ pub struct Params {
     /// not the action then does anything. A refused action pays nothing
     /// here (the model's refusals leave no trace). 0 by default.
     pub fuel: u64,
+    // ---- redemption, rate limited (note section 16) ----
+    pub redeem_rule: RedeemRule,
+    /// Seconds between redemption moments; a moment is every whole multiple of it in chain time.
+    pub redeem_day: u64,
+    /// The most of the pool's shares (all of them: locked, pending and free,
+    /// as they stand at the moment) that leave at one moment, parts per million.
+    pub redeem_limit_ppm: u64,
+    /// NOT DECIDED (a): a request made less than this before a moment waits
+    /// for the next one. 0: no cutoff, notice can be one second.
+    pub redeem_cutoff: u64,
+    /// NOT DECIDED (b): whether a pending request can be withdrawn.
+    pub redeem_cancel: bool,
+    /// Not decided: a day nobody acts. False: the next action runs ONE
+    /// moment, at the limit of the pool as it then stands. True: one for
+    /// every moment missed, each at the limit of the pool as it then stands.
+    pub redeem_missed_all: bool,
+    /// Not decided: whether a deposit nets pending requests (the owner's
+    /// rule: yes). False stands for "the depositor chose not to net".
+    pub deposit_nets: bool,
+    // ---- the debt limit against relay equity (note section 16) ----
+    /// Total debt of an asset is at most this fraction of the relay's curve
+    /// reserve of that asset, parts per million. 0: no limit. A borrow that
+    /// would pass it is refused; at or above it the rate steps up every period.
+    pub debt_limit_ppm: u64,
+    /// Not decided: whether debt lent by resting orders counts toward the
+    /// limit. False: only what the relay itself has lent (P) counts.
+    pub limit_counts_order_debt: bool,
+    /// Variant: at the time step the weakest levels are covered down to the
+    /// limit, at their own cost (the batch price). Default off: the rate only.
+    pub limit_cover: bool,
+    /// With `limit_cover`: a trade that would put debt above the limit is
+    /// treated as the displacer of the levels the limit would cover (it
+    /// stops there unless its limit price pays the crossing).
+    pub limit_trade_displaces: bool,
+    /// Variant: the daily redemption is cut back to what leaves debt at or
+    /// under the limit (nothing leaves while debt is above it).
+    pub limit_cuts_redemption: bool,
+    /// Variant: at the limit the rate may pass section 9's ceiling (the
+    /// model stops it at 1000 times the ceiling, for the arithmetic).
+    pub limit_rate_no_ceiling: bool,
 }
 
 impl Params {
@@ -296,6 +347,19 @@ impl Default for Params {
             ref_reach_ppm: 10_000,
             min_trade: 0,
             fuel: 0,
+            redeem_rule: RedeemRule::DailyLimit,
+            redeem_day: 86_400,
+            redeem_limit_ppm: 50_000,
+            redeem_cutoff: 0,
+            redeem_cancel: true,
+            redeem_missed_all: false,
+            deposit_nets: true,
+            debt_limit_ppm: 500_000,
+            limit_counts_order_debt: true,
+            limit_cover: false,
+            limit_trade_displaces: false,
+            limit_cuts_redemption: false,
+            limit_rate_no_ceiling: false,
         }
     }
 }

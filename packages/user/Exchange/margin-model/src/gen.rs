@@ -145,6 +145,8 @@ fn next_actions_raw(m: &Market, r: &mut Rng) -> Vec<Action> {
         },
         80..=82 => vec![Action::AddEquity { acct, shares: part(r, m.eq_total, 1_000, 200_000) }],
         83..=85 => vec![Action::RequestRedeem { acct, shares: part(r, m.eq[acct], 50_000, 1_000_000) }],
+        // Under the daily rule an account with nothing pending takes its proceeds instead (no draw is added).
+        86 if m.p.redeem_rule == crate::params::RedeemRule::DailyLimit && m.rq_pending_of(acct) == 0 => vec![Action::ClaimRedeemed { acct }],
         86 => vec![Action::CancelRedeem { acct }],
         87 => vec![Action::TransferShares { acct, to: r.n(6) as Acct, shares: part(r, m.eq[acct], 10_000, 500_000) }],
         88..=89 => vec![Action::ClaimInterest { acct, token: d }],

@@ -27,7 +27,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         let locked: u64 = m.debt[1 - t].levels.values().map(|l| l.locked).sum();
         let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
         let assets = ((m.cash[t] as u128) << FP) + m.debt[t].sd + m.loss[t];
-        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t] + m.surcharge[t];
+        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t] + m.surcharge[t] + fp(m.rq.held[t]);
         if assets != owed {
             return Err(format!("balance-sheet: {} assets {} != claims {}", tok(t), assets, owed));
         }
@@ -43,7 +43,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         if claims + (m.claims_paid[t] << FP) != d.cum_band {
             return Err(format!("interest-claims: {} unpaid {} + paid {} != credited {}", tok(t), claims, m.claims_paid[t], d.cum_band));
         }
-        if d.rate < m.p.rate_floor || d.rate > m.p.rate_ceiling {
+        if d.rate < m.p.rate_floor || d.rate > m.rate_cap() {
             return Err(format!("rate-bounds: {} rate {}", tok(t), d.rate));
         }
         // Positions add up to their levels and the levels to the pool.
@@ -87,8 +87,22 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         return Err("curve: x*y < K".into());
     }
     let pending: u64 = m.pending.values().flat_map(|h| h.values()).sum();
-    if m.eq.iter().sum::<u64>() + pending + m.eq_locked != m.eq_total {
+    if m.eq.iter().sum::<u64>() + pending + m.rq.shares + m.eq_locked != m.eq_total {
         return Err("equity: shares do not add up".into());
+    }
+    // The pending pool: the accounts' units stand for no more shares than
+    // it holds and for no more proceeds than are held for it.
+    let (mut shares, mut due) = (0u128, [0u128; 2]);
+    for a in 0..m.eq.len() {
+        let (u, d) = m.rq_view(a);
+        if u > 0 {
+            shares += muldiv(u, m.rq.shares as u128, m.rq.units);
+        }
+        due[0] += d[0] as u128;
+        due[1] += d[1] as u128;
+    }
+    if shares > m.rq.shares as u128 || due[0] > m.rq.held[0] as u128 || due[1] > m.rq.held[1] as u128 || (m.rq.shares > 0) != (m.rq.units > 0) {
+        return Err(format!("pending-pool: units stand for {shares} shares and {due:?} of proceeds; the pool holds {} shares and {:?}", m.rq.shares, m.rq.held));
     }
     maintenance(m)
 }
@@ -242,7 +256,7 @@ pub fn s4_equity_redeemable(after_cover_all: &Market) -> Option<(&'static str, S
     for t in 0..2 {
         let orders: u64 = m.book[t].values().map(|l| l.out).sum();
         let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
-        let others = fp(orders) + claims;
+        let others = fp(orders) + claims + fp(m.rq.held[t]);
         let have = (m.cash[t] as u128) << FP;
         if have < others + fp(m.res[t]) {
             // Short by no more than the rounding dust relay equity has carried?
@@ -251,6 +265,56 @@ pub fn s4_equity_redeemable(after_cover_all: &Market) -> Option<(&'static str, S
         }
     }
     None
+}
+
+/// S4 restated for the daily rule (note section 16): after covering
+/// everything, ALL relay equity is redeemable EVENTUALLY: every holder asks
+/// for everything, a moment runs each day, and the pool is paid out to the
+/// permanent lock in a bounded number of days with S1 holding at every
+/// step (nothing negative, the balance sheet exact) and every unit's
+/// proceeds claimable. Returns the days it took.
+pub fn s4_drain(after_cover_all: &Market) -> Result<u64, (&'static str, String)> {
+    let mut m = after_cover_all.clone();
+    if m.p.redeem_rule != RedeemRule::DailyLimit {
+        return Ok(0);
+    }
+    let n = m.eq.len();
+    let was = m.p.redeem_cancel;
+    for a in 0..n {
+        if m.eq[a] > 0 && m.apply(&Action::RequestRedeem { acct: a, shares: m.eq[a] }).is_err() {
+            return Err(("S4-drain-request-refused", format!("account {a} could not ask for its shares")));
+        }
+    }
+    let _ = was;
+    // (1 - 5%)^days * shares <= 1 gives the bound; the day's limit is never less than one share.
+    let bound = 40 + (m.eq_total as f64).ln() as u64 * 1_000_000 / m.p.redeem_limit_ppm.max(1) * 11 / 10;
+    let mut days = 0;
+    while m.rq_pending_total() > 0 {
+        if days > bound {
+            return Err(("S4-drain-not-finished", format!("{} shares still pending after {days} daily moments", m.rq_pending_total())));
+        }
+        m.apply(&Action::NewBlock { dt: m.p.redeem_day }).unwrap();
+        if !(0..n).any(|a| m.apply(&Action::Poke { acct: a }).is_ok()) {
+            return Err(("S4-drain-step-refused", "no account could send the day's first action".into()));
+        }
+        if let Err(e) = invariants(&m) {
+            return Err(("S4-drain-S1", format!("day {days} of paying everything out: {e}")));
+        }
+        days += 1;
+    }
+    for a in 0..n {
+        let _ = m.apply(&Action::ClaimRedeemed { acct: a });
+    }
+    if let Err(e) = invariants(&m) {
+        return Err(("S4-drain-S1", format!("after the last claim: {e}")));
+    }
+    if m.eq_total != m.eq_locked || m.eq.iter().any(|e| *e > 0) {
+        return Err(("S4-drain-shares-left", format!("{} shares exist, {} are the lock", m.eq_total, m.eq_locked)));
+    }
+    if let Some(e) = s4_equity_redeemable(&m) {
+        return Err(("S4-drain-short", e.1));
+    }
+    Ok(days)
 }
 
 /// Apply one action with the checks its depth asks for.
@@ -364,6 +428,12 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
         f.soft.push(e);
     }
     f.soft.extend(s3_orders_leave(m));
+    // The drain is long: at every action of the deep checks, else on about one state in 24.
+    if depth == Depth::Claims || m.state_key() % 24 == 0 {
+        if let Err(e) = s4_drain(&covered) {
+            f.soft.push(e);
+        }
+    }
     if depth != Depth::Claims {
         return f;
     }
