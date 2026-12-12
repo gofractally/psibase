@@ -35,6 +35,20 @@ A path decides for itself: with `/index.html` in `sites` and
 `/css/site.css` only in `site`, the first is `sites`' and the second the
 folder's.
 
+**What that means for a site a light client proves.** The proof is of the
+folder: its id is in the deploy event, and a light client makes every
+reply from it. A row in `sites` is not under that id, and a browser asking
+the node is sent the row first. So an account whose site is in Files must
+have NO row in `sites`, or a browser and a light client are shown
+different pages. Only the account itself can write such rows; a package
+that keeps its site in Files (`SITE` in CMake, `site-store = "files"` in
+cargo-psibase) writes none, and must not also carry `data/` for the same
+account or call `sites.setcsp`. Checked on a booted chain by
+`rust/node/psibrowser/dev/site-replay.py` (the rows `sites` holds for
+vault and home: none) and by every reply carrying `Psibase-Site-Version`,
+which only this rule sends. A chain that had the site in `sites` before
+must remove those rows in the step that moves it.
+
 ### An app with a server of its own names its folder
 
 An account with a registered server gets NO `site` folder behind its back.
