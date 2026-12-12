@@ -283,6 +283,13 @@ pub struct Model {
     pub holding: BTreeMap<u32, u64>,
     /// The events of the last action that succeeded.
     pub events: Vec<String>,
+    /// The time of the block the next action is in, in whole seconds
+    /// (Amendment 12): set by whoever runs the action.
+    pub now: u64,
+    /// Every `traded` record so far, oldest first: (market, its block's time).
+    pub trade_times: Vec<(u32, u64)>,
+    /// Every `activity` record so far, oldest first: (account, market, its block's time).
+    pub history_times: Vec<(u64, u32, u64)>,
 }
 
 pub mod kind {
@@ -333,6 +340,16 @@ impl Model {
                 for t in tokens {
                     if self.bal(sender, t) != before.bal(sender, t) {
                         events.push(format!("balanceChanged to={sender} {sender} {t} {}", self.bal(sender, t)));
+                    }
+                }
+                // Amendment 12: a trade and a history entry carry their block's time.
+                for e in &events {
+                    let w: Vec<&str> = e.split(' ').collect();
+                    let n = |i: usize| w[i].parse::<u64>().unwrap();
+                    match w[0] {
+                        "traded" => self.trade_times.push((n(2) as u32, self.now)),
+                        "activity" => self.history_times.push((n(2), n(3) as u32, self.now)),
+                        _ => {}
                     }
                 }
                 self.events = events;
@@ -885,7 +902,7 @@ pub struct Candle {
     pub trades: u32,
 }
 
-pub const CANDLE_INTERVALS: [u64; 4] = [60, 300, 3600, 86400];
+pub const CANDLE_INTERVALS: [u64; 6] = [5, 15, 60, 300, 3600, 86400];
 
 /// `a` against `b` as prices `quote / base`.
 pub fn price_cmp(a: (u64, u64), b: (u64, u64)) -> Ordering {

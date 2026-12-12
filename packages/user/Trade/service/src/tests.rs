@@ -143,49 +143,57 @@ impl World {
         if amount > 0 {
             self.set_aside(a, token, amount);
         }
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).deposit(token, amount).get());
         let want = self.model.deposit(a.value, token, amount);
         same(&got, &want, "deposit");
         got
     }
     pub fn withdraw(&mut self, a: AccountNumber, token: u32, amount: u64) -> Result<(), String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).withdraw(token, amount).get());
         same(&got, &self.model.withdraw(a.value, token, amount), "withdraw");
         got
     }
     pub fn create(&mut self, a: AccountNumber, base: u32, quote: u32, x0: u64, y0: u64) -> Result<u32, String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).create(base, quote, x0, y0).get());
         same(&got, &self.model.create(a.value, base, quote, x0, y0), "create");
         got
     }
     pub fn join(&mut self, a: AccountNumber, market: u32, shares: u64) -> Result<(), String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).join(market, shares).get());
         same(&got, &self.model.join(a.value, market, shares), "join");
         got
     }
     pub fn leave(&mut self, a: AccountNumber, market: u32, shares: u64) -> Result<(), String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).leave(market, shares).get());
         same(&got, &self.model.leave(a.value, market, shares), "leave");
         got
     }
     pub fn place(&mut self, a: AccountNumber, market: u32, side: u8, p: Px, amount: u64) -> Result<u64, String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).place(market, side, p.0, p.1, amount).get());
         same(&got, &self.model.place(a.value, market, side, p, amount), "place");
         got
     }
     pub fn cancel(&mut self, a: AccountNumber, order: u64) -> Result<(), String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).cancel(order).get());
         same(&got, &self.model.cancel(a.value, order), "cancel");
         got
     }
     pub fn claim(&mut self, a: AccountNumber, order: u64) -> Result<(), String> {
+        self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).claim(order).get());
         same(&got, &self.model.claim(a.value, order), "claim");
         got
     }
     pub fn take(&mut self, a: AccountNumber, market: u32, side: u8, amount: u64, limit: Option<Px>, rest: bool) -> Result<TakeResult, String> {
         // (The block the action goes into: a block is started after every action.)
-        let now = self.now();
+        let now = self.stamp();
         let got = text(Wrapper::push_from(&self.chain, a).take(market, side, amount, limit.map(|(m, x)| Price { m, x }), rest).get());
         let want = self.model.take(a.value, market, side, amount, limit, rest).map(|(base, quote, fee, order)| TakeResult { base, quote, fee, order });
         same(&got, &want, "take");
@@ -199,6 +207,13 @@ impl World {
             }
         }
         got
+    }
+
+    /// Gives the model the time of the block being built, which the next
+    /// action goes into (Amendment 12): before every action.
+    pub fn stamp(&mut self) -> u64 {
+        self.model.now = self.now();
+        self.model.now
     }
 
     /// The time of the block being built, in whole seconds.
@@ -221,7 +236,7 @@ impl World {
         self.block_at((self.now() / interval + 1) * interval + plus)
     }
 
-    /// `candles` of every market at each of the four intervals answers
+    /// `candles` of every market at each of the six intervals answers
     /// the newest 100 of what the model's trades make (Amendment 11). The
     /// index is a block behind: a block is finished first.
     pub fn audit_candles(&mut self, what: &str) {
@@ -393,26 +408,26 @@ impl World {
         let markets = self.model.markets.len() as u32;
         let mut q = String::from("query { public {");
         for id in 1..=markets {
-            q += &format!(" t{id}: trades(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ market side base quote fee poolBase legs }} }}");
+            q += &format!(" t{id}: trades(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ market side base quote fee poolBase legs time }} }}");
         }
         q += " } }";
         if markets > 0 {
             let got = answer(&self.chain, None, &q)["public"].clone();
             for id in 1..=markets {
-                assert_eq!(got[format!("t{id}")], self.page.trades(id), "trades of market {id} after {what}");
+                assert_eq!(got[format!("t{id}")], self.page.trades(id, &self.model), "trades of market {id} after {what}");
             }
         }
         for a in self.accounts.clone() {
             let mut q = format!("query {{ me(user: \"{a}\") {{");
             for id in 0..=markets {
-                q += &format!(" h{id}: history(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ account market kind token amount base quote fee order }} }}");
+                q += &format!(" h{id}: history(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ account market kind token amount base quote fee order time }} }}");
             }
             q += " } }";
             let login = self.login(a);
             let reply = ask_as(&self.chain, &login, &q);
             assert!(reply.get("errors").is_none(), "{q}: {reply}");
             for id in 0..=markets {
-                assert_eq!(reply["data"]["me"][format!("h{id}")], self.page.history(a, id), "history of {a} in market {id} after {what}");
+                assert_eq!(reply["data"]["me"][format!("h{id}")], self.page.history(a, id, &self.model), "history of {a} in market {id} after {what}");
             }
         }
     }
@@ -526,16 +541,31 @@ impl Page {
         out
     }
 
-    fn newest(all: Vec<Value>) -> Value {
+    /// The newest 100 of a list, each entry with its `time` (Amendment
+    /// 12): the records are the events', the times the model's, which
+    /// has the block's time of every action (the events carry none).
+    fn newest(all: Vec<Value>, times: Vec<u64>, what: &str) -> Value {
+        assert_eq!(all.len(), times.len(), "{what}: the events' records and the model's");
         let more = all.len() > 100;
-        let nodes: Vec<Value> = all.into_iter().rev().take(100).collect();
+        let nodes: Vec<Value> = all
+            .into_iter()
+            .zip(times)
+            .rev()
+            .take(100)
+            .map(|(mut v, time)| {
+                v["time"] = json!(time);
+                v
+            })
+            .collect();
         json!({ "pageInfo": { "hasNextPage": more }, "nodes": nodes })
     }
-    fn trades(&self, market: u32) -> Value {
-        Self::newest(self.trades.iter().filter(|(m, _)| *m == market).map(|(_, v)| v.clone()).collect())
+    fn trades(&self, market: u32, model: &Model) -> Value {
+        let times = model.trade_times.iter().filter(|(m, _)| *m == market).map(|(_, t)| *t).collect();
+        Self::newest(self.trades.iter().filter(|(m, _)| *m == market).map(|(_, v)| v.clone()).collect(), times, "trades")
     }
-    fn history(&self, a: AccountNumber, market: u32) -> Value {
-        Self::newest(self.history.iter().filter(|(who, m, _)| *who == a.value && *m == market).map(|(_, _, v)| v.clone()).collect())
+    fn history(&self, a: AccountNumber, market: u32, model: &Model) -> Value {
+        let times = model.history_times.iter().filter(|(who, m, _)| *who == a.value && *m == market).map(|(_, _, t)| *t).collect();
+        Self::newest(self.history.iter().filter(|(who, m, _)| *who == a.value && *m == market).map(|(_, _, v)| v.clone()).collect(), times, "history")
     }
 }
 
@@ -938,16 +968,15 @@ fn a_sequence(chain: Chain, seed: u64, steps: usize) {
         }
         w.check_events(&what);
         w.audit(&what);
-        w.audit_candles(&what);
-        if step % 50 == 49 {
-            w.audit_lists(&what);
-        }
+        // The candles, and `trades` and `history` with every entry's `time`
+        // (Amendment 12), after every action.
+        w.audit_lists(&what);
     }
     w.audit_lists("the end of the sequence");
     let orders = w.model.orders.len();
     let candles: Vec<usize> = model::CANDLE_INTERVALS.iter().map(|i| w.candles.rows.keys().filter(|k| k.1 == *i).count()).collect();
     println!("seed {seed}: {done} of {steps} actions done, {orders} orders left, dust {:?}, candles by interval {candles:?}", w.dust);
-    assert!(candles[0] > candles[1] && candles[1] > candles[2] && candles[2] > candles[3] && candles[3] > 2, "the blocks' times do not cross every interval: {candles:?}");
+    assert!(candles.windows(2).all(|c| c[0] > c[1]) && candles[5] > 2, "the blocks' times do not cross every interval: {candles:?}");
     assert!(done > steps / 3, "most random actions are refused: the test tests little");
 }
 
@@ -992,6 +1021,7 @@ fn deposits_and_withdrawals_in_the_token_service(chain: psibase::Chain) -> Resul
     assert_eq!(w.at(alice, t, aside(alice)), 1_000);
     refused(text(Wrapper::push_from(&w.chain, alice).deposit(t, 1_001).get()), "");
     assert_eq!((w.at(alice, t, aside(alice)), w.holding(t)), (1_000, 0));
+    w.stamp();
     Wrapper::push_from(&w.chain, alice).deposit(t, 400).get()?;
     w.model.deposit(alice.value, t, 400).unwrap();
     w.check_events("a deposit of part of the set-aside");
@@ -1478,7 +1508,7 @@ fn candles_by_the_blocks_time(chain: psibase::Chain) -> Result<(), psibase::Erro
     assert_eq!((first.quote, first.base, second.quote, second.base), (20_025_000, 200_000, 40_050_000, 400_000));
     w.events();
     w.audit_candles("equal prices");
-    for interval in [60, 300, 3600] {
+    for interval in [5, 15, 60, 300, 3600] {
         assert_eq!(candles_read(&w, 1, interval, 1)[0], json!({ "start": hour, "openQuote": 20_025_000, "openBase": 200_000, "highQuote": 20_025_000, "highBase": 200_000,
             "lowQuote": 20_025_000, "lowBase": 200_000, "closeQuote": 40_050_000, "closeBase": 400_000, "volumeBase": 600_000, "volumeQuote": 60_075_000, "trades": 2 }), "{interval}");
     }
@@ -1521,7 +1551,7 @@ fn candles_by_the_blocks_time(chain: psibase::Chain) -> Result<(), psibase::Erro
     let reply = ask(&w.chain, None, "query { public { candles(market: 1, interval: 60, after: \"zz\") { nodes { start } } } }");
     assert!(reply["errors"][0]["message"].as_str().unwrap().contains("not a cursor"), "{reply}");
     // A WRONG INTERVAL is an error: `bad interval`.
-    for interval in [0u32, 1, 59, 61, 600, 3601, 604800, u32::MAX] {
+    for interval in [0u32, 1, 4, 6, 10, 14, 16, 30, 59, 61, 600, 900, 3601, 604800, u32::MAX] {
         let reply = ask(&w.chain, None, &format!("query {{ public {{ candles(market: 1, interval: {interval}) {{ nodes {{ start }} }} }} }}"));
         assert_eq!(reply["errors"][0]["message"], json!("bad interval"), "{reply}");
     }
@@ -1551,6 +1581,164 @@ fn candles_by_the_blocks_time(chain: psibase::Chain) -> Result<(), psibase::Erro
     // `trades` and `history` are what they were.
     w.audit_lists("the candles");
     w.audit("the candles");
+    Ok(())
+}
+
+/// Amendment 12 (D1): the entries of `trades` and of `history` carry
+/// `time`, the time of the action's block in whole seconds, rounded down.
+/// A trade in the last second of a day; two trades of one block have the
+/// same time; a block whose time is not a whole second; deposits and
+/// withdrawals (market 0) carry it too; GraphQL text answers the same.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn the_time_of_trades_and_history(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 2);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let [t0, t1] = [w.tokens[0], w.tokens[1]];
+    let made = w.block_at_next(60, 17);
+    w.create(alice, t0, t1, 1_000_000_000, 100_000_000_000).unwrap();
+    w.events();
+
+    // THE LAST SECOND OF A DAY: its own time, not the day's start.
+    let last = w.block_at_next(86400, 86399);
+    w.take(bob, 1, 0, 1_000, None, false).unwrap();
+    // (A block is started after every action: the next is a second later.)
+    let day = w.now();
+    assert_eq!((day, day % 86400), (last + 1, 0));
+    // TWO TRADES IN ONE BLOCK (the first second of the next day), and a
+    // third action of the block that does not trade.
+    w.chain.set_auto_block_start(false);
+    w.take(bob, 1, 0, 2_000, None, false).unwrap();
+    w.take(alice, 1, 1, 500, None, false).unwrap();
+    let rested = w.place(bob, 1, 0, near(1_000_000_000, 100_000_000_000, -30), 70_000).unwrap();
+    assert_eq!(w.now(), day);
+    w.chain.set_auto_block_start(true);
+    w.events();
+    // A BLOCK WHOSE TIME IS NOT A WHOLE SECOND: rounded down.
+    let part = day + 3_000;
+    w.chain.start_block_at(BlockTime::from_ticks(part as i64 * 1_000_000 + 999_999));
+    w.logins.clear();
+    assert_eq!(w.now(), part);
+    w.take(bob, 1, 1, 3_000, None, false).unwrap();
+    w.events();
+    // A WITHDRAWAL, then A DEPOSIT (the set-aside and the deposit in one block): market 0.
+    let out = w.block_at_next(3600, 3599);
+    w.withdraw(bob, t0, 77).unwrap();
+    w.events();
+    let back = w.block_at_next(300, 0);
+    w.chain.set_auto_block_start(false);
+    w.deposit(bob, t1, 55).unwrap();
+    assert_eq!(w.now(), back);
+    w.chain.set_auto_block_start(true);
+    w.events();
+    // A cancel much later: its own block's time, not the order's.
+    let gone = w.block_at_next(86400, 12);
+    w.cancel(bob, rested).unwrap();
+    w.events();
+    // (The index is a block behind.)
+    w.chain.start_block();
+
+    let q = "query { public { trades(market: 1) { nodes { side base time } } } }";
+    let trades = answer(&w.chain, None, q)["public"]["trades"]["nodes"].clone();
+    assert_eq!(trades, json!([
+        { "side": 1, "base": 3_000, "time": part },
+        { "side": 1, "base": 500, "time": day },
+        { "side": 0, "base": 2_000, "time": day },
+        { "side": 0, "base": 1_000, "time": last },
+    ]));
+    let me = format!("me(user: \"{bob}\")");
+    let hq = format!("query {{ {me} {{ in1: history(market: 1) {{ nodes {{ kind time }} }} in0: history(market: 0, first: 2) {{ nodes {{ kind token amount time }} }} }} }}");
+    let mine = answer(&w.chain, Some(bob), &hq)["me"].clone();
+    use model::kind::*;
+    assert_eq!(mine["in1"]["nodes"], json!([
+        { "kind": CANCEL, "time": gone },
+        { "kind": TAKE, "time": part },
+        { "kind": PLACE, "time": day },
+        { "kind": TAKE, "time": day },
+        { "kind": TAKE, "time": last },
+    ]));
+    assert_eq!(mine["in0"]["nodes"], json!([
+        { "kind": DEPOSIT, "token": t1, "amount": 55, "time": back },
+        { "kind": WITHDRAW, "token": t0, "amount": 77, "time": out },
+    ]));
+    // Alice's: the market's creation and her one take, each at its block's time.
+    let hers = answer(&w.chain, Some(alice), &format!("query {{ me(user: \"{alice}\") {{ history(market: 1) {{ nodes {{ kind time }} }} }} }}"))["me"]["history"]["nodes"].clone();
+    assert_eq!(hers, json!([{ "kind": TAKE, "time": day }, { "kind": CREATE, "time": made }]));
+    // The deposits that funded the accounts (market 0) have a time too: no entry is without.
+    let all = answer(&w.chain, Some(bob), &format!("query {{ {me} {{ history(market: 0) {{ nodes {{ kind time }} }} }} }}"))["me"]["history"]["nodes"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    assert!(all.as_array().unwrap().iter().all(|n| n["time"].as_u64().unwrap() > 0 && n["time"].as_u64().unwrap() <= back), "{all}");
+    // The same for everybody.
+    assert_eq!(ask(&w.chain, None, q), ask(&w.chain, Some(alice), q));
+    // GraphQL text through the node's `http`: the same data as pql.
+    if w.chain.kv_get::<CodeRow, _>(CodeRow::DB, &psibase::code_key(account!("http+2"))).unwrap().is_some_and(|row| row.codeHash != [0u8; 32]) {
+        let login = w.chain.login(bob, TRADE).unwrap();
+        for (user, q) in [("", q.to_string()), (login.as_str(), hq.clone())] {
+            let reply = w.chain.post_auth(TRADE, "/graphql", HttpBody::graphql(&q), user).unwrap();
+            assert_eq!(reply.status, 200, "{}", String::from_utf8_lossy(&reply.body));
+            let as_text: Value = serde_json::from_str(&String::from_utf8_lossy(&reply.body)).unwrap();
+            assert_eq!(as_text, ask_as(&w.chain, user, &q), "{q}");
+            assert!(String::from_utf8_lossy(&reply.body).contains(&format!("\"time\":{}", if user.is_empty() { part } else { gone })), "{}", String::from_utf8_lossy(&reply.body));
+        }
+        println!("GraphQL text through http: time checked");
+    } else {
+        println!("GraphQL text through http: time NOT checked (this chain's http has no compiler)");
+    }
+    // The whole lists against the second implementation.
+    w.audit_lists("the times");
+    w.audit("the times");
+    Ok(())
+}
+
+/// Amendment 13 (F1): the series of 5 and of 15 seconds, by the same
+/// rule. Two trades 5 seconds apart are in different 5 s candles and in
+/// the same 15 s one; a time that is a multiple of 5 and not of 15 begins
+/// a 5 s candle only; one that is a multiple of both begins both, and the
+/// second before it belongs to the candles before.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn candles_of_five_and_fifteen_seconds(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 2);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    let [t0, t1] = [w.tokens[0], w.tokens[1]];
+    w.create(alice, t0, t1, 1_000_000_000, 100_000_000_000).unwrap();
+    w.events();
+    // A minute's start (a multiple of 5, 15 and 60), in the middle of an hour.
+    let t = w.block_at_next(3600, 1_800);
+    let mut made = Vec::new();
+    // Seconds after `t`: 1 and 6 (five apart); 10 (a multiple of 5 only);
+    // 14 and 15 (the second before a multiple of both, and it); 29, 30.
+    for (i, plus) in [1u64, 6, 10, 14, 15, 29, 30].iter().enumerate() {
+        // (A block is started after every action, a second later.)
+        if w.now() != t + plus {
+            w.block_at(t + plus);
+        }
+        let r = w.take(bob, 1, (i % 2) as u8, 1_000 * (i as u64 + 1), None, false).unwrap();
+        assert_eq!(w.model.now, t + plus);
+        made.push((r.quote, r.base));
+    }
+    w.events();
+    w.audit_candles("the short candles");
+    // Newest first: (start, the trades in it by their place above).
+    let series = |w: &World, interval: u64| -> Vec<(u64, u64, Value, Value)> {
+        candles_read(w, 1, interval, 100).iter().map(|c| (c["start"].as_u64().unwrap(), c["trades"].as_u64().unwrap(), c["openBase"].clone(), c["closeBase"].clone())).collect()
+    };
+    let b = |i: usize| json!(made[i].1);
+    assert_eq!(series(&w, 5), [(t + 30, 1, b(6), b(6)), (t + 25, 1, b(5), b(5)), (t + 15, 1, b(4), b(4)), (t + 10, 2, b(2), b(3)), (t + 5, 1, b(1), b(1)), (t, 1, b(0), b(0))]);
+    assert_eq!(series(&w, 15), [(t + 30, 1, b(6), b(6)), (t + 15, 2, b(4), b(5)), (t, 4, b(0), b(3))]);
+    assert_eq!(series(&w, 60), [(t, 7, b(0), b(6))]);
+    assert_eq!(series(&w, 300), [(t, 7, b(0), b(6))]);
+    // The 15 s candle of the first four trades, whole, from the trades themselves.
+    let first = &made[..4];
+    let high = first.iter().copied().reduce(|h, p| if model::price_cmp(p, h) == std::cmp::Ordering::Greater { p } else { h }).unwrap();
+    let low = first.iter().copied().reduce(|l, p| if model::price_cmp(p, l) == std::cmp::Ordering::Less { p } else { l }).unwrap();
+    assert_eq!(candles_read(&w, 1, 15, 100)[2], json!({ "start": t, "openQuote": first[0].0, "openBase": first[0].1, "highQuote": high.0, "highBase": high.1, "lowQuote": low.0, "lowBase": low.1,
+        "closeQuote": first[3].0, "closeBase": first[3].1, "volumeBase": first.iter().map(|p| p.1).sum::<u64>(), "volumeQuote": first.iter().map(|p| p.0).sum::<u64>(), "trades": 4 }));
+    // Pages of the short series, by the cursors.
+    for size in [1usize, 2, 5] {
+        assert_eq!(candles_read(&w, 1, 5, size).len(), 6);
+        assert_eq!(candles_read(&w, 1, 15, size).len(), 3);
+    }
+    w.audit_lists("the short candles");
+    w.audit("the short candles");
     Ok(())
 }
 

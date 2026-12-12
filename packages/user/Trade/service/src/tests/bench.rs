@@ -467,7 +467,7 @@ fn bench_rows_and_events(chain: psibase::Chain) -> Result<(), psibase::Error> {
         }};
     }
     w.set_aside(alice, base, 1000);
-    see!("deposit (a token held already)", { Wrapper::push_from(&w.chain, alice).deposit(base, 1000).get().unwrap(); w.model.deposit(alice.value, base, 1000).unwrap() });
+    see!("deposit (a token held already)", { w.stamp(); Wrapper::push_from(&w.chain, alice).deposit(base, 1000).get().unwrap(); w.model.deposit(alice.value, base, 1000).unwrap() });
     see!("withdraw", w.withdraw(alice, base, 1000).unwrap());
     see!("create", w.create(alice, base, quote, 1_000_000, 100_000_000).unwrap());
     see!("join", w.join(bob, 1, 1_000_000).unwrap());
@@ -855,7 +855,7 @@ fn bench_index_service(chain: psibase::Chain) -> Result<(), psibase::Error> {
 /// THE GAS OF A TAKE'S INDEX EVENT WITH THE CANDLES (Amendment 11): whether
 /// every event fits the gas its request states (`TRADE_INDEX_GAS` at build
 /// time states another figure for all requests). The cases: a take alone
-/// in its block, days apart (four NEW candle rows; the first: the
+/// in its block, days apart (six NEW candle rows; the first: the
 /// market's first trade); takes alone in their blocks a second apart and
 /// eight in one block (folds, with new highs and lows); small and large
 /// amounts. An event that runs out of gas leaves no row at all, so the
@@ -875,7 +875,7 @@ fn bench_candle_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
     w.create(alice, t0, t1, 1 << 60, 1 << 60).unwrap();
     w.events();
     let mut takes = 0;
-    // Alone in its block, days apart: four new rows each (the first: no NEWEST row yet).
+    // Alone in its block, days apart: six new rows each (the first: no NEWEST row yet).
     for i in 0..10u64 {
         w.block_at_next(86400, 86399);
         w.take(bob, 1, (i % 2) as u8, if i < 5 { 1_000 + i } else { (1 << 57) + i }, None, false).unwrap();
@@ -895,9 +895,9 @@ fn bench_candle_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
     w.chain.set_auto_block_start(true);
     w.chain.start_block();
     w.chain.start_block();
-    let v = answer(&w.chain, None, "query { public { trades(market: 1) { nodes { base } } a: candles(market: 1, interval: 60) { nodes { trades } } b: candles(market: 1, interval: 300) { nodes { trades } } c: candles(market: 1, interval: 3600) { nodes { trades } } d: candles(market: 1, interval: 86400) { nodes { trades } } } }");
+    let v = answer(&w.chain, None, "query { public { trades(market: 1) { nodes { base } } e: candles(market: 1, interval: 5) { nodes { trades } } f: candles(market: 1, interval: 15) { nodes { trades } } a: candles(market: 1, interval: 60) { nodes { trades } } b: candles(market: 1, interval: 300) { nodes { trades } } c: candles(market: 1, interval: 3600) { nodes { trades } } d: candles(market: 1, interval: 86400) { nodes { trades } } } }");
     let in_trades = v["public"]["trades"]["nodes"].as_array().unwrap().len();
-    let in_candles: Vec<u64> = ["a", "b", "c", "d"].iter().map(|k| v["public"][k]["nodes"].as_array().unwrap().iter().map(|n| n["trades"].as_u64().unwrap()).sum()).collect();
+    let in_candles: Vec<u64> = ["e", "f", "a", "b", "c", "d"].iter().map(|k| v["public"][k]["nodes"].as_array().unwrap().iter().map(|n| n["trades"].as_u64().unwrap()).sum()).collect();
     let fits = in_trades == takes && in_candles.iter().all(|n| *n == takes as u64);
     if !fits {
         // Which are there (newest first), by their base: the first ten are 1,000.. and 2^57.., the next twelve 2^56.., the eight of one block 2^55..
