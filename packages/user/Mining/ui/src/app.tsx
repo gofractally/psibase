@@ -4,6 +4,8 @@
 // expected to take at that rate, proofs found, what was paid.
 import { Pickaxe } from "lucide-react";
 
+import { ownsTab } from "@psibase/common-lib";
+
 import { AccountName } from "@/components/account-name";
 import { type Found, useMiner } from "@/hooks/use-miner";
 import type { MiningPlugin } from "@/lib/plugin";
@@ -44,12 +46,18 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
 
     return (
         <div className="mx-auto flex min-h-screen w-full max-w-2xl flex-col gap-5 p-4">
-            <header className="flex items-center justify-between gap-2">
-                <h1 className="flex items-center gap-2 text-xl font-semibold">
-                    <Pickaxe className="size-5" aria-hidden /> Mining
-                </h1>
-                <AccountMenu />
-            </header>
+            {/* ONLY AT THE TOP OF ITS OWN TAB. In the dock (a frame of `home.<network>`) the dock's bar names the app
+                and the account, and a page draws no bar of its own (Supervisor/DOCK-APPS.md, sections 3 and 10);
+                the account menu is not mounted there at all: it watches this host's own session, which the dock
+                does not use. */}
+            {ownsTab() && (
+                <header className="flex items-center justify-between gap-2">
+                    <h1 className="flex items-center gap-2 text-xl font-semibold">
+                        <Pickaxe className="size-5" aria-hidden /> Mining
+                    </h1>
+                    <AccountMenu />
+                </header>
+            )}
 
             <p id="what" className="text-muted-foreground text-sm">
                 A faucet for test networks and a network&apos;s first days: your browser hashes, and proofs share a pot.
@@ -58,7 +66,8 @@ export const App = ({ plugin }: { plugin: MiningPlugin }) => {
             {m.user === "" && (
                 <div id="signed-out" className="bg-card flex flex-col items-start gap-3 rounded-lg border p-4">
                     <div className="font-medium">Sign in to mine.</div>
-                    <Button id="sign-in" onClick={() => signIn()}>
+                    {/* (Hidden in the dock, where signing in is the dock's: the bar's top right.) */}
+                    <Button id="sign-in" onClick={() => signIn()} data-dock-hide>
                         Sign in
                     </Button>
                 </div>
