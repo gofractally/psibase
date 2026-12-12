@@ -158,7 +158,7 @@ impl Host for Double {
         cx.host_mut().calls += 1;
         match data[0] {
             0 => {
-                cx.run(stack, |cx| cx.enter(EntryPoint::Called, a, b))?;
+                cx.run(stack, |cx| cx.enter(EntryPoint::Called, &[a, b, 0, 0, 0]))?;
                 let host = cx.host_mut();
                 host.result = host.retval.clone();
             }
@@ -167,7 +167,7 @@ impl Host for Double {
                 let outcome;
                 let peer = match host.peer.take() {
                     Some(mut peer) => {
-                        outcome = peer.run(stack, |peer| peer.enter(EntryPoint::Called, a, b));
+                        outcome = peer.run(stack, |peer| peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0]));
                         peer
                     }
                     None => {
@@ -177,7 +177,7 @@ impl Host for Double {
                         let mut peer = Box::new(factory()?);
                         // A peer that does not initialize is not kept.
                         peer.init(stack, 2)?;
-                        outcome = peer.enter(EntryPoint::Called, a, b);
+                        outcome = peer.enter(EntryPoint::Called, &[a, b, 0, 0, 0]);
                         peer
                     }
                 };
@@ -635,9 +635,14 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
                     "serve" => EntryPoint::Serve,
                     _ => EntryPoint::ProcessTransaction,
                 };
-                instance
-                    .enter(entry, number(1), number(2))
-                    .map(|()| Vec::new())
+                // The script's two numbers first; an entry's other
+                // parameters are zero
+                let args: &[u64] = match entry {
+                    EntryPoint::Start => &[number(1)],
+                    EntryPoint::Called => &[number(1), number(2), 0, 0, 0],
+                    _ => &[0, 0],
+                };
+                instance.enter(entry, args).map(|()| Vec::new())
             }
             "exec" => instance.call_void(parts[0]).map(|()| Vec::new()),
             _ => {
