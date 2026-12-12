@@ -51,6 +51,7 @@ one process
 | Storage monitor | `src/monitor.rs`, View › Storage Monitor (⇧⌘M): a window drawn by this program, about 60 times a second, from the storage engine's passive health reader (`sal::HealthReader`, through the node's `SharedDatabase::health_reader`): one copy of the segments' meta a frame (16 bytes a segment), no lock a writer or the compactor takes, nothing asked of the node's thread, nothing serialized. What the store is made of by bytes, operations and bytes written a second, how far the oldest read lock is behind the recycle queue's end (a reader that stays, a long query or a pause, holds emptied segments back and shows as a plateau), and every segment as a square with how much of it is freed; what changed since the frame before is lit for a moment. The numbers are averaged over about a second and put up anew twice a second, each at a place that does not depend on its value (digits of one width). The system's font, 3 by 5 letters where there is none |
 | Skipping transaction proofs | `--skip-transaction-proofs` (was `--light`): the proofs of the transactions in received blocks are not verified (`SystemContext::verify_transaction_proofs`, off). Blocks still need the producers' signatures and are still executed here. Full mode only |
 | Light mode | `--mode light --chain <id> --peer http://<node>`: `src/light.rs` starts `light/` where the node would have been started: the same loopback ports, the same certificate, the same proxy for `--name`, the same passkeys. See "Light mode" below |
+| What it says it is | The web view's user agent ends with one token of this program's: `psibrowser/<version> (<mode>)`, mode `full` or `light`, e.g. `… AppleWebKit/605.1.15 (KHTML, like Gecko) psibrowser/0.29.0 (light)` (`shell.rs`, `agent_token`). Pattern: `/ psibrowser\/(\d+\.\d+\.\d+) \((full|light)\)$/`. For display only (Home's "Ways to use" page): any browser can say the same, so nothing may be granted on it. macOS only (it is set on the WKWebView) |
 | Headless | `--headless`: the node only, with progress on standard output |
 
 ## Where this is
@@ -109,11 +110,14 @@ target/release/psibrowser --mode light ... --show-unverified   # also shows apps
 cargo test -p psibrowser-light             # every check, each with what it must refuse (light/tests/light.rs)
 ```
 
-What it needs of the network: BFT consensus, producers with keys
-(`verify-k1` or `verify-r1`), the `Merkle` and `Ipfs` packages, and a
-provider that serves their query services over plain HTTP. On a
-crash-tolerant chain, or one whose producers have no keys, it does not
-start: there is nothing to verify by (`LIGHT.md`, M7, M8).
+What it needs of the network: producers with keys (`verify-k1` or
+`verify-r1`), the `Merkle` and `Ipfs` packages, and a provider that
+serves their query services over plain HTTP. On a BFT chain a block is
+final by more than two thirds of the producers' commits. On a
+crash-tolerant chain it is final by ONE producer's signature (the chain's
+own rule; `LIGHT.md`, "A crash-tolerant chain"), and the status line and
+the title say so. On a chain whose producers have no keys it does not
+start: nothing is signed, so there is nothing to verify by.
 
 How a request is answered (`light/src/serve.rs`):
 
@@ -125,8 +129,9 @@ How a request is answered (`light/src/serve.rs`):
 | `POST /push_transaction` | passed to the first provider that answers, and a copy to every other | `unverified` |
 | anything that fails a check | a page of this program's that says what failed; 502 | `Psibase-Light: refused` |
 
-The window's title says `light: files verified` or `light: UNVERIFIED, on
-the provider's word` for the page's host. It does not say who is signed
+The window's title says `light: files verified` (on a crash-tolerant
+chain `light: files verified, on one producer's signature`) or `light:
+UNVERIFIED, on the provider's word` for the page's host. It does not say who is signed
 in: in light mode only a provider could be asked, and the title holds what
 this program vouches for.
 

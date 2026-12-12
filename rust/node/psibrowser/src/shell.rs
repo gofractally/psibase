@@ -477,6 +477,15 @@ p{{opacity:.75;white-space:pre-wrap}}</style>\
 }
 
 /// The node with a window. Returns the exit status.
+/// What this program adds to the web view's user agent, after a space:
+/// `psibrowser/<version> (<full|light>)`, for example
+/// `psibrowser/0.29.0 (light)`. So that a page of the network can SHOW
+/// which way it is being used ("Ways to use <network>"). It is a thing a
+/// page is told and any browser could say: nothing may be granted on it.
+pub fn agent_token(light: bool) -> String {
+    format!("psibrowser/{} ({})", env!("CARGO_PKG_VERSION"), if light { "light" } else { "full" })
+}
+
 /// Light mode without a window (light.rs): the listener only. Runs until
 /// the process is stopped. Returns the exit status if it could not start.
 pub fn headless_light(config: NodeConfig, options: crate::light::LightOptions) -> u8 {
@@ -651,6 +660,23 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
     #[cfg(target_os = "macos")]
     {
         use wry::WebViewExtMacOS;
+        // THE PROGRAM SAYS WHAT IT IS: the web view's own user agent,
+        // and after it one token of this program's ([`agent_token`]).
+        {
+            use objc2::msg_send;
+            use objc2_foundation::NSString;
+            let wk = webview.webview();
+            let object: &objc2::runtime::AnyObject = &wk;
+            // SAFETY: messages a WKWebView: asks for a value by key (an
+            // NSString or nil) and sets its custom user agent.
+            unsafe {
+                let own: *mut NSString = msg_send![object, valueForKey: &*NSString::from_str("userAgent")];
+                let own = if own.is_null() { String::new() } else { (*own).to_string() };
+                // (What WebKit on a Mac has said since it froze the string, if it did not say.)
+                let own = if own.is_empty() { "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)".to_string() } else { own };
+                let _: () = msg_send![object, setCustomUserAgent: &*NSString::from_str(&format!("{own} {}", agent_token(light_mode)))];
+            }
+        }
         let place = config.database.parent().unwrap_or(&config.database);
         match crate::webcrypto::master_key(place) {
             Ok(key) => {
@@ -1123,6 +1149,13 @@ mod tests {
         );
         assert!(stays_inside(&network, "about:blank"));
         assert!(!stays_inside(&network, "https://example.com/"));
+    }
+
+    #[test]
+    fn the_token_of_the_user_agent() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(agent_token(true), format!("psibrowser/{version} (light)"));
+        assert_eq!(agent_token(false), format!("psibrowser/{version} (full)"));
     }
 
     #[test]
