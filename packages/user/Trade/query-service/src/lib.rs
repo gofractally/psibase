@@ -87,6 +87,8 @@ mod service {
         pub claimable: u64,
         /// Whether the order's generation is the open one of its level.
         pub open: bool,
+        /// The page of the account's orders it is in (Amendment 15, P1, P9).
+        pub page: u8,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -333,33 +335,87 @@ mod service {
         }
 
         /// The account's orders in a market, by id, with what is left of
-        /// each and what it can claim now.
+        /// each and what it can claim now. The orders are in at most
+        /// eight rows (pages); a level's row is read once for all of its
+        /// orders listed.
         fn orders(&self, market: u32, first: Option<i32>, after: Option<String>) -> Answer<Connection<Order>> {
             let db = Db::open(KvMode::Read);
-            page(&db, &mine_prefix(self.user, market), 8, first, &after, |tail, _: &[u8; 0]| {
-                let id = u64::from_be_bytes(tail.try_into().ok()?);
-                let o = db.order(id)?;
+            let limit = rows(first);
+            let mut from = 0u64;
+            if let Some(text) = &after {
+                let tail = psio::hex::from_hex(text).map_err(|_| NOT_A_CURSOR)?;
+                from = u64::from_be_bytes(tail.as_slice().try_into().map_err(|_| NOT_A_CURSOR)?);
+            }
+            // The account's first row: its turn and counts, or its one page.
+            let mut row = [0u8; PAGE_MAX];
+            let first_key = account_key(self.user);
+            let mut mine: Vec<(u64, u8, trade::store::Order)> = Vec::new();
+            let mut keep = |page: &Page| {
+                for i in 0..page.n {
+                    if page.orders[i].market == market && page.ids[i] > from {
+                        mine.push((page.ids[i], page.number, page.orders[i]));
+                    }
+                }
+            };
+            if let Some(size) = db.read_first(&first_key, first_key.len, &mut row) {
+                if row[0] & ACCOUNT_MARK == 0 {
+                    keep(&Page::decode(self.user, &row[..size]));
+                } else {
+                    let mut counts = [0u8; PAGES];
+                    let n = size.min(ACCOUNT_ROW);
+                    counts[..n - 1].copy_from_slice(&row[1..n]);
+                    for p in 0..PAGES as u8 {
+                        if counts[p as usize] != 0 {
+                            if let Some(size) = db.read(&page_key(self.user, p), &mut row) {
+                                keep(&Page::decode(self.user, &row[..size]));
+                            }
+                        }
+                    }
+                }
+            }
+            mine.sort_by_key(|o| o.0);
+            let more = mine.len() > limit;
+            mine.truncate(limit);
+            let mut levels: Vec<(u32, u8, math::Price, Option<trade::store::Level>)> = Vec::new();
+            let mut out = Vec::with_capacity(mine.len());
+            for (id, page, o) in mine {
                 let p = o.price();
-                // The order's generation: the level's open one, or a closed one.
-                let (l, open) = match db.book(o.market, o.side, p) {
-                    Some(l) if l.g == o.g => (l, true),
-                    _ => (db.closed(o.market, o.side, p, o.g)?, false),
+                let book = match levels.iter().find(|l| l.0 == o.market && l.1 == o.side && l.2 == p) {
+                    Some(l) => l.3,
+                    None => {
+                        let l = db.book(o.market, o.side, p);
+                        levels.push((o.market, o.side, p, l));
+                        l
+                    }
                 };
-                Some(Order {
-                    id,
-                    market: o.market,
-                    side: o.side,
-                    m: o.m,
-                    x: o.x,
-                    generation: o.g,
-                    shares: UInt128(o.s),
-                    acc0: UInt128(o.acc0),
-                    taken: o.taken,
-                    remaining: math::remaining(o.s, l.r, l.s),
-                    claimable: math::earned(o.s, l.acc, o.acc0).map_or(0, |e| e - o.taken),
-                    open,
-                })
-            })
+                // The order's generation: the level's open one, or a closed one.
+                let (l, open) = match book {
+                    Some(l) if l.g == o.g => (l, true),
+                    _ => match db.closed(o.market, o.side, p, o.g) {
+                        Some(l) => (l, false),
+                        None => continue,
+                    },
+                };
+                out.push((
+                    hex(&id.to_be_bytes()),
+                    Order {
+                        id,
+                        market: o.market,
+                        side: o.side,
+                        m: o.m,
+                        x: o.x,
+                        generation: o.g,
+                        shares: UInt128(o.s),
+                        acc0: UInt128(o.acc0),
+                        taken: o.taken,
+                        remaining: math::remaining(o.s, l.r, l.s),
+                        claimable: math::earned(o.s, l.acc, o.acc0).map_or(0, |e| e - o.taken),
+                        open,
+                        page,
+                    },
+                ));
+            }
+            Ok(Connection::new(out, after.is_some(), more))
         }
 
         /// The account's shares of pools, by market.
