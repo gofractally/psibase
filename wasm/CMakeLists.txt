@@ -110,11 +110,78 @@ add_library(wasm-base-debug INTERFACE)
 target_compile_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -fno-exceptions -DCOMPILING_WASM -mthread-model single -ggdb)
 target_link_options(wasm-base-debug INTERFACE ${WASM_FEATURES} -ggdb -L${ROOT_BINARY_DIR}/wasm/deps/lib)
 
+# No path of this machine in what is compiled.
+#
+# The name of a file is in the code wherever the code asks for it (__FILE__:
+# the message of an assertion, a test's place in Catch2's registry), and it is
+# the name the compiler was given: an absolute path, or what a compiler cache
+# with a base directory made of that path, which is the path from the
+# directory the compiler runs in. So the bytes of a service depended on where
+# the tree is, on where the build directory is and what it is called, and on
+# the cache's settings.
+#
+# file_prefix_maps(<variable> <directory> <name>) gives the options that name
+# a file under <directory> by <name> and its path below <directory>, for both
+# of those forms. <name> is empty or ends in a slash. (The compiler runs in
+# the top directory of this build. A file below that directory is given to it
+# by its path from there when a cache has a base directory: nothing is
+# mapped for that form when <directory> is that directory itself, so its
+# files are named from there, and the absolute form is mapped to the same.)
+#
+# Where several directories match, the compiler takes the longest: an include
+# directory of the tree below is named as it is installed, any other file of
+# the tree from the top of the tree.
+#
+# (ccache files an object under the fact that a -ffile-prefix-map is given,
+# not under its value: an object is still found from another directory, and
+# a change of only a value here does not compile again what a cache holds.)
+function(file_prefix_maps variable directory name)
+    get_filename_component(full ${directory} ABSOLUTE)
+    set(maps -ffile-prefix-map=${full}/=${name})
+    file(RELATIVE_PATH relative ${CMAKE_BINARY_DIR} ${full})
+    # (the path to a directory above ends in a slash: "../../")
+    string(REGEX REPLACE "/+$" "" relative "${relative}")
+    if(NOT relative STREQUAL "")
+        list(APPEND maps -ffile-prefix-map=${relative}/=${name})
+    endif()
+    set(${variable} ${maps} PARENT_SCOPE)
+endfunction()
+
+# Every file of the tree is named from the top of the tree
+# (libraries/psibase/common/src/base64.cpp), every file of this build
+# directory from this build directory (boost/boost/..., deps/include/...),
+# a file of the compiler's from "wasi-sdk" (debug information names the
+# directory of its own headers, wasi-sdk/lib/clang/<version>/include) and a
+# header of the sysroot from "wasi-sysroot".
+#
+# The order is from the outer directory to the inner one, and the include
+# directories of a target come after these: for a file's name in the code
+# the compiler takes the longest directory that matches, for debug
+# information the last one given.
+file_prefix_maps(tree_prefix_maps ${ROOT_SOURCE_DIR} "")
+file_prefix_maps(build_prefix_maps ${CMAKE_BINARY_DIR} "")
+add_compile_options(${tree_prefix_maps} ${build_prefix_maps})
+if(WASI_SDK_PREFIX)
+    file_prefix_maps(sdk_prefix_maps ${WASI_SDK_PREFIX} wasi-sdk/)
+    add_compile_options(${sdk_prefix_maps})
+endif()
+if(CMAKE_SYSROOT)
+    file_prefix_maps(sysroot_prefix_maps ${CMAKE_SYSROOT} wasi-sysroot/)
+    add_compile_options(${sysroot_prefix_maps})
+endif()
+# Debug information also names the directory the compiler ran in, which is
+# this build directory: "." in its place.
+target_compile_options(wasm-base-debug INTERFACE -fdebug-compilation-dir=.)
+
 function(target_mapped_include_directories target type)
-    target_include_directories(${target} ${type} ${ARGN})
     foreach(dir IN LISTS ARGN)
-        get_filename_component(full_path ${dir} ABSOLUTE)
-        target_compile_options(${target} ${type} -ffile-prefix-map=${full_path}=${CMAKE_INSTALL_FULL_INCLUDEDIR})
+        # (The directory is given to the compiler by its own path, with no
+        # ".." in it: a header is named by the path the compiler was given,
+        # and that is the path that is mapped.)
+        get_filename_component(full ${dir} ABSOLUTE)
+        target_include_directories(${target} ${type} ${full})
+        file_prefix_maps(maps ${full} ${CMAKE_INSTALL_FULL_INCLUDEDIR}/)
+        target_compile_options(${target} ${type} ${maps})
     endforeach()
 endfunction()
 
