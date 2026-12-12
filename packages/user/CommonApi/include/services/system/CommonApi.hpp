@@ -22,7 +22,9 @@ namespace SystemService
       /// - /common/chainid
       /// - /common/thisservice
       /// - /common/rootdomain
-      /// - /common/tapos/head
+      /// - /common/tapos/head: the head block as a signer needs it:
+      ///   `{"refBlockIndex":…,"refBlockSuffix":…,"blockNum":…,"time":"…"}`
+      ///   (404 while there is no head block)
       /// and to POST requests:
       /// - /common/pack/Transaction
       /// - /common/pack/SignedTransaction
