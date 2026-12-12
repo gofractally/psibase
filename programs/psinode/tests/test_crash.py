@@ -156,19 +156,27 @@ class TestCrash(unittest.TestCase):
         print('stopping nodes')
         c.shutdown()
         d.shutdown()
-        a.wait(no_new_blocks())
+        # What is asked from here on is what is COMMITTED, not whether a
+        # block is made. A block is committed by three of the four, so a
+        # block after `head` needs c or d. Blocks are still made with two:
+        # the leader goes on, one a second, for as long as its view timer
+        # runs (ten seconds from its last commit), so "no block for some
+        # seconds" would depend on how long the two stops took.
+        head = max(a.get_block_header()['blockNum'], b.get_block_header()['blockNum'])
         print('restarting nodes')
         c.start()
         d.start()
         c.connect(a)
         d.connect(a)
+        # c and d sign nothing while their keys are locked: nothing after
+        # `head` is committed
         with self.assertRaises(TimeoutError):
-            a.wait(new_block())
+            a.wait(irreversible(head + 1))
 
         c.unlock_softhsm()
         d.unlock_softhsm()
 
-        a.wait(new_block())
+        a.wait(irreversible(head + 1), timeout=30)
 
 if __name__ == '__main__':
     testutil.main()
