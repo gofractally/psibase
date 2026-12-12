@@ -5,10 +5,19 @@
 //! the compiled query to `/pql`; the answer is pssz (`psio::graphql`). No
 //! query text is parsed here and no JSON is written: there is no `/graphql`.
 //!
-//! WHO MAY READ WHAT. The key directory is public. An inbox and a mail are
-//! answered only when the request's signed-in user is the user asked
-//! about, and the refusal is the same words whatever the answer would have
-//! been.
+//! WHO MAY READ WHAT. The key directory is public, and so is the registry
+//! of rooms: a room's row, its members and its bans. An inbox, a mail and
+//! the list of rooms an account joined are answered only when the
+//! request's signed-in user is the user asked about, and the refusal is
+//! the same words whatever the answer would have been.
+//!
+//! A CLOSED ROOM IS GONE AT ONCE. `closeRoom` removes the room's row and
+//! only some of its membership and ban rows; the rest wait for `sweepRoom`,
+//! and no event tells of their going. So every list is defined over rooms
+//! that exist: the members and bans of a room that is gone are empty,
+//! nobody is banned from it, and it is in nobody's `myRooms`. A client
+//! applies the one event of the closing (`RoomChanged` with `present`
+//! false) to all of them.
 //!
 //! EXPIRED ROWS ARE REFUSED. A mail whose time has run out stays in the
 //! tables until an action removes it (`chat`: `send`, `sweep`), and no
@@ -27,8 +36,8 @@
 #[psibase::service(name = "chat+1")]
 #[allow(non_snake_case)]
 mod service {
-    use chat::tables::{BodyTable, InboxTable, KeysTable, MailHead, MailTable};
-    use chat_wire::limits::MAX_RECIPIENTS;
+    use chat::tables::{BanTable, BodyTable, FeaturedTable, InboxTable, KeysTable, MailHead, MailTable, MemberTable, RoomNameTable, RoomTable};
+    use chat_wire::limits::{MAX_RECIPIENTS, ROOM_NAME_MAX};
     use psibase::services::http_server;
     use psibase::*;
     use psio::graphql::{Connection, Edge, PageInfo};
@@ -72,6 +81,144 @@ mod service {
         pub expires: u32,
         pub size: u32,
         pub body: String,
+    }
+
+    /// A room of the registry, as `chat` keeps it. `picture`: the binary
+    /// content id (36 bytes) of a file kept in Files, as hex; empty for
+    /// none. `accent`: a hue, 0 to 359. `admins`: in the order they were
+    /// set. `public` is true and `keeper` is what was given: neither has
+    /// any behaviour yet.
+    #[derive(psio::GraphqlObject)]
+    pub struct Room {
+        pub name: AccountNumber,
+        pub title: String,
+        pub description: String,
+        pub picture: String,
+        pub accent: u32,
+        pub creator: AccountNumber,
+        pub admins: Vec<AccountNumber>,
+        pub public: bool,
+        pub created: u32,
+        pub keeper: Option<AccountNumber>,
+        pub members: u32,
+        pub bans: u32,
+    }
+
+    /// An account of one of a room's lists: a member, or a banned account.
+    #[derive(psio::GraphqlObject)]
+    pub struct RoomAccount {
+        pub room: AccountNumber,
+        pub account: AccountNumber,
+    }
+
+    fn room_of(row: chat::tables::Room) -> Room {
+        Room {
+            name: row.name,
+            title: row.title,
+            description: row.description,
+            picture: psio::hex::to_hex_lower(&row.picture),
+            accent: row.accent as u32,
+            creator: row.creator,
+            admins: row.admins,
+            public: row.public,
+            created: row.created,
+            keeper: row.keeper,
+            members: row.members,
+            bans: row.bans,
+        }
+    }
+
+    fn room(name: AccountNumber) -> Option<Room> {
+        RoomTable::with_service(CHAT).get_index_pk().get(&name).map(room_of)
+    }
+
+    /// The rows of one page: `first`, held to the most a page has.
+    fn page_size(first: Option<i32>) -> usize {
+        first.map_or(DEFAULT_ROWS, |first| (first.max(0) as usize).min(MAX_ROWS))
+    }
+
+    /// One page of a list whose rows are all returned: up to `limit` of
+    /// `rows` (which begin after the cursor), each with its cursor.
+    fn page<T>(limit: usize, after: bool, mut rows: impl Iterator<Item = (String, T)>) -> Connection<T> {
+        let mut edges: Vec<Edge<T>> = Vec::new();
+        let mut more = false;
+        while let Some((cursor, node)) = rows.next() {
+            if edges.len() == limit {
+                more = true;
+                break;
+            }
+            edges.push(Edge { cursor, node });
+        }
+        let page_info = PageInfo {
+            has_previous_page: after,
+            has_next_page: more,
+            start_cursor: edges.first().map(|edge| edge.cursor.clone()),
+            end_cursor: edges.last().map(|edge| edge.cursor.clone()),
+        };
+        Connection { edges, page_info }
+    }
+
+    /// Whether `text` can begin a room's name: at most 10 of the
+    /// characters of an account name.
+    fn name_text(text: &str) -> bool {
+        text.len() <= ROOM_NAME_MAX && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    }
+
+    /// One page of the rooms whose names begin with `prefix`, in the order
+    /// of the alphabet. A cursor is a room's name.
+    fn rooms_from(prefix: &str, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+        if after.as_deref().is_some_and(|cursor| !name_text(cursor) || cursor.is_empty()) {
+            return Err(NOT_A_CURSOR.to_string());
+        }
+        // A cursor before the prefix's range begins nothing sooner than the range.
+        let start = match &after {
+            Some(cursor) if cursor.as_str() > prefix => cursor.clone(),
+            _ => prefix.to_string(),
+        };
+        let names = RoomNameTable::with_service(CHAT);
+        let rooms = RoomTable::with_service(CHAT);
+        let index = names.get_index_pk();
+        let rows = index
+            .range(start..)
+            .skip_while(|row| after.as_ref() == Some(&row.text))
+            .take_while(|row| row.text.starts_with(prefix))
+            .filter_map(|row| Some((row.text, room_of(rooms.get_index_pk().get(&row.name)?))));
+        Ok(page(page_size(first), after.is_some(), rows))
+    }
+
+    /// A cursor of a list of accounts (or of an account's rooms): the
+    /// account's (the room's) number, as 16 hex digits.
+    fn account_cursor(account: AccountNumber) -> String {
+        cursor(account.value)
+    }
+
+    /// Where a list of accounts continues after `after`: none if nothing
+    /// can follow it.
+    fn accounts_after(after: &Option<String>) -> Answer<Option<AccountNumber>> {
+        Ok(match after {
+            None => Some(AccountNumber::MIN),
+            Some(cursor) => id_of(cursor).ok_or(NOT_A_CURSOR)?.checked_add(1).map(AccountNumber::new),
+        })
+    }
+
+    /// A cursor of the featured order: a room's key in it, as 32 hex digits.
+    fn featured_cursor(key: &chat::tables::Featured) -> String {
+        let mut bytes = [0u8; 16];
+        bytes[..4].copy_from_slice(&key.fewer.to_be_bytes());
+        bytes[4..8].copy_from_slice(&key.older.to_be_bytes());
+        bytes[8..].copy_from_slice(&key.name.value.to_be_bytes());
+        psio::hex::to_hex_lower(&bytes)
+    }
+
+    fn featured_of(cursor: &str) -> Option<(u32, u32, AccountNumber)> {
+        if cursor.len() != 32 {
+            return None;
+        }
+        let bytes = psio::hex::from_hex(cursor).ok()?;
+        let fewer = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?);
+        let older = u32::from_be_bytes(bytes.get(4..8)?.try_into().ok()?);
+        let name = u64::from_be_bytes(bytes.get(8..16)?.try_into().ok()?);
+        Some((fewer, older, AccountNumber::new(name)))
     }
 
     /// A cursor of an inbox: a mail's id, as 16 hex digits.
@@ -220,6 +367,138 @@ mod service {
                 return Ok(None);
             }
             Ok(MailTable::with_service(CHAT).get_index_pk().get(&id).and_then(|head| self.mail_of(head)))
+        }
+
+        /// The room of this name; none if there is none.
+        fn room(&self, name: AccountNumber) -> Option<Room> {
+            room(name)
+        }
+
+        /// The rooms, in the order of their names (as text). A page has at
+        /// most `first` rooms (50 at most, 25 if not given); a cursor is a
+        /// room's name.
+        fn rooms(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            rooms_from("", first, after)
+        }
+
+        /// The rooms in the featured order: the room with the most members
+        /// first; of rooms with as many, the newest (`created`) first; of
+        /// those made at the same time, the one with the smaller name
+        /// (the name's number). Paged as `rooms`; a cursor is a place in
+        /// the order (32 hex digits), not a room, and a room whose count
+        /// changes between two pages can be met twice or missed.
+        fn featuredRooms(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            self.featured(first, after)
+        }
+
+        /// The rooms whose NAME begins with `prefix` (at most 10
+        /// characters of an account name; empty: every room), in the order
+        /// of their names. Titles and descriptions are not searched.
+        /// Paged as `rooms`.
+        fn searchRooms(&self, prefix: String, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            if !name_text(&prefix) {
+                return Err("a prefix is at most 10 characters of an account name".to_string());
+            }
+            rooms_from(&prefix, first, after)
+        }
+
+        /// The accounts that joined the room, in the order of their
+        /// numbers; empty for a room that does not exist. Paged as
+        /// `rooms`; a cursor is an account's number as 16 hex digits.
+        fn roomMembers(&self, name: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<RoomAccount>> {
+            self.room_accounts(name, first, after, false)
+        }
+
+        /// The accounts banned from the room: as `roomMembers`.
+        fn roomBans(&self, name: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<RoomAccount>> {
+            self.room_accounts(name, first, after, true)
+        }
+
+        /// Whether `account` is banned from the room; false for a room
+        /// that does not exist.
+        fn isBanned(&self, name: AccountNumber, account: AccountNumber) -> bool {
+            RoomTable::with_service(CHAT).get_index_pk().get(&name).is_some() && BanTable::with_service(CHAT).get_index_pk().get(&(name, account)).is_some()
+        }
+
+        /// The rooms `user` joined (those it made among them), in the
+        /// order of the rooms' numbers. The user only.
+        ///
+        /// Paged as `inbox`: `pageInfo.endCursor` is the last membership
+        /// this page looked at (a room's number as 16 hex digits), which
+        /// may be of a room that was closed and is left out, so a page can
+        /// be short and still have a next page. Follow `hasNextPage`.
+        fn myRooms(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            self.rooms_of(user, first, after)
+        }
+    }
+
+    // The registry of rooms. Separate from the fields above only in the
+    // source: psio takes one `graphql_object` block, so these are methods
+    // the block's fields call.
+    impl Query {
+        fn room_accounts(&self, name: AccountNumber, first: Option<i32>, after: Option<String>, banned: bool) -> Answer<Connection<RoomAccount>> {
+            let start = accounts_after(&after)?;
+            let limit = page_size(first);
+            let (Some(start), true) = (start, RoomTable::with_service(CHAT).get_index_pk().get(&name).is_some()) else {
+                return Ok(page(limit, after.is_some(), std::iter::empty()));
+            };
+            let range = (name, start)..=(name, AccountNumber::MAX);
+            let node = |account: AccountNumber| (account_cursor(account), RoomAccount { room: name, account });
+            Ok(if banned {
+                let bans = BanTable::with_service(CHAT);
+                let index = bans.get_index_pk();
+                page(limit, after.is_some(), index.range(range).map(|row| node(row.account)))
+            } else {
+                let members = MemberTable::with_service(CHAT);
+                let index = members.get_index_pk();
+                page(limit, after.is_some(), index.range(range).map(|row| node(row.account)))
+            })
+        }
+
+        fn rooms_of(&self, user: AccountNumber, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            self.check_user(user)?;
+            let limit = page_size(first);
+            let start = accounts_after(&after)?;
+            let mut edges: Vec<Edge<Room>> = Vec::new();
+            let mut more = false;
+            let mut last_seen = None;
+            if let Some(start) = start {
+                let members = MemberTable::with_service(CHAT);
+                let index = members.get_index::<(AccountNumber, AccountNumber)>(1);
+                for (scanned, row) in index.range((user, start)..=(user, AccountNumber::MAX)).enumerate() {
+                    if edges.len() == limit || scanned == MAX_SCAN {
+                        more = true;
+                        break;
+                    }
+                    if let Some(node) = room(row.room) {
+                        edges.push(Edge { cursor: account_cursor(row.room), node });
+                    }
+                    last_seen = Some(row.room);
+                }
+            }
+            let page_info = PageInfo {
+                has_previous_page: after.is_some(),
+                has_next_page: more,
+                start_cursor: edges.first().map(|edge| edge.cursor.clone()),
+                end_cursor: last_seen.map(account_cursor),
+            };
+            Ok(Connection { edges, page_info })
+        }
+
+        fn featured(&self, first: Option<i32>, after: Option<String>) -> Answer<Connection<Room>> {
+            let from = match &after {
+                None => None,
+                Some(cursor) => Some(featured_of(cursor).ok_or(NOT_A_CURSOR)?),
+            };
+            let order = FeaturedTable::with_service(CHAT);
+            let rooms = RoomTable::with_service(CHAT);
+            let index = order.get_index_pk();
+            let start = from.unwrap_or((0, 0, AccountNumber::MIN));
+            let rows = index
+                .range(start..)
+                .skip_while(|row| from == Some((row.fewer, row.older, row.name)))
+                .filter_map(|row| Some((featured_cursor(&row), room_of(rooms.get_index_pk().get(&row.name)?))));
+            Ok(page(page_size(first), after.is_some(), rows))
         }
     }
 

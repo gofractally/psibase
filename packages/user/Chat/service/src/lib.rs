@@ -21,6 +21,16 @@
 //! storage they free: a recipient who acknowledges the last copy, a sender
 //! whose `send` clears expired mail first, anybody who calls `sweep`.
 //!
+//! THE REGISTRY OF ROOMS. A room is a public row: a name (unique, of the
+//! form of an account name, which need not be an account), a title, a
+//! one-line description, a picture (a content id of a file kept in Files)
+//! and an accent (a hue), its creator and admins, and counts of its
+//! members and bans. Who joined and who is banned are rows of their own,
+//! keyed by room and account, so that neither list rewrites the room. The
+//! registry says who a room's people are; a room's messages are not here.
+//! `public` is stored true and `keeper` is stored as given: neither has
+//! any behaviour yet.
+//!
 //! EXPIRY. Nothing runs by itself on a chain, so an expired mail is in the
 //! tables until an action removes it. It is not readable in the meantime:
 //! the queries refuse a row whose time has passed (`r-chat`).
@@ -29,7 +39,9 @@
 //! action does anything else. No action walks more rows than a stated
 //! bound: `send` reads at most 33 key rows, removes at most 2 expired mails
 //! (each at most 34 rows) and writes at most 35 rows; `ack` touches at most
-//! 64 mails; `sweep` at most 32.
+//! 64 mails; `sweep` at most 32. Of the room actions, `setAdmins` reads at
+//! most 16 membership rows, and `closeRoom` and `sweepRoom` remove at most
+//! 64 rows of a room; every other one touches a fixed handful.
 
 pub use chat_wire as wire;
 pub use chat_wire::{events, limits};
@@ -121,6 +133,119 @@ pub mod tables {
             (self.to, self.id)
         }
     }
+
+    /// A room of the registry. Public.
+    #[table(name = "RoomTable", index = 5)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Room {
+        /// Unique. It has the form of an account name of 3 to 10
+        /// characters and is kept as that name's number; it need not be an
+        /// account.
+        pub name: AccountNumber,
+        /// 1 to 64 bytes, one line.
+        pub title: String,
+        /// At most 160 bytes, one line.
+        pub description: String,
+        /// The binary content id (36 bytes) of a file kept in Files; empty: none.
+        pub picture: Vec<u8>,
+        /// A hue, 0 to 359.
+        pub accent: u16,
+        pub creator: AccountNumber,
+        /// 1 to 16 accounts, each a member, the creator among them.
+        pub admins: Vec<AccountNumber>,
+        /// True. (A room that is not public is not built: nothing sets or reads this.)
+        pub public: bool,
+        /// The time of the block that made it, in seconds.
+        pub created: u32,
+        /// Who may hold the room's history. Stored; nothing reads it yet.
+        pub keeper: Option<AccountNumber>,
+        /// How many accounts have joined and not left: the rows of `MemberTable`.
+        pub members: u32,
+        /// How many accounts are banned, at most 1,024: the rows of `BanTable`.
+        pub bans: u32,
+    }
+    impl Room {
+        #[primary_key]
+        fn pk(&self) -> AccountNumber {
+            self.name
+        }
+    }
+
+    /// `account` joined `room`: a fact that is its key. Public.
+    #[table(name = "MemberTable", index = 6)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Member {
+        pub room: AccountNumber,
+        pub account: AccountNumber,
+    }
+    impl Member {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.room, self.account)
+        }
+
+        /// The rooms an account joined.
+        #[secondary_key(1)]
+        fn by_account(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.room)
+        }
+    }
+
+    /// `account` is banned from `room`: a fact that is its key. Public.
+    #[table(name = "BanTable", index = 7)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Ban {
+        pub room: AccountNumber,
+        pub account: AccountNumber,
+    }
+    impl Ban {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.room, self.account)
+        }
+    }
+
+    /// A room's place in the featured order, which is the order of this
+    /// key: most members first, then newest, then by name (its number).
+    /// One row for each room, replaced when the room's `members` changes.
+    #[table(name = "FeaturedTable", index = 8)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Featured {
+        /// `u32::MAX` less the room's `members`.
+        pub fewer: u32,
+        /// `u32::MAX` less the room's `created`.
+        pub older: u32,
+        pub name: AccountNumber,
+    }
+    impl Featured {
+        #[primary_key]
+        fn pk(&self) -> (u32, u32, AccountNumber) {
+            (self.fewer, self.older, self.name)
+        }
+    }
+
+    /// A room by its name as text: the order of the alphabet, where a
+    /// prefix is a range (neither is promised of the names' numbers). One
+    /// row for each room.
+    #[table(name = "RoomNameTable", index = 9)]
+    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct RoomName {
+        #[primary_key]
+        pub text: String,
+        pub name: AccountNumber,
+    }
+}
+
+/// A room's place in the featured order.
+pub fn featured(members: u32, created: u32, name: psibase::AccountNumber) -> tables::Featured {
+    tables::Featured { fewer: u32::MAX - members, older: u32::MAX - created, name }
+}
+
+/// Whether `name` can be a room's: the number of an account name of 3 to
+/// 10 characters (no sub-account), and of no other text.
+pub fn a_room_name(name: psibase::AccountNumber) -> bool {
+    let text = name.to_string();
+    !name.is_subaccount() && (limits::ROOM_NAME_MIN..=limits::ROOM_NAME_MAX).contains(&text.len()) && text.parse::<psibase::AccountNumber>().is_ok_and(|same| same == name)
 }
 
 #[psibase::service(name = "chat", tables = "tables")]
@@ -192,6 +317,356 @@ pub mod service {
         }
         cleared
     }
+
+    // ------------------------------------------------------------ rooms
+
+    fn told_room(room: &Room) {
+        let event = events::RoomChanged {
+            name: room.name.value,
+            present: true,
+            title: room.title.clone(),
+            description: room.description.clone(),
+            picture: room.picture.clone(),
+            accent: room.accent,
+            creator: room.creator.value,
+            admins: room.admins.iter().map(|admin| admin.value).collect(),
+            public: room.public,
+            created: room.created,
+            keeper: room.keeper.map_or(0, |keeper| keeper.value),
+            members: room.members,
+            bans: room.bans,
+        };
+        emit(&Event::RoomChanged(event), &[]);
+    }
+
+    fn told_member(room: &Room, account: AccountNumber, joined: bool) {
+        emit(&Event::RoomMember(events::RoomMember { name: room.name.value, account: account.value, joined, members: room.members }), &[]);
+    }
+
+    fn told_membership(room: AccountNumber, account: AccountNumber, joined: bool) {
+        emit(&Event::RoomMembership(events::RoomMembership { name: room.value, account: account.value, joined }), &[]);
+    }
+
+    /// What a room says of itself, held to its bounds: before anything is read.
+    fn check_words(title: &str, description: &str, picture: &[u8], accent: u16) {
+        if title.is_empty() || title.len() > MAX_TITLE || !one_line(title) {
+            abort_message("a title is 1 to 64 bytes on one line");
+        }
+        if description.len() > MAX_DESCRIPTION || !one_line(description) {
+            abort_message("a description is at most 160 bytes on one line");
+        }
+        if !a_picture(picture) {
+            abort_message("a picture is a content id of 36 bytes, or none");
+        }
+        if accent >= HUES {
+            abort_message("an accent is a hue, 0 to 359");
+        }
+    }
+
+    fn check_keeper(keeper: Option<AccountNumber>) {
+        if keeper.is_some_and(|keeper| !has_keys(&KeysTable::new(), keeper)) {
+            abort_message("keeper has no chat key");
+        }
+    }
+
+    fn room_of(rooms: &RoomTable, name: AccountNumber) -> Room {
+        let Some(room) = rooms.get_index_pk().get(&name) else { abort_message("no such room") };
+        room
+    }
+
+    fn admin_room(rooms: &RoomTable, name: AccountNumber) -> Room {
+        let room = room_of(rooms, name);
+        if !room.admins.contains(&get_sender()) {
+            abort_message("admins only");
+        }
+        room
+    }
+
+    fn creators_room(rooms: &RoomTable, name: AccountNumber) -> Room {
+        let room = room_of(rooms, name);
+        if room.creator != get_sender() {
+            abort_message("the creator only");
+        }
+        room
+    }
+
+    /// Stores a room whose `members` changed from `before`, and its new
+    /// place in the featured order: one row removed and one written.
+    fn put_counted(rooms: &RoomTable, room: &Room, before: u32) {
+        let order = FeaturedTable::new();
+        order.remove(&crate::featured(before, room.created, room.name));
+        stored(order.put(&crate::featured(room.members, room.created, room.name)));
+        stored(rooms.put(room));
+    }
+
+    fn first_member(members: &MemberTable, room: AccountNumber) -> Option<Member> {
+        members.get_index_pk().range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX)).next()
+    }
+
+    fn first_ban(bans: &BanTable, room: AccountNumber) -> Option<Ban> {
+        bans.get_index_pk().range((room, AccountNumber::MIN)..=(room, AccountNumber::MAX)).next()
+    }
+
+    /// Removes up to `most` of a room's membership rows, then ban rows.
+    fn clear_room(room: AccountNumber, most: u32) {
+        let members = MemberTable::new();
+        let bans = BanTable::new();
+        let mut cleared = 0;
+        while cleared < most {
+            if let Some(row) = first_member(&members, room) {
+                members.remove(&row);
+            } else if let Some(row) = first_ban(&bans, room) {
+                bans.remove(&row);
+            } else {
+                break;
+            }
+            cleared += 1;
+        }
+    }
+
+    /// Makes the room `name`: a name no room has, of the form of an
+    /// account name, 3 to 10 characters (it need not be an account). The
+    /// sender must have chat keys; it pays for the rows and is the room's
+    /// creator, its first admin and its first member. `title`: 1 to 64
+    /// bytes; `description`: at most 160; both one line. `picture`: the
+    /// binary content id (36 bytes) of a file kept in Files, or empty.
+    /// `accent`: a hue, 0 to 359. `keeper`: an account with chat keys, or
+    /// none (stored; nothing acts on it yet). The room is public.
+    ///
+    /// A name whose last room was closed cannot be used again until every
+    /// membership and ban row of that room has been removed (`sweepRoom`):
+    /// an old ban or member never attaches to a new room.
+    #[action]
+    fn createRoom(name: AccountNumber, title: String, description: String, picture: Vec<u8>, accent: u16, keeper: Option<AccountNumber>) {
+        check_words(&title, &description, &picture, accent);
+        if !crate::a_room_name(name) {
+            abort_message("a room name is an account name of 3 to 10 characters");
+        }
+        let creator = get_sender();
+        if !has_keys(&KeysTable::new(), creator) {
+            abort_message("sender has no chat key");
+        }
+        check_keeper(keeper);
+        let rooms = RoomTable::new();
+        if rooms.get_index_pk().get(&name).is_some() {
+            abort_message("room name is taken");
+        }
+        let members = MemberTable::new();
+        if first_member(&members, name).is_some() || first_ban(&BanTable::new(), name).is_some() {
+            abort_message("room name is being cleared: sweepRoom first");
+        }
+        let room = Room { name, title, description, picture, accent, creator, admins: vec![creator], public: true, created: now(), keeper, members: 1, bans: 0 };
+        stored(rooms.put(&room));
+        stored(FeaturedTable::new().put(&crate::featured(1, room.created, name)));
+        stored(RoomNameTable::new().put(&RoomName { text: name.to_string(), name }));
+        stored(members.put(&Member { room: name, account: creator }));
+        told_room(&room);
+        told_member(&room, creator, true);
+        told_membership(name, creator, true);
+    }
+
+    /// Changes what the room says of itself: all of it, as in `createRoom`.
+    /// An admin.
+    #[action]
+    fn editRoom(name: AccountNumber, title: String, description: String, picture: Vec<u8>, accent: u16, keeper: Option<AccountNumber>) {
+        check_words(&title, &description, &picture, accent);
+        let rooms = RoomTable::new();
+        let mut room = admin_room(&rooms, name);
+        check_keeper(keeper);
+        room.title = title;
+        room.description = description;
+        room.picture = picture;
+        room.accent = accent;
+        room.keeper = keeper;
+        stored(rooms.put(&room));
+        told_room(&room);
+    }
+
+    /// Sets the room's admins: 1 to 16 accounts, each once, each a member
+    /// of the room, the creator among them (the creator stops being an
+    /// admin only by handing the room over). An admin.
+    #[action]
+    fn setAdmins(name: AccountNumber, admins: Vec<AccountNumber>) {
+        if admins.is_empty() || admins.len() > MAX_ADMINS {
+            abort_message("a room has 1 to 16 admins");
+        }
+        if !distinct(&admins) {
+            abort_message("an admin is named once");
+        }
+        let rooms = RoomTable::new();
+        let mut room = admin_room(&rooms, name);
+        if !admins.contains(&room.creator) {
+            abort_message("the creator is an admin");
+        }
+        let members = MemberTable::new();
+        for admin in &admins {
+            if members.get_index_pk().get(&(name, *admin)).is_none() {
+                abort_message("an admin is a member of the room");
+            }
+        }
+        room.admins = admins;
+        stored(rooms.put(&room));
+        told_room(&room);
+    }
+
+    /// Makes `to`, an admin of the room, its creator. The creator, who
+    /// stays an admin.
+    #[action]
+    fn handOver(name: AccountNumber, to: AccountNumber) {
+        let rooms = RoomTable::new();
+        let mut room = creators_room(&rooms, name);
+        if to == room.creator {
+            abort_message("already the creator");
+        }
+        if !room.admins.contains(&to) {
+            abort_message("the new creator must be an admin");
+        }
+        room.creator = to;
+        stored(rooms.put(&room));
+        told_room(&room);
+    }
+
+    /// Bans `account` from the room: it cannot join, and if it is a member
+    /// it is one no longer. An admin (the creator is one) cannot be
+    /// banned: take it from the admins first. At most 1,024 accounts are
+    /// banned from a room. An admin.
+    #[action]
+    fn ban(name: AccountNumber, account: AccountNumber) {
+        let rooms = RoomTable::new();
+        let mut room = admin_room(&rooms, name);
+        if room.admins.contains(&account) {
+            abort_message("an admin cannot be banned");
+        }
+        let bans = BanTable::new();
+        if bans.get_index_pk().get(&(name, account)).is_some() {
+            abort_message("already banned");
+        }
+        if room.bans >= MAX_BANS {
+            abort_message("the ban list is full");
+        }
+        stored(bans.put(&Ban { room: name, account }));
+        room.bans += 1;
+        let members = MemberTable::new();
+        let member = members.get_index_pk().get(&(name, account));
+        if let Some(row) = &member {
+            members.remove(row);
+            room.members -= 1;
+            put_counted(&rooms, &room, room.members + 1);
+        } else {
+            stored(rooms.put(&room));
+        }
+        emit(&Event::RoomBan(events::RoomBan { name: name.value, account: account.value, banned: true, members: room.members, bans: room.bans }), &[]);
+        if member.is_some() {
+            told_membership(name, account, false);
+        }
+    }
+
+    /// Lifts the ban of `account`, which may then join again. An admin.
+    #[action]
+    fn unban(name: AccountNumber, account: AccountNumber) {
+        let rooms = RoomTable::new();
+        let mut room = admin_room(&rooms, name);
+        let bans = BanTable::new();
+        let Some(row) = bans.get_index_pk().get(&(name, account)) else { abort_message("not banned") };
+        bans.remove(&row);
+        room.bans -= 1;
+        stored(rooms.put(&room));
+        emit(&Event::RoomBan(events::RoomBan { name: name.value, account: account.value, banned: false, members: room.members, bans: room.bans }), &[]);
+    }
+
+    /// The sender joins the room. It must have chat keys and not be banned.
+    #[action]
+    fn joinRoom(name: AccountNumber) {
+        let account = get_sender();
+        if !has_keys(&KeysTable::new(), account) {
+            abort_message("sender has no chat key");
+        }
+        let rooms = RoomTable::new();
+        let mut room = room_of(&rooms, name);
+        if BanTable::new().get_index_pk().get(&(name, account)).is_some() {
+            abort_message("banned");
+        }
+        let members = MemberTable::new();
+        if members.get_index_pk().get(&(name, account)).is_some() {
+            abort_message("already a member");
+        }
+        let Some(count) = room.members.checked_add(1) else { abort_message("the room is full") };
+        stored(members.put(&Member { room: name, account }));
+        room.members = count;
+        put_counted(&rooms, &room, count - 1);
+        told_member(&room, account, true);
+        told_membership(name, account, true);
+    }
+
+    /// The sender leaves the room; if it was an admin it is one no longer.
+    /// The creator cannot leave: it hands the room over or closes it.
+    #[action]
+    fn leaveRoom(name: AccountNumber) {
+        let account = get_sender();
+        let rooms = RoomTable::new();
+        let mut room = room_of(&rooms, name);
+        let members = MemberTable::new();
+        let Some(row) = members.get_index_pk().get(&(name, account)) else { abort_message("not a member") };
+        if room.creator == account {
+            abort_message("the creator cannot leave");
+        }
+        members.remove(&row);
+        room.members -= 1;
+        let admin = room.admins.iter().position(|admin| *admin == account);
+        if let Some(at) = admin {
+            room.admins.remove(at);
+        }
+        put_counted(&rooms, &room, room.members + 1);
+        told_member(&room, account, false);
+        if admin.is_some() {
+            told_room(&room);
+        }
+        told_membership(name, account, false);
+    }
+
+    /// Closes the room: its row is removed, and with it up to 64 of its
+    /// membership and ban rows (members first). The creator.
+    ///
+    /// What is left of a larger room is removed by `sweepRoom`, 64 rows at
+    /// a time, by anybody. Until the last row is gone the name cannot be
+    /// used for a new room, so that no old ban or member attaches to one.
+    /// To every query the room and its lists are gone at once.
+    #[action]
+    fn closeRoom(name: AccountNumber) {
+        let rooms = RoomTable::new();
+        let room = creators_room(&rooms, name);
+        rooms.remove(&room);
+        FeaturedTable::new().remove(&crate::featured(room.members, room.created, name));
+        RoomNameTable::new().erase(&name.to_string());
+        clear_room(name, CLOSE_SWEEP);
+        emit(&Event::RoomChanged(events::RoomChanged { name: name.value, ..Default::default() }), &[]);
+    }
+
+    /// Removes up to `n` (1 to 64) membership and ban rows left by a room
+    /// that was closed. Anybody; whoever removes them is credited the
+    /// storage they free. Refused while a room of this name is open; with
+    /// nothing left to remove it does nothing.
+    #[action]
+    fn sweepRoom(name: AccountNumber, n: u8) {
+        if n == 0 || n > MAX_ROOM_SWEEP {
+            abort_message("1 to 64 rows are swept at a time");
+        }
+        if RoomTable::new().get_index_pk().get(&name).is_some() {
+            abort_message("the room is open");
+        }
+        clear_room(name, n as u32);
+    }
+
+    // THE RECORD. Four of these changes are what somebody may look for
+    // later, and so would be history events too (stored by the node, read
+    // through a query): a room made, closed, handed over, and a ban set
+    // or lifted. None is declared: in this tree `#[event(history)]` needs
+    // the service to link async-graphql (with `gql = false` the macro's
+    // output does not compile), which an action service of one page must
+    // not. Until then every change is a live event only, and the present
+    // state is in the tables.
+
+    // ------------------------------------------------------------- keys
 
     /// Sets the sender's chat keys. `expectVersion`: the version of the
     /// keys it has now, 0 for none; the new keys have the next. Each key is

@@ -36,6 +36,41 @@ pub mod limits {
     /// A mail of at most this many bytes travels whole in its `Mail` event;
     /// a larger one is announced with an empty `body` and fetched by query.
     pub const EVENT_INLINE_BODY: usize = 1536;
+
+    // The registry of rooms.
+
+    /// A room's name has the form of an account name, of this many
+    /// characters (an account name is at most 10: it is kept as a number).
+    pub const ROOM_NAME_MIN: usize = 3;
+    pub const ROOM_NAME_MAX: usize = 10;
+    /// The most bytes of a room's title (at least 1, one line).
+    pub const MAX_TITLE: usize = 64;
+    /// The most bytes of a room's description (one line; may be empty).
+    pub const MAX_DESCRIPTION: usize = 160;
+    /// A picture: the binary content id (CID version 1, sha2-256) of a file
+    /// kept in Files, or nothing at all for none.
+    pub const PICTURE_LEN: usize = 36;
+    /// An accent is a hue in degrees, below this.
+    pub const HUES: u16 = 360;
+    /// The most admins of a room, its creator among them.
+    pub const MAX_ADMINS: usize = 16;
+    /// The most accounts banned from one room.
+    pub const MAX_BANS: u32 = 1024;
+    /// The most membership and ban rows `closeRoom` removes with the room.
+    pub const CLOSE_SWEEP: u32 = 64;
+    /// The most rows of a closed room one `sweepRoom` removes.
+    pub const MAX_ROOM_SWEEP: u8 = 64;
+
+    /// Whether these four bytes then a digest can be a content id of Files:
+    /// version 1, codec raw (0x55) or dag-pb (0x70), sha2-256, 32 bytes.
+    pub fn a_picture(picture: &[u8]) -> bool {
+        picture.is_empty() || (picture.len() == PICTURE_LEN && picture[0] == 1 && (picture[1] == 0x55 || picture[1] == 0x70) && picture[2] == 0x12 && picture[3] == 0x20)
+    }
+
+    /// Text of one line: no control character.
+    pub fn one_line(text: &str) -> bool {
+        !text.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+    }
 }
 
 /// The live events: streamed to the pages that are open, stored nowhere.
@@ -53,6 +88,10 @@ pub mod events {
         pub const MAIL: u8 = 1;
         pub const ACKED: u8 = 2;
         pub const SIGNAL: u8 = 3;
+        pub const ROOM_CHANGED: u8 = 4;
+        pub const ROOM_MEMBER: u8 = 5;
+        pub const ROOM_BAN: u8 = 6;
+        pub const ROOM_MEMBERSHIP: u8 = 7;
     }
 
     /// An account set its chat keys: the whole new row of the key
@@ -95,12 +134,73 @@ pub mod events {
         pub data: Vec<u8>,
     }
 
+    /// A room was made, changed or closed: its whole new row, as the
+    /// queries give it (`room`), or `present` false and nothing else for a
+    /// room that is gone (and then it is gone from every list: of rooms, of
+    /// its members and bans, and of the rooms an account joined). To
+    /// everybody: the registry is public. `keeper` 0: none.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+    pub struct RoomChanged {
+        pub name: Account,
+        pub present: bool,
+        pub title: String,
+        pub description: String,
+        pub picture: Vec<u8>,
+        pub accent: u16,
+        pub creator: Account,
+        pub admins: Vec<Account>,
+        pub public: bool,
+        pub created: u32,
+        pub keeper: Account,
+        pub members: u32,
+        pub bans: u32,
+    }
+
+    /// `account` joined (or left) the room `name`, which now has `members`
+    /// members. To everybody: a public room's members are public. Small,
+    /// since it is the event of every join.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+    pub struct RoomMember {
+        pub name: Account,
+        pub account: Account,
+        pub joined: bool,
+        pub members: u32,
+    }
+
+    /// `account` was banned from the room `name` (or the ban was lifted).
+    /// A banned account is no member any more: it is gone from the room's
+    /// members if it was one, and `members` and `bans` are the room's
+    /// counts after it. To everybody: a member's client refuses a banned
+    /// author's lines from here on.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+    pub struct RoomBan {
+        pub name: Account,
+        pub account: Account,
+        pub banned: bool,
+        pub members: u32,
+        pub bans: u32,
+    }
+
+    /// The room `name` is now among the rooms `account` joined, or no
+    /// longer. To that account only: its own list (`myRooms`), whichever
+    /// device made the change.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
+    pub struct RoomMembership {
+        pub name: Account,
+        pub account: Account,
+        pub joined: bool,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
         KeysChanged(KeysChanged),
         Mail(Mail),
         Acked(Acked),
         Signal(Signal),
+        RoomChanged(RoomChanged),
+        RoomMember(RoomMember),
+        RoomBan(RoomBan),
+        RoomMembership(RoomMembership),
     }
 
     impl Event {
@@ -110,6 +210,10 @@ pub mod events {
                 Event::Mail(_) => index::MAIL,
                 Event::Acked(_) => index::ACKED,
                 Event::Signal(_) => index::SIGNAL,
+                Event::RoomChanged(_) => index::ROOM_CHANGED,
+                Event::RoomMember(_) => index::ROOM_MEMBER,
+                Event::RoomBan(_) => index::ROOM_BAN,
+                Event::RoomMembership(_) => index::ROOM_MEMBERSHIP,
             }
         }
 
@@ -120,6 +224,10 @@ pub mod events {
                 Event::Mail(e) => psio::to_pssz(e),
                 Event::Acked(e) => psio::to_pssz(e),
                 Event::Signal(e) => psio::to_pssz(e),
+                Event::RoomChanged(e) => psio::to_pssz(e),
+                Event::RoomMember(e) => psio::to_pssz(e),
+                Event::RoomBan(e) => psio::to_pssz(e),
+                Event::RoomMembership(e) => psio::to_pssz(e),
             }
         }
 
@@ -131,6 +239,10 @@ pub mod events {
                 index::MAIL => Event::Mail(psio::from_pssz(data).ok()?),
                 index::ACKED => Event::Acked(psio::from_pssz(data).ok()?),
                 index::SIGNAL => Event::Signal(psio::from_pssz(data).ok()?),
+                index::ROOM_CHANGED => Event::RoomChanged(psio::from_pssz(data).ok()?),
+                index::ROOM_MEMBER => Event::RoomMember(psio::from_pssz(data).ok()?),
+                index::ROOM_BAN => Event::RoomBan(psio::from_pssz(data).ok()?),
+                index::ROOM_MEMBERSHIP => Event::RoomMembership(psio::from_pssz(data).ok()?),
                 _ => return None,
             })
         }
@@ -139,12 +251,15 @@ pub mod events {
         /// of each kind and cannot be forgotten: a key change is public,
         /// an acknowledgement goes to its account alone, and a mail or a
         /// signal goes to `to` (its recipients), which is not used for the
-        /// other two. None for a mail or a signal to nobody: a live event
-        /// that nobody is sent did nothing.
+        /// others. A room's row, its members and its bans are public; an
+        /// account's own list of rooms goes to it alone. None for a mail
+        /// or a signal to nobody: a live event that nobody is sent did
+        /// nothing.
         pub fn pack(&self, to: &[Account]) -> Option<Vec<u8>> {
             let audience = match self {
-                Event::KeysChanged(_) => Audience::Public,
+                Event::KeysChanged(_) | Event::RoomChanged(_) | Event::RoomMember(_) | Event::RoomBan(_) => Audience::Public,
                 Event::Acked(e) => Audience::of(&[e.account]),
+                Event::RoomMembership(e) => Audience::of(&[e.account]),
                 Event::Mail(_) | Event::Signal(_) => Audience::of(to),
             };
             if matches!(&audience, Audience::Accounts(list) if list.is_empty()) {
@@ -183,6 +298,54 @@ mod tests {
         let readers: Vec<u64> = (1..=MAX_SIGNAL_READERS as u64).collect();
         assert!(readers.len() <= MAX_READERS);
         assert_eq!(round(Event::Signal(Signal { from: 7, data: vec![1; MAX_SIGNAL] }), &readers), Audience::Accounts(readers));
+    }
+
+    #[test]
+    fn the_largest_room_events_fit_an_event_and_each_has_its_readers() {
+        let largest = RoomChanged {
+            name: u64::MAX,
+            present: true,
+            title: "t".repeat(MAX_TITLE),
+            description: "d".repeat(MAX_DESCRIPTION),
+            picture: vec![1; PICTURE_LEN],
+            accent: HUES - 1,
+            creator: 9,
+            admins: (1..=MAX_ADMINS as u64).collect(),
+            public: true,
+            created: u32::MAX,
+            keeper: 7,
+            members: u32::MAX,
+            bans: MAX_BANS,
+        };
+        let size = Event::RoomChanged(largest.clone()).data().len();
+        assert!(size <= 512, "{size} bytes: a quarter of what an event may carry");
+        // Whatever readers are given, a room's row, members and bans go to everybody.
+        assert_eq!(round(Event::RoomChanged(largest), &[1, 2]), Audience::Public);
+        assert_eq!(round(Event::RoomChanged(RoomChanged { name: 5, ..Default::default() }), &[]), Audience::Public);
+        let joined = Event::RoomMember(RoomMember { name: 5, account: 7, joined: true, members: u32::MAX });
+        assert!(joined.data().len() <= 32, "the event of every join is small");
+        assert_eq!(round(joined, &[1]), Audience::Public);
+        assert_eq!(round(Event::RoomBan(RoomBan { name: 5, account: 7, banned: true, members: 3, bans: MAX_BANS }), &[1]), Audience::Public);
+        // An account's own list of rooms: to it alone, whatever was given.
+        assert_eq!(round(Event::RoomMembership(RoomMembership { name: 5, account: 7, joined: true }), &[1, 2, 3]), Audience::Accounts(vec![7]));
+        assert_eq!(round(Event::RoomMembership(RoomMembership { name: 5, account: 7, joined: false }), &[]), Audience::Accounts(vec![7]));
+    }
+
+    #[test]
+    fn a_picture_is_a_content_id_of_files_or_nothing_and_a_line_has_no_control_character() {
+        let mut id = vec![9u8; PICTURE_LEN];
+        id[..4].copy_from_slice(&[1, 0x55, 0x12, 0x20]);
+        assert!(a_picture(&[]) && a_picture(&id));
+        id[1] = 0x70;
+        assert!(a_picture(&id));
+        for (at, byte) in [(0, 0), (1, 0x71), (2, 0x13), (3, 0x21)] {
+            let mut bad = id.clone();
+            bad[at] = byte;
+            assert!(!a_picture(&bad), "{at}");
+        }
+        assert!(!a_picture(&id[..35]) && !a_picture(&[id.clone(), vec![0]].concat()) && !a_picture(&[1]));
+        assert!(one_line("") && one_line("A room, with words: caf\u{e9} \u{1f600}"));
+        assert!(!one_line("two\nlines") && !one_line("a\ttab") && !one_line("\r") && !one_line("\u{7f}") && !one_line("nul\0"));
     }
 
     #[test]
