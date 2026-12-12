@@ -498,14 +498,15 @@ fn own_rows(chain: &Chain) -> Vec<(&'static str, Vec<u8>, Vec<u8>)> {
         ("index points", prefix::<IndexPointsTable, _>()),
     ];
     chain.select_chain();
-    let handle = psibase::KvHandle::new(DbId::Service, &[], psibase::KvMode::Read);
     let mut out = Vec::new();
     for (name, prefix) in tables {
-        let mut key = prefix.clone();
-        while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, prefix.len() as u32) {
-            key = psibase::get_key_bytes();
-            out.push((name, key.clone(), value));
-            key.push(0);
+        // The handle is the table: its end is the table's end.
+        let handle = psibase::KvHandle::new(DbId::Service, &prefix, psibase::KvMode::Read);
+        let mut from = Vec::new();
+        while let Some((key, value)) = psibase::kv_first(&handle, &from, &[]) {
+            from = key.clone();
+            from.push(0);
+            out.push((name, [prefix.as_slice(), key.as_slice()].concat(), value));
         }
     }
     out
