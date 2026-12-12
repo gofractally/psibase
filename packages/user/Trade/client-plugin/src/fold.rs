@@ -109,6 +109,12 @@ pub struct Own {
     pub orders_cursor: String,
     /// Generation -> the user's orders in it.
     pub by_gen: HashMap<GenKey, Vec<u64>>,
+    /// The orders of EVERY market are held and followed (read at once
+    /// from a build with Amendment 16, R1, or market by market).
+    pub all: bool,
+    /// Markets other than `market` whose orders are held too, each with
+    /// the block its orders were read at.
+    pub others: BTreeMap<u32, u32>,
 }
 
 /// Events kept for a while: a read that was on its way when they came is
@@ -141,11 +147,28 @@ pub struct State {
     /// needs it (Amendment 15): nothing is put in front of an action.
     /// Learned from the account's first read (`Order.page`).
     pub collects: bool,
+    /// Each market's best bid and best ask as far as known (Amendment 16,
+    /// R4): read by `spreads`, then kept by `levelChanged` where that
+    /// suffices (a better level is the new best; the best level going
+    /// leaves the side not known until it is read again).
+    pub best: BTreeMap<u32, [Best; 2]>,
+    /// The block the best prices were read at: a `levelChanged` of a
+    /// later block changes them.
+    pub best_as_of: u32,
+}
+
+/// A side's best price: not known, known to be empty, or the price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Best {
+    #[default]
+    Unknown,
+    Empty,
+    At(u16, i8),
 }
 
 pub fn market_row(id: u32, base: u32, quote: u32, pool: [u64; 5]) -> Market {
     let [pool_base, pool_quote, shares, fee_base, fee_quote] = pool.map(|v| v.to_string());
-    Market { id, base, quote, pool_base, pool_quote, shares, fee_base, fee_quote }
+    Market { id, base, quote, pool_base, pool_quote, shares, fee_base, fee_quote, ..Market::default() }
 }
 
 fn level_row(market: u32, side: u8, row: &BookRow, gone: bool) -> Level {
@@ -162,6 +185,49 @@ pub struct Touched {
 }
 
 impl State {
+    /// A market's row as a view is told it: with its best prices as far as known.
+    pub fn with_best(&self, mut row: Market) -> Market {
+        let [bid, ask] = self.best.get(&row.id).copied().unwrap_or_default();
+        (row.bid_m, row.bid_x, row.bid_known) = match bid {
+            Best::Unknown => (0, 0, false),
+            Best::Empty => (0, 0, true),
+            Best::At(m, x) => (m, x, true),
+        };
+        (row.ask_m, row.ask_x, row.ask_known) = match ask {
+            Best::Unknown => (0, 0, false),
+            Best::Empty => (0, 0, true),
+            Best::At(m, x) => (m, x, true),
+        };
+        row
+    }
+
+    /// The markets as a view is told them.
+    pub fn market_rows(&self) -> Vec<Market> {
+        self.markets.values().map(|row| self.with_best(row.clone())).collect()
+    }
+
+    /// A `levelChanged` of any market against what is known of that
+    /// market's best prices. True: the best of its side changed.
+    fn best_changed(&mut self, e: &wire::LevelChanged) -> bool {
+        let side = e.side as usize & 1;
+        let Some(best) = self.best.get_mut(&e.market) else { return false };
+        let offers = e.open && e.remaining > 0;
+        let price = price_key(e.m, e.x);
+        let next = match (best[side], offers) {
+            (Best::Unknown, _) => Best::Unknown,
+            (Best::Empty, true) => Best::At(e.m, e.x),
+            (Best::Empty, false) => Best::Empty,
+            (Best::At(m, x), true) => {
+                let held = price_key(m, x);
+                // A bid is better higher, an ask lower.
+                if if side == 0 { price > held } else { price < held } { Best::At(e.m, e.x) } else { Best::At(m, x) }
+            }
+            // The best level itself offers nothing any more: the next one is not known here.
+            (Best::At(m, x), false) => if price_key(m, x) == price { Best::Unknown } else { Best::At(m, x) },
+        };
+        std::mem::replace(&mut best[side], next) != next
+    }
+
     pub fn levels(&self, side: u8) -> Vec<Level> {
         self.book[side as usize & 1].rows.iter().map(|row| level_row(self.market, side, row, false)).collect()
     }
@@ -273,6 +339,13 @@ impl State {
         self.gens.insert(key, gen);
         self.recent.push(key);
         touched.gens.push(key);
+        if block > self.best_as_of && self.best_changed(e) {
+            if let Some(row) = self.markets.get(&e.market) {
+                let row = self.with_best(row.clone());
+                delta.markets.retain(|m| m.id != e.market);
+                delta.markets.push(row);
+            }
+        }
         if e.market != self.market {
             return;
         }
@@ -309,7 +382,19 @@ impl State {
     }
 
     fn order_changed(&mut self, block: u32, e: &wire::OrderChanged, touched: &mut Touched) {
-        if e.account != self.user || !self.own.loaded || e.market != self.own.market || block <= self.own.as_of {
+        if e.account != self.user || !self.own.loaded {
+            return;
+        }
+        // The open market's orders, and those of every market where they are held; each from the block it was read at.
+        let as_of = if e.market == self.own.market || (self.own.all && !self.own.others.contains_key(&e.market)) {
+            self.own.as_of
+        } else {
+            match self.own.others.get(&e.market) {
+                Some(as_of) => *as_of,
+                None => return,
+            }
+        };
+        if block <= as_of {
             return;
         }
         if !e.open {
@@ -347,8 +432,9 @@ impl State {
                 }
                 if let Some(row) = self.markets.get_mut(&e.market) {
                     *row = market_row(e.market, row.base, row.quote, [e.pool_base, e.pool_quote, e.shares, e.fee_base, e.fee_quote]);
+                    let row = row.clone();
                     delta.markets.retain(|m| m.id != e.market);
-                    delta.markets.push(row.clone());
+                    delta.markets.push(self.with_best(row));
                 }
             }
             Event::MarketCreated(e) => {
@@ -356,8 +442,12 @@ impl State {
                     return;
                 }
                 let row = self.markets.entry(e.market).or_insert_with(|| market_row(e.market, e.base, e.quote, [0; 5])).clone();
+                // (A market made after the best prices were read has no order yet: both sides are known to be empty.)
+                if !self.best.is_empty() {
+                    self.best.entry(e.market).or_insert([Best::Empty; 2]);
+                }
                 if !delta.markets.iter().any(|m| m.id == e.market) {
-                    delta.markets.push(row);
+                    delta.markets.push(self.with_best(row));
                 }
             }
             Event::LevelChanged(e) => self.level_changed(block, e, delta, touched),
@@ -383,7 +473,7 @@ impl State {
             Event::OrderChanged(e) => self.order_changed(block, e, touched),
             Event::Activity(e) => {
                 if e.account == self.user && self.own.loaded && block > self.own.as_of {
-                    delta.activity.push(Self::activity_row(e));
+                    delta.activity.push(Self::activity_row(block, e));
                 }
             }
         }
@@ -467,8 +557,8 @@ impl State {
         Trade { market: e.market, side: e.side, base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), pool_base: e.pool_base.to_string(), legs: e.legs, block, time: 0 }
     }
 
-    fn activity_row(e: &wire::Activity) -> Activity {
-        Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order, time: 0 }
+    fn activity_row(block: u32, e: &wire::Activity) -> Activity {
+        Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order, time: 0, block }
     }
 
     /// The trades of `market` that came by events in block `from` or
@@ -485,13 +575,13 @@ impl State {
         out
     }
 
-    /// The same for the user's own history of `market`.
-    pub fn recent_activity(&self, market: u32, from: u32) -> Vec<Activity> {
+    /// The same for the user's own history of `market` (none: of every market).
+    pub fn recent_activity(&self, market: Option<u32>, from: u32) -> Vec<Activity> {
         let mut out = Vec::new();
         for (block, event) in self.backlog.iter().rev() {
             if let Event::Activity(e) = event {
-                if e.account == self.user && e.market == market && *block >= from {
-                    out.push(Self::activity_row(e));
+                if e.account == self.user && market.is_none_or(|m| e.market == m) && *block >= from {
+                    out.push(Self::activity_row(*block, e));
                 }
             }
         }
@@ -549,7 +639,14 @@ pub fn same_trade(a: &Trade, b: &Trade) -> bool {
 
 /// The same for a history entry: every field of `activity`.
 pub fn same_activity(a: &Activity, b: &Activity) -> bool {
-    Activity { time: 0, ..a.clone() } == Activity { time: 0, ..b.clone() }
+    Activity { time: 0, block: 0, ..a.clone() } == Activity { time: 0, block: 0, ..b.clone() }
+}
+
+/// Whether a refusal of the account's first read names `activity`
+/// (Amendment 16, R3) and not an order's `page` (Amendment 15, P9) as the
+/// field the build lacks: a build with 15 and without 16.
+pub fn lacks_only_activity(refusal: &str) -> bool {
+    refusal.contains("activity") && !refusal.contains("page")
 }
 
 /// Whether the wallet's plugin is asked how a token is written: only for
@@ -662,13 +759,14 @@ impl State {
         chosen
     }
 
-    /// The first orders of "cancel all": the account's orders in the open
-    /// market, oldest first, at most `MOST_CLAIMS`; and how many are left
-    /// after them.
-    pub fn cancels(&self) -> (Vec<u64>, u32) {
-        let ids: Vec<u64> = self.own.orders.keys().copied().take(MOST_CLAIMS).collect();
-        let left = self.own.orders.len() - ids.len();
-        (ids, left as u32)
+    /// The first orders of "cancel all": the account's orders held in
+    /// `market` (0: in every market), oldest first, at most
+    /// `MOST_CLAIMS`; and how many are left after them.
+    pub fn cancels(&self, market: u32) -> (Vec<u64>, u32) {
+        let all: Vec<u64> = self.own.orders.values().filter(|held| market == 0 || held.market == market).map(|held| held.id).collect();
+        let ids: Vec<u64> = all.iter().copied().take(MOST_CLAIMS).collect();
+        let left = (all.len() - ids.len()) as u32;
+        (ids, left)
     }
 
     /// What `join(market, shares)` takes of the two tokens (A1: each part
