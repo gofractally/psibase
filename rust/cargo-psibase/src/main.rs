@@ -1752,6 +1752,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cargo_configuration_file_does_not_reach_the_polyfill() {
+        // A developer's configuration, in a directory above the build (as
+        // ~/.cargo/config.toml or one in the checkout would be): flags and
+        // a linker for the target, and the linker does not exist.
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(polyfill_build::POLYFILL_NAME);
+        let top = tempfile::tempdir().unwrap();
+        fs::create_dir_all(top.path().join(".cargo")).unwrap();
+        fs::write(
+            top.path().join(".cargo/config.toml"),
+            r#"
+[target.wasm32-wasip1]
+linker = "/no/such/linker"
+rustflags = ["-C", "target-cpu=bleeding-edge"]
+"#,
+        )
+        .unwrap();
+        let work = top.path().join("build");
+        fs::create_dir_all(&work).unwrap();
+        let out = work.join("polyfill.wasm");
+        polyfill_build::build_polyfill(&cargo, &source, &work, &out).unwrap();
+        assert!(
+            read(&out).unwrap() == SERVICE_POLYFILL,
+            "a cargo configuration file changed the polyfill"
+        );
+    }
+
+    #[test]
     fn the_table_of_packages_is_written_only_when_a_build_asks() {
         // What every command does when it starts: read `cargo metadata`
         // (this workspace's, here) and note what the table will hold. The

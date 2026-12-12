@@ -116,6 +116,10 @@ pub fn build_polyfill(cargo: &OsStr, source: &Path, work: &Path, out: &Path) -> 
         command.arg("--config").arg(format!("profile.release.{setting}"));
     }
     let status = command
+        // Cargo looks for configuration files from the directory it is
+        // started in: the package's own, not wherever the build script or
+        // a test happens to run.
+        .current_dir(&package_dir)
         .arg("rustc")
         .arg("--locked")
         .args(["--color", "always"])
@@ -129,9 +133,14 @@ pub fn build_polyfill(cargo: &OsStr, source: &Path, work: &Path, out: &Path) -> 
             "--",
             "-C",
             "target-feature=+simd128,+bulk-memory,+sign-ext,+nontrapping-fptoint",
-            // The target's own linker, said last: a `linker` configured
-            // for wasm32-wasip1 ([target.wasm32-wasip1] in a cargo
-            // configuration file) comes before it and loses.
+            // The target's own linker. Observed with cargo 1.100 and a
+            // linker that does not exist configured for wasm32-wasip1
+            // ([target.wasm32-wasip1] in a file, or --config): without
+            // this the build fails on that linker; with this argument
+            // here, after `--`, it builds (cargo's own `-C linker` comes
+            // before the arguments given after `--`, and rustc takes the
+            // last). The same holds with it in CARGO_ENCODED_RUSTFLAGS.
+            // The test in src/main.rs keeps that observed.
             "-C",
             "linker=rust-lld",
         ])
