@@ -155,11 +155,11 @@ fn ordered_ranges_binary_keys_and_max_prefix() {
     }
     let (mut key, mut value) = (Vec::new(), Vec::new());
     assert!(w
-        .get_less_than(&r, b"b", Some(&mut key), Some(&mut value), None)
+        .get_less_than(&r, b"b", 0, Some(&mut key), Some(&mut value), None)
         .unwrap());
     assert_eq!(key, b"a\xff", "strict less-than");
     assert!(
-        !w.get_less_than(&r, b"", Some(&mut key), Some(&mut value), None)
+        !w.get_less_than(&r, b"", 0, Some(&mut key), Some(&mut value), None)
             .unwrap(),
         "empty lower bound"
     );
@@ -177,7 +177,7 @@ fn ordered_ranges_binary_keys_and_max_prefix() {
     assert_eq!(key, b"\xff", "max of everything");
     assert!(!w.get_max(&r, b"c", Some(&mut key), None, None).unwrap());
     assert!(w
-        .get_greater_equal(&r, b"a", Some(&mut key), Some(&mut value), None)
+        .get_greater_equal(&r, b"a", 0, Some(&mut key), Some(&mut value), None)
         .unwrap());
     assert_eq!(key, b"a");
     assert_eq!(value, b"a");
@@ -186,8 +186,316 @@ fn ordered_ranges_binary_keys_and_max_prefix() {
     assert!(!w.is_empty(&r, b"", b"").unwrap());
     assert!(w.is_empty(&SharedRoot::null(), b"", b"").unwrap());
     assert!(!w
-        .get_greater_equal(&SharedRoot::null(), b"", Some(&mut key), None, None)
+        .get_greater_equal(&SharedRoot::null(), b"", 0, Some(&mut key), None, None)
         .unwrap());
+}
+
+/// The seeks that take a number of bytes to agree on are the searches of a
+/// range: `get_greater_equal(key, n)` the first key from `key` up to the end
+/// of the prefix `key[..n]`, `get_less_than(key, n)` the last key from
+/// `key[..n]` up to `key`. On a tree alone and through changes.
+#[test]
+fn a_seek_finds_a_key_that_agrees_on_as_many_bytes_as_asked_or_nothing() {
+    let base = Scratch::new("agree");
+    let db = Database::open(&base.join("agree"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let mut r = SharedRoot::null();
+    for key in [&b"a"[..], b"ab", b"b\xff", b"b\xff\xff", b"c", b"\xff\xff"] {
+        put(&w, &mut r, key, key);
+    }
+    // The same rows as changes over an empty tree, and as changes that put
+    // half of them and remove rows the tree has between them
+    let mut all = Delta::new();
+    for key in [&b"a"[..], b"ab", b"b\xff", b"b\xff\xff", b"c", b"\xff\xff"] {
+        all.put(key, key).unwrap();
+    }
+    let mut over = SharedRoot::null();
+    let mut some = Delta::new();
+    for key in [&b"a"[..], b"aa", b"b", b"b\xff\xff", b"bz", b"\xff\xff", b"\xff\xff\xff"] {
+        put(&w, &mut over, key, key);
+    }
+    for key in [&b"ab"[..], b"b\xff", b"c"] {
+        some.put(key, key).unwrap();
+    }
+    for key in [&b"aa"[..], b"b", b"bz", b"\xff\xff\xff"] {
+        some.erase(key);
+    }
+    let null = SharedRoot::null();
+    let views: [(&str, &SharedRoot, Option<&Delta>); 3] = [
+        ("a tree", &r, None),
+        ("changes", &null, Some(&all)),
+        ("a tree under changes", &over, Some(&some)),
+    ];
+    for (what, root, delta) in views {
+        let ge = |key: &[u8], n: usize| {
+            let mut k = Vec::new();
+            match delta {
+                Some(d) => w.get_greater_equal_through(root, d, key, n, Some(&mut k), None, None),
+                None => w.get_greater_equal(root, key, n, Some(&mut k), None, None),
+            }
+            .unwrap()
+            .then_some(k)
+        };
+        let lt = |key: &[u8], n: usize| {
+            let mut k = Vec::new();
+            match delta {
+                Some(d) => w.get_less_than_through(root, d, key, n, Some(&mut k), None, None),
+                None => w.get_less_than(root, key, n, Some(&mut k), None, None),
+            }
+            .unwrap()
+            .then_some(k)
+        };
+        let key = |k: &[u8]| Some(k.to_vec());
+        // the first key at or after
+        assert_eq!(ge(b"aa", 0), key(b"ab"), "{what}");
+        assert_eq!(ge(b"aa", 1), key(b"ab"), "{what}");
+        assert_eq!(ge(b"aa", 2), None, "{what}: ab does not begin with aa");
+        assert_eq!(ge(b"ac", 0), key(b"b\xff"), "{what}");
+        assert_eq!(ge(b"ac", 1), None, "{what}: the next key is another prefix's");
+        assert_eq!(ge(b"b", 1), key(b"b\xff"), "{what}");
+        assert_eq!(ge(b"b\xff", 2), key(b"b\xff"), "{what}");
+        assert_eq!(ge(b"b\xff\x00", 2), key(b"b\xff\xff"), "{what}");
+        assert_eq!(ge(b"b\xff\xff\x00", 2), None, "{what}: the prefix ends in 0xff");
+        assert_eq!(ge(b"b\xff\xff\x00", 0), key(b"c"), "{what}");
+        assert_eq!(ge(b"d", 0), key(b"\xff\xff"), "{what}");
+        assert_eq!(ge(b"\xff", 1), key(b"\xff\xff"), "{what}: a prefix with no end");
+        assert_eq!(ge(b"\xff\xff\x00", 2), None, "{what}");
+        assert_eq!(ge(b"a", 2), None, "{what}: more bytes than the key has");
+        // the last key before
+        assert_eq!(lt(b"b", 0), key(b"ab"), "{what}");
+        assert_eq!(lt(b"b", 1), None, "{what}: no key is less than b and begins with it");
+        assert_eq!(lt(b"ac", 1), key(b"ab"), "{what}");
+        assert_eq!(lt(b"ab", 1), key(b"a"), "{what}");
+        assert_eq!(lt(b"ab", 2), None, "{what}");
+        assert_eq!(lt(b"a", 0), None, "{what}: nothing before the first key");
+        assert_eq!(lt(b"b\xff\xff\xff", 1), key(b"b\xff\xff"), "{what}");
+        assert_eq!(lt(b"bz", 1), None, "{what}: the last key before is another prefix's");
+        assert_eq!(lt(b"b\xff", 1), None, "{what}: the last key before is another prefix's");
+        assert_eq!(lt(b"b\xff", 0), key(b"ab"), "{what}");
+        assert_eq!(lt(b"\xff\xff\xff", 1), key(b"\xff\xff"), "{what}");
+        assert_eq!(lt(b"\xff\xff", 1), None, "{what}");
+        assert_eq!(lt(b"\xff\xff", 0), key(b"c"), "{what}");
+        assert_eq!(lt(b"", 0), None, "{what}: no key is less than the empty key");
+        assert_eq!(lt(b"b", 2), None, "{what}: more bytes than the key has");
+    }
+}
+
+/// Three tables in a tree, one after another, and changes that remove every
+/// row of the first and of the last. A search of the table between them looks
+/// at nothing outside that table: the removals around it cost it nothing,
+/// with nothing remembered from earlier searches.
+///
+/// The measure is the node's own: how often the merged cursor turned to the
+/// tree's cursor in a search, which is what makes a search worth remembering
+/// (`Walked::remember_after`, 32 turns). Each search is given an empty
+/// `Walked`, and leaves it empty when it stayed below that. The tables around
+/// have 300 rows each: a search that stepped over the removals of one of them
+/// turned to the tree at least 300 times.
+#[test]
+fn the_removed_rows_of_the_tables_around_cost_a_search_nothing() {
+    let base = Scratch::new("around");
+    let db = Database::open(&base.join("around"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let row = |table: u8, n: u16| [table, (n >> 8) as u8, n as u8];
+    let mut r = SharedRoot::null();
+    for table in *b"ac" {
+        for n in 0..300 {
+            put(&w, &mut r, &row(table, n), b"row");
+        }
+    }
+    for n in 0..5 {
+        put(&w, &mut r, &row(b'b', n), b"row");
+    }
+    let mut delta = Delta::new();
+    for table in *b"ac" {
+        for n in 0..300 {
+            delta.erase(&row(table, n));
+        }
+    }
+    // The key found, and whether the search went far enough to be
+    // remembered. Nothing is remembered before it.
+    #[derive(Clone, Copy)]
+    enum Kind {
+        GreaterEqual(usize),
+        LessThan(usize),
+        Max,
+    }
+    let search = |delta: &Delta, kind: Kind, key: &[u8]| {
+        let mut memory = Walked::default();
+        assert_eq!(memory.remember_after, 32);
+        let mut k = Vec::new();
+        let found = match kind {
+            Kind::GreaterEqual(n) => {
+                w.get_greater_equal_through(&r, delta, key, n, Some(&mut k), None, Some(&mut memory))
+            }
+            Kind::LessThan(n) => {
+                w.get_less_than_through(&r, delta, key, n, Some(&mut k), None, Some(&mut memory))
+            }
+            Kind::Max => w.get_max_through(&r, delta, key, Some(&mut k), None, Some(&mut memory)),
+        }
+        .unwrap();
+        (found.then_some(k), !memory.empty())
+    };
+    let near = false;
+    let far = true;
+    let key = |table: u8, n: u16| Some(row(table, n).to_vec());
+
+    // The table between has its rows: its first, its last, and the last
+    // before its end
+    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b"), (key(b'b', 0), near));
+    assert_eq!(search(&delta, Kind::Max, b"b"), (key(b'b', 4), near));
+    assert_eq!(search(&delta, Kind::LessThan(0), b"c"), (key(b'b', 4), near));
+    assert_eq!(search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"), (key(b'b', 4), near));
+    // The measure measures: the removals of a table that is searched are in
+    // the way of that search
+    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"c"), (None, far));
+    assert_eq!(search(&delta, Kind::Max, b"a"), (None, far));
+
+    // The table between has lost its rows too: nothing to find, and the
+    // search ends at the table's ends. (Without them the search for its
+    // first row goes on over the 300 removals of the table after it, and the
+    // searches from its end over those of the table before it.)
+    for n in 0..5 {
+        delta.erase(&row(b'b', n));
+    }
+    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b"), (None, near));
+    assert_eq!(search(&delta, Kind::GreaterEqual(1), b"b\x00\x02"), (None, near));
+    assert_eq!(search(&delta, Kind::Max, b"b"), (None, near));
+    assert_eq!(search(&delta, Kind::LessThan(1), b"b\xff\xff\xff"), (None, near));
+    assert_eq!(search(&delta, Kind::LessThan(1), b"b\x00\x02"), (None, near));
+    // and a search that is asked for no such end goes on, as it has to
+    assert_eq!(search(&delta, Kind::GreaterEqual(0), b"b"), (None, far));
+    assert_eq!(search(&delta, Kind::LessThan(0), b"c"), (None, far));
+}
+
+/// Rows that were put and removed in the same changes were never in the
+/// tree, and a search steps over their removals all the same: in the changes
+/// alone, when the tree has no row left in the range to compare them with,
+/// so that the tree's cursor is not turned to at all. Such a search is one
+/// that went far by the removals it stepped over (`MergedCursor::skipped`),
+/// and is remembered as any other.
+///
+/// What is observed: `Walked::stepped_in_all`, the removals the searches
+/// given that `Walked` stepped over, as the merged cursor counted them.
+#[test]
+fn a_search_over_removals_of_rows_the_tree_never_had_is_remembered() {
+    let base = Scratch::new("never");
+    let db = Database::open(&base.join("never"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let row = |table: u8, n: u16| [table, (n >> 8) as u8, n as u8];
+    // A tree with a table before and one after, and no tree at all
+    let mut around = SharedRoot::null();
+    for table in *b"ac" {
+        for n in 0..5 {
+            put(&w, &mut around, &row(table, n), b"row");
+        }
+    }
+    let rows = 500;
+    for (what, root) in [("rows around", &around), ("no tree", &SharedRoot::null())] {
+        let mut delta = Delta::new();
+        for n in 0..rows {
+            delta.put(&row(b'b', n), b"row").unwrap();
+        }
+        for n in 0..rows {
+            delta.erase(&row(b'b', n));
+        }
+        // from the bottom
+        let mut memory = Walked::default();
+        assert_eq!(memory.remember_after, 32);
+        let first = |memory: &mut Walked| {
+            w.get_greater_equal_through(root, &delta, b"b", 1, None, None, Some(memory))
+                .unwrap()
+        };
+        assert!(!first(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: every removal, once");
+        assert!(!memory.empty(), "{what}: the search is not remembered");
+        assert!(!first(&mut memory), "{what}");
+        assert!(!first(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        // from the top
+        let mut memory = Walked::default();
+        let last = |memory: &mut Walked| {
+            w.get_max_through(root, &delta, b"b", None, None, Some(memory))
+                .unwrap()
+        };
+        assert!(!last(&mut memory), "{what}");
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}");
+        assert!(!memory.empty(), "{what}: the search from the top is not remembered");
+        assert!(!last(&mut memory), "{what}");
+        assert!(
+            !w.get_less_than_through(root, &delta, b"b\xff\xff\xff", 1, None, None, Some(&mut memory))
+                .unwrap(),
+            "{what}"
+        );
+        assert_eq!(memory.stepped_in_all(), u64::from(rows), "{what}: stepped over again");
+        // A few removals are not worth it
+        let mut few = Delta::new();
+        for n in 0..5 {
+            few.put(&row(b'b', n), b"row").unwrap();
+            few.erase(&row(b'b', n));
+        }
+        let mut memory = Walked::default();
+        assert!(!w
+            .get_greater_equal_through(root, &few, b"b", 1, None, None, Some(&mut memory))
+            .unwrap());
+        assert_eq!(memory.stepped_in_all(), 5, "{what}");
+        assert!(memory.empty(), "{what}");
+    }
+}
+
+/// A queue filled and emptied in the same changes: 500 rows put, then the
+/// first row searched for and removed until none is left. Each search has
+/// the removals of the rows taken before it in front of the row it finds.
+/// With what the searches remember they step over about two removals for a
+/// row taken (996 in all here: the first 32 searches are not yet remembered,
+/// and each one after steps over the one row taken since); without, over all
+/// that were taken before, and the last search over all 500: 125,250.
+#[test]
+fn a_queue_filled_and_emptied_in_one_block_is_not_searched_from_its_start_each_time() {
+    let base = Scratch::new("queue");
+    let db = Database::open(&base.join("queue"), &config(), OpenMode::CreateNew).unwrap();
+    let w = db.start_write_session();
+    let row = |table: u8, n: u16| [table, (n >> 8) as u8, n as u8];
+    let mut around = SharedRoot::null();
+    for table in *b"ac" {
+        for n in 0..5 {
+            put(&w, &mut around, &row(table, n), b"row");
+        }
+    }
+    let rows = 500u16;
+    for (what, root) in [("rows around", &around), ("no tree", &SharedRoot::null())] {
+        for front in [true, false] {
+            let mut delta = Delta::new();
+            for n in 0..rows {
+                delta.put(&row(b'b', n), b"row").unwrap();
+            }
+            let mut memory = Walked::default();
+            let mut taken = 0;
+            loop {
+                let mut key = Vec::new();
+                let found = if front {
+                    w.get_greater_equal_through(root, &delta, b"b", 1, Some(&mut key), None, Some(&mut memory))
+                } else {
+                    w.get_max_through(root, &delta, b"b", Some(&mut key), None, Some(&mut memory))
+                }
+                .unwrap();
+                if !found {
+                    break;
+                }
+                let expected = if front { taken } else { rows - 1 - taken };
+                assert_eq!(key, row(b'b', expected), "{what}");
+                delta.erase(&key);
+                taken += 1;
+            }
+            assert_eq!(taken, rows, "{what}");
+            let stepped = memory.stepped_in_all();
+            assert!(
+                stepped <= 4 * u64::from(rows),
+                "{what}, from the {}: {stepped} removals stepped over for {rows} rows taken",
+                if front { "front" } else { "back" }
+            );
+        }
+    }
 }
 
 #[test]
@@ -211,7 +519,7 @@ fn large_opaque_value_foreign_roots_and_read_only_reopen() {
         );
         let mut key = Vec::new();
         assert_eq!(
-            message(w.get_greater_equal(&other, b"", Some(&mut key), None, None)),
+            message(w.get_greater_equal(&other, b"", 0, Some(&mut key), None, None)),
             "foreign storage root"
         );
         assert_eq!(message(w.get(&other, b"other")), "foreign storage root");
@@ -770,13 +1078,14 @@ fn an_exact_read_agrees_with_the_cursor_read_on_a_tree_of_many_pages() {
         let mut l = vec![leaves[0].clone()];
         let mut at = Vec::new();
         let found = s
-            .get_greater_equal(root, key, Some(&mut at), None, None)
+            .get_greater_equal(root, key, 0, Some(&mut at), None, None)
             .unwrap()
             && at == key;
         if found {
             s.get_greater_equal(
                 root,
                 key,
+                0,
                 Some(&mut at),
                 value.then_some(&mut v),
                 roots.then_some(&mut l),

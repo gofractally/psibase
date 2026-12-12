@@ -40,6 +40,7 @@ use adb::{
     AbortableTransaction, KvCursor, KvDatabase, KvEngine, KvReadSession, KvTransaction, KvTree,
     KvWriteSession, KvWriter, MergeableCursor,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -140,22 +141,23 @@ pub fn get<'a>(base: &'a Map, layers: &[&'a Changes], key: &[u8]) -> Option<&'a 
     base.get(key).map(Vec::as_slice)
 }
 
-/// The first entry from `from` on.
+/// The first entry from `from` on that is before `to`.
 fn forward<'a: 'k, 'k>(
     base: &'a Map,
     layers: &[&'a Changes],
     mut from: Bound<&'k [u8]>,
+    to: Bound<&'k [u8]>,
 ) -> Option<(&'a [u8], &'a [u8])> {
     loop {
         let mut best: Option<(&'a [u8], Option<&'a [u8]>)> = None;
         for layer in layers {
-            if let Some((k, v)) = layer.range::<[u8], _>((from, Bound::Unbounded)).next() {
+            if let Some((k, v)) = layer.range::<[u8], _>((from, to)).next() {
                 if best.is_none_or(|(b, _)| k.as_slice() < b) {
                     best = Some((k, v.as_deref()));
                 }
             }
         }
-        if let Some((k, v)) = base.range::<[u8], _>((from, Bound::Unbounded)).next() {
+        if let Some((k, v)) = base.range::<[u8], _>((from, to)).next() {
             if best.is_none_or(|(b, _)| k.as_slice() < b) {
                 best = Some((k, Some(v)));
             }
@@ -168,22 +170,23 @@ fn forward<'a: 'k, 'k>(
     }
 }
 
-/// The last entry up to `to`.
+/// The last entry before `to` that is at or after `from`.
 fn backward<'a: 'k, 'k>(
     base: &'a Map,
     layers: &[&'a Changes],
+    from: Bound<&'k [u8]>,
     mut to: Bound<&'k [u8]>,
 ) -> Option<(&'a [u8], &'a [u8])> {
     loop {
         let mut best: Option<(&'a [u8], Option<&'a [u8]>)> = None;
         for layer in layers {
-            if let Some((k, v)) = layer.range::<[u8], _>((Bound::Unbounded, to)).next_back() {
+            if let Some((k, v)) = layer.range::<[u8], _>((from, to)).next_back() {
                 if best.is_none_or(|(b, _)| k.as_slice() > b) {
                     best = Some((k, v.as_deref()));
                 }
             }
         }
-        if let Some((k, v)) = base.range::<[u8], _>((Bound::Unbounded, to)).next_back() {
+        if let Some((k, v)) = base.range::<[u8], _>((from, to)).next_back() {
             if best.is_none_or(|(b, _)| k.as_slice() > b) {
                 best = Some((k, Some(v)));
             }
@@ -195,15 +198,50 @@ fn backward<'a: 'k, 'k>(
     }
 }
 
-/// The three seeks of the node (`psitri_storage.rs`, `position`).
+/// The three seeks of the node (`psitri_storage.rs`, `position`). Each is
+/// the search of a range of keys, from one of its ends ([`Seek::range`]):
+/// nothing outside the range is looked at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Seek {
-    /// The first key `>= key`.
-    Lower,
-    /// The last key `< key`.
-    Less,
+    /// The first key `>= key` that agrees with `key` on this many bytes
+    /// (`kvGreaterEqual`'s `matchKeySize`; 0: the first key `>= key`).
+    Lower(usize),
+    /// The last key `< key` that agrees with `key` on this many bytes
+    /// (`kvLessThan`'s `matchKeySize`; 0: the last key `< key`).
+    Less(usize),
     /// The last key that starts with `key`.
     Max,
+}
+
+impl Seek {
+    /// From the top of its range, or from the bottom.
+    pub fn from_the_top(self) -> bool {
+        !matches!(self, Seek::Lower(_))
+    }
+    /// What a seek for `key` may find: the keys `k` with `lower <= k <
+    /// upper`, and an empty `upper` is no upper bound (the form of
+    /// `adb::MergeableCursor::first` and `last`). `None`: no key at all.
+    ///
+    /// | | lower | upper |
+    /// |---|---|---|
+    /// | `Lower(n)` | `key` | the end of the prefix `key[..n]` |
+    /// | `Less(n)` | `key[..n]` | `key` |
+    /// | `Max` | `key` | the end of the prefix `key` |
+    ///
+    /// The end of a prefix is [`crate::prefix_end`]: the least key greater
+    /// than every key that starts with it, and none (empty) for the empty
+    /// prefix and for one of 0xff bytes only. No key is less than the empty
+    /// key, and none agrees with `key` on more bytes than `key` has.
+    pub fn range(self, key: &[u8]) -> Option<(&[u8], Cow<'_, [u8]>)> {
+        match self {
+            Seek::Lower(n) => Some((key, Cow::Owned(crate::prefix_end(key.get(..n)?)))),
+            Seek::Less(n) => {
+                let lower = key.get(..n)?;
+                (lower < key).then_some((lower, Cow::Borrowed(key)))
+            }
+            Seek::Max => Some((key, Cow::Owned(crate::prefix_end(key)))),
+        }
+    }
 }
 
 /// A seek in `base` seen through `layers` (the first layer is the newest).
@@ -213,14 +251,13 @@ pub fn seek<'a>(
     key: &[u8],
     kind: Seek,
 ) -> Option<(&'a [u8], &'a [u8])> {
-    match kind {
-        Seek::Lower => forward(base, layers, Bound::Included(key)),
-        Seek::Less => backward(base, layers, Bound::Excluded(key)),
-        Seek::Max => {
-            let end = crate::prefix_end(key);
-            let to = if end.is_empty() { Bound::Unbounded } else { Bound::Excluded(end.as_slice()) };
-            backward(base, layers, to).filter(|(k, _)| k.starts_with(key))
-        }
+    let (lower, upper) = kind.range(key)?;
+    let from = Bound::Included(lower);
+    let to = if upper.is_empty() { Bound::Unbounded } else { Bound::Excluded(&upper[..]) };
+    if kind.from_the_top() {
+        backward(base, layers, from, to)
+    } else {
+        forward(base, layers, from, to)
     }
 }
 
@@ -539,9 +576,9 @@ impl<'t> MemCursor<'t> {
             None => &[],
         };
         let found = if forwards {
-            forward(&self.base, layers, bound)
+            forward(&self.base, layers, bound, Bound::Unbounded)
         } else {
-            backward(&self.base, layers, bound)
+            backward(&self.base, layers, Bound::Unbounded, bound)
         }
         .map(|(k, _)| k.to_vec());
         match found {

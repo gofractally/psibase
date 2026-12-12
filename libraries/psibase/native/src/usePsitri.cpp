@@ -1,8 +1,10 @@
 #include <thread>
 #include <condition_variable>
 #include <atomic>
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <system_error>
 #include <utility>
 #include <psibase/db.hpp>
@@ -609,7 +611,7 @@ namespace psibase
       const std::size_t partKeySize = std::tuple_size<layout::BlockPartKey>();
       auto next = [&](Checksum256& id)
       {
-         if (!writer.get_greater_equal(proposed, key, &found, nullptr, nullptr))
+         if (!writer.get_greater_equal(proposed, key, 0, &found, nullptr, nullptr))
             return false;
          if (found.size() != partKeySize || static_cast<std::uint8_t>(found[0]) != layout::blockTag)
             return false;
@@ -766,7 +768,7 @@ namespace psibase
       const std::size_t skip  = key.size() - prefix.size();
       const auto        start = key;
       std::vector<char> value;
-      while (reader.get_greater_equal(root, key, &key, &value))
+      while (reader.get_greater_equal(root, key, 0, &key, &value))
       {
          if (key.size() < start.size() || !std::equal(start.begin(), start.end(), key.begin()))
             break;
@@ -784,7 +786,7 @@ namespace psibase
       const int         prefix = independentPrefix(db);
       std::vector<char> scratch, found, value;
       auto              first = placed(scratch, prefix, key);
-      if (!reader.get_greater_equal(root, first, &found, &value))
+      if (!reader.get_greater_equal(root, first, 0, &found, &value))
          return {};
       if (prefix != noPrefix)
       {
@@ -1048,6 +1050,26 @@ namespace psibase
          if (keyBuffer.empty() || static_cast<unsigned char>(keyBuffer[0]) != p)
             return {};
          return {{std::span<const char>{keyBuffer}.subspan(1), {valueBuffer}}};
+      }
+
+      // The row a seek of `db` found, which agrees with `key` on its first
+      // `matchKeySize` bytes. The search was given that many (and the
+      // database's byte) and looked at no key that does not agree on them
+      // (storage, rangeOf): a row it found passes this test, which is kept as
+      // the statement of what the caller is promised.
+      static std::optional<Database::KVResult> matched(std::optional<Database::KVResult> result,
+                                                       std::span<const char>             key,
+                                                       std::size_t matchKeySize)
+      {
+         if (!result)
+            return {};
+         const bool agrees =
+             key.size() >= matchKeySize && result->key.size() >= matchKeySize &&
+             (!matchKeySize || !std::memcmp(result->key.data(), key.data(), matchKeySize));
+         assert(agrees && "a search found a row outside its range");
+         if (!agrees)
+            return {};
+         return result;
       }
 
       auto db(auto& revision, DbId db) -> decltype((revision.roots[0]))
@@ -1361,7 +1383,7 @@ namespace psibase
             return;
          const auto&       source = from->roots[objectiveTree];
          std::vector<char> k{static_cast<char>(from->nativePrefix)}, v;
-         while (writeSession->get_greater_equal(source, k, &k, &v) &&
+         while (writeSession->get_greater_equal(source, k, 0, &k, &v) &&
                 static_cast<std::uint8_t>(k[0]) == from->nativePrefix)
          {
             k[0] = static_cast<char>(part);
@@ -1934,24 +1956,27 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
+             // A match longer than the key finds nothing (and the sum below
+             // is then one that cannot wrap)
+             if (matchKeySize > key.size())
+                return {};
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
+             // (under a prefix the row must be the database's: its byte is
+             // one more that has to agree)
+             const auto match = matchKeySize + (k.size() - key.size());
              if (!impl->stored(
                      [&]
                      {
                         return pending ? session.get_greater_equal(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    match, &impl->keyBuffer, &impl->valueBuffer,
                                                     impl->walkedFor(db))
-                                       : session.get_greater_equal(impl->db(revision, db), k,
+                                       : session.get_greater_equal(impl->db(revision, db), k, match,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
                      }))
                 return {};
-             auto result = impl->found(revision, db);
-             if (result && (result->key.size() < matchKeySize ||
-                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
-                return {};
-             return result;
+             return impl->matched(impl->found(revision, db), key, matchKeySize);
           });
    }  // Database::kvGreaterEqualRaw
 
@@ -1962,24 +1987,23 @@ namespace psibase
       return impl->read(
           [&](auto& session, auto& revision) -> std::optional<Database::KVResult>
           {
+             if (matchKeySize > key.size())
+                return {};
              const auto* pending = impl->pendingFor(db);
              const auto  k       = impl->key(revision, db, key);
+             const auto  match   = matchKeySize + (k.size() - key.size());
              if (!impl->stored(
                      [&]
                      {
                         return pending ? session.get_less_than(impl->db(revision, db), *pending, k,
-                                                    &impl->keyBuffer, &impl->valueBuffer,
+                                                    match, &impl->keyBuffer, &impl->valueBuffer,
                                                     impl->walkedFor(db))
-                                       : session.get_less_than(impl->db(revision, db), k,
+                                       : session.get_less_than(impl->db(revision, db), k, match,
                                                     &impl->keyBuffer, &impl->valueBuffer,
                                                     nullptr);
                      }))
                 return {};
-             auto result = impl->found(revision, db);
-             if (result && (result->key.size() < matchKeySize ||
-                            (matchKeySize && memcmp(result->key.data(), key.data(), matchKeySize))))
-                return {};
-             return result;
+             return impl->matched(impl->found(revision, db), key, matchKeySize);
           });
    }  // Database::kvLessThanRaw
 
@@ -2001,7 +2025,7 @@ namespace psibase
                                                          nullptr);
                      }))
                 return {};
-             return impl->found(revision, db);
+             return impl->matched(impl->found(revision, db), key, key.size());
           });
    }  // Database::kvMaxRaw
 

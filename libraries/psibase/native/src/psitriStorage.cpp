@@ -603,12 +603,54 @@ namespace psibase::storage
       return result;
    }
 
-   enum class Seek
+   // The three seeks of the node. Each is the search of a range of keys,
+   // from one of its ends: nothing outside the range is looked at.
+   struct Seek
    {
-      lower,
-      less,
-      max
+      enum Kind
+      {
+         lower,  // the first key >= key that agrees with key on `match` bytes
+         less,   // the last key < key that agrees with key on `match` bytes
+         max     // the last key that starts with key
+      };
+      Kind        kind;
+      std::size_t match = 0;
+      // From the top of its range, or from the bottom
+      bool fromTheTop() const { return kind != lower; }
    };
+   // What a seek for `key` may find: the keys k with lower <= k < upper, and
+   // an empty `upper` is no upper bound (the form of the cursors' first and
+   // last). False: no key at all.
+   //
+   //            lower            upper
+   //   lower    key              the end of the prefix key[0, match)
+   //   less     key[0, match)    key
+   //   max      key              the end of the prefix key
+   //
+   // The end of a prefix is prefixEnd: the least key greater than every key
+   // that starts with it, and none (empty) for the empty prefix and for one
+   // of 0xff bytes only. No key is less than the empty key, and none agrees
+   // with `key` on more bytes than `key` has. (`end`: what `upper` is a view
+   // of where it is not one of `key`.)
+   bool rangeOf(Seek              seek,
+                std::string_view  key,
+                std::string_view& lower,
+                std::string_view& upper,
+                std::string&      end)
+   {
+      if (seek.kind != Seek::max && seek.match > key.size())
+         return false;
+      if (seek.kind == Seek::less)
+      {
+         lower = key.substr(0, seek.match);
+         upper = key;
+         return lower < key;
+      }
+      lower = key;
+      end   = prefixEnd(seek.kind == Seek::max ? key : key.substr(0, seek.match));
+      upper = end;
+      return true;
+   }
    bool seek(const shared_root&        source,
              std::span<const char>     key,
              Seek                      kind,
@@ -618,24 +660,21 @@ namespace psibase::storage
    {
       if (!source)
          return false;
+      std::string_view lower, upper;
+      std::string      end;
+      if (!rangeOf(kind, bytes(key), lower, upper, end))
+      {
+         // No key to find and nothing searched: still a storage call that
+         // the caller's budget has to be able to stop.
+         accounting::check();
+         return false;
+      }
       return reading(
           source,
           [&](Engine::read_session& session)
           {
-             auto c     = session.borrow_cursor(source->tree);
-             bool found = false;
-             if (kind == Seek::lower)
-                found = c.lower_bound(bytes(key));
-             else if (kind == Seek::less)
-                found = c.lower_bound(bytes(key)) ? c.prev() : c.seek_last();
-             else
-             {
-                const auto end = prefixEnd(bytes(key));
-                found =
-                    end.empty() ? c.seek_last() : (c.lower_bound(end) ? c.prev() : c.seek_last());
-                found = found && c.key().starts_with(bytes(key));
-             }
-             if (!found)
+             auto c = session.borrow_cursor(source->tree);
+             if (!(kind.fromTheTop() ? c.last(lower, upper) : c.first(lower, upper)))
                 return false;
              // Copy after seeking: old callers commonly alias input key/outKey.
              if (outKey)
@@ -646,23 +685,25 @@ namespace psibase::storage
    }
    bool read_session::get_greater_equal(const shared_root&        r,
                                         std::span<const char>     k,
+                                        std::size_t               m,
                                         std::vector<char>*        o,
                                         std::vector<char>*        v,
                                         std::vector<shared_root>* s)
    {
       if (r && r->state != view->state)
          throw std::runtime_error("foreign storage root");
-      return seek(r, k, Seek::lower, o, v, s);
+      return seek(r, k, Seek{Seek::lower, m}, o, v, s);
    }
    bool read_session::get_less_than(const shared_root&        r,
                                     std::span<const char>     k,
+                                    std::size_t               m,
                                     std::vector<char>*        o,
                                     std::vector<char>*        v,
                                     std::vector<shared_root>* s)
    {
       if (r && r->state != view->state)
          throw std::runtime_error("foreign storage root");
-      return seek(r, k, Seek::less, o, v, s);
+      return seek(r, k, Seek{Seek::less, m}, o, v, s);
    }
    bool read_session::get_max(const shared_root&        r,
                               std::span<const char>     k,
@@ -672,7 +713,7 @@ namespace psibase::storage
    {
       if (r && r->state != view->state)
          throw std::runtime_error("foreign storage root");
-      return seek(r, k, Seek::max, o, v, s);
+      return seek(r, k, Seek{Seek::max}, o, v, s);
    }
    bool read_session::is_empty(const shared_root&    r,
                                std::span<const char> lower,
@@ -773,17 +814,39 @@ namespace psibase::storage
       if (made.from.size() > longest || made.to.size() > longest)
          return;
       made.changed = made.used = ++clock;
-      // Whatever begins inside the new stretch is part of it now. (It cannot
-      // reach past the new one's end. That end is a row; or the end of the
-      // stretch the new one was made from; or the bound a search from the top
-      // was asked for when no stretch reached that bound, and one that begins
-      // below a bound and reaches past it is one that reaches it.)
+      // Whatever the new stretch overlaps is part of it now, and where one of
+      // those reaches further than the new one, at either end, so does the
+      // new one. (An end may be the bound of a search, and a stretch may begin
+      // on one side of a bound and end on the other.) What only touches it,
+      // ending where it begins or beginning where it ends, stays apart:
+      // forward() and backward() go from one to the next.
+      //
+      // The one before, when it reaches into the new one:
       auto first = std::lower_bound(stretches.begin(), stretches.end(), made.from,
                                     [](const stretch& s, const std::string& key)
                                     { return s.from < key; });
-      auto last  = first;
+      if (first != stretches.begin())
+      {
+         const auto before = std::prev(first);
+         if (before->to_end || before->to > made.from)
+         {
+            first     = before;
+            made.from = before->from;
+         }
+      }
+      // And every one that begins before the new one ends, as that end moves:
+      auto last = first;
       while (last != stretches.end() && (made.to_end || last->from < made.to))
+      {
+         if (last->to_end)
+         {
+            made.to_end = true;
+            made.to.clear();
+         }
+         else if (!made.to_end && last->to > made.to)
+            made.to = last->to;
          ++last;
+      }
       first = stretches.erase(first, last);
       stretches.insert(first, std::move(made));
       if (stretches.size() > capacity)
@@ -842,7 +905,9 @@ namespace psibase::storage
       }
       return moved;
    }
-   void walked::forward_found(std::string_view asked, const std::string_view* found)
+   void walked::forward_found(std::string_view        asked,
+                              std::string_view        upper,
+                              const std::string_view* found)
    {
       stretch made;
       made.from = asked;
@@ -852,7 +917,11 @@ namespace psibase::storage
                                  { return key < s.from; });
       if (it != stretches.begin() && ((--it)->to_end || asked < it->to))
       {
-         if (found && !it->to_end && it->to == *found)
+         // It says as much already: it ends at the row found, or reaches the
+         // bound nothing was found below
+         const bool said = found ? !it->to_end && it->to == *found
+                                 : it->to_end || (!upper.empty() && it->to >= upper);
+         if (said)
          {
             it->used = ++clock;  // as it was
             return;
@@ -861,8 +930,10 @@ namespace psibase::storage
       }
       if (found)
          made.to = *found;
-      else
+      else if (upper.empty())
          made.to_end = true;
+      else
+         made.to = upper;
       if (!made.to_end && made.to <= made.from)
          return;  // found where it was asked for
       insert(std::move(made));
@@ -899,11 +970,12 @@ namespace psibase::storage
       }
       return moved;
    }
-   void walked::backward_found(const std::string_view* asked, const std::string_view* found)
+   void walked::backward_found(const std::string_view* asked,
+                               std::string_view        lower,
+                               const std::string_view* found)
    {
       stretch made;
-      if (found)
-         made.from = keyAfter(*found);
+      made.from = found ? keyAfter(*found) : std::string(lower);
       // The stretch the bound asked for is in is the end of this one
       auto it = stretches.end();
       if (!asked)
@@ -920,7 +992,9 @@ namespace psibase::storage
       }
       if (it != stretches.end())
       {
-         if (it->from == made.from)
+         // It says as much already: it begins after the row found, or at or
+         // before the bound nothing was found above
+         if (it->from <= made.from)
          {
             it->used = ++clock;  // as it was
             return;
@@ -933,7 +1007,7 @@ namespace psibase::storage
       else
          made.to_end = true;
       if (!made.to_end && made.to <= made.from)
-         return;  // found right below the bound
+         return;  // found right below the bound, or a range of no keys
       insert(std::move(made));
    }
 
@@ -946,6 +1020,8 @@ namespace psibase::storage
          bool             lower_bound(std::string_view) { return false; }
          bool             upper_bound(std::string_view) { return false; }
          bool             seek_last() { return false; }
+         bool             first(std::string_view, std::string_view) { return false; }
+         bool             last(std::string_view, std::string_view) { return false; }
          bool             next() { return false; }
          bool             prev() { return false; }
          bool             is_end() const { return true; }
@@ -973,7 +1049,7 @@ namespace psibase::storage
             return {};
          }
       };
-      static_assert(adb::mergeable_cursor<EmptyCursor>);
+      static_assert(adb::ranged_cursor<EmptyCursor>);
 
       // The tree's cursor as the merged cursor is given it, counting how often
       // the merged cursor turns to it. A search that steps over removals turns
@@ -989,7 +1065,12 @@ namespace psibase::storage
          bool           lower_bound(std::string_view key) { return c.lower_bound(key); }
          bool           upper_bound(std::string_view key) { return c.upper_bound(key); }
          bool           seek_last() { return c.seek_last(); }
-         bool           next()
+         bool           first(std::string_view lower, std::string_view upper)
+         {
+            return c.first(lower, upper);
+         }
+         bool last(std::string_view lower, std::string_view upper) { return c.last(lower, upper); }
+         bool next()
          {
             ++*turns;
             return c.next();
@@ -1028,34 +1109,29 @@ namespace psibase::storage
             return c.template get<T>(key);
          }
       };
-      static_assert(adb::mergeable_cursor<CountedCursor>);
+      static_assert(adb::ranged_cursor<CountedCursor>);
       static_assert(walked::longest == psitri::max_key_size + 1);
 
-      // The last key before `bound`, searched for from the top: upper_bound
-      // is the last key at or before its argument, so one step back when
-      // that is the bound itself.
+      // The same seeks on a tree seen through changes, with what earlier ones
+      // remembered. The search itself is the tree's: the range of keys the
+      // seek may find (rangeOf), from one of its ends. The merged cursor looks
+      // at nothing outside the range, so the removals of whatever lies before
+      // and after it (another table's rows, another service's) cost the
+      // search nothing.
       //
-      // Not lower_bound and a step back, as the search of a tree alone has
-      // it. The merged cursor steps over every removal that lies in its way,
-      // and its lower_bound goes forwards from the bound: over the removals
-      // at the start of whatever follows the keys that were asked for
-      // (another table's rows, another service's), and prev() after a
-      // forward move is a new search backwards from the key found, over the
-      // same removals once more. A search from the top has no business
-      // above its bound.
-      template <class Base>
-      bool seekBelow(psitri::merged_cursor<Base>& c, std::string_view bound)
-      {
-         if (!c.upper_bound(bound))
-            return false;
-         return c.key() != bound || c.prev();
-      }
-
       // `memory`: what earlier searches of this tree through these changes
       // found empty (walked). A search that starts in such a stretch starts
-      // where the stretch ends, and one that went far (`turns`, how often the
-      // merged cursor turned to the tree) or started from a stretch leaves
-      // what it went through.
+      // where the stretch ends, and one that went far or started from a
+      // stretch leaves what it went through: the part of its range it found
+      // empty, and nothing outside the range.
+      //
+      // A search went far when the merged cursor turned to the tree often
+      // (`turns`), or stepped over many removals of the changes
+      // (merged_cursor::skipped): walked::remember_after of either. The
+      // second is what the first does not see: removals of rows the tree
+      // never had (put and removed in the same block), which the search steps
+      // over in the changes alone when the tree has no row left in its range
+      // to compare them with.
       template <class Base>
       bool seekMerged(psitri::merged_cursor<Base> c,
                       std::span<const char>       key,
@@ -1065,60 +1141,66 @@ namespace psibase::storage
                       walked*                     memory = nullptr,
                       const std::uint32_t*        turns  = nullptr)
       {
+         std::string_view lower, upper;
+         std::string      end;
+         if (!rangeOf(kind, bytes(key), lower, upper, end))
+            return false;
          const bool remembered = memory && !memory->empty();
-         auto       far        = [&]
-         { return memory && turns && *turns >= memory->remember_after; };
+         // (`skipped`: read right after the search, before the cursor is
+         // asked for anything else)
+         auto far = [&](std::uint32_t skipped)
+         {
+            memory->stepped(skipped);
+            return skipped >= memory->remember_after ||
+                   (turns && *turns >= memory->remember_after);
+         };
          bool found = false;
-         if (kind == Seek::lower)
+         if (!kind.fromTheTop())
          {
             std::string start;
             bool        moved = false, nothing = false;
             if (remembered)
             {
-               start = bytes(key);
+               start = lower;
                moved = memory->forward(start, nothing);
             }
             if (nothing)
                return false;
-            found = c.lower_bound(moved ? std::string_view{start} : bytes(key));
-            if (moved || far())
+            // (from the end of a stretch that reaches the upper bound:
+            // nothing, without a search)
+            found              = c.first(moved ? std::string_view{start} : lower, upper);
+            const auto skipped = c.skipped();
+            if (memory && (far(skipped) || moved))
             {
                const auto at = c.key();
-               memory->forward_found(bytes(key), found ? &at : nullptr);
+               memory->forward_found(lower, upper, found ? &at : nullptr);
             }
          }
          else
          {
-            // The last key before a bound: the key itself, or the end of the
-            // prefix. A prefix of 0xff bytes only has no end: the last key.
-            std::string      end;
-            std::string_view bound   = bytes(key);
-            bool             bounded = true;
-            if (kind == Seek::max)
-            {
-               end     = prefixEnd(bytes(key));
-               bound   = end;
-               bounded = !end.empty();
-            }
-            // Where a stretch the bound is in says to go on below
+            // Where a stretch the upper bound is in says to go on below
+            const bool  bounded = !upper.empty();
             std::string below;
             bool        moved = false, belowBounded = bounded;
             if (remembered)
             {
-               below = bound;
+               below = upper;
                moved = memory->backward(below, belowBounded);
             }
-            if (moved)
-               found = seekBelow(c, below);
-            else
-               found = bounded ? seekBelow(c, bound) : c.seek_last();
-            if (moved || far())
+            // A stretch that begins at or before the lower bound: nothing,
+            // without a search. (And an empty `below` is "no key", which the
+            // cursor would take for "no bound".)
+            std::uint32_t skipped = 0;
+            if (!(moved && below <= lower))
+            {
+               found   = c.last(lower, moved ? std::string_view{below} : upper);
+               skipped = c.skipped();
+            }
+            if (memory && (far(skipped) || moved))
             {
                const auto at = c.key();
-               memory->backward_found(bounded ? &bound : nullptr, found ? &at : nullptr);
+               memory->backward_found(bounded ? &upper : nullptr, lower, found ? &at : nullptr);
             }
-            if (kind == Seek::max)
-               found = found && c.key().starts_with(bytes(key));
          }
          if (!found)
             return false;
@@ -1194,20 +1276,24 @@ namespace psibase::storage
    bool read_session::get_greater_equal(const shared_root&    r,
                                         const delta&          d,
                                         std::span<const char> k,
+                                        std::size_t           m,
                                         std::vector<char>*    o,
                                         std::vector<char>*    v,
                                         walked*               w)
    {
-      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek::lower, o, v, w);
+      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek{Seek::lower, m}, o, v,
+                  w);
    }
    bool read_session::get_less_than(const shared_root&    r,
                                     const delta&          d,
                                     std::span<const char> k,
+                                    std::size_t           m,
                                     std::vector<char>*    o,
                                     std::vector<char>*    v,
                                     walked*               w)
    {
-      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek::less, o, v, w);
+      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek{Seek::less, m}, o, v,
+                  w);
    }
    bool read_session::get_max(const shared_root&    r,
                               const delta&          d,
@@ -1216,7 +1302,7 @@ namespace psibase::storage
                               std::vector<char>*    v,
                               walked*               w)
    {
-      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek::max, o, v, w);
+      return seek(*view, r, d, d.self ? &*d.self->store : nullptr, k, Seek{Seek::max}, o, v, w);
    }
 
    write_session::write_session(std::shared_ptr<database_view> v) : read_session(std::move(v)) {}

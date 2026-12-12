@@ -1480,7 +1480,7 @@ impl SharedDatabase {
         // whose state is stored has the objective part.
         let mut key = layout::BLOCKS_BEGIN.to_vec();
         let (mut found, mut ids) = (Vec::new(), Vec::new());
-        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+        while writer.get_greater_equal(&top_root, &key, 0, Some(&mut found), None, None)? {
             if found.len() != 2 + layout::ID_LEN || found[0] != layout::BLOCK_TAG {
                 break;
             }
@@ -1502,7 +1502,7 @@ impl SharedDatabase {
         self.imp.owns(writer)?;
         let top_root = writer.get_top_root()?;
         let (mut key, mut found, mut out) = (Vec::new(), Vec::new(), Vec::new());
-        while writer.get_greater_equal(&top_root, &key, Some(&mut found), None, None)? {
+        while writer.get_greater_equal(&top_root, &key, 0, Some(&mut found), None, None)? {
             let value = match writer.get_tree(&top_root, &found) {
                 Ok(Some(_)) => None,
                 _ => writer.get(&top_root, &found)?,
@@ -1551,7 +1551,7 @@ impl SharedDatabase {
 
             // Remove everything with a blockNum <= irreversible's, except
             // irreversible and saved snapshots.
-            while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
+            while writer.get_greater_equal(&*proposed, &key, 0, Some(&mut found), None, None)? {
                 key.clone_from(&found);
                 if !entry_key(&key) || key[1..5] > irreversible[..4] {
                     break;
@@ -1576,7 +1576,7 @@ impl SharedDatabase {
                 // Remove everything with a blockNum > irreversible's which builds
                 // on a block no longer present.
                 let sk = placed(DbId::Native as u32 as u8, &psio::to_key(&status_key()));
-                while writer.get_greater_equal(&*proposed, &key, Some(&mut found), None, None)? {
+                while writer.get_greater_equal(&*proposed, &key, 0, Some(&mut found), None, None)? {
                     key.clone_from(&found);
                     if !entry_key(&key) {
                         break;
@@ -1689,7 +1689,7 @@ impl SharedDatabase {
         let root = self.get_native_subjective();
         let prefix = persistent_prefix(db);
         let (mut found, mut value) = (Vec::new(), Vec::new());
-        if reader.get_greater_equal(&root, &placed(prefix, key), Some(&mut found), Some(&mut value), None)?
+        if reader.get_greater_equal(&root, &placed(prefix, key), 0, Some(&mut found), Some(&mut value), None)?
             && found.first() == Some(&prefix)
         {
             found.remove(0);
@@ -1797,7 +1797,7 @@ impl SharedDatabase {
             loop {
                 accounting::check()?;
                 let row = self.memory_published(db, |base, layers| {
-                    memory::seek(base, layers, &key, Seek::Lower).map(|(k, v)| (k.to_vec(), v.to_vec()))
+                    memory::seek(base, layers, &key, Seek::Lower(0)).map(|(k, v)| (k.to_vec(), v.to_vec()))
                 });
                 let Some((found, value)) = row else { break };
                 if !found.starts_with(prefix) {
@@ -1813,7 +1813,7 @@ impl SharedDatabase {
         let prefix = &placed(persistent_prefix(db), prefix)[..];
         let mut key = prefix.to_vec();
         let (mut found, mut value) = (Vec::new(), Vec::new());
-        while reader.get_greater_equal(&root, &key, Some(&mut found), Some(&mut value), None)? {
+        while reader.get_greater_equal(&root, &key, 0, Some(&mut found), Some(&mut value), None)? {
             if !found.starts_with(prefix) {
                 break;
             }
@@ -2595,9 +2595,9 @@ impl DatabaseImpl {
             loop {
                 let found = match pending {
                     Some(pending) => {
-                        session.get_greater_equal_through(tree, pending, &key, Some(&mut k), Some(&mut v), None)?
+                        session.get_greater_equal_through(tree, pending, &key, 0, Some(&mut k), Some(&mut v), None)?
                     }
-                    None => session.get_greater_equal(tree, &key, Some(&mut k), Some(&mut v), None)?,
+                    None => session.get_greater_equal(tree, &key, 0, Some(&mut k), Some(&mut v), None)?,
                 };
                 if !found || k.first() != Some(&prefix) {
                     return Ok(rows);
@@ -3609,7 +3609,7 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         if is_memory(db) {
-            let found = imp.memory_seek(db, key, Seek::Lower)?;
+            let found = imp.memory_seek(db, key, Seek::Lower(match_key_size))?;
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
@@ -3617,22 +3617,21 @@ impl Database {
         let (mut k, mut v) = (Vec::new(), Vec::new());
         // (under a prefix the row must be the database's: its byte is one
         // more that has to agree)
+        let match_size = match_key_size + usize::from(prefix.is_some());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
                 Some(pending) => session.get_greater_equal_through(
                     &root,
                     pending,
                     key,
+                    match_size,
                     Some(&mut k),
                     Some(&mut v),
                     imp.walked_for(db).as_deref_mut(),
                 )?,
-                None => session.get_greater_equal(&root, key, Some(&mut k), Some(&mut v), None)?,
+                None => session.get_greater_equal(&root, key, match_size, Some(&mut k), Some(&mut v), None)?,
             };
-            Ok(unplaced(
-                prefix,
-                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
-            ))
+            Ok(unplaced(prefix, matched(found, k, v, key, match_size)))
         })
     }
 
@@ -3649,28 +3648,27 @@ impl Database {
         let imp = self.imp.borrow();
         let (session, revision) = imp.reading()?;
         if is_memory(db) {
-            let found = imp.memory_seek(db, key, Seek::Less)?;
+            let found = imp.memory_seek(db, key, Seek::Less(match_key_size))?;
             return Ok(found.and_then(|r| matched(true, r.key, r.value, key, match_key_size)));
         }
         let root = imp.db_root(revision, db);
         let prefix = DatabaseImpl::db_prefix(revision, db);
         let (mut k, mut v) = (Vec::new(), Vec::new());
+        let match_size = match_key_size + usize::from(prefix.is_some());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
                 Some(pending) => session.get_less_than_through(
                     &root,
                     pending,
                     key,
+                    match_size,
                     Some(&mut k),
                     Some(&mut v),
                     imp.walked_for(db).as_deref_mut(),
                 )?,
-                None => session.get_less_than(&root, key, Some(&mut k), Some(&mut v), None)?,
+                None => session.get_less_than(&root, key, match_size, Some(&mut k), Some(&mut v), None)?,
             };
-            Ok(unplaced(
-                prefix,
-                matched(found, k, v, key, match_key_size + usize::from(prefix.is_some())),
-            ))
+            Ok(unplaced(prefix, matched(found, k, v, key, match_size)))
         })
     }
 
@@ -3812,11 +3810,16 @@ fn matched(
 ) -> Option<KvResult> {
     // (the caller has checked `match_key_size <= key.len()`: C++ kvGreaterEqual,
     // "matchKeySize is larger than key"; a larger one matches nothing here)
-    if !found
-        || k.len() < match_key_size
-        || key.len() < match_key_size
-        || k[..match_key_size] != key[..match_key_size]
-    {
+    //
+    // The search was given `match_key_size` and looked at no key that does
+    // not agree with `key` on that many bytes (`psinode_storage::memory::
+    // Seek::range`): a row it found passes this test, which is kept as the
+    // statement of what the caller is promised.
+    let agrees = k.len() >= match_key_size
+        && key.len() >= match_key_size
+        && k[..match_key_size] == key[..match_key_size];
+    debug_assert!(!found || agrees, "a search found a row outside its range");
+    if !found || !agrees {
         return None;
     }
     Some(KvResult { key: k, value: v })
