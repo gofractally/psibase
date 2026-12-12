@@ -21,8 +21,13 @@ namespace UserService
          static constexpr auto service = psibase::AccountNumber("trade");
          /// The activity of `account` in `market`, with a trade or without
          void request(std::uint64_t gas, std::uint64_t account, std::uint32_t market, bool trade);
+         /// Nothing at all, with arguments of the same size: what an
+         /// action costs before it does anything
+         void idle(std::uint64_t gas, std::uint64_t account, std::uint32_t market, bool trade);
       };
-      PSIO_REFLECT(TradeProbe, method(request, gas, account, market, trade))
+      PSIO_REFLECT(TradeProbe,
+                   method(request, gas, account, market, trade),
+                   method(idle, gas, account, market, trade))
       PSIBASE_REFLECT_TABLES(TradeProbe)
    }  // namespace TradeNs
 }  // namespace UserService

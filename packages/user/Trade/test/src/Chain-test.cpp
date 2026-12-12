@@ -2127,6 +2127,25 @@ TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
       }
       return Times::at(ns, 50);
    };
+   // On the chain's thread: the same action with the request and without
+   {
+      Times nothing, plain, traded;
+      for (int i = 0; i < 300; ++i)
+      {
+         ++market;
+         nothing.add(f.t.pushTransaction(f.t.makeTransaction(
+             {transactor<TradeProbe>{f.alice, Trade::service}.idle(Index::gas, f.alice.value, market, false)})));
+         plain.add(f.t.pushTransaction(
+             f.t.makeTransaction({ask_(f, Trade::service, Index::gas, f.alice, market, false)})));
+         traded.add(f.t.pushTransaction(
+             f.t.makeTransaction({ask_(f, Trade::service, Index::gasWithTrade, f.alice, market, true)})));
+      }
+      std::printf("ibench on the chain's thread: an action that does nothing %lld ns, one that makes a request "
+                  "%lld ns, one with a trade %lld ns (99%%: %lld, %lld, %lld)\n",
+                  Times::at(nothing.mine, 50), Times::at(plain.mine, 50), Times::at(traded.mine, 50),
+                  Times::at(nothing.mine, 99), Times::at(plain.mine, 99), Times::at(traded.mine, 99));
+      f.t.finishBlock();
+   }
    for (int round = 0; round < 3; ++round)
    {
       const long long one = finish(1, false), many = finish(21, false);

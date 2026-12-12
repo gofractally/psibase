@@ -17,4 +17,6 @@ void TradeProbe::request(std::uint64_t gas, std::uint64_t account, std::uint32_t
                             static_cast<std::uint32_t>(end - value), 0);
 }
 
+void TradeProbe::idle(std::uint64_t, std::uint64_t, std::uint32_t, bool) {}
+
 PSIBASE_DISPATCH(UserService::TradeNs::TradeProbe)
