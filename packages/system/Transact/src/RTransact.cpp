@@ -61,8 +61,11 @@ namespace
 
    constexpr std::string_view supersededWords =
        "A later transaction of this account was applied; sign it again.";
+   // (The chain keeps nothing of a sequenced transaction itself: with the
+   // same sequence used and no record of the application here, it cannot
+   // be told from another transaction that took the sequence.)
    constexpr std::string_view sameSequenceWords =
-       "Another transaction of this account with the same sequence was applied; sign it again.";
+       "This transaction, or another of its account with the same sequence, was applied.";
 
    bool isSequenced(psio::pssz_view<Transaction> trx)
    {
@@ -78,10 +81,12 @@ namespace
       return carried.time_since_epoch().count();
    }
 
-   // The last sequence the account used; 0 if none, or no such account
+   // The last sequence the account used; 0 if none, or no such account.
+   // (A call of the accounts service: this service may not read another
+   // service's rows.)
    std::uint32_t lastSequence(AccountNumber account)
    {
-      auto row = Accounts::Tables{Accounts::service, KvMode::read}.open<AccountTable>().get(account);
+      auto row = to<Accounts>().getAccount(account);
       return row ? row->txSequence : 0;
    }
 
@@ -146,9 +151,11 @@ namespace
    }
 
    // A SEQUENCED TRANSACTION WHOSE SEQUENCE IS USED UP IS REFUSED AT ONCE,
-   // before anything is run or kept for it, with what its signer does
-   // next. Unless this node has the record of its own application: then it
-   // goes on as a second push of an applied transaction does.
+   // before anything is run or kept for it. Unless this node has the
+   // record of its own application: then it goes on as a second push of
+   // an applied transaction does. (Without that record the node cannot
+   // say which it was, this transaction or a later one: the words say
+   // both, and the account's `applied` events say which.)
    void refuseSuperseded(const Checksum256& id, psio::pssz_view<Transaction> trx)
    {
       if (!isSequenced(trx) || trx.actions().size() == 0)
@@ -160,7 +167,7 @@ namespace
          return;
       if (RTransact::WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id))
          return;
-      abortMessage(txSequenceUsed(sender, sequence, last) + "; sign it again");
+      abortMessage(txSequenceUsed(sender, sequence, last));
    }
 
    bool validateTransaction(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
@@ -276,6 +283,10 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
                   break;
                if (first.sequence > item.sequence)
                {
+                  // (Both rows out before either goes back: a place in
+                  // the order is one row's.)
+                  table.remove(first);
+                  table.remove(item);
                   std::swap(first.sequence, item.sequence);
                   table.put(first);
                   table.put(item);
@@ -1406,7 +1417,6 @@ namespace
    void answerSuperseded()
    {
       auto pending  = RTransact::Session{}.open<PendingTransactionTable>();
-      auto accounts = Accounts::Tables{Accounts::service, KvMode::read}.open<AccountTable>();
       auto success  = RTransact::WriteOnly{}.open<TxSuccessTable>();
       auto clients  = RTransact{}.open<TraceClientTable>();
       // Reading only, so no section: each id is looked up again below.
@@ -1424,9 +1434,10 @@ namespace
          auto item = *iter;
          if (item.sender != sender)
          {
-            sender       = item.sender;
-            auto account = accounts.get(sender);
-            last         = account ? account->txSequence : 0;
+            // One call of the accounts service for each sender that has
+            // sequenced transactions pending here
+            sender = item.sender;
+            last   = lastSequence(sender);
          }
          if (item.txSequence <= last && !success.getView(item.id))
             dead.push_back({item.id, item.txSequence == last});
