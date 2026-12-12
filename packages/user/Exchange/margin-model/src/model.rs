@@ -1530,8 +1530,17 @@ impl Market {
         let want = pending.min(limit);
         let after = |n: u64, r: u64| r - (r as u128 * n as u128 / s) as u64;
         let mut n = want;
-        if self.p.limit_cuts_redemption && self.p.debt_limit_ppm > 0 {
-            let ok = |n: u64| (0..2).all(|d| self.debt[d].shares == 0 || self.limit_debt(d) as u128 * PPM <= after(n, self.res[d]) as u128 * self.p.debt_limit_ppm as u128);
+        let cut_limit = self.p.limit_cuts_redemption && self.p.debt_limit_ppm > 0;
+        if cut_limit || self.p.redeem_keeps_creation {
+            let ok = |n: u64| {
+                (!cut_limit || (0..2).all(|d| self.debt[d].shares == 0 || self.limit_debt(d) as u128 * PPM <= after(n, self.res[d]) as u128 * self.p.debt_limit_ppm as u128))
+                    && (!self.p.redeem_keeps_creation || {
+                        let mut t = self.clone();
+                        t.res = [after(n, self.res[0]), after(n, self.res[1])];
+                        t.k = t.res[0] as u128 * t.res[1] as u128;
+                        (0..2).all(|d| t.debt[d].levels.keys().all(|j| t.creation_ok(d, *j)))
+                    })
+            };
             if !ok(n) {
                 let (mut lo, mut hi) = (0u64, n);
                 if !ok(0) {

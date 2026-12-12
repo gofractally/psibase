@@ -1,7 +1,7 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 43] = [
+pub const SETTINGS: [&str; 44] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
@@ -45,6 +45,7 @@ pub const SETTINGS: [&str; 43] = [
     "limit-rate-no-ceiling",
     "limit-relay-debt-only",
     "limit-f-1",
+    "redeem-keeps-creation",
 ];
 
 pub fn setting(name: &str) -> Option<Params> {
@@ -79,6 +80,7 @@ pub fn setting(name: &str) -> Option<Params> {
         "limit-cover-and-cut" => Params { limit_cover: true, limit_cuts_redemption: true, ..d },
         "limit-rate-no-ceiling" => Params { limit_rate_no_ceiling: true, ..d },
         "limit-relay-debt-only" => Params { limit_counts_order_debt: false, ..d },
+        "redeem-keeps-creation" => Params { redeem_keeps_creation: true, ..d },
         "limit-f-1" => Params { debt_limit_ppm: 1_000_000, ..d },
         "rate-after-covers" => Params { rate_after_covers: true, ..d },
         "displacer-pays-off" => Params { displacer_pays: false, ..d },

@@ -290,6 +290,11 @@ pub struct Params {
     /// Variant: at the limit the rate may pass section 9's ceiling (the
     /// model stops it at 1000 times the ceiling, for the arithmetic).
     pub limit_rate_no_ceiling: bool,
+    /// Variant (the note's "relay-only bound tested at the daily moment"):
+    /// the daily redemption is cut back to what leaves every position at or
+    /// above the creation bound of the smaller relay; nothing leaves while
+    /// a position is below it. A redemption then never causes a cover.
+    pub redeem_keeps_creation: bool,
 }
 
 impl Params {
@@ -360,6 +365,7 @@ impl Default for Params {
             limit_trade_displaces: false,
             limit_cuts_redemption: false,
             limit_rate_no_ceiling: false,
+            redeem_keeps_creation: false,
         }
     }
 }
