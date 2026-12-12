@@ -13,6 +13,7 @@
 #include <psibase/KvMerkle.hpp>
 #include <psibase/blockStore.hpp>
 #include <psibase/SnapshotHeader.hpp>
+#include <psibase/SnapshotOwnRows.hpp>
 #include <psibase/SnapshotThreshold.hpp>
 #include <psibase/serviceEntry.hpp>
 #include <psibase/tester.hpp>
@@ -440,10 +441,10 @@ int read(std::uint32_t                chain,
    KvMerkle       merkle;
    // The rows of the node's own database (65) a file may bring: the data
    // of the blocks the log holds, once the file's rows of the block log
-   // are handled, at the numbers the file names. The key of each, and the
-   // id of its block. (The databases come in rising numbers, so the block
-   // log is whole when the first row of 65 is read.)
-   std::map<std::vector<char>, psibase::Checksum256> blockData;
+   // are handled, at the numbers the file names: their ids. (The
+   // databases come in rising numbers, so the block log is whole when the
+   // first row of 65 is read.)
+   std::set<psibase::Checksum256> loggedBlocks;
    // The events databases of index threads 1 to 3 (17, 18, 19): the roots
    // of the rows the file has, and whether it has any
    // (rust/node/psinode-native/INDEX-THREADS.md, "Snapshots and the signed
@@ -522,9 +523,7 @@ int read(std::uint32_t                chain,
          }
          // The block that counts is the one the log now holds there: the
          // directory's own, if it had one.
-         const auto id      = loggedBlockId(chain, key);
-         const auto dataKey = psio::to_key(psibase::blockDataKey(id));
-         blockData[std::vector<char>{dataKey.begin(), dataKey.end()}] = id;
+         loggedBlocks.insert(loggedBlockId(chain, key));
       }
       else if (db == static_cast<std::uint32_t>(DbId::blockProof))
       {
@@ -548,14 +547,10 @@ int read(std::uint32_t                chain,
          // row carries (what was committed of a block of a change of
          // consensus) is read by verifyHeaders alone, through the checks
          // the light validator has for it; a row those refuse refuses the
-         // file too.
-         auto known = blockData.find(std::vector<char>{key.begin(), key.end()});
-         if (known == blockData.end() || !psibase::isExactPssz<psibase::BlockDataRow>(value) ||
-             psio::from_pssz<psibase::BlockDataRow>(psio::trusted{value}).blockId != known->second)
+         // file too. (The rule: psibase/SnapshotOwnRows.hpp.)
+         if (!isBlockDataOf(loggedBlocks, key, value))
          {
-            std::cerr << "the snapshot holds a row of the node's own database that is not the "
-                         "data of one of its blocks: key "
-                      << psio::to_hex(key.begin(), key.end()) << std::endl;
+            std::cerr << notBlockData << psio::to_hex(key.begin(), key.end()) << std::endl;
             return 1;
          }
          // A row the directory has under the key is the node's own and is
