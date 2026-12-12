@@ -9,7 +9,7 @@ transaction it signs. This file is the contract between the crates; the README i
 | Part | Crate / dir | Holds |
 |---|---|---|
 | service `chat` | `service/` | key directory, sealed mail with a self-destruct time, live events (push, fallback signalling) |
-| queries `chat+1` | `query-service/` | pql: keys, own inbox |
+| queries `chat+1` | `query-service/` | pql: keys, whether a name is an account (`account`, `accountsOf`: Accounts is asked), own inbox, rooms |
 | wire | `wire/` (if present) | limits, rows, events shared by chain and client |
 | core | `core/` (`chat-core`) | ALL crypto, every pssz format, group log, last-writer-wins state, reconciliation, the engine's pure logic. No host, no chain, no clock, no randomness of its own (the caller passes time and random bytes). Native tests |
 | client plugin | `client-plugin/` + `api/` | the app: identity, store (persistent tables, sealed), conversations, transports' logic, chain I/O. Its API is the UI, for the page and the terminal alike |
@@ -69,7 +69,8 @@ Body     = one of: Text { text, reply_to: Option<[16]>, attachments: Vec<Attachm
 `SignedOp { op: Op, by: Account, by_version: u32, sig: [64] }`, `Op { group: [16], seq: u32, prev: [32], at_ms: u64, what }`,
 `what` = Create { name, members } | Add { members } | Remove { members } | Leave | Rename { name }`.
 `prev` = SHA-256(pssz(previous SignedOp)), zero for Create; the signature is over SHA-256("psibase chat/1/op" | pssz(Op)).
-Rules: Create is seq 0 and makes `by` the admin and a member; any member may Add (up to the cap) and Rename;
+Rules: Create is seq 0 and makes `by` the admin and a member (`members` are the OTHERS and may be empty: a group
+of its creator alone, which people are added to later); any member may Add (up to the cap) and Rename;
 only the admin may Remove others; anyone may Leave (the admin leaving passes admin to the longest-standing member).
 An op is applied only if seq = head+1, prev matches, `by` is a member at that point and its signature verifies under
 its pinned key. Two ops with the same seq: the one with the smaller SHA-256 stands (the other's author re-issues).
@@ -169,17 +170,17 @@ Identity
 - `sync() -> n`: does the work that waits for a transaction, in one; `n` transactions were made (0: nothing to
   do). A view calls it when it hears `sync_wanted`. See "Transactions" below for why a view must.
 Conversations and messages
-- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting }>` (newest first; cursor = `conv`). `online` is false today.
+- `conversations(page) -> Connection<ConvLine { conv, group, peer, title, last_text, last_at_ms, last_from, unread, request, safety_changed, online, waiting }>` (newest first; cursor = `conv`). `online` is false today. `peer` is the user's own account for the conversation with oneself, whose `title` is "Notes to self". `waiting`: a message of the user's is `waiting` there.
 - `conversation(conv) -> ConvInfo { conv, group, title, admin, members: [{ account, name, nickname, avatar, online }], request, safety_changed, draft, left }`. `left`: a group the user is no longer in (nothing can be sent). `nickname` is always empty (see "Who is known").
 - `messages(conv, page) -> Connection<MessageLine { id, from, mine, sent_ms, kind: "text"|"missed"|"group"|"safety", text, reply_to, reply_preview, reactions: [{ emoji, by: [account] }], attachments: [{ index, name, mime, size }], state: "sending"|"waiting"|"sent"|"delivered"|"read"|"failed", note }>` (oldest first: `last: n` is the newest page, `before` its start cursor the page above).
-  A `group` line: `note` is `created|added|removed|left|renamed`, `from` did it, `text` is the name (created, renamed) or the accounts, separated by spaces (added, removed). A `safety` line: `from`'s key changed. A `waiting` or `failed` line: `note` says why. In a group, `delivered`/`read` mean EVERY other member.
+  A `group` line: `note` is `created|added|removed|left|renamed`, `from` did it, `text` is the name (created, renamed) or the accounts, separated by spaces (added, removed). A `safety` line: `from`'s key changed. A `waiting` or `failed` line: `note` says why. In a group, `delivered`/`read` mean EVERY other member. Where there is no other (a group of the user alone) a line is `sent` and stays so; a note to oneself is `read` at once.
 - `attachment(conv, id, index) -> bytes` (refused for a conversation that is still a request)
-- `send_text(conv, text, reply_to, attachments: [{ name, mime, bytes }]) -> id`: stored at once (`sending`); returns when its transaction was applied (`sent`) or refused (`failed`, the host's words in `note`). Sealed larger than 16 KiB: `waiting`, no transaction (it goes when a direct channel exists). Refused in a request (accept first) and in a group the user left.
-- `retry(conv, id)`: tries a `failed` message again.
+- `send_text(conv, text, reply_to, attachments: [{ name, mime, bytes }]) -> id`: stored at once (`sending`); returns when its transaction was applied (`sent`) or refused (`failed`, the host's words in `note`). Sealed larger than 16 KiB: `waiting`, no transaction (it goes when a direct channel exists). TO AN ACCOUNT WITH NO CHAT KEY YET: `waiting`, no transaction; sealed and sent when the key appears, `failed` after 30 days. WHERE NOBODY ELSE IS (a group of the user alone, the conversation with oneself): sealed to the user's own key and kept, NO transaction, `sent` (a note to oneself: `read`). Refused in a request (accept first) and in a group the user left.
+- `retry(conv, id)`: tries a `failed` message again (one that waited 30 days for a key is held again).
 - `react(conv, target, emoji, on)`; `delete_for_me(conv, id)`; `mark_read(conv)`; `set_draft(conv, text)`
-- `open_dm(account) -> conv` (the account must have chat keys; opening accepts a request and takes back a decline); `create_group(name, members) -> conv`; `add_members(conv, members)`; `remove_members(conv, members)` (the admin only); `rename_group(conv, name)`; `leave_group(conv)`
+- `open_dm(account) -> conv`: ANY account that exists, with chat keys or without (what is written to one without waits), and the user's own ("Notes to self"); refused for a name that is no account ("there is no account named ..."); opening accepts a request and takes back a decline. `create_group(name, members) -> conv`: `members` are the others, NONE to 31 (none: a group of the user alone, no transaction); `add_members(conv, members)` (the added get the whole log and what is written from then on, nothing from before); both refuse a member that has no chat key yet. `remove_members(conv, members)` (the admin only); `rename_group(conv, name)`; `leave_group(conv)`
 - `accept_request(conv)`; `decline_request(conv)` (deletes it here; what comes for it later is dropped); `acknowledge_safety(conv)`
-- `people(filter) -> [{ account, nickname, name, avatar, has_chat_key }]`, at most 50: the accounts of the user's own (non-request) conversations whose name contains `filter`; the account `filter` stands for in Contacts (`nickname` = `filter` when that is not the account's name); and the account of exactly that name if it has chat keys.
+- `people(filter) -> [{ account, nickname, name, avatar, state: "ready"|"no-key"|"no-account", me }]`, at most 50: the user's own account first (`me`; where `filter` is empty, part of its name, or the beginning of "notes to self"); the accounts of the user's own (non-request) conversations whose name contains `filter`; the account `filter` stands for in Contacts (`nickname` = `filter` when that is not the account's name; only where Chat is allowed there, see `contacts_lookup` / `people_in_contacts`); and THE ACCOUNT OF EXACTLY THAT NAME, whatever it is. `state` is the chain's word (`accountsOf` of Chat's own query service, no other app asked): `ready` (chat keys), `no-key` (the account exists and never opened Chat: it can be written to, and waits), `no-account` (only for the typed name, and not where Contacts knows it as a nickname).
 Carriers (the page reports, the plugin decides). DECLARED, NOT BUILT: each of these methods answers the error "not built yet" and none of these events is emitted.
 - to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`, `intro_send { to: [account], provider, bytes }`
 - from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)`, `intro_frame(bytes)`, `presence(accounts: [{ account, online }])`, `typing(conv, on)`
@@ -216,7 +217,7 @@ line and counters), `Ops` (a group's signed log), `Chunk` (messages, 32 to a chu
 place), `Env` (the sealed envelope of every message taken, by sender and id: the replay set, and what own-device
 reconciliation will serve), `Attach` (attachment bytes), `State` (the last-writer-wins map: `accept/`, `block/`,
 `draft/`, `read/`, `safety/`, `del/`), `Held` (envelopes waiting for a group's operations, at most 64), `Outbox`
-(what is `sending`, `waiting` or `failed`), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
+(what is `sending`, `waiting` or `failed`, and what is held unsealed for a recipient's first chat key), `Meta` (receipts owed). A sealed row's key is the first 16 bytes of
 SHA-256("psibase chat/1/rowkey" | store key | table | 0 | the row's own key), so the host sees neither accounts
 nor conversation ids, and its value is `store::seal_row` (AES-256-GCM, a random nonce, AAD = table | key). With
 another seed the rows are not found at all.
@@ -242,6 +243,30 @@ readable, no receipt, no sending, until `accept_request` or `open_dm`. Names and
 50 at a time, answers kept 60 s; Profiles asks the user once, in its own view, whether Chat may read them, and
 until then names are blank and it is not asked again for 30 s). `people` asks Contacts to `resolve` the filter
 (Contacts asks the user once, in its own view, whether Chat may look names up; refused: the list is Chat's own).
+
+Alone, and to an account that is not there yet (`engine::send_body`, `release_held`). Three outcomes of a send:
+- NOBODY ELSE (`to` empty: a group whose only member is the user, or `conv::dm(me, me)`, "Notes to self"): the
+  message is sealed to the user's own key (one slot) and kept in `Env`, as every message is, so that own-device
+  sync will carry it like any conversation's; no outbox row, NO TRANSACTION, no fuel. Making a group of one costs
+  no transaction either (the Create is kept in `Ops`; there is nobody to send it to). The receive rules already
+  take such an envelope from another device of the account (core tests: `dm(me, me)` when the signed slots
+  include `me`; a group's message from its only member).
+- A RECIPIENT HAS NO CHAT KEY (the account exists and never opened Chat): nothing can be sealed to it, so the
+  `Message` itself is kept in the outbox (`code::HELD`; the row is sealed at rest like every row, and a held row's
+  bytes are never handed to a carrier), its line `waiting` with a note. `release_held` asks the chain for the
+  keys of the recipients of what is held, seals what can be sealed now (the same id and time) and makes it
+  `sending`: at start and whenever events may have been missed (`catch_up`), in `sync`, on the chain's
+  `KeysChanged` for such an account, and when the conversation is opened (`conversation`). After 30 days
+  (`HELD_MS`) the line is `failed` ("... did not open Chat in 30 days, so this was never sent") and nothing is
+  sent by itself any more; `retry` holds it again, or seals and sends it if there is a key by then. This is the
+  decision of KEYS-DESIGN.md ("held, not refused") built on today's keys: when an account's root key lets a
+  sender derive the key at once, `pin_missing` finds a key and nothing is ever held, with no change above it.
+- Otherwise as before: sealed to the recipients and the user's own slot, `sending`.
+DECIDED: A GROUP DOES NOT HOLD. `create_group` and `add_members` refuse a member with no chat key ("... has no
+chat key yet: an account can be added to a group after it has opened Chat"). Holding an Add would make an
+account a member in every device's log while it can open nothing, every later message would have to be held or
+sent without its slot, and the log it is owed would have to be re-sent in order: not simple, so not done. The
+picker says "can be added after they open Chat".
 
 The carrier seam (`carrier.rs`), for the direct carriers and calls. `carrier::route(&OutRow) -> Route`
 (`Mailbox` | `Wait(why)`) decides which carrier takes a sealed message; a direct carrier adds `Route::Direct`
@@ -311,8 +336,10 @@ group operation signed at a key version this device never saw and the chain no l
 
 1. Contacts approval dead end (no button for `resolve`); Chat asks only on an explicit name search; first-run prompt list.
 2. (A) A group may be created with only its creator, members added later; "Notes to self" (1:1 with one's own account).
+   BUILT (core tests, plugin tests `tests/solo.rs`, page tests, `e2e/solo.mjs`).
    (B1) Any EXISTING account is recognised in the picker: no such account / exists but cannot receive sealed
-   messages yet (say what happens) / ready; one's own account is listed.
+   messages yet (say what happens) / ready; one's own account is listed. BUILT: the query `accountsOf`, the
+   picker's three cases, and the message to an account with no key held until it has one (above).
    (B2) Account-level ENCRYPTION ROOT public key, published once by the dock/vault, from which anyone derives the
    per-app public key by a public tweak, so a sender can seal to an account that never opened the app; a general
    building block beside the introducer; no dual path. Build only whole; else a concrete design (KEYS-DESIGN.md).
