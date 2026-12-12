@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -180,6 +181,85 @@ namespace psibase::storage
       friend class owned_writer;
    };
 
+   // What the ordered searches through one tree's changes have found empty.
+   //
+   // A row removed while its tree's changes are kept aside is still in the
+   // tree, with a removal in the changes, and a search through them steps
+   // over every removal between the key it starts from and the row it
+   // finds. So the search for the first row of a table cost a step for each
+   // row taken from the table's front earlier in the block, and taking the
+   // first row n times cost n * n / 2 steps.
+   //
+   // This remembers the stretches of keys a search went through: "there is
+   // no row from `from` up to `to`, as the tree and its changes stand". A
+   // later search that starts inside a stretch starts at its end, and a
+   // search from the top whose bound is inside one goes on below its start.
+   // It is the same search from another key and finds the same row; a
+   // stretch answers nothing by itself.
+   //
+   // What keeps a stretch true is the owner's to call (the session that
+   // holds the tree and its changes; one of these for each tree):
+   //  - a removal cannot put a row into a stretch: nothing;
+   //  - a put inside a stretch splits it at the key: put();
+   //  - rolling the changes back to a mark brings rows back: every stretch
+   //    made or changed since the mark goes, rollback() to a now();
+   //  - the changes becoming trees (a fold) changes neither what is there
+   //    nor what a stretch says: nothing;
+   //  - the tree replaced or edited in place, the session ended: clear().
+   //
+   // Only a search that went far is remembered (remember_after), so a tree
+   // whose changes hold no removals has no stretches, and its searches and
+   // puts pay one test of empty(). One thread at a time, as the changes.
+   class walked
+   {
+     public:
+      bool        empty() const noexcept { return stretches.empty(); }
+      std::size_t size() const noexcept { return stretches.size(); }
+      void        clear() noexcept { stretches.clear(); }
+      // A row was put (or put again) at `key`
+      void put(std::span<const char> key);
+      // A point in the order of what was remembered, and the return to it
+      std::uint64_t now() const noexcept { return clock; }
+      void          rollback(std::uint64_t point);
+
+      // A search is remembered once the merged cursor has turned to the tree
+      // this often on its way (about three times for a removed row of the
+      // tree, once for a removal of a row that was never in it), and always
+      // when it started from a stretch. At most `capacity` stretches, the
+      // longest unused going first. (Lowered by tests.)
+      std::uint32_t remember_after = 32;
+      std::uint32_t capacity       = 16;
+
+      // For the searches (read_session). A forward search from `key`: true
+      // if it is to start from another key, which `key` then is, or, with
+      // `nothing`, if there is no row at or after it at all.
+      bool forward(std::string& key, bool& nothing);
+      // It found `found` (null: nothing) having been asked for `asked`.
+      void forward_found(std::string_view asked, const std::string_view* found);
+      // A search for the last row before `bound` (`bounded` false: the last
+      // row of all): true if it is to go on below another bound.
+      bool backward(std::string& bound, bool& bounded);
+      // It found `found` (null: nothing) having been asked for `asked` (null:
+      // the last row of all).
+      void backward_found(const std::string_view* asked, const std::string_view* found);
+
+     private:
+      // No row in [from, to), or at and after `from` when there is no `to`
+      struct stretch
+      {
+         std::string   from;
+         std::string   to;
+         bool          to_end  = false;
+         std::uint64_t changed = 0;
+         std::uint64_t used    = 0;
+      };
+      // In key order and apart from each other
+      std::vector<stretch> stretches;
+      std::uint64_t        clock = 0;
+
+      void insert(stretch&&);
+   };
+
    class read_session
    {
      protected:
@@ -211,21 +291,26 @@ namespace psibase::storage
                                                std::vector<shared_root>* = nullptr);
       // The same reads through changes kept aside. A null root is an empty tree.
       bool get(const shared_root&, const delta&, std::span<const char>, std::vector<char>* value);
+      // The ordered ones may be given what earlier ones have found empty in
+      // this tree as these changes stand (walked), and add to it.
       bool get_greater_equal(const shared_root&,
                              const delta&,
                              std::span<const char>,
                              std::vector<char>*,
-                             std::vector<char>*);
+                             std::vector<char>*,
+                             walked* = nullptr);
       bool get_less_than(const shared_root&,
                          const delta&,
                          std::span<const char>,
                          std::vector<char>*,
-                         std::vector<char>*);
+                         std::vector<char>*,
+                         walked* = nullptr);
       bool get_max(const shared_root&,
                    const delta&,
                    std::span<const char>,
                    std::vector<char>*,
-                   std::vector<char>*);
+                   std::vector<char>*,
+                   walked* = nullptr);
       bool is_empty(const shared_root&, std::span<const char> lower, std::span<const char> upper);
       // The tree stored whole as the value of `key` (write_session::upsert_tree).
       // Null when the key is absent or its value is bytes.
