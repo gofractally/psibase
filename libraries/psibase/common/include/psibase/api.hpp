@@ -777,8 +777,8 @@ namespace psibase
    /// The node counts every write of the databases `service` and `native`
    /// (one pair) and of `writeOnly` (a second pair) as it is made; the
    /// numbers start at zero with the execution and only grow. A row is
-   /// counted as `storageRowOverhead + max(key size + value size,
-   /// storageMinObject)` of [ConfigRow]. Privileged services only.
+   /// counted as [storageCost] of its key's and its value's size: one
+   /// fixed function, the same on every chain. Privileged services only.
    inline StorageUsage getStorageUsage()
    {
       auto size = raw::kvGetStorageUsage();

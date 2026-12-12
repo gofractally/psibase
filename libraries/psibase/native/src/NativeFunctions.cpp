@@ -1515,16 +1515,17 @@ namespace psibase
              if (w.chargeable)
              {
                 // What the row is billed as is counted here and nowhere
-                // else (doc/consensus/storage-billing.md)
+                // else (doc/consensus/storage-billing.md): a fixed
+                // function of the two sizes, the same on every chain.
+                // Nothing is read from the chain's configuration for it.
                 auto& usage = transactionContext.storageUsage;
-                auto  cost = transactionContext.config.storageCost(fullKey.size(), value.size());
+                auto  cost  = storageCost(fullKey.size(), value.size());
                 if (w.refundable)
                 {
                    auto existing = database.kvGetRaw(bucketDb, fullKey);
                    if (existing)
                    {
-                      auto old =
-                          transactionContext.config.storageCost(fullKey.size(), existing->size());
+                      auto old = storageCost(fullKey.size(), existing->size());
                       if (cost > old)
                          usage.objectiveAdded += cost - old;
                       else
@@ -1591,8 +1592,7 @@ namespace psibase
                              verifyRemoveConstrained(transactionContext, fullKey, *existing);
                           }
                           transactionContext.storageUsage.objectiveRemoved +=
-                              transactionContext.config.storageCost(fullKey.size(),
-                                                                    existing->size());
+                              storageCost(fullKey.size(), existing->size());
                        }
                     }
                     if (bucketDb == DbId::nativeSubjective)

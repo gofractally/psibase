@@ -10,6 +10,8 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -3322,8 +3324,9 @@ TEST_CASE("UI events: only a transaction may emit, and nothing over the largest 
    }
 }
 
-// gofractally/psibase#2437, doc/consensus/storage-billing.md: what kvPut and
-// kvRemove count, read back as a service reads it.
+// gofractally/psibase#2437 and #2509, doc/consensus/storage-billing.md: what
+// kvPut and kvRemove count, read back as a service reads it. A row of n
+// bytes (key and value) is n + 12 + n * n / 256 up to 178, n + 136 after.
 TEST_CASE("the node counts what a transaction stores and frees", "[storage-billing]")
 {
    using psibase::DbId;
@@ -3368,37 +3371,40 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
 
    // The prefix of the handle is part of the key: 6 + 4 = 10 bytes
    auto service = open(DbId::service, "prefix");
-   // A new small row: 128 + max(10 + 5, 128)
+   // A new small row of 10 + 5 bytes: 15 + 12 + 225 / 256 = 27
    host.kvPut(service, std::string_view{"key1"}, value(5));
-   CHECK(since() == StorageUsage{256, 0, 0, 0});
-   // Replaced by one that is still below the least object: nothing
+   CHECK(since() == StorageUsage{27, 0, 0, 0});
+   // Replaced by a larger one that is still on the curve, 10 + 118:
+   // 128 + 12 + 16384 / 256 = 204, 177 more. (Under the rule before both
+   // were 256 and nothing was counted.)
    host.kvPut(service, std::string_view{"key1"}, value(118));
-   CHECK(since() == StorageUsage{256, 0, 0, 0});
-   // Grown past it: 128 + 10 + 500 = 638, 382 more
+   CHECK(since() == StorageUsage{204, 0, 0, 0});
+   // Grown past the curve: 10 + 500 + 136 = 646, 442 more
    host.kvPut(service, std::string_view{"key1"}, value(500));
-   CHECK(since() == StorageUsage{638, 0, 0, 0});
-   // Shrunk: 128 + 10 + 200 = 338, 300 less; added does not go down
+   CHECK(since() == StorageUsage{646, 0, 0, 0});
+   // Shrunk: 10 + 200 + 136 = 346, 300 less; added does not go down
    host.kvPut(service, std::string_view{"key1"}, value(200));
-   CHECK(since() == StorageUsage{638, 300, 0, 0});
+   CHECK(since() == StorageUsage{646, 300, 0, 0});
    // A row that is not there
    host.kvRemove(service, std::string_view{"none"});
-   CHECK(since() == StorageUsage{638, 300, 0, 0});
+   CHECK(since() == StorageUsage{646, 300, 0, 0});
    // Removed: its cost as it is now
    host.kvRemove(service, std::string_view{"key1"});
-   CHECK(since() == StorageUsage{638, 638, 0, 0});
-   // An empty key and value
+   CHECK(since() == StorageUsage{646, 646, 0, 0});
+   // An empty key and value: 12
    auto bare = open(DbId::service, "");
    host.kvPut(bare, std::string_view{}, value(0));
-   CHECK(since() == StorageUsage{894, 638, 0, 0});
+   CHECK(since() == StorageUsage{658, 646, 0, 0});
 
-   // The write-only database: every put is a new row, a remove is nothing
+   // The write-only database: every put is a new row, a remove is nothing.
+   // 5 + 1000 + 136 = 1141
    auto writeOnly = open(DbId::writeOnly, "");
    host.kvPut(writeOnly, std::string_view{"event"}, value(1000));
-   CHECK(since() == StorageUsage{894, 638, 1133, 0});
+   CHECK(since() == StorageUsage{658, 646, 1141, 0});
    host.kvPut(writeOnly, std::string_view{"event"}, value(1000));
-   CHECK(since() == StorageUsage{894, 638, 2266, 0});
+   CHECK(since() == StorageUsage{658, 646, 2282, 0});
    host.kvRemove(writeOnly, std::string_view{"event"});
-   CHECK(since() == StorageUsage{894, 638, 2266, 0});
+   CHECK(since() == StorageUsage{658, 646, 2282, 0});
 
    // Only a privileged service may ask
    psibase::NativeFunctions other{fixture.block.db,
@@ -3410,30 +3416,60 @@ TEST_CASE("the node counts what a transaction stores and frees", "[storage-billi
                      Catch::Matchers::ContainsSubstring("kvGetStorageUsage requires privileges"));
 }
 
-TEST_CASE("what a row is billed as comes from the chain's configuration", "[storage-billing]")
+// gofractally/psibase#2509: the function itself, by the numbers of
+// doc/consensus/storage-billing.md. (The twin is storage_cost_tests in
+// rust/psibase/src/native_tables.rs.)
+TEST_CASE("what a row is billed as is one fixed function of its size", "[storage-billing]")
 {
-   psibase::ConfigRow row;
-   CHECK(row.storageCost(0, 0) == 256);
-   CHECK(row.storageCost(10, 118) == 256);
-   CHECK(row.storageCost(10, 119) == 257);
-   CHECK(row.storageCostError() == nullptr);
-   // A row that sets neither is the bytes it was
-   const auto before = psio::to_pssz(row);
-   row.storageRowOverhead = 64;
-   row.storageMinObject   = 0;
-   CHECK(psio::to_pssz(row) != before);
-   CHECK(psio::from_pssz<psibase::ConfigRow>(before).storageRowOverhead == std::nullopt);
-   CHECK(row.storageCost(3, 4) == 71);
-   CHECK(row.storageCostError() == nullptr);
-   row.storageRowOverhead = 65536;
-   row.storageMinObject   = 65536;
-   CHECK(row.storageCostError() == nullptr);
-   CHECK(row.storageCost(1, 1) == 131072);
-   row.storageRowOverhead = 65537;
-   CHECK(row.storageCostError() == std::string_view{"storageRowOverhead too big"});
-   row.storageRowOverhead = 0;
-   row.storageMinObject   = 65537;
-   CHECK(row.storageCostError() == std::string_view{"storageMinObject too big"});
+   using psibase::storageCost;
+   // It is a constant function
+   static_assert(storageCost(28, 100) == 204);
+   // The check values
+   for (auto [n, cost] : std::initializer_list<std::pair<std::uint64_t, std::uint64_t>>{
+            {0, 12},
+            {1, 13},
+            {16, 29},
+            {41, 59},
+            {64, 92},
+            {128, 204},
+            {178, 313},
+            {179, 315},
+            {1000, 1136}})
+   {
+      INFO("n = " << n);
+      CHECK(storageCost(0, n) == cost);
+      CHECK(storageCost(n, 0) == cost);
+      CHECK(storageCost(n / 3, n - n / 3) == cost);
+   }
+   // The end of the curve: two more from 178 to 179, one more after
+   CHECK(storageCost(100, 78) == 313);
+   CHECK(storageCost(100, 79) == 315);
+   CHECK(storageCost(100, 80) == 316);
+   // The two cases are one function, n + min(136, 12 + n * n / 256), and
+   // one more byte always costs more. The first n that says otherwise:
+   std::optional<std::uint64_t> notTheMinimum, notMore;
+   for (std::uint64_t n = 0; n < 100'000; ++n)
+   {
+      const std::uint64_t curve = 12 + n * n / 256;
+      if (!notTheMinimum && storageCost(n, 0) != n + (curve < 136 ? curve : 136))
+         notTheMinimum = n;
+      if (!notMore && storageCost(n + 1, 0) <= storageCost(n, 0))
+         notMore = n;
+   }
+   CHECK(notTheMinimum == std::nullopt);
+   CHECK(notMore == std::nullopt);
+   // Sums that do not fit 64 bits stay at the most: the two sizes, and
+   // n + 136
+   const auto most = std::numeric_limits<std::uint64_t>::max();
+   CHECK(storageCost(std::uint64_t{1} << 32, 0) == (std::uint64_t{1} << 32) + 136);
+   CHECK(storageCost(most - 137, 0) == most - 1);
+   CHECK(storageCost(most - 136, 0) == most);
+   CHECK(storageCost(most - 135, 0) == most);
+   CHECK(storageCost(most, 0) == most);
+   CHECK(storageCost(most, 1) == most);
+   CHECK(storageCost(1, most) == most);
+   CHECK(storageCost(std::uint64_t{1} << 63, std::uint64_t{1} << 63) == most);
+   CHECK(storageCost(most, most) == most);
 }
 
 namespace
@@ -3457,11 +3493,12 @@ namespace
          result.push_back(static_cast<char>(digit(text[i]) * 16 + digit(text[i + 1])));
       return result;
    }
-   std::optional<std::uint32_t> optionalU32(const rapidjson::Value& v)
+   // A number of the vectors, exactly: they go up to 2^64 - 1, and one
+   // that was read as floating point is not a number of the file.
+   std::uint64_t exactU64(const rapidjson::Value& v)
    {
-      if (v.IsNull())
-         return std::nullopt;
-      return v.GetUint();
+      REQUIRE(v.IsUint64());
+      return v.GetUint64();
    }
    psibase::StorageUsage usageOf(const rapidjson::Value& v)
    {
@@ -3485,19 +3522,16 @@ TEST_CASE("storage billing vectors: sequences", "[storage-billing]")
    using psibase::DbId;
    auto        doc       = storageBillingVectors();
    const auto& sequences = doc["sequences"];
-   REQUIRE(sequences.Size() >= 30);
+   // Every case of the file: the thirty of the rule before with the new
+   // counts, and eight at the end of the curve. No case has numbers of
+   // its own any more: the chain's configuration is not read.
+   REQUIRE(sequences.Size() >= 38);
    std::uint64_t number = 0;
    for (const auto& sequence : sequences.GetArray())
    {
       INFO(sequence["name"].GetString());
       TempDirectory artifacts;
       NativeService fixture{artifacts.path / "modules"};
-      {
-         psibase::ConfigRow config;
-         config.storageRowOverhead = sequence["storageRowOverhead"].GetUint();
-         config.storageMinObject   = sequence["storageMinObject"].GetUint();
-         fixture.block.db.kvPut(config.db, config.key(), config);
-      }
       // Each case has keys of its own: the handle's prefix is 8 bytes, the
       // rest of the key is the row's name, filled up to keyLen.
       ++number;
@@ -3547,56 +3581,36 @@ TEST_CASE("storage billing vectors: sequences", "[storage-billing]")
    }
 }
 
-TEST_CASE("storage billing vectors: the config row and the result", "[storage-billing]")
+// Every entry of `cost` and of `costOfLengths`: the function, with the sum
+// of the two sizes made in three ways. (The Rust node:
+// the_storage_cost_is_as_the_vectors_say.)
+TEST_CASE("storage billing vectors: the cost of a row and the result", "[storage-billing]")
 {
+   using psibase::storageCost;
    auto doc = storageBillingVectors();
-   REQUIRE(doc["config"].Size() >= 9);
-   for (const auto& item : doc["config"].GetArray())
+   REQUIRE(!doc.HasMember("config"));
+   REQUIRE(doc["cost"].Size() >= 328);
+   std::uint64_t dense = 0;
+   for (const auto& item : doc["cost"].GetArray())
    {
-      auto bytes = unhexChars(item["pssz"]);
-      INFO(item["pssz"].GetString());
-      psibase::ConfigRow row;
-      row.storageRowOverhead = optionalU32(item["storageRowOverhead"]);
-      row.storageMinObject   = optionalU32(item["storageMinObject"]);
-      CHECK(psio::to_pssz(row) == bytes);
-      REQUIRE(psio::validate_strict<psibase::ConfigRow>(psio::pssz{}, bytes).ok());
-      auto read = psio::from_pssz<psibase::ConfigRow>(bytes);
-      CHECK(read.storageRowOverhead == row.storageRowOverhead);
-      CHECK(read.storageMinObject == row.storageMinObject);
-      // The numbers billed with: cost(0, 0) - cost(0, huge) tells them apart
-      const auto rowOverhead = item["rowOverhead"].GetUint64();
-      const auto minObject   = item["minObject"].GetUint64();
-      CHECK(read.storageCost(0, 0) == rowOverhead + minObject);
-      CHECK(read.storageCost(0, std::uint64_t{1} << 40) == rowOverhead + (std::uint64_t{1} << 40));
-
-      // Written through the node: taken, or refused with the message
-      NativeService               fixture;
-      auto                        mode = psibase::DbMode::transaction();
-      psibase::TransactionContext transaction{fixture.block, fixture.signedTransaction,
-                                              fixture.trace, mode};
-      auto                        action = fixture.action();
-      psibase::ActionTrace        trace;
-      psibase::ActionContext      context{transaction, action, trace};
-      psibase::NativeFunctions    host{fixture.block.db,
-                                       transaction,
-                                       mode,
-                                       {.codeNum = fixture.service,
-                                        .flags   = psibase::CodeRow::isPrivileged},
-                                       &context};
-      auto handle = host.kvOpen(static_cast<uint32_t>(psibase::DbId::native), {},
-                                static_cast<uint32_t>(psibase::KvMode::write));
-      auto key    = psio::encode(psio::key{}, psibase::ConfigRow::key());
-      if (item["error"].IsNull())
-      {
-         CHECK(read.storageCostError() == nullptr);
-         CHECK_NOTHROW(host.kvPut(handle, key, bytes));
-      }
-      else
-      {
-         CHECK(read.storageCostError() == std::string_view{item["error"].GetString()});
-         CHECK_THROWS_WITH(host.kvPut(handle, key, bytes),
-                           Catch::Matchers::ContainsSubstring(item["error"].GetString()));
-      }
+      const auto n    = exactU64(item["n"]);
+      const auto cost = exactU64(item["cost"]);
+      INFO("n = " << n);
+      CHECK(storageCost(0, n) == cost);
+      CHECK(storageCost(n, 0) == cost);
+      CHECK(storageCost(n / 2, n - n / 2) == cost);
+      // The file has every n of the curve and past it, with none left out
+      if (n <= 300)
+         CHECK(n == dense++);
+   }
+   CHECK(dense == 301);
+   REQUIRE(doc["costOfLengths"].Size() >= 23);
+   for (const auto& item : doc["costOfLengths"].GetArray())
+   {
+      const auto keyLen   = exactU64(item["keyLen"]);
+      const auto valueLen = exactU64(item["valueLen"]);
+      INFO("keyLen = " << keyLen << ", valueLen = " << valueLen);
+      CHECK(storageCost(keyLen, valueLen) == exactU64(item["cost"]));
    }
    REQUIRE(doc["usage"].Size() >= 4);
    for (const auto& item : doc["usage"].GetArray())
@@ -3606,4 +3620,61 @@ TEST_CASE("storage billing vectors: the config row and the result", "[storage-bi
       CHECK(psio::to_pssz(usageOf(item)) == bytes);
       CHECK(psio::from_pssz<psibase::StorageUsage>(bytes) == usageOf(item));
    }
+}
+
+// Every n of `cost` that a row can have on a chain with the default limits,
+// written through the node: a new row adds cost(n), the same row removed
+// takes cost(n) off, and the write-only database adds it. So the function
+// the node counts with is the one the vectors give, for each of them, and
+// not only for the rows of the sequences.
+TEST_CASE("storage billing vectors: the node counts a row of every size as the file says",
+          "[storage-billing]")
+{
+   using psibase::DbId;
+   auto          doc = storageBillingVectors();
+   TempDirectory artifacts;
+   NativeService fixture{artifacts.path / "modules"};
+   CodeWriter    writer{fixture};
+   auto&         host = writer.host;
+   // No prefix: the key that is stored is the key that is passed
+   auto service   = host.kvOpen(static_cast<uint32_t>(DbId::service), {},
+                                static_cast<uint32_t>(psibase::KvMode::readWrite));
+   auto writeOnly = host.kvOpen(static_cast<uint32_t>(DbId::writeOnly), {},
+                                static_cast<uint32_t>(psibase::KvMode::write));
+   const psibase::ConfigRow limits;
+   const std::uint64_t      largest = std::uint64_t{limits.maxKeySize} + limits.maxValueSize;
+   std::uint64_t            index = 0, counted = 0;
+   for (const auto& item : doc["cost"].GetArray())
+   {
+      const auto n    = exactU64(item["n"]);
+      const auto cost = exactU64(item["cost"]);
+      ++index;
+      if (n > largest)
+         continue;
+      INFO("n = " << n);
+      // The key's share of n changes from entry to entry: 0 to 128 bytes,
+      // and the whole key where the value is at its largest
+      auto keyLen = std::min<std::uint64_t>(n, index % (limits.maxKeySize + 1));
+      if (n - keyLen > limits.maxValueSize)
+         keyLen = n - limits.maxValueSize;
+      const std::string       key(keyLen, 'k');
+      const std::vector<char> value(n - keyLen, 'v');
+      const auto              before = storageUsage(host);
+      host.kvPut(service, key, value);
+      const auto put = storageUsage(host);
+      host.kvRemove(service, key);
+      const auto removed = storageUsage(host);
+      host.kvPut(writeOnly, key, value);
+      const auto after = storageUsage(host);
+      CHECK(put.objectiveAdded - before.objectiveAdded == cost);
+      CHECK(put.objectiveRemoved == before.objectiveRemoved);
+      CHECK(removed.objectiveRemoved - put.objectiveRemoved == cost);
+      CHECK(removed.objectiveAdded == put.objectiveAdded);
+      CHECK(after.writeOnlyAdded - removed.writeOnlyAdded == cost);
+      CHECK(after.writeOnlyRemoved == 0);
+      ++counted;
+   }
+   // 0 to 300, and the eleven above them that fit a row of the default
+   // limits (up to 8 MiB)
+   CHECK(counted == 312);
 }
