@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade: After the market is opened (layout mock)</title>
+<!-- A LAYOUT MOCK for the owner (no data, no script): the view as it will be built. Open this file in a browser.
+     Change class="dark" on the html element to see the light appearance. -->
+<link rel="stylesheet" href="../src/trade.css">
+<style>.mock-note{border:1px dashed var(--t-border);border-radius:10px;padding:8px 10px;color:var(--t-muted);margin:0 0 12px;font-size:12px}</style>
+</head>
+<body>
+<div class="trade-page">
+<p class="mock-note">LAYOUT MOCK: right after "Open the market". The page opens the new market: a line says what happened and the person's share; the book says the pool quotes every price; the ticket works against the pool; the chart says no trades yet. A visitor sees the same market without the first line and the ticket.</p>
+<header class="trade-header">
+  <h1>Trade</h1>
+  <nav class="trade-sections" aria-label="Sections">
+    <button class="on">Trade</button><button class="">Markets</button><button class="">Your account</button>
+  </nav>
+  <span class="trade-grow"></span>
+  <span class="trade-account">@alice</span>
+</header>
+
+
+<p class="trade-ok" style="margin:0 0 12px">Your market GOLD / PSI is open. You provided 100% of its pool: 120 GOLD and 2,893.2 PSI. <button class="trade-link">Add to the pool</button> <button class="trade-link">Take out</button></p>
+<section class="trade-card trade-strip">
+  <div class="trade-strip-main"><div class="trade-label">Price</div><div class="trade-big">24.11 <small>PSI</small></div></div>
+  <div><div class="trade-label">Last trade</div><div>—</div></div>
+  <div><div class="trade-label">In the pool</div><div>120 GOLD · 2,893.2 PSI</div></div>
+  <div><div class="trade-label">Your share of the pool</div><div>100% · 120 GOLD and 2,893.2 PSI</div></div>
+  <div><div class="trade-label">Spread of the orders</div><div>—</div></div>
+</section>
+<div class="trade-desk">
+  <div class="trade-area-book trade-stack">
+    <section class="trade-card trade-ladder">
+      <div class="trade-row trade-row-ladder trade-head"><i></i><span class="trade-price">Price PSI</span><span class="trade-num">Amount GOLD</span><span class="trade-num">Total</span></div>
+      <p class="trade-line" style="padding:18px 4px">No sell orders yet. The pool sells at every price from its own upward.</p>
+      <div class="trade-ladder-mid"><strong>24.11</strong><span>PSI · pool price</span><span>No orders yet</span></div>
+      <p class="trade-line" style="padding:18px 4px">No buy orders yet. The pool buys at every price from its own downward.</p>
+    </section>
+  </div>
+  <div class="trade-area-chart"><section class="trade-card" style="min-height:330px"><p class="trade-chart-heading"><strong>24.11</strong><span>PSI · pool price</span></p><div class="trade-chart-switch"><button class="trade-pill on">Price</button><button class="trade-pill">Depth</button></div><p class="trade-line" style="text-align:center;padding-top:90px">No trades yet: the first one starts the chart.</p></section></div>
+  <div class="trade-area-ticket"><section class="trade-card">
+    <div class="trade-tabs"><button class="on trade-bid">Buy GOLD</button><button>Sell GOLD</button></div>
+    <label class="trade-field"><span>Buy</span><span class="trade-input"><input value="2"><em>GOLD</em></span></label>
+    <p class="trade-line">Buys 2 GOLD now for about 49.09 PSI, the 0.1% fee included.</p>
+    <dl class="trade-estimate"><div><dt>You pay, about</dt><dd>49.09 PSI</dd></div><div><dt>Average price</dt><dd>24.52 PSI</dd></div><div><dt>From the pool · from orders</dt><dd>2 · 0 GOLD</dd></div></dl>
+    <button class="trade-button trade-button-buy">Buy GOLD</button>
+  </section></div>
+</div>
+<footer class="trade-line" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:12px">
+  <span>● Live</span><span>Block 48,211 · 1 s ago</span><span class="trade-grow"></span><span>Exchange service: answers by itself what your orders earned</span>
+</footer>
+</div>
+</body>
+</html>

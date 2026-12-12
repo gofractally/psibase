@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade: New market (create and fund in one step) (layout mock)</title>
+<!-- A LAYOUT MOCK for the owner (no data, no script): the view as it will be built. Open this file in a browser.
+     Change class="dark" on the html element to see the light appearance. -->
+<link rel="stylesheet" href="../src/trade.css">
+<style>.mock-note{border:1px dashed var(--t-border);border-radius:10px;padding:8px 10px;color:var(--t-muted);margin:0 0 12px;font-size:12px}</style>
+</head>
+<body>
+<div class="trade-page">
+<p class="mock-note">LAYOUT MOCK: New market. A person with tokens only in their wallet picks the two tokens, types the two amounts, and ONE press deposits what is missing and opens the market (one transaction). If a market of the pair exists already, it is shown and "Add to this market" is offered first.</p>
+<header class="trade-header">
+  <h1>Trade</h1>
+  <nav class="trade-sections" aria-label="Sections">
+    <button class="">Trade</button><button class="on">Markets</button><button class="">Your account</button>
+  </nav>
+  <span class="trade-grow"></span>
+  <span class="trade-account">@alice</span>
+</header>
+
+
+<div class="trade-view-head">
+  <div><h2>New market</h2><p>A market is a pool of two tokens. You put in the first of both; the two amounts set its starting price.</p></div>
+  <span class="trade-grow"></span>
+  <button type="button" class="trade-button trade-button-quiet trade-button-small">Back to all markets</button>
+</div>
+<div class="trade-split">
+  <section class="trade-card">
+    <div class="trade-two">
+      <label class="trade-field"><span>Token traded</span><select><option>GOLD · alice.GOLD</option><option>PSI</option><option>USD</option></select></label>
+      <label class="trade-field"><span>Priced in</span><select><option>PSI</option><option>USD</option><option>GOLD · alice.GOLD</option></select></label>
+    </div>
+    <p class="trade-line">Price is shown in PSI per GOLD. <button class="trade-link">Swap the two</button></p>
+    <div class="trade-two">
+      <label class="trade-field"><span>You put in</span><span class="trade-input"><input value="120"><em>GOLD</em></span></label>
+      <label class="trade-field"><span>You put in</span><span class="trade-input"><input value="2,893.2"><em>PSI</em></span></label>
+    </div>
+    <dl class="trade-estimate">
+      <div><dt>Starting price</dt><dd><b>24.11 PSI</b> per GOLD</dd></div>
+      <div><dt>Smallest pool</dt><dd>1 GOLD and 100 PSI</dd></div>
+      <div><dt>GOLD: you have</dt><dd>0 to trade with · 500 in your wallet</dd></div>
+      <div><dt>PSI: you have</dt><dd>1,000 to trade with · 49,000 in your wallet</dd></div>
+      <div><dt>Moved from your wallet in this step</dt><dd>120 GOLD and 1,893.2 PSI</dd></div>
+      <div><dt>Your share of the pool</dt><dd>100%</dd></div>
+    </dl>
+    <p class="trade-line">One step: your wallet asks you about the two transfers, then the market opens. If any part fails, nothing is moved.</p>
+    <button class="trade-button">Open the GOLD / PSI market</button>
+    <details class="trade-more"><summary>A token that is not in the list</summary><p class="trade-line">Tokens you hold are listed. Any other token by its number: <input size="6" placeholder="number"></p></details>
+  </section>
+  <div class="trade-stack">
+    <section class="trade-card">
+      <div class="trade-card-head"><h3>There is a GOLD / PSI market already</h3></div>
+      <p class="trade-line">Market #3 trades this pair at <b>24.11 PSI</b> per GOLD, with 120 GOLD and 2,893.2 PSI in its pool. Adding to it gives buyers and sellers one deeper market instead of two thin ones.</p>
+      <button class="trade-button">Add to this market</button>
+      <p class="trade-line trade-small" style="margin-top:8px">You can still open a second market of the same pair with the form on the left.</p>
+    </section>
+    <section class="trade-card">
+      <div class="trade-card-head"><h3>When an amount is too small</h3></div>
+      <p class="trade-problem" style="margin:0">A pool needs at least 1 GOLD and 100 PSI. Put in more GOLD.</p>
+    </section>
+  </div>
+</div>
+<footer class="trade-line" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:16px;font-size:12px">
+  <span>● Live</span><span>Block 48,211 · 1 s ago</span><span class="trade-grow"></span><span>Exchange service: answers by itself what your orders earned</span>
+</footer>
+</div>
+</body>
+</html>

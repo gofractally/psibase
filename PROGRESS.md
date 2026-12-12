@@ -53,4 +53,8 @@ Layout mocks, no data and no script; open the file in a browser (dark; change `c
 | I, Your account (one balance per token, every open order of every market, history as a table) | `packages/user/Trade/ui/mock/account.html` | `/tmp/trade-ui-mocks/account.png` |
 | J, the account dialog (deposit / withdraw with the one balance, positions) | `packages/user/Trade/ui/mock/account-dialog.html` | `/tmp/trade-ui-mocks/account-dialog.png` |
 
+| NEW MARKET, created and funded in one step (the owner's word, 12-12): the form (two tokens from what the person holds, two amounts, starting price, smallest pool, what they hold, what is moved from the wallet, a market of the pair that exists already) | `packages/user/Trade/ui/mock/new-market.html` | `/tmp/trade-ui-mocks/new-market.png` |
+| right after the market is opened (the new market's own view: the person's share, the book says the pool quotes every price, the ticket against the pool, "No trades yet") | `packages/user/Trade/ui/mock/market-created.html` | `/tmp/trade-ui-mocks/market-created.png` |
+| the pool dialog: Add to the pool / Take out of the pool (an amount of one token or a part; the other worked out; what is moved from the wallet; the share after) | `packages/user/Trade/ui/mock/pool-dialog.html` | `/tmp/trade-ui-mocks/pool-dialog.png` |
+
 The three sections (Trade, Markets, Your account) are a line of the page: in the header at the app's own address, the page's first line in the dock. A change the owner asks is made after; building goes on to these layouts meanwhile.
