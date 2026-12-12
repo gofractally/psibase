@@ -6,42 +6,59 @@ use std::{
 };
 use wasm_opt::OptimizationOptions;
 
-/// The binaryen release this program gets linked with, for the check in
-/// main.rs (`check_binaryen_version`): version 0.N.x of the `wasm-opt-sys`
-/// crate is binaryen N, and the crate's version is in the lock file (the
-/// package's own when it is built from a published crate, the workspace's
-/// in the tree). `unknown` if there is no lock file to read or it names
-/// more than one.
+/// Set for the copy of this build script that `linked_binaryen` starts.
+const BINARYEN_PROBE: &str = "CARGO_PSIBASE_BINARYEN_PROBE";
+
+extern "C" {
+    /// binaryen's own `wasm-opt` program, in the library the `wasm-opt`
+    /// crate links (wasm-opt-sys, `src/wasm-opt-main-shim.cpp`).
+    fn wasm_opt_main(argc: std::ffi::c_int, argv: *const *const std::ffi::c_char) -> std::ffi::c_int;
+}
+
+/// The binaryen release cargo-psibase gets linked with, for the check in
+/// main.rs (`check_binaryen_version`), ASKED OF THE LIBRARY ITSELF:
+/// `wasm-opt --version`, run inside a second copy of this build script
+/// (the answer is printed by the C++ code, which then exits). Nothing is
+/// read from a lock file or a manifest, so it is right however
+/// cargo-psibase is built (in the tree, as a path dependency, by
+/// `cargo install` with or without `--locked`).
+///
+/// This build script and cargo-psibase link the same library: the
+/// `wasm-opt-sys` package declares `links = "binaryen"`, and cargo allows
+/// one package with that in a build, for build dependencies and
+/// dependencies together.
+///
+/// A version that cannot be read stops the build of cargo-psibase here.
 fn linked_binaryen() -> String {
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    for lock in [
-        manifest_dir.join("Cargo.lock"),
-        manifest_dir.join("../Cargo.lock"),
-    ] {
-        let Ok(text) = std::fs::read_to_string(&lock) else {
-            continue;
-        };
-        println!("cargo:rerun-if-changed={}", lock.display());
-        let mut releases = std::collections::BTreeSet::new();
-        let mut lines = text.lines();
-        while let Some(line) = lines.next() {
-            if line == "name = \"wasm-opt-sys\"" {
-                let release = lines
-                    .next()
-                    .and_then(|version| version.strip_prefix("version = \"0."))
-                    .and_then(|version| version.split('.').next());
-                releases.insert(release.unwrap_or("unknown").to_string());
-            }
-        }
-        if releases.len() == 1 {
-            return releases.pop_first().unwrap();
-        }
-        break;
+    let output = Command::new(env::current_exe().unwrap())
+        .env(BINARYEN_PROBE, "1")
+        .output()
+        .expect("cannot start the binaryen version probe");
+    let text = String::from_utf8_lossy(&output.stdout);
+    // "wasm-opt version 133 (version_133)"
+    let version: String = text
+        .split("version ")
+        .nth(1)
+        .unwrap_or_default()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if !output.status.success() || version.is_empty() {
+        panic!(
+            "cannot tell which binaryen this build links: `wasm-opt --version` of the linked \
+             library exited with {} and printed {text:?}",
+            output.status
+        );
     }
-    "unknown".to_string()
+    version
 }
 
 fn main() {
+    if env::var_os(BINARYEN_PROBE).is_some() {
+        let args = [c"wasm-opt".as_ptr(), c"--version".as_ptr()];
+        // Prints the version and exits.
+        exit(unsafe { wasm_opt_main(args.len() as std::ffi::c_int, args.as_ptr()) });
+    }
     println!(
         "cargo:rustc-env=CARGO_PSIBASE_LINKED_BINARYEN={}",
         linked_binaryen()
