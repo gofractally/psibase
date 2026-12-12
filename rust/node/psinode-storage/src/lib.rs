@@ -48,7 +48,9 @@ pub mod accounting;
 pub mod layout;
 pub mod memory;
 mod psitri_storage;
+mod walked;
 
+pub use walked::Walked;
 pub use psitri_storage::{
     capped_store_warning, local_root_of, needs_recovery, prefix_end, verify_store, AddressSpaceInfo, CacheRoot, Database, DatabaseConfig, Delta, Durability, Error, FullInfo,
     HealthLimitKind, HealthReader, LocalTransaction, Mark, PriorShutdown, SegmentHealth, StoreHealth,
