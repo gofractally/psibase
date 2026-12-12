@@ -30,7 +30,7 @@ fn order(id: u64, generation: u32, shares: u128, acc0: u128, taken: u64, open: b
 
 #[test]
 fn the_events_are_the_records_of_w3_packed_as_pssz() {
-    let traded = Event::Traded(wire::Traded { audience: wire::Audience { readers: vec![], everyone: true }, market: 1, side: 0, base: 5, quote: 6, fee: 1, pool_base: 2, legs: 3 });
+    let traded = Event::Traded(wire::Traded { market: 1, side: 0, base: 5, quote: 6, fee: 1, pool_base: 2, legs: 3 });
     let (index, data) = wire::encode(&traded);
     assert_eq!(wire::decode(index, &data), Some(traded));
     assert_eq!((wire::index::TRADED, wire::index::ACTIVITY, wire::index::MARKET_CREATED, wire::index::POOL_CHANGED, wire::index::LEVEL_CHANGED, wire::index::BALANCE_CHANGED, wire::index::ORDER_CHANGED, wire::index::POOL_SHARE_CHANGED), (0, 1, 2, 3, 4, 5, 6, 7));
@@ -38,7 +38,7 @@ fn the_events_are_the_records_of_w3_packed_as_pssz() {
         level(3, 100_000, 300_000, ACC, true),
         order(5, 0, 150_000, ACC, 7, false),
         Event::PoolChanged(PoolChanged { market: 1, pool_base: 1, pool_quote: 2, shares: 3, fee_base: 4, fee_quote: 5 }),
-        Event::Activity(wire::Activity { audience: wire::Audience { readers: vec![ME], everyone: false }, account: ME, market: 1, kind: wire::kind::TAKE, token: 0, amount: 0, base: 1, quote: 2, fee: 3, order: 4 }),
+        Event::Activity(wire::Activity { account: ME, market: 1, kind: wire::kind::TAKE, token: 0, amount: 0, base: 1, quote: 2, fee: 3, order: 4 }),
     ] {
         let (index, data) = wire::encode(&event);
         assert_eq!(wire::decode(index, &data), Some(event.clone()));
@@ -49,7 +49,11 @@ fn the_events_are_the_records_of_w3_packed_as_pssz() {
         assert_eq!(wire::of_body(body, 9), None);
     }
     assert_eq!(wire::decode(8, &[]), None);
-    assert_eq!(wire::decode(4, &[1, 2, 3]), None);
+    // A record is packed as its members in order: the same bytes as the argument list (a tuple) a service packs.
+    let l = LevelChanged { market: 1, side: 1, m: 801, x: -3, generation: 2, remaining: 5, shares: (1 << 127) - 1, acc: u128::MAX, open: true };
+    assert_eq!(psio::to_pssz(&l), psio::to_pssz(&(1u32, 1u8, 801u16, -3i8, 2u32, 5u64, (1u128 << 127) - 1, u128::MAX, true)));
+    let t = wire::Traded { market: 1, side: 0, base: 5, quote: 6, fee: 1, pool_base: 2, legs: 3 };
+    assert_eq!(psio::to_pssz(&t), psio::to_pssz(&(1u32, 0u8, 5u64, 6u64, 1u64, 2u64, 3u32)));
 }
 
 #[test]
@@ -140,4 +144,49 @@ fn an_answers_integers_are_numbers_or_strings() {
     assert_eq!(query::side(&v["s"]), 1);
     assert_eq!(query::side(&v["a"]), 1);
     assert_eq!(query::kind(&v["k"]), 8);
+}
+
+#[test]
+fn a_u128_is_kept_whether_it_comes_as_a_bare_number_or_as_a_string() {
+    // Near 2^127 and 2^128: a bare number (the Rust query service) and a string (the C++ one).
+    let shares = (1u128 << 127) - 1;
+    let acc = u128::MAX - 5;
+    for text in [
+        format!(r#"{{"data":{{"n":{{"id":7,"market":1,"side":1,"m":801,"x":-3,"generation":0,"shares":{shares},"acc0":{acc},"taken":12345678901234567890,"remaining":"9","claimable":3,"note":"a 1234567890123456789012345 in text, and a \"quote\""}}}}}}"#),
+        format!(r#"{{"data":{{"n":{{"id":"7","market":1,"side":1,"m":801,"x":-3,"generation":0,"shares":"{shares}","acc0":"{acc}","taken":"12345678901234567890","remaining":9,"claimable":"3","note":"a 1234567890123456789012345 in text, and a \"quote\""}}}}}}"#),
+    ] {
+        let data = query::data(text.as_bytes()).unwrap();
+        let held = query::order_of(&data["n"], 1);
+        assert_eq!((held.s, held.acc0, held.taken, held.remaining, held.earned), (shares, acc, 12345678901234567890, 9, 12345678901234567893));
+        assert_eq!(data["n"]["note"], "a 1234567890123456789012345 in text, and a \"quote\"");
+        assert_eq!(held.x, -3);
+    }
+    let level: serde_json::Value = query::data(format!(r#"{{"data":{{"m":512,"x":64,"generation":1,"remaining":18446744073709551615,"shares":{shares},"acc":{acc}}}}}"#).as_bytes()).unwrap();
+    let row = query::level_of(&level);
+    assert_eq!((row.gen.r, row.gen.s, row.gen.acc), (u64::MAX, shares, acc));
+    assert_eq!(query::keep_big(b"[1.5e300, 123456789012345, -1234567890123456]"), b"[1.5e300, 123456789012345, \"-1234567890123456\"]".to_vec());
+}
+
+#[test]
+fn a_list_read_one_block_late_neither_loses_nor_doubles_a_row() {
+    use trade_client_plugin::fold::joined;
+    // Events d, c, b (newest first) came in the last blocks; the answer has all, some or none of them.
+    let recent = || vec!["d", "c", "b"];
+    assert_eq!(joined(vec!["d", "c", "b", "a"], recent(), |x, y| x == y), vec!["d", "c", "b", "a"]);
+    assert_eq!(joined(vec!["c", "b", "a"], recent(), |x, y| x == y), vec!["d", "c", "b", "a"]);
+    assert_eq!(joined(vec!["b", "a"], recent(), |x, y| x == y), vec!["d", "c", "b", "a"]);
+    assert_eq!(joined(vec!["a"], recent(), |x, y| x == y), vec!["d", "c", "b", "a"]);
+    assert_eq!(joined(Vec::<&str>::new(), recent(), |x, y| x == y), vec!["d", "c", "b"]);
+    assert_eq!(joined(vec!["a"], vec![], |x, y| x == y), vec!["a"]);
+    // Two trades alike in every field: the longest run that fits is taken as already there.
+    assert_eq!(joined(vec!["b", "a"], vec!["b", "b"], |x, y| x == y), vec!["b", "b", "a"]);
+    assert_eq!(joined(vec!["b", "b", "a"], vec!["b", "b"], |x, y| x == y), vec!["b", "b", "a"]);
+
+    let mut s = state();
+    let trade = |base| Event::Traded(wire::Traded { market: 1, side: 0, base, quote: 6, fee: 1, pool_base: 2, legs: 3 });
+    s.apply_message(11, &[trade(1)]);
+    s.apply_message(12, &[trade(2), trade(3)]);
+    s.apply_message(13, &[trade(4)]);
+    let recent = s.recent_trades(1, 12);
+    assert_eq!(recent.iter().map(|t| t.base.as_str()).collect::<Vec<_>>(), ["4", "3", "2"]);
 }

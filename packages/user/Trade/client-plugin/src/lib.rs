@@ -299,9 +299,9 @@ impl ApiHandler for Trade {
             state.markets.insert(id, row);
             state.book = [side_of(&public["levels"], block), side_of(&second["public"]["levels"], asks_block)];
             // What came while the answers were on their way.
-            let caught = state.catch_up();
-            let mut newer: Vec<api::Trade> = caught.trades.into_iter().rev().collect();
-            newer.append(&mut trades);
+            state.catch_up();
+            let recent = state.recent_trades(id, block.saturating_sub(fold::INDEX_LAG));
+            let newer = fold::joined(std::mem::take(&mut trades), recent, |a, b| api::Trade { block: 0, ..a.clone() } == api::Trade { block: 0, ..b.clone() });
             Entered {
                 block: state.head.max(block).max(asks_block),
                 markets: state.markets.values().cloned().collect(),
@@ -420,9 +420,16 @@ impl ApiHandler for Trade {
     async fn history(&self, market: u32, after: String) -> Result<History> {
         own_view_only()?;
         let user = signed_in()?;
-        let (data, _) = read(query::history(&user, market, &after)).await?;
+        let data = read(query::history(&user, market, &after)).await?;
+        let (data, block) = (data.0, data.1);
         let (nodes, more, cursor) = query::connection(&data["me"]["history"]);
-        Ok(History { rows: nodes.into_iter().map(query::activity_of).collect(), next: if more { cursor } else { String::new() } })
+        let mut rows: Vec<api::Activity> = nodes.into_iter().map(query::activity_of).collect();
+        if after.is_empty() {
+            // The newest page: with what came by events and the index may not have yet.
+            let recent = with(|s| s.state.recent_activity(market, block.saturating_sub(fold::INDEX_LAG)));
+            rows = fold::joined(rows, recent, |a, b| a == b);
+        }
+        Ok(History { rows, next: if more { cursor } else { String::new() } })
     }
 
     async fn deposit(&self, token: u32, amount: String, back: String) -> Result<Receipt> {

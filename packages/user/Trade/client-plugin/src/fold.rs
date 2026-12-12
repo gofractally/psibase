@@ -356,7 +356,7 @@ impl State {
             Event::LevelChanged(e) => self.level_changed(block, e, delta, touched),
             Event::Traded(e) => {
                 if e.market == self.market && block > self.market_as_of {
-                    delta.trades.push(Trade { market: e.market, side: e.side, base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), pool_base: e.pool_base.to_string(), legs: e.legs, block });
+                    delta.trades.push(Self::trade_row(block, e));
                 }
             }
             Event::BalanceChanged(e) => {
@@ -376,7 +376,7 @@ impl State {
             Event::OrderChanged(e) => self.order_changed(block, e, touched),
             Event::Activity(e) => {
                 if e.account == self.user && self.own.loaded && block > self.own.as_of {
-                    delta.activity.push(Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order });
+                    delta.activity.push(Self::activity_row(e));
                 }
             }
         }
@@ -456,7 +456,68 @@ impl State {
         delta
     }
 
+    fn trade_row(block: u32, e: &wire::Traded) -> Trade {
+        Trade { market: e.market, side: e.side, base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), pool_base: e.pool_base.to_string(), legs: e.legs, block }
+    }
+
+    fn activity_row(e: &wire::Activity) -> Activity {
+        Activity { market: e.market, kind: e.kind, token: e.token, amount: e.amount.to_string(), base: e.base.to_string(), quote: e.quote.to_string(), fee: e.fee.to_string(), order: e.order }
+    }
+
+    /// The trades of `market` that came by events in block `from` or
+    /// later, newest first. For [`joined`].
+    pub fn recent_trades(&self, market: u32, from: u32) -> Vec<Trade> {
+        let mut out = Vec::new();
+        for (block, event) in self.backlog.iter().rev() {
+            if let Event::Traded(e) = event {
+                if e.market == market && *block >= from {
+                    out.push(Self::trade_row(*block, e));
+                }
+            }
+        }
+        out
+    }
+
+    /// The same for the user's own history of `market`.
+    pub fn recent_activity(&self, market: u32, from: u32) -> Vec<Activity> {
+        let mut out = Vec::new();
+        for (block, event) in self.backlog.iter().rev() {
+            if let Event::Activity(e) = event {
+                if e.account == self.user && e.market == market && *block >= from {
+                    out.push(Self::activity_row(e));
+                }
+            }
+        }
+        out
+    }
+
     pub fn is_empty(delta: &Delta) -> bool {
         delta.markets.is_empty() && delta.levels.is_empty() && delta.trades.is_empty() && delta.balances.is_empty() && delta.shares.is_empty() && delta.orders.is_empty() && delta.activity.is_empty()
     }
+}
+
+/// How many blocks before an answer's own block the events are looked
+/// at again: the index answers one block late (the note to Amendment 6:
+/// an event of block N is seen by a query once block N + 1 stands), and
+/// one more is allowed for.
+pub const INDEX_LAG: u32 = 2;
+
+/// A list read by query (newest first) with the rows that came by events
+/// put before it, none lost and none twice (Amendment 6, I4: `trades` and
+/// `history` are answered from an index that trails the events by about
+/// a block).
+///
+/// `recent` are the events of the last blocks up to and after the
+/// answer's own, newest first. The older of them are already in the
+/// answer, as its first rows in the same order; the newer are not. So
+/// the LONGEST run of the oldest events that equals the answer's first
+/// rows is taken as already there, and the rest go before the answer.
+/// (The text gives a trade and a history entry no key of its own: this
+/// is by content and position. SPEC-PROBLEMS P14.)
+pub fn joined<T>(answer: Vec<T>, recent: Vec<T>, same: impl Fn(&T, &T) -> bool) -> Vec<T> {
+    let n = recent.len();
+    let within = (0..=n.min(answer.len())).rev().find(|k| recent[n - k..].iter().zip(answer.iter()).all(|(a, b)| same(a, b))).unwrap_or(0);
+    let mut out: Vec<T> = recent.into_iter().take(n - within).collect();
+    out.extend(answer);
+    out
 }

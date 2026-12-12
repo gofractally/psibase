@@ -5,20 +5,18 @@ Written by the builder of `packages/user/Trade/client-plugin` and `packages/user
 it cannot work, and THE READING THE SHARED PLUGIN IS BUILT TO. Newest entries at the end.
 A service that differs from a "built to" line will not work with the shared page.
 
-STATE after Amendment 3 (03:10). RESOLVED: P1 (E1 to E3), P2 (A4, E4), P3 (W4), P4 names (W2),
-P5 (W1), P6 (T1 to T4). OPEN: P7, P9, P11, P12, P13. Notes only: P8, P10.
+STATE after Amendment 6 with its addendum and note (04:40). RESOLVED: P1 (E1, E2, I1), P2 (A4,
+E4), P3 (W4), P4 names (W2, V1, V2, V5), P5 (W1), P6 (T1 to T4), P11 (V7), P13 (read as
+Amendment 5 asks). OPEN: P7, P9, P12, P14. Notes only: P8, P10.
 
-## P1. (RESOLVED by Amendment 3, E1 to E4) The events' bytes
+## P1. (RESOLVED by Amendment 3, E1 and E2, and Amendment 6, I1) The events' bytes
 
-The plugin decodes exactly E1's numbers and E2's records, with E3's `Audience` as the first
-member of `traded` and `activity`. The records are in
-`packages/user/Trade/client-plugin/src/wire.rs` (Rust structs with `PsszPack`, `PsszUnpack`); a
-builder may copy them. One thing E3 leaves to the platform and the plugin ASSUMES: the streamed
-body of a history event is the same PSSZ record the service emitted, `Audience` first (`readers`
-a list of account numbers, then `everyone`), not the stored row without that column. If the node
-strips the audience from what it streams, `traded` and `activity` will not decode and the trades
-tape and the history's live rows stay empty (the queries still fill them): say so and the
-plugin drops the member.
+All eight events are UI events, numbers 0 to 7 as in E1, and the data of each is the PSSZ
+packing of the record of W3's fields with E2's types, no audience in the data. ONE decoder reads
+them (`packages/user/Trade/client-plugin/src/wire.rs`: Rust structs with `PsszPack` and
+`PsszUnpack`, which a builder may copy; a test holds that a struct packs to the same bytes as the
+argument list as a tuple). It rests on the record layout alone: no schema of the service is
+asked for. An event of another number, or data that is not such a record, is ignored.
 
 ## P2. (RESOLVED by Amendment 1, A4) The types of `S`, `s`
 
@@ -113,20 +111,13 @@ Not a fault, a note for both builders: the page estimates a take and whether an 
 cross from `poolBase`, `poolQuote` and the held levels only. It says "about" for every such
 figure and takes the service's refusal as the answer. Nothing in the text has to change.
 
-## P11. W5: the page cannot be told a query service's account, and does not need one
+## P11. (RESOLVED by Amendment 4, V7) The query service's account
 
-The platform gives a client plugin no way to name an account to query: `host.query` posts to
-the plugin's OWN app's host (`https://trade.<root>/graphql`, or its pql door), and the node
-routes that to whichever account `trade` registered as its HTTP server. So there is no constant
-in the plugin or page to set. What each build MUST do instead, or the page gets no answers:
-
-- the package registers the query service as the server of the account `trade`
-  (`HttpServer::registerServer`, as the app guide's pattern has it), under whatever account
-  name the build chose for it;
-- that server answers `POST /graphql` (GraphQL text) on `trade`'s host; if it publishes a pql
-  schema the host uses it by itself;
-- it serves the page's files and `/client/client-plugin.wasm` from `trade`'s site
-  (`packages/user/Trade/UI-WIRING.md`).
+`trade+1`, registered as `trade`'s server. Nothing is configured in the page or plugin: the
+host posts a plugin's query to the plugin's own app's host and the node routes it
+(`packages/user/Trade/UI-WIRING.md`). The browser host's pql path has a handler for an
+`AccountNumber` argument (`packages/user/Supervisor/ui/src/host/pql.ts`), so `me(user: "alice")`
+compiles there; not yet run against a node.
 
 ## P12. The wallet figures the page is asked to show need the user's grant in the wallet
 
@@ -143,12 +134,28 @@ action, one transaction with no action of trade's). Not confirmed against a node
 shared transaction that holds only the wallet's action. If either fails the page says the
 withdrawal waits and links to the wallet, where the user collects it.
 
-## P13. A u128 in a GraphQL answer written as a JSON NUMBER cannot be read exactly
+## P13. (RESOLVED as Amendment 5 asks) A u128 in a GraphQL answer as a bare number
 
-E4: "in GraphQL JSON they are written as your SDK writes a u128; the page accepts a number or a
-string". A JSON number above 2^64 is not exact in the plugin's JSON reader (nor in any
-browser's). The plugin reads `shares`, `acc`, `acc0` exactly when they are STRINGS of digits,
-and as a number only up to 2^64 - 1. Both builds should write a u128 as a string in JSON (pql
-answers carry the integer and are not affected). An order's `remaining` and `claimable` in the
-answer are u64 and are used as given, so a wrong `shares` from a number would only show after
-the level's next `levelChanged`.
+No page code parses a query answer: the plugin does. Before its JSON reader sees an answer, the
+plugin puts every bare integer of more than 15 digits in quotes (`query::keep_big`, a tokenizer
+that skips strings), so a bare 39-digit number (Rust) and a decimal string (C++) are both read
+as digits into a u128. Tested with `shares` and `acc0` near 2^127 and 2^128 in both forms. Where
+the host answers by pql it writes the JSON itself; the same reading applies to what it writes.
+
+## P14. A trade and a history entry have no key, and the lists trail the events by a block
+
+Amendment 6 (I4 and the note): `trades` and `history` are answered about one block behind the
+`traded` and `activity` events. A page that reads the list and also holds events must join them
+with none lost and none twice, and the text gives neither row a key (two trades in one block can
+be alike in every field).
+
+BUILT TO: the plugin keeps the events of the last blocks. When a list's newest page is read at
+block B it takes the events of blocks B - 2 and later, newest first, finds the LONGEST run of the
+oldest of them that equals the answer's first rows (field by field, in order), takes that run as
+already in the answer and puts the rest before it. After that, new rows come only by events and
+are put first; the page asks nothing again. Wrong only when the index is more than two blocks
+behind (rows of the gap are missing until the list is read again), or when rows alike in every
+field straddle the cut (one too few or one too many of identical rows).
+PROPOSED: `traded` and `activity`, and the Trade and History entry, carry the block and a
+sequence number within it (or one running number per market / per account); then the join is by
+key and exact.

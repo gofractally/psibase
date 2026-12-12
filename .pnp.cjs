@@ -123,6 +123,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Tokens/ui"\
     },\
     {\
+      "name": "@psibase/trade-ui",\
+      "reference": "workspace:packages/user/Trade/ui"\
+    },\
+    {\
       "name": "@psibase/vault-ui",\
       "reference": "workspace:packages/user/Vault/ui"\
     },\
@@ -162,6 +166,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/relay-ui", ["workspace:packages/user/Relay/ui"]],\
     ["@psibase/supervisor-ui", ["workspace:packages/user/Supervisor/ui"]],\
     ["@psibase/tokens-ui", ["workspace:packages/user/Tokens/ui"]],\
+    ["@psibase/trade-ui", ["workspace:packages/user/Trade/ui"]],\
     ["@psibase/vault-ui", ["workspace:packages/user/Vault/ui"]],\
     ["@psibase/vserver-ui", ["workspace:packages/system/VirtualServer/ui"]],\
     ["@psibase/workshop-ui", ["workspace:packages/user/Workshop/ui"]],\
@@ -3518,6 +3523,26 @@ const RAW_RUNTIME_STATE =
           ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
           ["vitest", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:2.1.9"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/trade-ui", [\
+      ["workspace:packages/user/Trade/ui", {\
+        "packageLocation": "./packages/user/Trade/ui/",\
+        "packageDependencies": [\
+          ["@psibase/trade-ui", "workspace:packages/user/Trade/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:0.475.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"],\
+          ["vitest", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:2.1.9"]\
         ],\
         "linkType": "SOFT"\
       }]\

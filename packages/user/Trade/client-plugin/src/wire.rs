@@ -1,16 +1,16 @@
 //! The service's events as a subscriber is sent them (the text's
-//! Amendment 3, E1 to E4, with W3's fields):
+//! Amendments 3 and 6):
 //!
-//! - E1: one numbering: 0 `traded`, 1 `activity` (the history events),
-//!   2 `marketCreated`, 3 `poolChanged`, 4 `levelChanged`,
-//!   5 `balanceChanged`, 6 `orderChanged`, 7 `poolShareChanged`;
-//! - E2: the data is the PSSZ packing of the record below: W3's fields
-//!   in W3's order; a level's and an order's `shares`, `acc`, `acc0` are
-//!   u128 (E4);
-//! - E3: the two history events have the platform's `Audience` as their
-//!   first member.
+//! - E1: one numbering: 0 `traded`, 1 `activity`, 2 `marketCreated`,
+//!   3 `poolChanged`, 4 `levelChanged`, 5 `balanceChanged`,
+//!   6 `orderChanged`, 7 `poolShareChanged`;
+//! - I1: all eight are UI events (the service emits no platform history
+//!   event), and E2: the data of each is the PSSZ packing of the record
+//!   below: W3's fields in W3's order, no audience in the data; a
+//!   level's and an order's `shares`, `acc`, `acc0` are u128 (E4).
 //!
-//! A service builder may copy these records: they are the standard's.
+//! Nothing here rests on a schema of the service: the records ARE the
+//! standard, and a service builder may copy them.
 
 use psio::{PsszPack, PsszUnpack};
 
@@ -23,14 +23,6 @@ pub mod index {
     pub const BALANCE_CHANGED: u8 = 5;
     pub const ORDER_CHANGED: u8 = 6;
     pub const POOL_SHARE_CHANGED: u8 = 7;
-}
-
-/// Who may read a stored event: the platform's record (`psibase::Audience`),
-/// with an account as its number.
-#[derive(Debug, Clone, PartialEq, Eq, Default, PsszPack, PsszUnpack)]
-pub struct Audience {
-    pub readers: Vec<u64>,
-    pub everyone: bool,
 }
 
 /// `activity`'s kinds (W3).
@@ -78,7 +70,6 @@ pub struct LevelChanged {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, PsszPack, PsszUnpack)]
 pub struct Traded {
-    pub audience: Audience,
     pub market: u32,
     pub side: u8,
     pub base: u64,
@@ -119,7 +110,6 @@ pub struct PoolShareChanged {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, PsszPack, PsszUnpack)]
 pub struct Activity {
-    pub audience: Audience,
     pub account: u64,
     pub market: u32,
     pub kind: u8,
@@ -146,14 +136,14 @@ pub enum Event {
 /// One event's data. `None`: not one of the eight, or not such a record.
 pub fn decode(index: u8, data: &[u8]) -> Option<Event> {
     Some(match index {
+        index::TRADED => Event::Traded(psio::from_pssz(data).ok()?),
+        index::ACTIVITY => Event::Activity(psio::from_pssz(data).ok()?),
         index::MARKET_CREATED => Event::MarketCreated(psio::from_pssz(data).ok()?),
         index::POOL_CHANGED => Event::PoolChanged(psio::from_pssz(data).ok()?),
         index::LEVEL_CHANGED => Event::LevelChanged(psio::from_pssz(data).ok()?),
-        index::TRADED => Event::Traded(psio::from_pssz(data).ok()?),
         index::BALANCE_CHANGED => Event::BalanceChanged(psio::from_pssz(data).ok()?),
         index::ORDER_CHANGED => Event::OrderChanged(psio::from_pssz(data).ok()?),
         index::POOL_SHARE_CHANGED => Event::PoolShareChanged(psio::from_pssz(data).ok()?),
-        index::ACTIVITY => Event::Activity(psio::from_pssz(data).ok()?),
         _ => return None,
     })
 }

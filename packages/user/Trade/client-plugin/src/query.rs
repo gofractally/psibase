@@ -73,11 +73,54 @@ pub fn history(user: &str, market: u32, cursor: &str) -> String {
 
 /// An answer's `data`, or the service's refusal in its words.
 pub fn data(text: &[u8]) -> Result<Value> {
-    let mut answer: Value = serde_json::from_slice(text).map_err(|_| Error::new("the trade service did not answer a query"))?;
+    let mut answer: Value = serde_json::from_slice(&keep_big(text)).map_err(|_| Error::new("the trade service did not answer a query"))?;
     if let Some(error) = answer["errors"].get(0) {
         return Err(Error::new(error["message"].as_str().unwrap_or("the trade service refused a query").to_string()));
     }
     Ok(answer["data"].take())
+}
+
+/// An answer's text with every BARE INTEGER OF MORE THAN 15 DIGITS put in
+/// quotes, so that no reader makes a float of it (Amendment 5: the Rust
+/// query service writes a u128 as a bare number of up to 39 digits, the
+/// C++ one as a string; both are read as digits after this). Text inside
+/// a JSON string is not touched; a number with a point or an exponent is
+/// not an integer and is left.
+pub fn keep_big(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 16);
+    let mut at = 0;
+    while at < text.len() {
+        let c = text[at];
+        if c == b'"' {
+            // A string, to its closing quote.
+            let from = at;
+            at += 1;
+            while at < text.len() && text[at] != b'"' {
+                at += if text[at] == b'\\' { 2 } else { 1 };
+            }
+            at = (at + 1).min(text.len());
+            out.extend_from_slice(&text[from..at]);
+        } else if c.is_ascii_digit() || (c == b'-' && text.get(at + 1).is_some_and(|d| d.is_ascii_digit())) {
+            let from = at;
+            at += 1;
+            while at < text.len() && (text[at].is_ascii_digit() || matches!(text[at], b'.' | b'e' | b'E' | b'+' | b'-')) {
+                at += 1;
+            }
+            let token = &text[from..at];
+            let integer = token.iter().skip(1).all(|d| d.is_ascii_digit());
+            if integer && token.len() > 15 {
+                out.push(b'"');
+                out.extend_from_slice(token);
+                out.push(b'"');
+            } else {
+                out.extend_from_slice(token);
+            }
+        } else {
+            out.push(c);
+            at += 1;
+        }
+    }
+    out
 }
 
 /// An integer written as a number or as decimal digits (W4).
