@@ -155,11 +155,36 @@ producer with a secp256k1 block key, the dev packages, `Merkle`, `Forum`):
 * `dev/tamper-proxy.py` between the two, changing one byte of Forum's main
   script: that script refused (502, the reason on the page), the other 5
   files verified, nothing of the changed script kept;
-* Home, Supervisor, Vault and the shared library (`/common/…`) are NOT
-  verified on this head: they are in the old `sites` store, which emits
+* (on the head as it is, before the packaging commits below) Home,
+  Supervisor, Vault and the shared library (`/common/…`) are NOT
+  verified: they are in the old `sites` store, which emits
   nothing to prove them by (`LIGHT.md`, M1). Without `--show-unverified`
   Home's page is refused with a page that says so; an app's page that
   needs the supervisor does not get far.
+
+With Vault and Home packaged for Files (this branch's two packaging
+commits; the packages repacked from the head's by the same rule, no CMake
+build), on a scratch chain with one keyed producer, 2026-12-12, WITHOUT
+`--show-unverified`:
+
+* every file of vault (27), home (15), forum (6), tokens (13), favor (8),
+  invite (9) and exchange (11) came back `verified`, each page with the
+  policy the node itself sends (vault's five per-page policies included);
+  a provider changing one byte of vault's `/frame.html`: that page
+  refused, the other 26 verified;
+* in a headless Chromium through light mode: **Vault's page runs, from
+  verified code only.** Home's and Forum's own files are verified, and
+  neither page runs: each asks for code under `/common/` (Home:
+  `preferences.js`, `account.js`; Forum and Tokens: `preferences.js`,
+  `common-lib.js`), which is CommonApi's in the old store and is refused,
+  as is every file of `supervisor`. So no app that signs in runs fully
+  verified yet; what is missing is those two packages, nothing else;
+* with `--show-unverified` Home, Forum and Tokens load and reach the
+  supervisor; what was let through as code was exactly `/common/*.js` and
+  supervisor's files (`/host.html`, `/signed-in.html`, its `/assets/*`),
+  and the title names them: "UNVERIFIED, on the provider's word:
+  common-api, supervisor". (The title was checked by its unit test; no
+  window was opened in that run.)
 
 On a crash-tolerant chain (2026-12-12; `dev/light-demo.sh start <platform>
 <work>` boots one and starts light mode, `dev/light-peer.sh <http://node>`
