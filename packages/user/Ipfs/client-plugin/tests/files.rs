@@ -234,8 +234,6 @@ impl Host {
                 })
                 .collect();
             format!(r#"{{"stat":[{}]}}"#, rows.join(","))
-        } else if query.contains("rows {") {
-            r#"{"rows":{"overhead":128,"minObject":128}}"#.to_string()
         } else if query.contains("uploadPrice(") {
             let number = |name: &str| -> u64 { query.split(name).nth(1).unwrap().split([',', ')']).next().unwrap().trim().parse().unwrap() };
             format!(r#"{{"uploadPrice":{{"billed":true,"cost":"{}"}}}}"#, number("kept: ") * 3 + number("held: "))
@@ -551,7 +549,7 @@ fn a_file_that_compresses_is_stored_compressed_and_comes_back_as_it_was() {
     let chunks: Vec<(Digest, u32)> = stored.chunks(CHUNK).map(|chunk| (core::sha256(chunk), chunk.len() as u32)).collect();
     assert_eq!(chunks.len(), 2);
     let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![upload.id.clone()],)));
-    let rows = core::cost::Rows { overhead: 128, min_object: 128 };
+    let rows = core::cost::Rows { cost: psibase::storage_cost };
     assert_eq!(cost.bytes, 2 * rows.chunk_row() + rows.node_rows(2) + core::cost::entry("app.js".len()));
 
     // Sent: the plugin holds the compressed bytes and sends them itself; the view gives none (and may give none).
@@ -658,8 +656,9 @@ fn an_upload_that_failed_is_continued_from_what_was_stored_and_its_handle_is_the
     // Its price, before a byte is sent: every chunk, the node and the entry are new.
     let cost: Cost = host.ok("estimate_upload", psio::to_pssz(&(vec![upload.id.clone()],)));
     assert!(cost.billed && cost.bytes > FILE_SIZE as u64 && cost.bytes < FILE_SIZE as u64 + 4096, "{}", cost.bytes);
-    // The price is of what is kept and of the 7 holds (6 chunks and the node, a row of 256 billed bytes each) from one transaction to a later one.
-    assert_eq!(cost.amount, (cost.bytes * 3 + 7 * 256).to_string());
+    // The price is of what is kept and of the 7 holds (6 chunks and the node, a row of 94 bytes each: 140 billed bytes) from one transaction to a later one.
+    assert_eq!(psibase::storage_cost(0, 94), 140);
+    assert_eq!(cost.amount, (cost.bytes * 3 + 7 * 140).to_string());
 
     // The first transaction (2 chunks) is applied; the second is lost.
     host.fail_after = Some(1);

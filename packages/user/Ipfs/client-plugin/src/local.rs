@@ -387,7 +387,7 @@ async fn work() -> (Vec<Line>, bool) {
 }
 
 async fn estimate(uploads: &[String]) -> Result<Estimate> {
-    let rows = node::rows().await?;
+    let rows = node::rows();
     let (mut bytes, mut held, mut total, mut present) = (0, 0, 0, 0);
     for id in uploads {
         let row = crate::upload_row(id).await?;

@@ -341,16 +341,20 @@ def first_part():
 # ---- what it costs: the estimate, and what was charged ----
 # The rows of the store as storage is billed (key and value): core::cost.
 def rows_of_network():
-    """What a stored row is billed as here: (overhead, the least a row's key and value are billed as)."""
-    rows = graphql('query { rows { overhead minObject } }')['rows']
-    return int(rows['overhead']), int(rows['minObject'])
+    """What a stored row of n bytes of key and value is billed as: the resource service's `rowCost`
+    (the node's rule, gofractally/psibase#2509; not written again here), asked once for each length."""
+    known = {}
+    def row(n):
+        if n not in known:
+            known[n] = int(graphql('query { rowCost(keyLen: 0, valueLen: %d) }' % n, service='vserver')['rowCost'])
+        return known[n]
+    return row
 
 
 def estimate_upload(data, name, tier, rows):
     """What the client plugin's `estimate_upload` adds up for a file nothing of which is stored:
     (the billed bytes kept, the billed bytes of the holds one transaction writes and a later one removes)."""
-    overhead, least = rows
-    row = lambda n: overhead + max(n, least)
+    row = rows
     parts = [data[i:i + CHUNK] for i in range(0, len(data), CHUNK)] or [b'']
     kept = sum(row(85) + (0 if tier else row(42 + len(p))) for p in parts)
     held = row(94) * len(parts)
@@ -388,7 +392,7 @@ def billing_part():
         return int(price['cost']), int(price['refund'])
 
     rows = rows_of_network()
-    print(f'      a row is billed as {rows[0]} + max(key + value, {rows[1]}); storage released returns to the payer\'s reserved disk')
+    print(f'      a row is billed as the node counts it (a hold of 94 bytes: {rows(94)}); storage released returns to the payer\'s reserved disk')
 
     def reserved():
         return int(graphql('query { diskAccount(account: "alice") { reserved } }', 'vserver', token_of)['diskAccount']['reserved'])
