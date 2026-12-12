@@ -407,7 +407,9 @@ class TestBlockStamp(unittest.TestCase):
         b.disconnect(a)
         time.sleep(2)
         head = self.head(b)
-        packed = self.inc(b, 'alice-push')
+        # Sequenced: it is pushed once more at the end, long after a
+        # transaction made for now would have expired
+        packed = self.inc(b, 'alice-push', sequenced=True)
         begin = time.monotonic()
         (status, text, named, num) = self.push(onb, packed, after=head + 2)
         elapsed = time.monotonic() - begin
@@ -604,13 +606,18 @@ class TestBlockStamp(unittest.TestCase):
                    {'name': name, 'authService': 'auth-any', 'mode': 2})], claims=[]), [])
 
     made = 0
-    def inc(self, node, sender, key=''):
+    def inc(self, node, sender, key='', sequenced=False):
         '''A transaction that counts. `id` makes each a transaction of its
         own: two made in the same second on the same head would otherwise be
         one. (The test service counts under the empty key, whatever it is
-        given.)'''
+        given.)
+
+        It is to be pushed at once: it expires 8 seconds after the head
+        block it was made on. `sequenced`: one that is kept and pushed
+        later; it is good for 120 blocks.'''
         TestBlockStamp.made += 1
-        return node.pack_signed_transaction(Transaction(node.get_tapos(), actions=[
+        tapos = node.get_sequenced_tapos(sender) if sequenced else node.get_tapos()
+        return node.pack_signed_transaction(Transaction(tapos, actions=[
             Action(sender, 'counter', 'inc', {'key': key, 'id': TestBlockStamp.made})], claims=[]), [])
 
     def next_block(self, node):

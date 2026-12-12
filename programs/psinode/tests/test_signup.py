@@ -284,7 +284,10 @@ class TestSignup(unittest.TestCase):
         (lost, waited) = results[1 - winners[0]]
         self.assertIn(lost['code'], ['not-confirmed', 'name-taken'])
         if lost['code'] == 'not-confirmed':
-            self.assertGreater(waited, 20)
+            # The service awaits a creation for 18 seconds: the 8 its
+            # transaction may live after the head block it was made on,
+            # and 10 more (XSignup.cpp, finaliseAwait)
+            self.assertGreater(waited, 17)
             self.assertLess(waited, 45)
             # The ticket lives on: with another name it makes its account
             loser = 1 - winners[0]
