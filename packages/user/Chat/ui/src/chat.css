@@ -493,6 +493,14 @@ body {
 .msg.mine .bubble .account {
     color: inherit;
 }
+.bubble .muted {
+    color: inherit;
+    opacity: 0.75;
+}
+.retry {
+    margin-top: 6px;
+    border-color: currentColor;
+}
 .from {
     display: block;
     font-size: 12px;
@@ -926,6 +934,9 @@ button.person:disabled {
     }
     .icon-btn {
         width: 44px;
+    }
+    button.quote {
+        min-height: 44px;
     }
     .emoji {
         width: 44px;
