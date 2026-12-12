@@ -524,7 +524,7 @@ fn bench_rows_and_events(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let q = near(1_000_000_000, 100_000_000_000, -6);
     see!("take with rest (no leg, rests a bid)", w.take(carol, 1, 0, 50_000, Some(q), true).unwrap());
     println!("BENCH rows | (a row that is rewritten with the same size shows as no change of bytes: the market row in every take, join and leave; the level row in a fill; the order row in a claim; the counter row in a place)");
-    println!("BENCH rows | index request: no key; value 57 bytes (70 for a take that traded); gas stated {}", crate::index::GAS);
+    println!("BENCH rows | index request: no key; value 57 bytes (70 for a take that traded); gas stated {} ({} for a take that traded)", crate::index::GAS, crate::index::GAS_TRADED);
     Ok(())
 }
 
@@ -731,4 +731,33 @@ fn bench_math() {
         assert!(sum != 1);
     }
     println!("BENCH math | pool leg search, bounded: buy {} ns, sell {} ns | a level leg's numbers (price, fee, acc, earned, remaining): {} ns", best[0], best[1], best[2]);
+}
+
+/// Whether the index service's events fit the gas their requests state
+/// (`TRADE_INDEX_GAS` at build time sets another figure, to find how
+/// much an event uses): an activity alone, and a take that traded.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn bench_index_gas(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    if !enabled() {
+        return Ok(());
+    }
+    let mut w = funded(chain, 2, 2);
+    let [alice, bob] = [w.accounts[0], w.accounts[1]];
+    w.create(alice, w.tokens[0], w.tokens[1], 1_000_000_000, 100_000_000_000).unwrap();
+    for i in 0..5 {
+        w.take(bob, 1, i % 2, 1_000, None, false).unwrap();
+    }
+    w.chain.start_block();
+    w.chain.start_block();
+    let login = w.login(bob);
+    let v = ask_as(&w.chain, &login, "query { public { trades(market: 1) { nodes { base } } } me(user: \"bob\") { history(market: 1) { nodes { kind } } deposits: history(market: 0) { nodes { kind } } } }");
+    println!(
+        "BENCH index gas {} / {}: of 5 takes that traded, {} are in trades and {} in history; of bob's 2 deposits, {} are in history",
+        crate::index::GAS,
+        crate::index::GAS_TRADED,
+        v["data"]["public"]["trades"]["nodes"].as_array().unwrap().len(),
+        v["data"]["me"]["history"]["nodes"].as_array().unwrap().len(),
+        v["data"]["me"]["deposits"]["nodes"].as_array().unwrap().len()
+    );
+    Ok(())
 }

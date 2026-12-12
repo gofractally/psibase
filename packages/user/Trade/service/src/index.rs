@@ -8,7 +8,8 @@
 //!
 //! The request: no key; the value is the `activity` record's fields
 //! little-endian (57 bytes), then, for a take that traded, `side u8,
-//! poolBase u64, legs u32` (13 bytes). Thread [`THREAD`], gas [`GAS`].
+//! poolBase u64, legs u32` (13 bytes). Thread [`THREAD`], gas [`GAS`]
+//! ([`GAS_TRADED`] with the take's record).
 //!
 //! The index service keeps two tables in its standard database (on an
 //! index thread: that thread's `events` database), each row the packed
@@ -36,10 +37,19 @@ pub const SERVICE_KEY: [u8; 8] = SERVICE.value.to_be_bytes();
 /// The index thread: 2, one of the two for services whose events count
 /// gas (thread 1 is for the services flagged as unable to fail).
 pub const THREAD: u32 = 2;
-/// The gas an index request states: the most the event may use.
+/// The gas an index request states: the most its event may use, which
+/// its sender is billed. Measured (by building with less, `TRADE_INDEX_GAS`,
+/// until the rows are missing): an activity alone uses between 14,000 and
+/// 15,500, a take that traded (two rows) between 20,000 and 22,500; an
+/// event's gas does not depend on its content.
 pub const GAS: u64 = match option_env!("TRADE_INDEX_GAS") {
     Some(text) => parse(text),
-    None => 60_000,
+    None => 20_000,
+};
+/// The same for a take that traded.
+pub const GAS_TRADED: u64 = match option_env!("TRADE_INDEX_GAS") {
+    Some(text) => parse(text),
+    None => 28_000,
 };
 
 const fn parse(text: &str) -> u64 {
@@ -83,7 +93,8 @@ pub fn request(account: u64, market: u32, kind: u8, token: u32, amount: u64, bas
         v[66..70].copy_from_slice(&legs.to_le_bytes());
         len += TRADED_EXTRA;
     }
-    psibase::index_event(GAS, THREAD, SERVICE, &[], &v[..len]);
+    let gas = if trade.is_some() { GAS_TRADED } else { GAS };
+    psibase::index_event(gas, THREAD, SERVICE, &[], &v[..len]);
 }
 
 /// `!seq` of a request: newest first.
