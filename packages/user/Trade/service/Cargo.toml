@@ -8,7 +8,33 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-trade"
+# The site: the page (../ui/dist), the client plugin
+# (`/client/client-plugin.wasm`, which the build puts in
+# ../client-plugin/dist), the site's settings and the store listing. It is
+# kept in Files: the folder `site` of this account's files in `ipfs`, which
+# the query service serves (`serve_site`). An app whose site is in Sites
+# cannot be listed in the app store, and the store's list is what puts an
+# app in the dock (Home's README, decision 36).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # `_spa` (one document for every address) and `_csp` (the default
+    # policy, with the key vault's frame and `home.{{root}}` in
+    # `frame-ancestors`, so the dock may frame the page).
+    { src = "../site-settings", dst = "/" },
+    # THE STORE LISTING (AppStore/STORE.md): `profile.json` and
+    # `appstore/`, one copy, kept with the other listings. It rides in the
+    # site as the folder `/listing`, so the package carries it and
+    # `postinstall` lists it: no hand step. The row is true while that
+    # folder is unchanged, so an upgrade that changes only the page does
+    # not take the app out of the store.
+    { src = "../../AppStore/listings/trade", dst = "/listing" },
+]
 postinstall = [
+    # Listed in the app store by the app's own account, with the words of
+    # ../../AppStore/listings/trade/profile.json (keep the two the same).
+    { sender = "trade", service = "appstore", method = "list", data = { folder = "/site/listing", name = "Trade", line = "Spot trading with a built-in market maker that anyone can join.", category = "money" } },
     # The public root is for everybody, signed in or not (Amendment 7, G6).
     # The personal root is refused by the query service itself.
     { sender = "trade", service = "http", method = "setPublic", data = { isPublic = true } },

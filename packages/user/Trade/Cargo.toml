@@ -14,7 +14,11 @@ services = ["trade", "trade-index"]
 
 [package.metadata.psibase.dependencies]
 Accounts = "0.29.0"
+# The store: `trade` lists itself there when the package is installed.
+AppStore = "0.29.0"
 HttpServer = "0.29.0"
+# Files: the site is the folder `site` of the `trade` account's files.
+Ipfs = "0.29.0"
 Tokens = "0.29.0"
 Transact = "0.29.0"
 

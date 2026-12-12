@@ -1098,13 +1098,17 @@ cargo_psibase_package(
 )
 add_dependencies(Mining_ext ClientPlugins)
 
-# The trading core, stage 1 (the Rust build of trade-spec-stage1): the `trade`
-# service and its queries. No page and no client plugin of its own. In the
-# package index; in no default package set.
+# Trade, stage 1 (the Rust build of trade-spec-stage1): the `trade` service,
+# its query service (trade+1) and its index service (trade+2), with its page
+# (packages/user/Trade/ui), its client plugin, its site's settings and its
+# store listing (packages/user/AppStore/listings/trade) as its site's files.
+# In the package index; in no default package set. The C++ build of the same
+# services is packed by the block in packages/user/Trade/CPP-VARIANT.md.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/Trade.psi
     PATH packages/user/Trade
     TARGET_DIR ${USER_WORKSPACE_TARGET}
+    DEPENDS ${Trade_js_DEP} ClientPlugins
 )
 
 # The escrow demo over tokens (gofractally/psibase#2410).
