@@ -15,12 +15,9 @@
   <link rel="modulepreload" href="./src/host.js">
 </head>
 <body>
-  <!-- The page's first lines, not a bar. In the dock (a frame of home.<network>) the dock's one bar names the app,
-       so the name is not drawn again there (data-dock-hide; Supervisor/DOCK-APPS.md, section 10); what a symbol
-       is stays. -->
-  <div class="top">
+  <header class="top">
     <div>
-      <h1 data-dock-hide>Symbols</h1>
+      <h1>Symbols</h1>
       <p class="lead">A symbol is a short name for a token, like PSI.
         <button class="info" type="button" aria-label="About symbols" data-tip="A symbol is unique on this network: once you have it, nobody else can use it. Without one, a token is shown by its creator's name for it.">i</button></p>
     </div>
@@ -30,7 +27,7 @@
       <button id="sign-in" class="quiet" type="button" hidden>Sign in</button>
       <button id="sign-out" class="quiet" type="button" hidden>Sign out</button>
     </div>
-  </div>
+  </header>
   <main>
     <section class="card" aria-labelledby="find-title">
       <h2 id="find-title">Get a symbol</h2>
