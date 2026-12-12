@@ -14,21 +14,28 @@ server = "r-bridge"
 # chain: nothing of any account.
 # The site: the page (a view of the client plugin, ../ui), and the client
 # plugin (`/client/client-plugin.wasm`) and the terminal view (`/cli/cli.wasm`),
-# which the build puts in ../client-plugin/dist.
+# which the build puts in ../client-plugin/dist. It is kept in Files: the
+# folder `site` of this account's files in `ipfs`, which the query service
+# serves (`serve_site`), as Escrow's and Mining's are (`sites` takes
+# nothing new). A light client proves an app's files from the file
+# store's event, so the client plugin has to be a file of that folder
+# (gofractally/psibase#2514).
+site-store = "files"
 data = [
     { src = "../ui/dist", dst = "/" },
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md).
+    # `_spa`: the page is one document for every address under it: a
+    # transfer's link opens `/receive?from=…&n=…`, which is no file of the
+    # site. `_csp`: the policy the site had in Sites, word for word: the
+    # default policy with the key vault's frame (`frame-src`), which a round
+    # of signing in begun from the account menu needs, the account menu's
+    # avatar, and the home dock as the one page besides the app's own that
+    # may hold these pages in a frame. A policy is set whole.
+    { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
     { sender = "bridge", service = "http", method = "setPublic", data = { isPublic = true } },
-    # The page is one document for every address under it: a transfer's
-    # link opens `/receive?from=…&n=…`, which is no file of the site.
-    { sender = "bridge", service = "sites", method = "enablespa", data = { enable = true } },
-    # The Files page's policy (Ipfs/service/Cargo.toml): the default policy
-    # (Sites) with the key vault's frame (`frame-src`), which a round of
-    # signing in begun from the account menu needs, and the account menu's
-    # avatar. A policy is set whole.
-    { sender = "bridge", service = "sites", method = "setcsp", data = { path = "*", csp = "default-src 'self';script-src 'self';style-src 'self' 'unsafe-inline';img-src 'self' data: profiles.{{root}}/avatar/ branding.{{root}};font-src 'self';connect-src 'self' profiles.{{root}};frame-src supervisor.{{root}} vault.{{root}};frame-ancestors 'self' home.{{root}};base-uri 'none';form-action 'self';object-src 'none';" } },
 ]
 
 [dependencies]
