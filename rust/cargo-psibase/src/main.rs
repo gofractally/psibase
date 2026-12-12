@@ -1506,9 +1506,43 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     Ok(())
 }
 
+/// The build of the polyfill, as build.rs has it.
+#[cfg(test)]
+mod polyfill_build {
+    include!("../polyfill_build.rs");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_polyfill_is_the_same_bytes_from_any_directory() {
+        // The polyfill is linked into every service, and is built when
+        // cargo-psibase is: in cargo's OUT_DIR, whose path holds the
+        // directory of the build and a hash. Built again here, by the same
+        // toolchain, in two directories of other length and depth, it must
+        // be the bytes this program has embedded.
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(polyfill_build::POLYFILL_NAME);
+        let top = tempfile::tempdir().unwrap();
+        let mut built = Vec::new();
+        for work in ["a", "a-longer-directory/and/a/deeper/one"] {
+            let work = top.path().join(work);
+            fs::create_dir_all(&work).unwrap();
+            let out = work.join("polyfill.wasm");
+            polyfill_build::build_polyfill(&cargo, &source, &work, &out).unwrap();
+            built.push(read(&out).unwrap());
+        }
+        assert!(built[0] == built[1], "the polyfill differs between two directories");
+        assert!(
+            built[0] == SERVICE_POLYFILL,
+            "the polyfill built here ({} bytes) is not the one embedded when cargo-psibase was \
+             built ({} bytes)",
+            built[0].len(),
+            SERVICE_POLYFILL.len()
+        );
+    }
 
     #[test]
     fn the_linked_binaryen_is_the_version_of_record() {
