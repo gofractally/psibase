@@ -13,7 +13,7 @@ use super::credit::holds_what_it_owes;
 use super::disk::{ask, buy, put, run, sell, set_params, setup_with, Ran, ALICE, BOB};
 use super::helpers::{
     accept, account_row, account_row_bytes, assert_error, billing_events, buy_fuel, called_in, credit_of,
-    escrow_balance, own_balance, stored_after, system_writes, token_calls, Tokens, ISSUER,
+    escrow_balance, own_balance, records, stored_after, system_writes, token_calls, Tokens, ISSUER,
 };
 use crate::Wrapper;
 use psibase::services::token_types::TID;
@@ -169,10 +169,11 @@ fn the_inviter_is_set_by_invite_alone_and_once(chain: Chain) -> Result<(), psiba
     new_account(&chain, token, DAVE);
     assert!(account_row(&chain, DAVE).is_none());
     billing_events(&chain);
+    let before = records(&chain);
     let set = run(&chain, vec![Wrapper::pack_from(INVITE).set_inviter(DAVE, ALICE)]);
     let row = account_row(&chain, DAVE).expect("the row is made");
     assert_eq!((row.inviter, row.inviter2, row.commission, row.fuel), (ALICE, AccountNumber::new(0), 0, 0));
-    assert_eq!(system_writes(&set.trace), vec![account_row_bytes(&chain, &row)]);
+    assert_eq!(system_writes(&before, &chain, &set.trace), vec![account_row_bytes(&chain, &row)]);
     // (110 bytes of value and 19 of key: 129 + 12 + 65. Charged to
     // nobody.)
     assert_eq!(account_row_bytes(&chain, &row), 206);
@@ -204,6 +205,7 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(chain: Chain) -> Result
     // own row, and the fee receiver is owed the rest. He pays no more.
     let mut total = 0;
     for i in 0..5 {
+        let before = records(&chain);
         let his = plain(&chain, BOB);
         let fees = his.billed.net_cost + his.billed.cpu_cost;
         assert_eq!(his.paid as u64, fees, "transaction {i}");
@@ -214,7 +216,7 @@ fn a_commission_accrues_only_for_a_payer_with_an_inviter(chain: Chain) -> Result
         // NO TOKEN MOVES AND THE TOKEN SERVICE IS NOT ENTERED.
         assert_eq!(token_calls(&his.trace), Vec::<String>::new(), "transaction {i}");
         // Nothing is written on the system's account: his row exists.
-        assert_eq!(system_writes(&his.trace), Vec::<i64>::new(), "transaction {i}");
+        assert_eq!(system_writes(&before, &chain, &his.trace), Vec::<i64>::new(), "transaction {i}");
         assert_eq!(stored_after(&his.trace), 0, "transaction {i}");
         total += commission;
         println!("COMMISSION transaction {i}: fees {fees} (net {}, cpu {}), commission {commission}", his.billed.net_cost, his.billed.cpu_cost);
@@ -446,6 +448,7 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         let before = holdings(&chain, token, inviter, accepted);
         buy_fuel(&chain, token, ISSUER, payer, 10_0000).get()?;
         let held = own_balance(&chain, token, Wrapper::SERVICE);
+        let records_before = records(&chain);
         let refill = run(&chain, vec![Wrapper::pack_from(payer).refresh_res()]);
         assert_eq!(token_calls(&refill.trace), vec!["transfer", "transfer", "canreceive", "transfer"], "{why}");
         let after = holdings(&chain, token, inviter, accepted);
@@ -458,17 +461,17 @@ fn the_half_in_tokens_goes_to_an_escrow_where_the_inviters_balance_would_not_tak
         // The rows the payment made (the inviter's commission escrow) are
         // the system's own: the payer is charged for none.
         assert_eq!((refill.billed.disk_added, refill.billed.disk_cost), (0, 0), "{why}");
-        // (The system's net: the escrow row, 96 bytes of key and value
-        // in the token service and so 144, and the transaction's record,
-        // gofractally/psibase#2475.)
-        assert!(system_writes(&refill.trace).0 >= ESCROW_ROW, "{why}: {:?}", system_writes(&refill.trace));
+        // (The system's net besides the transaction's record: the escrow
+        // row, 96 bytes of key and value in the token service and so 144.)
+        assert_eq!(system_writes(&records_before, &chain, &refill.trace), vec![ESCROW_ROW], "{why}");
         assert!(holds_what_it_owes(&chain, token), "{why}");
 
         // A second payment makes no row more.
         let owed_again = accrue(&chain, payer, 12);
         buy_fuel(&chain, token, ISSUER, payer, 10_0000).get()?;
+        let records_before = records(&chain);
         let refill = run(&chain, vec![Wrapper::pack_from(payer).refresh_res()]);
-        assert_eq!(system_writes(&refill.trace), Vec::<i64>::new(), "{why}");
+        assert_eq!(system_writes(&records_before, &chain, &refill.trace), Vec::<i64>::new(), "{why}");
         let again = holdings(&chain, token, inviter, accepted);
         assert_eq!(again.2 - after.2, owed_again / 2, "{why}");
         println!("COMMISSION to an inviter that {why}: {owed} then {owed_again} due; its escrow holds {}", again.2);
@@ -567,6 +570,7 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(chain:
     assert!(owed > 0);
     let before = holdings(&chain, token, erin, false);
     buy_fuel(&chain, token, ISSUER, BOB, 10_0000).get()?;
+    let records_before = records(&chain);
     let ran = plain(&chain, BOB);
     assert_eq!(called_in(&ran.trace, "setbillableacc", "transfer"), 3);
     assert_eq!(called_in(&ran.trace, "setbillableacc", "canreceive"), 1);
@@ -574,7 +578,7 @@ fn a_refill_at_settlement_and_at_a_transactions_start_pays_the_commission(chain:
     let after = holdings(&chain, token, erin, false);
     assert_eq!((after.1 - before.1, after.2 - before.2), (owed - owed / 2, owed / 2));
     assert_eq!(stored_after(&ran.trace), 0);
-    assert_eq!(system_writes(&ran.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&records_before, &chain, &ran.trace), Vec::<i64>::new());
     assert!(holds_what_it_owes(&chain, token));
     Ok(())
 }

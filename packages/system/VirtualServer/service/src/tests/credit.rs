@@ -10,7 +10,7 @@
 use super::helpers::{
     account_row, account_row_bytes, assert_error, billing_events, block_cpu_cost, buy_fuel,
     called_in, credit_of, enable_billing, escrow_balance, initial_setup, own_balance, refused_at,
-    reserve_row, send, system_writes, token_calls, Tokens, FEES,
+    records, reserve_row, send, system_writes, token_calls, Tokens, FEES,
 };
 use super::query::{get_billed_history, get_user_resources};
 use crate::tables::tables::{CapacityPricingTable, CreditTable, DiskAccountTable, FeesOwedTable};
@@ -131,6 +131,7 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
 
     // Her first transaction: the escrow is taken whole, in one transfer.
     let held = own_balance(&chain, token, Wrapper::SERVICE);
+    let before = records(&chain);
     let first = send(&chain, token, alice, bob, 1);
     first.get()?;
     assert_eq!(token_calls(&first.trace), vec!["transfer".to_string()]);
@@ -140,7 +141,7 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
     assert!(row.fuel < bought && row.fuel > bought - bought / 10, "{}", row.fuel);
     // The row is the system account's: the one thing that transaction
     // wrote on it.
-    assert_eq!(system_writes(&first.trace), vec![account_row_bytes(&chain, &row)]);
+    assert_eq!(system_writes(&before, &chain, &first.trace), vec![account_row_bytes(&chain, &row)]);
     println!("an account row: {} billed bytes ({} of value)", account_row_bytes(&chain, &row), psio::to_pssz(&row).len());
     let has = get_user_resources(&chain, alice, &auth)?;
     assert_eq!((has.credit.quantity.value, has.escrow.quantity.value), (row.fuel, 0));
@@ -151,10 +152,11 @@ fn many_transactions_enter_the_token_service_once(chain: Chain) -> Result<(), ps
     let held = own_balance(&chain, token, Wrapper::SERVICE);
     let mut credit = row.fuel;
     for i in 0..50 {
+        let before = records(&chain);
         let sent = send(&chain, token, alice, bob, 1);
         sent.get()?;
         assert_eq!(token_calls(&sent.trace), Vec::<String>::new(), "transaction {i}");
-        assert_eq!(system_writes(&sent.trace), Vec::<i64>::new(), "transaction {i}");
+        assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new(), "transaction {i}");
         let now = credit_of(&chain, alice, None);
         assert!(now < credit, "transaction {i} cost nothing");
         credit = now;
@@ -214,6 +216,7 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
     let (mut waited, mut at_start) = (0, false);
     loop {
         assert!(waited < 500, "her fuel never ran low");
+        let before = records(&chain);
         let sent = send(&chain, token, alice, bob, 1);
         sent.get()?;
         let now = credit_of(&chain, alice, None);
@@ -251,7 +254,7 @@ fn a_purchase_waits_in_the_escrow_until_the_fuel_needs_it(chain: Chain) -> Resul
             assert!(credit < 2 * cost, "refilled with a fuel of {credit} for a cost of {cost}");
         }
         // Her row was there: nothing is written on the system account.
-        assert_eq!(system_writes(&sent.trace), Vec::<i64>::new());
+        assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new());
         break;
     }
     println!("the purchase waited through {waited} transactions; taken {}", if at_start { "at the start" } else { "at settlement" });
@@ -582,11 +585,12 @@ fn the_choice_of_events_is_kept_in_the_account_row(chain: Chain) -> Result<(), p
         .enable_billing()
         .get()?;
     billing_events(&chain);
+    let before = records(&chain);
     let sent = send(&chain, token, alice, account!("bob"), 1);
     sent.get()?;
     // (Her row was there: taking her escrow wrote nothing on the system
     // account.)
-    assert_eq!(system_writes(&sent.trace), Vec::<i64>::new());
+    assert_eq!(system_writes(&before, &chain, &sent.trace), Vec::<i64>::new());
     let row = account_row(&chain, alice).unwrap();
     assert!(row.fuel > 0);
     assert_eq!(row.events, BILLING_HISTORY);

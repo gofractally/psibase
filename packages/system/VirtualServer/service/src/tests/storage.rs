@@ -15,7 +15,7 @@
 //! account, the row's number and zeros).
 
 use super::helpers::{
-    billing_events, buy_fuel, credit_of, enable_billing, initial_setup, is_transaction_record, send,
+    billing_events, buy_fuel, credit_of, enable_billing, initial_setup, records, send,
 };
 use super::query::query;
 use crate::Wrapper;
@@ -129,17 +129,19 @@ fn replacing_a_row_by_one_of_equal_cost_under_another_key_costs_nothing(chain: C
     let first = run(&chain, vec![put(1, 20, 5000)]);
     assert!(first.billed.disk_cost > 0);
     let capacity = remaining_capacity(&chain);
+    let before = records(&chain);
 
     let swapped = run(&chain, vec![remove(1, 20), put(2, 20, 5000)]);
     assert_eq!((swapped.billed.disk_added, swapped.billed.disk_removed), (5156, 5156));
     assert_eq!(swapped.billed.disk_bytes, 0);
     assert_eq!(swapped.billed.disk_cost, 0, "no charge, and no refund fee");
     assert_eq!(swapped.paid, (swapped.billed.net_cost + swapped.billed.cpu_cost) as i64);
-    // The curve moved by what the system stored (the record of the
-    // transaction, the start of a block) and by nothing of the user's:
-    // a few hundred bytes, where the rows are five thousand.
+    // The curve moved by what the system stored and by nothing of the
+    // user's, whose rows are five thousand: the record of the
+    // transaction, its own row (51) less the expired rows it removed
+    // (gofractally/psibase#2512). The start of a block stores nothing.
     let moved = capacity as i64 - remaining_capacity(&chain) as i64;
-    assert!(moved.abs() < 2000, "the curve moved by {moved}");
+    assert_eq!(moved, before.net_of_one(&chain), "the curve moved by {moved}");
     chain.finish_block();
     assert!(super::chain::check_disk_invariant("a row replaced under another key", &chain));
 
@@ -261,27 +263,34 @@ fn the_systems_own_writes_are_not_the_users(chain: Chain) -> Result<(), psibase:
     // before her action runs. It removes nothing and writes one row of
     // her own.
     assert!(super::helpers::account_row(&chain, ALICE).is_none());
+    let before = records(&chain);
     let first = run(&chain, vec![put(1, 20, 1000)]);
     assert!(super::helpers::account_row(&chain, ALICE).is_some());
     assert_eq!((first.billed.disk_added, first.billed.disk_removed), (1156, 0), "her row and nothing else");
     // The system's: her account's row (a key of 19 bytes and a value of
-    // 110: 206) and the record of the transaction: an entry in the row
-    // of the second it expires in (gofractally/psibase#2475), counted as
-    // `is_transaction_record` says.
+    // 110: 206) and the record of the transaction: its row in transact's
+    // table of applied transactions (35 bytes: 51), less the expired rows
+    // it removed first, none, one or two (gofractally/psibase#2512).
+    // `system_writes` reads which and takes it off.
     println!("SYSTEM first transaction: {:?}", first.settled.system);
     let row = super::helpers::account_row_bytes(&chain, &super::helpers::account_row(&chain, ALICE).unwrap());
     assert_eq!(row, 206);
-    assert!(first.settled.system.objectiveAdded >= row as u64, "{:?}", first.settled.system);
+    let system = |told: &Told| told.settled.system.objectiveAdded as i64 - told.settled.system.objectiveRemoved as i64;
+    assert_eq!(system(&first) - before.net_of_one(&chain), row, "{:?}", first.settled.system);
 
     // A transaction that stores nothing of its own.
+    let before = records(&chain);
     let nothing = run(&chain, vec![remove(9, 20)]);
     assert_eq!((nothing.billed.disk_added, nothing.billed.disk_removed, nothing.billed.disk_cost), (0, 0, 0));
     // The record of the transaction (Transact's bookkeeping) is the
-    // system's: 59 where it opened its second's row, the growth of the
-    // row by one entry where it joined one.
+    // system's and is all of it: its own row, 51, and 51 off for each
+    // expired row it removed.
     println!("SYSTEM a transaction that writes nothing: {:?}", nothing.settled.system);
-    let system = nothing.settled.system.objectiveAdded as i64 - nothing.settled.system.objectiveRemoved as i64;
-    assert!(is_transaction_record(system), "{:?}", nothing.settled.system);
+    let (gone, new) = before.changed(&chain);
+    assert_eq!(new, 1);
+    assert_eq!(nothing.settled.system.objectiveAdded, 51);
+    assert_eq!(nothing.settled.system.objectiveRemoved, 51 * gone as u64);
+    assert_eq!(system(&nothing), before.net_of_one(&chain), "{:?}", nothing.settled.system);
 
     // Every byte there is is on the capacity curve, the system's included.
     chain.finish_block();

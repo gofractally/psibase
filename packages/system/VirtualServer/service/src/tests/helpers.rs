@@ -173,64 +173,82 @@ pub(super) fn enable_billing_with_receiver(
     // Give producer account some more tokens for general use
     send(chain, token, alice, PRODUCER_ACCOUNT, 50_000_0000).get()?;
 
+    let records = records(chain);
     let enabled = chain
         .propose::<Wrapper>(PRODUCER_ACCOUNT, Wrapper::SERVICE)
         .enable_billing();
     enabled.get()?;
 
-    Ok(system_writes(&enabled.trace))
+    Ok(system_writes(&records, chain, &enabled.trace))
 }
 
 /// What a transaction stored on the system's account, net, in billed
 /// bytes, as `Transact` told it at settlement (gofractally/psibase#2437),
-/// TO BE COMPARED WITH WHAT IT STORED BESIDES THE RECORD OF THE
-/// TRANSACTION ITSELF: `assert_eq!(system_writes(&trace), vec![…])`, an
-/// empty list for nothing. What settlement itself writes comes after that
-/// reading (`stored_after`).
+/// LESS THE RECORD OF THE TRANSACTION ITSELF, to be compared with what it
+/// stored besides: `assert_eq!(system_writes(&records, &chain, &trace),
+/// vec![…])`, an empty list for nothing. The comparison is exact. What
+/// settlement itself writes comes after that reading (`stored_after`).
 ///
-/// THE RECORD OF THE TRANSACTION is an entry of 6 bytes in `transact`'s
-/// row of the second it expires in (gofractally/psibase#2475), and every
-/// transaction is counted for it (gofractally/psibase#2509: there is no
-/// least cost under which a row grows for nothing). What it is counted
-/// as depends on how many transactions of that second came before, which
-/// is not in the trace (a block's own start transaction has a second
-/// too), so the comparison holds for any of them: [`is_transaction_record`].
-pub(super) fn system_writes(trace: &psibase::TransactionTrace) -> SystemWrites {
+/// THE RECORD OF THE TRANSACTION (gofractally/psibase#2512), for one that
+/// is not sequenced, is a row of its own in `transact`'s table of applied
+/// transactions ([`TRANSACTION_RECORD`]), and before it writes that row
+/// the transaction removes up to two such rows whose expiration has
+/// passed. How many stood is not in a transaction's trace: it is read
+/// from the table, before the transaction (`records`, taken by
+/// [`records`]) and after it. (A sequenced transaction leaves no row and
+/// removes none: its account's row is rewritten at the size it has.)
+pub(super) fn system_writes(records: &Records, chain: &psibase::Chain, trace: &psibase::TransactionTrace) -> SystemWrites {
     let settled = trace.storage_settled().expect("the transaction was settled");
-    SystemWrites(settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64)
+    SystemWrites(settled.system.objectiveAdded as i64 - settled.system.objectiveRemoved as i64 - records.net_of_one(chain))
 }
 
-/// See [`system_writes`]: the system's net, the transaction's record included.
+/// See [`system_writes`]: the system's net besides the transaction's record.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SystemWrites(pub i64);
 
 impl PartialEq<Vec<i64>> for SystemWrites {
     fn eq(&self, besides_the_record: &Vec<i64>) -> bool {
-        let besides: i64 = besides_the_record.iter().sum();
-        is_transaction_record(self.0 - besides)
+        self.0 == besides_the_record.iter().sum::<i64>()
     }
 }
 
-/// What a second's row of transaction records is counted as when it
-/// lists `entries` transactions: a stored key of 19 bytes (`transact`'s
-/// account, 8; the table, 2; the index, 1; the expiration, 8), 16 bytes
-/// of value before the list, and 6 bytes for each transaction.
-pub(super) fn transaction_records(entries: u64) -> i64 {
-    psibase::storage_cost(19, 16 + 6 * entries) as i64
+/// What a transaction's row in `transact`'s table of applied transactions
+/// is counted as (`psibase::storage_cost`): a stored key of 23 bytes
+/// (`transact`'s account, 8; the table, 2; the index, 1; the expiration,
+/// 4; the first 64 bits of the id, 8) and a value of 12, 35 bytes in all:
+/// 51.
+pub(super) const TRANSACTION_RECORD: i64 = psibase::storage_cost(23, 12) as i64;
+
+/// `transact`'s rows of applied transactions as they stood at one moment.
+pub(super) struct Records(Vec<(Vec<u8>, usize)>);
+
+/// `transact`'s rows of applied transactions as they stand now: read
+/// before a transaction, to say afterwards what its record came to.
+pub(super) fn records(chain: &psibase::Chain) -> Records {
+    Records(transaction_record_rows(chain))
 }
 
-/// What opening a second's row of transaction records is counted as: a
-/// row of 41 bytes, 59.
-pub(super) const TRANSACTION_RECORD: i64 = 59;
+impl Records {
+    /// How many of the rows have gone since, and how many are new.
+    pub(super) fn changed(&self, chain: &psibase::Chain) -> (usize, usize) {
+        let now = transaction_record_rows(chain);
+        let gone = self.0.iter().filter(|row| !now.contains(row)).count();
+        let new = now.iter().filter(|row| !self.0.contains(row)).count();
+        (gone, new)
+    }
 
-/// Whether `bytes` is what one transaction's record is counted as: the
-/// row of its second opened (59), or one more entry in a row there is
-/// (the difference of the row's two figures: 8 after the first entry,
-/// rising to 14 as the row nears 179 bytes, and 6 from there on).
-pub(super) fn is_transaction_record(bytes: i64) -> bool {
-    assert_eq!(transaction_records(1), TRANSACTION_RECORD);
-    // (A row of 24 entries is 179 bytes: every later entry is 6.)
-    bytes == TRANSACTION_RECORD || (1..=25).any(|entries| transaction_records(entries + 1) - transaction_records(entries) == bytes)
+    /// What the record of the ONE transaction applied since came to on the
+    /// system's account: its own row, less the expired rows it removed
+    /// (none, one or two). 51, 0 or -51, and which of them is read here.
+    pub(super) fn net_of_one(&self, chain: &psibase::Chain) -> i64 {
+        assert_eq!(TRANSACTION_RECORD, 51);
+        let (gone, new) = self.changed(chain);
+        assert_eq!(new, 1, "one transaction that is not sequenced was applied: one row");
+        assert!(gone <= 2, "a transaction removes at most two expired rows, not {gone}");
+        let net = rows_bytes(&transaction_record_rows(chain)) - rows_bytes(&self.0);
+        assert_eq!(net, (1 - gone as i64) * TRANSACTION_RECORD);
+        net
+    }
 }
 
 /// What a transaction stored after it was settled, net, in billed bytes:
@@ -326,14 +344,15 @@ pub(super) fn rows_bytes(rows: &[(Vec<u8>, usize)]) -> i64 {
     rows.iter().map(|(key, value)| psibase::storage_cost(key.len() as u64, *value as u64) as i64).sum()
 }
 
-/// `transact`'s rows of transaction records (its table 3, the primary
-/// index): one for each second of expiration there is a transaction of.
+/// `transact`'s rows of applied transactions (its table 3, the primary
+/// index): one for each transaction that is not sequenced, until a later
+/// transaction removes it after its expiration.
 pub(super) fn transaction_record_rows(chain: &psibase::Chain) -> Vec<(Vec<u8>, usize)> {
     let mut prefix = psio::to_key(&(psibase::services::transact::SERVICE, 3u16));
     prefix.push(0);
     let rows = rows_under(chain, &prefix);
     for (key, value) in &rows {
-        assert_eq!((key.len(), (value - 16) % 6), (19, 0), "a row of transaction records");
+        assert_eq!((key.len(), *value), (23, 12), "a row of an applied transaction");
     }
     rows
 }
