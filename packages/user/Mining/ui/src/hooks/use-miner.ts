@@ -16,6 +16,14 @@ export type Phase = "idle" | "starting" | "mining" | "paused" | "not-started";
 
 /** How often the chain is asked for the newest block, and proofs collected. */
 const TICK_MS = 3000;
+/**
+ * The most proofs that wait to be sent. A proof is one transaction, about
+ * one a second; at an easy target many threads find them faster than
+ * that. Those that wait longest go stale first (the block they commit to
+ * ages past the freshness limit), so of more than this the oldest are
+ * dropped.
+ */
+const MAX_LINE = 16;
 /** The rate is of the last this many seconds. */
 const RATE_SECONDS = 5;
 
@@ -65,6 +73,36 @@ export const useMiner = (plugin: MiningPlugin) => {
         setFound(next);
     }, []);
 
+    /**
+     * THE LINE OF PROOFS FOUND AND NOT YET SENT, which is the page's own:
+     * one `submit` is with the plugin at a time, and the rest wait HERE,
+     * where Stop can drop them. (Handed to the plugin all at once they
+     * waited in its line instead, one transaction after another for many
+     * seconds after Stop, with the next Start's reading of the work behind
+     * them.)
+     */
+    const line = useRef<{ header: Uint8Array; blockId: Uint8Array }[]>([]);
+    const sending = useRef(false);
+    const send = () => {
+        if (sending.current) return;
+        const next = line.current.shift();
+        if (!next) return;
+        sending.current = true;
+        const whose = session.current;
+        void (async () => {
+            try {
+                const hash = await submit(plugin, next.header, next.blockId);
+                if (whose === session.current) update([{ hash, state: "waiting", amount: 0n }, ...foundRef.current]);
+            } catch (error) {
+                // A proof the chain did not take (its block had aged, or the target moved on) is said, and mining goes on.
+                if (whose === session.current) update([{ hash: next.header.slice(0, 32), state: "refused", amount: 0n, note: why(error) }, ...foundRef.current]);
+            } finally {
+                sending.current = false;
+                send();
+            }
+        })();
+    };
+
     const miner = useRef<Miner | null>(null);
     if (!miner.current) {
         miner.current = new Miner({
@@ -77,18 +115,9 @@ export const useMiner = (plugin: MiningPlugin) => {
                 if (!wanted.current) return;
                 const job = jobs.current.get(id);
                 if (!job) return;
-                const whose = session.current;
-                void (async () => {
-                    try {
-                        const hash = await submit(plugin, header, job.blockId);
-                        if (whose !== session.current) return;
-                        update([{ hash, state: "waiting", amount: 0n }, ...foundRef.current]);
-                    } catch (error) {
-                        if (whose !== session.current) return;
-                        // A proof the chain did not take (its block had aged, or the target moved on) is said, and mining goes on.
-                        update([{ hash: header.slice(0, 32), state: "refused", amount: 0n, note: why(error) }, ...foundRef.current]);
-                    }
-                })();
+                line.current.push({ header, blockId: job.blockId });
+                if (line.current.length > MAX_LINE) line.current.splice(0, line.current.length - MAX_LINE);
+                send();
             },
             failed: (reason) => setFailure(reason),
         });
@@ -117,12 +146,15 @@ export const useMiner = (plugin: MiningPlugin) => {
      * nothing of the miner is left to run (`Miner.stop`); the two timers
      * below end with the phase; and an answer of the chain that was on its
      * way starts nothing (`asked`). A proof found by a batch that was
-     * running is dropped, not sent. A proof that was ALREADY sent stays
-     * sent: it is shown, and collected when mining is started again.
+     * running is dropped, not sent, and so are the proofs that waited to
+     * be sent. The ONE proof that was being sent stays sent (a transaction
+     * cannot be called back): it is shown, and collected when mining is
+     * started again.
      */
     const stop = useCallback(() => {
         asked.current++;
         wanted.current = false;
+        line.current = [];
         miner.current!.stop();
         counted.current = [];
         setRate(0);
@@ -267,6 +299,7 @@ export const useMiner = (plugin: MiningPlugin) => {
             if (!wanted.current) return;
             if (document.hidden && !settings.current.keepGoing) {
                 asked.current++;
+                line.current = [];
                 miner.current!.stop();
                 counted.current = [];
                 setRate(0);
@@ -312,6 +345,7 @@ export const useMiner = (plugin: MiningPlugin) => {
             // The page goes away: as Stop.
             asked.current++;
             wanted.current = false;
+            line.current = [];
             miner.current!.stop();
         };
     }, [plugin, stop, update]);
