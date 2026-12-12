@@ -153,7 +153,19 @@ namespace
       ++calls;
       out += std::string(4 + 2 * depth, ' ') + a.action.service.str() + "::" + a.action.method.str() +
              " (by " + a.action.sender.str() + ", " + std::to_string(a.action.rawData.size()) +
-             " bytes of arguments, " + std::to_string(a.rawRetval.size()) + " returned)\n";
+             " bytes of arguments, " + std::to_string(a.rawRetval.size()) + " returned)";
+      if (a.action.service == AccountNumber{"db"})
+      {
+         // which table: the arguments of the open, in hex
+         static const char digits[] = "0123456789abcdef";
+         out += " ";
+         for (unsigned char c : a.action.rawData)
+         {
+            out += digits[c >> 4];
+            out += digits[c & 15];
+         }
+      }
+      out += "\n";
       for (const auto& inner : a.innerTraces)
          if (auto* next = std::get_if<ActionTrace>(&inner.inner))
             tree(*next, depth + 1, out, calls);
