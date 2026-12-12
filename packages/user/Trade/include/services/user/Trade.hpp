@@ -66,14 +66,18 @@ namespace UserService
       }  // namespace Kind
 
       /// The events, by number: the bit a subscription selects each by
-      /// (psibase/UiEvent.hpp). `traded` and `activity` are history events
-      /// and take their readers as their first argument, as the platform has
-      /// it for a history event that is also streamed; the other six are UI
-      /// events with their readers in the event's envelope.
+      /// (psibase/UiEvent.hpp). All eight are UI events: nothing of them is
+      /// stored by the platform. `traded`, `marketCreated`, `poolChanged` and
+      /// `levelChanged` are public; the other four go to the one account
+      /// they name.
       ///
-      /// The data of a UI event is the packed (pssz) record below of the
-      /// same name. A level's and an order's `shares`, `acc` and `acc0` are
-      /// 128 bits wide.
+      /// The data of an event is the packed (pssz) record below of the same
+      /// name. A level's and an order's `shares`, `acc` and `acc0` are 128
+      /// bits wide.
+      ///
+      /// What `trades` and `history` answer from is not an event: for every
+      /// activity the service makes one index request to its index service
+      /// (TradeIndex.hpp), which keeps the two lists on an index thread.
       namespace EventBit
       {
          inline constexpr unsigned traded           = 0;
@@ -87,6 +91,32 @@ namespace UserService
       }  // namespace EventBit
 
       using u128 = unsigned __int128;
+
+      struct Traded
+      {
+         std::uint32_t market   = 0;
+         std::uint8_t  side     = 0;
+         std::uint64_t base     = 0;
+         std::uint64_t quote    = 0;
+         std::uint64_t fee      = 0;
+         std::uint64_t poolBase = 0;
+         std::uint32_t legs     = 0;
+      };
+      PSIO_REFLECT(Traded, market, side, base, quote, fee, poolBase, legs)
+
+      struct Activity
+      {
+         psibase::AccountNumber account;
+         std::uint32_t          market = 0;
+         std::uint8_t           kind   = 0;
+         std::uint32_t          token  = 0;
+         std::uint64_t          amount = 0;
+         std::uint64_t          base   = 0;
+         std::uint64_t          quote  = 0;
+         std::uint64_t          fee    = 0;
+         std::uint64_t          order  = 0;
+      };
+      PSIO_REFLECT(Activity, account, market, kind, token, amount, base, quote, fee, order)
 
       struct MarketCreated
       {
@@ -170,6 +200,9 @@ namespace UserService
          static constexpr auto service = psibase::AccountNumber("trade");
          /// The query service (GraphQL text and pql)
          static constexpr auto queryService = psibase::AccountNumber("trade+1");
+         /// The index service: it keeps the trades and each account's
+         /// history, on an index thread
+         static constexpr auto indexService = psibase::AccountNumber("trade+2");
          /// The kind of the address an account sets funds aside at for a
          /// deposit: `{account, trade, setAside}` in the token service
          static constexpr std::uint8_t setAside = 16;
@@ -209,22 +242,6 @@ namespace UserService
                          std::uint64_t        amount,
                          std::optional<Price> limit,
                          bool                 rest);
-
-         // clang-format off
-         struct Events
-         {
-            struct History
-            {
-               void traded(psibase::Audience audience, std::uint32_t market, std::uint8_t side,
-                           std::uint64_t base, std::uint64_t quote, std::uint64_t fee,
-                           std::uint64_t poolBase, std::uint32_t legs);
-               void activity(psibase::Audience audience, psibase::AccountNumber account,
-                             std::uint32_t market, std::uint8_t kind, std::uint32_t token,
-                             std::uint64_t amount, std::uint64_t base, std::uint64_t quote,
-                             std::uint64_t fee, std::uint64_t order);
-            };
-         };
-         // clang-format on
       };
 
       // clang-format off
@@ -238,10 +255,6 @@ namespace UserService
          method(cancel, order),
          method(claim, order),
          method(take, market, side, amount, limit, rest),
-      );
-      PSIBASE_REFLECT_HISTORY_EVENTS(Trade,
-         method(traded, audience, market, side, base, quote, fee, poolBase, legs),
-         method(activity, audience, account, market, kind, token, amount, base, quote, fee, order),
       );
       PSIBASE_REFLECT_TABLES(Trade)
       // clang-format on
