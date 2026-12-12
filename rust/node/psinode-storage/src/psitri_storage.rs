@@ -1,10 +1,12 @@
 //! `psitriStorage.cpp`, in the order of that file.
 
 use crate::accounting;
+use crate::walked::Walked;
 use psitri::big as engine;
 pub use psitri::big::{HealthLimitKind, HealthReader, PriorShutdown, SegmentHealth, StoreHealth};
 use psitri::prelude::*;
 use psitri::{EmptyCursor, MergedCursor, PooledDeltaStore};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -727,32 +729,145 @@ fn seek_below<Base: MergeableCursor>(
     Ok(c.key() != bound || c.prev()?)
 }
 
+const _: () = assert!(Walked::LONGEST == psitri::MAX_KEY_SIZE + 1);
+
+/// C++ `CountedCursor`: the tree's cursor as the merged cursor is given it,
+/// counting how often the merged cursor turns to it. A search that steps
+/// over removals turns to the tree for each of them: for its key, to
+/// compare, and with a step when the row there is the removed one. The count
+/// is a measure of how far a search went, for what is worth remembering
+/// ([`Walked`]), and of nothing else.
+struct CountedCursor<'a, C> {
+    c: C,
+    turns: &'a Cell<u32>,
+}
+
+impl<C> CountedCursor<'_, C> {
+    fn turn(&self) {
+        self.turns.set(self.turns.get().saturating_add(1));
+    }
+}
+
+impl<C: MergeableCursor> KvCursor for CountedCursor<'_, C> {
+    type Error = C::Error;
+    fn seek_begin(&mut self) -> std::result::Result<bool, C::Error> {
+        self.c.seek_begin()
+    }
+    fn lower_bound(&mut self, key: &[u8]) -> std::result::Result<bool, C::Error> {
+        self.c.lower_bound(key)
+    }
+    fn next(&mut self) -> std::result::Result<bool, C::Error> {
+        self.turn();
+        self.c.next()
+    }
+    fn is_end(&self) -> bool {
+        self.c.is_end()
+    }
+    fn key(&self) -> &[u8] {
+        self.turn();
+        self.c.key()
+    }
+    fn value(&mut self) -> std::result::Result<Option<Vec<u8>>, C::Error> {
+        self.c.value()
+    }
+}
+
+impl<C: MergeableCursor> MergeableCursor for CountedCursor<'_, C> {
+    fn seek_last(&mut self) -> std::result::Result<bool, C::Error> {
+        self.c.seek_last()
+    }
+    fn upper_bound(&mut self, key: &[u8]) -> std::result::Result<bool, C::Error> {
+        self.c.upper_bound(key)
+    }
+    fn prev(&mut self) -> std::result::Result<bool, C::Error> {
+        self.turn();
+        self.c.prev()
+    }
+    fn is_rend(&self) -> bool {
+        self.c.is_rend()
+    }
+    fn is_subtree(&mut self) -> std::result::Result<bool, C::Error> {
+        self.c.is_subtree()
+    }
+    fn get_value(&mut self, callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
+        self.c.get_value(callback)
+    }
+    fn get_with(&mut self, key: &[u8], callback: impl FnOnce(&[u8])) -> std::result::Result<bool, C::Error> {
+        self.c.get_with(key, callback)
+    }
+}
+
 /// C++ `seekMerged`: the same seeks on a tree seen through changes. The
 /// search of a tree alone is [`position`]: there is nothing to step over
 /// there.
+///
+/// `memory`: what earlier searches of this tree through these changes found
+/// empty ([`Walked`]). A search that starts in such a stretch starts where
+/// the stretch ends, and one that went far (`turns`, how often the merged
+/// cursor turned to the tree) or started from a stretch leaves what it went
+/// through.
 fn seek_merged<Base>(
     mut c: MergedCursor<Base>,
     key: &[u8],
     kind: Seek,
     out_key: Option<&mut Vec<u8>>,
     value: Option<&mut Vec<u8>>,
+    mut memory: Option<&mut Walked>,
+    turns: Option<&Cell<u32>>,
 ) -> Result<bool>
 where
     Base: MergeableCursor,
     Error: From<Base::Error>,
 {
-    let found = match kind {
-        Seek::Lower => c.lower_bound(key)?,
-        Seek::Less => seek_below(&mut c, key)?,
-        Seek::Max => {
-            let end = prefix_end(key);
-            let found = if end.is_empty() {
-                c.seek_last()?
-            } else {
-                seek_below(&mut c, &end)?
-            };
-            found && c.key().starts_with(key)
+    let remembered = memory.as_deref().is_some_and(|memory| !memory.empty());
+    let far = |memory: &Walked| turns.is_some_and(|turns| turns.get() >= memory.remember_after);
+    let found = if kind == Seek::Lower {
+        let mut start = Vec::new();
+        let (mut moved, mut nothing) = (false, false);
+        if let (true, Some(memory)) = (remembered, memory.as_deref_mut()) {
+            start.extend_from_slice(key);
+            (moved, nothing) = memory.forward(&mut start);
         }
+        if nothing {
+            return Ok(false);
+        }
+        let found = c.lower_bound(if moved { &start } else { key })?;
+        if let Some(memory) = memory.as_deref_mut() {
+            if moved || far(memory) {
+                memory.forward_found(key, found.then(|| c.key()));
+            }
+        }
+        found
+    } else {
+        // The last key before a bound: the key itself, or the end of the
+        // prefix. A prefix of 0xff bytes only has no end: the last key.
+        let end;
+        let (bound, bounded) = if kind == Seek::Max {
+            end = prefix_end(key);
+            (&end[..], !end.is_empty())
+        } else {
+            (key, true)
+        };
+        // Where a stretch the bound is in says to go on below
+        let mut below = Vec::new();
+        let (mut moved, mut below_bounded) = (false, bounded);
+        if let (true, Some(memory)) = (remembered, memory.as_deref_mut()) {
+            below.extend_from_slice(bound);
+            moved = memory.backward(&mut below, &mut below_bounded);
+        }
+        let found = if moved {
+            seek_below(&mut c, &below)?
+        } else if bounded {
+            seek_below(&mut c, bound)?
+        } else {
+            c.seek_last()?
+        };
+        if let Some(memory) = memory.as_deref_mut() {
+            if moved || far(memory) {
+                memory.backward_found(bounded.then_some(bound), found.then(|| c.key()));
+            }
+        }
+        found && (kind != Seek::Max || c.key().starts_with(key))
     };
     if !found {
         return Ok(false);
@@ -1071,8 +1186,11 @@ impl ReadSession {
         kind: Seek,
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
+        memory: Option<&mut Walked>,
     ) -> Result<bool> {
         self.own(source)?;
+        // With no changes the tree is searched as it is: there is nothing to
+        // step over, and nothing is remembered or looked up.
         let store = match &changes.store {
             Some(store) if !store.empty() => store,
             _ => return seek(self, source, key, kind, out_key, value, None),
@@ -1086,19 +1204,30 @@ impl ReadSession {
                     kind,
                     out_key,
                     value,
+                    memory,
+                    None,
                 )
             }
             Some(root) => self.reading(|session| {
+                let turns = Cell::new(0);
                 seek_merged(
-                    MergedCursor::new(store.freeze(), session.borrow_cursor(&root.tree)?),
+                    MergedCursor::new(
+                        store.freeze(),
+                        CountedCursor { c: session.borrow_cursor(&root.tree)?, turns: &turns },
+                    ),
                     key,
                     kind,
                     out_key,
                     value,
+                    memory,
+                    Some(&turns),
                 )
             }),
         }
     }
+    /// The ordered reads through changes may be given what earlier ones have
+    /// found empty in this tree as these changes stand (`memory`,
+    /// [`Walked`]), and add to it.
     pub fn get_greater_equal_through(
         &self,
         r: &SharedRoot,
@@ -1106,8 +1235,9 @@ impl ReadSession {
         key: &[u8],
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
+        memory: Option<&mut Walked>,
     ) -> Result<bool> {
-        self.seek_through(r, d, key, Seek::Lower, out_key, value)
+        self.seek_through(r, d, key, Seek::Lower, out_key, value, memory)
     }
     pub fn get_less_than_through(
         &self,
@@ -1116,8 +1246,9 @@ impl ReadSession {
         key: &[u8],
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
+        memory: Option<&mut Walked>,
     ) -> Result<bool> {
-        self.seek_through(r, d, key, Seek::Less, out_key, value)
+        self.seek_through(r, d, key, Seek::Less, out_key, value, memory)
     }
     pub fn get_max_through(
         &self,
@@ -1126,8 +1257,9 @@ impl ReadSession {
         key: &[u8],
         out_key: Option<&mut Vec<u8>>,
         value: Option<&mut Vec<u8>>,
+        memory: Option<&mut Walked>,
     ) -> Result<bool> {
-        self.seek_through(r, d, key, Seek::Max, out_key, value)
+        self.seek_through(r, d, key, Seek::Max, out_key, value, memory)
     }
     /// Whether no key is in `[lower, upper)`; an empty `upper` is no bound.
     pub fn is_empty(&self, r: &SharedRoot, lower: &[u8], upper: &[u8]) -> Result<bool> {

@@ -21,9 +21,9 @@ fn own(found: Option<(&[u8], &[u8])>) -> Found {
 fn tree(session: &ReadSession, root: &SharedRoot, delta: Option<&Delta>, kind: Seek, key: &[u8]) -> Found {
     let (mut k, mut v) = (Vec::new(), Vec::new());
     let found = match (delta, kind) {
-        (Some(d), Seek::Lower) => session.get_greater_equal_through(root, d, key, Some(&mut k), Some(&mut v)),
-        (Some(d), Seek::Less) => session.get_less_than_through(root, d, key, Some(&mut k), Some(&mut v)),
-        (Some(d), Seek::Max) => session.get_max_through(root, d, key, Some(&mut k), Some(&mut v)),
+        (Some(d), Seek::Lower) => session.get_greater_equal_through(root, d, key, Some(&mut k), Some(&mut v), None),
+        (Some(d), Seek::Less) => session.get_less_than_through(root, d, key, Some(&mut k), Some(&mut v), None),
+        (Some(d), Seek::Max) => session.get_max_through(root, d, key, Some(&mut k), Some(&mut v), None),
         (None, Seek::Lower) => session.get_greater_equal(root, key, Some(&mut k), Some(&mut v), None),
         (None, Seek::Less) => session.get_less_than(root, key, Some(&mut k), Some(&mut v), None),
         (None, Seek::Max) => session.get_max(root, key, Some(&mut k), Some(&mut v), None),

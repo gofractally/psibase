@@ -56,14 +56,15 @@ impl Reads<'_> {
                 key,
                 Some(&mut k),
                 Some(&mut v),
+                None,
             ),
             (Some(d), 1) => {
                 self.session
-                    .get_less_than_through(self.root, d, key, Some(&mut k), Some(&mut v))
+                    .get_less_than_through(self.root, d, key, Some(&mut k), Some(&mut v), None)
             }
             (Some(d), _) => {
                 self.session
-                    .get_max_through(self.root, d, key, Some(&mut k), Some(&mut v))
+                    .get_max_through(self.root, d, key, Some(&mut k), Some(&mut v), None)
             }
             (None, 0) => {
                 self.session

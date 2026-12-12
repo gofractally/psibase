@@ -133,7 +133,7 @@ use psinode_storage as storage;
 use crate::socket::{SocketAutoCloseSet, SocketChange, Sockets};
 use psinode_storage::memory::{self, Changes, Map, MemTransaction, Overlay, Seek};
 use psinode_storage::layout::{self, BlockPart, LightPart};
-use psinode_storage::{accounting, Delta, Mark, SharedRoot};
+use psinode_storage::{accounting, Delta, Mark, SharedRoot, Walked};
 use storage::memory::adb::{KvDatabase as _, KvTransaction as _, KvWriteSession as _, KvWriter as _};
 use crate::published::{Published, Reader};
 use std::borrow::Cow;
@@ -1950,6 +1950,9 @@ struct SubjectiveRevision {
 struct Frame {
     roots: [SharedRoot; NUM_TREES],
     marks: [Mark; NUM_TREES],
+    /// Where `walked` stood: what was remembered since goes with the nested
+    /// session's changes if it is abandoned.
+    walked: [u64; NUM_TREES],
     /// Where the write log was ([`WriteLog`])
     log_mark: usize,
 }
@@ -2045,6 +2048,21 @@ struct DatabaseImpl {
     writing: bool,
     work: Revision,
     pending: [Delta; NUM_TREES],
+    // What the ordered searches through a tree's changes found empty, so
+    // that the next one does not step over the same removals again
+    // (`storage::Walked`, which says what keeps it true). Here: a put tells
+    // it of the row first (`kv_put_raw`); a nested session that is abandoned
+    // takes back what was remembered since it began (`abort`); the end of
+    // the write session (`end_write`), a tree replaced (`adopt_root`,
+    // `adopt_events`), the light tree's changes edited without a put of a
+    // database (`set_light_auth`) and the light tree edited in place
+    // (`write_light`) clear it. A removal and a fold need nothing.
+    //
+    // In a cell: a search reads the database and remembers.
+    walked: [RefCell<Walked>; NUM_TREES],
+    // The changes of one tree are folded into it early once they hold this
+    // much (`FOLD_BYTES`; lowered by tests).
+    fold_bytes: u64,
     frames: Vec<Frame>,
     // The block's write log, if its state delta is made
     // (`Database::set_write_log`). It goes when the session ends.
@@ -2330,6 +2348,13 @@ impl DatabaseImpl {
         (!changes.empty()).then_some(changes)
     }
 
+    /// What the searches through [`Self::pending_for`]`(db)` have found
+    /// empty. (None for `temporary` on a thread that is not the writer:
+    /// those changes are no tree's of the session.)
+    fn walked_for(&self, db: DbId) -> Option<std::cell::RefMut<'_, Walked>> {
+        kept_aside(db).then(|| self.walked[chain_tree(db)].borrow_mut())
+    }
+
     fn write_session(&self) -> Result<&storage::WriteSession> {
         match &self.write_session {
             Some(session) => Ok(session),
@@ -2408,6 +2433,9 @@ impl DatabaseImpl {
         for changes in &mut self.pending {
             changes.clear();
         }
+        for stretches in &mut self.walked {
+            stretches.get_mut().clear();
+        }
         self.work = Revision::default();
     }
 
@@ -2474,6 +2502,7 @@ impl DatabaseImpl {
             for i in 0..NUM_TREES {
                 frame.roots[i] = self.work.trees[i].clone();
                 frame.marks[i] = self.pending[i].save();
+                frame.walked[i] = self.walked[i].get_mut().now();
             }
             frame.log_mark = self.write_log.as_ref().map_or(0, |log| log.segment.len());
             self.frames.push(frame);
@@ -2566,7 +2595,7 @@ impl DatabaseImpl {
             loop {
                 let found = match pending {
                     Some(pending) => {
-                        session.get_greater_equal_through(tree, pending, &key, Some(&mut k), Some(&mut v))?
+                        session.get_greater_equal_through(tree, pending, &key, Some(&mut k), Some(&mut v), None)?
                     }
                     None => session.get_greater_equal(tree, &key, Some(&mut k), Some(&mut v), None)?,
                 };
@@ -2584,6 +2613,10 @@ impl DatabaseImpl {
             Some(from) => rows_of(&from.trees[OBJECTIVE_TREE], None, from.native_prefix)?,
             None => Vec::new(),
         };
+        // The light tree's changes are edited here, not through a put of a
+        // database: what its searches remembered goes. (The C++ edits the
+        // tree in place there, `light()`, and clears the same.)
+        self.walked[LIGHT_TREE].get_mut().clear();
         let changes = &mut self.pending[LIGHT_TREE];
         for row in &old {
             changes.erase(&row.key);
@@ -2606,6 +2639,8 @@ impl DatabaseImpl {
     ///
     /// \pre the changes are folded
     fn write_light(&mut self) -> Result<()> {
+        // The light tree is edited in place below (C++ `light()`)
+        self.walked[LIGHT_TREE].get_mut().clear();
         let session = self.write_session()?.clone();
         let status_key = placed(self.work.native_prefix, &psio::to_key(&status_key()));
         let Some(status_bytes) = session.get(&self.work.trees[OBJECTIVE_TREE], &status_key)? else {
@@ -2659,6 +2694,8 @@ impl DatabaseImpl {
             for (i, (root, mark)) in frame.roots.into_iter().zip(frame.marks).enumerate() {
                 self.work.trees[i] = root;
                 self.pending[i].restore(&mark);
+                // Rows removed since the nested session began are back
+                self.walked[i].get_mut().rollback(frame.walked[i]);
             }
         }
     }
@@ -3132,6 +3169,8 @@ impl Database {
                 writing: false,
                 work: Revision::default(),
                 pending: Default::default(),
+                walked: Default::default(),
+                fold_bytes: FOLD_BYTES,
                 frames: Vec::new(),
                 write_log: None,
                 temporary_db: SharedRoot::null(),
@@ -3238,6 +3277,8 @@ impl Database {
         let tree = chain_tree(db);
         check(imp.deferred[tree], "adoptRoot needs deferFold")?;
         imp.work.trees[tree] = from.trees[tree].clone();
+        // another tree under the same changes
+        imp.walked[tree].get_mut().clear();
         Ok(())
     }
     /// The tree an index thread built for its `events` database (thread 1
@@ -3257,7 +3298,32 @@ impl Database {
         let tree = events_tree(thread);
         check(imp.pending[tree].empty(), "an events database has one writer")?;
         imp.work.trees[tree] = from.trees[tree].clone();
+        imp.walked[tree].get_mut().clear();
         Ok(())
+    }
+    /// For tests of the ordered searches through changes kept aside: how far
+    /// a search has to go to be remembered, and how many stretches are kept
+    /// for a tree (`storage::Walked::remember_after`, `capacity`). With
+    /// `(0, n)` every search is.
+    #[doc(hidden)]
+    pub fn testing_remembered(&self, after: u32, capacity: u32) {
+        for stretches in &mut self.imp.borrow_mut().walked {
+            let stretches = stretches.get_mut();
+            stretches.remember_after = after;
+            stretches.capacity = capacity;
+        }
+    }
+    /// For tests: how many stretches are remembered for the tree of `db`
+    /// now.
+    #[doc(hidden)]
+    pub fn testing_remembered_count(&self, db: DbId) -> usize {
+        self.imp.borrow().walked[chain_tree(db)].borrow().size()
+    }
+    /// For tests: the changes of a tree are folded into it early once they
+    /// hold this many bytes (256 MiB as the node has it).
+    #[doc(hidden)]
+    pub fn testing_fold_bytes(&self, bytes: u64) {
+        self.imp.borrow_mut().fold_bytes = bytes;
     }
     /// The state of the open write session as trees (the base revision when
     /// none is open).
@@ -3419,6 +3485,12 @@ impl Database {
             accounting::check()?;
             let limit = imp.change_limit;
             let place = chain_place(imp.work.native_prefix, db);
+            // Before the put, so that no stretch says the key is not there
+            // however the put ends
+            let stretches = imp.walked[place.tree].get_mut();
+            if !stretches.empty() {
+                with_placed(place.prefix, key, |key| stretches.put(key));
+            }
             let changes = &mut imp.pending[place.tree];
             with_placed(place.prefix, key, |key| changes.put(key, value))?;
             let bytes = changes.bytes();
@@ -3437,7 +3509,7 @@ impl Database {
             // writer makes no trees and drops its changes with the
             // session, so there they stay aside whatever their size: a
             // run on such a thread never fails for having written much.)
-            if bytes > FOLD_BYTES && !imp.detached && imp.owned[place.tree].is_none() {
+            if bytes > imp.fold_bytes && !imp.detached && imp.owned[place.tree].is_none() {
                 imp.fold(false)?;
             }
         } else if imp.detached && db == DbId::Temporary {
@@ -3547,9 +3619,14 @@ impl Database {
         // more that has to agree)
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
-                Some(pending) => {
-                    session.get_greater_equal_through(&root, pending, key, Some(&mut k), Some(&mut v))?
-                }
+                Some(pending) => session.get_greater_equal_through(
+                    &root,
+                    pending,
+                    key,
+                    Some(&mut k),
+                    Some(&mut v),
+                    imp.walked_for(db).as_deref_mut(),
+                )?,
                 None => session.get_greater_equal(&root, key, Some(&mut k), Some(&mut v), None)?,
             };
             Ok(unplaced(
@@ -3580,9 +3657,14 @@ impl Database {
         let (mut k, mut v) = (Vec::new(), Vec::new());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
-                Some(pending) => {
-                    session.get_less_than_through(&root, pending, key, Some(&mut k), Some(&mut v))?
-                }
+                Some(pending) => session.get_less_than_through(
+                    &root,
+                    pending,
+                    key,
+                    Some(&mut k),
+                    Some(&mut v),
+                    imp.walked_for(db).as_deref_mut(),
+                )?,
                 None => session.get_less_than(&root, key, Some(&mut k), Some(&mut v), None)?,
             };
             Ok(unplaced(
@@ -3607,9 +3689,14 @@ impl Database {
         let (mut k, mut v) = (Vec::new(), Vec::new());
         with_placed(prefix, key, |key| {
             let found = match imp.pending_for(db) {
-                Some(pending) => {
-                    session.get_max_through(&root, pending, key, Some(&mut k), Some(&mut v))?
-                }
+                Some(pending) => session.get_max_through(
+                    &root,
+                    pending,
+                    key,
+                    Some(&mut k),
+                    Some(&mut v),
+                    imp.walked_for(db).as_deref_mut(),
+                )?,
                 None => session.get_max(&root, key, Some(&mut k), Some(&mut v), None)?,
             };
             Ok(unplaced(prefix, found.then_some(KvResult { key: k, value: v })))
