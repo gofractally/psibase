@@ -60,6 +60,7 @@ function(add suffix)
         Sites/include
         Symbol/include
         Tokens/include
+        Trade/include
     )
 endfunction(add)
 
@@ -79,6 +80,7 @@ if(DEFINED IS_WASM)
     add_subdirectory(Sites)
     add_subdirectory(Symbol)
     add_subdirectory(Tokens)
+    add_subdirectory(Trade)
 
     add_subdirectory(BrotliSvc/test)
     add_subdirectory(Chainmail/test)
