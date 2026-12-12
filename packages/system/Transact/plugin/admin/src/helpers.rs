@@ -7,9 +7,10 @@ use crate::bindings::transact::admin::hook_handlers::*;
 use crate::bindings::transact::plugin::types::{Claim, Proof};
 use crate::errors::ErrorType::*;
 use crate::open_tx_table::OpenTx;
-use crate::types::FromExpirationTime;
+use crate::replay;
+use crate::types::Head;
 
-use psibase::{SignedTransaction, Tapos, Transaction};
+use psibase::{SignedTransaction, Transaction};
 use serde::Serialize;
 
 fn sign_with_claim(claim: &psibase::Claim, tx_hash: &[u8]) -> Result<Vec<u8>, HostTypes::Error> {
@@ -114,16 +115,27 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
     Ok(OpenTx::take_actions())
 }
 
+/// The transaction of `actions`, with its header.
+///
+/// ITS MODE OF REPLAY PROTECTION (gofractally/psibase#2512) is decided
+/// here and nowhere else (`replay::sequenced`): SEQUENCED when its first
+/// action is sent by the account this browser is signed in as, HASH when a
+/// plugin set another sender. No caller asks for a mode. Either way the
+/// header is counted from the HEAD BLOCK'S time, read with the reference
+/// block in one answer; this computer's clock is not read.
+///
+/// Returns the sequence it was signed with, if it is sequenced, and the
+/// account the sequence is of.
 pub fn make_transaction(
     actions: Vec<psibase::Action>,
-    expiration_seconds: u64,
-) -> (Transaction, Vec<psibase::Claim>, Vec<Vec<u8>>) {
+) -> Result<(Transaction, Vec<psibase::Claim>, Vec<Vec<u8>>, Option<(String, u32)>), HostTypes::Error> {
     let extra_claims = OpenTx::take_claims();
     let evidence = OpenTx::take_evidence();
     let mut claims = Vec::new();
 
-    if let Some(user) = OpenTx::connection_user() {
-        if let Some(claim) = user_auth_claim(&user).expect("Failed to retrieve user auth claim") {
+    let signed_in = OpenTx::connection_user();
+    if let Some(user) = &signed_in {
+        if let Some(claim) = user_auth_claim(user).expect("Failed to retrieve user auth claim") {
             claims.push(psibase::Claim::from(claim));
         }
     }
@@ -131,8 +143,14 @@ pub fn make_transaction(
     claims.extend(extra_claims.iter().cloned());
 
     claims.extend(evidence.iter().map(|(claim,_)|claim.clone()));
-    let expiration_seconds = if evidence.is_empty() { expiration_seconds } else { expiration_seconds.max(120) };
-    let tapos = Tapos::from_expiration_time(expiration_seconds);
+    let head = Head::read()?;
+    let first_sender = actions[0].sender.to_string();
+    let (tapos, sequence) = if replay::sequenced(&first_sender, signed_in.as_deref()) {
+        let (tapos, sequence) = head.sequenced_tapos(&first_sender);
+        (tapos, Some((first_sender, sequence)))
+    } else {
+        (head.hash_tapos(), None)
+    };
 
     let t = Transaction {
         tapos,
@@ -142,11 +160,15 @@ pub fn make_transaction(
 
     let simple_tx: SimpleTx = t.clone().into();
     println!(
-        "Publishing transaction: \n{}",
+        "Publishing transaction ({}): \n{}",
+        match &sequence {
+            Some((account, sequence)) => format!("sequence {sequence} of {account}"),
+            None => "not sequenced".to_string(),
+        },
         serde_json::to_string_pretty(&simple_tx).unwrap()
     );
 
-    (t, extra_claims, evidence.into_iter().map(|(_,proof)|proof).collect())
+    Ok((t, extra_claims, evidence.into_iter().map(|(_,proof)|proof).collect(), sequence))
 }
 
 pub trait Publish {
