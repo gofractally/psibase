@@ -128,6 +128,8 @@ export class Store {
     activity: Activity[] = [];
     /** How many entries ever came by events: a view that read the history at one count shows the entries since as the first `activityCount - then` of `activity`. */
     activityCount = 0;
+    /** This service has sent a take of kind 9 (Amendment 17, U1): its kind 8 is then a buy for sure (lib/history.ts). */
+    sendsNine = false;
     /** How long the reads of the page's load took, in ms (the first of each since the page opened): for the measurements. */
     timing: { enter?: number; mine?: number; others?: number; shown?: number } = {};
     ownLoaded = false;
@@ -494,6 +496,7 @@ export class Store {
                     if (!a.block) a.block = delta.block;
                     this.activity.unshift(a);
                     this.activityCount += 1;
+                    if (a.kind === 9) this.sendsNine = true;
                     if (a.kind === 6) this.note({ what: "cancelled", entry: a });
                     else if (a.kind === 0) this.note({ what: "deposit", entry: a });
                     else if (a.kind === 1) this.note({ what: "withdrawal", entry: a });

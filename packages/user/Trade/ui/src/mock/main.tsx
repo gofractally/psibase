@@ -35,6 +35,8 @@ export const start = (root: Root) => {
     // (`?no-16`: a build with Amendment 15 and without 16: orders are listed a market at a time, no history over
     // every market, no best prices of a market, no block on an entry. A build without 15 has none of 16 either.)
     plugin.service.sixteen = !params.has("no-16") && !params.has("no-collect");
+    // (`?no-17`: every take's history entry is of kind 8, as before Amendment 17. Built with 15 and 16: a build without those has none of it.)
+    plugin.service.seventeen = plugin.service.sixteen && !params.has("no-17");
     plugin.service.fourIntervals = params.has("four-intervals");
     plugin.gate = params.has("gate");
     plugin.asksWalletForVisitor = params.has("as-before");

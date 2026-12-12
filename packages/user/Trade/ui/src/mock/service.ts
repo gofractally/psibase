@@ -14,7 +14,8 @@ const U64 = (1n << 64n) - 1n;
 const ACC_MAX = (1n << 128n) - 1n;
 const SHARES_MAX = (1n << 127n) - 1n;
 
-export const KIND = { deposit: 0, withdraw: 1, create: 2, join: 3, leave: 4, place: 5, cancel: 6, claim: 7, take: 8 } as const;
+/** (Amendment 17, U1: 8 is a take that BOUGHT base, 9 one that SOLD; a build from before writes 8 for every take.) */
+export const KIND = { deposit: 0, withdraw: 1, create: 2, join: 3, leave: 4, place: 5, cancel: 6, claim: 7, take: 8, takeSold: 9 } as const;
 
 export type ServiceEvent =
     | { name: "marketCreated"; market: number; base: number; quote: number }
@@ -81,6 +82,8 @@ export class MockService {
      * market, a market has no best prices, a trade and a history entry no block.
      */
     sixteen = true;
+    /** False: a build from before Amendment 17: every take's entry is of kind 8, a sell's too. */
+    seventeen = true;
     requests = { public: 0, personal: 0 };
     /** A block's time, in whole seconds: every event of an action is of that block (Amendment 11, note 2). */
     clock: () => number = () => Math.floor(Date.now() / 1000);
@@ -666,7 +669,7 @@ export class MockService {
             }
             if (legs === 0 && order === 0) refuse("nothing done");
             if (legs > 0) this.out.push({ name: "traded", market, side, base, quote, fee: fees, poolBase, legs });
-            this.activity(sender, market, KIND.take, { base, quote, fee: fees, order });
+            this.activity(sender, market, side === 1 && this.seventeen ? KIND.takeSold : KIND.take, { base, quote, fee: fees, order });
             return { base, quote, fee: fees, order };
         });
     }

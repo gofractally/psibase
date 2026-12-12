@@ -495,7 +495,7 @@ for (const build of ["", "&no-collect"]) {
     await page.click("#tab-history");
     await page.waitForSelector("#activity .trade-row");
     const lines = await page.locator("#activity .trade-row").allInnerTexts();
-    check("the market's history has the account's own lines, newest first", lines[0].startsWith("Leave pool") && lines.some((l) => l.startsWith("Trade")), lines.slice(0, 4).join(" / ").replace(/\n/g, " "));
+    check("the market's history has the account's own lines, newest first", lines[0].startsWith("Leave pool") && lines.some((l) => /^(Bought|Sold|Traded)/.test(l)), lines.slice(0, 4).join(" / ").replace(/\n/g, " "));
 
     // CANCEL ALL ORDERS, with a plain question first.
     await page.click("#tab-orders");

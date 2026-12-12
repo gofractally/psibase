@@ -293,6 +293,8 @@ const HistoryTable = ({ trade }: { trade: Trade }) => {
     // The entries that came by their events since the read, newest first, then what was read.
     const fresh = store.activity.slice(0, Math.max(0, Math.min(store.activity.length, store.activityCount - h.at)));
     const all = [...fresh, ...h.rows].filter((a) => !only || a.market === open || a.market === 0);
+    // (A list that holds a kind 9 is of a build that says a take's side by its kind: Amendment 17, U1.)
+    const sendsNine = (store.sendsNine ||= all.some((a) => a.kind === 9));
     return (
         <section className="trade-card trade-scroll" id="history">
             <div className="trade-card-head">
@@ -321,7 +323,7 @@ const HistoryTable = ({ trade }: { trade: Trade }) => {
                 </thead>
                 <tbody>
                     {all.map((a, i) => {
-                        const line = lineOf(a);
+                        const line = lineOf(a, sendsNine);
                         return (
                             <tr key={i} data-kind={a.kind} data-market={a.market} data-order={a.order || undefined}>
                                 <td data-time={a.time || 0}>{a.time ? timeWords(a, store.clock()) : "just now"}</td>

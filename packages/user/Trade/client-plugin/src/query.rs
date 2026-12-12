@@ -268,7 +268,8 @@ pub fn side(v: &Value) -> u8 {
 
 /// An activity's kind: the number, or its word.
 pub fn kind(v: &Value) -> u8 {
-    const WORDS: [&str; 9] = ["deposit", "withdraw", "create", "join", "leave", "place", "cancel", "claim", "take"];
+    // (Kind 9, a take that sold: Amendment 17, U1. A number is passed on as it is.)
+    const WORDS: [&str; 10] = ["deposit", "withdraw", "create", "join", "leave", "place", "cancel", "claim", "take", "takesold"];
     match v {
         Value::String(word) => {
             let lower = word.to_ascii_lowercase();

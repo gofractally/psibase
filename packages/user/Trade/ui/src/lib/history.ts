@@ -12,11 +12,16 @@
 //   Amendment 16, R7), and the order that rests or 0;
 // - create, join, leave: base and quote paid or received.
 //
-// WHAT AN ENTRY DOES NOT SAY (SPEC-PROBLEMS P21): whether a take was a
-// buy or a sell. It is worked out from the fee, which is a thousandth of
-// what was PAID, rounded up leg by leg: of the quote for a buy, of the
-// base for a sell. Where both fit (the two amounts are alike) the line
-// says "Traded" and names both amounts without a direction.
+// A TAKE'S SIDE (Amendment 17, U1; SPEC-PROBLEMS P21, answered): the
+// entry's KIND says it: 8 = a take that BOUGHT base, 9 = a take that
+// SOLD base. A build from before the amendment writes 8 for every take,
+// and nothing in its answers tells it from one with the amendment until
+// it sends a 9. So: kind 9 is a sell, always. Kind 8 is a buy where the
+// service is known to send 9 (`sendsNine`: this page has seen one from
+// it). Otherwise kind 8 is read by the fee, which is a thousandth of what
+// was PAID, rounded up leg by leg (of the quote for a buy, of the base for
+// a sell); where the fee fits both, the line says "Traded" and names both
+// amounts without a direction.
 import type { Activity } from "./plugin";
 
 /** The most legs of one take: each leg's fee is rounded up on its own. */
@@ -24,8 +29,15 @@ const LEGS = 32n;
 
 const feeOf = (fee: bigint, paid: bigint): boolean => paid > 0n && fee * 1000000n >= paid * 1000n && fee <= (paid * 1000n + 999999n) / 1000000n + LEGS;
 
-/** 0: a buy; 1: a sell; null: the entry does not tell. */
-export const takeSide = (a: Pick<Activity, "base" | "quote" | "fee">): 0 | 1 | null => {
+/** The two kinds of a take (Amendment 17, U1). */
+export const TAKE_BOUGHT = 8;
+export const TAKE_SOLD = 9;
+export const isTake = (kind: number): boolean => kind === TAKE_BOUGHT || kind === TAKE_SOLD;
+
+/** 0: a buy; 1: a sell; null: the entry does not tell (a kind 8 of a build that may be from before the amendment, with a fee that fits both). */
+export const takeSide = (a: Pick<Activity, "base" | "quote" | "fee"> & { kind?: number }, sendsNine = false): 0 | 1 | null => {
+    if (a.kind === TAKE_SOLD) return 1;
+    if (a.kind === TAKE_BOUGHT && sendsNine) return 0;
     const [base, quote, fee] = [BigInt(a.base), BigInt(a.quote), BigInt(a.fee)];
     const [buy, sell] = [feeOf(fee, quote), feeOf(fee, base)];
     return buy === sell ? null : buy ? 0 : 1;
@@ -49,7 +61,7 @@ const parts = (a: Activity, note?: (of: "base" | "quote") => string | undefined)
     return out;
 };
 
-export const lineOf = (a: Activity): Line => {
+export const lineOf = (a: Activity, sendsNine = false): Line => {
     switch (a.kind) {
         case 0:
             return { what: "Deposit", price: null, paid: [], received: [{ atoms: a.amount, of: "token" }] };
@@ -67,9 +79,11 @@ export const lineOf = (a: Activity): Line => {
             return { what: "Order cancelled", price: null, paid: [], received: parts(a) };
         case 7:
             return { what: "Paid from an order", price: null, paid: [], received: parts(a) };
-        case 8: {
-            if (a.base === "0") return { what: "Order placed", price: null, paid: [], received: [] };
-            const side = takeSide(a);
+        case TAKE_BOUGHT:
+        case TAKE_SOLD: {
+            // (A take that traded nothing and left an order: which order, where the kind says.)
+            if (a.base === "0") return { what: a.kind === TAKE_SOLD ? "Sell order placed" : sendsNine ? "Buy order placed" : "Order placed", price: null, paid: [], received: [] };
+            const side = takeSide(a, sendsNine);
             const price = { quote: a.quote, base: a.base };
             const fee = (of: "base" | "quote"): Part[] => (a.fee !== "0" ? [{ atoms: a.fee, of, note: "fee" }] : []);
             if (side === 0) return { what: a.order ? "Bought, the rest waits" : "Bought", price, paid: [{ atoms: a.quote, of: "quote" }, ...fee("quote")], received: [{ atoms: a.base, of: "base" }] };

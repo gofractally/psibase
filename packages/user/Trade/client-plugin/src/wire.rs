@@ -35,7 +35,11 @@ pub mod kind {
     pub const PLACE: u8 = 5;
     pub const CANCEL: u8 = 6;
     pub const CLAIM: u8 = 7;
+    /// A take that BOUGHT base (Amendment 17, U1); every take, from a
+    /// build from before the amendment.
     pub const TAKE: u8 = 8;
+    /// A take that SOLD base (Amendment 17, U1).
+    pub const TAKE_SOLD: u8 = 9;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, PsszPack, PsszUnpack)]

@@ -9,6 +9,7 @@ import { useStorePart } from "@/hooks/use-trade";
 import { MOST_CLAIMS, NEAR_CAP, ORDER_CAP } from "@/lib/funds";
 import { type EstLevel, type Estimate, estimateTake, mostBuyable, mostSellable } from "@/lib/estimate";
 import { amountTyped, amountWords, atomsOf, baseFor, gridPrice, priceNumber, priceWords, quoteCeil, quoteFloor } from "@/lib/num";
+import { lineOf } from "@/lib/history";
 import { type Activity, KIND_WORDS, type Order, type Wallet } from "@/lib/plugin";
 import { needsUser, refusalWords } from "@/lib/words";
 
@@ -122,7 +123,7 @@ const keepTicket = (draft: TicketDraft | null) => {
  */
 const takeEntry = (trade: Trade, market: number, block: number): Promise<Activity | null> =>
     new Promise((done) => {
-        const find = () => trade.store.activity.find((a) => a.kind === 8 && a.market === market && (block === 0 || a.block === block)) ?? null;
+        const find = () => trade.store.activity.find((a) => (a.kind === 8 || a.kind === 9) && a.market === market && (block === 0 || a.block === block)) ?? null;
         const had = find();
         if (had) return done(had);
         let frames = 0;
@@ -616,13 +617,15 @@ export const ActivityPanel = ({ trade }: { trade: Trade }) => {
         return parts.join(" · ") || "—";
     };
     const all = [...store.activity.slice(0, Math.max(0, store.activityCount - at)).filter((a) => a.market === market || a.market === 0), ...rows];
+    // (A list that holds a kind 9 is of a build that says a take's side by its kind.)
+    const sees = (list: Activity[]) => (store.sendsNine ||= list.some((a) => a.kind === 9));
     return (
         <div id="activity">
             {failure && <p className="trade-problem">{failure}</p>}
             {all.length === 0 && <p className="trade-line">Nothing yet in this market.</p>}
             {all.map((a, i) => (
                 <div key={i} className="trade-row trade-row-history">
-                    <span>{KIND_WORDS[a.kind] ?? "—"}</span>
+                    <span>{a.kind === 8 || a.kind === 9 ? lineOf(a, sees(all)).what : (KIND_WORDS[a.kind] ?? "—")}</span>
                     <span className="trade-num">{words(a)}</span>
                     {/* The block's time (Amendment 12, D1); an entry that came by its event a moment ago, or a build without it: none yet. */}
                     <span className="trade-time" data-time={a.time || 0}>

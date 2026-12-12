@@ -474,3 +474,21 @@ fn a_markets_best_prices_are_kept_where_the_levels_events_suffice() {
     let delta = s.apply_message(16, &[Event::PoolChanged(PoolChanged { market: 2, pool_base: 1, pool_quote: 2, shares: 3, fee_base: 0, fee_quote: 0 })]);
     assert_eq!((delta.markets[0].pool_base.as_str(), delta.markets[0].ask_m), ("1", 805));
 }
+
+#[test]
+fn a_takes_kind_says_its_side_and_is_passed_on_as_the_service_wrote_it() {
+    // Amendment 17, U1: 8 = a take that bought base, 9 = one that sold. By its event and from the list alike.
+    assert_eq!((wire::kind::TAKE, wire::kind::TAKE_SOLD), (8, 9));
+    let mut s = state();
+    let entry = |kind: u8| Event::Activity(wire::Activity { account: ME, market: 1, kind, token: 0, amount: 0, base: 5, quote: 500, fee: 1, order: 0 });
+    let delta = s.apply_message(11, &[entry(8), entry(9)]);
+    assert_eq!(delta.activity.iter().map(|a| a.kind).collect::<Vec<_>>(), vec![8, 9]);
+    let (index, data) = wire::encode(&entry(9));
+    assert_eq!(wire::decode(index, &data), Some(entry(9)));
+    let listed: serde_json::Value = serde_json::from_str(r#"{"market":1,"kind":9,"token":0,"amount":0,"base":5,"quote":500,"fee":1,"order":0}"#).unwrap();
+    assert_eq!(query::activity_of(&listed).kind, 9);
+    // An entry read from the list and the same by its event are one record only if their kinds agree.
+    let by_event = delta.activity[1].clone();
+    assert!(trade_client_plugin::fold::same_activity(&query::activity_of(&listed), &by_event));
+    assert!(!trade_client_plugin::fold::same_activity(&query::activity_of(&listed), &delta.activity[0]));
+}

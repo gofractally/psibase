@@ -40,6 +40,39 @@ describe("a take's entry: bought or sold, from the fee", () => {
     });
 });
 
+describe("a take's side by its kind (Amendment 17, U1)", () => {
+    it("kind 9 is a sell, whatever the fee would say; kind 8 is a buy where the service is known to send 9", () => {
+        // (Amounts alike in both tokens: the fee decides nothing.)
+        const alike = { base: "1000000", quote: "1000100", fee: "1001" };
+        expect(takeSide({ ...alike, kind: 9 })).toBe(1);
+        expect(lineOf(entry({ ...alike, kind: 9 }))).toMatchObject({ what: "Sold", paid: [{ of: "base" }, { of: "base", note: "fee" }], received: [{ of: "quote" }] });
+        expect(takeSide({ ...alike, kind: 8 }, true)).toBe(0);
+        expect(lineOf(entry({ ...alike, kind: 8 }), true)).toMatchObject({ what: "Bought", paid: [{ of: "quote" }, { of: "quote", note: "fee" }], received: [{ of: "base" }] });
+        // A build that has sent no 9 may be from before the amendment: its kind 8 is read by the fee, and "Traded" where that does not tell.
+        expect(lineOf(entry({ ...alike, kind: 8 })).what).toBe("Traded");
+        expect(lineOf(entry({ kind: 8, base: "30000", quote: "3003000", fee: "3003" })).what).toBe("Bought");
+        expect(lineOf(entry({ kind: 8, base: "30000", quote: "3003000", fee: "30" })).what).toBe("Sold");
+        // A take that only left an order.
+        expect(lineOf(entry({ kind: 9, order: 4 })).what).toBe("Sell order placed");
+        expect(lineOf(entry({ kind: 8, order: 4 }), true).what).toBe("Buy order placed");
+        expect(lineOf(entry({ kind: 8, order: 4 })).what).toBe("Order placed");
+        expect(lineOf(entry({ kind: 9, base: "5000", quote: "500000", fee: "5", order: 9 })).what).toBe("Sold, the rest waits");
+    });
+    it("the mock with the amendment writes 8 for a buy and 9 for a sell; from before it, 8 for both", () => {
+        for (const seventeen of [true, false]) {
+            const s = seeded(12).service;
+            s.seventeen = seventeen;
+            s.take("carol", 1, 0, 50_000n, null, false);
+            s.take("carol", 1, 1, 70_000n, null, false);
+            const kinds = s.me("carol", "carol").history(1, 2).edges.map((e) => e.node!.kind);
+            expect(kinds).toEqual(seventeen ? [9, 8] : [8, 8]);
+            // Either way the page's lines are right for these (the fee decides where the kind does not).
+            const lines = s.me("carol", "carol").history(1, 2).edges.map((e) => lineOf({ ...e.node!, block: 0 }, seventeen).what);
+            expect(lines).toEqual(["Sold", "Bought"]);
+        }
+    });
+});
+
 describe("the other kinds", () => {
     it("deposit, withdrawal, orders, the pool", () => {
         expect(lineOf(entry({ kind: 0, market: 0, token: 2, amount: "70" }))).toMatchObject({ what: "Deposit", received: [{ atoms: "70", of: "token" }], paid: [] });

@@ -416,7 +416,16 @@ Points the text leaves open for the page (the nearest reading is built):
    history has the entry.
 
 
-## P21. A take's history entry does not say whether it was a buy or a sell
+## P21. (ANSWERED by Amendment 17, U1) A take's history entry does not say whether it was a buy or a sell
+
+**ANSWER (U1): the entry's `kind` says it: 8 = a take that BOUGHT base, 9 = a take that SOLD base; no field is added.**
+BUILT TO IT: kind 9 is a sell, always (history, the account's table, the market's history, the ticket's reading of its
+own take; the plugin passes the kind on as the service wrote it; the mock writes 8 and 9). HOW A BUILD FROM BEFORE THE
+AMENDMENT IS TOLD: it cannot be, from its answers (it writes 8 for every take, and a build with the amendment writes 8
+for a buy), until it sends a 9. So a kind 8 is a buy for sure only once this page has seen a kind 9 from the service
+(in a list it read, or by an event); until then a kind 8 is read by the fee as below, and "Traded" where the fee does
+not decide. The same holds for a take that only left an order: "Sell order placed" for kind 9, "Buy order placed" for
+kind 8 once a 9 was seen, else "Order placed". What follows is the point as it was written.
 
 W1 says "for `take`, `traded` and the `take` activity `0` = buy, `1` = sell", but the `activity` record (W3, A10)
 has no `side`: `activity(account, market, kind, token, amount, base, quote, fee, order)`, and for a take "the result's

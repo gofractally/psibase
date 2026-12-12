@@ -168,7 +168,10 @@ pub struct Order {
 }
 
 /// A line of the user's own history. `kind`: 0 deposit, 1 withdraw,
-/// 2 create, 3 join, 4 leave, 5 place, 6 cancel, 7 claim, 8 take.
+/// 2 create, 3 join, 4 leave, 5 place, 6 cancel, 7 claim, 8 a take that
+/// BOUGHT base, 9 a take that SOLD base (Amendment 17, U1: the kind says
+/// a take's side; a build from before it writes 8 for every take). The
+/// kind is passed on as the service wrote it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Activity {
     pub market: u32,

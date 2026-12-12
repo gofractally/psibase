@@ -31,6 +31,7 @@ export type Candles = { block: number; rows: Candle[]; next: string; pending: nu
 export type Balance = { token: number; amount: string };
 export type Share = { market: number; shares: string };
 export type Order = { id: number; market: number; side: number; m: number; x: number; generation: number; taken: string; remaining: string; claimable: string; closed: boolean; gone: boolean };
+/** `kind`: 0 deposit, 1 withdraw, 2 create, 3 join, 4 leave, 5 place, 6 cancel, 7 an order's proceeds paid, 8 a take that BOUGHT, 9 a take that SOLD (Amendment 17, U1; a build from before it writes 8 for every take). */
 export type Activity = { market: number; kind: number; token: number; amount: string; base: string; quote: string; fee: string; order: number; /** The block's time, seconds since 1970 (D1); 0: not known. */ time: number; /** Its block (Amendment 16, R2, or the block its event came in); 0: not known. */ block: number };
 export type Entered = { block: number; markets: Market[]; more_markets: boolean; market: number; tokens: TokenInfo[]; bids: Level[]; more_bids: boolean; asks: Level[]; more_asks: boolean; trades: Trade[] };
 export type Mine = { block: number; user: string; market: number; balances: Balance[]; shares: Share[]; orders: Order[]; more_orders: boolean; tokens: TokenInfo[]; /** The orders are of EVERY market (Amendment 16, R1); false: of `market` only. */ all_orders: boolean; /** The service settles an account's orders by itself (Amendment 15). */ collects: boolean };
@@ -94,4 +95,4 @@ export interface TradePlugin {
 /** An id that came as a number or as digits. */
 export const idOf = (v: number | string): number => (typeof v === "number" ? v : Number(v));
 
-export const KIND_WORDS = ["Deposit", "Withdraw", "New market", "Join pool", "Leave pool", "Order placed", "Order cancelled", "Paid from an order", "Trade"] as const;
+export const KIND_WORDS = ["Deposit", "Withdraw", "New market", "Join pool", "Leave pool", "Order placed", "Order cancelled", "Paid from an order", "Trade", "Trade"] as const;
