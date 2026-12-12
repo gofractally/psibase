@@ -83,7 +83,9 @@ folder `site` of the service account's files, and its server ends with
 0. (where the package is BUILT: `cargo psibase package` compresses each
    file of the site with Brotli at quality 11 and carries it as
    `site/<account>/<path>.br`, where that saves 5% and the file is not
-   compressed already: FORMAT.md, "Compressed files". The wallet's site
+   compressed already: FORMAT.md, "Compressed files". A package put
+   together by CMake (`psibase_package … SITE`) is compressed by the same
+   program and rule, `cargo-psibase compress-site`. The wallet's site
    is 5.3 MB of files and is carried, stored and sent as about a quarter
    of that);
 1. compute the site's chunks, file trees and folders, and so its id, where
@@ -133,11 +135,11 @@ somebody's file on the Files app's origin. That is unchanged.)
 | Header | Value |
 |---|---|
 | `Content-Type` | from the end of the file's name (`core::content_type_of`, FORMAT.md) |
-| `Content-Encoding: br` and `Vary: Accept-Encoding` | on a file that is stored compressed (FORMAT.md, "Compressed files"): the body is the stored bytes, which a browser decodes. A request that does not take Brotli gets `406` and a sentence (with `Vary`, and the site's version); nothing is decompressed for it |
+| `Content-Encoding: br` and `Vary: Accept-Encoding` | on a file that is stored compressed (FORMAT.md, "Compressed files"), to a request that takes Brotli: the body is the stored bytes, which a browser decodes. **A request that does not take Brotli is sent the file decoded** (by `ipfs+1`, as `sites` does for its files), with the same tag and `Vary: Accept-Encoding` and no `Content-Encoding`. Only where what is stored is more than 8 MiB is such a request still refused (`406`, a sentence, `Vary`, the site's version) |
 | `X-Content-Type-Options` | `nosniff` |
-| `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes) |
+| `ETag` | `"<the file's content id>"`: of the bytes as stored (of a compressed file: the compressed bytes, whichever form is sent) |
 | `Cache-Control` | `no-cache`: the browser keeps the file and asks each time whether it is still that one. A request whose `If-None-Match` names the id gets `304` and no body (the bytes are not read) |
-| `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below) |
+| `Content-Security-Policy` | the policy `sites` gives a site by default, word for word (`{{root}}` replaced by the network's host and port); or the site's own (`_csp`, below); or the path's own (`_csp-paths`, below) |
 | `Psibase-Site-Version` | the id of the site folder: the hash of everything in it. On every reply from a site folder (200, 304, 302, 404). All replies of one block name one version; a page already open can learn from it that the site changed under it. Nothing detects that yet |
 | `Access-Control-Allow-Origin: *` and the two beside it, `Access-Control-Expose-Headers: ETag, Psibase-Site-Version` | as `sites` sends for a site's file |
 
@@ -149,7 +151,7 @@ file is read: on a node that asks who is asking, a visitor with no session
 is sent to sign in (a page load) or gets `401` (anything else), unless the
 account called `setPublic(true)` on the http service.
 
-## Settings: two files in the folder
+## Settings: three files in the folder
 
 A setting is a file in the site folder, so it changes with the site, in
 the one write that changes it, and is part of the version.
@@ -159,7 +161,15 @@ the one write that changes it, and is part of the version.
 | `_spa` (any content, may be empty) | single-page mode: a path with no extension in its last name that names nothing is answered with the folder's `index.html` (200). A file's name that names nothing is still 404 |
 | `_csp` | the Content-Security-Policy of every reply of the site, in place of the default. One line of printable text, at most 4096 bytes, one chunk; `{{root}}` as in `sites`. A file that is not that is not used (the default applies) |
 
-Neither is served as a page of the site.
+| `_csp-paths` | the policies of SINGLE PATHS, where they differ from the site's: a JSON object, path to policy (`{ "/frame.html": "default-src 'none';frame-ancestors {{root}} *.{{root}};" }`). What `sites` calls `setCsp(path, csp)`, as `_csp` is its `setCsp("*", csp)`. A key that ends in `/` is every path under it; any other is that one path. The path is that of the FILE SENT: `/` is `/index.html`, a folder's address its `index.html`, and the page a single-page site sends for a route is `/index.html`. Which applies: the path's own entry, else the longest `…/` entry it is under, else `_csp`, else the default. At most 65,536 bytes, one chunk, stored as it is. **A `_csp-paths` that cannot be read closes the site**: every reply gets `default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';`, rather than a page getting a policy its developer did not choose for it |
+
+None is served as a page of the site.
+
+The rule that picks a reply's policy is written once, `ipfs-core`'s
+`site_policy`, and called by `ipfs+1` and by a light client
+(`rust/node/psibrowser/light`), which reads the same files from the folder
+it proved: the policy it sends is the one under the site's root, never a
+provider's.
 
 Why files and not fields of the account's row: they are found in the row
 of the site folder, which every request reads anyway. `_spa` costs no read;
@@ -169,8 +179,8 @@ read either, but would not switch with the folder (an app that names
 another folder would keep the old settings), and would add to the one row
 kept per account.
 
-What `sites` offered and this does not: a policy for one path (here: one
-for the site); switching caching off; a proxy to another account's site.
+What `sites` offered and this does not: switching caching off; a proxy to
+another account's site.
 
 ## Reads for one request
 
@@ -184,6 +194,7 @@ Rows read from the database by `serveSite`, the site one name deep:
 | each further folder of the path | 1 each |
 | the file: its chunk row (which says where its bytes are), its bytes | 2 |
 | `_csp`, where the site has one | 2 |
+| `_csp-paths`, where the site has one | 2 |
 
 | Request | `site` in ipfs | the same in `sites` today |
 |---|---|---|
@@ -219,11 +230,15 @@ An app's own server calling `serve_site` pays only the first table.
   downloads) and `HEAD` itself. `If-None-Match` is answered `304` here,
   before the file's tree is read. A file of more than 65,536 chunks
   (64 GiB) is not answered as one reply.
-- A file stored compressed is sent only as Brotli: a client that does not
-  say `Accept-Encoding: br` gets `406`. Browsers say it over https; most
-  do not over plain http. `_csp` and `_spa` are stored as they are (the
-  uploaders never compress them; a `_csp` that was stored compressed is
-  not used).
+- A file stored compressed is sent as Brotli to a client that says
+  `Accept-Encoding: br` (browsers do over https; most do not over plain
+  http) and decoded for one that does not: the whole stored stream is
+  read and decoded in the query, so only up to 8 MiB stored; above that
+  such a client gets `406`. The length of a decoded file is not known
+  before it is decoded: its `HEAD` promises none. `_csp`, `_csp-paths`
+  and `_spa` are stored as they are (the uploaders never compress them; a
+  `_csp` that was stored compressed is not used, a `_csp-paths` that was
+  closes the site).
 - A type its name does not say is `application/octet-stream`.
 - The site's own 404 is plain text; there is no `404.html` yet.
 

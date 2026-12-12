@@ -724,6 +724,131 @@ pub fn split_path(path: &str) -> Result<Vec<&str>, &'static str> {
     Ok(names)
 }
 
+/// THE CONTENT-SECURITY-POLICY OF ONE REPLY OF A SITE (SITES.md,
+/// "Settings"). The one copy of the rule: the store's query service
+/// (`query-service/src/site.rs`) and a light client
+/// (`rust/node/psibrowser/light/src/site.rs`) both call it, so the header
+/// a light client makes from the PROVEN folder is the header the node
+/// sends.
+///
+/// Everything it reads is a file of the site folder, so the developer
+/// states it, it changes with the site in the one write that changes it,
+/// and the folder's id (what the deploy event proves) covers it:
+///
+/// - `_csp`: the policy of the site, as before. One line of text.
+/// - `_csp-paths`: the policies of single paths, where they differ from
+///   the site's: a JSON object, path to policy. What `sites` calls
+///   `setCsp(path, csp)`, where `_csp` is its `setCsp("*", csp)`.
+///
+///   ```text
+///   { "/frame.html": "default-src 'none';frame-ancestors {{root}} *.{{root}};",
+///     "/docs/":      "default-src 'self';" }
+///   ```
+///
+///   A key that ends in `/` is every path under it; any other key is
+///   that one path. THE PATH IS THAT OF THE FILE SENT, in the site: `/`
+///   is `/index.html`, a folder's address is its `index.html`, and the
+///   page a single-page site sends for a path that names nothing is
+///   `/index.html` (as `sites`, whose policy is the stored file's).
+///
+/// Which applies: the path's own entry; else the longest `…/` entry it is
+/// under; else `_csp`; else the default (`sites`' default, word for word).
+///
+/// A `_csp-paths` THAT CANNOT BE READ CLOSES THE SITE: every reply gets
+/// [`UNREADABLE`] (nothing loads, nothing frames it). The file exists
+/// because some page needs a policy of its own; falling back to the
+/// site's would quietly give that page a policy its developer did not
+/// choose for it.
+pub mod site_policy {
+    pub const SITE_FILE: &str = "_csp";
+    pub const PATHS_FILE: &str = "_csp-paths";
+    /// A `_csp` longer than this is not used (as before).
+    pub const MAX_SITE: u64 = 4096;
+    /// A `_csp-paths` longer than this is not read (and so closes the site).
+    pub const MAX_PATHS: u64 = 65_536;
+    /// What every reply of a site carries whose `_csp-paths` cannot be read.
+    pub const UNREADABLE: &str = "default-src 'none';frame-ancestors 'none';base-uri 'none';form-action 'none';";
+
+    /// Whether `text` can be a header's value: printable, on one line.
+    pub fn usable(text: &str) -> bool {
+        !text.is_empty() && text.chars().all(|c| c == ' ' || c.is_ascii_graphic())
+    }
+
+    /// The site's policy from the bytes of its `_csp`, if they are one.
+    pub fn site(bytes: &[u8]) -> Option<String> {
+        let text = std::str::from_utf8(bytes).ok()?.trim();
+        usable(text).then(|| text.to_string())
+    }
+
+    /// The policies of single paths, as read from `_csp-paths`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct Paths(std::collections::BTreeMap<String, String>);
+
+    impl Paths {
+        /// None: not a JSON object of path to policy, each path beginning
+        /// with `/` and each policy a usable header value.
+        pub fn read(bytes: &[u8]) -> Option<Paths> {
+            let map: std::collections::BTreeMap<String, String> = serde_json::from_slice(bytes).ok()?;
+            map.iter().all(|(path, policy)| path.starts_with('/') && usable(policy.trim())).then(|| Paths(map.into_iter().map(|(path, policy)| (path, policy.trim().to_string())).collect()))
+        }
+
+        /// The entry for the file at `path` (which begins with `/`).
+        pub fn of(&self, path: &str) -> Option<&str> {
+            if let Some(policy) = self.0.get(path).filter(|_| !path.ends_with('/')) {
+                return Some(policy);
+            }
+            self.0.iter().filter(|(prefix, _)| prefix.ends_with('/') && path.starts_with(prefix.as_str())).max_by_key(|(prefix, _)| prefix.len()).map(|(_, policy)| policy.as_str())
+        }
+    }
+
+    /// The policy of the reply that sends the site's file at `path`, with
+    /// `{{root}}` still in it. `paths`: `None` where the site has no
+    /// `_csp-paths`; `Some(None)` where it has one that cannot be read.
+    pub fn of(path: &str, paths: Option<Option<&Paths>>, site: Option<&str>, default: &str) -> String {
+        match paths {
+            Some(None) => UNREADABLE.to_string(),
+            Some(Some(paths)) => paths.of(path).or(site).unwrap_or(default).to_string(),
+            None => site.unwrap_or(default).to_string(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_paths_own_policy_then_the_folders_then_the_sites_then_the_default() {
+            let paths = Paths::read(br#"{ "/frame.html": "A", "/docs/": "B", "/docs/api/": " C ", "/docs/api/x.html": "D" }"#).unwrap();
+            let of = |path: &str| of(path, Some(Some(&paths)), Some("S"), "DEFAULT");
+            assert_eq!(of("/frame.html"), "A");
+            assert_eq!(of("/docs/index.html"), "B");
+            assert_eq!(of("/docs/api/y.html"), "C");
+            assert_eq!(of("/docs/api/x.html"), "D");
+            assert_eq!(of("/index.html"), "S");
+            // A folder's entry is not a file's: `/docs` is no path under `/docs/`.
+            assert_eq!(of("/docs"), "S");
+            assert_eq!(super::of("/index.html", Some(Some(&paths)), None, "DEFAULT"), "DEFAULT");
+            assert_eq!(super::of("/frame.html", None, Some("S"), "DEFAULT"), "S");
+            assert_eq!(super::of("/frame.html", None, None, "DEFAULT"), "DEFAULT");
+        }
+
+        #[test]
+        fn a_file_that_cannot_be_read_closes_the_site() {
+            for bad in [&b"not json"[..], br#"["/a"]"#, br#"{ "a.html": "x" }"#, br#"{ "/a.html": "two\nlines" }"#, br#"{ "/a.html": "" }"#, br#"{ "/a.html": 3 }"#] {
+                assert!(Paths::read(bad).is_none(), "{}", String::from_utf8_lossy(bad));
+            }
+            assert_eq!(of("/anything", Some(None), Some("S"), "DEFAULT"), UNREADABLE);
+            assert!(Paths::read(b"{}").is_some());
+        }
+
+        #[test]
+        fn the_sites_policy_is_one_usable_line() {
+            assert_eq!(site(b" default-src 'self'; \n").as_deref(), Some("default-src 'self';"));
+            assert!(site(b"a\nb").is_none() && site(b"").is_none() && site(&[0xff]).is_none());
+        }
+    }
+}
+
 /// Compressed storage (gofractally/psibase#2430): THE UPLOADER compresses
 /// a whole file with Brotli before it is cut into chunks, and what is
 /// stored, hashed, named by a content id and billed is the compressed
@@ -745,7 +870,7 @@ pub mod compress {
         &["png", "jpg", "jpeg", "gif", "webp", "avif", "mp3", "mp4", "m4v", "webm", "mov", "ogg", "opus", "m4a", "flac", "zip", "gz", "br", "zst", "woff", "woff2", "pdf"];
     /// A site's settings (SITES.md) are read by the query service itself,
     /// which does not decompress: stored as they are.
-    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp"];
+    pub const READ_BY_THE_SERVICE: &[&str] = &["_spa", "_csp", super::site_policy::PATHS_FILE];
     /// A file is stored compressed only if that saves at least this much
     /// of it, in percent.
     pub const LEAST_SAVING: u64 = 5;
