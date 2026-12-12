@@ -126,7 +126,7 @@ trial ended).
 |---|---|---|---|
 | `trial_failed` | `speculative` | `id`, `head`, `trace`, `error`, `events` | the trial run or a signature check failed. Answered at once under `speculative`, `block` and `final`. Nothing is queued. |
 | `failed` | `block` | `id`, `trace`, `error` | the trial passed and the transaction failed when this node applied it in a block (`onTrx` with an error). `trace` is the block's. It is in no block. Under `speculative` the caller was already answered and is not told. |
-| `expired` | `block` | `id`, `error` | its expiration passed (by the time of an irreversible block) and it is in no block. This bounds every wait. |
+| `expired` | `block` | `id`, `error` | its expiration passed (by the time of an irreversible block) and it is in no block. This bounds every wait. A sequenced transaction (gofractally/psibase#2512) has no expiration: it is `expired` when an irreversible block is more than 120 blocks after its reference block, and, at the end of the block that makes it so, when a transaction of its account with the same or a later sequence is applied (`error` then says "A later transaction of this account was applied; sign it again."). |
 
 ### Outcomes from the node (status 503, `application/json`)
 

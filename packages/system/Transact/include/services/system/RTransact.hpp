@@ -39,29 +39,74 @@ namespace SystemService
    };
    PSIO_REFLECT(TransactionDataView, id, received, trx)
 
+   // WHEN THE ROWS KEPT FOR A TRANSACTION ARE GIVEN UP, and what is kept of
+   // a sequenced transaction's header (gofractally/psibase#2512). `expiration`
+   // in the records below is this and not `Tapos::expiration`, which is a
+   // time only for a transaction that is not sequenced.
+   //
+   // Not sequenced: `expiration` is the transaction's; the rest is zero.
+   //
+   // Sequenced: `sender` is the sender of the first action, `txSequence`
+   // the sequence, and `lastHead` the number of the last head the
+   // transaction is valid after (its reference block's number plus
+   // `sequencedLifetimeBlocks`). `expiration` is the time that head is
+   // expected at, a block a second: it orders the rows and is not the rule.
+   // A pending sequenced transaction is given up when an irreversible block
+   // is above `lastHead`.
+   struct TrxLifetime
+   {
+      psibase::TimePointSec  expiration;
+      psibase::AccountNumber sender     = {};
+      std::uint32_t          txSequence = 0;
+      psibase::BlockNum      lastHead   = 0;
+
+      bool sequenced() const { return lastHead != 0; }
+   };
+
    struct PendingTransactionRecord
    {
       psibase::Checksum256  id;
+      // See TrxLifetime
       psibase::TimePointSec expiration;
       psibase::TimePointSec ctime;
+      // The place in the order the node is handed transactions in
       std::uint64_t         sequence;
       // One for each claim/proof
       std::vector<psibase::RunToken> verifies;
       // If missing, speculative execution succeeded
       std::optional<std::uint64_t> speculative;
+      // See TrxLifetime. Zero for a transaction that is not sequenced.
+      psibase::AccountNumber sender     = {};
+      std::uint32_t          txSequence = 0;
+      psibase::BlockNum      lastHead   = 0;
 
       using CTimeKey      = psibase::CompositeKey<&PendingTransactionRecord::ctime,
                                                   &PendingTransactionRecord::sequence>;
       using ExpirationKey = psibase::CompositeKey<&PendingTransactionRecord::expiration,
                                                   &PendingTransactionRecord::sequence>;
+      // One sender's sequenced transactions, in the order of their
+      // sequences
+      using SenderKey = psibase::CompositeKey<&PendingTransactionRecord::sender,
+                                              &PendingTransactionRecord::txSequence,
+                                              &PendingTransactionRecord::sequence>;
    };
-   PSIO_REFLECT(PendingTransactionRecord, id, expiration, ctime, sequence, verifies, speculative);
+   PSIO_REFLECT(PendingTransactionRecord,
+                id,
+                expiration,
+                ctime,
+                sequence,
+                verifies,
+                speculative,
+                sender,
+                txSequence,
+                lastHead);
 
    using PendingTransactionTable = psibase::Table<PendingTransactionRecord,
                                                   &PendingTransactionRecord::id,
                                                   &PendingTransactionRecord::sequence,
                                                   PendingTransactionRecord::CTimeKey{},
-                                                  PendingTransactionRecord::ExpirationKey{}>;
+                                                  PendingTransactionRecord::ExpirationKey{},
+                                                  PendingTransactionRecord::SenderKey{}>;
    PSIO_REFLECT_TYPENAME(PendingTransactionTable)
 
    struct AvailableSequenceRecord
@@ -86,13 +131,22 @@ namespace SystemService
       bool verified;
       // If missing, speculative execution succeeded
       std::optional<std::uint64_t> speculative;
+      // See TrxLifetime. Zero for a transaction that is not sequenced.
+      psibase::AccountNumber sender     = {};
+      std::uint32_t          txSequence = 0;
+      psibase::BlockNum      lastHead   = 0;
+
+      TrxLifetime lifetime() const { return {expiration, sender, txSequence, lastHead}; }
       PSIO_REFLECT(UnverifiedTransactionRecord,
                    id,
                    expiration,
                    verifies,
                    verifyId,
                    verified,
-                   speculative)
+                   speculative,
+                   sender,
+                   txSequence,
+                   lastHead)
    };
 
    using UnverifiedTransactionTable =
