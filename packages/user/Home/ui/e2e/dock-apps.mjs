@@ -89,7 +89,8 @@ const APPS = {
     profiles: { shows: /profile|name/i },
     forum: { shows: /communit/i },
     invite: { shows: /invite|account/i },
-    cli: { shows: /\S/ },
+    // (The Terminal draws text screens; it is given a long wait, so that "empty" is not "slow".)
+    cli: { shows: /\S/, canvas: true, wait: 60000 },
     vserver: { shows: /fuel|resource/i },
     appstore: { shows: /app/i },
     mining: {
@@ -361,6 +362,7 @@ for (const app of names) {
     const from = tops.length;
     await page.emulateMedia({ colorScheme: "dark" });
     let frame;
+    let text = "";
     try {
         row.listed = `yes (${await openFromDock(app)})`;
     } catch (e) {
@@ -368,11 +370,16 @@ for (const app of names) {
     }
     if (row.listed.startsWith("yes")) {
         // The dock's frame of the app's host, with something drawn in it.
-        const end = Date.now() + 20000;
-        let text = "";
+        const end = Date.now() + (spec.wait ?? 20000);
         while (Date.now() < end) {
             frame = appFrame(app);
             text = frame ? await textOf(frame) : "";
+            // A page that draws on a canvas (the Terminal: xterm) has no text to read. It is drawn if its canvas
+            // holds a picture: a blank one of this size is a few kilobytes as PNG, a screen of text many times that.
+            if (!text.length && frame && (await frame.locator("canvas").count().catch(() => 0))) {
+                const picture = await frame.locator("canvas").last().screenshot({ timeout: 5000 }).catch(() => null);
+                if (picture && picture.length > 12000) text = `[drawn on a canvas: ${picture.length} bytes as PNG]`;
+            }
             if (text.length) break;
             await sleep(400);
         }
@@ -382,13 +389,32 @@ for (const app of names) {
         if (away.length) fail("opens", `the tab left the dock for ${away[0]}`);
         else if (refused) fail("opens", `the browser refused the frame: ${refused.slice(0, 220)}`);
         else if (!frame) fail("opens", `the dock made no frame of ${originOf(app)}${note ? `; it says: ${JSON.stringify(note.slice(0, 160))}` : ""}`);
-        else if (!text.length) fail("opens", `the frame is empty${note ? `; the dock says: ${JSON.stringify(note.slice(0, 160))}` : ""}`);
+        else if (!text.length) {
+            // What the empty frame holds, so that "empty" can be told from "drawn on a canvas" or "still loading".
+            const holds = await frame
+                .evaluate(() => ({
+                    url: location.href,
+                    ready: document.readyState,
+                    elements: document.querySelectorAll("body *").length,
+                    canvases: [...document.querySelectorAll("canvas")].map((c) => `${c.width}x${c.height}`),
+                    frames: [...document.querySelectorAll("iframe")].map((f) => f.src.slice(0, 80)),
+                    html: document.body?.innerHTML.replace(/\s+/g, " ").slice(0, 200) ?? "",
+                }))
+                .catch((e) => ({ error: String(e).slice(0, 160) }));
+            const heard = log.filter((l) => !/^\[console\.(log|debug|info)\]/.test(l)).slice(0, 4).map((l) => l.slice(0, 200));
+            fail("opens", `the frame is empty after ${Math.round((Date.now() - began) / 1000)} s${note ? `; the dock says: ${JSON.stringify(note.slice(0, 160))}` : ""}; it holds ${JSON.stringify(holds)}; the browser said: ${heard.length ? heard.join(" ;; ") : "nothing"}`);
+        }
         else row.opens = "yes";
     }
     if (row.opens === "yes") {
         try {
-            await until(frame, spec.shows, `the page does not show its first view (${spec.shows})`, 25000);
-            row.shows = "yes";
+            if (spec.canvas) {
+                if (!/^\[drawn on a canvas/.test(text)) throw new Error(`the page was expected to draw on a canvas; it shows: ${JSON.stringify(text.slice(0, 120))}`);
+                row.shows = `yes (${text.slice(1, -1)}; what it says is in the screenshot, not read here)`;
+            } else {
+                await until(frame, spec.shows, `the page does not show its first view (${spec.shows})`, 25000);
+                row.shows = "yes";
+            }
         } catch (e) {
             fail("shows", e.message);
         }
