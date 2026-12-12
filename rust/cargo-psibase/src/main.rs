@@ -135,6 +135,9 @@ struct PackageTableInputs {
     target_dir: PathBuf,
     workspace_root: PathBuf,
     packages: Vec<(String, PathBuf)>,
+    /// Packages that could not be identified as they should be
+    /// (`missing_checksum_notice`): said with the other notices.
+    notices: Vec<String>,
 }
 
 impl PackageTableInputs {
@@ -181,6 +184,7 @@ fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableI
         HashMap::new()
     };
     let mut packages = Vec::new();
+    let mut notices = Vec::new();
     for package in &metadata.packages {
         let Some(dir) = package.manifest_path.parent().map(|dir| dir.as_std_path()) else {
             continue;
@@ -193,19 +197,49 @@ fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableI
                 source.to_string(),
             ))
         });
-        let identity = rustc_wrapper::package_identity(
-            workspace_root,
-            dir,
+        let checksum = checksum.map(|checksum| checksum.as_str());
+        notices.extend(missing_checksum_notice(
+            &package.name,
+            &package.version.to_string(),
             source,
-            checksum.map(|checksum| checksum.as_str()),
-        );
+            checksum,
+            &workspace_root.join("Cargo.lock"),
+        ));
+        let identity = rustc_wrapper::package_identity(workspace_root, dir, source, checksum);
         packages.push((identity, dir.to_path_buf()));
     }
     PackageTableInputs {
         target_dir: target_dir.to_path_buf(),
         workspace_root: workspace_root.to_path_buf(),
         packages,
+        notices,
     }
+}
+
+/// A package from a registry on this machine (`registry+file:///...`) is
+/// identified by its checksum in place of the registry's path
+/// (`rustc_wrapper::package_identity`). With no checksum to be had (no
+/// lock file, one that cannot be read, or one without the package) nothing
+/// in the crate's key says what its contents are: that is a notice like
+/// the wrapper's, an error under the strict variable, and not an empty
+/// field that nobody sees. (A repository on this machine has its commit.)
+fn missing_checksum_notice(
+    name: &str,
+    version: &str,
+    source: Option<&str>,
+    checksum: Option<&str>,
+    lock: &Path,
+) -> Option<String> {
+    let (kind, address) = source?.split_once('+')?;
+    if !address.starts_with("file:") || kind == "git" || checksum.is_some() {
+        return None;
+    }
+    Some(format!(
+        "cargo-psibase: NOT REPRODUCIBLE: `{name}` {version} comes from a registry on this \
+         machine, and {} has no checksum for it (the lock file is missing, cannot be read, or \
+         does not hold the package): its `-C metadata` says nothing of its contents",
+        lock.display()
+    ))
 }
 
 /// The checksums of a lock file, by name, version and source.
@@ -1649,12 +1683,14 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
-    let _ = PACKAGE_TABLE_INPUTS.set(package_table_inputs(
+    let inputs = package_table_inputs(
         &metadata,
         args.target_dir
             .as_deref()
             .unwrap_or(metadata.target_directory.as_std_path()),
-    ));
+    );
+    NOTICES.lock().unwrap().extend(inputs.notices.iter().cloned());
+    let _ = PACKAGE_TABLE_INPUTS.set(inputs);
 
     match &args.command {
         Command::Build {} => {
@@ -1872,6 +1908,28 @@ checksum = "abcdef01"
             "9c8d87e7"
         );
         assert!(lock_checksums("not a lock file [").is_empty());
+    }
+
+    #[test]
+    fn a_local_registry_package_without_a_checksum_is_said() {
+        let lock = Path::new("/w/Cargo.lock");
+        let notice = |source: Option<&str>, checksum: Option<&str>| {
+            missing_checksum_notice("dep", "1.0.0", source, checksum, lock)
+        };
+        // The lock file is missing or cannot be read: no checksum.
+        let said = notice(Some("registry+file:///home/alice/mirror"), None).unwrap();
+        assert!(said.contains("NOT REPRODUCIBLE: `dep` 1.0.0"), "{said}");
+        assert!(said.contains("/w/Cargo.lock"), "{said}");
+        // It is a notice like any other: an error under strict.
+        let notices: std::collections::BTreeSet<String> = [said].into();
+        assert!(notices_outcome(&notices, false).is_ok());
+        assert!(notices_outcome(&notices, true).is_err());
+        // Nothing to say with a checksum, of a repository (it has its
+        // commit), of a source elsewhere, or of a path package.
+        assert!(notice(Some("registry+file:///home/alice/mirror"), Some("9c8d")).is_none());
+        assert!(notice(Some("git+file:///home/alice/dep#0123"), None).is_none());
+        assert!(notice(Some("registry+https://github.com/rust-lang/crates.io-index"), None).is_none());
+        assert!(notice(None, None).is_none());
     }
 
     #[test]
