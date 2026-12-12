@@ -158,6 +158,12 @@ fn buys(r: u64, p: Px) -> Big {
     big(r).mul(Big::of(1 << 64)).floor_div(value(p))
 }
 
+/// G1: a bid level can buy only if what it buys is paid at least one atom.
+fn can_buy(r: u64, p: Px) -> bool {
+    let d = buys(r, p).u64().unwrap_or(u64::MAX);
+    quote_floor(d, p) >= big(1)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Gen {
     pub r: u64,
@@ -536,6 +542,11 @@ impl Model {
         let earned = Big::of(o.s).mul(Big::of(g.acc - o.acc0)).floor_div(Big::of(1 << 64)).u64().ok_or("overflow")?;
         Ok(earned - o.taken)
     }
+    /// G3: whether the order's generation is the open one of its level.
+    pub fn is_open(&self, id: u64) -> bool {
+        let o = &self.orders[&id];
+        self.markets[o.market as usize - 1].levels[&(o.side, o.p)][o.g as usize].open
+    }
     /// What the queries say of an order: (remaining, claimable).
     pub fn figures(&self, id: u64) -> (u64, u64) {
         let o = &self.orders[&id];
@@ -707,7 +718,7 @@ impl Model {
                     if let Some(b) = level {
                         let gens = m.mkt(market).levels.get_mut(&(0, b)).unwrap();
                         let g = gens.len() - 1;
-                        if buys(gens[g].r, b) < big(1) {
+                        if !can_buy(gens[g].r, b) {
                             gens[g].open = false;
                             touched.push((0, b, g));
                             passed += 1;
@@ -728,6 +739,9 @@ impl Model {
                         let dx = bisect(left, |dx| now.sell_fits(dx, bound));
                         if dx > 0 {
                             let dy = big(now.y).mul(big(dx)).floor_div(big(now.x).add(big(dx))).u64().unwrap();
+                            if dy == 0 {
+                                break; // H2: a sell's leg that pays nothing is not made; the take ends
+                            }
                             let f = fee(dx);
                             m.debit(sender, k.base, dx.checked_add(f).ok_or("overflow")?)?;
                             m.credit(sender, k.quote, dy)?;
@@ -751,6 +765,9 @@ impl Model {
                     let gen = now.levels[&(0, b)][g].clone();
                     let d = big(left).min(buys(gen.r, b)).u64().unwrap();
                     let q = quote_floor(d, b).u64().unwrap();
+                    if q == 0 {
+                        break; // H2
+                    }
                     let f = fee(d);
                     m.debit(sender, k.base, d.checked_add(f).ok_or("overflow")?)?;
                     m.credit(sender, k.quote, q)?;
@@ -760,7 +777,7 @@ impl Model {
                     gen.r -= q;
                     gen.acc = gen.acc.checked_add(Big::of((d as u128) << 64).floor_div(Big::of(gen.s)).u128().unwrap()).ok_or("overflow")?;
                     gen.pot += d;
-                    if buys(gen.r, b) < big(1) {
+                    if !can_buy(gen.r, b) {
                         gen.open = false;
                     }
                     touched.push((0, b, g));

@@ -85,6 +85,8 @@ mod service {
         pub taken: u64,
         pub remaining: u64,
         pub claimable: u64,
+        /// Whether the order's generation is the open one of its level.
+        pub open: bool,
     }
 
     #[derive(psio::GraphqlObject)]
@@ -287,9 +289,9 @@ mod service {
                 let o = db.order(id)?;
                 let p = o.price();
                 // The order's generation: the level's open one, or a closed one.
-                let l = match db.book(o.market, o.side, p) {
-                    Some(l) if l.g == o.g => l,
-                    _ => db.closed(o.market, o.side, p, o.g)?,
+                let (l, open) = match db.book(o.market, o.side, p) {
+                    Some(l) if l.g == o.g => (l, true),
+                    _ => (db.closed(o.market, o.side, p, o.g)?, false),
                 };
                 Some(Order {
                     id,
@@ -303,6 +305,7 @@ mod service {
                     taken: o.taken,
                     remaining: math::remaining(o.s, l.r, l.s),
                     claimable: math::earned(o.s, l.acc, o.acc0).map_or(0, |e| e - o.taken),
+                    open,
                 })
             })
         }

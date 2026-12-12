@@ -108,6 +108,12 @@ pub fn max_base(r: u64, p: Price) -> u64 {
     }
 }
 
+/// Whether a bid level with `r` left can buy (Amendment 7, G1): what it
+/// buys, `floor(r / price)` atoms, is paid at least one atom of quote.
+pub fn can_buy(r: u64, p: Price) -> bool {
+    quote_floor_wide(max_base(r, p), p) >= 1
+}
+
 /// `a * b` in 256 bits: (high, low).
 pub fn mul_wide(a: u128, b: u128) -> (u128, u128) {
     const M: u128 = u64::MAX as u128;

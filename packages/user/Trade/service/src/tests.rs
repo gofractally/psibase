@@ -259,7 +259,7 @@ impl World {
                 .filter(|(_, o)| o.owner == a.value && o.market == id)
                 .map(|(oid, o)| {
                     let (remaining, claimable) = m.figures(*oid);
-                    json!({ "id": oid, "market": id, "side": o.side, "m": o.p.0, "x": o.p.1, "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken, "remaining": remaining, "claimable": claimable })
+                    json!({ "id": oid, "market": id, "side": o.side, "m": o.p.0, "x": o.p.1, "generation": o.g, "shares": o.s.to_string(), "acc0": o.acc0.to_string(), "taken": o.taken, "remaining": remaining, "claimable": claimable, "open": m.is_open(*oid) })
                 })
                 .collect();
             assert!(nodes.len() <= 100, "the audit reads one page of orders");
@@ -293,7 +293,7 @@ impl World {
         for a in self.accounts.clone() {
             let mut q = format!("query {{ me(user: \"{a}\") {{ balances {{ pageInfo {{ hasNextPage }} nodes {{ token amount }} }} poolShares {{ pageInfo {{ hasNextPage }} nodes {{ market shares }} }}");
             for id in 1..=markets {
-                q += &format!(" o{id}: orders(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ id market side m x generation shares acc0 taken remaining claimable }} }}");
+                q += &format!(" o{id}: orders(market: {id}) {{ pageInfo {{ hasNextPage }} nodes {{ id market side m x generation shares acc0 taken remaining claimable open }} }}");
             }
             q += " } }";
             let login = self.login(a);
@@ -448,10 +448,10 @@ impl Page {
                 .filter(|(_, o)| o.0 == a && o.1 == id)
                 .map(|(oid, o)| {
                     // The maker's own figures, from the public level events alone.
-                    let (r, s, acc, _) = self.levels[&(o.1, o.2, o.3, o.4)][&o.5];
+                    let (r, s, acc, open) = self.levels[&(o.1, o.2, o.3, o.4)][&o.5];
                     let remaining = if s == 0 { 0 } else { Big::of(o.6).mul(Big::of(r as u128)).floor_div(Big::of(s)).u64().unwrap() };
                     let claimable = Big::of(o.6).mul(Big::of(acc - o.7)).floor_div(Big::of(1 << 64)).u64().unwrap() - o.8;
-                    json!({ "id": oid, "market": id, "side": o.2, "m": o.3, "x": o.4, "generation": o.5, "shares": o.6.to_string(), "acc0": o.7.to_string(), "taken": o.8, "remaining": remaining, "claimable": claimable })
+                    json!({ "id": oid, "market": id, "side": o.2, "m": o.3, "x": o.4, "generation": o.5, "shares": o.6.to_string(), "acc0": o.7.to_string(), "taken": o.8, "remaining": remaining, "claimable": claimable, "open": open })
                 })
                 .collect();
             out[format!("o{id}")] = json!({ "pageInfo": { "hasNextPage": false }, "nodes": nodes });
@@ -1197,5 +1197,44 @@ fn queries_pages_and_who_may_ask(chain: psibase::Chain) -> Result<(), psibase::E
     } else {
         println!("GraphQL text through http: NOT checked (this chain's http has no compiler)");
     }
+    Ok(())
+}
+
+/// Amendments 7 and 8 (G1, H2), with their numbers: a bid of 1,000,000
+/// quote at (1000, -11) = 0.488. A sell's leg that would pay the taker
+/// nothing is not made, pool leg or level leg, and the take ends there.
+#[psibase::test_case(packages("Tokens", "Trade"))]
+fn a_sell_leg_that_would_pay_nothing_is_not_made(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    let mut w = funded(chain, 2, 3);
+    let [alice, bob, carol] = [w.accounts[0], w.accounts[1], w.accounts[2]];
+    // The pool at 0.5 quote per base.
+    step!(w, "create", w.create(carol, w.tokens[0], w.tokens[1], 2_000_000_000, 1_000_000_000).unwrap());
+    let p = (1000, -11);
+    let bid = step!(w, "the bid", w.place(alice, 1, 0, p, 1_000_000).unwrap());
+    // A pool leg of one atom would pay floor(1,000,000,000 / 2,000,000,001) = 0: no leg, nothing done.
+    step!(w, "a sell of 1 into the pool", refused(w.take(bob, 1, 1, 1, None, false), "nothing done"));
+    // With a limit and `rest` it ends as a take its limit stopped: the remainder may rest (here: too small).
+    step!(w, "the same, to rest", refused(w.take(bob, 1, 1, 1, Some((1023, -10)), true), "nothing done"));
+    let r = step!(w, "the same, resting 20,000", w.take(bob, 1, 1, 20_000, Some((1023, -10)), true).unwrap());
+    assert!(r.base == 0 && r.order != 0, "{r:?}");
+    step!(w, "the ask is taken away", w.cancel(bob, r.order).unwrap());
+    // The pool down to the bid's price: the level is now the better buyer.
+    step!(w, "the pool down to the bid", w.take(bob, 1, 1, 30_000_000, Some(p), false).unwrap());
+    assert_eq!(w.model.figures(bid).0, 1_000_000, "the level is untouched so far");
+    let k = w.model.markets[0].clone();
+    println!("H2: after the pool leg to the bid: X = {}, Y = {}, the bid level holds {}", k.x, k.y, k.levels[&(0, p)][0].r);
+    // AS AMENDMENT 8 HAS IT (reported as a fault, SPEC-PROBLEMS.md A10): the
+    // pool is left a hair better than the bid, so every sell starts with a
+    // pool leg of one atom, which would pay 0: by H2 the take ENDS there,
+    // and the bid level, which would pay, is never reached. Every sell is
+    // refused until a buy moves the pool.
+    step!(w, "a sell of 1", refused(w.take(bob, 1, 1, 1, None, false), "nothing done"));
+    step!(w, "a sell of 3,000,000", refused(w.take(bob, 1, 1, 3_000_000, None, false), "nothing done"));
+    assert_eq!(w.model.figures(bid).0, 1_000_000);
+    step!(w, "the maker cancels", w.cancel(alice, bid).unwrap());
+    // With no level in the way the pool takes a sell that is paid.
+    let r = step!(w, "a sell into the pool", w.take(bob, 1, 1, 1_000, None, false).unwrap());
+    assert!(r.base == 1_000 && r.quote > 0);
+    w.audit_lists("the sells");
     Ok(())
 }

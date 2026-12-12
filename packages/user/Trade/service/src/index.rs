@@ -15,7 +15,10 @@
 //! fields of a record that will not change, keyed so that the newest is
 //! first:
 //!
-//! | table | key after the account and the byte      | value                                         |
+//! (the database is opened under the index service's own account, so every
+//! row's whole key starts with it)
+//!
+//! | table | key after the table's byte               | value                                         |
 //! |-------|------------------------------------------|-----------------------------------------------|
 //! | HIST  | account u64, market u32, !seq u64        | kind u8, token u32, amount, base, quote, fee, order u64 |
 //! | TRADES| market u32, !seq u64                     | side u8, base, quote, fee, poolBase u64, legs u32 |
@@ -88,26 +91,12 @@ pub fn inverted(block: u32, event: u32) -> u64 {
     !((block as u64) << 32 | event as u64)
 }
 
-/// The key of a HIST row, and its length; `seq` absent: the prefix.
-pub fn hist_key(account: u64, market: u32, seq: Option<u64>) -> ([u8; 29], usize) {
-    let mut k = [0u8; 29];
-    k[..8].copy_from_slice(&SERVICE_KEY);
-    k[8] = HIST;
-    k[9..17].copy_from_slice(&account.to_be_bytes());
-    k[17..21].copy_from_slice(&market.to_be_bytes());
-    match seq {
-        Some(seq) => {
-            k[21..29].copy_from_slice(&seq.to_be_bytes());
-            (k, 29)
-        }
-        None => (k, 21),
-    }
-}
-
-pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 21], usize) {
+/// The key of a HIST row (after the account the database is opened
+/// under), and its length; `seq` absent: the prefix.
+pub fn hist_key(account: u64, market: u32, seq: Option<u64>) -> ([u8; 21], usize) {
     let mut k = [0u8; 21];
-    k[..8].copy_from_slice(&SERVICE_KEY);
-    k[8] = TRADES;
+    k[0] = HIST;
+    k[1..9].copy_from_slice(&account.to_be_bytes());
     k[9..13].copy_from_slice(&market.to_be_bytes());
     match seq {
         Some(seq) => {
@@ -115,5 +104,18 @@ pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 21], usize) {
             (k, 21)
         }
         None => (k, 13),
+    }
+}
+
+pub fn trades_key(market: u32, seq: Option<u64>) -> ([u8; 13], usize) {
+    let mut k = [0u8; 13];
+    k[0] = TRADES;
+    k[1..5].copy_from_slice(&market.to_be_bytes());
+    match seq {
+        Some(seq) => {
+            k[5..13].copy_from_slice(&seq.to_be_bytes());
+            (k, 13)
+        }
+        None => (k, 5),
     }
 }

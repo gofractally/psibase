@@ -566,7 +566,7 @@ pub mod service {
                 None => {
                     let found = db.best(market, if buy { ASK } else { BID });
                     if let (false, Some((p, l))) = (buy, found) {
-                        if math::max_base(l.r, p) == 0 {
+                        if !math::can_buy(l.r, p) {
                             // It cannot buy one atom: closed as it is.
                             close(&db, market, BID, p, &l);
                             passed += 1;
@@ -622,6 +622,11 @@ pub mod service {
                     let dx = math::sell_pool_leg(m.x, m.y, left, bound);
                     if dx > 0 {
                         let dy = math::sell_proceeds(m.x, m.y, dx);
+                        if dy == 0 {
+                            // A sell's leg that would pay nothing is not
+                            // made: the take ends here (Amendment 8, H2).
+                            break;
+                        }
                         let fee = math::fee(dx);
                         let cost = add(dx, fee);
                         if funds < cost {
@@ -666,6 +671,10 @@ pub mod service {
                 let d = left.min(math::max_base(l.r, p));
                 // At most `l.r`: `d` is at most what `l.r` buys.
                 let q = math::quote_floor_wide(d, p) as u64;
+                if q == 0 {
+                    // Likewise (H2): nothing is paid for so little.
+                    break;
+                }
                 let fee = math::fee(d);
                 let cost = add(d, fee);
                 if funds < cost {
@@ -678,7 +687,7 @@ pub mod service {
                 m.fx = add(m.fx, fee);
                 fees += fee;
                 left -= d;
-                closed = math::max_base(l.r, p) == 0;
+                closed = !math::can_buy(l.r, p);
             }
             legs += 1;
             let side_of_level = if buy { ASK } else { BID };

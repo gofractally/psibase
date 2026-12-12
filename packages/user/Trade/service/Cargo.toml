@@ -8,6 +8,11 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-trade"
+postinstall = [
+    # The public root is for everybody, signed in or not (Amendment 7, G6).
+    # The personal root is refused by the query service itself.
+    { sender = "trade", service = "http", method = "setPublic", data = { isPublic = true } },
+]
 
 [dependencies]
 psio.workspace = true

@@ -8,8 +8,9 @@
 //! figures here are small most of the time.
 //!
 //! Keys are big-endian so that they sort by value; values little-endian.
-//! Every key starts with the service's account (the database's rule),
-//! then one byte for the table:
+//! The database is opened under the service's account (the platform's
+//! rule: 8 bytes before every key, which the handle adds and takes off);
+//! a key here is what follows: one byte for the table, then:
 //!
 //! | table | key after the byte                    | value                                   |
 //! |-------|---------------------------------------|-----------------------------------------|
@@ -50,7 +51,7 @@ pub const LAST: u8 = 7;
 pub const ORDER: u8 = 8;
 pub const MINE: u8 = 9;
 
-/// The account's number, big-endian: what every key starts with.
+/// The account's number, big-endian: the prefix the database is opened under.
 pub const SERVICE_KEY: [u8; 8] = crate::SERVICE.value.to_be_bytes();
 pub const MISSING: u32 = u32::MAX;
 
@@ -64,9 +65,8 @@ pub struct Key {
 impl Key {
     pub fn new(table: u8) -> Key {
         let mut bytes = [0u8; 32];
-        bytes[..8].copy_from_slice(&SERVICE_KEY);
-        bytes[8] = table;
-        Key { bytes, len: 9 }
+        bytes[0] = table;
+        Key { bytes, len: 1 }
     }
     pub fn u8(mut self, v: u8) -> Key {
         self.bytes[self.len] = v;
@@ -112,8 +112,8 @@ pub fn book_key(market: u32, side: u8, p: Price) -> Key {
 }
 /// The price of a BOOK key.
 pub fn book_price(key: &[u8]) -> Price {
-    let side = key[13];
-    let r = u32::from_be_bytes([0, key[14], key[15], key[16]]);
+    let side = key[5];
+    let r = u32::from_be_bytes([0, key[6], key[7], key[8]]);
     Price::from_rank(if side == crate::math::BID { !r & 0x00ff_ffff } else { r })
 }
 pub fn gen_prefix(market: u32, side: u8, p: Price) -> Key {

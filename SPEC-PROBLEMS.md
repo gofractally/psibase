@@ -84,7 +84,7 @@ into doubles loses it. The page and the driver must read these three fields (`sh
 `acc`, `acc0` of a level or an order) with a reader that keeps big integers, or take them
 from the pql answer.
 
-A7. OPEN, INTEROP, I7 (read in the tree at `c6b235727`; being built now). **An ordinary
+A7. ANSWERED by Notes 2 and 3 to Amendment 6 (L1-L3, M1-M2): one wasm that asks `db` first and opens the database itself only when privileged; built so. My own tests run it privileged (L2). **An ordinary
 query service cannot read an index thread's database.** The index service's tables are in
 `events<thread>` (database 16 + thread). From outside an index thread that database is
 opened by number, and the platform's `db` service (`packages/system/Db/src/Db.cpp`,
@@ -109,7 +109,7 @@ and `history` from `trade+2`'s tables (I4).
   (its table opener), which is outside the builder's reading list: it reads the `service`
   database and was no help.
 
-A8. OPEN, INTEROP. **"The PSSZ packing of a record" (E2) has a one-byte header.** A record
+A8. RESOLVED by Amendment 7, G5 (the default, extensible record: the header is there). **"The PSSZ packing of a record" (E2) has a one-byte header.** A record
 that may gain fields (the default of `PSIO_REFLECT` and of the Rust derive) is packed with
 the size of its fixed part first, in the narrowest width that fits: here ONE BYTE (12, 44,
 53, 20, 69, 20, and 41 for `traded`, 57 for `activity`), then the fields little-endian.
@@ -117,7 +117,7 @@ The Rust build emits exactly `psio::to_pssz(record)` for a default record (heade
 included); a build that declares its records `definition_will_not_change` would emit the
 same bytes without the first one. One page must know which.
 
-A9. OPEN, INTEROP: A FAULT OF THE TEXT found by the seeded test (seed 0x9E3779B97F4A7C15,
+A9. RESOLVED by Amendment 7, G1 (narrowed by Amendment 8, H1) and Amendment 8, H2. A FAULT OF THE TEXT found by the seeded test (seed 0x9E3779B97F4A7C15,
 step 364; both the service and the second implementation follow the text and agree).
 **A bid level can take base for nothing, leg after leg.** Rule 9, sell, level leg:
 `d = min(left, floor(R / price))`, `q = quote_floor(d, price)`, `R -= q`, closed when
@@ -133,7 +133,27 @@ its 32nd leg; the seller gave 870 base for nothing (the level's makers earn it).
 - The Rust build follows the TEXT (it is what the other two implementations of the text do)
   until an amendment says otherwise; the change is one condition.
 
-## B. Still open after Amendment 3 (the Rust build's choice; INTEROP where marked)
+A10. OPEN, INTEROP: A FAULT OF AMENDMENT 8, H2, found by its own pinned test (the Rust
+build follows H2 as written; the second implementation agrees; the test
+`a_sell_leg_that_would_pay_nothing_is_not_made` shows it). **After a sell has moved the pool
+down to a bid level, every later sell is refused `nothing done` and the level is never
+reached.** Numbers: pool `X = 2,000,000,000`, `Y = 1,000,000,000`; a bid of 1,000,000 quote
+at `(1000, -11)` = 0.48828125. `take(sell, 30,000,000, limit (1000, -11))` makes one pool leg
+and leaves `X = 2,023,857,702`, `Y = 988,211,770`, the level untouched (as rule 9 has it: the
+pool leg is the largest that leaves the pool not cheaper than the bid). Now ANY sell:
+the pool is still "better" than the bid by the text's test (`quote_ceil(X, P) = 988,211,769
+< Y`), so a pool leg is tried; the largest `dx` that fits is 1 (`quote_ceil(X + 1, P) =
+988,211,770 <= Y - dy` with `dy = floor(Y * 1 / (X + 1)) = 0`); by H2 a pool leg with
+`dy = 0` is not made AND THE TAKE ENDS. The level, which holds 1,000,000 quote and would pay
+0.488 a base atom, is not reached; `sell(1)` and `sell(3,000,000)` alike are refused
+`nothing done`, until a buy moves the pool or the maker cancels. Before H2 the same state
+cost each sell one atom for nothing and then went on to the level.
+- Correction proposed (one condition): a POOL leg of a sell whose `dy` would be 0 is treated
+  as the text treats `dx = 0`: "the pool is treated as not better: go to the level leg; if
+  there is none (or it is beyond the limit), stop". Only a LEVEL leg with `q = 0` ends the
+  take (there is nothing after it).
+
+## B. Readings (all confirmed by Amendments 5 and 7; kept for the record) (the Rust build's choice; INTEROP where marked)
 
 (Amendments 1, 2 and 3 are read and built to.
 What it leaves open:)
