@@ -5594,6 +5594,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "trade-client-api"
+version = "0.29.0"
+dependencies = [
+ "psibase_client_plugin",
+ "psio",
+]
+
+[[package]]
+name = "trade-client-plugin"
+version = "0.29.0"
+dependencies = [
+ "event-wire",
+ "psibase",
+ "psibase_client_plugin",
+ "psio",
+ "serde",
+ "serde_json",
+ "tokens-client-api",
+ "trade-client-api",
+]
+
+[[package]]
 name = "trade-index"
 version = "0.29.0"
 dependencies = [

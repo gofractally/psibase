@@ -121,6 +121,7 @@ set(UI_PROJECTS
     system/VirtualServer/ui:VServer_js
     user/Profiles/ui:Profiles_js
     user/Forum/ui:Forum_js
+    user/Trade/ui:Trade_js
     user/Www/ui:Www_js
     user/Cli/ui:Cli_js
     user/Home/ui:Home_js

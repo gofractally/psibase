@@ -83,6 +83,8 @@ members = [
     "Symbol/plugin",
     "Symbol/query-service",
     "EventWire",
+    "Trade/client-plugin",
+    "Trade/client-plugin/api",
     "Escrow",
     "Escrow/core",
     "Escrow/service",

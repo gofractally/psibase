@@ -1,0 +1,11 @@
+[package]
+name = "trade-client-api"
+description = "The interface of the trade app's client plugin: what a view shows and what a user can do"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+psio.workspace = true
+psibase_client_plugin = { path = "../../../../../rust/psibase_client_plugin" }
