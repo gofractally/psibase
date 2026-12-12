@@ -50,6 +50,10 @@ psibase - The psibase blockchain command line client
 
   Proxy for HTTP request. The URL's scheme can be `http:`, `https:`, or `unix:`.
 
+- `--sequenced`
+
+  For commands that push transactions to the chain, sign *sequenced* transactions. A transaction is protected against being applied twice in one of two ways. By default it expires 8 seconds after the time of the chain's head block, read from the node just before signing, and the chain remembers it until then. With `--sequenced` it carries a number of the sending account that is higher than the last one the account used, and is valid for 120 blocks after the head it was signed at. Sequenced is used without this option when a key is a PKCS #11 URI, because a token may ask for a PIN or a touch for longer than 8 seconds. Sequenced transactions are sent one at a time.
+
 - `-s`, `--sign` *private-key*
 
   Sign transactions with this key. The key can be in any of the following forms:
