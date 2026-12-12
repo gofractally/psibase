@@ -38,6 +38,12 @@ export class FakePlugin implements ChatPlugin {
     contacts: Person[] = [];
     accounts = new Map<string, { name: string; avatar: string; has_chat_key: boolean }>();
     online = new Set<string>();
+    /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
+    book = new Map<string, string>();
+    /** Whether Contacts lets Chat look names up; "ask": it would ask the person first. */
+    lookup: "allowed" | "ask" = "allowed";
+    /** What the person answers when Contacts asks (`people_in_contacts`): "put-off" is the dock's own Not now, "hop" a page of its own. */
+    contactsAnswer: "allow" | "declined" | "put-off" | "hop" = "allow";
     // ---- identity ----
     seed: Hex | null = null;
     /** The seed whose keys the chain has for the account; null: it has no key row. */
@@ -351,13 +357,28 @@ export class FakePlugin implements ChatPlugin {
                     this.conv(a.conv).safety_changed = false;
                     this.emit("changed", { conv: a.conv });
                     return null;
-                case "people": {
+                case "people":
+                case "people_in_contacts": {
                     const filter = (a.filter as string).toLowerCase();
                     const found = this.contacts.filter((c) => !filter || [c.account, c.nickname, c.name].some((text) => text.toLowerCase().includes(filter)));
                     const exact = this.accounts.get(filter);
                     if (exact && filter !== this.user && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, has_chat_key: exact.has_chat_key });
+                    if (method === "people_in_contacts") {
+                        if (this.lookup === "ask") {
+                            if (this.contactsAnswer === "declined") throw new Error("declined: you did not let chat look up your contacts' names");
+                            if (this.contactsAnswer === "put-off") throw new Error("needs-user: contacts chat-resolve-1: whether chat may look up names in your contacts is yours to decide, in contacts");
+                            if (this.contactsAnswer === "hop")
+                                throw Object.assign(new Error("needs-user: contacts chat-resolve-1: whether chat may look up names in your contacts is yours to decide, in contacts"), { needs: { app: "contacts", hop: "hop-1" } });
+                        }
+                        this.lookup = "allowed";
+                    }
+                    const known = this.lookup === "allowed" ? this.book.get(filter) : undefined;
+                    const said = known ? this.accounts.get(known) : undefined;
+                    if (known && said && !found.some((c) => c.account === known)) found.push({ account: known, nickname: filter, name: said.name, avatar: said.avatar, has_chat_key: said.has_chat_key });
                     return found;
                 }
+                case "contacts_lookup":
+                    return this.lookup === "allowed";
                 case "call_start": {
                     if (!this.built) throw new Error("not built yet");
                     const s = args as Methods["call_start"]["args"];

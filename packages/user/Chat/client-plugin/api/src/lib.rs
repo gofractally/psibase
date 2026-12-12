@@ -283,9 +283,23 @@ interface! {
         fn decline_request(conv: String);
         fn acknowledge_safety(conv: String);
         /// The accounts the user talks to whose name contains `filter`,
-        /// the account `filter` stands for in Contacts, and the account
-        /// of exactly that name if it has chat keys.
+        /// the account of exactly that name if it has chat keys, and,
+        /// ONLY WHERE THE USER HAS LET CHAT LOOK NAMES UP IN CONTACTS
+        /// (`contacts_lookup`), the account `filter` stands for there.
+        /// It never raises a question of Contacts: a view calls it as
+        /// the user types.
         fn people(filter: String) -> Vec<Person>;
+        /// Whether Contacts lets Chat look names up, so that `people`
+        /// finds a contact by the user's nickname for it. Asked of
+        /// Contacts (`resolve_allowed`), which asks the user nothing.
+        fn contacts_lookup() -> bool;
+        /// The user's own press, "Search my contacts": `people(filter)`
+        /// with what `filter` stands for in Contacts, asked of Contacts
+        /// whatever it said before. Where the user has not decided yet,
+        /// CONTACTS ASKS THEM, in its own view, and this call waits for
+        /// the answer; it fails with Contacts' refusal (the kinds
+        /// `declined`, or `needs-user` where the question was put off).
+        fn people_in_contacts(filter: String) -> Vec<Person>;
 
         // ---- declared, not built: every one answers `NOT_BUILT` ----
         fn typing(conv: String, on: bool);

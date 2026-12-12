@@ -27,6 +27,17 @@ export const useNarrow = (): boolean => {
     return narrow;
 };
 
+/**
+ * NAMES LOOKED UP IN CONTACTS, as this session of the page knows it (components/people-picker.tsx):
+ *   "unknown"  not asked yet;
+ *   "allowed"  Contacts lets Chat look names up: a nickname is found as it is typed;
+ *   "ask"      it does not (yet): the picker offers ONE button, and only that press makes Contacts ask the person;
+ *   "declined" they answered "Not now" there: nothing is offered again in this session;
+ *   "put-off"  Contacts' question was closed without an answer: `sentence` is Contacts', and one button asks again
+ *              (on a page of its own, `hop`: the button goes to Contacts).
+ */
+export type Lookup = { kind: "unknown" | "allowed" | "ask" | "declined" } | { kind: "put-off"; sentence: string; hop: string };
+
 type Chat = {
     plugin: ChatPlugin;
     /** The account signed in (this is only drawn for one). */
@@ -42,6 +53,10 @@ type Chat = {
     /** The calls the plugin told of that are not over and dismissed, the newest last. */
     calls: CallLine[];
     dismissCall: (call: Hex) => void;
+    lookup: Lookup;
+    setLookup: (lookup: Lookup) => void;
+    /** The one button of a request another app must decide, on a page of its own (common-lib `proceed`). */
+    proceed: (hop: string) => void;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -62,8 +77,25 @@ export const useEvent = <K extends EventName>(plugin: ChatPlugin, event: K, hand
 /** How long a call that ended stays on the screen, saying why. */
 const ENDED_SHOWN_MS = 6000;
 
-export const ChatProvider = ({ plugin, user, rtc, ownTab, behind, children }: { plugin: ChatPlugin; user: string; rtc: Rtc; ownTab: boolean; behind: string; children: ReactNode }) => {
+export const ChatProvider = ({
+    plugin,
+    user,
+    rtc,
+    ownTab,
+    behind,
+    proceed,
+    children,
+}: {
+    plugin: ChatPlugin;
+    user: string;
+    rtc: Rtc;
+    ownTab: boolean;
+    behind: string;
+    proceed: (hop: string) => void;
+    children: ReactNode;
+}) => {
     const narrow = useNarrow();
+    const [lookup, setLookup] = useState<Lookup>({ kind: "unknown" });
     const [people, setPeople] = useState<Map<string, Person>>(new Map());
     const [calls, setCalls] = useState<CallLine[]>([]);
 
@@ -116,8 +148,8 @@ export const ChatProvider = ({ plugin, user, rtc, ownTab, behind, children }: { 
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall }),
-        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall],
+        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, lookup, setLookup, proceed }),
+        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, lookup, proceed],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };

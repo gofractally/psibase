@@ -219,7 +219,16 @@ export type Methods = {
     decline_request: In<OnConv, null>;
     acknowledge_safety: In<OnConv, null>;
 
+    /** As the person types: it never raises a question of Contacts (a nickname is found only once Chat is allowed there). */
     people: In<{ filter: string }, Person[]>;
+    /** Whether Contacts lets Chat look names up (so that `people` finds a contact by a nickname). Asks the person nothing. */
+    contacts_lookup: In<Record<string, never>, boolean>;
+    /**
+     * The person's own press, "Search my contacts": `people` with what the text stands for in Contacts. Where they
+     * have not decided yet, CONTACTS ASKS THEM (in the dock: its sheet over this page) and the call waits for the
+     * answer; it fails with Contacts' refusal ("declined: …", or "needs-user: …" where the question was put off).
+     */
+    people_in_contacts: In<{ filter: string }, Person[]>;
 } & CallMethods &
     RtcMethods;
 

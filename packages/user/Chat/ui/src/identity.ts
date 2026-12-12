@@ -192,7 +192,7 @@ type Failure = { message?: unknown; code?: unknown; needs?: { app?: unknown; hop
 
 /** A `ClientPluginError`'s "another app needs the person's decision" (common-lib `needsUser`), read by its shape. */
 const NEEDS_USER = "needs-user: ";
-const grantOf = (error: unknown): Grant | undefined => {
+export const grantOf = (error: unknown): Grant | undefined => {
     const e = error as Failure | null;
     if (!e || typeof e.message !== "string") return undefined;
     const hop = e.needs && typeof e.needs.hop === "string" ? e.needs.hop : "";
