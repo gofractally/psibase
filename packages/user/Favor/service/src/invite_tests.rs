@@ -142,16 +142,18 @@ impl World {
     /// The payments that wait for `account`, sent by the invite service.
     fn waiting(&self, account: AccountNumber) -> Vec<AddressRow> {
         self.chain.select_chain();
-        let handle = KvHandle::new(DbId::Service, &[], KvMode::Read);
-        let mut key = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
-        key.extend_from_slice(&psio::to_key(&0u8));
-        key.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, KIND_PENDING)));
-        let range = key.len() as u32;
+        let mut range = psio::to_key(&(tokens::SERVICE, tokens::ADDRESS_TABLE));
+        range.extend_from_slice(&psio::to_key(&0u8));
+        range.extend_from_slice(&psio::to_key(&(account, self.token, INVITE, KIND_PENDING)));
+        // The handle is the range: a key is what follows it, and the
+        // handle's end is the range's end.
+        let handle = KvHandle::new(DbId::Service, &range, KvMode::Read);
+        let mut from = Vec::new();
         let mut rows = Vec::new();
-        while let Some(value) = psibase::kv_greater_equal_bytes(&handle, &key, range) {
+        while let Some((key, value)) = psibase::kv_first(&handle, &from, &[]) {
             rows.push(psio::from_pssz::<AddressRow>(&value).unwrap());
-            key = psibase::get_key_bytes();
-            key.push(0);
+            from = key;
+            from.push(0);
         }
         rows
     }
