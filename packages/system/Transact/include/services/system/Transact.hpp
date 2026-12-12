@@ -225,7 +225,7 @@ namespace SystemService
    // applied until a later transaction removes it after its expiration.
    // The row is its key and nothing else: the expiration, in seconds, and
    // the first 64 bits of the transaction's id. (The value repeats the two
-   // members, 12 bytes, as every table's does.)
+   // members, 12 bytes, as every table's does: 12 bytes under a key of 23.)
    //
    // CHECK AND RECORD, before anything of the transaction runs: remove up
    // to `maxExpiredRemoved` rows whose expiration has passed, oldest first;
@@ -259,7 +259,7 @@ namespace SystemService
          return result;
       }
    };
-   PSIO_REFLECT(AppliedTrx, expiration, id)
+   PSIO_REFLECT(AppliedTrx, definitionWillNotChange(), expiration, id)
    using AppliedTrxTable = psibase::Table<AppliedTrx, AppliedTrx::Key{}>;
    PSIO_REFLECT_TYPENAME(AppliedTrxTable)
 
