@@ -60,9 +60,13 @@
 //! table, and what it builds is not among the artifacts of the build
 //! cargo-psibase watches. The wrapper knows it by just that: the cargo
 //! this table was written for compiles only packages that are in it, so a
-//! crate that is not is another cargo's. It then leaves the notice in the
+//! crate that is not is another cargo's. It then leaves a record in the
 //! target directory the table is in as well (`psibase-not-reproducible/`),
-//! where cargo-psibase finds it at the end of every build there.
+//! which points at the notice beside that crate's output. cargo-psibase
+//! reads the records after every cargo run it makes (`nested_notices`): a
+//! record counts for a run that reports the build script in whose output
+//! directory the nested build is, and is gone when the notice it points
+//! at is.
 //!
 //! What is left alone:
 //! - Every compiler call that is not for the service target: host tools,
@@ -287,22 +291,56 @@ fn beside_output(args: &[OsString], extension: &str) -> Option<PathBuf> {
 /// that a cargo started by a build script compiled (`nested_notices`).
 const NESTED_NOTICES: &str = "psibase-not-reproducible";
 
-/// The notices of nested builds kept in the target directory `table` is
-/// in. They stay until the files are removed (`cargo clean` does): a
-/// build that finds the build script up to date does not run it, and what
-/// the script built that time is still what the build uses.
-pub fn nested_notices(table: &Path) -> Vec<String> {
-    let Some(dir) = table.parent().map(|dir| dir.join(NESTED_NOTICES)) else {
+/// The notices of crates that a build script's own cargo compiled, for a
+/// run of cargo in `target_dir` that reported the build scripts whose
+/// output directories are `out_dirs` (cargo reports a build script it
+/// found up to date as it reports one it ran).
+///
+/// A record is `<path of the notice beside the nested crate's output>`
+/// on its first line and the notice after it. The rule:
+/// - the notice file is gone (the crate was given a value by a later
+///   call, or its output was removed: a clean, another OUT_DIR): the cause
+///   is gone, and the record is removed;
+/// - the nested crate's output is inside this target directory, so inside
+///   some build script's OUT_DIR, and that build script is not among the
+///   ones this run reported: the record is another build's (another
+///   workspace in the same target directory), and is left alone;
+/// - otherwise it is this run's. That includes a nested build whose
+///   output is outside the target directory: nothing ties it to a build
+///   script, and it is every run's.
+///
+/// The limit that is left: a build script that stops starting its own
+/// cargo, and leaves what that cargo built in its OUT_DIR, keeps the
+/// notice until that directory is removed. Nothing tells such a script
+/// from one whose nested cargo found everything up to date.
+pub fn nested_notices(target_dir: &Path, out_dirs: &[PathBuf]) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(target_dir.join(NESTED_NOTICES)) else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut notices: Vec<String> = entries
-        .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
-        .map(|notice| notice.trim().to_string())
-        .collect();
+    let resolved = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let target_dir = resolved(target_dir);
+    let out_dirs: Vec<PathBuf> = out_dirs.iter().map(|dir| resolved(dir)).collect();
+    let mut notices = Vec::new();
+    for record in entries.filter_map(|entry| Some(entry.ok()?.path())) {
+        let Ok(text) = std::fs::read_to_string(&record) else {
+            continue;
+        };
+        let (pointer, notice) = text.split_once('\n').unwrap_or(("", &text));
+        if !pointer.is_empty() {
+            let pointer = Path::new(pointer);
+            if !pointer.exists() {
+                let _ = std::fs::remove_file(&record);
+                continue;
+            }
+            let pointer = resolved(pointer);
+            if pointer.starts_with(&target_dir) && !out_dirs.iter().any(|dir| pointer.starts_with(dir)) {
+                continue;
+            }
+        }
+        notices.push(notice.trim().to_string());
+    }
     notices.sort();
+    notices.dedup();
     notices
 }
 
@@ -816,13 +854,14 @@ pub fn wrapped_command(
                 "cargo-psibase: NOT REPRODUCIBLE: `{package}` is compiled with cargo's own \
                  `-C metadata`, which depends on the directory and the host: {why}"
             );
+            let beside = beside_output(&rustc_args, NOTICE_EXTENSION);
             let nested = crate_env.packages.as_ref().filter(|_| of_another_cargo);
             let nested_record = nested.and_then(|table| {
+                // One record for each nested crate's output (or, where the
+                // call does not say where that is, for its directory).
+                let of = beside.as_ref().or(crate_env.manifest_dir.as_ref());
                 let digest: String = Sha256::digest(
-                    crate_env
-                        .manifest_dir
-                        .as_ref()
-                        .map(|dir| dir.to_string_lossy().into_owned())
+                    of.map(|path| path.to_string_lossy().into_owned())
                         .unwrap_or_default()
                         .as_bytes(),
                 )[..8]
@@ -831,14 +870,12 @@ pub fn wrapped_command(
                     .collect();
                 Some(table.parent()?.join(NESTED_NOTICES).join(format!("{package}-{digest}.txt")))
             });
-            if let Some(record) = &nested_record {
-                message.push_str(&format!(
+            if nested_record.is_some() {
+                message.push_str(
                     ". It is compiled by a cargo that a build script started, for the service \
                      target: whatever of it reaches a service is outside what cargo-psibase \
-                     makes reproducible. (Kept in {}: remove the file when no build script \
-                     does this any more.)",
-                    record.display()
-                ));
+                     makes reproducible",
+                );
             }
             if strict {
                 return Err(std::io::Error::other(message));
@@ -847,11 +884,15 @@ pub fn wrapped_command(
                 if let Some(dir) = record.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                let _ = std::fs::write(record, format!("{message}\n"));
+                let pointer = beside
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let _ = std::fs::write(record, format!("{pointer}\n{message}\n"));
             }
             // For every later build that uses this crate without compiling
             // it: the same words, beside its output.
-            if let Some(notice) = beside_output(&rustc_args, NOTICE_EXTENSION) {
+            if let Some(notice) = &beside {
                 let _ = std::fs::write(notice, format!("{message}\n"));
             }
             warning = Some(message);
@@ -1684,7 +1725,12 @@ mod tests {
             call.extend([OsString::from("--out-dir"), out.into()]);
             call
         };
-        assert!(nested_notices(&table).is_empty());
+        // What a run of the outer cargo reports: the build script of
+        // `psibase` (run, or found up to date), or only others'.
+        let this_run = [outer_out.clone()];
+        let another_run = [target.join("wasm32-wasip1/release/build/other/4567/out")];
+        let found = |out_dirs: &[PathBuf]| nested_notices(&target, out_dirs);
+        assert!(found(&this_run).is_empty());
 
         // A crate of the outer build has nothing said of it; one that
         // fails for another reason is not taken for another cargo's.
@@ -1698,9 +1744,9 @@ mod tests {
             .warning
             .unwrap();
         assert!(!said.contains("build script"), "{said}");
-        assert!(nested_notices(&table).is_empty());
+        assert!(found(&this_run).is_empty());
 
-        for inner_out in &inner_outs {
+        for (inner_out, inside_the_target_dir) in inner_outs.iter().zip([true, false]) {
             // The nested one: refused under the test's variable, with the
             // reason; otherwise compiled as cargo asked, said, and kept
             // where the outer build's cargo-psibase finds it every time.
@@ -1710,17 +1756,34 @@ mod tests {
                 .unwrap()
                 .to_string();
             assert!(refused.contains("NOT REPRODUCIBLE") && refused.contains("a build script started"));
+            assert!(found(&this_run).is_empty());
             let wrapped = wrapped_command(&inner, &env(&inner_dir, "inner"), None, false).unwrap();
             assert_eq!(
                 wrapped.command.get_args().collect::<Vec<_>>(),
                 inner[1..].iter().collect::<Vec<_>>()
             );
             let said = wrapped.warning.unwrap();
-            // Once, however often it is compiled and wherever to; and it
-            // is there for the builds that do not run the build script.
-            assert_eq!(nested_notices(&table), [said.clone()]);
+            // Once, however often it is compiled; and it is there for the
+            // runs that do not run the build script again.
+            assert_eq!(found(&this_run), [said.clone()]);
             wrapped_command(&inner, &env(&inner_dir, "inner"), None, false).unwrap();
-            assert_eq!(nested_notices(&table), [said]);
+            assert_eq!(found(&this_run), [said.clone()]);
+            assert_eq!(found(&this_run), [said.clone()]);
+            // A run that does not report that build script (another
+            // workspace in the same target directory) is not told, unless
+            // nothing ties the nested build to a build script.
+            if inside_the_target_dir {
+                assert!(found(&another_run).is_empty());
+                assert!(found(&[]).is_empty());
+                assert_eq!(found(&this_run), [said.clone()], "and it is kept for the run it is of");
+            } else {
+                assert_eq!(found(&another_run), [said.clone()]);
+            }
+            // The cause goes (the nested crate's notice is removed with
+            // its output, or because it got a value): so does the record.
+            std::fs::remove_file(inner_out.join("libinner-1111111111111111.psibase-not-reproducible")).unwrap();
+            assert!(found(&this_run).is_empty());
+            assert_eq!(std::fs::read_dir(target.join(NESTED_NOTICES)).unwrap().count(), 0);
         }
     }
 

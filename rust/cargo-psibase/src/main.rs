@@ -264,6 +264,19 @@ fn gather_notices(artifact: &cargo_metadata::Artifact) {
     }
 }
 
+/// The output directories of the build scripts cargo reported in this run
+/// (run, or found up to date): a crate that a build script's own cargo
+/// compiled is this run's when it is inside one of them
+/// (`rustc_wrapper::nested_notices`).
+static BUILD_SCRIPT_OUT_DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn note_build_script(script: &cargo_metadata::BuildScript) {
+    BUILD_SCRIPT_OUT_DIRS
+        .lock()
+        .unwrap()
+        .push(script.out_dir.clone().into_std_path_buf());
+}
+
 /// What `settle_notices` does with the notices, by whether the strict
 /// variable is set: said as warnings and the run goes on, or said as
 /// errors and the run is to fail.
@@ -282,8 +295,9 @@ fn notices_outcome(notices: &std::collections::BTreeSet<String>, strict: bool) -
 
 /// Prints the notices gathered so far, once each, with those of the crates
 /// a build script's own cargo compiled, which are in no artifact this
-/// program is told of (kept in the target directory). Called after every
-/// cargo run that passed and at the end of every run, however it ends.
+/// program is told of (kept in the target directory, and read whether or
+/// not this run wrote a table there). Called after every cargo run that
+/// passed and at the end of every run, however it ends.
 ///
 /// Under the strict variable a notice is an error wherever it comes from:
 /// the wrapper refuses a crate only when it is COMPILED, the variable is
@@ -292,8 +306,11 @@ fn notices_outcome(notices: &std::collections::BTreeSet<String>, strict: bool) -
 /// that compiles nothing. `Err` then; the caller ends the run.
 fn settle_notices() -> Result<(), ()> {
     let mut notices = std::mem::take(&mut *NOTICES.lock().unwrap());
-    if let Some(table) = PACKAGE_TABLE.get() {
-        notices.extend(rustc_wrapper::nested_notices(table));
+    if let Some(inputs) = PACKAGE_TABLE_INPUTS.get() {
+        notices.extend(rustc_wrapper::nested_notices(
+            &inputs.target_dir,
+            &BUILD_SCRIPT_OUT_DIRS.lock().unwrap(),
+        ));
     }
     let outcome = notices_outcome(&notices, env::var_os(rustc_wrapper::STRICT).is_some());
     let label = if outcome.is_ok() {
@@ -691,6 +708,7 @@ async fn get_files(
             Message::CompilerMessage(msg) => {
                 print!("{}", msg.message.rendered.unwrap());
             }
+            Message::BuildScriptExecuted(script) => note_build_script(&script),
             Message::CompilerArtifact(artifact) => {
                 gather_notices(&artifact);
                 // The directory rustc must search for this crate. With
@@ -783,6 +801,7 @@ async fn get_wasm_files(
             Message::CompilerMessage(msg) => {
                 print!("{}", msg.message.rendered.unwrap());
             }
+            Message::BuildScriptExecuted(script) => note_build_script(&script),
             Message::CompilerArtifact(artifact) => {
                 gather_notices(&artifact);
                 result.extend(
