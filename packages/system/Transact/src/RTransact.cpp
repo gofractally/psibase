@@ -59,23 +59,129 @@ namespace
       }
    }
 
+   constexpr std::string_view supersededWords =
+       "A later transaction of this account was applied; sign it again.";
+   constexpr std::string_view sameSequenceWords =
+       "Another transaction of this account with the same sequence was applied; sign it again.";
+
+   bool isSequenced(psio::pssz_view<Transaction> trx)
+   {
+      const std::uint16_t flags = trx.tapos().flags();
+      return (flags & Tapos::sequenced_flag) != 0;
+   }
+
+   // A sequenced transaction's sequence (gofractally/psibase#2512): what
+   // its `Tapos::expiration` carries
+   std::int64_t sequenceOf(psio::pssz_view<Transaction> trx)
+   {
+      TimePointSec carried = trx.tapos().expiration();
+      return carried.time_since_epoch().count();
+   }
+
+   // The last sequence the account used; 0 if none, or no such account
+   std::uint32_t lastSequence(AccountNumber account)
+   {
+      auto row = Accounts::Tables{Accounts::service, KvMode::read}.open<AccountTable>().get(account);
+      return row ? row->txSequence : 0;
+   }
+
+   // See TrxLifetime (RTransact.hpp)
+   TrxLifetime lifetimeOf(psio::pssz_view<Transaction> trx)
+   {
+      auto tapos = trx.tapos();
+      if (!isSequenced(trx))
+         return {.expiration = tapos.expiration()};
+      TrxLifetime result{};
+      auto        sequence = sequenceOf(trx);
+      if (trx.actions().size() > 0)
+         result.sender = trx.actions()[0].sender();
+      result.txSequence = sequence < 0                             ? 0
+                          : sequence > std::int64_t{0xffff'ffff} ? 0xffff'ffffu
+                                                                   : static_cast<std::uint32_t>(sequence);
+      const auto& stat = getOptionalStatus();
+      if (stat && stat->head)
+      {
+         const BlockNum head = stat->head->header.blockNum;
+         const std::uint8_t index = tapos.refBlockIndex();
+         const auto         age   = referenceBlockAge(head, index);
+         result.lastHead     = head - age + sequencedLifetimeBlocks;
+         // The head it is last valid after is expected a second a block
+         // from here, and the block that can no longer hold it one later.
+         const std::int64_t blocksLeft =
+             result.lastHead >= head ? std::int64_t{result.lastHead - head} + 1 : 0;
+         result.expiration = std::chrono::floor<Seconds>(stat->head->header.time) +
+                             Seconds{blocksLeft + 1};
+      }
+      else
+      {
+         // No block yet: the chain refuses it (a sequenced transaction
+         // names a block). Whatever is kept for it is given up at once.
+         result.lastHead = 1;
+      }
+      return result;
+   }
+
+   // Whether the chain this run reads has applied the transaction, or can
+   // no longer apply it (gofractally/psibase#2512). Lookups only.
+   //
+   // Not sequenced: its row is there, or its expiration has passed.
+   // Sequenced: its account's last sequence is not below its own: it, or
+   // a later transaction of the account, was applied.
+   bool isAppliedOrDead(const Checksum256& id, psio::pssz_view<Transaction> trx)
+   {
+      if (isSequenced(trx))
+      {
+         if (trx.actions().size() == 0)
+            return false;
+         return sequenceOf(trx) <= std::int64_t{lastSequence(trx.actions()[0].sender())};
+      }
+      TimePointSec expiration = trx.tapos().expiration();
+      if (const auto& stat = getOptionalStatus(); stat && stat->head)
+      {
+         // Every block from here on is later than the head.
+         if (expiration <= stat->head->header.time)
+            return true;
+      }
+      return isApplied(Transact::Tables{Transact::service}.open<AppliedTrxTable>(), expiration, id);
+   }
+
+   // A SEQUENCED TRANSACTION WHOSE SEQUENCE IS USED UP IS REFUSED AT ONCE,
+   // before anything is run or kept for it, with what its signer does
+   // next. Unless this node has the record of its own application: then it
+   // goes on as a second push of an applied transaction does.
+   void refuseSuperseded(const Checksum256& id, psio::pssz_view<Transaction> trx)
+   {
+      if (!isSequenced(trx) || trx.actions().size() == 0)
+         return;
+      AccountNumber sender   = trx.actions()[0].sender();
+      auto          sequence = sequenceOf(trx);
+      auto          last     = lastSequence(sender);
+      if (sequence > std::int64_t{last})
+         return;
+      if (RTransact::WriteOnly{RTransact::service, KvMode::read}.open<TxSuccessTable>().getView(id))
+         return;
+      abortMessage(txSequenceUsed(sender, sequence, last) + "; sign it again");
+   }
+
    bool validateTransaction(const Checksum256& id, psio::pssz_view<SignedTransaction> trx)
    {
       check(trx.transaction()->claims().size() == trx.proofs().size(),
             "proofs and claims must have same size");
+      refuseSuperseded(id, *trx.transaction());
       return to<Transact>().checkFirstAuth(id, *trx.transaction());
    }
 
    // Whether this node has the transaction already: it waits for its
-   // signature checks or its trial, it waits to be included, or it is in
-   // the chain and has not expired. Lookups only (no section, nothing run).
-   bool isKnown(const Checksum256& id, TimePointSec expiration)
+   // signature checks or its trial, it waits to be included, or the chain
+   // has applied it or can no longer apply it (`isAppliedOrDead`). Lookups
+   // only (no section, nothing run).
+   bool isKnown(const Checksum256& id, psio::pssz_view<Transaction> trx)
    {
       if (RTransact::Session{}.open<PendingTransactionTable>().get(id))
          return true;
       if (RTransact{}.open<UnverifiedTransactionTable>().get(id))
          return true;
-      return isIncluded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(), expiration, id);
+      return isAppliedOrDead(id, trx);
    }
 
    bool isResMonitoring()
@@ -112,7 +218,7 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
    auto unapplied    = WriteOnly{}.open<UnappliedTransactionTable>();
    auto reverify     = open<ReverifySignaturesTable>();
    auto nextSequence = unapplied.get({}).value_or(UnappliedTransactionRecord{0}).nextSequence;
-   auto included     = Transact::Tables{Transact::service}.open<IncludedTrxTable>();
+   auto applied      = Transact::Tables{Transact::service}.open<AppliedTrxTable>();
    std::optional<SignedTransaction> result;
 
    auto verifyId = open<VerifyIdTable>().get({}).value_or(VerifyIdRecord{}).verifyId;
@@ -135,19 +241,54 @@ std::optional<SignedTransaction> SystemService::RTransact::next()
       {
          auto item = *iter;
          sequence  = item.sequence + 1;
-         // (Offered only if it is not in the chain already. `isIncluded`
-         // answers by the first 48 bits of the id: one time in 2^48 a
-         // pending transaction that is NOT in the chain is passed over here
-         // and never offered by this node; it then expires like one the
-         // chain refused as a duplicate.)
-         if (!isIncluded(included, item.expiration, item.id))
+         if (item.lastHead == 0)
          {
-            auto trxData = Session{}.open<TransactionDataTable>();
-            auto data    = trxData.get(item.id);
-            check(!!data, "Internal error: missing transaction data");
-            result = std::move(data->trx);
-            break;
+            // Not sequenced: offered only if it is not in the chain
+            // already. (`isApplied` answers by the first 64 bits of the
+            // id: one time in 2^64 a pending transaction that is NOT in
+            // the chain is passed over here and never offered by this
+            // node; it then expires like one the chain refused as a
+            // duplicate.)
+            if (isApplied(applied, item.expiration, item.id))
+               continue;
          }
+         else
+         {
+            // SEQUENCED (gofractally/psibase#2512). One whose sequence is
+            // used up is not offered: it, or a later transaction of its
+            // account, was applied. (Whoever waits for it is told when the
+            // block has ended: `answerSuperseded`.)
+            const auto last = lastSequence(item.sender);
+            if (item.txSequence <= last)
+               continue;
+            // ONE SENDER'S TRANSACTIONS ARE HANDED OUT IN THE ORDER OF
+            // THEIR SEQUENCES. This one's turn has come; if the sender has
+            // one with a lower sequence whose turn is still to come, the
+            // two change places and the lower one is handed out now.
+            // (One whose turn has passed was handed out before.)
+            auto bySender = table.getIndex<4>();
+            for (auto lower = bySender.lower_bound(std::tuple{item.sender, last + 1, std::uint64_t{0}}),
+                      none  = bySender.end();
+                 lower != none; ++lower)
+            {
+               auto first = *lower;
+               if (first.sender != item.sender || first.txSequence >= item.txSequence)
+                  break;
+               if (first.sequence > item.sequence)
+               {
+                  std::swap(first.sequence, item.sequence);
+                  table.put(first);
+                  table.put(item);
+                  item = first;
+                  break;
+               }
+            }
+         }
+         auto trxData = Session{}.open<TransactionDataTable>();
+         auto data    = trxData.get(item.id);
+         check(!!data, "Internal error: missing transaction data");
+         result = std::move(data->trx);
+         break;
       }
       unapplied.put({sequence});
       if (!result)
@@ -406,7 +547,7 @@ namespace
 
    // Must be run in a subjective transaction
    void queueTransaction(const Checksum256&                                       id,
-                         TimePointSec                                             expiration,
+                         const TrxLifetime&                                       lifetime,
                          std::vector<UnverifiedTransactionRecord::VerifyStatus>&& verifies,
                          std::optional<std::uint64_t>                             speculative)
    {
@@ -416,12 +557,15 @@ namespace
       auto sequence  = available.get({}).value_or(AvailableSequenceRecord{0}).nextSequence;
       available.put({sequence + 1});
       pending.put({.id         = id,
-                   .expiration = expiration,
+                   .expiration = lifetime.expiration,
                    .ctime      = std::chrono::time_point_cast<psibase::Seconds>(
                        std::chrono::system_clock::now()),
                    .sequence    = sequence,
                    .verifies    = resolveVerifies(std::move(verifies)),
-                   .speculative = speculative});
+                   .speculative = speculative,
+                   .sender      = lifetime.sender,
+                   .txSequence  = lifetime.txSequence,
+                   .lastHead    = lifetime.lastHead});
 
       // Tell native that we have a transaction
       to<XTransact>().addCallback(TransactionCallbackType::nextTransaction, MethodNumber{"next"});
@@ -900,18 +1044,18 @@ namespace
    // nothing would answer but the expiration. It can never be applied
    // again in this chain, so the answer is the one a trial of it gives.
    //
-   // `included` and `success` are read in one state: the published head
+   // `applied` and `success` are read in one state: the published head
    // (a push) or the block that is ending (onBlock).
    //
-   // (isIncluded answers by 48 bits of the id: one time in 2^48 this is
+   // (isApplied answers by 64 bits of the id: one time in 2^64 this is
    // said of a transaction that is not in the chain, as in `next`.)
-   template <typename Included, typename Success>
-   bool appliedUnrecorded(const Included&       included,
+   template <typename Applied, typename Success>
+   bool appliedUnrecorded(const Applied&        applied,
                           const Success&        success,
                           const Checksum256&    id,
                           psibase::TimePointSec expiration)
    {
-      return isIncluded(included, expiration, id) && !success.getView(id);
+      return isApplied(applied, expiration, id) && !success.getView(id);
    }
 
    // Everyone who waits for the transaction is told that it is in the
@@ -1313,12 +1457,66 @@ namespace
       }
       auto clients  = RTransact{}.open<TraceClientTable>();
       auto success  = RTransact::WriteOnly{}.open<TxSuccessTable>();
-      auto included = Transact::Tables{Transact::service}.open<IncludedTrxTable>();
+      auto applied  = Transact::Tables{Transact::service}.open<AppliedTrxTable>();
       for (const auto& id : ids)
       {
          if (auto row = clients.get(id);
-             row && appliedUnrecorded(included, success, id, row->expiration))
+             row && appliedUnrecorded(applied, success, id, row->expiration))
             sendDuplicate(id);
+      }
+   }
+
+   // A PENDING SEQUENCED TRANSACTION WHOSE SEQUENCE IS USED UP IS DROPPED,
+   // AND WHOEVER WAITS FOR IT IS TOLD NOW (gofractally/psibase#2512): a
+   // later transaction of its account is in the chain, so it never will
+   // be, and waiting for its reference block to age would only hold the
+   // answer. Run when a block has ended, on every node.
+   //
+   // One that is in the chain itself (this node has the record of its
+   // application) is left to the answers of an applied transaction.
+   //
+   // The answer is `expired` with its own words: like an expired
+   // transaction it is in no block and never will be, and what its signer
+   // does is sign it again.
+   void answerSuperseded()
+   {
+      auto pending  = RTransact::Session{}.open<PendingTransactionTable>();
+      auto accounts = Accounts::Tables{Accounts::service, KvMode::read}.open<AccountTable>();
+      auto success  = RTransact::WriteOnly{}.open<TxSuccessTable>();
+      auto clients  = RTransact{}.open<TraceClientTable>();
+      // Reading only, so no section: each id is looked up again below.
+      std::vector<std::pair<Checksum256, bool>> dead;
+      AccountNumber                             sender{};
+      std::uint32_t                             last = 0;
+      // (The transactions that are not sequenced are under sender 0.)
+      AccountNumber firstSender{};
+      firstSender.value = 1;
+      auto bySender     = pending.getIndex<4>();
+      for (auto iter = bySender.lower_bound(std::tuple{firstSender, std::uint32_t{0}, std::uint64_t{0}}),
+                end  = bySender.end();
+           iter != end; ++iter)
+      {
+         auto item = *iter;
+         if (item.sender != sender)
+         {
+            sender       = item.sender;
+            auto account = accounts.get(sender);
+            last         = account ? account->txSequence : 0;
+         }
+         if (item.txSequence <= last && !success.getView(item.id))
+            dead.push_back({item.id, item.txSequence == last});
+      }
+      for (const auto& [id, sameSequence] : dead)
+      {
+         const bool    waited = clients.get(id).has_value();  // a lookup: no section
+         TxStatsRecord delta{};
+         if (waited)
+            delta.expired = 1;
+         stopTracking({id}, delta);
+         if (waited)
+            sendReply(id, Answer{.level   = PushLevel::block,
+                                 .outcome = outcomeExpired,
+                                 .error   = sameSequence ? sameSequenceWords : supersededWords});
       }
    }
 
@@ -1366,9 +1564,13 @@ void RTransact::onTrx(const Checksum256& id, psio::pssz_view<TransactionTrace> t
             table.put(
                 TxSuccessRecord{.id = id, .blockNum = blockNum, .trace = reducedTrace(trace)});
       }
-      else if (isIncluded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(),
-                          row->expiration, id))
+      else if (isApplied(Transact::Tables{Transact::service}.open<AppliedTrxTable>(),
+                         row->expiration, id) ||
+               WriteOnly{}.open<TxSuccessTable>().getView(id))
       {
+         // (Not sequenced: its row is in the chain's table. Sequenced:
+         // the chain keeps nothing of the transaction itself, and this
+         // node has the record of its application.)
          // The transaction is in the chain: this was a second attempt to
          // apply it (a producer offering a transaction it had kept, after
          // another producer included it), and it failed as a duplicate.
@@ -1409,6 +1611,7 @@ void RTransact::onBlock()
 
    answerBlock(*stat->head);
    answerLate();
+   answerSuperseded();
    wakeHeld();
 
    if (!isResMonitoring())
@@ -1458,6 +1661,13 @@ void RTransact::onBlock()
    {
       if (pendingTx.expiration > finalized->time)
          break;
+      // A sequenced transaction lives by its reference block, not by a
+      // time (gofractally/psibase#2512): it is given up once an
+      // irreversible block is above the last head it is valid after, and
+      // no block can hold it any more. (`expiration` is when that was
+      // expected, and can be early.)
+      if (pendingTx.lastHead != 0 && finalized->first + finalized->count <= pendingTx.lastHead + 1)
+         continue;
 
       if (!successfulTxTable.get(pendingTx.id))
          txids.push_back(pendingTx.id);
@@ -1548,7 +1758,7 @@ void RTransact::onVerify(std::uint64_t                      id,
                if (!prevVerified)
                   broadcastTxId = tx->id;
                passedTxId = tx->id;
-               queueTransaction(tx->id, tx->expiration, std::move(tx->verifies), std::nullopt);
+               queueTransaction(tx->id, tx->lifetime(), std::move(tx->verifies), std::nullopt);
                unverifiedTransactions.remove(*tx);
             }
             else
@@ -1650,7 +1860,7 @@ void RTransact::onSpecTrx(std::uint64_t id, psio::pssz_view<TransactionTrace> tr
                                              .verifyId)
                {
                   passedTxId = trx->id;
-                  queueTransaction(trx->id, trx->expiration, std::move(trx->verifies),
+                  queueTransaction(trx->id, trx->lifetime(), std::move(trx->verifies),
                                    std::nullopt);
                   unverified.remove(*trx);
                }
@@ -1768,20 +1978,23 @@ namespace
       // transactions cannot pre-validate unless separated by a block
       // boundary... it rate limits the user to 1 per second dependent... or
       // forces them to group it into one transaction."
+      const auto lifetime = lifetimeOf(*trx.transaction());
       if (claims.empty() && !speculative)
       {
-         queueTransaction(id, trx.transaction()->tapos().expiration(), std::move(remaining),
-                          std::nullopt);
+         queueTransaction(id, lifetime, std::move(remaining), std::nullopt);
       }
       else
       {
          UnverifiedTransactionRecord row{
              .id          = id,
-             .expiration  = trx.transaction()->tapos().expiration(),
+             .expiration  = lifetime.expiration,
              .verifies    = std::move(remaining),
              // Nothing to check: only the speculative run is awaited.
              .verified    = verified || claims.empty(),
              .speculative = speculative,
+             .sender      = lifetime.sender,
+             .txSequence  = lifetime.txSequence,
+             .lastHead    = lifetime.lastHead,
          };
          unverifiedTransactions.put(row);
       }
@@ -1794,7 +2007,7 @@ namespace
    {
       auto clients = RTransact{}.open<TraceClientTable>();
       auto row     = clients.get(id).value_or(
-          TraceClientRow{.id = id, .expiration = trx.transaction()->tapos().expiration()});
+          TraceClientRow{.id = id, .expiration = lifetimeOf(*trx.transaction()).expiration});
       row.clients.push_back(client);
       clients.put(row);
       to<HttpServer>().deferReply(client.socket);
@@ -1875,7 +2088,7 @@ namespace
       if (!result)
       {
          auto state = WriteOnly{RTransact::service, KvMode::read};
-         if (appliedUnrecorded(Transact::Tables{Transact::service}.open<IncludedTrxTable>(),
+         if (appliedUnrecorded(Transact::Tables{Transact::service}.open<AppliedTrxTable>(),
                                state.open<TxSuccessTable>(), id,
                                trx.transaction()->tapos().expiration()))
          {
@@ -1996,7 +2209,7 @@ namespace
                       .user       = *user,
                       .after      = after,
                       .deadline   = deadline,
-                      .expiration = trx.transaction()->tapos().expiration(),
+                      .expiration = lifetimeOf(*trx.transaction()).expiration,
                       .size       = static_cast<std::uint32_t>(size)});
             RTransact{}.open<HeldDataTable>().put(HeldDataView{id, trx});
             to<XTimer>().runAt(deadline, MethodNumber{"onHeld"});
@@ -2284,14 +2497,7 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    // chain) is done with here, by lookups, before anything is run for it.
    // Validating it first cost a run of transact, accounts and the auth
    // service for every copy that arrived.
-   //
-   // DROPPED WITHOUT AN ANSWER, and "in the chain" is by the first 48 bits
-   // of the id within its second of expiration (`isIncluded`): one time in
-   // 2^48 a DIFFERENT transaction is dropped here as known. Its sender
-   // gets no refusal from this path; pushed to a block it is refused with
-   // `IncludedTrx::duplicateText`, and it is sent again with another
-   // expiration.
-   if (isKnown(id, trx.transaction()->tapos().expiration()))
+   if (isKnown(id, *trx.transaction()))
       return;
    bool enforceAuth = validateTransaction(id, trx);
    pushTransaction(id, trx, enforceAuth, std::nullopt, true);
