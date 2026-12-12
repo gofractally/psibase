@@ -492,7 +492,7 @@ export type AppProps = {
 };
 
 export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) => {
-    const model = useMemo(() => given ?? new Model(plugin), [given, plugin]);
+    const model = useMemo(() => given ?? new Model(plugin, () => dock.visible()), [given, plugin, dock]);
     const snapshot = useSyncExternalStore(model.subscribe, model.get, model.get);
     const [route, setRoute] = useState<Route>(() => routeOf(typeof window === "undefined" ? "/" : window.location.pathname));
     const [sheet, setSheet] = useState<Open | null>(null);
