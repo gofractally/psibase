@@ -86,10 +86,12 @@
     </head>
     <body>
         <main>
-            <header>
+            <!-- THE TITLE, THE WAY HOME AND THE ACCOUNT are the dock's to show where the page is in the dock (its bar
+                 names the app and the account): the frame holds the app's content only. -->
+            <header data-dock-hide>
                 <h1>Profile</h1>
                 <!-- The way back to the network's front page (gofractally/psibase#2438); main.ts says where it is. -->
-                <a id="home-link" href="/" data-dock-hide>Network home</a>
+                <a id="home-link" href="/">Network home</a>
                 <span id="who" aria-live="polite">Connecting</span>
             </header>
             <div id="banner" role="status" hidden></div>
