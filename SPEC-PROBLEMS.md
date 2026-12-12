@@ -179,4 +179,15 @@ order). `orderChanged` on `claim` that pays and keeps the order: sent with the n
 
 ## TOOLS
 
-(nothing missing so far)
+- Nothing was missing to build and test: cargo and `cargo-psibase` of the tools copy, its
+  C++ `psitest`, and `psitest-rs` copied from `~/agents/app/integrate/build/rust/rust-node-target/release`.
+  `external/psio` is not in a fresh worktree (cmake fetches it): cloned at the pinned
+  revision `fe1b43a` from the copy in `~/agents/app/storage-curve/external/psio`.
+- I6/J3, NOT MEASURABLE HERE: the index service's time per event. In both testers a block's
+  end (`finishBlock`, timed from the test) takes the same with 1,000 index requests in the
+  block as with none (about 0.7 ms either way), so the index work is not inside the call a
+  test can time; and a transaction's trace does not hold it. Reported instead: the gas an
+  event uses (found by stating less until its rows are missing): 14,000 to 15,500 for an
+  activity, 20,000 to 22,500 for a take that traded.
+- The Db of `108f622d11` (L1) was not built here (C++); my own runs install the query
+  service privileged (L2). The one wasm asks `db` first when it is not privileged.
