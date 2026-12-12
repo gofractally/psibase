@@ -326,6 +326,13 @@ before the first picture): the page's first frame is then already in the
 person's scheme at its own address too. In the dock a frame is not shown
 until its page has said hello, by which time the library has run. Declare
 `<meta name="color-scheme" content="dark light">`, never one scheme.
+A page that leaves the script out and has the library only as a module is
+drawn once with no scheme said whenever the module is not in the browser's
+cache (the network's front page was, until 2026-12-12). Your style sheet
+may be inline or a file: one that is a file is answered in the first frame
+it counts in, before that frame's styles, not one frame late. What the
+library cannot answer in time is a sheet it cannot read (another origin's)
+and colours a script asks the device for.
 
 *Whose, and where from.* The preferences of the account in front on this
 device; signed out, nobody's: Auto. The dock keeps them for every page of

@@ -427,7 +427,20 @@ Each with the alternative that was not taken.
     a page written for the device, with both palettes, needs no code. The
     dock's own page is written the same way (`dock.css`: the dark palette,
     and the light one under the media rule) and loads the same script. A
-    frame is still not shown until its page has said hello. WHERE IT IS
+    frame is still not shown until its page has said hello. NO FRAME FIRST
+    IN THE DEVICE'S SCHEME (2026-12-12): a sheet that is a file
+    (`<link rel="stylesheet">`, which is what a build makes of `dock.css`)
+    used to be answered when its link said `load`. A browser applies the
+    sheet before it says so (at once, as the link is added, where it still
+    holds the file in memory), and now and then drew one frame between the
+    two: the bar and the stage in the device's palette under a root that
+    already said the person's. That was the scheme walk's "the dock, loaded
+    anew" (filmed; 47 of 150 loads of the dock straight after a choice in
+    Settings, none in 790 loads after another page). The library now
+    answers such a sheet in the task its link was added in when the sheet
+    is in already, and otherwise in the callbacks of the frame that first
+    uses it, which run before the frame's styles (`makeSheetWatch`);
+    nothing runs per frame once every sheet has loaded, nor under Auto. WHERE IT IS
     KEPT: as the account's settings (`settings.ts`; DOCK-APPS.md section 11:
     a sealed file of the user's own in Files, with a copy on the device),
     read and written since 2026-12-11 (decision 35); the cookie is the

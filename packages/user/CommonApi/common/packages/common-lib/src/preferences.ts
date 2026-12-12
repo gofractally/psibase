@@ -25,7 +25,9 @@
 //   - every rule of the page's style sheets that asks the DEVICE (`@media (prefers-color-scheme: …)`) is answered
 //     with the person's choice when that is dark or light (the rule's own condition is rewritten; a sheet of another
 //     origin cannot be read and is left), and is given its own words back when the choice is auto. So a page that
-//     is written the ordinary way, for the device, honours the preference with no code;
+//     is written the ordinary way, for the device, honours the preference with no code. NO FRAME IS DRAWN WITH A
+//     SHEET'S OWN WORDS FIRST: an inline sheet is answered before the task that parsed it ends, and a sheet that is
+//     a file is answered in the frame it first counts in, before that frame's styles (`makeSheetWatch`);
 //   - the shared UI's class (`dark` / `light` on the root) is held to the scheme;
 //   - `data-scheme` on the root says the scheme, for a rule of the page's own (`:root[data-scheme="dark"] …`).
 // What a page draws itself (a canvas, a terminal) it reads: `preferences.scheme`, `preferences.subscribe`.
@@ -174,6 +176,8 @@ interface Known {
     /** What each rewritten rule (or `<link media>`) asked before, so that another choice starts from the page's own words. */
     asked: WeakMap<object, string>;
     device?: MediaQueryList;
+    /** The sheets that are files and have not said "load" yet (`makeSheetWatch`). */
+    sheets?: SheetWatch<HTMLLinkElement>;
 }
 
 const known = (): Known => {
@@ -209,6 +213,107 @@ const answerRules = (sheet: CSSStyleSheet | CSSGroupingRule, forced: Scheme | un
     }
 };
 
+/**
+ * A SHEET THAT IS A FILE (`<link rel="stylesheet">`), ANSWERED BEFORE THE FIRST FRAME IT COUNTS IN.
+ *
+ * A browser applies such a sheet when the file has arrived (at once, as the link is added, where it still holds the
+ * file in memory), and says so (the link's `load` event) in a LATER task. A frame can be drawn between the two.
+ * Answering only at `load` therefore left a frame, now and then, drawn with the sheet's own words, the DEVICE's
+ * scheme, on a page whose person chose the other (the dock loaded anew straight after a choice in its Settings:
+ * 21 of 80 loads, measured 2026-12-12; filmed: the bar and the stage in the other palette for one frame).
+ * Two moments are a page's before such a frame, and both are used:
+ *   - the task in which the link was added (`startPreferences`: the observer's callback): a sheet that is in
+ *     already is answered there;
+ *   - for a file that arrives later, the callbacks of the frame that first uses it (`requestAnimationFrame`): they
+ *     run before the frame's styles are worked out. So while a linked sheet is awaited, and the choice is the
+ *     person's and not the device's (dark or light), every frame first answers the awaited sheets that have arrived.
+ * Nothing runs per frame once every sheet has said `load` (or failed), nor under Auto.
+ *
+ * Made with what it asks of the page, so that it is tested without a browser.
+ */
+export interface SheetWatch<Link extends object> {
+    /** A link whose sheet is on its way. */
+    await(link: Link): void;
+    /** It said `load` or `error`: no longer awaited (the caller answers it once more, for good). */
+    settled(link: Link): void;
+    /** Looks again whether frames are to be watched (the choice changed). */
+    arm(): void;
+    /** How many are awaited. */
+    readonly size: number;
+}
+export const makeSheetWatch = <Link extends object>(page: {
+    /** Whether a sheet's own words are to be answered at all: false under Auto. */
+    forced(): boolean;
+    /** Answers the link's sheet if it has arrived. */
+    answer(link: Link): void;
+    /** Asks for `run` before the next frame's styles. */
+    frame(run: () => void): void;
+    now(): number;
+    /** How long a link is awaited that says neither `load` nor `error` (one with nothing to load): then it is left to its event. */
+    patience?: number;
+}): SheetWatch<Link> => {
+    const awaited = new Map<Link, number>();
+    const patience = page.patience ?? 20000;
+    let asked = false;
+    const turn = () => {
+        asked = false;
+        if (!page.forced()) return;
+        const now = page.now();
+        for (const [link, since] of [...awaited]) {
+            if (now - since > patience) {
+                awaited.delete(link);
+                continue;
+            }
+            try {
+                page.answer(link);
+            } catch {
+                // Not this page's to read: left.
+            }
+        }
+        arm();
+    };
+    const arm = () => {
+        if (asked || !awaited.size || !page.forced()) return;
+        asked = true;
+        page.frame(turn);
+    };
+    return {
+        await: (link) => {
+            if (!awaited.has(link)) awaited.set(link, page.now());
+            arm();
+        },
+        settled: (link) => void awaited.delete(link),
+        arm,
+        get size() {
+            return awaited.size;
+        },
+    };
+};
+
+/** Whether the choice is the person's and not the device's: then a sheet's question of the device is answered. */
+const forcedScheme = (): Scheme | undefined => (known().current.appearance === "auto" ? undefined : known().scheme);
+
+const answerLink = (link: HTMLLinkElement, forced: Scheme | undefined) => {
+    const holder = { mediaText: link.media };
+    answerMedia(holder, link, forced);
+    if (holder.mediaText !== link.media) link.media = holder.mediaText;
+};
+
+const sheetWatch = (): SheetWatch<HTMLLinkElement> =>
+    (known().sheets ??= makeSheetWatch<HTMLLinkElement>({
+        forced: () => forcedScheme() !== undefined,
+        answer: (link) => {
+            const forced = forcedScheme();
+            if (link.media) answerLink(link, forced);
+            if (link.sheet) answerRules(link.sheet, forced);
+        },
+        frame: (run) => void window.requestAnimationFrame(run),
+        now: () => Date.now(),
+    }));
+
+/** A link that brings a sheet (it names a file, and is not an alternate nobody chose). */
+const bringsSheet = (link: HTMLLinkElement) => !!link.relList?.contains("stylesheet") && !link.relList.contains("alternate") && !!link.getAttribute("href") && !link.disabled;
+
 /** The page's look, held to the scheme. Called again whenever the page's sheets or its root's class change. */
 const hold = () => {
     const { scheme, current } = known();
@@ -221,11 +326,9 @@ const hold = () => {
     // (Auto: the device answers its own question, live; a rule that was rewritten is given its words back.)
     const forced = current.appearance === "auto" ? undefined : scheme;
     for (const sheet of [...Array.from(document.styleSheets), ...(document.adoptedStyleSheets ?? [])]) answerRules(sheet, forced);
-    for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>("link[media]"))) {
-        const holder = { mediaText: link.media };
-        answerMedia(holder, link, forced);
-        if (holder.mediaText !== link.media) link.media = holder.mediaText;
-    }
+    for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>("link[media]"))) answerLink(link, forced);
+    // (The choice may have become the person's while a sheet is on its way: its frames are watched from now.)
+    known().sheets?.arm();
 };
 
 const deviceDark = () => {
@@ -287,21 +390,61 @@ export const startPreferences = () => {
                 }
             });
         };
-        new MutationObserver((changes) => {
-            for (const change of changes) {
-                // (A sheet written into after it was added.)
-                if ((change.target as Element).tagName === "STYLE") return soon();
-                for (const node of Array.from(change.addedNodes)) {
-                    const name = (node as Element).tagName;
-                    if (name === "STYLE") return soon();
-                    // A sheet that is a file is there to be read only once it has loaded.
-                    if (name === "LINK") (node as HTMLLinkElement).addEventListener("load", soon, { once: true });
+        // A SHEET THAT IS A FILE is there to be read once it has arrived: answered in the first frame after that
+        // (`makeSheetWatch`: before the frame's styles), and once more, for good, when the link says `load`.
+        const watch = sheetWatch();
+        const heard = new WeakSet<HTMLLinkElement>();
+        /** A link as it is found. `fresh`: it was just added or changed, so its `load` is still to come. */
+        const link = (node: HTMLLinkElement, fresh: boolean) => {
+            if (!heard.has(node)) {
+                heard.add(node);
+                const settled = () => {
+                    watch.settled(node);
+                    soon();
+                };
+                // (Not once: a link given another address loads again.)
+                node.addEventListener("load", settled);
+                node.addEventListener("error", settled);
+            }
+            if (!bringsSheet(node)) return;
+            // A FILE THE BROWSER STILL HOLDS (its memory cache) IS APPLIED AS THE LINK IS ADDED, with its `load` still
+            // a task away: answered here, in the same task as the parser that added it, before any frame. (This was
+            // the frame the walk caught: the sheet in at once, a frame, then `load`.)
+            if (node.sheet) {
+                try {
+                    answerRules(node.sheet, forcedScheme());
+                } catch {
+                    // As in `take`.
                 }
             }
-        }).observe(document.documentElement, { childList: true, subtree: true });
+            // And awaited until it says `load`: a file that arrives later is answered in the frame it first counts in.
+            if (fresh || !node.sheet) watch.await(node);
+        };
+        new MutationObserver((changes) => {
+            let sheets = false;
+            for (const change of changes) {
+                const target = change.target as Element;
+                // (A link made a style sheet, or given another file, after it was added.)
+                if (change.type === "attributes") {
+                    if (target.tagName === "LINK") link(target as HTMLLinkElement, true);
+                    continue;
+                }
+                // (A sheet written into after it was added.)
+                if (target.tagName === "STYLE") sheets = true;
+                for (const node of Array.from(change.addedNodes)) {
+                    const name = (node as Element).tagName;
+                    if (name === "STYLE") sheets = true;
+                    else if (name === "LINK") link(node as HTMLLinkElement, true);
+                    // (A piece of the page put in whole: the links inside it.)
+                    else if ((node as Element).firstElementChild) for (const inner of Array.from((node as Element).querySelectorAll?.<HTMLLinkElement>("link") ?? [])) link(inner, true);
+                }
+            }
+            if (sheets) soon();
+        }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["rel", "href", "disabled"] });
         // (The root's own class only: a page changes classes below it all the time.)
         new MutationObserver(soon).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-        for (const link of Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]'))) link.addEventListener("load", soon, { once: true });
+        // (Links already in the page as this starts: one whose sheet is in was answered by `take` above, and may have said `load` long ago.)
+        for (const node of Array.from(document.querySelectorAll<HTMLLinkElement>("link"))) link(node, false);
         document.addEventListener("DOMContentLoaded", soon, { once: true });
         window.addEventListener("load", soon, { once: true });
         // THE DEVICE CHANGED (auto follows it), or THE PERSON CHOSE in another tab or in the dock's Settings.
