@@ -630,6 +630,12 @@ pub fn provider_request(head: &Head, secure: bool) -> String {
     request
 }
 
+/// Whether a provider's answer is code at a path the app's proven folder
+/// has nothing at (`folder`: the status of the folder's own answer).
+pub fn code_the_folder_lacks(folder: u16, provider: u16, content_type: &str) -> bool {
+    folder == 404 && provider == 200 && is_code(content_type)
+}
+
 /// A query value, percent-encoded.
 fn encode(text: &str) -> String {
     let mut out = String::new();
@@ -913,8 +919,26 @@ impl Light {
         // nothing), the verified folder's own answer for the path is the
         // one sent: its page for such a path, or its not-found.
         if let Some(reply) = fallback.as_ref().filter(|_| is_code(content_type) || status == 404) {
-            self.send_verified(client, reply, true);
-            return;
+            // CODE THE FOLDER DOES NOT HAVE. The folder has nothing at the
+            // path and the provider has code there: the node serves this
+            // app from somewhere besides the folder it published (the old
+            // store, which answers before the files: SITES.md, "Who
+            // answers"; or its own server). That code cannot be checked,
+            // so it is handled as any unverified code is: let through on
+            // the provider's word and named, or not shown and named. (The
+            // app then works as in a browser, or lacks what a browser
+            // would have had; it is never silently half there.)
+            let elsewhere = code_the_folder_lacks(reply.status, status, content_type);
+            if !(elsewhere && self.shows_unverified()) {
+                if elsewhere {
+                    let whose = account.clone().unwrap_or_else(|| NETWORK_ITSELF.to_string());
+                    if self.not_shown.lock().unwrap().insert(whose.clone()) {
+                        eprintln!("psibrowser: light: {whose}: the provider has code at {} that is not in the folder {whose} published; it is not shown", head.target);
+                    }
+                }
+                self.send_verified(client, reply, true);
+                return;
+            }
         }
         // Whose code it is, for the title: let through, or not shown.
         let whose = || if head.target.starts_with(site::COMMON_PREFIX) { "common-api".to_string() } else { account.clone().unwrap_or_else(|| NETWORK_ITSELF.to_string()) };
@@ -1097,6 +1121,17 @@ mod tests {
         // A socket that is switched keeps what switches it.
         let socket = Head::parse("GET /ws HTTP/1.1\r\nHost: psibase.localhost:8391\r\nUpgrade: websocket\r\nConnection: Upgrade").unwrap();
         assert_eq!(provider_request(&socket, false), "GET /ws HTTP/1.1\r\nHost: psibase.localhost:8391\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-Proto: http\r\n\r\n");
+    }
+
+    #[test]
+    fn code_a_node_serves_that_the_published_folder_lacks() {
+        // A plugin the node has (from the old store) where the folder has nothing.
+        assert!(code_the_folder_lacks(404, 200, "application/wasm"));
+        // The folder's page for any path (`_spa`) stands for the provider's page.
+        assert!(!code_the_folder_lacks(200, 200, "text/html"));
+        // A query's answer is data, and a provider's not-found is nothing.
+        assert!(!code_the_folder_lacks(404, 200, "application/json"));
+        assert!(!code_the_folder_lacks(404, 404, "text/html"));
     }
 
     #[test]
