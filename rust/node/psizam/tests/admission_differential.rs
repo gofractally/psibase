@@ -170,6 +170,25 @@ impl Tally {
 /// not recorded is counted, not failed (modules of another machine).
 fn check_recorded(group: &str, units: impl Iterator<Item = Unit>, scopes: &[Scope], partial: bool) {
     let path = recorded_path(group);
+    // `PSINODE_ADMISSION_RECORD_RUST=1`: the file is written from what
+    // this crate decides (the rule moved here first; the C++ reference is
+    // then held to the file). Not for a partial group: its units are of
+    // one machine.
+    let units: Vec<Unit> = units.collect();
+    if std::env::var_os("PSINODE_ADMISSION_RECORD_RUST").is_some() && !partial {
+        let mut text = String::new();
+        for unit in &units {
+            let _ = write!(text, "{}", key(&unit.id));
+            for &scope in scopes {
+                let lines: Vec<String> = unit.cases.iter().map(|case| judge(case, scope)).collect();
+                let _ = write!(text, "\t{}", digest(scope, &lines));
+            }
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        println!("{group}: {} units written to {}", units.len(), path.display());
+        return;
+    }
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let recorded: HashMap<&str, &str> = text
         .lines()
@@ -361,6 +380,9 @@ fn limit_probes_stand_where_they_were_built() {
 /// reference tool printed them (`--members`, `--host-functions`).
 #[test]
 fn recorded_tables() {
+    if std::env::var_os("PSINODE_ADMISSION_RECORD_RUST").is_some() {
+        std::fs::write(recorded_path("host-functions"), host_functions_text()).expect("written");
+    }
     assert_eq!(
         members_text(),
         read_recorded("members"),
