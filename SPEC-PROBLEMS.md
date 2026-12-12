@@ -220,3 +220,97 @@ Choices where Amendment 11 and its notes did not decide (the Rust build's):
   one read and five writes instead of four reads and four writes.
 - The gas a take that traded states for its index request rises (Note 2 (c)); the figure and
   how it was measured are in PROGRESS.md.
+
+## Amendment 12 (time on trades and history)
+
+Nothing found against the text. Choices where it did not decide (the Rust build's):
+- `time` = floor(the request's `blockTime` in microseconds / 1,000,000), as a `u32`; a JSON
+  number in GraphQL JSON, a fixed-width integer in a pql answer (as `Candle.start`).
+- Storage (not compared): the last four bytes of the row the index service already writes for
+  the history entry (value 45 -> 49 bytes) and for the trade (37 -> 41). The keys do not
+  change (29 and 21 bytes with the account the database is opened under). These rows were and
+  are written as they are (no trailing-zero trimming: that is the action service's rows only).
+  No row and no database call is added.
+- A take's two rows (its history entry and its trade) carry the same time; so do all the
+  actions of one block.
+- My tests take the expected time from the block being built when the action is pushed (the
+  events carry none), never from the service.
+
+## Amendment 13 (candles of 5 and 15 seconds)
+
+Nothing found against the text. Choices (the Rust build's):
+- Storage (not compared): the interval's byte in a candle row's key is its place in
+  5, 15, 60, 300, 3600, 86400 (so the numbering of the four older series moved by two: no chain
+  has rows). The helper row per market (a copy of its newest candles) grows from four to six
+  candles: 352 -> 528 bytes. A trade costs the index thread ONE READ AND NINE WRITES (the
+  history entry, the trade, six candles, the helper row); it was one read and seven writes.
+  Looked at and not taken: no helper row (six reads and six writes for the candles: four
+  database calls more); writing a candle's row only when a later candle replaces it (fewer
+  writes for most trades, but the dearest trade, which decides the stated gas, costs the same,
+  the newest candle would not be a row "updated in place" as C2 has it, and `candles` would
+  have to join two sources).
+- The stated gas: PROGRESS.md.
+
+## Amendment 14 (collect before every action): HELD, not built
+
+Nothing of Amendment 14 was built here (the hold came before any code of it): there is no
+side branch. What I noted from the text and Note 1 before the hold, for whoever reshapes it
+(not tested):
+- `cancel`/`claim` of an order "the collect of this very action removed" must still tell
+  `no order` (never existed) from `not owner` AFTER the row is gone: the action has to look
+  the order up before its collect, or the collect has to keep what it removed.
+- The collect pays into the balance row once per token per order (S3, Note 1 (64)): with k
+  paying orders that is k balance writes and k `balanceChanged` for a token, where one write
+  would do; the events' count per action is 2k to 3k.
+- A visit that pays nothing costs here two database reads (the order's row and its level's or
+  generation's row) plus the step along the `mine` index: three host calls an order, about
+  1.5 us each in my earlier measurements (a host call is what an action's time is made of), so
+  about 4 to 5 us an order, well above "about a microsecond". One read cannot tell (the
+  order's row has `acc0`, the level's `acc` is in the level's row); what would: the account's
+  orders in ONE row (a page), and then one level read per DISTINCT level, or a per-account
+  list of the levels it has orders on.
+
+## Pages of orders (the owner's question; ESTIMATES from the row layouts, nothing built)
+
+(1) ONE OPEN ORDER TODAY is two rows (keys counted whole, with the 8 bytes of the account the
+database is opened under; counted storage n + 12 + floor(n^2/256) for n = key + value):
+- ORDER by id: key 17 (8 + table 1 + id 8); value up to 60 (owner 8, market 4, side 1, x 1,
+  m 2, generation 4, taken 8, shares 16, acc0 16), stored without trailing zeros: 30 to 36
+  for an order that joined a level nothing had filled yet (acc0 = 0, shares = the amount), 53
+  to 60 otherwise. n = 47 to 77: counted 67 to 112.
+- MINE (account, market, id), empty: key 29 (8 + 1 + 8 + 4 + 8), value 0. n = 29: counted 44.
+- Nothing else per order (its level's row is shared; the order counts 1 in the level's `n`).
+- TOGETHER: 76 to 106 bytes, counted 111 to 156.
+
+(2) A PAGE (assumed: key 18 = 8 + table 1 + account 8 + page 1; value = one count byte and 60
+bytes an order: the order's row with its id in the place of its owner; only the used entries
+stored) against today's rows. Database calls and bytes of the ORDER PART of each action only
+(the level, balance and market rows are as today):
+
+| | today | page of 16 | page of 32 |
+|---|---|---|---|
+| place one | 2 writes (ORDER, MINE): 76-106 bytes written | 1 read + 1 write: up to 919 read, 979 written | 1 read + 1 write: up to 1,879 read, 1,939 written |
+| cancel one | 1 read + 2 removes: 47-77 read | 1 read + 1 write: up to 979 read, 919 written | 1 read + 1 write: up to 1,939 read, 1,879 written |
+| collect settling k of n (k = 1, 4, 16) | n + 1 steps along MINE, n ORDER reads, k ORDER writes: for n = 16, 34, 37, 49 calls; about 1,000 bytes read, 77 k written | 1 read + 1 write whatever k: 979 + 979 bytes | 1 read + 1 write: 1,939 + 1,939 |
+| `orders` query of n | n + 1 steps, n ORDER reads (and n level reads) | 1 read (and n level reads) | 1 read (and n level reads) |
+
+(In every column a collect or a listing also reads the level or generation row of each order,
+n reads today; with a page they could be one per DISTINCT level. That part is not the page's.)
+
+Counted storage: a page of 16 FULL: n = 979, counted 1,115, against 16 rows today 1,776 to
+2,496 (661 to 1,381 less: 37% to 55%). A page of 32 FULL: n = 1,939, counted 2,075, against
+3,552 to 4,992 (1,477 to 2,917 less: 42% to 58%). ONE-THIRD FULL: 5 orders of 16: n = 319,
+counted 455 against 555 to 780; 11 of 32: n = 679, counted 815 against 1,221 to 1,716. With
+1, 2, 3 orders: counted 115, 226, 335 against 111-156, 222-312, 333-468: never materially
+dearer, cheaper from the fourth order on (the row is then above 178 bytes).
+
+The take path on the chain thread: NONE. A fill rewrites the level's row only; no maker's row
+is read or written by a take (an order's proceeds are shares x (acc - acc0)). A take that
+RESTS its remainder is a place by the taker: its own page, as "place one" above.
+
+What a page changes that the text would have to say: `cancel(order)` and `claim(order)` find
+the order in the SENDER's page, so an id that is not there cannot be told `no order` from
+`not owner` without a row by id (which gives the saving back): one refusal for both, or the
+id carries the account. And an action's time is host calls, not bytes (measured earlier:
+arithmetic and copying are negligible beside a call), so a page of 1 to 2 KB read and written
+once should cost the chain thread no more than today's two small writes; not measured.
