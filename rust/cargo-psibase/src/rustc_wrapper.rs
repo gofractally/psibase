@@ -783,7 +783,18 @@ pub fn wrapped_command(
     let mut argfile = None;
     // For each of `rustc_args`, whether it came from an @file.
     let mut from_file = vec![false; rustc_args.len()];
+    let argfiles = given_args
+        .iter()
+        .filter(|arg| arg.to_str().is_some_and(|arg| arg.starts_with('@')))
+        .count();
     let outcome = match expand_argfiles(given_args) {
+        // Cargo passes one file. With more, what was on the command line
+        // between them could not be put back in its place: such a call is
+        // not rewritten, and says so.
+        Some(_) if argfiles > 1 => Rewrite::Failed(format!(
+            "the compiler call has {argfiles} @files of arguments; one is what cargo passes \
+             and what is handled"
+        )),
         Some((expanded, in_file)) => {
             let outcome = rewrite(&expanded, crate_env);
             if in_file.contains(&true) && matches!(outcome, Rewrite::Metadata { .. }) {
@@ -1002,6 +1013,10 @@ fn wrapper_program(value: &str, base: &Path) -> Option<OsString> {
 /// (Not read: `include` and `--config`; cargo-psibase passes no
 /// `--config`.)
 fn wrapper_from_config_files(cwd: &Path, cargo_home: Option<&Path>) -> Option<OsString> {
+    // (a relative CARGO_HOME is relative to the working directory, for
+    // cargo and so here: the path made from it must not be relative)
+    let cargo_home = cargo_home.map(|home| cwd.join(home));
+    let cargo_home = cargo_home.as_deref();
     let config_dirs = cwd
         .ancestors()
         .map(|dir| (dir.join(".cargo"), dir.to_path_buf()))
@@ -1644,6 +1659,19 @@ mod tests {
         let mut against = call.clone();
         against.extend(os(&["--extern", "serde=/t/wasm32-wasip1/release/deps/libserde-0123456789abcdef.rmeta"]));
         assert!(wrapped_command(&against, &env, None, true).is_err());
+        // Two @files: passed on as they came, and said.
+        let file = root.path().join("args");
+        std::fs::write(&file, "--cap-lints=allow").unwrap();
+        let mut two = call.clone();
+        two.extend([format!("@{}", file.display()).into(), format!("@{}", file.display()).into()]);
+        assert!(wrapped_command(&two, &env, None, true)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("2 @files"));
+        let wrapped = wrapped_command(&two, &env, None, false).unwrap();
+        assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), two[1..].iter().collect::<Vec<_>>());
+        assert!(wrapped.argfile.is_none() && wrapped.warning.is_some());
         // An @file that is not there.
         let unreadable = os(&["/path/to/rustc", "@/no/such/file"]);
         assert!(wrapped_command(&unreadable, &env, None, true).is_err());
@@ -2102,6 +2130,18 @@ mod tests {
         assert_eq!(find(&both), Some("/abs/wrapper".into()));
         let relative = |name: &str| (name == "RUSTC_WRAPPER").then(|| "bin/wrapper".into());
         assert_eq!(find(&relative), Some(cwd.join("bin/wrapper").into_os_string()));
+
+        // A relative CARGO_HOME is taken from the working directory, and
+        // what comes of it is not a relative path.
+        let relative_home = cwd.join("local-cargo-home");
+        std::fs::create_dir_all(&relative_home).unwrap();
+        std::fs::write(relative_home.join("config.toml"), "[build]\nrustc-wrapper = \"bin/wrap\"\n")
+            .unwrap();
+        std::fs::remove_file(above.join(".cargo/config.toml")).unwrap();
+        assert_eq!(
+            configured_wrapper(&none, &cwd, Some(Path::new("local-cargo-home"))),
+            Some(cwd.join("bin/wrap").into_os_string())
+        );
 
         // An empty RUSTC_WRAPPER is no wrapper, whatever is configured.
         let empty = |name: &str| (name == "RUSTC_WRAPPER").then(OsString::new);
