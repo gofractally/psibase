@@ -4,7 +4,9 @@
 // found, `submit` goes through, the window is paid, the page shows the
 // payment. Also: nothing runs before the press and nothing for a visitor;
 // the rates measured, per thread and together; what the graphics
-// processor answered; screenshots light, dark and at phone width.
+// processor answered; screenshots light, dark and at phone width. And STOP,
+// strictly, REPEATS times (default 20) with every thread the device has:
+// see "stop stops it" below.
 //
 // Run from a directory that holds node_modules/playwright-core:
 //   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> SHOTS=<dir> node mining.mjs <port>
@@ -45,6 +47,48 @@ await visitor.context.close();
 // ---- a miner ----------------------------------------------------------------
 const p = await person({ width: 1100, height: 1000 });
 const { page } = p;
+// WHAT THE PAGE'S THREADS SAY, AND WHEN (for the stop step): every message a background thread delivers to the page
+// is noted with its time, and whether the page had terminated that thread by then.
+await p.context.addInitScript(() => {
+    const Real = window.Worker;
+    const seen = (window.__threads = { made: 0, terminated: 0, messages: [] });
+    window.Worker = class extends Real {
+        constructor(...args) {
+            super(...args);
+            seen.made++;
+            let ended = false;
+            this.addEventListener("message", (event) => seen.messages.push({ at: performance.now(), kind: event.data?.kind, count: event.data?.count ?? 0, ended }));
+            const terminate = this.terminate.bind(this);
+            this.terminate = () => {
+                ended = true;
+                seen.terminated++;
+                terminate();
+            };
+        }
+    };
+});
+// What the browser asks of the chain (the page's requests, and its plugin's in the supervisor's frame: queries of the
+// mining service and transactions are POSTs), with their times.
+const asked = [];
+p.context.on("request", (r) => {
+    const url = new URL(r.url());
+    if (r.method() === "POST" && url.host.endsWith(root)) asked.push({ at: Date.now(), path: `${url.host.slice(0, -root.length - 1)}${url.pathname}` });
+});
+/**
+ * After a press that must end the hashing: how long until the browser lists no background thread of the page (ms,
+ * from the press: `since` is the page's own clock when its handler ran, which is this process's clock too), failing
+ * if any is left after `WITHIN` ms.
+ */
+const WITHIN = Number(process.env.STOP_WITHIN_MS ?? 250);
+const threadsGone = async (since) => {
+    for (;;) {
+        const left = workers(p);
+        const took = Date.now() - since;
+        if (left === 0) return took;
+        check(took <= WITHIN, `${left} background thread(s) still alive ${took} ms after the press (the bound is ${WITHIN} ms)`);
+        await page.waitForTimeout(5);
+    }
+};
 await step(p, `sign up as ${name} and arrive at the page`, async () => {
     await page.goto(`${MINING}/`);
     // The page's host answers visitors: its own "Sign in" starts the round.
@@ -148,11 +192,18 @@ await step(p, "hidden: mining pauses, unless the person chose to keep going", as
         page.evaluate((hidden) => {
             Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
             document.dispatchEvent(new Event("visibilitychange"));
+            return Date.now();
         }, hidden);
-    await hide(true);
+    const hidden = await hide(true);
+    const gone = await threadsGone(hidden);
     await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("Paused"), null, { timeout: T });
-    await page.waitForTimeout(500);
+    // While paused nothing is read from the chain (which would send the account's note for work nobody hashes).
+    const before = asked.length;
+    await page.waitForTimeout(4000);
     check(workers(p) === 0, `${workers(p)} background thread(s) while hidden`);
+    const reads = asked.slice(before).filter((a) => a.at > hidden + 1500);
+    check(reads.length === 0 || (await page.locator('#found li[data-state="waiting"]').count()) > 0, `the paused page asked the chain: ${JSON.stringify(reads.slice(0, 3))}`);
+    measured.hiddenGoneMs = gone;
     await hide(false);
     await page.waitForFunction(() => document.querySelector("#status")?.textContent?.includes("Mining for"), null, { timeout: T });
     check(workers(p) > 0, "mining did not start again when the page was seen");
@@ -190,12 +241,64 @@ await step(p, "dark, and a phone's width", async () => {
     await page.setViewportSize({ width: 1100, height: 1000 });
 });
 
-await step(p, "stop stops it", async () => {
-    await page.click("#stop");
-    await page.waitForSelector("#start", { timeout: T });
-    await page.waitForTimeout(500);
-    check(workers(p) === 0, `${workers(p)} background thread(s) after stop`);
-    return `in all: ${await text(p, "#proofs")} proof(s), paid ${await text(p, "#paid")}`;
+// STOP, STRICTLY (gofractally/psibase#2506: "one background thread was still alive 0.5 s after Stop"). With every
+// thread the device has, at full effort, REPEATS times: Start, hash for a few seconds, Stop; then
+//   - the browser lists NO background thread of the page within WITHIN ms of the press (a thread that is in a batch
+//     ends when the batch does; the worker keeps its batches near 50 ms);
+//   - over the next 2 s no thread is listed again, no message of any thread reaches the page (no hash is counted, no
+//     proof found), and the rate shown is 0;
+//   - from 1.5 s after the press (what was already on its way has ended) to 5 s (longer than the 3 s between two
+//     readings of the work) nothing about mining is asked of the chain: no reading of the work, no note, no proof sent;
+//   - and Start then works again (the next repeat's first lines).
+const REPEATS = Number(process.env.STOP_REPEATS ?? 20);
+await step(p, `stop stops it, ${REPEATS} times with every thread`, async () => {
+    await threadsOnly();
+    const all = Math.max(1, measured.cores ?? 4);
+    const took = [];
+    for (let n = 1; n <= REPEATS; n++) {
+        const say = (what) => `repeat ${n}: ${what}`;
+        if (!(await page.locator("#stop").count())) await page.click("#start");
+        await page.waitForSelector("#stop", { timeout: T });
+        if (n === 1) {
+            await setThreads(all);
+            await page.fill("#effort", "100");
+        }
+        // (Start works: also after the Stop of the repeat before.)
+        await page.waitForFunction(() => !["0", undefined].includes(document.querySelector("#rate")?.textContent ?? undefined), null, { timeout: 30000 }).catch(async () => {
+            throw new Error(say(`no hash was counted within 30 s of Start; the page says ${JSON.stringify(await text(p, "#status"))}, ${workers(p)} background thread(s)`));
+        });
+        await page.waitForTimeout(1000 + Math.random() * 3000);
+        check(workers(p) === all, say(`${workers(p)} background thread(s) for ${all} before the press`));
+        const [pressed, pressedInPage] = await page.evaluate(() => {
+            const at = [Date.now(), performance.now()];
+            document.querySelector("#stop").click();
+            return at;
+        });
+        took.push(await threadsGone(pressed).catch((e) => Promise.reject(new Error(say(e.message)))));
+        await page.waitForSelector("#start", { timeout: T });
+        // Two seconds of quiet.
+        for (const end = Date.now() + 2000; Date.now() < end; ) {
+            check(workers(p) === 0, say(`${workers(p)} background thread(s) ${Date.now() - pressed} ms after the press`));
+            await page.waitForTimeout(50);
+        }
+        const late = await page.evaluate((since) => {
+            const seen = window.__threads;
+            const after = seen.messages.filter((m) => m.at > since);
+            seen.messages.length = 0;
+            return { made: seen.made, terminated: seen.terminated, messages: after.length, hashes: after.reduce((sum, m) => sum + (m.kind === "hashes" ? m.count : 0), 0), proofs: after.filter((m) => m.kind === "found").length };
+        }, pressedInPage);
+        check(late.terminated === late.made, say(`the page made ${late.made} threads and terminated ${late.terminated}`));
+        check(late.messages === 0, say(`${late.messages} message(s) of a thread reached the page after the press: ${late.hashes} hashes, ${late.proofs} proof(s)`));
+        check((await text(p, "#rate")) === "0", say(`a rate after Stop: ${await text(p, "#rate")}`));
+        // Nothing asked of the chain once what was on its way has ended.
+        await page.waitForTimeout(Math.max(0, pressed + 5000 - Date.now()));
+        const after = asked.filter((a) => a.at > pressed + 1500);
+        check(after.length === 0, say(`asked of the chain after Stop: ${JSON.stringify(after.slice(0, 4).map((a) => `${a.path} at +${a.at - pressed} ms`))}`));
+        check(workers(p) === 0, say(`${workers(p)} background thread(s) 5 s after the press`));
+    }
+    measured.stopThreads = all;
+    measured.stopGoneMs = took;
+    return `${all} threads; ms until none was listed, each repeat: ${took.join(" ")} (the bound: ${WITHIN}); in all: ${await text(p, "#proofs")} proof(s), paid ${await text(p, "#paid")}`;
 });
 
 fs.writeFileSync(`${shots}/measured.json`, JSON.stringify(measured, null, 2));
