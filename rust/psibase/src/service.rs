@@ -1,6 +1,6 @@
 use psio::interface::Method;
 use crate::services::transact::ServiceMethod;
-use crate::{get_result_bytes, native_raw, AccountNumber, Action, MethodNumber};
+use crate::{native_raw, AccountNumber, Action, MethodNumber};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -187,8 +187,7 @@ impl Caller for ServiceCaller {
     type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = T;
 
     fn call_returns_nothing<Args: Method>(&self, method: MethodNumber, args: Args) {
-        let act = self.action(method, &args);
-        crate::call_or_abort(&act, self.flags);
+        crate::call_or_abort(self.sender, self.service, method, &psio::to_pssz(&args), self.flags);
     }
 
     fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
@@ -196,8 +195,7 @@ impl Caller for ServiceCaller {
         method: MethodNumber,
         args: Args,
     ) -> Ret {
-        let act = self.action(method, &args);
-        let ret = get_result_bytes(crate::call_or_abort(&act, self.flags));
+        let ret = crate::call_or_abort(self.sender, self.service, method, &psio::to_pssz(&args), self.flags);
         // The result of another service: validated as the method declares it.
         Args::result_from_pssz(&ret).unwrap_or_else(|e| {
             crate::abort_message(&format!(

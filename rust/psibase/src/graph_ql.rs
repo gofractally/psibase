@@ -1,5 +1,5 @@
 use crate::{
-    get_key_bytes, kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum,
+    kv_greater_equal_bytes, kv_less_than_bytes, kv_max_bytes, BlockNum,
     BlockTime, EventDb, MethodNumber, RawKey, ServiceWrapper, TableIndex, TableRecord,
 };
 use async_graphql::connection::{query_with, Connection, Edge, EmptyFields};
@@ -260,8 +260,7 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
         }
         let value = kv_greater_equal_bytes(&self.index.db, key, prefix.len() as u32);
 
-        if let Some(value) = value {
-            let found = get_key_bytes();
+        if let Some((found, value)) = value {
             if !found.starts_with(&self.index.prefix) {
                 return None;
             }
@@ -290,8 +289,7 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
             _ => kv_max_bytes(&self.index.db, prefix),
         };
 
-        if let Some(value) = value {
-            let found = get_key_bytes();
+        if let Some((found, value)) = value {
             if !found.starts_with(&self.index.prefix) {
                 return None;
             }
@@ -351,19 +349,20 @@ impl<Key: KeyPack, Record: TableRecord> TableQuery<Key, Record> {
         let mut has_previous_page = false;
         let mut has_next_page = false;
         if let Some(item) = items.first() {
-            if kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
-                .is_some()
+            if let Some((found, _)) =
+                kv_less_than_bytes(&self.index.db, &item.0, self.index.prefix.len() as u32)
             {
-                let found_key = RawKey::new(get_key_bytes());
+                let found_key = RawKey::new(found);
                 has_previous_page = orig_begin.is_none() || found_key >= orig_begin.unwrap();
             }
         }
         if let Some(item) = items.last() {
             let mut k = item.0.clone();
             k.push(0);
-            if kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32).is_some()
+            if let Some((found, _)) =
+                kv_greater_equal_bytes(&self.index.db, &k, self.index.prefix.len() as u32)
             {
-                let found_key = RawKey::new(get_key_bytes());
+                let found_key = RawKey::new(found);
                 has_next_page = orig_end.is_none() || found_key < orig_end.unwrap();
             }
         }
