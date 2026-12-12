@@ -86,8 +86,11 @@ export const HOST_FRAME_ID = "iframe-client-host";
 
 const CARRIED: ReadonlySet<string> = new Set(["open", "call", "close", "network-name", "seal", "unseal"]);
 const BACK: ReadonlySet<string> = new Set(["state", "reply", "event", "network-name", "seal"]);
-/** What the dock carries for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`). */
-export const CARRIES: readonly string[] = ["seal"];
+/**
+ * What the dock does for a page beside calls, as its hello says it (common-lib dock.ts `DockHello.carries`): `seal`
+ * (carried to the supervisor's frame) and `peer` (the introducer, which the dock itself is the router of: peer.ts).
+ */
+export const CARRIES: readonly string[] = ["seal", "peer"];
 /** The most hex a `seal` / `unseal` carries: what the supervisor takes (host/seal.ts `SEALED_CAP`), as hex. */
 const SEAL_HEX = 2 * (2 * 262_144 + 256);
 /** Not done by the vault: `code` is the supervisor's word for why ("locked", "another-account", "refused", "unavailable"). */
@@ -139,6 +142,13 @@ export interface Carrier {
      * with a `SealError`.
      */
     seal(action: "seal" | "unseal", name: string, data: string, as: string): Promise<string>;
+    /**
+     * A TICKET FOR THE ACCOUNT'S CONNECTION TO A PROVIDER'S INTRODUCER (Supervisor host/intro-ticket.ts), on the
+     * dock's own channel: the supervisor's frame asks the node for it with `as`'s token, which stays there, and
+     * gives it to the dock and to no page. `provider`: that node's origin; none: this network's own. No page's
+     * request for one is carried (`CARRIED`).
+     */
+    ticket(as: string, provider?: string): Promise<{ ticket: string; socket: string }>;
 }
 
 /** How long the dock waits for an answer to a question of its own. */
@@ -206,7 +216,20 @@ export const carrier = (deps: {
     };
     const sealing = new Map<number, { resolve(data: string): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     let sealId = 100;
+    const ticketing = new Map<number, { resolve(given: { ticket: string; socket: string }): void; reject(why: Error): void; timer: ReturnType<typeof setTimeout> }>();
     return {
+        ticket(as, provider) {
+            return new Promise((resolve, reject) => {
+                own();
+                const id = ++sealId;
+                const timer = setTimeout(() => {
+                    ticketing.delete(id);
+                    reject(new Error("no answer"));
+                }, ASK_WAIT_MS);
+                ticketing.set(id, { resolve, reject, timer });
+                deps.post({ type: REQUEST, channel: OWN, action: "intro-ticket", id, as, ...(provider === undefined ? {} : { provider }) });
+            });
+        },
         seal(action, name, data, as) {
             return new Promise((resolve, reject) => {
                 own();
@@ -331,6 +354,16 @@ export const carrier = (deps: {
                 if (answer.kind === "session" && answer.unavailable !== true && (typeof answer.user === "string" || answer.user === null)) deps.device(answer.user ?? "");
                 const runsAs = userOfState(m.payload);
                 if (runsAs !== undefined) deps.device(runsAs);
+                const given = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; ticket?: unknown; socket?: unknown; message?: unknown };
+                if (given.kind === "intro-ticket" && typeof given.id === "number") {
+                    const waits = ticketing.get(given.id);
+                    if (!waits) return;
+                    ticketing.delete(given.id);
+                    clearTimeout(waits.timer);
+                    if (given.ok === true && typeof given.ticket === "string" && /^[0-9a-f]{32}$/.test(given.ticket) && typeof given.socket === "string" && /^wss?:\/\/[^/?#]+\/socket$/.test(given.socket)) waits.resolve({ ticket: given.ticket, socket: given.socket });
+                    else waits.reject(new Error(typeof given.message === "string" ? given.message.slice(0, 200) : "no ticket"));
+                    return;
+                }
                 const sealed = m.payload as { kind?: unknown; id?: unknown; ok?: unknown; data?: unknown; code?: unknown; message?: unknown };
                 if (sealed.kind === "seal" && typeof sealed.id === "number") {
                     const waits = sealing.get(sealed.id);

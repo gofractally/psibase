@@ -8,7 +8,8 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 
-import { type Message, type Request, KIND, MAX_BLOB, introCodec } from "./intro-wire";
+import { introCodec } from "./intro-codec";
+import { type Message, type Request, KIND, MAX_BLOB } from "./intro-wire";
 
 const live = process.env.INTRO_LIVE;
 const tokens: Record<string, string> = JSON.parse(process.env.INTRO_TOKENS ?? "{}");

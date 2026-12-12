@@ -44,6 +44,8 @@
             <div class="r">
                 <!-- While a window of another network is open for an app: said here, never over an app's page. -->
                 <span id="win" hidden></span>
+                <!-- Somebody is trying to reach the account in an app whose page is not open (the introducer): who, and which app. The dock's own word; nothing of what was sent. -->
+                <button id="intro" class="btn" type="button" data-do="intro" aria-haspopup="true" aria-expanded="false" aria-controls="panel-intro" hidden></button>
                 <button id="me" class="btn" type="button" data-do="account" aria-haspopup="true" aria-expanded="false" aria-controls="panel-me"></button>
             </div>
         </header>
@@ -51,6 +53,7 @@
         <div id="scrim" data-do="close-panel"></div>
         <section id="panel-net" class="panel" aria-label="Apps of this network"></section>
         <section id="panel-me" class="panel" aria-label="Your account"></section>
+        <section id="panel-intro" class="panel" aria-label="Waiting for you"></section>
         <main id="stage">
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
