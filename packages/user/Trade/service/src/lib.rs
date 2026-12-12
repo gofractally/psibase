@@ -181,7 +181,7 @@ pub mod service {
 
     impl<'a> Me<'a> {
         /// One lookup: the account's row, or nothing.
-        #[inline(always)]
+        #[inline(never)]
         fn new(db: &'a Db, who: u64, page: &'a mut Page) -> Me<'a> {
             let mut me = Me {
                 db,
@@ -221,6 +221,7 @@ pub mod service {
         }
 
         /// Writes the page in hand if it changed; an empty page is deleted.
+        #[inline(never)]
         fn put_page(&mut self) {
             if self.have {
                 self.highest[self.page.number as usize] = if self.page.n == 0 { 0 } else { self.page.id(self.page.n - 1) };
@@ -241,6 +242,7 @@ pub mod service {
         }
 
         /// Takes page `p` in hand.
+        #[inline(never)]
         fn load(&mut self, p: u8) {
             if self.have && self.page.number == p {
                 return;
@@ -301,6 +303,7 @@ pub mod service {
 
         /// P2: settles every order of page `p` as `claim` settles one.
         /// A level's row is read once for all its orders in the page.
+        #[inline(never)]
         fn collect(&mut self, p: u8) {
             self.load(p);
             self.collected |= 1 << p;
@@ -368,6 +371,7 @@ pub mod service {
         }
 
         /// The place of a token's balance among those in hand (read once).
+        #[inline(never)]
         fn fund(&mut self, token: u32) -> usize {
             for i in 0..self.used.min(FUNDS) {
                 if self.funds[i].token == token {
@@ -455,6 +459,7 @@ pub mod service {
 
         /// P5: where an order of the sender is: its place in the page
         /// then in hand. The page in hand is looked at first.
+        #[inline(never)]
         fn find(&mut self, id: u64) -> Option<usize> {
             if self.have {
                 if let Some(at) = self.page.find(id) {
@@ -515,6 +520,7 @@ pub mod service {
         /// (the balances, the turn, the counts) are written if they
         /// changed; the events held back and `balanceChanged` (once per
         /// token, the final balance) are sent.
+        #[inline(never)]
         fn done(&mut self) {
             self.put_page();
             self.tell_levels();
@@ -556,7 +562,7 @@ pub mod service {
 
     /// The sender, its minimum collect made (M2): the first thing an
     /// action does after its checks that need no state.
-    #[inline(always)]
+    #[inline(never)]
     fn begin<'a>(db: &'a Db, who: u64, page: &'a mut Page) -> Me<'a> {
         let mut me = Me::new(db, who, page);
         me.collect_next();
@@ -755,6 +761,7 @@ pub mod service {
     /// book is written before every check has passed; the collects the
     /// checks of funds (P3) and of room (P4) make are made where those
     /// checks stand. The order's id, or why not.
+    #[inline(never)]
     fn rest_order(me: &mut Me, market: u32, m: &mut Market, side: u8, p: P, offered: u64) -> Result<u64, &'static str> {
         if offered < MIN_ORDER {
             return Err(TOO_SMALL);
@@ -893,6 +900,7 @@ pub mod service {
     /// `cancel` of the order at `at` of the page in hand: it leaves its
     /// level, what is left of it and what it earned go to the balance,
     /// and it leaves its page. (base, quote) paid.
+    #[inline(never)]
     fn cancel_at(me: &mut Me, at: usize) -> (u64, u64) {
         let db = me.db;
         let (id, mut o) = (me.page.id(at), me.page.order(at));
