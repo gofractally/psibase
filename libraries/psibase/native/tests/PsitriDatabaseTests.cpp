@@ -766,6 +766,178 @@ TEST_CASE("psitri write sessions read their own pending changes in every directi
    }
 }
 
+
+TEST_CASE("rows whose keys branch at every byte, as deep as a service's longest key",
+          "[storage][psitri][pending][deep-keys]")
+{
+   // A service's key is 128 bytes at most (maxKeySize), and the tree of the
+   // chain's databases has the byte of the database before it: 129 bytes.
+   // The rows a^i b for every i < 128, with a^128, branch at every one of
+   // their bytes, and a row of another database branches from them at the
+   // first: 129 levels. The changes of a block (psitri::delta_store) had
+   // room for the path to a key 128 levels down and wrote on past it
+   // (gofractally/psitri#59): where a key that deep was put again or
+   // removed, and in every search through the changes.
+   //
+   // The rows come from one transaction of the block after another (a
+   // nested session each: the block has one set of changes, and no one
+   // transaction makes it as deep as it gets). Each is followed by every
+   // read there is, through the changes; then the block is written, and
+   // what is stored is what was read.
+   SharedDatabase    shared(directory("deep-keys"), config, psibase::storage::open_mode::create_new);
+   auto              writer = shared.createWriter();
+   const std::size_t n      = 128;
+   std::vector<std::string> keys;
+   for (std::size_t i = 0; i < n; ++i)
+      keys.push_back(std::string(i, 'a') + 'b');
+   keys.push_back(std::string(n, 'a'));
+   const std::string                  deepest = keys.back();
+   std::map<std::string, std::string> expected;
+
+   const auto found = [](const std::optional<Database::KVResult>& result)
+   {
+      return result ? std::string(result->key.begin(), result->key.end()) : std::string("<nothing>");
+   };
+   const auto name = [](const std::string& key)
+   {
+      const auto as = key.find_first_not_of('a');
+      return "a^" + std::to_string(as == key.npos ? key.size() : as) +
+             (as == key.npos ? std::string() : key.substr(as));
+   };
+   const auto check = [&](Database& db, const char* when)
+   {
+      INFO(when);
+      std::string wrong;  // the first read that differs
+      const auto  differs = [&](bool it_does, const char* what, const std::string& key)
+      {
+         if (it_does && wrong.empty())
+            wrong = std::string(what) + " " + name(key);
+      };
+      for (const auto& key : keys)
+      {
+         const auto row = expected.find(key);
+         differs(value(db, DbId::service, key) == "<missing>" ? row != expected.end()
+                                                              : row == expected.end() ||
+                                                                    value(db, DbId::service, key) != row->second,
+                 "the row", key);
+         const auto at = expected.lower_bound(key);
+         differs(found(db.kvGreaterEqualRaw(DbId::service, span(key), 0)) !=
+                     (at == expected.end() ? "<nothing>" : at->first),
+                 "the first row at or after", key);
+         differs(found(db.kvLessThanRaw(DbId::service, span(key), 0)) !=
+                     (at == expected.begin() ? "<nothing>" : std::prev(at)->first),
+                 "the last row before", key);
+         // The rows that begin with the key, which is a^i for the deepest
+         // alone and a row by itself for the others
+         const auto last = expected.lower_bound(key + '\xff');
+         differs(found(db.kvMaxRaw(DbId::service, span(key))) !=
+                     (last == expected.begin() || !std::prev(last)->first.starts_with(key)
+                          ? "<nothing>"
+                          : std::prev(last)->first),
+                 "the last row that begins with", key);
+      }
+      CHECK(wrong == "");
+
+      // A walk each way, as a service's table makes it
+      std::vector<std::string> rows, forward, backward;
+      for (const auto& [key, v] : expected)
+         rows.push_back(key);
+      for (auto row = db.kvGreaterEqualRaw(DbId::service, span(""), 0); row && forward.size() <= keys.size();)
+      {
+         forward.push_back(found(row));
+         auto next = forward.back();
+         next.push_back('\0');
+         row = db.kvGreaterEqualRaw(DbId::service, span(next), 0);
+      }
+      CHECK(forward.size() == rows.size());
+      CHECK((forward == rows));
+      for (auto row = db.kvMaxRaw(DbId::service, span("")); row && backward.size() <= keys.size();)
+      {
+         backward.push_back(found(row));
+         row = db.kvLessThanRaw(DbId::service, span(backward.back()), 0);
+      }
+      std::reverse(backward.begin(), backward.end());
+      CHECK(backward.size() == rows.size());
+      CHECK((backward == rows));
+   };
+
+   ConstRevisionPtr stored;
+   {
+      Database db(shared, shared.emptyRevision());
+      auto     block = db.startWrite(writer);
+      // Rows of another database in the same tree: the branch at the first byte
+      StatusRow status{};
+      status.head = BlockInfo{};
+      db.kvPut(StatusRow::db, statusKey(), status);
+      put(db, DbId::native, "another database", "a row");
+
+      // Three transactions put a third of the rows each, the deepest last
+      for (std::size_t part = 0; part < 3; ++part)
+      {
+         auto tx = db.startWrite(writer);
+         for (std::size_t i = part; i < keys.size(); i += 3)
+            if (keys[i] != deepest)
+            {
+               put(db, DbId::service, "put", keys[i]);
+               expected[keys[i]] = "put";
+            }
+         tx.commit();
+         check(db, "a third of the rows put");
+      }
+      {
+         auto tx = db.startWrite(writer);
+         put(db, DbId::service, "put", deepest);
+         expected[deepest] = "put";
+         tx.commit();
+         check(db, "the deepest row put");
+      }
+      {
+         // A transaction that fails: its removals go with it
+         auto tx = db.startWrite(writer);
+         for (const auto& key : keys)
+            db.kvRemoveRaw(DbId::service, span(key));
+         CHECK(found(db.kvGreaterEqualRaw(DbId::service, span(""), 0)) == "<nothing>");
+         CHECK(found(db.kvMaxRaw(DbId::service, span(""))) == "<nothing>");
+      }
+      check(db, "the removals of a failed transaction gone");
+      {
+         auto tx = db.startWrite(writer);
+         for (const auto& key : keys)
+         {
+            put(db, DbId::service, "put again", key);
+            expected[key] = "put again";
+         }
+         tx.commit();
+         check(db, "every row put again");
+      }
+      {
+         auto tx = db.startWrite(writer);
+         db.kvRemoveRaw(DbId::service, span(deepest));
+         expected.erase(deepest);
+         tx.commit();
+         check(db, "the deepest row removed");
+      }
+      {
+         auto tx = db.startWrite(writer);
+         for (std::size_t i = 0; i < keys.size(); i += 3)
+         {
+            db.kvRemoveRaw(DbId::service, span(keys[i]));
+            expected.erase(keys[i]);
+         }
+         put(db, DbId::service, "put back", deepest);
+         expected[deepest] = "put back";
+         tx.commit();
+         check(db, "every third row removed, the deepest put back");
+      }
+      stored = block.writeRevision(blockId(1));
+   }
+   // The tree has what the block read
+   Database read(shared, stored);
+   auto     reading = read.startRead();
+   check(read, "stored");
+   CHECK(value(read, DbId::native, "a row") == "another database");
+}
+
 TEST_CASE("ordered searches agree with a plain model through removals kept aside",
           "[storage][psitri][pending][model]")
 {
