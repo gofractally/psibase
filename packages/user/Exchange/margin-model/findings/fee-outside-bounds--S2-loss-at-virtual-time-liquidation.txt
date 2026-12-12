@@ -1,19 +1,25 @@
 # setting: fee-outside-bounds
 # property: S2-loss-at-virtual-time-liquidation
-# found: interest batch on base debt 7196168: sold 10204307, collateral short 10196, debt written off 0
-# start: gen::start(params, seed 7)
-# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# found: interest batch on base debt 79026890: sold 15165647, collateral short 990, debt written off 0
+# start: gen::start(params, seed 1)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: false, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false } }
 # replay: cargo run --release --bin replay -- <this file>
-seed 7
-trade 4 quote 90789150 0
-equity 2 53736499
-borrow 4 quote 34807888 128
-block 1555200
-trade 3 base 26709471 0
-trade 4 quote 17452576 0
-trade 5 base 12239753 0
-post 4 quote -59 26810202
-borrow 4 quote 26810202 68
-borrow 2 quote 583227 74
+seed 1
+trade 0 base 123181413 1
+post 1 base -208 63907392
+equity 0 64614722
+borrow 3 base 43599195 -146
+trade 0 quote 2390703 1
 block 3024000
-poke 0
+trade 2 base 556698022 1
+equity 5 90501537
+post 0 base -210 168071887
+trade 4 quote 1183865 0
+equity 4 134631130
+trade 2 quote 5799410 0
+post 0 base -190 124691808
+trade 4 quote 89797095 1
+post 5 base -166 187504574
+trade 2 quote 9866114 0
+block 2505600
+post 5 quote -168 10900487

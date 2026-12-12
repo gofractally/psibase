@@ -174,7 +174,7 @@ impl Recorder {
             Event::Loss { token, amount, why, bearer, .. } => format!("{{\"k\":\"loss\",\"txt\":{}}}", q(&format!("LOSS of {} {}: {}. Carried by {}.", amount, tok(*token), why, bearer))),
             Event::Redeemed { shares, paid, fallback } => format!(
                 "{{\"k\":\"redeemed\",\"txt\":{}}}",
-                q(&format!("Redemption takes effect: {} shares paid {} base and {} quote{}.", shares, paid[0], paid[1], if *fallback { " (a share of the reserves AFTER the covers: the opening reserves could not be paid)" } else { "" }))
+                q(&format!("Redemption takes effect: {} shares paid {} base and {} quote{}.", shares, paid[0], paid[1], if *fallback { " (a share of the reserves AFTER the covers: the opening reserves could not be paid)" } else if m.p.redemption_pay == RedemptionPay::AfterCovers { " (a share of the reserves as they stand after the covers of this step)" } else { "" }))
             ),
             Event::Trade { acct, sell, amount, fee, out, relay_out, book_out, stopped, .. } => format!(
                 "{{\"k\":\"trade\",\"txt\":{}}}",

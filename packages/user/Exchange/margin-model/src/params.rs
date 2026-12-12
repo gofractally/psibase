@@ -28,9 +28,13 @@ pub enum RedemptionBound {
 /// What reserves a redemption is paid from (section 4a).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedemptionPay {
-    /// A share of the reserves as they stood before the covers of the same step.
+    /// A share of the reserves as they stood before the covers of the same
+    /// step (the author's section 4a as first written). Kept as a negative
+    /// test: it could not always be paid, and with partial liquidation on
+    /// it led to S2 violations.
     OpeningReserves,
-    /// A share of the reserves after those covers.
+    /// A share of the reserves after those covers. The owner's decision
+    /// (note section 0a item 5), and the default.
     AfterCovers,
 }
 /// What happens when both debt sides have levels to cover (review r3 C2).
@@ -99,6 +103,8 @@ pub enum CatchUpCover {
     /// All of one catch-up are joined into one batch at one price.
     Joined,
 }
+
+pub use crate::dirfee::{DirFee, FeeMode};
 
 pub const PPM: u128 = 1_000_000;
 pub const YEAR: u128 = 31_536_000;
@@ -192,6 +198,16 @@ pub struct Params {
     /// Whether an order with no limit crosses liquidation levels as if its
     /// limit were unbounded. False: it stops at the first level.
     pub market_order_crosses: bool,
+    /// The directional fee on the relay's part of a trade (note section
+    /// 13). `FeeMode::Flat` by default: nothing of it is computed or kept.
+    pub dir: DirFee,
+}
+
+impl Params {
+    /// Whether the averages are kept at all.
+    pub fn uses_averages(&self) -> bool {
+        self.dir.mode != FeeMode::Flat
+    }
 }
 
 impl Default for Params {
@@ -219,7 +235,7 @@ impl Default for Params {
             band_edge: BandEdge::RMin,
             pay_rule: PayRule::BySize,
             redemption_bound: RedemptionBound::Maintenance,
-            redemption_pay: RedemptionPay::OpeningReserves,
+            redemption_pay: RedemptionPay::AfterCovers,
             side_rule: SideRule::Crossed,
             plan_search: PlanSearch::All,
             fee_on_crossed: false,
@@ -235,6 +251,7 @@ impl Default for Params {
             market_order_crosses: false,
             partial_cover: false,
             partial_pay: PartialPay::TriggerPrice,
+            dir: DirFee::default(),
         }
     }
 }

@@ -1,14 +1,14 @@
 //! The named switch settings the tests run and the replay tool reads.
 use crate::params::*;
 
-pub const SETTINGS: [&str; 24] = [
+pub const SETTINGS: [&str; 26] = [
     "default",
     "note-as-written",
     "fee-outside-bounds",
     "band-edge-relay-cover",
     "pay-nearest-first",
     "redemption-relay-only-bound",
-    "redemption-paid-after-covers",
+    "redemption-from-opening-reserves",
     "rate-after-covers",
     "displacer-pays-off",
     "displacer-pays-trades-off",
@@ -16,7 +16,7 @@ pub const SETTINGS: [&str; 24] = [
     "market-order-crosses",
     "partial",
     "partial-curve-price",
-    "partial-redemption-after-covers",
+    "partial-redemption-opening-reserves",
     "displaced-bear-cover-fee",
     "fee-on-crossed",
     "catch-up-at-break-even",
@@ -26,6 +26,8 @@ pub const SETTINGS: [&str; 24] = [
     "one-level-at-a-time",
     "no-fee",
     "ratio-step-one-tick",
+    "dir-fee-a",
+    "dir-fee-b",
 ];
 
 pub fn setting(name: &str) -> Option<Params> {
@@ -34,21 +36,23 @@ pub fn setting(name: &str) -> Option<Params> {
         "default" => d,
         // The default is the owner's decisions of note section 0a: catch-up
         // at the maintenance bound, the taker fee inside both bounds, a
-        // cancel only if its maker can pay the displacement. Everything
+        // cancel only if its maker can pay the displacement; and of item 5: a
+        // redemption is paid from the reserves after its covers. Everything
         // below is a negative test or an undecided alternative.
         "note-as-written" => Params { fee_in_bounds: false, catch_up_trigger: CatchUpTrigger::BreakEven, ..d },
         "fee-outside-bounds" => Params { fee_in_bounds: false, ..d },
         "band-edge-relay-cover" => Params { band_edge: BandEdge::RelayCover, ..d },
         "pay-nearest-first" => Params { pay_rule: PayRule::NearestFirst, ..d },
         "redemption-relay-only-bound" => Params { redemption_bound: RedemptionBound::RelayOnly, ..d },
-        "redemption-paid-after-covers" => Params { redemption_pay: RedemptionPay::AfterCovers, ..d },
+        // The author's section 4a as first written; the owner fixed "after the covers" (note 0a item 5). Kept as a negative.
+        "redemption-from-opening-reserves" => Params { redemption_pay: RedemptionPay::OpeningReserves, ..d },
         "rate-after-covers" => Params { rate_after_covers: true, ..d },
         "displacer-pays-off" => Params { displacer_pays: false, ..d },
         "displacer-pays-trades-off" => Params { displacer_pays_trades: false, ..d },
         "trade-spot-at-start" => Params { trade_spot: TradeSpot::AtStart, ..d },
         "market-order-crosses" => Params { market_order_crosses: true, ..d },
         "partial" => Params { partial_cover: true, ..d },
-        "partial-redemption-after-covers" => Params { partial_cover: true, redemption_pay: RedemptionPay::AfterCovers, ..d },
+        "partial-redemption-opening-reserves" => Params { partial_cover: true, redemption_pay: RedemptionPay::OpeningReserves, ..d },
         "partial-curve-price" => Params { partial_cover: true, partial_pay: PartialPay::CurvePrice, ..d },
         "displaced-bear-cover-fee" => Params { displacer_pays_cover_fee: false, ..d },
         "fee-on-crossed" => Params { fee_on_crossed: true, ..d },
@@ -59,6 +63,9 @@ pub fn setting(name: &str) -> Option<Params> {
         "one-level-at-a-time" => Params { plan_search: PlanSearch::WorstFirst, ..d },
         "no-fee" => Params { taker_fee_ppm: 0, ..d },
         "ratio-step-one-tick" => Params { ratio_stride: 1, ..d },
+        // The directional fee (note section 13), both off by default.
+        "dir-fee-a" => Params { dir: DirFee { mode: FeeMode::A, ..d.dir.clone() }, ..d },
+        "dir-fee-b" => Params { dir: DirFee { mode: FeeMode::B, ..d.dir.clone() }, ..d },
         // The stress settings of the solvency search.
         "rate-at-ceiling" => Params { rate_initial: d.rate_ceiling, rate_floor: d.rate_ceiling, ..d },
         "dust" => Params { min_order: 1, min_borrow: 1, ..d },

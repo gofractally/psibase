@@ -19,3 +19,9 @@ exhaustive, setting no-fee: relay 1000/1000, 3 accounts; 98883 distinct states v
 exhaustive, setting catch-up-at-break-even: relay 1000/1000, 3 accounts; 99379 distinct states visited, 300000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
   S4-short-by-rounding-dust-only: 54 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
   dust-shortfall: 955 times; shortest 3 actions: 1 atom(s) short on a interest cover of 46 base (allowance 15)
+exhaustive, setting dir-fee-a: relay 1000/1000, 3 accounts; 214524 distinct states visited, 600000 actions tried, every sequence up to depth 2 complete (depth 3 in part)
+  S4-short-by-rounding-dust-only: 100 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 132 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)
+exhaustive, setting dir-fee-b: relay 1000/1000, 3 accounts; 211853 distinct states visited, 600000 actions tried, every sequence up to depth 3 complete (depth 4 in part)
+  S4-short-by-rounding-dust-only: 100 times; shortest 4 actions: after covering everything the contract holds 1003 base but owes 0 to others and 1005 to the curve; losses carried 3, of which rounding dust 3
+  dust-shortfall: 132 times; shortest 4 actions: 3 atom(s) short on a interest cover of 49 quote (allowance 18)

@@ -1,37 +1,27 @@
 # setting: one-level-at-a-time
 # property: dust-shortfall
-# found: 1 atom(s) short on a interest cover of 7188979 base (allowance 15)
-# start: gen::start(params, seed 7)
-# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: OpeningReserves, side_rule: Crossed, plan_search: WorstFirst, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false }
+# found: 1 atom(s) short on a interest cover of 3143021 base (allowance 10)
+# start: gen::start(params, seed 1)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: WorstFirst, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: true, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false } }
 # replay: cargo run --release --bin replay -- <this file>
-seed 7
-equity 4 31729915
-equity 4 8795884
-post 2 quote -83 11414223
-equity 2 19852230
-equity 4 36590858
-equity 1 46002948
-equity 0 37518322
-post 2 quote -66 20935019
-post 0 quote -73 18746662
-post 2 quote -71 20291027
-equity 1 43421919
-borrow 4 quote 15517673 86
-trade 4 quote 82539756 0
-trade 4 base 81306681 0
-borrow 4 quote 34807888 128
-post 4 quote -63 31888998
-borrow 1 quote 10222474 146
-trade 3 base 19805251 0
-trade 4 quote 78802682 0
-trade 4 base 175590623 0
-trade 2 base 15162066 0
-block 1555200
-post 5 quote -80 10491447
-trade 2 base 11959662 0
-post 4 quote -76 30237184
-trade 0 base 154568707 0
-post 3 quote -104 33414146
-post 4 quote -103 37734303
+seed 1
+trade 4 base 221486126 1
+borrow 3 base 36749270 -180
 block 3024000
-poke 0
+equity 2 66085524
+equity 3 58909624
+equity 1 99788003
+trade 4 quote 26240097 1
+trade 5 quote 36905404 0
+trade 2 base 325336803 1
+equity 1 138764829
+equity 2 84056375
+equity 5 80712991
+equity 4 120069576
+trade 4 base 680282542 1
+trade 4 quote 132165903 1
+borrow 3 base 3115013 -108
+post 5 base -109 125717728
+trade 2 quote 11684032 0
+block 2505600
+post 5 quote -112 12908997

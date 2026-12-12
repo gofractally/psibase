@@ -26,7 +26,7 @@ fn findings_dir() -> std::path::PathBuf {
 }
 
 fn settings() -> Vec<(&'static str, Params, u64, usize)> {
-    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") { 4000 } else { 3000 })).collect()
+    SETTINGS.iter().map(|n| (*n, setting(n).unwrap(), if *n == "default" { 100 } else if *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") { 40 } else { 8 }, if *n == "default" || *n == "note-as-written" || n.starts_with("partial") || n.starts_with("dir-fee") { 4000 } else { 3000 })).collect()
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn random_sequences_hold_every_property() {
             let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
             let refused = soft.get("cancel-refused-maker-cannot-pay-displacement").map_or(0, |e| e.0);
             verdict = format!(
-                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
+                "VERDICT, default switches (catch-up at the maintenance bound, taker fee inside both bounds, a cancel only if its maker can pay the displacement, a trade stops at a liquidation level unless its limit covers the crossing; the displaced charged the spot when the trade reaches their level; a redemption paid from the reserves after its covers): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. S3 in the owner's form: a cancel was refused {refused} times in the simulations because its maker could not pay the displacement. Exhaustive search: solvency-exhaustive.txt; stress runs: solvency-stress.txt; gaps: gaps-shortfall.txt.\n",
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             );
@@ -96,12 +96,30 @@ fn random_sequences_hold_every_property() {
             let parts = partial_batches;
             verdict.push_str(&format!(
                 "VERDICT, {name} (the defaults with partial liquidation by minimum cover ON{}): {} in {} random steps over {seeds} seeds, S1 to S4 after every action; {parts} partial covers were made. Not asserted: this switch is not decided.\n",
-                match name { "partial" => ", the covered pay the trigger price", "partial-curve-price" => ", the covered pay the curve price", _ => ", the covered pay the trigger price, a redemption paid from the reserves AFTER its covers" },
+                match name { "partial" => ", the covered pay the trigger price", "partial-curve-price" => ", the covered pay the curve price", _ => ", the covered pay the trigger price, a redemption paid from the OPENING reserves: the negative" },
                 if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
                 seeds as usize * len
             ));
         }
         // The negative tests must still show their violation.
+        if name.starts_with("dir-fee") {
+            let bad: Vec<&&str> = soft.keys().filter(|n| n.starts_with("S2-") || n.starts_with("S3-") || **n == "S4-equity-not-redeemable").collect();
+            verdict.push_str(&format!(
+                "VERDICT, {name} (the defaults with the directional fee ON, setting {}; covers at the base fee, the surcharge on the relay's part only, into its own relay-equity account): {} in {} random steps over {seeds} seeds, S1 to S4 after every action. Not asserted: this setting is not decided.\n",
+                if name == "dir-fee-a" { "A: towards the slow average free, away twice the base fee plus a surcharge by distance in deviations" } else { "B: the base fee both ways, the trend's side surcharged by the gap between the fast and slow averages in deviations" },
+                if bad.is_empty() { "no violation of S1-S4 beyond stated rounding dust found".to_string() } else { format!("VIOLATED: {bad:?}") },
+                seeds as usize * len
+            ));
+        }
+        // Redemption from opening reserves (the owner fixed "after the covers",
+        // note 0a item 5): it could not always be paid, and with partial
+        // liquidation on it led to S2.
+        if name == "redemption-from-opening-reserves" {
+            assert!(soft.contains_key("redemption-opening-reserves-unpayable"), "{name} no longer shows a redemption that the opening reserves cannot pay");
+        }
+        if name == "partial-redemption-opening-reserves" {
+            assert!(soft.keys().any(|n| n.starts_with("S2-")), "{name} no longer shows an S2 violation");
+        }
         if name == "note-as-written" || name == "band-edge-relay-cover" {
             assert!(soft.keys().any(|n| n.starts_with("S2-")), "{name} no longer shows an S2 violation");
         }

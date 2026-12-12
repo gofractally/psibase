@@ -1,0 +1,23 @@
+# setting: displacer-pays-trades-off
+# property: all-at-once-differs-from-one-at-a-time
+# found: taking every failing level at once covers levels that one at a time would spare
+# start: gen::start(params, seed 6)
+# params: Params { tick_num: 1, tick_den: 100, ticks: 700, ratio_stride: 2, max_ratio_levels: 32, max_price_levels: 64, min_order: 100, min_borrow: 100, rate_period: 3600, rate_gain_ppm: 125000, rate_max_step_ppm: 50000, rate_floor: 2924712086, rate_ceiling: 2924712086775, rate_initial: 29247120867, util_target_ppm: 105573, max_catchup_steps: 512, equity_cut_ppm: 250000, redemption_delay: 86400, min_equity_lock: 1000, band_edge: RMin, pay_rule: BySize, redemption_bound: Maintenance, redemption_pay: AfterCovers, side_rule: Crossed, plan_search: All, fee_on_crossed: false, catch_up_trigger: Maintenance, catch_up_cover: Separate, rate_after_covers: false, taker_fee_ppm: 1000, fee_in_bounds: true, displacer_pays: true, displacer_pays_cover_fee: true, displacer_pays_trades: false, trade_spot: AtLevel, partial_cover: false, partial_pay: TriggerPrice, market_order_crosses: false, dir: DirFee { mode: Flat, slow_window: 3600, fast_window: 300, vol_window: 3600, vol_sample: 300, vol_horizon: 3600, vol_floor_ppm: 2500, steps_per_dev: 4, start_steps: 4, growth_milli: 1000, unit_ppm: 0, cap_ppm: 30000, route_fee_aware: false } }
+# replay: cargo run --release --bin replay -- <this file>
+seed 6
+trade 2 base 13773737 0
+borrow 1 base 1041880 54
+trade 1 base 20706215 1
+equity 2 1181168
+equity 2 2252364
+post 5 base -29 9972037
+post 4 base -28 6768680
+post 5 base -19 4632295
+borrow 4 base 4632295 14
+post 3 base -28 7428694
+equity 1 256766
+post 5 base -28 7098799
+post 2 base -29 2066022
+post 2 base -34 7596355
+post 3 base -4 4079450
+trade 4 quote 63934508 1

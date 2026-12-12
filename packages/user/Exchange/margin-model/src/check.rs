@@ -26,7 +26,7 @@ pub fn invariants(m: &Market) -> Result<(), String> {
         let locked: u64 = m.debt[1 - t].levels.values().map(|l| l.locked).sum();
         let claims: u128 = m.claims.iter().map(|c| c[t]).sum();
         let assets = ((m.cash[t] as u128) << FP) + m.debt[t].sd + m.loss[t];
-        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t];
+        let owed = fp(m.res[t]) + fp(orders) + fp(locked) + claims + m.equity_interest[t] + m.residual[t] + m.fill_dust[t] + m.surplus_dust[t] + m.fees[t] + m.surcharge[t];
         if assets != owed {
             return Err(format!("balance-sheet: {} assets {} != claims {}", tok(t), assets, owed));
         }
@@ -78,6 +78,9 @@ pub fn invariants(m: &Market) -> Result<(), String> {
                 return Err(format!("book: level {tick} holding {}", tok(t)));
             }
         }
+    }
+    if m.tf != [0, 0] {
+        return Err("fee-scratch: a trade's fee was left unsettled".into());
     }
     if (m.res[0] as u128) * (m.res[1] as u128) < m.k {
         return Err("curve: x*y < K".into());
@@ -324,7 +327,7 @@ pub fn apply_checked(m: &mut Market, a: &Action, depth: Depth) -> Found {
                     f.soft.push((name, format!("{} batch on {} debt {}: sold {}, collateral short {}, debt written off {}", b.cause, tok(b.side), b.bought + b.written_off, b.sold, short, b.written_off)));
                 }
             }
-            Event::Redeemed { fallback: true, .. } if m.p.redemption_pay == RedemptionPay::OpeningReserves => {
+            Event::Redeemed { fallback: true, .. } => {
                 f.soft.push(("redemption-opening-reserves-unpayable", "the reserves after the covers could not pay a share of the opening reserves".into()));
             }
             Event::Cancelled { acct, hold, tick, size, refund } => {

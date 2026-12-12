@@ -10,6 +10,7 @@
 //! interest claims and every named remainder are kept in atoms * 2^32
 //! ("fp"), so a one-second interest credit does not floor to zero.
 
+use crate::dirfee::*;
 use crate::params::*;
 use crate::wide::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,7 +138,8 @@ pub enum Event {
     Loss { token: usize, amount: u64, side: usize, why: &'static str, bearer: &'static str },
     Redeemed { shares: u64, paid: [u64; 2], fallback: bool },
     /// `stopped`: what the order left unfilled because it stopped at a liquidation level.
-    Trade { acct: Acct, sell: usize, amount: u64, fee: u64, out: u64, relay_in: u64, relay_out: u64, book_in: u64, book_out: u64, stopped: u64 },
+    /// `fee` is all the taker paid in fees; `surcharge` the part of it above the base fee.
+    Trade { acct: Acct, sell: usize, amount: u64, fee: u64, surcharge: u64, out: u64, relay_in: u64, relay_out: u64, book_in: u64, book_out: u64, stopped: u64 },
     Posted { acct: Acct, hold: usize, tick: i32, amount: u64 },
     Cancelled { acct: Acct, hold: usize, tick: i32, size: u64, refund: u64 },
     Borrowed { acct: Acct, side: usize, amount: u64, level: i32 },
@@ -245,6 +247,14 @@ pub struct Market {
     pub dust_lost: [u128; 2],
     /// Taker fees: relay equity's, kept outside the curve.
     pub fees: [u128; 2],
+    /// The directional fee's surcharge: what the relay's part of trades
+    /// paid above the base fee. Relay equity's, kept outside the curve.
+    pub surcharge: [u128; 2],
+    /// The averages of the directional fee (all zero while it is off).
+    pub avg: Averages,
+    /// Scratch while one trade is routed: its fees so far (base part,
+    /// surcharge). Zero between actions.
+    pub tf: [u64; 2],
     /// Set only while a trade's covers are charged the spot of the trade's start.
     pub charge_spot: Option<[u64; 2]>,
     pub events: Vec<Event>,
@@ -293,6 +303,9 @@ impl Market {
             loss: [0, 0],
             dust_lost: [0, 0],
             fees: [0, 0],
+            surcharge: [0, 0],
+            avg: Averages::default(),
+            tf: [0, 0],
             charge_spot: None,
             events: vec![],
             p,
@@ -300,6 +313,10 @@ impl Market {
         assert!(x > m.eq_locked && x <= MAX && y <= MAX && x > 0 && y > 0);
         assert!(m.wallet[lp][0] >= x && m.wallet[lp][1] >= y);
         m.eq[lp] = x - m.eq_locked;
+        if m.p.uses_averages() {
+            let l = m.lq();
+            m.avg = Averages { on: true, slow: l << 16, fast: l << 16, reference: l << 16, var: 0, last: l };
+        }
         for t in 0..2 {
             m.supply[t] = m.wallet.iter().map(|w| w[t]).sum();
         }
@@ -318,7 +335,7 @@ impl Market {
             salt.hash(&mut h);
             (self.now, self.last_step, self.step_due, self.res, self.k, self.eq_total, &self.eq, &self.pending).hash(&mut h);
             (&self.wallet, self.cash, &self.book, &self.debt, &self.claims, self.claims_paid).hash(&mut h);
-            (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees).hash(&mut h);
+            (self.residual, self.equity_interest, self.fill_dust, self.surplus_dust, self.loss, self.dust_lost, self.fees, self.surcharge, self.avg).hash(&mut h);
             out = (out << 64) | h.finish() as u128;
         }
         out
@@ -592,6 +609,9 @@ impl Market {
     /// Reserves and orders change; the taker's wallet is settled by the
     /// caller. Returns (out, relay in, relay out, book in, book out).
     fn route(&mut self, s: usize, net: u64) -> Result<[u64; 5], Refusal> {
+        if self.dir_on() {
+            return self.route_dir(s, net);
+        }
         let o = 1 - s;
         let (mut rem, mut out) = (net, 0u64);
         let (mut ri, mut ro, mut bi, mut bo) = (0u64, 0u64, 0u64, 0u64);
@@ -633,17 +653,192 @@ impl Market {
         }
         Ok([out, ri, ro, bi, bo])
     }
+    // ---------------------------------------------------------------- the directional fee
+
+    pub fn dir_on(&self) -> bool {
+        self.p.dir.mode != FeeMode::Flat
+    }
+    /// log2 of the relay's price (quote per base), Q32.
+    pub fn lq(&self) -> i64 {
+        log2_q32(self.res[QUOTE] as u128) - log2_q32(self.res[BASE] as u128)
+    }
+    /// The first action of a block, `dt` seconds after the last: the price
+    /// has stood where it is for the whole gap (nothing trades between
+    /// actions), so each average moves towards it by decay^dt, and the
+    /// variance takes the one change at the first sample boundary in the
+    /// gap and then decays for the other boundaries. One gap equals dt single steps up to rounding (the test
+    /// `one_gap_equals_many_single_steps` states the bound).
+    fn update_averages(&mut self, dt: u64) {
+        if !self.avg.on || dt == 0 {
+            return;
+        }
+        let d = &self.p.dir;
+        let l = self.lq();
+        let a = &mut self.avg;
+        a.slow = ema(a.slow, l << 16, pow_q64(decay(d.slow_window), dt));
+        a.fast = ema(a.fast, l << 16, pow_q64(decay(d.fast_window), dt));
+        // The variance: one sample at every whole multiple of `vol_sample`
+        // seconds of chain time. The first boundary in the gap sees the
+        // change since the last sample; the others see none.
+        let s = d.vol_sample.max(1);
+        let boundaries = self.now / s - (self.now - dt) / s;
+        if boundaries > 0 {
+            let r = (l - a.last).unsigned_abs() as u128;
+            let g = decay((d.vol_window / s).max(1));
+            let one: u128 = 1 << 64;
+            let v = muldiv(a.var, g, one) + muldiv(r * r, one - g, one);
+            a.var = muldiv(v, pow_q64(g, boundaries - 1), one);
+            a.last = l;
+        }
+    }
+    /// One deviation of log2 price, Q32: sqrt(variance per sample * samples in the horizon), at least the floor.
+    pub fn sigma_q32(&self) -> u64 {
+        let d = &self.p.dir;
+        (isqrt(self.avg.var * d.vol_horizon as u128 / d.vol_sample.max(1) as u128) as u64).max(d.vol_floor_ppm * LQ_PER_PPM).max(1)
+    }
+    /// The marginal fee of the relay's part of a trade selling token `s`,
+    /// over the relay's reserve of `s`.
+    pub fn schedule(&self, s: usize) -> Sched {
+        let d = &self.p.dir;
+        let f = self.p.taker_fee_ppm;
+        let n = d.steps_per_dev.max(1) as i128;
+        let sig = self.sigma_q32() as i128;
+        match d.mode {
+            FeeMode::Flat => Sched { bands: vec![(0, f)] },
+            FeeMode::B => {
+                // The trend: the fast average against the slow, in bands.
+                let gap = (self.avg.fast as i128 - self.avg.slow as i128) >> 16;
+                // Rising (fast above slow): buying base, that is selling quote, is the trend's side.
+                let on_side = gap != 0 && ((gap > 0) == (s == QUOTE));
+                let steps = (gap.unsigned_abs() as i128 * n / sig) as u64;
+                Sched { bands: vec![(0, if on_side { d.rate(f, 1, steps + 1) } else { f })] }
+            }
+            FeeMode::A => {
+                // Selling base lowers the price: charged below the slow
+                // average, where the reserve of base is above sqrt(K / avg).
+                // Selling quote: charged above it, reserve above sqrt(K * avg).
+                let slow = (self.avg.slow >> 16) as i128;
+                let lk = log2_q32(self.k) as i128;
+                let e0 = if s == BASE { lk - slow } else { lk + slow };
+                let mut sc = Sched { bands: vec![(0, 0)] };
+                for j in 0..4096i128 {
+                    let rate = d.rate(f, 2, j as u64 + 1);
+                    let u = exp2_int((e0 + j * sig / n) >> 1, MAX as u128 + 1) as u64;
+                    sc.push(u, rate);
+                    if rate >= d.cap_ppm.min(500_000) || u > MAX {
+                        break;
+                    }
+                }
+                sc
+            }
+        }
+    }
+    /// What the next atom sold of token `s` pays in fee on the relay, parts per million.
+    pub fn marginal_fee_ppm(&self, s: usize) -> u64 {
+        if self.dir_on() {
+            self.schedule(s).at(self.res[s]).0
+        } else {
+            self.p.taker_fee_ppm
+        }
+    }
+    /// `v_lim` for a relay band charged `rate`: with fee-aware routing the
+    /// relay stops early where, after fees, the level is the cheaper fill.
+    /// It never runs past the level's price.
+    fn v_lim_fee(&self, o: usize, tick: i32, rate: u64) -> u64 {
+        let f = self.p.taker_fee_ppm as u128;
+        let rate = rate as u128;
+        if !self.p.dir.route_fee_aware || rate <= f {
+            return self.v_lim(o, tick);
+        }
+        let p = self.price(tick);
+        let v = if o == QUOTE { muldiv(muldiv(self.k, p, PRICE_ONE), PPM - f, PPM - rate) } else { muldiv(muldiv(self.k, PRICE_ONE, p), PPM - f, PPM - rate) };
+        ((isqrt(v) + 1) as u64).max(self.v_lim(o, tick))
+    }
+    /// `route` under the directional fee. `gross` is what the taker pays,
+    /// fees inside. The relay's part pays the band's rate on its input,
+    /// band by band; a resting order's fill pays the flat base fee. Every
+    /// piece rounds its fee up, so cutting an order in pieces never pays
+    /// less. The fees are gathered in `tf` (base part, surcharge).
+    fn route_dir(&mut self, s: usize, gross: u64) -> Result<[u64; 5], Refusal> {
+        let o = 1 - s;
+        let sched = self.schedule(s);
+        let f = self.p.taker_fee_ppm as u128;
+        let (mut rem, mut out) = (gross, 0u64);
+        let (mut ri, mut ro, mut bi, mut bo) = (0u64, 0u64, 0u64, 0u64);
+        // (net, fee) of `rem` at `rate` when at most `cap` net fits.
+        let split = |rem: u64, cap: u128, rate: u128| -> (u64, u64) {
+            let full = ceil_div(cap * rate, PPM - rate);
+            if rem as u128 >= cap + full {
+                (cap as u64, full as u64)
+            } else {
+                let net = (rem as u128 * (PPM - rate) / PPM) as u64;
+                (net, rem - net)
+            }
+        };
+        while rem > 0 {
+            let (u, v) = (self.res[s], self.res[o]);
+            let (rate, end) = sched.at(u);
+            let best = self.best(o);
+            let vlim = best.map(|t| self.v_lim_fee(o, t, rate)).unwrap_or(1);
+            if v > vlim {
+                let mut target = ceil_div(self.k, vlim as u128);
+                if let Some(e) = end {
+                    target = target.min(e as u128);
+                }
+                if target > u as u128 {
+                    let (net, fee) = split(rem, target - u as u128, rate as u128);
+                    let nu = u + net;
+                    if nu > MAX {
+                        return Err(Refusal("trade: amount limit"));
+                    }
+                    let nv = (ceil_div(self.k, nu as u128) as u64).min(v);
+                    self.res[s] = nu;
+                    self.res[o] = nv;
+                    rem -= net + fee;
+                    out += v - nv;
+                    ri += net;
+                    ro += v - nv;
+                    let base = if rate as u128 <= f { fee } else { (fee as u128 * f / rate as u128) as u64 };
+                    self.tf[0] += base;
+                    self.tf[1] += fee - base;
+                    continue;
+                }
+            }
+            match best {
+                Some(t) => {
+                    let avail = self.book[o][&t].out;
+                    let cap = self.lvl_in(o, t, avail);
+                    let (net, fee) = split(rem, cap as u128, f);
+                    let o_amt = if net == cap { avail } else { self.lvl_out(o, t, net) };
+                    self.fill_level(o, t, o_amt, net);
+                    rem -= net + fee;
+                    out += o_amt;
+                    bi += net;
+                    bo += o_amt;
+                    self.tf[0] += fee;
+                }
+                None => return Err(Refusal("trade: no liquidity")),
+            }
+        }
+        Ok([out, ri, ro, bi, bo])
+    }
+
     /// The taker's side of a trade: `used` routed, the fee, `out` received.
+    /// Under the directional fee `used` is gross: the fees are inside it,
+    /// gathered in `tf` as the trade was routed.
     fn settle_trade(&mut self, acct: Acct, s: usize, used: u64, fee: u64, r: [u64; 5], stopped: u64) -> Res {
         if self.wallet[acct][s] < used + fee {
             return no("trade: funds");
         }
+        let [base, sur] = std::mem::take(&mut self.tf);
         self.wallet[acct][s] -= used + fee;
         self.cash[s] += (used + fee) as i128;
-        self.fees[s] += fp(fee);
+        self.fees[s] += fp(fee + base);
+        self.surcharge[s] += fp(sur);
         self.wallet[acct][1 - s] += r[0];
         self.cash[1 - s] -= r[0] as i128;
-        self.events.push(Event::Trade { acct, sell: s, amount: used + fee, fee, out: r[0], relay_in: r[1], relay_out: r[2], book_in: r[3], book_out: r[4], stopped });
+        let fee = fee + base + sur;
+        self.events.push(Event::Trade { acct, sell: s, amount: used + fee - base - sur, fee, surcharge: sur, out: r[0], relay_in: r[1], relay_out: r[2], book_in: r[3], book_out: r[4], stopped });
         Ok(())
     }
     /// A trade with no regard for liquidation levels (the planner covers
@@ -652,7 +847,7 @@ impl Market {
         if amount == 0 || self.wallet[acct][s] < amount {
             return no("trade: funds");
         }
-        let fee = self.fee_on(amount);
+        let fee = if self.dir_on() { 0 } else { self.fee_on(amount) };
         if fee >= amount {
             return no("trade: too small for the fee");
         }
@@ -678,7 +873,9 @@ impl Market {
         if amount == 0 || self.wallet[acct][s] < amount {
             return no("trade: funds");
         }
-        let fee_all = self.fee_on(amount);
+        // Under the directional fee the fee depends on the path: the routed
+        // amounts are gross and the fee is gathered by `route`.
+        let fee_all = if self.dir_on() { 0 } else { self.fee_on(amount) };
         if fee_all >= amount {
             return no("trade: too small for the fee");
         }
@@ -717,6 +914,10 @@ impl Market {
                     hi = mid;
                 }
             }
+            // Under the directional fee one more atom may be all fee and move
+            // nothing, so the levels the next step puts under are read from
+            // the state as it stood, with the first unsafe amount routed whole.
+            let pre = if self.dir_on() { Some(self.clone()) } else { None };
             if lo > 0 {
                 let r = self.route(s, lo)?;
                 used += lo;
@@ -740,8 +941,11 @@ impl Market {
                 break;
             }
             // The levels the next step of the trade would put under.
-            let mut t = self.clone();
-            if t.route(s, hi - lo).is_err() {
+            let (mut t, step) = match pre {
+                Some(p) => (p, hi),
+                None => (self.clone(), hi - lo),
+            };
+            if t.route(s, step).is_err() {
                 break;
             }
             let mut sets: [Vec<i32>; 2] = [vec![], vec![]];
@@ -1031,11 +1235,9 @@ impl Market {
         let s = self.eq_total as u128;
         let share = |r: u64| (r as u128 * n as u128 / s) as u64;
         let mut amt = [share(open[0]), share(open[1])];
-        let mut fallback = self.p.redemption_pay == RedemptionPay::AfterCovers;
-        if !fallback && (amt[0] >= self.res[0] || amt[1] >= self.res[1]) {
-            fallback = true;
-        }
-        if fallback {
+        // `fallback`: opening reserves were asked for and could not be paid.
+        let fallback = self.p.redemption_pay == RedemptionPay::OpeningReserves && (amt[0] >= self.res[0] || amt[1] >= self.res[1]);
+        if fallback || self.p.redemption_pay == RedemptionPay::AfterCovers {
             amt = [share(self.res[0]), share(self.res[1])];
         }
         let mut paid = [0u64; 2];
@@ -1288,6 +1490,9 @@ impl Market {
         self.step_due = false;
         let dt = self.now - self.last_step;
         self.last_step = self.now;
+        // The averages see the price before this block's trades, and before
+        // the covers of this step.
+        self.update_averages(dt);
         self.catch_up_gap(dt);
         if !self.p.rate_after_covers {
             for d in 0..2 {

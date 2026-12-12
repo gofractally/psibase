@@ -1,0 +1,70 @@
+ORDER SPLITTING (named test splitting_an_order_changes_nothing). One order against the same amount in 2, 10 and 100 pieces in one block, settings A and B, pools of 10^6 and 10^9, with and without resting orders, both directions, three sizes (0.05%, 1% and 8.3% of the pool; the largest crosses the average and several fee bands). Asserted for A and B in every case: the splitter's output is never more, its fees never less, and the difference is at most pieces * 2 * (1 + price rounded up) atoms. The most the splitter lost per piece: 1.04 atoms. The 8.3% orders on the 10^9 pool:
+  A, 83333333 quote of a 1000000000 pool: whole: out 70746963, fee 2500000 (surcharge 2416667); in 2 pieces: out 70746962 (-1), fee 2500001 (+1), surcharge 2416669
+  A, 83333333 quote of a 1000000000 pool: whole: out 70746963, fee 2500000 (surcharge 2416667); in 10 pieces: out 70746962 (-1), fee 2500001 (+1), surcharge 2416671
+  A, 83333333 quote of a 1000000000 pool: whole: out 70746963, fee 2500000 (surcharge 2416667); in 100 pieces: out 70746962 (-1), fee 2500001 (+1), surcharge 2416701
+  A, 83333333 base of a 1000000000 pool: whole: out 79924353, fee 1536534 (surcharge 1480076); in 2 pieces: out 79924352 (-1), fee 1536535 (+1), surcharge 1480078
+  A, 83333333 base of a 1000000000 pool: whole: out 79924353, fee 1536534 (surcharge 1480076); in 10 pieces: out 79924352 (-1), fee 1536535 (+1), surcharge 1480080
+  A, 83333333 base of a 1000000000 pool: whole: out 79924353, fee 1536534 (surcharge 1480076); in 100 pieces: out 79924350 (-3), fee 1536538 (+4), surcharge 1480105
+  A, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75137879, fee 1047887 (surcharge 964554); in 2 pieces: out 75137879 (+0), fee 1047887 (+0), surcharge 964554
+  A, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75137879, fee 1047887 (surcharge 964554); in 10 pieces: out 75137874 (-5), fee 1047890 (+3), surcharge 964558
+  A, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75137879, fee 1047887 (surcharge 964554); in 100 pieces: out 75137799 (-80), fee 1047926 (+39), surcharge 964567
+  A, 83333333 base of a 1000000000 pool with resting orders: whole: out 84162255, fee 239883 (surcharge 183423); in 2 pieces: out 84162253 (-2), fee 239884 (+1), surcharge 183423
+  A, 83333333 base of a 1000000000 pool with resting orders: whole: out 84162255, fee 239883 (surcharge 183423); in 10 pieces: out 84162249 (-6), fee 239886 (+3), surcharge 183424
+  A, 83333333 base of a 1000000000 pool with resting orders: whole: out 84162255, fee 239883 (surcharge 183423); in 100 pieces: out 84162180 (-75), fee 239922 (+39), surcharge 183432
+  B, 83333333 quote of a 1000000000 pool: whole: out 70652696, fee 2500000 (surcharge 2416667); in 2 pieces: out 70652695 (-1), fee 2500001 (+1), surcharge 2416669
+  B, 83333333 quote of a 1000000000 pool: whole: out 70652696, fee 2500000 (surcharge 2416667); in 10 pieces: out 70652695 (-1), fee 2500001 (+1), surcharge 2416671
+  B, 83333333 quote of a 1000000000 pool: whole: out 70652696, fee 2500000 (surcharge 2416667); in 100 pieces: out 70652695 (-1), fee 2500001 (+1), surcharge 2416701
+  B, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 2 pieces: out 81340259 (+0), fee 83334 (+0), surcharge 0
+  B, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 10 pieces: out 81340253 (-6), fee 83340 (+6), surcharge 0
+  B, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 100 pieces: out 81340199 (-60), fee 83400 (+66), surcharge 0
+  B, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75116992, fee 1026590 (surcharge 943257); in 2 pieces: out 75116990 (-2), fee 1026591 (+1), surcharge 943257
+  B, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75116992, fee 1026590 (surcharge 943257); in 10 pieces: out 75116986 (-6), fee 1026594 (+4), surcharge 943259
+  B, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75116992, fee 1026590 (surcharge 943257); in 100 pieces: out 75116908 (-84), fee 1026633 (+43), surcharge 943271
+  B, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369345, fee 83337 (surcharge 0); in 2 pieces: out 84369344 (-1), fee 83338 (+1), surcharge 0
+  B, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369345, fee 83337 (surcharge 0); in 10 pieces: out 84369336 (-9), fee 83343 (+6), surcharge 0
+  B, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369345, fee 83337 (surcharge 0); in 100 pieces: out 84369248 (-97), fee 83400 (+63), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool: whole: out 72607029, fee 83334 (surcharge 0); in 2 pieces: out 72607029 (+0), fee 83334 (+0), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool: whole: out 72607029, fee 83334 (surcharge 0); in 10 pieces: out 72607024 (-5), fee 83340 (+6), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool: whole: out 72607029, fee 83334 (surcharge 0); in 100 pieces: out 72606975 (-54), fee 83400 (+66), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 2 pieces: out 81340259 (+0), fee 83334 (+0), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 10 pieces: out 81340253 (-6), fee 83340 (+6), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool: whole: out 81340259, fee 83334 (surcharge 0); in 100 pieces: out 81340199 (-60), fee 83400 (+66), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75954084, fee 83334 (surcharge 0); in 2 pieces: out 75954084 (+0), fee 83334 (+0), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75954084, fee 83334 (surcharge 0); in 10 pieces: out 75954075 (-9), fee 83340 (+6), surcharge 0
+  Flat, 83333333 quote of a 1000000000 pool with resting orders: whole: out 75954084, fee 83334 (surcharge 0); in 100 pieces: out 75953980 (-104), fee 83400 (+66), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369348, fee 83334 (surcharge 0); in 2 pieces: out 84369348 (+0), fee 83334 (+0), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369348, fee 83334 (surcharge 0); in 10 pieces: out 84369339 (-9), fee 83340 (+6), surcharge 0
+  Flat, 83333333 base of a 1000000000 pool with resting orders: whole: out 84369348, fee 83334 (surcharge 0); in 100 pieces: out 84369248 (-100), fee 83400 (+66), surcharge 0
+
+GAP CATCH-UP OF THE AVERAGES (named test one_gap_equals_many_single_steps). One gap of n seconds against n single one-second blocks; asserted: averages within n + 2 units of 2^-48 of a doubling, variance within 2n + 2 units of 2^-64, the fee bands the same to 2 atoms of reserve:
+  n = 1: slow average 1.000161114 against 1.000161114 (0 units of 2^-48 apart, bound 3); fast 0 apart; variance 0 units of 2^-64 apart (bound 4); spot 1.046558917
+  n = 2: slow average 1.000173713 against 1.000173713 (0 units of 2^-48 apart, bound 4); fast 0 apart; variance 0 units of 2^-64 apart (bound 6); spot 1.046558917
+  n = 10: slow average 1.000274379 against 1.000274379 (3 units of 2^-48 apart, bound 12); fast 3 apart; variance 0 units of 2^-64 apart (bound 22); spot 1.046558917
+  n = 300: slow average 1.003782832 against 1.003782832 (143 units of 2^-48 apart, bound 302); fast 88 apart; variance 0 units of 2^-64 apart (bound 602); spot 1.046558917
+  n = 3600: slow average 1.029242622 against 1.029242622 (1149 units of 2^-48 apart, bound 3602); fast 152 apart; variance 3 units of 2^-64 apart (bound 7202); spot 1.046558917
+  n = 50000: slow average 1.046558873 against 1.046558873 (1801 units of 2^-48 apart, bound 50002); fast 0 apart; variance 5 units of 2^-64 apart (bound 100002); spot 1.046558917
+
+THE FEE AS A SPREAD. A buyer pushes the price up by about 0.35% every 30 seconds; what the next small trade pays on each side:
+  setting A (one deviation is never below 0.25% of the price; it grows with the moves themselves): marginal fee of the relay's part, parts per million
+    price 1.0000, one deviation 0.25%, +0.00 deviations from the slow average, fast against slow +0.00: buying base pays 2000, selling base pays 2000; ask 1.00200, bid 0.99800
+    price 1.0036, one deviation 0.25%, +1.42 deviations from the slow average, fast against slow +0.12: buying base pays 2414, selling base pays 0; ask 1.00602, bid 1.00360
+    price 1.0072, one deviation 0.25%, +2.83 deviations from the slow average, fast against slow +0.36: buying base pays 5000, selling base pays 0; ask 1.01225, bid 1.00719
+    price 1.0108, one deviation 0.25%, +4.22 deviations from the slow average, fast against slow +0.70: buying base pays 10513, selling base pays 0; ask 1.02152, bid 1.01078
+    price 1.0143, one deviation 0.25%, +5.58 deviations from the slow average, fast against slow +1.12: buying base pays 27908, selling base pays 0; ask 1.04346, bid 1.01434
+    price 1.0179, one deviation 0.25%, +6.91 deviations from the slow average, fast against slow +1.62: buying base pays 30000, selling base pays 0; ask 1.04934, bid 1.01786
+    price 1.0214, one deviation 0.25%, +8.22 deviations from the slow average, fast against slow +2.19: buying base pays 30000, selling base pays 0; ask 1.05297, bid 1.02138
+    price 1.0249, one deviation 0.25%, +9.52 deviations from the slow average, fast against slow +2.81: buying base pays 30000, selling base pays 0; ask 1.05662, bid 1.02492
+    price 1.0285, one deviation 0.25%, +10.81 deviations from the slow average, fast against slow +3.49: buying base pays 30000, selling base pays 0; ask 1.06026, bid 1.02846
+  setting B (one deviation is never below 0.25% of the price; it grows with the moves themselves): marginal fee of the relay's part, parts per million
+    price 1.0000, one deviation 0.25%, +0.00 deviations from the slow average, fast against slow +0.00: buying base pays 1000, selling base pays 1000; ask 1.00100, bid 0.99900
+    price 1.0036, one deviation 0.25%, +1.43 deviations from the slow average, fast against slow +0.13: buying base pays 1000, selling base pays 1000; ask 1.00460, bid 1.00260
+    price 1.0072, one deviation 0.25%, +2.84 deviations from the slow average, fast against slow +0.36: buying base pays 1000, selling base pays 1000; ask 1.00821, bid 1.00620
+    price 1.0108, one deviation 0.25%, +4.23 deviations from the slow average, fast against slow +0.70: buying base pays 1000, selling base pays 1000; ask 1.01183, bid 1.00981
+    price 1.0144, one deviation 0.25%, +5.62 deviations from the slow average, fast against slow +1.13: buying base pays 1189, selling base pays 1000; ask 1.01564, bid 1.01342
+    price 1.0181, one deviation 0.25%, +6.98 deviations from the slow average, fast against slow +1.63: buying base pays 1681, selling base pays 1000; ask 1.01978, bid 1.01704
+    price 1.0217, one deviation 0.25%, +8.34 deviations from the slow average, fast against slow +2.21: buying base pays 2378, selling base pays 1000; ask 1.02413, bid 1.02067
+    price 1.0253, one deviation 0.25%, +9.68 deviations from the slow average, fast against slow +2.85: buying base pays 4000, selling base pays 1000; ask 1.02944, bid 1.02430
+    price 1.0290, one deviation 0.25%, +11.00 deviations from the slow average, fast against slow +3.54: buying base pays 6727, selling base pays 1000; ask 1.03593, bid 1.02793
+
+COVERS AT THE BASE FEE, setting A: bob's sale of 400,000 base crosses alice's level; her cover bought 80001 quote for 87909 base and paid a fee of 88 (0.1% of it: the base fee); bob's own trade paid 11872 in fees, of which 11477 surcharge.
+COVERS AT THE BASE FEE, setting B: bob's sale of 400,000 base crosses alice's level; her cover bought 80001 quote for 87909 base and paid a fee of 88 (0.1% of it: the base fee); bob's own trade paid 401 in fees, of which 0 surcharge.
