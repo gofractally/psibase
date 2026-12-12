@@ -1955,7 +1955,8 @@ namespace
          auto row = psio::from_pssz<AppliedTrx>(*value);
          auto expected = prefix;
          psio::to_key(std::tuple{row.expiration, row.id}, expected);
-         REQUIRE(expected == key);
+         // (Compared as a whole: the bytes of a key are not text to print.)
+         REQUIRE((expected == key));
          key.push_back(0);
       }
       return result;
