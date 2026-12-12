@@ -315,7 +315,7 @@ fn records(db: DbId) -> KvHandle {
 
 /// The first row of a record database at or after `block`.
 fn record_from(db: DbId, block: u32) -> Option<Vec<u8>> {
-    psibase::kv_greater_equal_bytes(&records(db), &block.to_be_bytes(), 0)
+    psibase::kv_first(&records(db), &block.to_be_bytes(), &[]).map(|(_, record)| record)
 }
 
 /// Every change of the producers this node has a record of from block
