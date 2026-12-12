@@ -286,7 +286,7 @@ span.trade-market {
     background: var(--c-pool);
 }
 .trade-row-4 {
-    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) 62px;
+    grid-template-columns: 50px minmax(0, 1.25fr) minmax(0, 0.9fr) 58px;
 }
 .trade-time {
     text-align: right;
