@@ -68,6 +68,8 @@ export interface DockHello {
     scheme?: DockScheme;
     /** What this dock carries to the supervisor's frame for a page beside calls (client-plugin.ts): `seal`. A dock from before says none. */
     carries?: string[];
+    /** Whether the dock is showing this page to the person as it answers (`dock.visible`, below). */
+    shown?: boolean;
 }
 
 /** (The name this had while the dock had one look; it is `Scheme` of preferences.ts.) */
@@ -179,6 +181,92 @@ const outsideOrigin = (href: string): string | undefined => {
 };
 
 /**
+ * SHOWN TO THE PERSON OR NOT: one question, asked in one place (`dock.visible`, `dock.onVisibility`, `dock.every`).
+ *
+ * WHY A PAGE CANNOT ANSWER IT ITSELF. The dock keeps the page of every app a person opened, each in its own frame,
+ * and draws only the one in front (the others are `display: none`). The browser's own word, `document.visibilityState`,
+ * is about the TAB: in a frame that is not drawn it still says "visible", and timers there run at full rate. So a
+ * page that paused itself by the document's word alone went on working behind another app (Mining hashed on).
+ * Only the dock knows which app is in front, and it says so: in its hello (`shown`), and in a `shown` message
+ * whenever that changes (another app comes to the front, this one comes back, the whole dock's tab is hidden or
+ * shown again).
+ *
+ * THE ANSWER: the page's own document is visible AND, in the dock, the dock has not said it is in the back. On a
+ * page of its own there is no dock, and the same question is the document's alone. Before the dock has said
+ * anything the document's word stands (the dock makes a frame for the app it is bringing to the front).
+ *
+ * Made with the document it listens to so that it is tested without a browser.
+ */
+export interface Visibility {
+    /** Whether the page is shown to the person now. */
+    visible(): boolean;
+    /** Tells `handler` of every change, with the new answer. Returns how to stop. */
+    on(handler: (visible: boolean) => void): () => void;
+    /** The dock's word: this page is in front and the dock's own tab is shown (true), or not (false). */
+    dockSaid(shown: boolean): void;
+}
+export const makeVisibility = (doc: { visibilityState: string; addEventListener(type: "visibilitychange", listener: () => void): void }): Visibility => {
+    let dockShown: boolean | undefined;
+    const handlers = new Set<(visible: boolean) => void>();
+    const now = () => doc.visibilityState === "visible" && dockShown !== false;
+    let last = now();
+    const changed = () => {
+        const next = now();
+        if (next === last) return;
+        last = next;
+        for (const handler of [...handlers]) {
+            try {
+                handler(next);
+            } catch (error) {
+                // One listener's fault is not the others'.
+                console.error(error);
+            }
+        }
+    };
+    doc.addEventListener("visibilitychange", changed);
+    return {
+        visible: now,
+        on: (handler) => (handlers.add(handler), () => void handlers.delete(handler)),
+        dockSaid: (shown) => {
+            dockShown = shown;
+            changed();
+        },
+    };
+};
+
+/**
+ * PERIODIC WORK THAT STOPS WHILE THE PAGE IS NOT SHOWN (`dock.every`): `work` runs every `ms` while the page is
+ * shown to the person; while it is not, nothing runs and no timer is kept; when the page is shown again `work` runs
+ * once at once (what was missed is caught up in one go) and the period starts again. Returns how to stop.
+ */
+export const everyWhileVisible = (
+    page: Pick<Visibility, "visible" | "on">,
+    ms: number,
+    work: () => void,
+    clock: { set(run: () => void, ms: number): unknown; clear(timer: unknown): void } = { set: (run, every) => setInterval(run, every), clear: (timer) => clearInterval(timer as ReturnType<typeof setInterval>) },
+): (() => void) => {
+    let timer: unknown;
+    const run = () => {
+        clock.clear(timer);
+        timer = clock.set(work, ms);
+    };
+    const pause = () => {
+        clock.clear(timer);
+        timer = undefined;
+    };
+    if (page.visible()) run();
+    const stop = page.on((visible) => {
+        if (!visible) return pause();
+        work();
+        run();
+    });
+    return () => {
+        stop();
+        pause();
+    };
+};
+
+/**
  * What this page knows of the dock. ONE for the page, on its window: the library and the account module each carry
  * a copy of this file, and both must see one answer and tell the dock once.
  */
@@ -191,12 +279,23 @@ interface Known {
     /** The pages of another network this page asked the dock for, by this page's own number for each. */
     windows: Map<number, Opened>;
     nextWindow: number;
+    /** Shown to the person or not (`makeVisibility`): made when first asked, by whichever copy of this file is asked. */
+    visibility?: Visibility;
 }
 const known = (): Known => {
     const held = window as Window & { __psibaseDock?: Known };
     return (held.__psibaseDock ??= { inDock: false, hello: null, lastHeight: 0, windows: new Map(), nextWindow: 1 });
 };
 const HELLO_WAIT_MS = 3000;
+const visibility = (): Visibility => (known().visibility ??= makeVisibility(document));
+/** For a page that is not in a browser (a test, a server's render): shown, and never told otherwise. */
+const NO_PAGE: Pick<Visibility, "visible" | "on"> = { visible: () => true, on: () => () => undefined };
+/** The page's answer, with the dock's part started (its `shown` word is heard from then on). */
+const shownOrNot = (): Pick<Visibility, "visible" | "on"> => {
+    if (typeof window === "undefined") return NO_PAGE;
+    void start();
+    return visibility();
+};
 
 const post = (message: object) => {
     try {
@@ -326,7 +425,7 @@ const start = (): Promise<DockHello | null> => {
         window.addEventListener("message", (event: MessageEvent) => {
             // The dock's window and the dock's origin, both as the browser reports them. Nothing else is heard.
             if (event.source !== window.parent || event.origin !== origin) return;
-            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
+            const said = event.data as { dock?: unknown; type?: unknown; account?: unknown; path?: unknown; supervisor?: unknown; scheme?: unknown; preferences?: unknown; carries?: unknown; shown?: unknown; id?: unknown; why?: unknown; data?: unknown } | null;
             if (!said || said.dock !== DOCK_PROTOCOL) return;
             // A page of another network this page asked for: the dock's word on what became of it, and its messages.
             if (typeof said.type === "string" && said.type.startsWith("window-") && typeof said.id === "number") {
@@ -350,9 +449,15 @@ const start = (): Promise<DockHello | null> => {
                 const chosen = said.preferences && typeof said.preferences === "object" ? readPreferences(said.preferences) : said.scheme === "dark" || said.scheme === "light" ? readPreferences({ appearance: said.scheme }) : undefined;
                 if (chosen) dockSaidPreferences(chosen);
                 const carries = Array.isArray(said.carries) ? said.carries.filter((a): a is string => typeof a === "string").slice(0, 16) : undefined;
-                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}) };
+                // WHETHER THE DOCK IS SHOWING THIS PAGE (a page loaded in the back is told so here, before it starts anything).
+                const shown = typeof said.shown === "boolean" ? said.shown : undefined;
+                if (shown !== undefined) visibility().dockSaid(shown);
+                const told: DockHello = { account, supervisor: said.supervisor === true, ...(chosen ? { preferences: chosen, scheme: preferences.scheme } : {}), ...(carries ? { carries } : {}), ...(shown !== undefined ? { shown } : {}) };
                 if (over) state.hello = told;
                 end(told);
+            } else if (said.type === "shown" && state.inDock && typeof said.shown === "boolean") {
+                // The dock brought another app to the front, or this one back, or its own tab was hidden or shown.
+                visibility().dockSaid(said.shown);
             } else if (said.type === "preferences" && state.inDock && said.preferences && typeof said.preferences === "object") {
                 // The person chose in the dock's Settings: this page takes it now (preferences.ts tells its listeners).
                 dockSaidPreferences(said.preferences);
@@ -459,6 +564,27 @@ export const dock = {
     /** Who the dock is signed in as, as it last said. */
     get account(): string | null {
         return typeof window === "undefined" ? null : (known().hello?.account ?? null);
+    },
+    /**
+     * WHETHER THIS PAGE IS SHOWN TO THE PERSON NOW. Ask this, never `document.visibilityState` or `document.hidden`:
+     * in the dock a page behind another app is not drawn and the document still says "visible" (see `Visibility`).
+     * On a page of its own it is the document's own answer. AN APP DOES NO PERIODIC WORK WHILE THIS IS FALSE
+     * (DOCK-APPS.md, "Shown or not").
+     */
+    visible(): boolean {
+        return shownOrNot().visible();
+    },
+    /** Tells `handler` whenever that changes: `false` to stop what repeats, `true` to read once and go on. Returns how to stop hearing. */
+    onVisibility(handler: (visible: boolean) => void): () => void {
+        return shownOrNot().on(handler);
+    },
+    /**
+     * `work` every `ms` WHILE THE PAGE IS SHOWN: nothing runs while it is not, and when it is shown again `work`
+     * runs once at once and the period starts again. In place of `setInterval` for anything a page repeats (a
+     * refresh, a clock it draws). Returns how to stop.
+     */
+    every(ms: number, work: () => void): () => void {
+        return everyWhileVisible(shownOrNot(), ms, work);
     },
     /** For a page that moves within itself: how it goes to a route the dock names (Back, a link from another app). */
     onRoute(handler: RouteHandler) {
