@@ -21,8 +21,35 @@ type Work = { id: number; header: Uint8Array; target: Uint8Array; time: number; 
 let wasm: Exports | undefined;
 let current: Work | undefined;
 let generation = 0;
-/** Nonces a run: adjusted towards runs of about 50 ms. */
+/**
+ * HOW LONG A BATCH IS, AND WHY IT MATTERS. A batch is one call into the
+ * module, and the browser does not end a terminated thread in the middle
+ * of one: it waits for the call to return (Chromium gives it 2 s before it
+ * forces it). So after the page's Stop this thread goes on hashing for
+ * the rest of the batch it is in, and the length of a batch is the bound
+ * on that. Batches are aimed at `BATCH_MS` of this thread's time and are
+ * never asked to be more than twice what the last measurement says that
+ * is: at most about 100 ms.
+ */
+const BATCH_MS = 50;
+/** Nonces a batch: adjusted towards batches of `BATCH_MS`. */
 let run = 20_000;
+
+/**
+ * The next batch's size, from what the last one tried and how long that
+ * took. FROM WHAT IT TRIED, not from what it was asked: a scan that finds
+ * a proof returns early, and reading its short time as the time of the
+ * whole batch made the next one many times too long (at a faucet's easy
+ * target, where most scans end with a proof, batches of over half a
+ * second). A scan that found a proof in under a millisecond is no
+ * measurement; and a batch never grows to more than twice the last.
+ */
+function nextRun(run: number, tried: number, took: number): number {
+    // (Too short to time: a whole batch that took under a millisecond is too small, and is doubled.)
+    if (took < 1) return Math.min(5_000_000, tried >= run ? run * 2 : run);
+    const aimed = Math.round((tried / took) * BATCH_MS);
+    return Math.max(1000, Math.min(5_000_000, run * 2, aimed));
+}
 
 const post = (message: unknown, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(message, transfer);
 
@@ -43,12 +70,14 @@ async function mine(mine: number) {
         const count = Math.min(run, 2 ** 32 - nonce);
         const found = wasm!.scan(nonce, count);
         const took = performance.now() - began;
+        let tried = count;
         if (found >= 0n) {
             const header = work.header.slice();
             const view = new DataView(header.buffer);
             view.setUint32(68, work.time >>> 0, true);
             view.setUint32(76, Number(found), true);
-            post({ kind: "hashes", id: work.id, count: Number(found) - nonce + 1 });
+            tried = Number(found) - nonce + 1;
+            post({ kind: "hashes", id: work.id, count: tried });
             post({ kind: "found", id: work.id, header }, [header.buffer]);
             nonce = Number(found) + 1;
         } else {
@@ -61,7 +90,7 @@ async function mine(mine: number) {
             load(work);
             nonce = 0;
         }
-        if (took > 0) run = Math.max(1000, Math.min(5_000_000, Math.round((run * 50) / took)));
+        run = nextRun(run, tried, took);
         // THE LEVEL OF EFFORT: the part of this thread's time spent hashing.
         // The rest is slept; and the thread always yields, so that a stop is heard.
         const idle = work.effort >= 1 ? 0 : took * (1 / Math.max(work.effort, 0.05) - 1);
