@@ -100,7 +100,7 @@ clean()
         "$work/previous-wrapper" "$work/previous-wrapper.log" \
         "$work/first.log" "$work/second.log" "$work/again.log" \
         "$work/nested-strict.log" "$work/nested-1.log" "$work/nested-2.log" \
-        "$work/nested-strict-2.log" \
+        "$work/nested-strict-2.log" "$work/other-strict.log" \
         "$work/failing-cargo" "$work/failing-cargo.log"
 }
 clean
@@ -298,6 +298,18 @@ if (unset PSIBASE_RUSTC_WRAPPER_STRICT; nested > "$work/nested-1.log" 2>&1) &&
     else
         expect "$work/nested-strict-2.log" "error.*NOT REPRODUCIBLE: .repro-inner." \
             "strict after not strict, nothing compiled: it fails, and the reason is shown"
+    fi
+    # The record is of repro-nested's build script. Another workspace built
+    # in the same target directory does not use it, and is not refused.
+    if "$cargo_psibase" --psitest "$psitest" \
+        --manifest-path "$first/rust/test_reproducible/service/Cargo.toml" \
+        --target-dir "$first_target" -p repro-dup build > "$work/other-strict.log" 2>&1 &&
+        ! grep -q "NOT REPRODUCIBLE" "$work/other-strict.log"; then
+        echo "strict: another workspace in that target directory is not refused for it"
+    else
+        cat "$work/other-strict.log"
+        echo "FAILED: a build that does not use repro-nested was told of its nested crate" >&2
+        status=1
     fi
 else
     cat "$work/nested-1.log" "$work/nested-2.log" 2>/dev/null || true
