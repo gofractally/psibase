@@ -9,6 +9,23 @@ never opened Chat has no row, so `send` aborts with "recipient has no chat key" 
 plugin says "<name> has no chat key yet" (`client-plugin/src/engine.rs:355`). The owner: "accounts have known
 encryption public keys per app, so we should be able to derive every account's mail encryption key."
 
+## 0. The owner's ruling (2026-12-12), which sections 2.1 and 2.2 now follow
+
+His words: "should we be using extended public keys with k1 curve to derive app encryption keys, which are
+independent of signing keys... the app should publish the root extended pub key for encryption, which should be a
+private derivation so their compromise doesn't hurt the root signing keys".
+
+1. NOT the on-chain `active` key as the root.
+2. A published ENCRYPTION ROOT that is an extended public key on secp256k1 (public key + chain code); per-app
+   public keys by public (non-hardened) child derivation from it, the app's name as the child selector.
+3. The root itself comes from the account's master secret by a HARDENED (private) derivation on a path separate
+   from every signing key, so losing the encryption root never yields a signing key.
+4. A child private key never leaves the vault (2.2). A separate root for message SIGNING, derived the same way.
+5. Who publishes ("the app should publish"): read as one root pair per account, published once by the platform;
+   being confirmed with the owner; 2.1 says what changes if it is per app.
+6. Not built in this run. Chat keeps its present stand-in (a random seed sealed by the vault, its own key rows)
+   until the vault operations exist; no shortcut that hands app code a derived key.
+
 ## 1. Findings: what the tree has
 
 ### 1.1 What an account publishes
@@ -69,34 +86,59 @@ and the third (the plugin holds `Identity`: `core/src/keys.rs:41-47`, `client-pl
 
 A general building block, beside the introducer. Nothing in it is Chat's.
 
-### 2.1 The scheme
+### 2.1 The scheme (as ruled by the owner, 2026-12-12; see section 0)
 
-Two ROOT key pairs per account on NIST P-256 (the curve of the vault's app suite and of Chat's suite 1), one that
-things are sealed to (`seal`), one that signs (`sign`):
+Two ROOTS per account, each an EXTENDED key on secp256k1 (a key and a 32-byte chain code, BIP32's form): one that
+things are sealed to (`enc`), one that signs messages (`sig`). No key is used for both ECDH and signatures.
 
 ```
-d_root(role) = scalar( K(P, kind, counter) )      kind 8 = seal root, 9 = sign root
-               K = derive.ts's: HMAC-SHA-256(P, u32le(1) | u8(kind) | chainId[32] | account u64le | counter u8)
-P_root(role) = d_root * G                         33 bytes compressed; PUBLISHED ONCE for the account
+THE ROOT (private, in the vault only; a HARDENED derivation on a path of its own, apart from every signing key
+of the account):
+  I            = HMAC-SHA-512( key = "psibase/key-root/v1", K(P, kind, counter) )      kind 8 = enc root, 9 = sig root
+                 K = derive.ts's: HMAC-SHA-256(P, u32le(1) | u8(kind) | chainId[32] | account u64le | counter u8)
+  d_root       = I[0..32] as a scalar (counter raised until it is a valid one);  c_root = I[32..64]
+  XPUB_root    = ( P_root = d_root*G  (33 bytes compressed),  c_root (32 bytes) )      PUBLISHED ONCE (2.3, 2.6)
 
-t      = scalar( SHA-256("psibase/app-key/v1" | 0 | u8(role) | chainId[32] | account u64le | app u64le | P_root[33] | counter u8) )
-P_app  = P_root + t*G                             ANYBODY, from the chain's row and the app's name
-d_app  = (d_root + t) mod n                       THE VAULT ALONE
+AN APP'S KEY (public derivation, BIP32 CKDpub, non-hardened; ANYBODY, from the published root and the app's name):
+  the app's account number is 64 bits and a BIP32 child index is 31, so the selector is a PATH OF THREE
+  non-hardened steps, the number's bits from the top:   i1 = bits 63..42 (22 bits), i2 = bits 41..21, i3 = bits 20..0
+  one step:    I = HMAC-SHA-512( key = c_parent, serP(P_parent) | ser32(i) );  P_child = P_parent + I[0..32]*G;  c_child = I[32..64]
+  P_app        = CKDpub(CKDpub(CKDpub(XPUB_root, i1), i2), i3).P
+  d_app        = the same three steps on the private side (d_child = d_parent + I[0..32] mod n)     THE VAULT ALONE
 ```
 
-- **From P, not V.** P is the secret that is the same on every device with the passkey (V is not, in a vault from
-  before 2026-12-10). Same rule as the settings key (`session.ts:213-233`): where P is not in the vault yet, the
-  operations answer `locked` with `passkey: true` and nothing is made from a V that is not P.
-- **Kinds 8 and 9 of `K`** are free (1-4, 6, 7 are used, 5 is reserved: `derive.ts:10-30`). They hang directly off
-  P, not off an app's secret: a root is the account's.
-- **The tweak commits to the root's public key, the account, the app, the network and the role.** Binding the
-  account means an account that copies another's root onto its own row gets other app keys and can open nothing,
-  so `set` needs no proof of possession.
-- Implemented and tested: `Vault/ui/src/app-root.ts` (`rootSecret`, `appPublic`, `appSecret`, `appTweak`,
-  `rootFromAppSecret`). Vectors in the test, five of them reproduced without the module (Node HMAC/SHA-256,
-  OpenSSL points).
+- **Not the account's on-chain `active` key as the root** (alternative A0 is out): a lost encryption root must
+  never yield a signing key, so the roots come from P by a hash step of their own (kinds 8 and 9; the account's
+  owner and active keys come from the passkey root by other steps: `passkey/account-keys.ts:67-109`). Nothing can
+  be computed from an encryption root, public or private, toward the account's signing keys, or the other way.
+- **From P, not V.** P is the secret that is the same on every device with the passkey. Where P is not in the
+  vault yet, the operations answer `locked` with `passkey: true`.
+- **Which app.** The three path steps are a fixed, stated encoding of the app's account number, so any client
+  computes the same key for `(account, app)`; nothing is registered per app.
+- **ONE LINE TO CHANGE, awaiting the owner:** "the app should publish the root extended pub key" is read here as
+  ONE pair of roots per ACCOUNT, published once by the platform (dock/vault), every app deriving from it. If he
+  means each APP publishes a root of its own for the account, then: the root row is keyed `(account, app)`, the
+  root is `K(K(P, 4, app), kind, counter)` (under the app's own hardened secret), the three-step path is dropped
+  (the row's key IS the app's key), and an account that never opened the app has no key there (the sender's
+  message is held, as in section 3). Everything else in this document stands.
+- The secp256k1 curve is the vault's `bip39-bip32-k1-v1` suite's (`derive.ts:222-290`, `@scure/bip32`), so the
+  derivation code exists in the vault; Chat's suite 1 (P-256 today) becomes secp256k1 when this is built (Rust:
+  `k256`, to be checked against the offline registry).
+- `Vault/ui/src/app-root.ts` (committed 49e517705) implements the EARLIER additive tweak on P-256. It is not
+  wired in; it is replaced by the BIP32 form above when this is built, and its "WHAT IT COSTS" test carries over
+  unchanged in meaning (below).
 
 ### 2.2 Security argument
+
+**Read with the ruling of section 0:** the text below was written for an additive tweak on P-256. BIP32 public
+derivation is the same construction with a keyed hash (the chain code), and the same argument and the same cost
+hold: THE EXTENDED PUBLIC KEY PLUS ANY ONE CHILD PRIVATE KEY GIVES THE PARENT PRIVATE KEY, and so every app's key.
+Therefore a child private key NEVER leaves the vault: an app gets operations (open this content key; derive this
+shared secret through a KDF; sign this digest), never a scalar. This settles former open question 4: NO grant
+carries an app's scalars. What follows from that and is still open: in a browser that keeps the vault's storage
+apart under each app's pages, the vault's frame there holds no root and cannot do the operation by itself, so the
+operation is carried to a place that can (the vault's frame under the dock, which the dock's own grant serves, or
+a visit to the vault) - a design point for the build, listed in section 7.
 
 Publishing `P_root` is publishing a public key: recovering `d_root` from it is the discrete logarithm on P-256.
 `t` is a hash of public values, so `d_app = d_root + t` is exactly as hard to find as `d_root` (each determines
@@ -344,6 +386,12 @@ and the half-built middle here is dangerous in a specific way (2.2 (i)). So: the
 is useful either way and touches nobody's files.
 
 ## 7. Open questions for the owner
+
+ANSWERED 2026-12-12 (section 0): question 1 (new roots, as extended keys on secp256k1; not the active key) and
+question 4 (no grant carries scalars). NEW from the ruling: where the private operation runs in a browser that
+partitions the vault's storage (2.2); and whether "the app should publish" means per account or per app (2.1).
+The remaining questions below stand as written.
+
 
 1. **A new root, or the `active` key as the root (A0)?** The design says a new root (blast radius, rotation,
    key separation). A0 makes every existing auth-sig account addressable today with no publication.
