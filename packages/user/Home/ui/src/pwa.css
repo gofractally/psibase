@@ -21,9 +21,10 @@ body[data-width="narrow"] #up { display: none; }
 #pwa-improve .dim { font-size: 20px; line-height: 1; }
 
 /* THE SHEET "Improve your experience": the dock's own, over everything, and IT DROPS FROM UNDER THE BAR as all the
-   bar opens does (the bar stays in sight above it; nothing is pressed there while the sheet is open, the browser sees
-   to that for a dialog). The dialog is the whole window, cut off at the bar; its ground dims the page. */
-#improve { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: var(--top) 0 0; border: 0; background: rgba(0, 0, 0, .5); color: var(--text); overflow: hidden; clip-path: inset(var(--top) 0 0 0); }
+   bar opens does. The bar stays in sight above it: the dialog is the whole window (a press on the bar is a press
+   beside the sheet, and closes it), its ground dims the page from the bar down, and the room the sheet is in begins
+   under the bar, so the sheet comes into sight from there. */
+#improve { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: var(--top) 0 0; border: 0; background: linear-gradient(transparent 0 var(--top), rgba(0, 0, 0, .5) var(--top)); color: var(--text); overflow: hidden; }
 #improve:not([open]) { display: none; }
 #improve::backdrop { background: none; }
 .up-room { height: 100%; overflow: auto; overscroll-behavior: contain; padding: 8px calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px)); }

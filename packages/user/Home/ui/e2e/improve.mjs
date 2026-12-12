@@ -603,6 +603,18 @@ try {
     // ----------------------------------------------------------------- what is gone
     await become({ width: 1280 });
     {
+        // (The bar stays in sight over the sheet. A press on it is a press beside the sheet: it closes the sheet and does nothing else.)
+        await openSheet();
+        const net = await page.evaluate(() => {
+            const r = document.getElementById("net").getBoundingClientRect();
+            return [r.left + r.width / 2, r.top + r.height / 2];
+        });
+        await page.mouse.click(net[0], net[1]);
+        await sleep(300);
+        const after = await page.evaluate(() => ({ sheet: window.__home_pwa.sheet, panel: document.body.dataset.panel ?? null }));
+        hold(!after.sheet && after.panel === null, "a press on the bar while the sheet is open closes the sheet, and opens nothing", after);
+    }
+    {
         const gone = await page.evaluate(() => ({
             card: !!document.getElementById("pwa-card"),
             level: !!document.getElementById("pwa-level"),

@@ -13,7 +13,7 @@
 .x .x-done .x-head { margin: 0; }
 
 /* THE STAGE: three scenes in one place, the one that is on shown. */
-.x-stage { position: relative; margin: 0 auto; width: 240px; height: 150px; max-width: 100%; }
+.x-stage { position: relative; margin: 0 auto; width: 224px; height: 140px; max-width: 100%; }
 .x-stage[data-frame="phone"] { width: 150px; height: 270px; }
 .x-scene { position: absolute; inset: 0; opacity: 0; transition: opacity .35s; }
 .x-stage[data-at="0"] .x-scene:nth-child(1), .x-stage[data-at="1"] .x-scene:nth-child(2), .x-stage[data-at="2"] .x-scene:nth-child(3) { opacity: 1; }
@@ -29,7 +29,8 @@
 /* THE DRAWN DEVICES. Fixed sizes, so that a ring is where its entry is at any width of the page. */
 .x-phone, .x-desk { position: relative; overflow: hidden; background: var(--x-page); font-size: 9px; line-height: 1.3; color: var(--x-ink); font-weight: 400; }
 .x-phone { width: 150px; height: 270px; border-radius: 22px; border: 3px solid var(--x-chrome); }
-.x-desk { width: 240px; height: 150px; border-radius: 8px; border: 2px solid var(--x-chrome); }
+/* (224 wide: the narrowest place an example stands is the account's panel with a scroll bar in it, 235.) */
+.x-desk { width: 224px; height: 140px; border-radius: 8px; border: 2px solid var(--x-chrome); }
 .x-bar { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 5px; padding: 0 6px; background: var(--x-chrome); white-space: nowrap; }
 .x-top { top: 0; height: 20px; }
 .x-bottom { bottom: 0; height: 30px; justify-content: space-around; font-size: 13px; }
