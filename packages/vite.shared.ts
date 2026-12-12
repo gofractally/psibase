@@ -227,12 +227,29 @@ export const warmList = (options?: WarmListOptions): Plugin => ({
     },
 });
 
+// The page being built (vite runs in the page's directory), when it is
+// not under packages/: its tsconfig files are looked for there.
+const pageOutsideServicesDir = () => {
+    const pageDir = process.cwd();
+    const outside = path.relative(servicesDir, pageDir).startsWith("..");
+    return outside ? [tsconfigPaths({ root: pageDir })] : [];
+};
+
 export const getSharedUIPlugins = (
     uiFramework: "react" | "svelte" = "react",
 ) => {
     return [
         uiFramework === "react" ? react() : undefined,
-        tsconfigPaths(),
+        // Without a root the plugin looks for tsconfig files from the
+        // yarn project's root down, which is the repository's: every
+        // build directory, and the package templates, whose tsconfig.json
+        // is a template and not JSON. The tsconfig files of the pages
+        // under packages/ and of the library they share are all under
+        // this directory.
+        tsconfigPaths({ root: servicesDir }),
+        // A page outside packages/ (apps/btc-wallet/site) states its
+        // paths in its own tsconfig files, under its own directory.
+        ...pageOutsideServicesDir(),
         tailwindcss(),
     ];
 };

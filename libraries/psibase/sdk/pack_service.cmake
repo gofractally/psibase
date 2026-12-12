@@ -446,52 +446,150 @@ endfunction()
 #                             built/managed by cargo-psibase, as opposed to packages built entirely using CMake.
 # OUTPUT <filename>         - [Required] The package file. Must be identical to 'package.metadata.psibase.package-name' in project's Cargo.toml
 # PATH <filepath>           - [Required] The path to the package (e.g. `packages/user/Branding`).
-# TARGET_DIR <filepath>     - [Optional] Cargo target directory for build artifacts (e.g. `${CMAKE_CURRENT_SOURCE_DIR}/packages/user/target`).
-#                             If provided, passed to cargo-psibase via --target-dir for workspace sharing.
-#                             If not provided, the package will use its own target directory (backward compatible).
-# DEPENDS <targets>...      - Targets that this target depends on
+# TARGET_DIR <filepath>     - [Required] Cargo target directory for build artifacts, passed to cargo-psibase via
+#                             --target-dir. Packages of one workspace share one.
+# DEPENDS <targets>...      - Targets and files that this target depends on
+#
+# `cargo-psibase package` runs only when something the package is made from
+# has changed. What that is:
+#
+# - every file of every crate the package is built from: its root crate,
+#   the crates its metadata names (services, servers, plugins) and
+#   everything they depend on by path, in this workspace and others
+#   (cargo-package-inputs.mjs follows them). Build outputs, installed
+#   node modules and pages (`ui`: a page reaches a package as data, below)
+#   are left out;
+# - the workspace manifests and lockfiles of those crates (a dependency
+#   from a registry changes only with the lockfile);
+# - WIT a component crate names outside its own directory;
+# - cargo-psibase itself and psitest, which writes the schemas;
+# - what DEPENDS names;
+# - what the run reads that cannot be listed before it: what rustc read
+#   and the content of the package's data directories
+#   (cargo-psibase-package.cmake writes both for ninja after each run).
+#
+# A crate's manifest is also an input of the configure step: it decides
+# which crates the lists above are made from.
 function(cargo_psibase_package)
-    cmake_parse_arguments(ARG "" "PATH;OUTPUT;TARGET_DIR;DEPENDS" "" ${ARGN})
+    cmake_parse_arguments(ARG "" "PATH;OUTPUT;TARGET_DIR" "DEPENDS" ${ARGN})
 
-    if(NOT ARG_PATH OR NOT ARG_OUTPUT)
-        message(FATAL_ERROR "Both PATH and OUTPUT must be specified for cargo_psibase_package")
+    if(NOT ARG_PATH OR NOT ARG_OUTPUT OR NOT ARG_TARGET_DIR)
+        message(FATAL_ERROR "PATH, OUTPUT and TARGET_DIR must be specified for cargo_psibase_package")
     endif()
 
     # Set variables
     get_filename_component(PACKAGE_NAME ${ARG_OUTPUT} NAME)
     get_filename_component(TARGET_NAME ${ARG_OUTPUT} NAME_WE)
-    
-    # Determine package output location and build command based on whether TARGET_DIR is provided
-    if(ARG_TARGET_DIR)
-        set(PACKAGE_OUTPUT ${ARG_TARGET_DIR}/wasm32-wasip1/release/packages/${PACKAGE_NAME})
-        set(BUILD_CMD ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase package
-            --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/Cargo.toml
-            --target-dir ${ARG_TARGET_DIR})
-    else()
-        set(PACKAGE_OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/target/wasm32-wasip1/release/packages/${PACKAGE_NAME})
-        set(BUILD_CMD ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase package
-            --manifest-path ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/Cargo.toml)
-    endif()
+    set(PACKAGE_OUTPUT ${ARG_TARGET_DIR}/wasm32-wasip1/release/packages/${PACKAGE_NAME})
+    set(manifest ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}/Cargo.toml)
+    set(cargo-psibase ${CMAKE_CURRENT_BINARY_DIR}/rust/release/cargo-psibase)
+    set(work-dir ${CMAKE_CURRENT_BINARY_DIR}/cargo-packages)
+    set(stamp ${work-dir}/${TARGET_NAME}.stamp)
 
-    # Build the package if needed
-    ExternalProject_Add(${TARGET_NAME}_ext
-        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/${ARG_PATH}
-        BUILD_BYPRODUCTS ${PACKAGE_OUTPUT}
-        CONFIGURE_COMMAND ""
-        BUILD_COMMAND ${BUILD_CMD}
-        INSTALL_COMMAND ""
-        BUILD_ALWAYS 1
-        DEPENDS ${ARG_DEPENDS} cargo-psibase psitest
+    # `cargo metadata` of a workspace is asked for once in a configure run:
+    # the files of the workspaces already read are handed to the next call.
+    find_program(PSIBASE_NODE node REQUIRED)
+    get_property(metadata-files GLOBAL PROPERTY PSIBASE_CARGO_METADATA_FILES)
+    execute_process(
+        COMMAND ${PSIBASE_NODE} ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cargo-package-inputs.mjs
+            ${manifest} ${work-dir}/metadata ${metadata-files}
+        OUTPUT_VARIABLE listed
+        COMMAND_ERROR_IS_FATAL ANY
     )
+    set(inputs)
+    set(crates)
+    set(data)
+    string(REPLACE "\n" ";" listed "${listed}")
+    foreach(line IN LISTS listed)
+        if(NOT line MATCHES "^([a-z]+)\t(.+)$")
+            continue()
+        endif()
+        set(kind ${CMAKE_MATCH_1})
+        set(value ${CMAKE_MATCH_2})
+        if(kind STREQUAL "crate")
+            _psibase_crate_files(${value} files)
+            list(APPEND inputs ${files})
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${value}/Cargo.toml)
+        elseif(kind STREQUAL "name")
+            list(APPEND crates ${value})
+        elseif(kind STREQUAL "input")
+            list(APPEND inputs ${value})
+        elseif(kind STREQUAL "wit")
+            if(IS_DIRECTORY ${value})
+                file(GLOB_RECURSE files CONFIGURE_DEPENDS LIST_DIRECTORIES false ${value}/*)
+                list(APPEND inputs ${files})
+            else()
+                list(APPEND inputs ${value})
+            endif()
+        elseif(kind STREQUAL "data")
+            list(APPEND data ${value})
+        elseif(kind STREQUAL "metadata")
+            set_property(GLOBAL APPEND PROPERTY PSIBASE_CARGO_METADATA_FILES ${value})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES inputs)
 
+    file(RELATIVE_PATH depfile-target ${CMAKE_CURRENT_BINARY_DIR} ${stamp})
+    file(CONFIGURE OUTPUT ${stamp}.params.cmake @ONLY CONTENT
+"set(CARGO_PSIBASE [[${cargo-psibase}]])
+set(MANIFEST [[${manifest}]])
+set(TARGET_DIR [[${ARG_TARGET_DIR}]])
+set(PACKAGE [[${PACKAGE_OUTPUT}]])
+set(OUTPUT [[${ARG_OUTPUT}]])
+set(STAMP [[${stamp}]])
+set(DEPFILE [[${stamp}.d]])
+set(DEPFILE_TARGET [[${depfile-target}]])
+set(CRATES [[${crates}]])
+set(DATA [[${data}]])
+")
+
+    # Build the package if needed. The step also copies it from the target
+    # directory to OUTPUT (see cargo-psibase-package.cmake for why there).
+    get_filename_component(output-dir ${ARG_OUTPUT} DIRECTORY)
+    file(MAKE_DIRECTORY ${output-dir})
     add_custom_command(
-        OUTPUT ${ARG_OUTPUT}
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${PACKAGE_OUTPUT} ${ARG_OUTPUT}
-        DEPENDS ${PACKAGE_OUTPUT}
-        DEPENDS ${TARGET_NAME}_ext
+        OUTPUT ${stamp}
+        BYPRODUCTS ${ARG_OUTPUT}
+        COMMAND ${CMAKE_COMMAND} -DPARAMS=${stamp}.params.cmake -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cargo-psibase-package.cmake
+        DEPFILE ${stamp}.d
+        DEPENDS
+            ${inputs}
+            ${stamp}.params.cmake
+            ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/cargo-psibase-package.cmake
+            ${cargo-psibase} cargo-psibase psitest
+            ${ARG_DEPENDS}
+        COMMENT "Packaging ${PACKAGE_NAME} with cargo-psibase"
         VERBATIM
     )
-    add_custom_target(${TARGET_NAME} ALL DEPENDS ${ARG_OUTPUT} cargo-psibase)
+    add_custom_target(${TARGET_NAME}_ext DEPENDS ${stamp})
+    add_custom_target(${TARGET_NAME} ALL DEPENDS ${stamp} cargo-psibase)
+endfunction()
+
+# The files under DIR that a build of the crate there can read: everything
+# but build outputs (target, dist), installed node modules, the page
+# builds' cache and pages (ui). Each directory is listed once in a
+# configure run, and ninja checks the lists again before each build
+# (CONFIGURE_DEPENDS), so a file added or removed is seen. A directory
+# that is left out is not listed at all: what a page build writes there
+# must not start a configure.
+function(_psibase_crate_files DIR OUT)
+    string(MD5 key "${DIR}")
+    get_property(listed GLOBAL PROPERTY PSIBASE_CRATE_FILES_${key} SET)
+    if(NOT listed)
+        set(files)
+        file(GLOB entries CONFIGURE_DEPENDS LIST_DIRECTORIES true RELATIVE ${DIR} ${DIR}/*)
+        foreach(entry IN LISTS entries)
+            if(NOT IS_DIRECTORY ${DIR}/${entry})
+                list(APPEND files ${DIR}/${entry})
+            elseif(NOT entry MATCHES "^(target|dist|node_modules|\\.vite-cache|ui)$")
+                _psibase_crate_files(${DIR}/${entry} below)
+                list(APPEND files ${below})
+            endif()
+        endforeach()
+        set_property(GLOBAL PROPERTY PSIBASE_CRATE_FILES_${key} "${files}")
+    endif()
+    get_property(files GLOBAL PROPERTY PSIBASE_CRATE_FILES_${key})
+    set(${OUT} ${files} PARENT_SCOPE)
 endfunction()
 
 function(psibase_schema target)

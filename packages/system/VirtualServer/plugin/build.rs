@@ -16,5 +16,11 @@ fn main() {
         .join("service")
         .join("schema.gql");
 
-    fs::write(&schema_path, schema.sdl()).expect("Failed to write schema.gql");
+    // The file is beside the sources, where every build directory of this
+    // tree shares it and where it is an input of the package: it is written
+    // only when what it holds would change.
+    let sdl = schema.sdl();
+    if fs::read_to_string(&schema_path).ok().as_deref() != Some(sdl.as_str()) {
+        fs::write(&schema_path, sdl).expect("Failed to write schema.gql");
+    }
 }
