@@ -39,6 +39,13 @@
 //! cargo-psibase writes the table (`write_package_table`); the wrapper
 //! finds the crate it is compiling in it by `CARGO_MANIFEST_DIR`.
 //!
+//! A crate of the service target that CANNOT be given a value (it is not
+//! in the table, cargo did not say what it is, a crate it is built
+//! against has no value) keeps cargo's, and the build is then not
+//! reproducible. That is never silent: the wrapper says so on every such
+//! call, and with `STRICT` set (the reproducibility test sets it) the call
+//! fails.
+//!
 //! What is left alone:
 //! - Every compiler call that is not for the service target: host tools,
 //!   build scripts and proc-macros have no `--target` (cargo gives it only
@@ -76,6 +83,10 @@ pub const NEXT_WRAPPER: &str = "PSIBASE_RUSTC_WRAPPER_NEXT";
 /// The directory of the crate cargo-psibase generates around a service
 /// (`write_service_crate`): a temporary directory, another one each time.
 pub const GENERATED_CRATE: &str = "PSIBASE_RUSTC_WRAPPER_GENERATED_CRATE";
+
+/// Set (to anything): a crate of the service target that cannot be given
+/// a value fails to compile instead of being compiled with cargo's.
+pub const STRICT: &str = "PSIBASE_RUSTC_WRAPPER_STRICT";
 
 /// The target of the builds whose compiler calls are rewritten.
 pub const SERVICE_TARGET: &str = "wasm32-wasip1";
@@ -245,42 +256,32 @@ fn strip_cargo_hash(stem: &str) -> &str {
 }
 
 /// How a crate named by `--extern` enters the key of the crate built
-/// against it, as a value that does not hold the tree's path:
-/// - the value this wrapper gave it, if it left one beside the file;
-/// - else, for a library (`.rlib`, `.rmeta`: a crate of the same target
-///   that this wrapper did not see compiled, which is the library a
-///   service is made from when the generated crate is built against the
-///   copy cargo leaves at the top of the target directory), the file's
-///   name. Cargo leaves the hash out of the name of a crate that
-///   is also built as a dynamic library; where it then keeps each build in
-///   a directory of its own, named by the same hash
-///   (`build/<package>/<hash>/out`), the hash is taken from there;
-/// - else (a proc-macro: a dynamic library built for the host, which the
-///   wrapper does not touch) the file's name without cargo's hash, which
-///   for a host crate inside the tree depends on the tree's path.
-fn extern_identity(file: &Path) -> String {
+/// against it:
+/// - the value this wrapper gave it, which it left beside the file;
+/// - for a proc-macro (a dynamic library built for the host, which the
+///   wrapper does not touch): the file's name without cargo's hash;
+/// - for the library a service is made from, when the generated crate is
+///   built against it (the copy cargo leaves at the top of the target
+///   directory, with no value beside it): the file's name;
+/// - any other library without a value was not compiled through this
+///   wrapper, and is an error: its own value is cargo's, and nothing that
+///   does not depend on the directory or the host can be said of it.
+fn extern_identity(file: &Path, for_generated_crate: bool) -> Result<String, String> {
     if let Ok(value) = std::fs::read_to_string(file.with_extension(SIDECAR_EXTENSION)) {
-        return format!("metadata:{}", value.trim());
+        return Ok(format!("metadata:{}", value.trim()));
     }
     let stem = file.file_stem().and_then(OsStr::to_str).unwrap_or_default();
     match file.extension().and_then(OsStr::to_str) {
-        Some("rlib" | "rmeta") => match unit_directory_hash(file) {
-            Some(hash) if strip_cargo_hash(stem) == stem => format!("file:{stem}-{hash}"),
-            _ => format!("file:{stem}"),
-        },
-        _ => format!("name:{}", strip_cargo_hash(stem)),
+        Some("rlib" | "rmeta") if !for_generated_crate => Err(format!(
+            "{} was not compiled through this wrapper (no {} beside it)",
+            file.display(),
+            file.with_extension(SIDECAR_EXTENSION)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        )),
+        _ => Ok(format!("name:{}", strip_cargo_hash(stem))),
     }
-}
-
-/// The hash in `<hash>/out/<file>`: the directory cargo keeps one build of
-/// a crate in, where it keeps each in its own.
-fn unit_directory_hash(file: &Path) -> Option<&str> {
-    let out = file.parent()?;
-    if out.file_name()? != "out" {
-        return None;
-    }
-    let hash = out.parent()?.file_name()?.to_str()?;
-    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }
 
 /// `-C` options that take no part in the key: the two this wrapper is
@@ -360,9 +361,13 @@ pub fn metadata_key(inputs: &KeyInputs) -> String {
 /// What `rewrite` decided for one compiler call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rewrite {
-    /// Not a crate of a service build: nothing changes.
+    /// Not a crate of a service build (compiled for the host, or one of
+    /// cargo's probes): nothing changes.
     Unchanged,
-    /// `args[index]` becomes `metadata=<value>`; `sidecar`, if the call
+    /// A crate of a service build that cannot be given a value, and why.
+    Failed(String),
+    /// `args[index]` becomes `metadata=<value>` (after `-C` if the
+    /// argument began with it); `sidecar`, if the call
     /// names an output directory, is where the value is left for the
     /// crates built against this one.
     Metadata {
@@ -390,23 +395,19 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
     else {
         return Rewrite::Unchanged;
     };
-    // The replaced argument must be the value alone (`-C metadata=..`, as
-    // cargo writes it), not `-Cmetadata=..`.
-    if !args[index]
-        .to_str()
-        .is_some_and(|arg| arg.starts_with("metadata="))
-    {
-        return Rewrite::Unchanged;
-    }
+    // From here on the call is for a crate of a service build: every way
+    // out without a value is a failure, and is said.
     let (Some(manifest_dir), Some(package_name), Some(package_version)) = (
         &crate_env.manifest_dir,
         &crate_env.package_name,
         &crate_env.package_version,
     ) else {
-        return Rewrite::Unchanged;
+        return Rewrite::Failed(
+            "CARGO_MANIFEST_DIR, CARGO_PKG_NAME or CARGO_PKG_VERSION is not set".to_string(),
+        );
     };
     let Some(&(_, crate_name)) = option_values(args, "--crate-name").first() else {
-        return Rewrite::Unchanged;
+        return Rewrite::Failed("the compiler call has no --crate-name".to_string());
     };
 
     let in_generated_crate = crate_env.generated_crate.as_ref().is_some_and(|generated| {
@@ -418,26 +419,34 @@ pub fn rewrite(args: &[OsString], crate_env: &CrateEnv) -> Rewrite {
     let identity = if in_generated_crate {
         GENERATED_CRATE_IDENTITY.to_string()
     } else {
-        match crate_env
-            .packages
-            .as_ref()
-            .and_then(|table| identity_in_table(table, manifest_dir))
-        {
+        let Some(table) = &crate_env.packages else {
+            return Rewrite::Failed(format!("{PACKAGES} is not set: no table of packages"));
+        };
+        match identity_in_table(table, manifest_dir) {
             Some(identity) => identity,
-            None => return Rewrite::Unchanged,
+            None => {
+                return Rewrite::Failed(format!(
+                    "the package in {} is not in the table of packages {}",
+                    manifest_dir.display(),
+                    table.display()
+                ))
+            }
         }
     };
 
     let out_dir = option_values(args, "--out-dir")
         .first()
         .map(|(_, dir)| PathBuf::from(dir));
-    let externs = option_values(args, "--extern")
-        .into_iter()
-        .map(|(_, value)| match value.split_once('=') {
-            Some((name, file)) => format!("{name}={}", extern_identity(Path::new(file))),
+    let mut externs = Vec::new();
+    for (_, value) in option_values(args, "--extern") {
+        externs.push(match value.split_once('=') {
+            Some((name, file)) => match extern_identity(Path::new(file), in_generated_crate) {
+                Ok(identity) => format!("{name}={identity}"),
+                Err(why) => return Rewrite::Failed(why),
+            },
             None => value.to_string(),
-        })
-        .collect();
+        });
+    }
     let values = |name: &str| -> Vec<String> {
         option_values(args, name)
             .into_iter()
@@ -501,26 +510,97 @@ fn write_sidecar(path: &Path, value: &str) -> std::io::Result<()> {
     std::fs::rename(&partial, path)
 }
 
-/// The command a wrapper call ends in: the compiler with the rewritten
-/// arguments, started through the next wrapper if there is one.
-/// `args[0]` is the compiler.
+/// The arguments with every `@file` replaced by the arguments in the
+/// file, one on each line (rustc's rule; cargo passes its arguments this
+/// way when the command line is too long for the system), and whether
+/// there was one. `None` if a file cannot be read.
+fn expand_argfiles(args: &[OsString]) -> Option<(Vec<OsString>, bool)> {
+    let mut expanded = Vec::new();
+    let mut any = false;
+    for arg in args {
+        match arg.to_str().and_then(|arg| arg.strip_prefix('@')) {
+            Some(file) => {
+                let text = std::fs::read_to_string(file).ok()?;
+                expanded.extend(text.lines().map(OsString::from));
+                any = true;
+            }
+            None => expanded.push(arg.clone()),
+        }
+    }
+    Some((expanded, any))
+}
+
+/// What a wrapper call ends in.
+pub struct Wrapped {
+    /// The compiler with the rewritten arguments, started through the next
+    /// wrapper if there is one.
+    pub command: Command,
+    /// The file the arguments are in, if the call came with one: it must
+    /// outlive the command.
+    pub argfile: Option<tempfile::NamedTempFile>,
+    /// Said when the crate could not be given a value.
+    pub warning: Option<String>,
+}
+
+/// Prepares one wrapper call. `args[0]` is the compiler. With `strict`, a
+/// crate of the service target that cannot be given a value is an error.
 pub fn wrapped_command(
     args: &[OsString],
     crate_env: &CrateEnv,
     next_wrapper: Option<&OsStr>,
-) -> std::io::Result<Command> {
-    let (rustc, rustc_args) = args.split_first().expect("a compiler to run");
-    let mut rustc_args = rustc_args.to_vec();
-    if let Rewrite::Metadata {
-        index,
-        value,
-        sidecar,
-    } = rewrite(&rustc_args, crate_env)
-    {
-        if let Some(sidecar) = sidecar {
-            write_sidecar(&sidecar, &value)?;
+    strict: bool,
+) -> std::io::Result<Wrapped> {
+    let (rustc, given_args) = args.split_first().expect("a compiler to run");
+    let mut warning = None;
+    let mut rustc_args = given_args.to_vec();
+    let mut argfile = None;
+    let outcome = match expand_argfiles(given_args) {
+        Some((expanded, from_file)) => {
+            let outcome = rewrite(&expanded, crate_env);
+            if from_file && matches!(outcome, Rewrite::Metadata { .. }) {
+                argfile = Some(tempfile::Builder::new().prefix("cargo-psibase-argfile.").tempfile()?);
+            }
+            rustc_args = expanded;
+            outcome
         }
-        rustc_args[index] = format!("metadata={value}").into();
+        None => Rewrite::Failed("an @file of arguments cannot be read".to_string()),
+    };
+    match outcome {
+        Rewrite::Unchanged => rustc_args = given_args.to_vec(),
+        Rewrite::Metadata {
+            index,
+            value,
+            sidecar,
+        } => {
+            if let Some(sidecar) = sidecar {
+                write_sidecar(&sidecar, &value)?;
+            }
+            let joined = rustc_args[index].to_str().is_some_and(|arg| arg.starts_with("-C"));
+            rustc_args[index] = format!("{}metadata={value}", if joined { "-C" } else { "" }).into();
+            if let Some(file) = &argfile {
+                // (what came from a file was text, one argument on a line)
+                let lines: Vec<String> = rustc_args
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                std::fs::write(file.path(), lines.join("\n"))?;
+                let mut at = OsString::from("@");
+                at.push(file.path());
+                rustc_args = vec![at];
+            }
+        }
+        Rewrite::Failed(why) => {
+            let message = format!(
+                "cargo-psibase: NOT REPRODUCIBLE: `{}` is compiled with cargo's own \
+                 `-C metadata`, which depends on the directory and the host: {why}",
+                crate_env.package_name.as_deref().unwrap_or("a crate")
+            );
+            if strict {
+                return Err(std::io::Error::other(message));
+            }
+            warning = Some(message);
+            rustc_args = given_args.to_vec();
+        }
     }
     let mut command = match next_wrapper {
         Some(next) if !next.is_empty() => {
@@ -534,36 +614,52 @@ pub fn wrapped_command(
     for variable in [WRAPPER_MODE, PACKAGES, NEXT_WRAPPER, GENERATED_CRATE] {
         command.env_remove(variable);
     }
-    Ok(command)
+    Ok(Wrapped {
+        command,
+        argfile,
+        warning,
+    })
 }
 
 /// The wrapper: `args` are this process's arguments after its own name
 /// (the compiler, then the compiler's arguments). Does not return.
 pub fn run(args: &[OsString]) -> ! {
     let next = env::var_os(NEXT_WRAPPER);
-    let mut command = match wrapped_command(args, &CrateEnv::from_process(), next.as_deref()) {
-        Ok(command) => command,
+    let strict = env::var_os(STRICT).is_some();
+    let wrapped = match wrapped_command(args, &CrateEnv::from_process(), next.as_deref(), strict) {
+        Ok(wrapped) => wrapped,
         Err(e) => {
-            eprintln!("cargo-psibase (rustc wrapper): {e}");
+            eprintln!("error: {e}");
             std::process::exit(1);
         }
     };
+    if let Some(warning) = &wrapped.warning {
+        eprintln!("warning: {warning}");
+    }
+    let Wrapped {
+        mut command,
+        argfile,
+        ..
+    } = wrapped;
+    // The process is replaced by the compiler where that is possible and
+    // nothing has to be removed after it.
     #[cfg(unix)]
-    {
+    if argfile.is_none() {
         use std::os::unix::process::CommandExt;
         let e = command.exec();
         eprintln!(
-            "cargo-psibase (rustc wrapper): failed to run {:?}: {e}",
+            "error: cargo-psibase (rustc wrapper): failed to run {:?}: {e}",
             command.get_program()
         );
         std::process::exit(1);
     }
-    #[cfg(not(unix))]
-    match command.status() {
+    let status = command.status();
+    drop(argfile);
+    match status {
         Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(e) => {
             eprintln!(
-                "cargo-psibase (rustc wrapper): failed to run {:?}: {e}",
+                "error: cargo-psibase (rustc wrapper): failed to run {:?}: {e}",
                 command.get_program()
             );
             std::process::exit(1);
@@ -740,6 +836,7 @@ mod tests {
         match rewrite {
             Rewrite::Metadata { value, .. } => value,
             Rewrite::Unchanged => panic!("not rewritten"),
+            Rewrite::Failed(why) => panic!("not rewritten: {why}"),
         }
     }
 
@@ -921,10 +1018,12 @@ mod tests {
                 let mut dep_call = lib_args("dep", hashes[i], dep_features[i]);
                 dep_call.extend([OsString::from("--out-dir"), out.clone().into()]);
                 let dep_env = crate_env(root.path(), &dir, "dep", "1.0.0");
-                wrapped_command(
-                    &[os(&["rustc"]), dep_call].concat(),
-                    &dep_env,
-                    None,
+                wrapped_command(&[os(&["rustc"]), dep_call].concat(), &dep_env, None, true)
+                    .unwrap();
+                // (a registry crate of the same build has its value too)
+                std::fs::write(
+                    out.join("libserde-00000000000000aa.psibase-metadata"),
+                    "5e5e5e5e5e5e5e5e\n",
                 )
                 .unwrap();
                 let mut user_call = lib_args("user", hashes[2 + i], &[]);
@@ -932,7 +1031,6 @@ mod tests {
                 user_call.extend([
                     OsString::from("--extern"),
                     format!("dep={}/libdep-{}.rmeta", out.display(), hashes[i]).into(),
-                    // a registry crate of the same build: no file beside it
                     OsString::from("--extern"),
                     format!("serde={}/libserde-00000000000000aa.rmeta", out.display()).into(),
                     // a proc-macro, built for the host
@@ -972,36 +1070,139 @@ mod tests {
         std::fs::write(out.join("libdep-0123456789abcdef.psibase-metadata"), "feedfacefeedface\n")
             .unwrap();
         assert_eq!(
-            extern_identity(&out.join("libdep-0123456789abcdef.rlib")),
+            extern_identity(&out.join("libdep-0123456789abcdef.rlib"), false).unwrap(),
             "metadata:feedfacefeedface"
         );
+        // A library with no value beside it was not compiled through the
+        // wrapper: no hash of cargo's stands in for it.
+        let missing = extern_identity(&out.join("libserde-0123456789abcdef.rmeta"), false);
+        assert!(missing.unwrap_err().contains("libserde-0123456789abcdef.psibase-metadata"));
+        // A proc-macro, by its name.
         assert_eq!(
-            extern_identity(&out.join("libserde-0123456789abcdef.rmeta")),
-            "file:libserde-0123456789abcdef"
-        );
-        assert_eq!(
-            extern_identity(Path::new("/t/release/deps/libmac-0123456789abcdef.dylib")),
+            extern_identity(Path::new("/t/release/deps/libmac-0123456789abcdef.dylib"), false).unwrap(),
             "name:libmac"
         );
+        // The library a service is made from, for the generated crate.
         assert_eq!(
-            extern_identity(Path::new("/t/wasm32-wasip1/release/libtokens.rlib")),
-            "file:libtokens"
-        );
-        // A library with no hash in its name, in a directory of its own.
-        assert_eq!(
-            extern_identity(Path::new(
-                "/t/wasm32-wasip1/release/build/reg/0123456789abcdef/out/libreg.rmeta"
-            )),
-            "file:libreg-0123456789abcdef"
-        );
-        assert_eq!(
-            extern_identity(Path::new(
-                "/t/wasm32-wasip1/release/build/serde/0123456789abcdef/out/libserde-0123456789abcdef.rmeta"
-            )),
-            "file:libserde-0123456789abcdef"
+            extern_identity(Path::new("/t/wasm32-wasip1/release/libtokens.rlib"), true).unwrap(),
+            "name:libtokens"
         );
         // Only cargo's hash is taken off a name.
         assert_eq!(strip_cargo_hash("libwide-arithmetic"), "libwide-arithmetic");
+    }
+
+    #[test]
+    fn a_crate_that_cannot_be_given_a_value_is_never_silent() {
+        let (root, dir) = tree("rust/psibase");
+        let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
+        let mut call = os(&["/path/to/rustc"]);
+        call.extend(lib_args("psibase", "1111111111111111", &[]));
+        let failures = [
+            // not in the table
+            CrateEnv {
+                manifest_dir: Some(tempfile::tempdir().unwrap().path().to_path_buf()),
+                ..env.clone()
+            },
+            // a directory that is not there
+            CrateEnv {
+                manifest_dir: Some(root.path().join("gone")),
+                ..env.clone()
+            },
+            // no table
+            CrateEnv { packages: None, ..env.clone() },
+            // cargo did not say what the crate is
+            CrateEnv { manifest_dir: None, ..env.clone() },
+            CrateEnv { package_name: None, ..env.clone() },
+        ];
+        for failing in &failures {
+            assert!(matches!(rewrite(&call[1..], failing), Rewrite::Failed(_)), "{failing:?}");
+            // It is compiled as cargo asked, and said.
+            let wrapped = wrapped_command(&call, failing, None, false).unwrap();
+            assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), call[1..].iter().collect::<Vec<_>>());
+            assert!(wrapped.warning.unwrap().contains("NOT REPRODUCIBLE"));
+            // Under the test's variable it does not compile.
+            let error = wrapped_command(&call, failing, None, true).err().unwrap();
+            assert!(error.to_string().contains("NOT REPRODUCIBLE"), "{error}");
+        }
+        // Built against a library that has no value.
+        let mut against = call.clone();
+        against.extend(os(&["--extern", "serde=/t/wasm32-wasip1/release/deps/libserde-0123456789abcdef.rmeta"]));
+        assert!(wrapped_command(&against, &env, None, true).is_err());
+        // An @file that is not there.
+        let unreadable = os(&["/path/to/rustc", "@/no/such/file"]);
+        assert!(wrapped_command(&unreadable, &env, None, true).is_err());
+        assert!(wrapped_command(&unreadable, &env, None, false).unwrap().warning.is_some());
+        // And the ordinary call has nothing to say.
+        assert!(wrapped_command(&call, &env, None, true).unwrap().warning.is_none());
+    }
+
+    #[test]
+    fn arguments_in_a_file_are_read_and_rewritten() {
+        // As cargo does when the command line is too long: `rustc @file`,
+        // one argument on each line.
+        let (root, dir) = tree("rust/psibase");
+        let out = root.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
+        let mut args = lib_args("psibase", "1111111111111111", &["std"]);
+        args.extend([OsString::from("--out-dir"), out.clone().into()]);
+        let expected = value_of(rewrite(&args, &env));
+
+        let file = root.path().join("cargo-argfile");
+        let lines: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let call = [OsString::from("/path/to/rustc"), format!("@{}", file.display()).into()];
+        let wrapped = wrapped_command(&call, &env, Some(OsStr::new("sccache")), true).unwrap();
+
+        // The compiler gets a file again, with the same arguments but one.
+        let passed: Vec<&OsStr> = wrapped.command.get_args().collect();
+        assert_eq!(passed.len(), 2);
+        assert_eq!(passed[0], "/path/to/rustc");
+        let rewritten = wrapped.argfile.as_ref().expect("a file of arguments");
+        assert_eq!(passed[1].to_str().unwrap(), format!("@{}", rewritten.path().display()));
+        let text = std::fs::read_to_string(rewritten.path()).unwrap();
+        let got: Vec<&str> = text.lines().collect();
+        assert_eq!(got.len(), lines.len());
+        for (got, given) in got.iter().zip(&lines) {
+            if given == "metadata=1111111111111111" {
+                assert_eq!(*got, format!("metadata={expected}"));
+            } else {
+                assert_eq!(got, given);
+            }
+        }
+        // The value is left for the dependents as for any other call.
+        assert_eq!(
+            std::fs::read_to_string(out.join("libpsibase-1111111111111111.psibase-metadata")).unwrap().trim(),
+            expected
+        );
+        // cargo's file is not touched.
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), lines.join("\n"));
+
+        // A call for the host in a file passes as it came.
+        let host: Vec<String> = lines.iter().filter(|l| *l != "--target" && *l != SERVICE_TARGET).cloned().collect();
+        std::fs::write(&file, host.join("\n")).unwrap();
+        let wrapped = wrapped_command(&call, &env, None, true).unwrap();
+        assert!(wrapped.argfile.is_none());
+        assert_eq!(wrapped.command.get_args().collect::<Vec<_>>(), vec![call[1].as_os_str()]);
+    }
+
+    #[test]
+    fn a_joined_metadata_argument_is_rewritten_too() {
+        let (root, dir) = tree("rust/psibase");
+        let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
+        let spaced = lib_args("psibase", "1111111111111111", &[]);
+        let mut joined = spaced.clone();
+        let at = joined.iter().position(|arg| arg == "metadata=1111111111111111").unwrap();
+        joined[at] = "-Cmetadata=1111111111111111".into();
+        joined.remove(at - 1);
+        let expected = value_of(rewrite(&spaced, &env));
+        let mut call = os(&["rustc"]);
+        call.extend(joined);
+        let wrapped = wrapped_command(&call, &env, None, true).unwrap();
+        assert!(wrapped
+            .command
+            .get_args()
+            .any(|arg| arg.to_str() == Some(&format!("-Cmetadata={expected}"))));
     }
 
     #[test]
@@ -1032,22 +1233,13 @@ mod tests {
         assert_eq!(rewrite(&probe, &CrateEnv::default()), Rewrite::Unchanged);
         assert_eq!(rewrite(&os(&["-vV"]), &CrateEnv::default()), Rewrite::Unchanged);
 
-        // A package that is not in the table, and no table.
-        let registry = tempfile::tempdir().unwrap();
-        let other = CrateEnv {
-            manifest_dir: Some(registry.path().to_path_buf()),
-            ..env.clone()
-        };
-        assert_eq!(rewrite(&service, &other), Rewrite::Unchanged);
-        assert_eq!(
-            rewrite(&service, &CrateEnv { packages: None, ..env.clone() }),
-            Rewrite::Unchanged
-        );
+        // (A crate OF the service target that cannot be given a value is
+        // not such a call: a_crate_that_cannot_be_given_a_value_is_never_silent.)
 
         // The whole command of such a call is the one cargo asked for.
         let mut call = os(&["/path/to/rustc"]);
         call.extend(host.clone());
-        let command = wrapped_command(&call, &env, None).unwrap();
+        let command = wrapped_command(&call, &env, None, true).unwrap().command;
         assert_eq!(command.get_program(), "/path/to/rustc");
         assert_eq!(command.get_args().collect::<Vec<_>>(), host.iter().collect::<Vec<_>>());
     }
@@ -1073,7 +1265,7 @@ mod tests {
         let mut call = os(&["/path/to/rustc"]);
         call.extend(lib_args("psibase", "1111111111111111", &[]));
 
-        let direct = wrapped_command(&call, &env, None).unwrap();
+        let direct = wrapped_command(&call, &env, None, true).unwrap().command;
         assert_eq!(direct.get_program(), "/path/to/rustc");
         let direct_args: Vec<&OsStr> = direct.get_args().collect();
         // Rewritten, and nothing else touched.
@@ -1083,7 +1275,7 @@ mod tests {
 
         // The previous wrapper is started, with the compiler and then the
         // same rewritten arguments.
-        let chained = wrapped_command(&call, &env, Some(OsStr::new("sccache"))).unwrap();
+        let chained = wrapped_command(&call, &env, Some(OsStr::new("sccache")), true).unwrap().command;
         assert_eq!(chained.get_program(), "sccache");
         let chained_args: Vec<&OsStr> = chained.get_args().collect();
         assert_eq!(chained_args[0], "/path/to/rustc");
@@ -1118,8 +1310,9 @@ mod tests {
         let mut call = vec![rustc.clone().into_os_string()];
         call.extend(lib_args("psibase", "1111111111111111", &[]));
         let env = crate_env(root.path(), &dir, "psibase", "0.29.0");
-        let status = wrapped_command(&call, &env, Some(previous.as_os_str()))
+        let status = wrapped_command(&call, &env, Some(previous.as_os_str()), true)
             .unwrap()
+            .command
             .status()
             .unwrap();
         assert!(status.success());
