@@ -261,6 +261,9 @@ fn a_block_after_a_change_of_producers_follows_the_change() {
     assert!(check(&held(&old), None, &claim(&new, &new, 0, &made, 13), &direct).is_err());
 
     // A "CHANGE" SIGNED BY A PRODUCER OF THE NEW SET ONLY: b signs the block that ends it.
+    // REFUSED UNDER TODAY'S RULE (nothing else authenticates the announcing header). This is not a rule the
+    // node's owners asked for: a legitimate chain can end a change so (gofractally/psibase#2516). Under their
+    // option 1 this becomes "refused unless the announcing header is itself signed by a producer of the old set".
     let mut by_new = change.clone();
     by_new.signature = Some(sign(2, &made.id(12)));
     assert!(check(&held(&old), None, &claim(&old, &new, 1, &made, 13), &across(&old, &new, &made, by_new)).is_err());

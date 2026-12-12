@@ -173,7 +173,26 @@ BFT chain is never accepted on one signature. A change of producers on
 the way is followed header by header as for BFT
 (`relay_core::check_change`): the header that announces the new set, then
 the block whose `commitNum` reaches it, each change proven under the set
-BEFORE it. A "change" signed only by a producer of the new set is refused.
+BEFORE it. A change whose last block was signed only by a producer of the
+new set is refused TODAY, because nothing else authenticates the header
+that announced it; that is a limit, not a wanted rule (below, "A change
+that ends in a new producer's block").
+
+**A change that ends in a new producer's block** (gofractally/psibase#2516,
+found here running three producers, confirmed by the node's owners). The
+live path accepts a block's producer from either set while a change is
+pending; the light check accepts only the set before it. So a legitimate
+chain whose change is ended by a leader of the new set only has no change
+record on any node, and nothing past it can be proven from the chain id.
+It is not a one-line fix: the headers from the announcing block S to the
+ending block E are authenticated only through E's signature, so taking
+"either set" for E would be circular. The node's owners lean (the owner
+has not decided) to a proof that also carries S's own signature, S being
+always made under the old set alone; E may then be of either set. The
+change step here is one function (`chain::leader_change`) with the place
+for that check marked; the field would be a trailing optional of
+`relay_core::ProducerChange`. Until then: change a crash-tolerant set
+only with the outgoing leader up.
 
 **What it means, said as the node's owners put it.** A follower also
 executed M and so knows M is a valid block. **The light client knows only
@@ -184,6 +203,61 @@ that a producer of the set vouched for it.**
 | BFT, keyed | commits of more than two thirds of the producers for N or a descendant | a third or more of the producers sign falsely |
 | CFT, keyed | one producer's signed header naming N committed | **any one producer signs falsely** (or its key is taken) |
 | either, keyless | none | nothing is checked |
+
+**Exactly what one producer's signature proves** (for the owner, with
+commit `e9e51f7b6`). It proves "a producer of the set this program holds
+SAYS this block is committed", not "the block is final by the chain's
+own rule". The chain's rule is a majority's acknowledgement, which is
+recorded nowhere a client can read; the leader's signed `commitNum` is
+its statement of it. So ONE dishonest or compromised keyed producer can
+make a light client accept:
+
+- **a block that never committed, as final**: it signs a header of its
+  own making whose `commitNum` names the block. Nothing else is asked;
+- **a forged site root, and so a forged page served as verified**: that
+  block's event root is whatever it chose, so a `SiteSet` event naming
+  its own folder proves, and every byte of that folder then hashes
+  correctly. The title would say `files verified, on one producer's
+  signature`: the second half is this caveat;
+- **a forged change of producers**: the same one signature ends a change
+  out of a crash-tolerant set, to a set of its choosing, after which it
+  needs no one;
+- an old site as the current one (any provider can do that much: M4).
+
+What it can NOT do:
+
+- **sign for another producer**, or make a BFT chain's finality (the
+  kind of consensus is read from bytes that hash to what is held);
+- **start from other producers than the client holds**: every proof
+  begins at the consensus held, which descends from the chain id;
+- **move a client back**: a site root from a block below the one held
+  for that app is refused, and a signed header above the highest block
+  taken in a LOWER term is refused (the term, below). A header in a
+  higher term is taken: a producer that lies about its term is the same
+  dishonest producer;
+- change a file under a root already proven: files are fetched by hash;
+- anything, without one of the producers' keys: a provider alone can
+  only withhold or serve old.
+
+A full node on the same chain is fooled about FINALITY by the same
+signature and is not fooled about STATE (it executes). That difference
+is the whole of it.
+
+**What the door exposes.** `blockSigned` answers with four things, all of
+which the node already publishes for light clients
+(gofractally/psibase#2448; `packages/system/Db/src/Db.cpp:63-70`,
+`provesBlocks`: "a block's signature (blockProof) and the node's records
+(blockConfirm, producerChange, firstBlock)", readable by any service
+through `db`): block headers without `authCode`
+(`query-service/src/lib.rs`, `packed_header`), the `JointConsensus` a
+header names (public: its hash is in every header, its bytes in
+`identity` and in every `BlockProof` already), the producer-change
+records (`producerChanges`, already a query), and one block signature
+(database `blockProof`, key the block number: `block_signature`). It
+reads no state of any service, no transaction, no key but the public
+claims in the consensus. The one thing no earlier query of `merkle`
+returned is the block signature itself; `db` has let services read it
+since #2448, and peers receive it with every block.
 
 The CFT line is the chain's own assumption (producers stop, they do not
 lie), not one added here. What a full node has more is the state: it

@@ -53,6 +53,34 @@ fn proof_of(bytes: &[u8]) -> Result<RelayProof, Refused> {
     psio::from_pssz(bytes).map_err(|_| "the provider's proof does not unpack".into())
 }
 
+/// ONE CHANGE OF PRODUCERS on the way to a leader proof: from the set
+/// `current` to the set its announcing header names. The one place such
+/// a change is taken, so that the rule can move in one place.
+///
+/// TODAY'S RULE is `relay_core::check_change`'s: out of a crash-tolerant
+/// set, the block E that ends the change is signed by a producer OF THE
+/// SET BEFORE IT, and the announcing header S is under E's id by the
+/// hash links. So a change whose E was made by a producer of the new set
+/// only is refused: not because that is wanted, but because nothing else
+/// here says S is the old set's. A legitimate chain can make such a
+/// change (a leader elected from the pending set), and the node then has
+/// no record of it (gofractally/psibase#2516).
+///
+/// THE RULE THE NODE'S OWNERS LEAN TO (awaiting the owner): the proof
+/// also carries S's OWN block signature. S is always made under the old
+/// set alone, so it is checked here against `current`; E may then be
+/// signed by a producer of either set. That is one more check at the
+/// place marked below, and one more field in `relay_core::ProducerChange`
+/// (the signature of `started`, a trailing optional after `finality`;
+/// `LeaderProof.changes` carries that type, so its layout does not move).
+/// Not added yet.
+fn leader_change(current: &psibase::Consensus, change: &relay_core::ProducerChange, checks: &mut Vec<relay_core::SignatureCheck>) -> Result<psibase::Consensus, &'static str> {
+    // (#2516, option 1: here, before the rest, verify the signature of
+    // `change.started` by its producer's key in `current`, and let the
+    // signer of `change.ended` be of `current` or of the announced set.)
+    relay_core::check_change(current, change, checks)
+}
+
 /// THE PRODUCERS NOW, FROM THE CHAIN ID: the first block's header hashes
 /// to `chain`, names the first producers, and each change since is proven
 /// by the set before it (`relay_core::check_descent`), with every
@@ -169,7 +197,7 @@ pub fn leader_final_block(chain: &[u8; 32], held: &Held, seen: Option<(u32, u32)
         }
         let mut current = from.current;
         for change in &proof.changes {
-            current = relay_core::check_change(&current, change, &mut checks).map_err(hold)?;
+            current = leader_change(&current, change, &mut checks).map_err(hold)?;
         }
         reached = relay_core::settled(&current);
     }
