@@ -1051,3 +1051,93 @@ fn an_inbox_and_its_events_give_the_inbox_again(chain: psibase::Chain) -> Outcom
     assert!(!copies[0].is_empty() && !copies[1].is_empty() && !copies[2].is_empty(), "something is left to compare: {copies:?}");
     Ok(())
 }
+
+// ------------------------------------------------- the client plugin's queries
+
+/// The client plugin's one module of query text and answer reading, from
+/// its source: the plugin imports its host and cannot be linked here.
+#[path = "../../client-plugin/src/answers.rs"]
+#[allow(dead_code)]
+mod answers;
+
+/// A text of the plugin's, asked as its host asks it (GraphQL text,
+/// compiled, the pql answer written as a GraphQL response's JSON): the
+/// answer's bytes, for the plugin's own readers.
+fn plugin_asks(chain: &Chain, user: AccountNumber, query: &str) -> Vec<u8> {
+    serde_json::to_vec(&ask(chain, Some(user), query)).unwrap()
+}
+
+/// Every query text the client plugin sends is answered by the real query
+/// service, and the plugin's readers take the answers: the key directory
+/// (in the order asked, none for an account without keys), the inbox a
+/// page at a time by its cursor (60 mails: 50 and 10), one mail by its id,
+/// and the subscription's query. What is refused is a failure in the
+/// service's words, not an empty answer.
+#[psibase::test_case(packages("Chat"))]
+fn the_client_plugins_query_texts_are_answered_and_its_readers_take_the_answers(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, carol, _mallory] = people(&chain)?;
+
+    // The key directory.
+    let names = ["bob".to_string(), "mallory".to_string(), "alice".to_string()];
+    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names))).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0], Some(answers::KeyRow { account: "bob".into(), version: 1, enc_key: key(1), sign_key: key(11) }));
+    assert_eq!(rows[1], None);
+    assert_eq!(rows[2], Some(answers::KeyRow { account: "alice".into(), version: 1, enc_key: key(0), sign_key: key(10) }));
+    Wrapper::push_from(&chain, bob).setKeys(1, key(4), key(14)).get()?;
+    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&names[..1]))).unwrap();
+    assert_eq!(rows, [Some(answers::KeyRow { account: "bob".into(), version: 2, enc_key: key(4), sign_key: key(14) })]);
+    // The most one question names.
+    let many: Vec<String> = (0..answers::MAX_KEYS).map(|n| if n == 7 { "carol".to_string() } else { format!("nobody{n}") }).collect();
+    let rows = answers::read_keys(&plugin_asks(&chain, alice, &answers::keys_of(&many))).unwrap();
+    assert_eq!(rows.iter().filter(|row| row.is_some()).count(), 1);
+    assert_eq!(rows[7].as_ref().unwrap().account, "carol");
+
+    // 60 mails for bob, one of them too large for an event.
+    let mut sent = Vec::new();
+    for n in 0..60u32 {
+        let body = if n == 3 { vec![7u8; EVENT_INLINE_BODY + 1] } else { format!("mail {n}").into_bytes() };
+        let from = if n % 2 == 0 { alice } else { carol };
+        sent.push((send(&chain, from, &[bob], 0, &body)?, from, body));
+        if n % 10 == 9 {
+            chain.start_block();
+        }
+    }
+
+    // The inbox, as the plugin reads it at start: a page, and the page after its end.
+    let first = answers::read_inbox(&plugin_asks(&chain, bob, &answers::inbox("bob", None, true))).unwrap();
+    assert_eq!((first.mails.len(), first.more), (answers::INBOX_PAGE as usize, true));
+    let second = answers::read_inbox(&plugin_asks(&chain, bob, &answers::inbox("bob", first.end.as_deref(), true))).unwrap();
+    assert_eq!((second.mails.len(), second.more), (10, false));
+    let all: Vec<&answers::MailRow> = first.mails.iter().chain(&second.mails).collect();
+    for (row, (id, from, body)) in all.iter().zip(&sent) {
+        assert_eq!((row.id, row.from.as_str(), &row.body, row.size as usize), (*id, from.to_string().as_str(), body, body.len()));
+        assert!(row.expires > row.sent);
+    }
+    // Without the bodies: the same mails.
+    let heads = answers::read_inbox(&plugin_asks(&chain, bob, &answers::inbox("bob", None, false))).unwrap();
+    assert_eq!(heads.mails.iter().map(|row| row.id).collect::<Vec<_>>(), first.mails.iter().map(|row| row.id).collect::<Vec<_>>());
+    assert!(heads.mails.iter().all(|row| row.body.is_empty() && row.size > 0));
+    assert_eq!(heads.end, first.end);
+    // An empty inbox is a page with nothing after it.
+    let none = answers::read_inbox(&plugin_asks(&chain, carol, &answers::inbox("carol", None, true))).unwrap();
+    assert_eq!((none.mails.len(), none.more), (0, false));
+
+    // One mail by its id (what the plugin asks when an event came without its body).
+    let (id, from, body) = &sent[3];
+    let large = answers::read_mail(&plugin_asks(&chain, bob, &answers::mail("bob", *id))).unwrap().unwrap();
+    assert_eq!((large.id, large.from, &large.body), (*id, from.to_string(), body));
+    Wrapper::push_from(&chain, bob).ack(vec![*id]).get()?;
+    assert_eq!(answers::read_mail(&plugin_asks(&chain, bob, &answers::mail("bob", *id))).unwrap(), None);
+    let left = answers::read_inbox(&plugin_asks(&chain, bob, &answers::inbox("bob", None, false))).unwrap();
+    assert!(left.mails.iter().all(|row| row.id != *id) && left.mails.len() == 50 && left.more);
+
+    // Somebody else's inbox: refused, and the reader says so (not an empty page).
+    let refused = answers::read_inbox(&plugin_asks(&chain, carol, &answers::inbox("bob", None, true)));
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(answers::read_mail(&plugin_asks(&chain, carol, &answers::mail("bob", sent[0].0))).is_err());
+
+    // What a subscription asks.
+    assert!(answers::data(&plugin_asks(&chain, bob, answers::PULSE)).unwrap()["headBlock"].is_number());
+    Ok(())
+}
