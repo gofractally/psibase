@@ -104,6 +104,8 @@ export type Payload =
     /** The frame's own answer (frame.ts, ../asked-list.ts): whether the page's switch was noted for the switching page. */
     | { kind: "switch-intent"; id: number; noted: boolean }
     /** (The frame's own answers: the vault sealed or opened the app's data, ./seal.ts; the account's preferences, ./user-preferences.ts.) */
+    | { kind: "intro-ticket"; id: number; ok: true; ticket: string; socket: string }
+    | { kind: "intro-ticket"; id: number; ok: false; code: "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "seal"; id: number; ok: true; data: string }
     | { kind: "seal"; id: number; ok: false; code: "locked" | "another-account" | "refused" | "unavailable"; message: string }
     | { kind: "user-preferences"; id: number; ok: true; preferences: Record<string, unknown> }

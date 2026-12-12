@@ -62,6 +62,7 @@ import { freshFloor, recordFloor } from "./floor-record";
 import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
+import { askTicket, ticketWhose } from "./intro-ticket";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -562,6 +563,15 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             // (The page left, or its host is another account's by now: what was opened for the one is not handed to the other.)
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "seal", id: request.id, ...sealAnswer(whose.op, said) });
+        }
+        if (request.action === "intro-ticket") {
+            // THE DOCK'S CONNECTION TO THE INTRODUCER (./intro-ticket.ts): a ticket for one socket of the account this
+            // channel's host runs as, asked for here with the account's token. To the dock's own channel and no other.
+            const whose = ticketWhose(app, page.channel, page.host ? page.user : undefined, request, (to, path) => siblingUrl(null, to, path));
+            if (!whose.ok) return post({ kind: "intro-ticket", id: request.id, ok: false, code: whose.code, message: whose.message });
+            const ticket = await askTicket(whose.ticket, await tokenOf(page.origin, whose.account)().catch(() => undefined));
+            if (page.closed || page.user !== whose.account) return;
+            return post(ticket ? { kind: "intro-ticket", id: request.id, ok: true, ticket, socket: whose.socket } : { kind: "intro-ticket", id: request.id, ok: false, code: "unavailable", message: "the node gave no ticket" });
         }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to

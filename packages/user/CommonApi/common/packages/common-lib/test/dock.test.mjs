@@ -74,3 +74,113 @@ test("only a page of its own may take the tab somewhere without a press: a frame
     assert.equal(ownsTab({ top: {} }), false);
 });
 
+
+// ---------------------------------------------------------------------
+// THE PEER INTRODUCER, as a page has it (`dock.peer`, src/dock.ts `peerOf`).
+const { peerOf, peerHeard, PeerError, PEER_MAX_BYTES, ICE_SERVERS_LIVE, ICE_SERVERS_PATH } = await import("../src/dock.ts");
+
+const inDock = { account: "alice", supervisor: true, carries: ["seal", "peer"] };
+/** A page's introducer over a made-up dock: what it posted, and the dock's answers fed back. */
+const peerPage = (hello = inDock) => {
+    const posted = [];
+    const state = { waiting: new Map(), nextId: 1, handlers: new Set() };
+    const peer = peerOf({ hello: async () => hello, post: (m) => posted.push(m), state: () => state });
+    return { peer, posted, state, said: (m) => peerHeard(state, m), settle: () => new Promise((r) => setTimeout(r, 0)) };
+};
+const refused = async (promise, code) => {
+    await assert.rejects(promise, (e) => e instanceof PeerError && e.code === code);
+};
+
+test("peer: a page that is not in the dock has no introducer: every call says so, and nothing is posted", async () => {
+    const { peer, posted } = peerPage(null);
+    await refused(peer.present(), "not-in-dock");
+    await refused(peer.send("bob", new Uint8Array(1)), "not-in-dock");
+    await refused(peer.isPresent("bob"), "not-in-dock");
+    await refused(peer.iceServers(), "not-in-dock");
+    assert.deepEqual(posted, []);
+});
+
+test("peer: under a dock that does not carry it, or with nobody signed in, it is refused in words", async () => {
+    await refused(peerPage({ account: "alice", supervisor: true, carries: ["seal"] }).peer.present(), "unavailable");
+    await refused(peerPage({ account: "alice", supervisor: true }).peer.present(), "unavailable");
+    await refused(peerPage({ account: null, supervisor: false, carries: ["peer"] }).peer.present(), "signed-out");
+});
+
+test("peer: present is asked of the dock once, and names no app", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    const one = peer.present();
+    const two = peer.present();
+    await settle();
+    assert.deepEqual(posted, [{ type: "peer", op: "present", id: 1 }]);
+    said({ type: "peer-reply", id: 1, ok: true });
+    await one;
+    await two;
+    peer.absent();
+    assert.deepEqual(posted[1], { type: "peer", op: "absent" });
+});
+
+test("peer: send makes the page present first, then hands the dock the account and a copy of the bytes: never an app", async () => {
+    const { peer, posted, said, settle } = peerPage();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const sent = peer.send("bob", bytes);
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true });
+    await settle();
+    bytes[0] = 9;
+    assert.deepEqual(posted[1], { type: "peer", op: "send", id: 2, account: "bob", data: new Uint8Array([1, 2, 3]) });
+    assert.deepEqual(Object.keys(posted[1]).sort(), ["account", "data", "id", "op", "type"]);
+    said({ type: "peer-reply", id: 2, ok: true });
+    await sent;
+});
+
+test("peer: what is not an account's name, not bytes, or too large is refused here", async () => {
+    const { peer, posted } = peerPage();
+    await refused(peer.send("Not A Name", new Uint8Array(1)), "bad-arguments");
+    await refused(peer.send("bob", "text"), "bad-arguments");
+    await refused(peer.send("bob", new Uint8Array(PEER_MAX_BYTES + 1)), "too-large");
+    await refused(peer.isPresent("bob@chat"), "bad-arguments");
+    assert.deepEqual(posted, []);
+});
+
+test("peer: the dock's refusal comes as its code; an unknown one as unavailable", async () => {
+    const { peer, said, settle } = peerPage();
+    const first = peer.present();
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: false, code: "rate", message: "slow down" });
+    await refused(first, "rate");
+    // (Not remembered as present: the next call asks again.)
+    const second = peer.present();
+    await settle();
+    said({ type: "peer-reply", id: 2, ok: false, code: "made-up" });
+    await refused(second, "unavailable");
+});
+
+test("peer: isPresent is true only for the dock's own yes", async () => {
+    const { peer, said, settle } = peerPage();
+    const yes = peer.isPresent("bob");
+    await settle();
+    said({ type: "peer-reply", id: 1, ok: true, value: true });
+    assert.equal(await yes, true);
+    const no = peer.isPresent("bob");
+    await settle();
+    said({ type: "peer-reply", id: 2, ok: true, value: "true" });
+    assert.equal(await no, false);
+});
+
+test("peer: a blob is heard with the sender the dock named, until the handler is taken away; what is not a blob is dropped", () => {
+    const { peer, said } = peerPage();
+    const got = [];
+    const stop = peer.onMessage((m) => got.push(m));
+    said({ type: "peer-message", from: "bob", data: new Uint8Array([7]) });
+    said({ type: "peer-message", from: "bob", data: "text" });
+    said({ type: "peer-message", from: 7, data: new Uint8Array([7]) });
+    stop();
+    said({ type: "peer-message", from: "bob", data: new Uint8Array([8]) });
+    assert.deepEqual(got, [{ from: "bob", data: new Uint8Array([7]) }]);
+});
+
+test("peer: the ICE servers are empty lists today, and no node is asked (one constant says where it will be)", async () => {
+    assert.equal(ICE_SERVERS_LIVE, false);
+    assert.equal(ICE_SERVERS_PATH, "/common/ice-servers");
+    assert.deepEqual(await peerPage().peer.iceServers(), { stun: [], turn: [] });
+});
