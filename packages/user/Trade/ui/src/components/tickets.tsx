@@ -132,7 +132,8 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
                 mode === "now"
                     ? trade.plugin.call("take", { market: m.id, side, amount: atoms, limit_m: grid ? grid.m : 0, limit_x: grid ? grid.x : 0, rest: !!grid && rest })
                     : trade.plugin.call("place", { market: m.id, side, m: grid!.m, x: grid!.x, amount: atoms }),
-            mode === "now" ? (buying ? "Bought." : "Sold.") : "Your order is in the book.",
+            // (A take may fill in part, or only rest an order: the page is not told the figures; the lists show them.)
+            mode === "now" ? (buying ? "Bought. What was filled is in your balance; anything left over was not charged." : "Sold. What was filled is in your balance; anything left over was not charged.") : "Your order is in the book.",
         ).then((ok) => ok && setAmount(""));
 
     return (

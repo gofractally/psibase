@@ -5,9 +5,11 @@ Written by the builder of `packages/user/Trade/client-plugin` and `packages/user
 it cannot work, and THE READING THE SHARED PLUGIN IS BUILT TO. Newest entries at the end.
 A service that differs from a "built to" line will not work with the shared page.
 
-STATE after Amendment 6 with its addendum and note (04:40). RESOLVED: P1 (E1, E2, I1), P2 (A4,
-E4), P3 (W4), P4 names (W2, V1, V2, V5), P5 (W1), P6 (T1 to T4), P11 (V7), P13 (read as
-Amendment 5 asks). OPEN: P7, P9, P12, P14. Notes only: P8, P10.
+STATE after Amendment 8. RESOLVED: P1 (E1, E2, I1), P2 (A4, E4), P3 (W4, G2), P4 (W2, V1, V2,
+V5), P5 (W1), P6 (T1 to T4), P7 (G3: `open` is asked for and used), P11 (V7), P13 (Amendment 5),
+P14 (G7: joined by matching fields, no key), P15 (G5), P16 (G6). STAND AS BUILT: P8, P9, P10,
+P12. Walked against the Rust build at 3a93d5d03: every event read, 12 of 12 steps (PROGRESS.md).
+ONE NEW NOTE, P17, at the end.
 
 ## P1. (RESOLVED by Amendment 3, E1 and E2, and Amendment 6, I1) The events' bytes
 
@@ -179,3 +181,14 @@ the public view to be public, the package must make `trade`'s host public
 must then refuse `me(user)` to a request with no session or another user's (A11) by itself.
 Neither build's text says so. BUILT TO: the page works either way; with the gate on, "a visitor"
 is whoever has not chosen an account for this app yet and is led to sign in.
+
+## P17. The page is not told what a take did (H2: a take may trade nothing, or part)
+
+A command's answer to the plugin is the block it was applied in; an action's return value
+(`TakeResult`) does not come back through the host. BUILT TO: after a take the ticket says
+"Bought/Sold. What was filled is in your balance; anything left over was not charged", and the
+figures are what the events show (the trade in the list, the balances, a rested order). A take
+the service refuses `nothing done` is said as "Nothing to do: nothing would be traded, paid or
+placed", not as an error of the page. If the standard wants the ticket to say the exact filled
+amount, the `activity` event of kind take already carries it (base, quote, fee, order) and the
+page can show that line under the ticket: say so and it is a small change.

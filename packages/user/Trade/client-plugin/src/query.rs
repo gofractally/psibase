@@ -22,7 +22,16 @@ const PAGE_INFO: &str = "pageInfo { hasNextPage endCursor }";
 const MARKET: &str = "id base quote poolBase poolQuote shares feeBase feeQuote";
 const LEVEL: &str = "m x generation remaining shares acc";
 const TRADE: &str = "market side base quote fee poolBase legs";
-const ORDER: &str = "id market side m x generation shares acc0 taken remaining claimable";
+const ORDER_BEFORE_G3: &str = "id market side m x generation shares acc0 taken remaining claimable";
+
+thread_local! {
+    /// False once a service refused `open` in an order (a build from before Amendment 7, G3): asked without it from then on.
+    pub static ORDER_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+fn order_fields() -> String {
+    if ORDER_OPEN.with(|o| o.get()) { format!("{ORDER_BEFORE_G3} open") } else { ORDER_BEFORE_G3.to_string() }
+}
 const ACTIVITY: &str = "market kind token amount base quote fee order";
 
 fn after(cursor: &str) -> String {
@@ -56,12 +65,16 @@ pub fn levels(market: u32, side: u8, cursor: &str) -> String {
 /// Everything of the user's own that is kept: balances, pool shares and
 /// the orders in one market.
 pub fn own(user: &str, market: u32) -> String {
+    let order = order_fields();
+    let ORDER = order.as_str();
     format!(
         "query {{ me(user: \"{user}\") {{ balances(first: {OWN_PAGE}) {{ edges {{ node {{ token amount }} }} {PAGE_INFO} }} poolShares(first: {OWN_PAGE}) {{ edges {{ node {{ market shares }} }} {PAGE_INFO} }} orders(market: {market}, first: {OWN_PAGE}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}"
     )
 }
 
 pub fn orders(user: &str, market: u32, cursor: &str) -> String {
+    let order = order_fields();
+    let ORDER = order.as_str();
     format!("query {{ me(user: \"{user}\") {{ orders(market: {market}, first: {OWN_PAGE}{}) {{ edges {{ node {{ {ORDER} }} }} {PAGE_INFO} }} }} }}", after(cursor))
 }
 
@@ -205,6 +218,8 @@ pub fn order_of(v: &Value, market: u32) -> Held {
         taken,
         remaining: n64(&v["remaining"]),
         earned: claimable.saturating_add(taken),
+        // Amendment 7, G3: `open` is whether the order's generation is its level's open one.
+        said_closed: v["open"].as_bool() == Some(false),
     }
 }
 

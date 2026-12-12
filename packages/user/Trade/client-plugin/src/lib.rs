@@ -375,7 +375,12 @@ impl ApiHandler for Trade {
         own_view_only()?;
         let user = signed_in()?;
         start();
-        let (data, block) = read(query::own(&user, market)).await?;
+        let (data, block) = match read(query::own(&user, market)).await {
+            Ok(read) => read,
+            // A build from before Amendment 7 has no `open` in an order: asked once more without it.
+            Err(_) if query::ORDER_OPEN.with(|o| o.replace(false)) => read(query::own(&user, market)).await?,
+            Err(refused) => return Err(refused),
+        };
         let me = &data["me"];
         let mut tokens = Vec::new();
         let mine = with(|s| {

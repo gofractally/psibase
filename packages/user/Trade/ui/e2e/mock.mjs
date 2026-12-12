@@ -70,7 +70,7 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     check("the ticket says what a press will do", /Buys 5 PSI now, for about/.test(await text(page, "#ticket-line")), await text(page, "#ticket-line"));
     await page.click("#ticket-send");
     await page.waitForSelector(".trade-ok");
-    check("take: bought", (await text(page, ".trade-ok")) === "Bought.");
+    check("take: bought", /^Bought\./.test(await text(page, ".trade-ok")));
 
     // place, by pressing a level of the book
     await page.locator("#asks .trade-row").nth(3).click();

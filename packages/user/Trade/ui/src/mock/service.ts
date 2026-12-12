@@ -33,6 +33,9 @@ type LevelState = { market: number; side: number; m: number; x: number; gens: Ge
 type OrderState = { id: number; owner: string; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint };
 type MarketState = { id: number; base: number; quote: number; x: bigint; y: bigint; t: bigint; fx: bigint; fy: bigint; pool: Map<string, bigint>; levels: [Map<number, LevelState>, Map<number, LevelState>] };
 
+/** Amendment 7, G1: a bid level can buy only if what its quote buys is worth at least one quote atom. */
+const canBuy = (r: bigint, p: Price): boolean => quoteFloor(baseFor(r, p), p) >= 1n;
+
 class Refused extends Error {}
 const refuse = (text: string): never => {
     throw new Refused(text);
@@ -416,7 +419,7 @@ export class MockService {
                     let b: [LevelState, Gen] | undefined;
                     for (;;) {
                         b = this.best(m, 0, (_, g) => g.r > 0n);
-                        if (!b || baseFor(b[1].r, b[0]) >= 1n) break;
+                        if (!b || canBuy(b[1].r, b[0])) break;
                         b[1].open = false;
                         this.touchLevel(b[0], b[1]);
                         passed += 1;
@@ -437,7 +440,8 @@ export class MockService {
                             const dy = (m.y * v) / (m.x + v);
                             return m.y - dy >= MIN_POOL && (!bound || quoteCeil(m.x + v, bound) <= m.y - dy);
                         });
-                        if (dx > 0n) {
+                        // Amendment 8, H2: a leg that would pay the taker no quote is not made.
+                        if (dx > 0n && (m.y * dx) / (m.x + dx) > 0n) {
                             const dy = (m.y * dx) / (m.x + dx);
                             this.move(sender, m.base, -(dx + fee(dx)));
                             this.move(sender, m.quote, dy);
@@ -455,12 +459,13 @@ export class MockService {
                         const can = baseFor(gen.r, level);
                         const d = left < can ? left : can;
                         const q = quoteFloor(d, level);
+                        if (q === 0n) break;
                         this.move(sender, m.base, -(d + fee(d)));
                         this.move(sender, m.quote, q);
                         gen.r -= q;
                         add(gen, d);
                         m.fx += fee(d);
-                        if (baseFor(gen.r, level) === 0n) gen.open = false;
+                        if (!canBuy(gen.r, level)) gen.open = false;
                         this.touchLevel(level, gen);
                         this.touchedPools.add(market);
                         [left, base, quote, fees] = [left - d, base + d, quote + q, fees + fee(d)];
@@ -513,8 +518,8 @@ export class MockService {
             poolShares: (first: number, after?: string | null) => page(this.markets.filter((m) => (m.pool.get(user) ?? 0n) > 0n).map((m) => ({ market: m.id, shares: m.pool.get(user)!.toString() })), first, after),
             orders: (market: number, first: number, after?: string | null) =>
                 page([...this.orders.values()].filter((o) => o.owner === user && o.market === market).sort((a, b) => a.id - b.id).map((o) => {
-                    const { remaining, claimable } = this.figures(o);
-                    return { id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
+                    const { gen, remaining, claimable } = this.figures(o);
+                    return { open: gen.open, id: o.id, market: o.market, side: o.side, m: o.m, x: o.x, generation: o.generation, shares: o.s.toString(), acc0: o.acc0.toString(), taken: o.taken.toString(), remaining: remaining.toString(), claimable: claimable.toString() };
                 }), first, after),
             history: (market: number, first: number, after?: string | null) =>
                 page((this.history.get(user) ?? []).filter((e) => e.name === "activity" && e.market === market).map((e) => (e.name === "activity" ? { market: e.market, kind: e.kind, token: e.token, amount: e.amount.toString(), base: e.base.toString(), quote: e.quote.toString(), fee: e.fee.toString(), order: e.order } : null)), first, after),

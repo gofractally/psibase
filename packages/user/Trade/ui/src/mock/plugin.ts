@@ -10,7 +10,7 @@ import type { Delta, Entered, Events, Level, Methods, Mine, Order, TokenInfo, Tr
 import { MockService, type ServiceEvent, audience } from "./service";
 
 type Gen = { r: bigint; s: bigint; acc: bigint; open: boolean };
-type Held = { id: number; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint; remaining: bigint; earned: bigint };
+type Held = { id: number; market: number; side: number; m: number; x: number; generation: number; s: bigint; acc0: bigint; taken: bigint; remaining: bigint; earned: bigint; saidClosed?: boolean };
 
 const genKey = (market: number, side: number, m: number, x: number, generation: number) => `${market}/${side}/${priceKey(m, x)}/${generation}`;
 const emptyDelta = (block: number): Delta => ({ block, markets: [], levels: [], trades: [], balances: [], shares: [], orders: [], activity: [] });
@@ -97,7 +97,7 @@ export class MockPlugin implements TradePlugin {
                         gone.push({ id: e.order, market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, taken: `${e.taken}`, remaining: "0", claimable: "0", closed: true, gone: true });
                         break;
                     }
-                    this.hold({ id: e.order, market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, s: e.shares, acc0: e.acc0, taken: e.taken, remaining: before?.remaining ?? 0n, earned: before && before.earned > e.taken ? before.earned : e.taken });
+                    this.hold({ id: e.order, market: e.market, side: e.side, m: e.m, x: e.x, generation: e.generation, s: e.shares, acc0: e.acc0, taken: e.taken, remaining: before?.remaining ?? 0n, earned: before && before.earned > e.taken ? before.earned : e.taken, saidClosed: before?.saidClosed });
                     touchedOrders.add(e.order);
                     break;
                 }
@@ -153,7 +153,7 @@ export class MockPlugin implements TradePlugin {
     private row(h: Held): Order {
         const said = this.gens.get(genKey(h.market, h.side, h.m, h.x, h.generation));
         const inBook = this.book[h.side].get(priceKey(h.m, h.x));
-        const closed = said ? !said.open : !!inBook && inBook.generation > h.generation;
+        const closed = !!h.saidClosed || (said ? !said.open : !!inBook && inBook.generation > h.generation);
         return { id: h.id, market: h.market, side: h.side, m: h.m, x: h.x, generation: h.generation, taken: `${h.taken}`, remaining: `${h.remaining}`, claimable: `${h.earned - h.taken}`, closed, gone: false };
     }
 
@@ -243,7 +243,7 @@ export class MockPlugin implements TradePlugin {
                 this.ownLoaded = true;
                 const orders = me.orders(market, 100);
                 for (const { node } of orders.edges) {
-                    this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken) });
+                    this.hold({ id: node.id, market: node.market, side: node.side, m: node.m, x: node.x, generation: node.generation, s: BigInt(node.shares), acc0: BigInt(node.acc0), taken: BigInt(node.taken), remaining: BigInt(node.remaining), earned: BigInt(node.claimable) + BigInt(node.taken), saidClosed: !node.open });
                 }
                 return answer({
                     block: s.block,

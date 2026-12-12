@@ -87,6 +87,8 @@ pub struct Held {
     /// generation's own figures were never said (an order read by query
     /// whose level has not changed since).
     pub earned: u64,
+    /// The query said the order's generation is closed (`open: false`).
+    pub said_closed: bool,
 }
 
 impl Held {
@@ -203,7 +205,7 @@ impl State {
             taken: held.taken.to_string(),
             remaining: held.remaining.to_string(),
             claimable: held.earned.saturating_sub(held.taken).to_string(),
-            closed: self.closed(&held.gen_key()),
+            closed: held.said_closed || self.closed(&held.gen_key()),
             gone: false,
         }
     }
@@ -326,6 +328,7 @@ impl State {
             taken: e.taken,
             remaining: before.map_or(0, |b| b.remaining),
             earned: before.map_or(e.taken, |b| b.earned.max(e.taken)),
+            said_closed: before.is_some_and(|b| b.said_closed),
         };
         self.hold(held);
         touched.orders.push(e.order);

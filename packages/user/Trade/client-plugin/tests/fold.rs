@@ -16,7 +16,7 @@ fn state() -> State {
     s.markets_as_of = 10;
     s.book = [Side { loaded: true, as_of: 10, ..Side::default() }, Side { loaded: true, as_of: 10, rows: vec![BookRow { m: 801, x: -3, generation: 0, gen: Gen { r: 300_000, s: 300_000, acc: 0, open: true } }], ..Side::default() }];
     s.own = Own { loaded: true, as_of: 10, market: 1, ..Own::default() };
-    s.hold(Held { id: 5, market: 1, side: 1, m: 801, x: -3, generation: 0, s: 300_000, acc0: 0, taken: 0, remaining: 300_000, earned: 0 });
+    s.hold(Held { id: 5, market: 1, side: 1, m: 801, x: -3, generation: 0, s: 300_000, acc0: 0, taken: 0, remaining: 300_000, earned: 0, said_closed: false });
     s
 }
 
@@ -130,6 +130,11 @@ fn an_answer_read_while_events_came_is_brought_up_to_date() {
     s.hold(query::order_of(&answer, 1));
     s.catch_up();
     let row: api::Order = s.order_row(s.own.orders.get(&5).unwrap());
+    assert!(!row.closed);
+    // Amendment 7, G3: an order the query says is of a closed generation can be claimed away.
+    let closed: serde_json::Value = serde_json::from_str(r#"{"id":6,"market":1,"side":1,"m":900,"x":-3,"generation":0,"shares":"5","acc0":"0","taken":0,"remaining":0,"claimable":0,"open":false}"#).unwrap();
+    s.hold(query::order_of(&closed, 1));
+    assert!(s.order_row(s.own.orders.get(&6).unwrap()).closed);
     assert_eq!((row.remaining.as_str(), row.claimable.as_str()), ("100000", "20025000"));
     assert_eq!(s.levels(1)[0].remaining, "150000");
     assert_eq!(price_key(801, -3), (61 << 10) | 801);
