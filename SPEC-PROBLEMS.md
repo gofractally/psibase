@@ -487,3 +487,12 @@ host alone adds the block time to an update. Either way the action service's eve
    asks `query { public { market(id: M) { id } } }`; if that is answered, the chart says "No price
    history from this service yet." and the page shows the depth chart first; `bad interval` is
    passed on as the service said it.
+11. Note 3 (c) asks that the page take a trade's time "from the block the event arrived in". It
+   cannot today: that is P18 (the block's NUMBER reaches the plugin; its time does not). What is
+   held meanwhile: given the block's time, the page's fold EQUALS the query's, candle for candle
+   and field for field, for all four intervals over a stream that crosses every kind of boundary
+   and a two-hour gap (`ui/src/lib/candles.test.ts`, against the mock's `candles` and against a
+   reference worked out another way); and against the Rust build on a node, the newest candle the
+   page folded from an event was the same, figure for figure, as the service's answer after it (the
+   walk's "charts" step). The moment `Update` carries the block's time, the store's `clock()` for a
+   trade becomes that time and the check after a boundary goes away.

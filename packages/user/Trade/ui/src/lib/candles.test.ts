@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { type Candle, Series, foldTrade, startOf } from "./candles";
+import { MockService } from "../mock/service";
 import type { Candle as Wire, Trade } from "./plugin";
 
 const trade = (base: string, quote: string, at?: number): Trade => ({ market: 1, side: 0, base, quote, fee: "0", pool_base: "0", legs: 1, block: 9, at });
@@ -120,5 +121,101 @@ describe("what the page holds of a series", () => {
         s.takeOlder([wire(60, "1", "1"), wire(0, "1", "1")], "");
         expect(s.rows.map((r) => r.start)).toEqual([0, 60, 120, 180]);
         expect(s.older).toBe("");
+    });
+});
+
+// Note 3 to Amendment 11 (C3): the candle the page folds must EQUAL the query's. A stream of the mock's `traded`
+// events, each with its block's time, across minute, five-minute, hour and day boundaries and a two-hour gap, is
+// folded as the page folds it (`Series.fold` with the block's time), and compared with the mock's `candles` answer
+// for all four intervals, candle for candle and field for field; and both with a reference worked out here another
+// way (the trades grouped by start, each price a fraction compared by its cross products).
+describe("the page's fold equals the service's candles", () => {
+    type Seen = { time: number; base: bigint; quote: bigint };
+    const stream = () => {
+        const s = new MockService();
+        for (const who of ["alice", "carol"]) {
+            s.fund(who, 1, 10n ** 14n);
+            s.fund(who, 2, 10n ** 16n);
+            s.deposit(who, 1, 10n ** 14n);
+            s.deposit(who, 2, 10n ** 16n);
+        }
+        // 23:50:30 UTC of a day: the stream crosses minutes, five minutes, the hour and midnight.
+        let now = 1_000_000_000 - (1_000_000_000 % 86400) + 86400 - 570;
+        s.clock = () => now;
+        s.create("alice", 1, 2, 1_000_000_000n, 100_000_000_000n);
+        const series = [60, 300, 3600, 86400].map((interval) => new Series(1, interval));
+        const seen: Seen[] = [];
+        s.onBlock((_, events) => {
+            for (const e of events) {
+                if (e.name !== "traded") continue;
+                // What the plugin gives the page, and the time of the block the event arrived in.
+                const t: Trade = { market: e.market, side: e.side, base: `${e.base}`, quote: `${e.quote}`, fee: `${e.fee}`, pool_base: `${e.poolBase}`, legs: e.legs, block: s.block };
+                for (const one of series) one.fold(t, now);
+                seen.push({ time: now, base: e.base, quote: e.quote });
+            }
+        });
+        // Steps in seconds between trades: inside a minute, exactly onto boundaries, over the hour and midnight, two hours of nothing, then on.
+        const steps = [0, 7, 23, 0, 30, 60, 1, 59, 120, 177, 3, 240, 61, 7200, 5, 55, 300, 3600, 1, 86400 - 11, 11, 13];
+        steps.forEach((step, i) => {
+            now += step;
+            s.take("carol", 1, i % 3 === 0 ? 1 : 0, BigInt(40_000 + ((i * 7919) % 13) * 21_000), null, false);
+        });
+        return { s, series, seen };
+    };
+    const reference = (seen: Seen[], interval: number) => {
+        const by = new Map<number, Seen[]>();
+        for (const t of seen) {
+            const start = Math.floor(t.time / interval) * interval;
+            by.set(start, [...(by.get(start) ?? []), t]);
+        }
+        const over = (a: Seen, b: Seen) => a.quote * b.base > b.quote * a.base;
+        return [...by.entries()]
+            .sort(([a], [b]) => b - a)
+            .map(([start, list]) => {
+                const high = list.reduce((best, t) => (over(t, best) ? t : best));
+                const low = list.reduce((best, t) => (over(best, t) ? t : best));
+                const last = list[list.length - 1];
+                return {
+                    start,
+                    openQuote: `${list[0].quote}`,
+                    openBase: `${list[0].base}`,
+                    highQuote: `${high.quote}`,
+                    highBase: `${high.base}`,
+                    lowQuote: `${low.quote}`,
+                    lowBase: `${low.base}`,
+                    closeQuote: `${last.quote}`,
+                    closeBase: `${last.base}`,
+                    volumeBase: `${list.reduce((sum, t) => sum + t.base, 0n)}`,
+                    volumeQuote: `${list.reduce((sum, t) => sum + t.quote, 0n)}`,
+                    trades: list.length,
+                };
+            });
+    };
+    it("for 1 m, 5 m, 1 h and 1 d, candle for candle and field for field", () => {
+        const { s, series, seen } = stream();
+        expect(seen.length).toBe(22);
+        for (const one of series) {
+            const answered = s.candles(1, one.interval, 100).edges.map((e) => e.node);
+            const folded = [...one.rows].reverse().map((c) => ({
+                start: c.start,
+                openQuote: `${c.openQuote}`,
+                openBase: `${c.openBase}`,
+                highQuote: `${c.highQuote}`,
+                highBase: `${c.highBase}`,
+                lowQuote: `${c.lowQuote}`,
+                lowBase: `${c.lowBase}`,
+                closeQuote: `${c.closeQuote}`,
+                closeBase: `${c.closeBase}`,
+                volumeBase: `${c.volumeBase}`,
+                volumeQuote: `${c.volumeQuote}`,
+                trades: c.trades,
+            }));
+            expect(folded).toEqual(answered);
+            expect(answered).toEqual(reference(seen, one.interval));
+        }
+        // The stream did cross what it was made to cross: several candles of each interval, and no candle for the gap.
+        expect(series.map((one) => one.rows.length)).toEqual([13, 7, 5, 3]);
+        const minutes = series[0].rows.map((c) => c.start);
+        expect(minutes.some((start, i) => i > 0 && start - minutes[i - 1] >= 7200)).toBe(true);
     });
 });

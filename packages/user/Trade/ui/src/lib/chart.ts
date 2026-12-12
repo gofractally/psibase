@@ -158,3 +158,28 @@ export const shortWords = (value: number): string => {
     if (a >= 1e4) return `${(value / 1e3).toLocaleString("en-US", { maximumFractionDigits: 1 })}K`;
     return value.toLocaleString("en-US", { maximumFractionDigits: a >= 100 ? 0 : a >= 1 ? 2 : 6 });
 };
+
+/**
+ * The price axis' range for candles from `lo` to `hi`: a little air above and below, and never so narrow that the
+ * figures beside the rules need more than a few places (one candle, or a flat price: at least 0.2% each way).
+ */
+export const priceRange = (lo: number, hi: number): { low: number; high: number } => {
+    const pad = Math.max((hi - lo) * 0.12, hi * 0.002);
+    return { low: lo - pad, high: hi + pad };
+};
+
+/**
+ * WHERE LABELS GO SO THAT NONE IS PRINTED OVER ANOTHER. `wanted`: each label's centre and width, in the order of
+ * their claim (the first is kept; a later one is kept only if it is clear of every one kept, by `gap`). A label is
+ * moved inside `left`..`right` before it is tried. Returns, for each kept, its index and the x its text starts at.
+ */
+export const placeLabels = (wanted: { x: number; width: number }[], left: number, right: number, gap = 8): { index: number; x: number }[] => {
+    const kept: { index: number; x: number; end: number }[] = [];
+    for (let index = 0; index < wanted.length; index++) {
+        const w = wanted[index];
+        const x = Math.max(left, Math.min(right - w.width, w.x - w.width / 2));
+        const end = x + w.width;
+        if (kept.every((k) => x >= k.end + gap || end <= k.x - gap)) kept.push({ index, x, end });
+    }
+    return kept.map(({ index, x }) => ({ index, x }));
+};

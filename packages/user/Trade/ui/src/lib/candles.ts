@@ -145,6 +145,7 @@ export class Series {
     folded = 0;
     /** One more whenever the rows change: what a drawing is of. */
     version = 0;
+    private static warned = false;
 
     constructor(
         readonly market: number,
@@ -153,7 +154,12 @@ export class Series {
 
     /** A `traded` event of this market, at this device's clock (SPEC-PROBLEMS P18). */
     fold(trade: Trade, seconds: number) {
-        if (foldTrade(this.rows, this.interval, seconds, BigInt(trade.base), BigInt(trade.quote)) < 0) return;
+        if (foldTrade(this.rows, this.interval, seconds, BigInt(trade.base), BigInt(trade.quote)) < 0) {
+            // (Note 3 to the amendment: a `traded` record always has base >= 1. One without is the service's fault: nothing is shown for it, and it is said once.)
+            if (!Series.warned) console.warn("trade: a traded record with no base was not put in the candles (a fault of the service)");
+            Series.warned = true;
+            return;
+        }
         this.folded += 1;
         this.version += 1;
     }

@@ -12,6 +12,9 @@ import { needsUser, refusalWords } from "@/lib/words";
 
 import { OrdersList } from "./lists";
 
+/** Where the wallet leads back to after its question: this page, the funds ticket, THE MARKET THAT WAS OPEN. */
+export const backPath = (market: number): string => (market ? `/?funds=back&market=${market}` : "/?funds=back");
+
 type Outcome = { ok?: string; problem?: string; need?: { app: string; sentence: string; hop: string } };
 
 /** Runs one command at a time and keeps what became of it. */
@@ -267,7 +270,7 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
         return send(what);
     };
     const send = (what: "deposit" | "withdraw") =>
-        run(() => (what === "deposit" ? plugin.call("deposit", { token: chosen, amount: atoms, back: "/?funds=back" }) : plugin.call("withdraw", { token: chosen, amount: atoms })), what === "deposit" ? "Deposited." : "Withdrawn to your wallet.").then((ok) => {
+        run(() => (what === "deposit" ? plugin.call("deposit", { token: chosen, amount: atoms, back: backPath(trade.store.marketId) }) : plugin.call("withdraw", { token: chosen, amount: atoms })), what === "deposit" ? "Deposited." : "Withdrawn to your wallet.").then((ok) => {
             if (ok) setAmount("");
             if (ok) sessionStorage.removeItem(DRAFT);
             void readWallets();
@@ -298,7 +301,7 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
                 w.waiting.map((row) => (
                     <p key={`${w.token}/${row.tag}`} className="trade-need">
                         A withdrawal of {amountWords(row.amount, store.tokens.get(w.token)?.precision ?? 0)} {store.tokens.get(w.token)?.label} waits in your wallet: you have not accepted this token yet.{" "}
-                        <button type="button" className="trade-link" disabled={busy} onClick={() => void run(() => plugin.call("collect", { token: w.token, tag: row.tag, amount: row.amount, back: "/?funds=back" }), "Collected.").then(readWallets)}>
+                        <button type="button" className="trade-link" disabled={busy} onClick={() => void run(() => plugin.call("collect", { token: w.token, tag: row.tag, amount: row.amount, back: backPath(trade.store.marketId) }), "Collected.").then(readWallets)}>
                             Collect it
                         </button>
                     </p>
