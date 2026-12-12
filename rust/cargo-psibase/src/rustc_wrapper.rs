@@ -35,7 +35,11 @@
 //!   script), and theirs the host's name, so `serde` with `derive`, and
 //!   everything above it, has another value on another kind of machine
 //!   (seen by giving cargo another host line: gofractally/psibase#2518).
-//!   No hash of cargo's is in any key.
+//!   No hash of cargo's is in any key. (Checked with a real second host:
+//!   the three services of the reproducibility test, built by the
+//!   x86_64-apple-darwin toolchain of the same release under Rosetta, are
+//!   the bytes the aarch64-apple-darwin one gives. Linux has not been
+//!   tried.)
 //! cargo-psibase writes the table (`write_package_table`); the wrapper
 //! finds the crate it is compiling in it by `CARGO_MANIFEST_DIR`.
 //!
