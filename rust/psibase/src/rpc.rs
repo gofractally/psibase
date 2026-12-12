@@ -1,9 +1,10 @@
 use crate::{
+    next_sequence,
     services::{packages, transact},
-    AccountNumber, ActionFormatter, SchemaFetcher, ServiceSchema, SignedTransaction, TransactionTrace,
+    AccountNumber, Action, ActionFormatter, BlockTime, Checksum256, SchemaFetcher, ServiceSchema,
+    SignedTransaction, Tapos, TimePointSec, Transaction, TransactionTrace,
 };
 use anyhow::Context;
-use async_graphql::{InputObject, SimpleObject};
 use async_trait::async_trait;
 use custom_error::custom_error;
 
@@ -71,28 +72,180 @@ async fn as_json_or_pssz<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszU
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, SimpleObject, InputObject)]
-#[serde(rename_all = "camelCase")]
-#[graphql(input_name = "TaposRefBlockInput")]
-pub struct TaposRefBlock {
+/// The head block of a node, as a signer needs it: the block a
+/// transaction names as its reference, and the block's time, which a
+/// transaction's expiration (hash mode) or sequence (sequenced mode) is
+/// counted from (gofractally/psibase#2512). Read with
+/// [`get_tapos_for_head`], just before signing, from the node the
+/// transaction is then sent to.
+///
+/// The time is the CHAIN'S, not this computer's clock: Transact accepts an
+/// expiration at most [`Tapos::HASH_WINDOW_SECONDS`] after the time of the
+/// block that takes the transaction, so a clock that is a few seconds off,
+/// or a chain whose blocks are behind the clock, would otherwise be
+/// refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeadTapos {
+    pub block_num: u32,
+    /// The block's time, in whole seconds (rounded down).
+    pub time: TimePointSec,
     pub ref_block_suffix: u32,
     pub ref_block_index: u8,
 }
 
-async fn get_tapos_for_head_impl(
-    base_url: &Url,
-    client: reqwest::Client,
-) -> Result<TaposRefBlock, anyhow::Error> {
-    as_json(client.get(base_url.join("common/tapos/head")?)).await
+impl HeadTapos {
+    /// From a block's number, id and time.
+    pub fn of_block(block_num: u32, id: &Checksum256, time: BlockTime) -> Self {
+        let mut suffix = [0; 4];
+        suffix.copy_from_slice(&id[28..]);
+        HeadTapos {
+            block_num,
+            time: time.floor::<psio::time::Seconds>(),
+            ref_block_suffix: u32::from_le_bytes(suffix),
+            ref_block_index: (block_num & 0x7f) as u8,
+        }
+    }
+
+    /// The header of a HASH-MODE transaction signed now ([`Tapos::hash`]):
+    /// it expires [`Tapos::HASH_SIGN_AHEAD_SECONDS`] after this head's
+    /// time. The default for software that signs and sends at once.
+    pub fn hash_tapos(&self) -> Tapos {
+        Tapos::hash(self.time, self.ref_block_index, self.ref_block_suffix)
+    }
+
+    /// The header of a SEQUENCED transaction of `account` (the sender of
+    /// its first action) signed now ([`Tapos::sequenced`]). The sequence
+    /// is this head's time in seconds, or one above the last this process
+    /// signed for the account, whichever is higher ([`next_sequence`]): a
+    /// burst from one process does not collide. For a key that a person or
+    /// a device confirms.
+    pub fn sequenced_tapos(&self, account: AccountNumber) -> Tapos {
+        Tapos::sequenced(
+            next_sequence(account, self.time),
+            self.ref_block_index,
+            self.ref_block_suffix,
+        )
+    }
+
+    /// The header in the mode asked for.
+    pub fn tapos(&self, mode: ReplayMode, account: AccountNumber) -> Tapos {
+        match mode {
+            ReplayMode::Hash => self.hash_tapos(),
+            ReplayMode::Sequenced => self.sequenced_tapos(account),
+        }
+    }
+
+    /// An unsigned transaction of `actions` with its header filled in the
+    /// mode asked for. A sequenced transaction's sequence is its first
+    /// action's sender's.
+    pub fn transaction(&self, mode: ReplayMode, actions: Vec<Action>) -> Transaction {
+        let account = actions.first().map(|a| a.sender).unwrap_or_default();
+        Transaction {
+            tapos: self.tapos(mode, account),
+            actions,
+            claims: vec![],
+        }
+    }
 }
 
+/// Which of the two modes of replay protection a signer uses
+/// ([`crate::ReplayProtection`] is the same choice as read from a header).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplayMode {
+    #[default]
+    Hash,
+    Sequenced,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeadQueryHeader {
+    block_num: u32,
+    time: BlockTime,
+}
+#[derive(Deserialize)]
+struct HeadQueryNode {
+    id: String,
+    header: HeadQueryHeader,
+}
+#[derive(Deserialize)]
+struct HeadQueryEdge {
+    node: HeadQueryNode,
+}
+#[derive(Deserialize)]
+struct HeadQueryBlocks {
+    edges: Vec<HeadQueryEdge>,
+}
+#[derive(Deserialize)]
+struct HeadQuery {
+    blocks: HeadQueryBlocks,
+}
+
+const HEAD_QUERY: &str = "query { blocks(last:1) { edges { node { id header { blockNum time } } } } }";
+
+fn head_of_query(reply: HeadQuery) -> Result<HeadTapos, anyhow::Error> {
+    let node = reply
+        .blocks
+        .edges
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("the chain has no block yet"))?
+        .node;
+    let mut id = Checksum256::default();
+    if node.id.len() != 64 || !node.id.is_ascii() {
+        anyhow::bail!("the head block's id is not 64 hex digits: {}", node.id);
+    }
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&node.id[2 * i..2 * i + 2], 16)
+            .map_err(|_| anyhow::anyhow!("the head block's id is not 64 hex digits: {}", node.id))?;
+    }
+    Ok(HeadTapos::of_block(node.header.block_num, &id, node.header.time))
+}
+
+/// Reads the node's head block: its reference for a transaction and its
+/// time, from one answer, so they are of the same block.
+///
+/// (Asked of the `explorer` service, the one query that gives a block's
+/// time; `/common/tapos/head` gives the reference only.)
 pub async fn get_tapos_for_head(
     base_url: &Url,
     client: reqwest::Client,
-) -> Result<TaposRefBlock, anyhow::Error> {
-    get_tapos_for_head_impl(base_url, client)
-        .await
-        .context("Failed to get tapos for head block")
+) -> Result<HeadTapos, anyhow::Error> {
+    let mut client = client;
+    let reply: HeadQuery = gql_query(
+        base_url,
+        &mut client,
+        AccountNumber::from_str("explorer")?,
+        HEAD_QUERY.to_string(),
+    )
+    .await
+    .context("Failed to get tapos for head block (the head block's number, id and time are asked of the explorer service)")?;
+    head_of_query(reply)
+}
+
+/// Hash-mode tapos from this node's head: what an online tool signs with
+/// unless it is asked for the sequenced mode.
+pub async fn get_hash_tapos(base_url: &Url, client: reqwest::Client) -> Result<Tapos, anyhow::Error> {
+    Ok(get_tapos_for_head(base_url, client).await?.hash_tapos())
+}
+
+/// Sequenced tapos of `account` from this node's head, with this process's
+/// memory of the last sequence it signed for the account.
+pub async fn get_sequenced_tapos(
+    base_url: &Url,
+    client: reqwest::Client,
+    account: AccountNumber,
+) -> Result<Tapos, anyhow::Error> {
+    Ok(get_tapos_for_head(base_url, client).await?.sequenced_tapos(account))
+}
+
+/// Whether a refusal says that a hash-mode transaction's expiration is
+/// outside the window of the block that looked at it: already passed
+/// (`transaction has expired`) or too far ahead (`transaction was
+/// submitted too early: ...`). Transact's words. A signer that meets one
+/// reads the head again and signs again, once.
+pub fn outside_hash_window(error: &str) -> bool {
+    error.contains("transaction has expired") || error.contains("transaction was submitted too early")
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -196,6 +349,61 @@ impl OptionProgressBar for Option<&ProgressBar> {
             f()
         }
     }
+}
+
+/// Runs `attempt` (read the head, sign, push), and once more if the node
+/// refused the expiration as outside its window
+/// ([`outside_hash_window`]): the head moved on between the reading and
+/// the push, or the node that took the push is not at the head that was
+/// read. Says so on stderr. A second refusal is the error.
+pub async fn with_one_resign<T, A, Fut>(mut attempt: A) -> Result<T, anyhow::Error>
+where
+    A: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, anyhow::Error>>,
+{
+    match attempt().await {
+        Err(e) if outside_hash_window(&format!("{e:#}")) => {
+            eprintln!(
+                "The node refused the transaction's expiration ({e:#}). Reading the head block again and signing again, once."
+            );
+            attempt().await
+        }
+        result => result,
+    }
+}
+
+/// Reads the node's head, has `make` build and sign a transaction for it,
+/// and pushes it to the same node, waiting until it is final
+/// ([`push_transaction`]) or, with `optimistic`, in a block. Signs again
+/// once if the node says the expiration is outside its window
+/// ([`with_one_resign`]).
+///
+/// What an online tool uses: nothing is signed before the moment it is
+/// sent, so a hash-mode transaction's few seconds are not spent waiting.
+pub async fn push_at_head<'a, F, M>(
+    base_url: &Url,
+    client: &reqwest::Client,
+    make: M,
+    optimistic: bool,
+    fmt: TraceFormat,
+    console: bool,
+    progress: Option<&ProgressBar>,
+    afmt: &ActionFormatter<'a, F>,
+) -> Result<(), anyhow::Error>
+where
+    F: SchemaFetcher + 'a,
+    M: Fn(&HeadTapos) -> Result<SignedTransaction, anyhow::Error>,
+{
+    let make = &make;
+    with_one_resign(move || async move {
+        let head = get_tapos_for_head(base_url, client.clone()).await?;
+        let packed = psio::to_pssz(&make(&head)?);
+        let wait_for = if optimistic { PUSH_LEVEL_BLOCK } else { PUSH_LEVEL_FINAL };
+        push_transaction_impl(base_url, client.clone(), packed, fmt, console, progress, wait_for, afmt)
+            .await
+            .context("Failed to push transaction")
+    })
+    .await
 }
 
 /// A block named in a [`PushReply`].
@@ -356,47 +564,6 @@ pub async fn push_transaction_optimistic<'a, F: SchemaFetcher + 'a>(
     Ok(())
 }
 
-pub async fn push_transactions<'a, F: SchemaFetcher + 'a>(
-    base_url: &Url,
-    client: reqwest::Client,
-    transaction_groups: Vec<(String, Vec<SignedTransaction>, bool)>,
-    fmt: TraceFormat,
-    console: bool,
-    progress: &ProgressBar,
-    afmt: &ActionFormatter<'a, F>,
-) -> Result<(), anyhow::Error> {
-    let mut n = 0;
-    for (label, transactions, carry) in transaction_groups {
-        progress.set_message(label);
-        if !carry {
-            progress.inc(n);
-            n = 0;
-        }
-        for trx in transactions {
-            let result = push_transaction(
-                base_url,
-                client.clone(),
-                psio::to_pssz(&trx),
-                fmt,
-                console,
-                Some(progress),
-                afmt,
-            )
-            .await;
-
-            if let Err(err) = result {
-                progress.abandon();
-                return Err(err);
-            }
-            progress.inc(n);
-            n = 0;
-        }
-        n += 1;
-    }
-    progress.inc(n);
-    Ok(())
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct GQLError {
     message: String,
@@ -446,4 +613,129 @@ pub async fn gql_query<T: DeserializeOwned>(
         Err(Error::GraphQLWrongResponse)?
     };
     Ok(data)
+}
+
+#[cfg(test)]
+mod tapos_tests {
+    use super::*;
+
+    fn head_reply(text: &str) -> Result<HeadTapos, anyhow::Error> {
+        head_of_query(serde_json::from_str(text)?)
+    }
+
+    const HEAD: &str = r#"{"blocks":{"edges":[{"node":{"id":"000001835e1c9e6a4a4ad4b4f0b2a4a0c5a4f8d7e6b5a4c3d2e1f00112233445","header":{"blockNum":387,"time":"2027-01-15T08:00:00.750000Z"}}}]}}"#;
+
+    #[test]
+    fn the_head_is_read_from_one_answer() {
+        let head = head_reply(HEAD).unwrap();
+        let time: TimePointSec = "2027-01-15T08:00:00Z".parse().unwrap();
+        assert_eq!(
+            head,
+            HeadTapos {
+                block_num: 387,
+                // whole seconds, rounded down
+                time,
+                // the last four bytes of the id, as stored
+                ref_block_suffix: u32::from_le_bytes([0x12, 0x23, 0x34, 0x45]),
+                // the block's number modulo 128
+                ref_block_index: 3,
+            }
+        );
+        assert!(head_reply(r#"{"blocks":{"edges":[]}}"#).unwrap_err().to_string().contains("no block"));
+        assert!(head_reply(&HEAD.replace("00000183", "zz000183")).is_err());
+        assert!(head_reply(&HEAD.replace("00000183", "0183")).is_err());
+    }
+
+    #[test]
+    fn hash_tapos_expires_eight_seconds_after_the_heads_time() {
+        let head = head_reply(HEAD).unwrap();
+        let tapos = head.hash_tapos();
+        assert_eq!(tapos.expiration, head.time + crate::Seconds::from_ticks(8));
+        assert_eq!(tapos.expiration.ticks() - head.time.ticks(), Tapos::HASH_SIGN_AHEAD_SECONDS);
+        assert_eq!(tapos.flags, 0);
+        assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (head.ref_block_index, head.ref_block_suffix));
+        // This computer's clock has no part in it: a head of long ago
+        // gives an expiration of long ago.
+        let old = HeadTapos { time: TimePointSec::from_ticks(1_000), ..head };
+        assert_eq!(old.hash_tapos().expiration, TimePointSec::from_ticks(1_008));
+        assert_eq!(old.tapos(ReplayMode::Hash, AccountNumber::new(0)), old.hash_tapos());
+    }
+
+    #[test]
+    fn sequenced_tapos_of_a_burst_rises_by_one() {
+        let head = head_reply(HEAD).unwrap();
+        let account = AccountNumber::from_str("seqrpc").unwrap();
+        let other = AccountNumber::from_str("seqrpcb").unwrap();
+        let s0 = head.time.ticks();
+        let burst: Vec<Tapos> = (0..4).map(|_| head.sequenced_tapos(account)).collect();
+        for (i, tapos) in burst.iter().enumerate() {
+            assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
+            assert_eq!(tapos.replay_protection(), crate::ReplayProtection::Sequenced { sequence: s0 + i as i64 });
+            assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (head.ref_block_index, head.ref_block_suffix));
+            assert!(tapos.refBlockIndex < 0x80, "the short reference form");
+        }
+        // Another account is not moved by it
+        assert_eq!(other_sequence(&head, other), s0);
+        // A later head, behind what was signed: one above the last
+        let later = HeadTapos { time: head.time + crate::Seconds::from_ticks(2), ..head };
+        assert_eq!(other_sequence(&later, account), s0 + 4);
+        // A head past it: the head's time
+        let much_later = HeadTapos { time: head.time + crate::Seconds::from_ticks(60), ..head };
+        assert_eq!(other_sequence(&much_later, account), s0 + 60);
+        assert_eq!(much_later.tapos(ReplayMode::Sequenced, account).expiration.ticks(), s0 + 61);
+    }
+
+    fn other_sequence(head: &HeadTapos, account: AccountNumber) -> i64 {
+        head.sequenced_tapos(account).expiration.ticks()
+    }
+
+    #[tokio::test]
+    async fn a_refused_expiration_is_signed_again_once() {
+        use std::cell::Cell;
+        let run = |answers: &'static [Result<u32, &'static str>]| async move {
+            let calls = Cell::new(0);
+            let result = with_one_resign(|| {
+                let answer = answers[calls.get()];
+                calls.set(calls.get() + 1);
+                async move { answer.map_err(|e| anyhow::anyhow!(e).context("Failed to push transaction")) }
+            })
+            .await;
+            (result.map_err(|e| format!("{e:#}")), calls.get())
+        };
+        // Accepted: one attempt
+        assert_eq!(run(&[Ok(7)]).await, (Ok(7), 1));
+        // Refused as expired, or as too far ahead: a second attempt, whose answer stands
+        assert_eq!(run(&[Err("transaction has expired"), Ok(8)]).await, (Ok(8), 2));
+        assert_eq!(
+            run(&[Err("transaction was submitted too early: it may expire at most 10 seconds after the block's time"), Ok(9)]).await,
+            (Ok(9), 2)
+        );
+        // Refused twice: no third attempt
+        let (result, calls) = run(&[Err("transaction has expired"), Err("transaction has expired"), Ok(1)]).await;
+        assert_eq!((result.unwrap_err().contains("transaction has expired"), calls), (true, 2));
+        // Any other refusal: not signed again
+        let (result, calls) = run(&[Err("duplicate transaction"), Ok(1)]).await;
+        assert_eq!((result.unwrap_err().contains("duplicate transaction"), calls), (true, 1));
+    }
+
+    #[test]
+    fn the_refusals_that_mean_sign_again() {
+        // Transact's words (packages/system/Transact/src/Transact.cpp, checkTapos)
+        assert!(outside_hash_window("transaction has expired"));
+        assert!(outside_hash_window(
+            "Failed to push transaction: transaction was submitted too early: it may expire at most 10 seconds after the block's time"
+        ));
+        // Not these: nothing a new signature would change, or not known
+        // to be safe to sign again
+        for other in [
+            "duplicate transaction",
+            "The transaction expired before it was in a block.",
+            "transaction sequence 5 is not above the last of alice",
+            "transaction references non-existing block",
+            "Login expired",
+            "",
+        ] {
+            assert!(!outside_hash_window(other), "{other}");
+        }
+    }
 }

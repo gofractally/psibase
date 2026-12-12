@@ -5,9 +5,9 @@ use dialoguer::{console::Term, Confirm};
 use flate2::write::GzEncoder;
 
 use futures::{
-    future::{join_all, pending, try_join_all, LocalBoxFuture, Shared},
+    future::{join_all, try_join_all},
     stream::FuturesUnordered,
-    FutureExt, StreamExt,
+    StreamExt,
 };
 use indicatif::{ProgressBar, ProgressStyle};
 use psibase::services::{
@@ -16,16 +16,16 @@ use psibase::services::{
 use psibase::{
     account, apply_proxy, as_json, compress_content, create_boot_transactions, fetch_packages,
     get_installed_manifest, get_local_manifest, get_manifest, get_package_sources, get_schemas,
-    get_tapos_for_head, login_action, new_account_action, new_account_key_action,
-    new_account_owned_action, preapprove_action, push_transaction, push_transaction_optimistic,
-    push_transactions, reg_server, set_auth_service_action, set_code_action, set_key_action,
+    login_action, new_account_action, new_account_key_action,
+    new_account_owned_action, preapprove_action, push_at_head, push_transaction_optimistic,
+    reg_server, set_auth_service_action, set_code_action, set_key_action,
     set_owner_action, sign_transaction, AccountNumber, Action, ActionFormatter, AnyPrivateKey,
     AnyPublicKey, ChainUrl, DirectoryRegistry, EssentialServices, LocalPackageInfo,
     FileSetRegistry, FilteredRegistry, HTTPRegistry, HttpSchemaFetcher, JointRegistry, Meta,
     NullSchemaFetcher, PackageDataFile, PackageList, PackageOp, PackageOpFull,
     PackageOrigin, PackagePreference, PackageRef, PackageRegistry, PackagedService, PrettyAction,
-    SchemaFetcher, SchemaMap, Seconds, ServiceInfo, ServiceWrapper, SignedTransaction,
-    StagedUpload, Tapos, TaposRefBlock, TimePointSec, TraceFormat, Transaction, TransactionBuilder,
+    SchemaFetcher, SchemaMap, ServiceInfo, ServiceWrapper,
+    ReplayMode, StagedUpload, Tapos, TimePointSec, TraceFormat, Transaction, TransactionBuilder,
     TransactionTrace, Version,
 };
 use regex::Regex;
@@ -110,6 +110,17 @@ struct SigArgs {
     #[clap(long, value_name = "ACCOUNT")]
     #[arg(value_parser = AccountNumber::from_exact)]
     proposer: Option<AccountNumber>,
+
+    /// Sign sequenced transactions: each carries a number of the sending
+    /// account, higher than the last one it used, and is valid for 120
+    /// blocks. Without this option a transaction expires 8 seconds after
+    /// the chain's head block and the chain remembers it until then.
+    /// Sequenced is chosen without being asked for when a key is a
+    /// PKCS #11 URI: a token may ask for a PIN or a touch, which can take
+    /// longer than 8 seconds. Sequenced transactions are sent one at a
+    /// time.
+    #[clap(long)]
+    sequenced: bool,
 }
 
 /// account-related Args
@@ -729,138 +740,112 @@ fn store_sys(
     )
 }
 
-struct TaposFetcherData<'a> {
-    tapos: Shared<LocalBoxFuture<'a, Result<TaposRefBlock, ()>>>,
-    refetch_tapos: TimePointSec,
-    err: Option<anyhow::Error>,
-}
-
-struct TaposFetcher<'a> {
-    data: Rc<RefCell<TaposFetcherData<'a>>>,
-}
-
-impl<'a> TaposFetcher<'a> {
-    async fn new() -> Self {
-        TaposFetcher {
-            data: Rc::new(RefCell::new(TaposFetcherData {
-                tapos: pending().boxed_local().shared(),
-                refetch_tapos: TimePointSec::MIN,
-                err: None,
-            })),
+/// The actions as they are sent: themselves, or, with a proposer, one
+/// action that stages them.
+fn proposed(actions: Vec<Action>, proposer: &Option<AccountNumber>, auto_exec: bool) -> Vec<Action> {
+    match proposer {
+        Some(proposer) => {
+            vec![staged_tx::Wrapper::pack_from((*proposer).into()).propose(actions, auto_exec)]
         }
-    }
-    async fn fetch(
-        &self,
-        base_url: &'a Url,
-        client: &'a reqwest::Client,
-        now: TimePointSec,
-        expiration: TimePointSec,
-    ) -> Result<TaposRefBlock, anyhow::Error> {
-        let res = {
-            let mut data = self.data.borrow_mut();
-            if expiration >= data.refetch_tapos {
-                data.refetch_tapos = now + Seconds::from_ticks(120);
-                let data_ref = self.data.clone();
-                data.tapos = async move {
-                    get_tapos_for_head(base_url, client.clone())
-                        .await
-                        .map_err(|e| {
-                            data_ref.borrow_mut().err = Some(e);
-                        })
-                }
-                .boxed_local()
-                .shared();
-            }
-            data.tapos.clone()
-        }
-        .await;
-        match res {
-            Err(()) => {
-                // The first error will be reported. The rest will never resolve
-                let mut data = self.data.borrow_mut();
-                if let Some(e) = std::mem::take(&mut data.err) {
-                    Err(e)
-                } else {
-                    pending().await
-                }
-            }
-            Ok(res) => Ok(res),
-        }
+        None => actions,
     }
 }
 
-struct TransactionSigner<'a> {
-    tapos: TaposFetcher<'a>,
-    proposer: &'a Option<AccountNumber>,
-    auto_exec: bool,
-    keys: &'a [AnyPrivateKey],
+/// Sequenced transactions of this process go to the node one at a time:
+/// one that arrived after a later one of its account had been applied
+/// would be refused.
+fn sequenced_turn() -> &'static futures::lock::Mutex<()> {
+    static TURN: std::sync::OnceLock<futures::lock::Mutex<()>> = std::sync::OnceLock::new();
+    TURN.get_or_init(Default::default)
 }
 
-impl<'a> TransactionSigner<'a> {
-    async fn new(
-        proposer: &'a Option<AccountNumber>,
-        auto_exec: bool,
-        keys: &'a [AnyPrivateKey],
-    ) -> Self {
-        TransactionSigner {
-            tapos: TaposFetcher::new().await,
-            proposer,
-            auto_exec,
-            keys,
-        }
-    }
-    async fn sign_transaction(
-        &self,
-        base_url: &'a Url,
-        client: &'a reqwest::Client,
-        mut actions: Vec<Action>,
-    ) -> Result<SignedTransaction, anyhow::Error> {
-        let now = TimePointSec::now().unwrap();
-        let expiration = now + Seconds::from_ticks(10);
-        let tapos = self.tapos.fetch(base_url, client, now, expiration).await?;
-        if let Some(proposer) = self.proposer {
-            actions =
-                vec![staged_tx::Wrapper::pack_from((*proposer).into())
-                    .propose(actions, self.auto_exec)];
-        }
-        Ok(sign_transaction(
-            Transaction {
-                tapos: Tapos {
-                    expiration,
-                    refBlockSuffix: tapos.ref_block_suffix,
-                    flags: 0,
-                    refBlockIndex: tapos.ref_block_index,
-                },
-                actions,
-                claims: vec![],
-            },
-            self.keys,
-        )?)
-    }
-}
-
-fn with_tapos(
-    tapos: &TaposRefBlock,
-    mut actions: Vec<Action>,
-    proposer: &Option<AccountNumber>,
-    auto_exec: bool,
-) -> Transaction {
-    let now_plus_10secs = Utc::now() + Duration::seconds(10);
-    let expiration = TimePointSec::from_chrono_floor(now_plus_10secs).unwrap();
-    if let Some(proposer) = proposer {
-        actions =
-            vec![staged_tx::Wrapper::pack_from((*proposer).into()).propose(actions, auto_exec)];
-    }
-    Transaction {
-        tapos: Tapos {
-            expiration,
-            refBlockSuffix: tapos.ref_block_suffix,
-            flags: 0,
-            refBlockIndex: tapos.ref_block_index,
+/// Signs `actions` as one transaction against the node's head, read at
+/// this moment, and pushes it to the same node (gofractally/psibase#2512).
+/// Hash mode unless `--sequenced` was given or a key is a device's
+/// (`ReplayMode::for_keys`). In hash mode the expiration is the head
+/// block's time + 8 seconds, and a refusal of it is answered by reading
+/// the head and signing again, once.
+async fn sign_and_push<'a, F: SchemaFetcher + 'a>(
+    base_url: &Url,
+    client: &reqwest::Client,
+    sig_args: &SigArgs,
+    actions: Vec<Action>,
+    fmt: TraceFormat,
+    console: bool,
+    progress: Option<&ProgressBar>,
+    afmt: &ActionFormatter<'a, F>,
+) -> Result<(), anyhow::Error> {
+    let mode = ReplayMode::for_keys(sig_args.sequenced, &sig_args.sign);
+    let _turn = match mode {
+        ReplayMode::Sequenced => Some(sequenced_turn().lock().await),
+        ReplayMode::Hash => None,
+    };
+    push_at_head(
+        base_url,
+        client,
+        |head| {
+            Ok(sign_transaction(
+                head.transaction(mode, actions.clone()),
+                &sig_args.sign,
+            )?)
         },
-        actions,
-        claims: vec![],
+        false,
+        fmt,
+        console,
+        progress,
+        afmt,
+    )
+    .await
+}
+
+/// Pushes groups of transactions (a `TransactionBuilder`'s) in order,
+/// each signed when its turn comes.
+async fn push_action_groups<'a, F: SchemaFetcher + 'a>(
+    base_url: &Url,
+    client: &reqwest::Client,
+    sig_args: &SigArgs,
+    transaction_groups: Vec<(String, Vec<Vec<Action>>, bool)>,
+    fmt: TraceFormat,
+    console: bool,
+    progress: &ProgressBar,
+    afmt: &ActionFormatter<'a, F>,
+) -> Result<(), anyhow::Error> {
+    let mut n = 0;
+    for (label, transactions, carry) in transaction_groups {
+        progress.set_message(label);
+        if !carry {
+            progress.inc(n);
+            n = 0;
+        }
+        for actions in transactions {
+            let result = sign_and_push(
+                base_url,
+                client,
+                sig_args,
+                actions,
+                fmt,
+                console,
+                Some(progress),
+                afmt,
+            )
+            .await;
+
+            if let Err(err) = result {
+                progress.abandon();
+                return Err(err);
+            }
+            progress.inc(n);
+            n = 0;
+        }
+        n += 1;
     }
+    progress.inc(n);
+    Ok(())
+}
+
+/// The bytes of a transaction's actions: what a progress bar counts.
+fn actions_size(actions: &[Action]) -> usize {
+    actions.iter().map(|a| a.rawData.len()).sum()
 }
 
 fn make_spinner() -> ProgressBar {
@@ -942,12 +927,7 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
         .map(|act| act.into_action(&schemas))
         .collect::<Result<_, _>>()?;
 
-    let trx = with_tapos(
-        &get_tapos_for_head(&args.node_args.api, client.clone()).await?,
-        actions,
-        &args.sig_args.proposer,
-        true,
-    );
+    let actions = proposed(actions, &args.sig_args.proposer, true);
 
     progress.set_message("Pushing transaction");
 
@@ -959,10 +939,11 @@ async fn push(mut args: PushArgs) -> Result<(), anyhow::Error> {
         },
     );
 
-    push_transaction(
+    sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?),
+        &client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1004,12 +985,7 @@ async fn create(args: &CreateArgs) -> Result<(), anyhow::Error> {
     let progress = make_spinner();
     progress.set_message("Preparing transaction");
 
-    let trx = with_tapos(
-        &get_tapos_for_head(&args.node_args.api, client.clone()).await?,
-        actions,
-        &args.sig_args.proposer,
-        true,
-    );
+    let actions = proposed(actions, &args.sig_args.proposer, true);
 
     progress.set_message(format!("Creating {}", args.account));
 
@@ -1018,10 +994,11 @@ async fn create(args: &CreateArgs) -> Result<(), anyhow::Error> {
         base_url: &args.node_args.api,
     });
 
-    push_transaction(
+    sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?),
+        &client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1068,12 +1045,7 @@ async fn modify(args: &ModifyArgs) -> Result<(), anyhow::Error> {
     let progress = make_spinner();
     progress.set_message("Preparing transaction");
 
-    let trx = with_tapos(
-        &get_tapos_for_head(&args.node_args.api, client.clone()).await?,
-        actions,
-        &args.sig_args.proposer,
-        true,
-    );
+    let actions = proposed(actions, &args.sig_args.proposer, true);
 
     progress.set_message(format!("Setting auth for {}", args.account));
 
@@ -1082,10 +1054,11 @@ async fn modify(args: &ModifyArgs) -> Result<(), anyhow::Error> {
         base_url: &args.node_args.api,
     });
 
-    push_transaction(
+    sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?),
+        &client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1129,22 +1102,18 @@ async fn deploy(args: &DeployArgs) -> Result<(), anyhow::Error> {
     let progress = make_spinner();
     progress.set_message("Preparing transaction");
 
-    let trx = with_tapos(
-        &get_tapos_for_head(&args.node_args.api, client.clone()).await?,
-        actions,
-        &args.sig_args.proposer,
-        true,
-    );
+    let actions = proposed(actions, &args.sig_args.proposer, true);
 
     let afmt = ActionFormatter::new(HttpSchemaFetcher {
         client: &client,
         base_url: &args.node_args.api,
     });
 
-    push_transaction(
+    sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?),
+        &client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1193,22 +1162,18 @@ async fn upload(args: &UploadArgs) -> Result<(), anyhow::Error> {
         &std::fs::read(&args.source).with_context(|| format!("Can not read {}", args.source))?,
         args.compression_level,
     )];
-    let trx = with_tapos(
-        &get_tapos_for_head(&args.node_args.api, client.clone()).await?,
-        actions,
-        &args.sig_args.proposer,
-        true,
-    );
+    let actions = proposed(actions, &args.sig_args.proposer, true);
 
     let afmt = ActionFormatter::new(HttpSchemaFetcher {
         client: &client,
         base_url: &args.node_args.api,
     });
 
-    push_transaction(
+    sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?),
+        &client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1276,15 +1241,16 @@ async fn monitor_trx<F: SchemaFetcher>(
     args: &UploadArgs,
     client: &reqwest::Client,
     files: Vec<String>,
-    trx: SignedTransaction,
+    actions: Vec<Action>,
     progress: ProgressBar,
     n: u64,
     afmt: &ActionFormatter<'_, F>,
 ) -> Result<(), anyhow::Error> {
-    let result = push_transaction(
+    let result = sign_and_push(
         &args.node_args.api,
-        client.clone(),
-        psio::to_pssz(&trx),
+        client,
+        &args.sig_args,
+        actions,
         args.tx_args.trace,
         args.tx_args.console,
         Some(&progress),
@@ -1519,7 +1485,6 @@ async fn upload_tree(args: &UploadArgs) -> Result<(), anyhow::Error> {
         base_url: &args.node_args.api,
     });
 
-    let tapos = get_tapos_for_head(&args.node_args.api, client.clone()).await?;
     let mut running = Vec::new();
     let progress = ProgressBar::new(actions.len() as u64).with_style(ProgressStyle::with_template(
         "{wide_bar} {pos}/{len} files",
@@ -1535,12 +1500,11 @@ async fn upload_tree(args: &UploadArgs) -> Result<(), anyhow::Error> {
 
         let (selected_files, selected_actions) = actions.drain(..n).unzip();
 
-        let trx = with_tapos(&tapos, selected_actions, &args.sig_args.proposer, true);
         running.push(monitor_trx(
             args,
             &client,
             selected_files,
-            sign_transaction(trx, &args.sig_args.sign)?,
+            proposed(selected_actions, &args.sig_args.proposer, true),
             progress.clone(),
             n as u64,
             &afmt,
@@ -1565,7 +1529,7 @@ async fn upload_tree(args: &UploadArgs) -> Result<(), anyhow::Error> {
 async fn push_transactions_parallel<'a, F: SchemaFetcher + 'a>(
     base_url: &'a Url,
     client: &'a reqwest::Client,
-    signer: &TransactionSigner<'a>,
+    sig_args: &'a SigArgs,
     transaction_groups: Vec<(String, Vec<Vec<Action>>, bool)>,
     fmt: TraceFormat,
     console: bool,
@@ -1613,11 +1577,11 @@ async fn push_transactions_parallel<'a, F: SchemaFetcher + 'a>(
                 current_group.borrow_mut().incref();
                 futures.push(async move {
                     progress.set_message(label.clone());
-                    let trx = signer.sign_transaction(base_url, &client, trx).await?;
-                    push_transaction(
+                    sign_and_push(
                         base_url,
-                        client.clone(),
-                        psio::to_pssz(&trx),
+                        client,
+                        sig_args,
+                        proposed(trx, &sig_args.proposer, true),
                         fmt,
                         console,
                         Some(progress),
@@ -1777,8 +1741,8 @@ fn plain_failure(account: AccountNumber, error: anyhow::Error) -> anyhow::Error 
 
 async fn send_actions(args: &FilesArgs, client: &reqwest::Client, actions: Vec<Action>) -> Result<(), anyhow::Error> {
     let afmt = ActionFormatter::new(HttpSchemaFetcher { client, base_url: &args.node_args.api });
-    let trx = with_tapos(&get_tapos_for_head(&args.node_args.api, client.clone()).await?, actions, &args.sig_args.proposer, true);
-    push_transaction(&args.node_args.api, client.clone(), psio::to_pssz(&sign_transaction(trx, &args.sig_args.sign)?), args.tx_args.trace, args.tx_args.console, None, &afmt)
+    let actions = proposed(actions, &args.sig_args.proposer, true);
+    sign_and_push(&args.node_args.api, client, &args.sig_args, actions, args.tx_args.trace, args.tx_args.console, None, &afmt)
         .await
         .map_err(|error| plain_failure(args.sender, error))
 }
@@ -2209,8 +2173,6 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     )?);
     progress.set_message("Preparing transactions");
 
-    let signer = TransactionSigner::new(&args.sig_args.proposer, true, &args.sig_args.sign).await;
-
     let action_limit: usize = 1024 * 1024;
     let mut builder = TransactionBuilder::new(
         action_limit,
@@ -2271,7 +2233,7 @@ async fn publish(args: &PublishArgs) -> Result<(), anyhow::Error> {
     let result: Result<_, anyhow::Error> = push_transactions_parallel(
         &args.node_args.api,
         &client,
-        &signer,
+        &args.sig_args,
         transactions,
         args.tx_args.trace,
         args.tx_args.console,
@@ -2335,18 +2297,18 @@ async fn ask_stored<T: Read + Seek>(
 
 async fn apply_packages<
     R: PackageRegistry,
-    F: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
-    G: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
-    H: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
+    F: Fn(Vec<Action>) -> Result<Vec<Action>, anyhow::Error>,
+    G: Fn(Vec<Action>) -> Result<Vec<Action>, anyhow::Error>,
+    H: Fn(Vec<Action>) -> Result<Vec<Action>, anyhow::Error>,
 >(
     base_url: &reqwest::Url,
     client: &mut reqwest::Client,
     reg: &R,
     ops: Vec<PackageOp>,
     mut uploader: StagedUpload,
-    out: &mut TransactionBuilder<SignedTransaction, F>,
-    files: &mut TransactionBuilder<SignedTransaction, G>,
-    structure: &mut TransactionBuilder<SignedTransaction, H>,
+    out: &mut TransactionBuilder<Vec<Action>, F>,
+    files: &mut TransactionBuilder<Vec<Action>, G>,
+    structure: &mut TransactionBuilder<Vec<Action>, H>,
     sender: AccountNumber,
     compression_level: u32,
     existing: PackageList,
@@ -2445,8 +2407,6 @@ async fn do_install<T: Read + Seek>(
     compression_level: u32,
     existing: PackageList,
 ) -> Result<(), anyhow::Error> {
-    let tapos = get_tapos_for_head(&node_args.api, client.clone()).await?;
-
     let mut id_bytes = <[u8; 8]>::default();
     getrandom::getrandom(&mut id_bytes)?;
     let id = u64::from_ne_bytes(id_bytes);
@@ -2455,7 +2415,9 @@ async fn do_install<T: Read + Seek>(
 
     let auto_exec_cell = Cell::new(false);
 
-    let build_transaction = |mut actions: Vec<Action>| -> Result<SignedTransaction, anyhow::Error> {
+    // (The builders give each transaction's actions; a transaction is
+    // signed when it is sent, against the head of that moment.)
+    let build_transaction = |mut actions: Vec<Action>| -> Result<Vec<Action>, anyhow::Error> {
         let index = index_cell.get();
         index_cell.set(index + 1);
         let auto_exec = auto_exec_cell.get();
@@ -2463,10 +2425,7 @@ async fn do_install<T: Read + Seek>(
             0,
             packages::Wrapper::pack_from(sender).checkOrder(id.clone(), index),
         );
-        Ok(sign_transaction(
-            with_tapos(&tapos, actions, &sig_args.proposer, auto_exec),
-            &sig_args.sign,
-        )?)
+        Ok(proposed(actions, &sig_args.proposer, auto_exec))
     };
 
     let action_limit: usize = 1024 * 1024;
@@ -2477,24 +2436,14 @@ async fn do_install<T: Read + Seek>(
 
     let mut upload_builder = TransactionBuilder::new(
         action_limit,
-        |actions: Vec<Action>| -> Result<SignedTransaction, anyhow::Error> {
-            Ok(sign_transaction(
-                with_tapos(&tapos, actions, &None, false),
-                &sig_args.sign,
-            )?)
-        },
+        |actions: Vec<Action>| -> Result<Vec<Action>, anyhow::Error> { Ok(actions) },
     );
     // The file trees and folders of sites kept in Files: they name the
     // uploaded chunks and each other, so they are sent in order, after
     // the uploads and before the transactions that install the packages.
     let mut structure_builder = TransactionBuilder::new(
         action_limit,
-        |actions: Vec<Action>| -> Result<SignedTransaction, anyhow::Error> {
-            Ok(sign_transaction(
-                with_tapos(&tapos, actions, &None, false),
-                &sig_args.sign,
-            )?)
-        },
+        |actions: Vec<Action>| -> Result<Vec<Action>, anyhow::Error> { Ok(actions) },
     );
     let schemas = apply_packages(
         &node_args.api,
@@ -2531,7 +2480,7 @@ async fn do_install<T: Read + Seek>(
                 group
                     .1
                     .iter()
-                    .map(|trx| trx.transaction.len())
+                    .map(|actions| actions_size(actions))
                     .sum::<usize>()
             })
             .sum::<usize>();
@@ -2540,18 +2489,20 @@ async fn do_install<T: Read + Seek>(
         );
         let mut running = Vec::new();
         progress.set_message("Uploading files");
-        for (_label, transactions, _carry) in &upload_transactions {
-            for trx in transactions {
-                running.push(async {
-                    let len = trx.transaction.len() as u64;
-                    push_transaction(
+        for (_label, transactions, _carry) in upload_transactions {
+            for actions in transactions {
+                let (client, progress, afmt) = (&client, &progress, &afmt);
+                running.push(async move {
+                    let len = actions_size(&actions) as u64;
+                    sign_and_push(
                         &node_args.api,
-                        client.clone(),
-                        psio::to_pssz(trx),
+                        client,
+                        sig_args,
+                        actions,
                         tx_args.trace,
                         tx_args.console,
-                        Some(&progress),
-                        &afmt,
+                        Some(progress),
+                        afmt,
                     )
                     .await?;
                     progress.inc(len);
@@ -2573,9 +2524,10 @@ async fn do_install<T: Read + Seek>(
         let progress = ProgressBar::new(structure_transactions.len() as u64).with_style(
             ProgressStyle::with_template("{wide_bar} {pos}/{len}\n{msg}")?,
         );
-        push_transactions(
+        push_action_groups(
             &node_args.api,
-            client.clone(),
+            &client,
+            sig_args,
             structure_transactions,
             tx_args.trace,
             tx_args.console,
@@ -2597,9 +2549,10 @@ async fn do_install<T: Read + Seek>(
 
     let num_transactions: usize = transactions.iter().map(|group| group.1.len()).sum();
 
-    push_transactions(
+    push_action_groups(
         &node_args.api,
-        client.clone(),
+        &client,
+        sig_args,
         transactions,
         tx_args.trace,
         tx_args.console,
