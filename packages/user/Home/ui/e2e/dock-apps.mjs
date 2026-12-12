@@ -97,7 +97,41 @@ const APPS = {
         shows: /mining|mine|hash/i,
         act: async (frame) => {
             await until(frame, /difficulty|reward|block|hash/i, "the miner's figures did not come up");
-            return "the miner's figures are read";
+            // MINING BEHIND ANOTHER APP (gofractally/psibase#2506). The dock keeps the frame of an app that is not in
+            // front; the page must not go on hashing there. Start; leave for the dock's own page by the browser's
+            // Back (no reload: the frame stays); no background thread of the page may be left; come back, and it
+            // mines again; Stop, and none is left. (Only on a chain where mining was started.)
+            const threads = () => page.workers().filter((w) => new URL(w.url()).host === `mining.${root}`).length;
+            const none = async (when) => {
+                const end = Date.now() + 1000;
+                while (threads() > 0) {
+                    if (Date.now() > end) throw new Error(`${threads()} background thread(s) of the miner still alive 1 s after ${when}`);
+                    await sleep(20);
+                }
+            };
+            await frame.locator("#start").click({ timeout: 15000 });
+            const began = await until(frame, /Mining for|has not been started/, "Start neither started mining nor said why");
+            if (/has not been started/.test(began)) return "the miner's figures are read (mining is not started on this chain: Start says so)";
+            const some = async (when) => {
+                const end = Date.now() + 20000;
+                while (threads() === 0) {
+                    if (Date.now() > end) throw new Error(`no background thread of the miner ${when}; the frame shows: ${JSON.stringify((await textOf(frame)).slice(0, 160))}`);
+                    await sleep(100);
+                }
+            };
+            await some("after Start");
+            await page.goBack();
+            await page.locator("#desktop:not([hidden])").waitFor({ timeout: 15000 });
+            if (appFrame("mining") !== frame) throw new Error("going back to the dock's own page took the miner's frame away: the walk meant to leave it behind another view");
+            await none("the dock's own page came to the front");
+            await sleep(2000);
+            if (threads() > 0) throw new Error(`${threads()} background thread(s) of the miner behind the dock's own page`);
+            await page.goForward();
+            await some("when Mining was brought back to the front");
+            await until(frame, /Mining for/, "brought back, the page does not say it mines");
+            await frame.locator("#stop").click({ timeout: 15000 });
+            await none("Stop");
+            return "the miner's figures are read; Start mines; behind the dock's own page no thread is left; brought back it mines again; Stop leaves none";
         },
     },
     // gofractally/psibase#2514, the two the owner named.
