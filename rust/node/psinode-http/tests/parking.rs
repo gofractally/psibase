@@ -56,6 +56,7 @@ fn publish(node: &TestNode, n: u32, booted: bool) {
                 ..Default::default()
             };
             let status = psibase::StatusRow {
+                debug: None,
                 chainId: id(1),
                 current: header.clone(),
                 head: Some(psibase::BlockInfo { header, blockId: id(n) }),

@@ -474,7 +474,9 @@ pub fn run_scenario(args: &[String]) -> Result<String, String> {
             "--mode" => {
                 scope = match value {
                     "module" => Scope::Module,
-                    "service" => Scope::Chain,
+                    // (the corpus's host module writes to the console:
+                    // the rule of a debug chain)
+                    "service" => Scope::DebugChain,
                     "local" => Scope::Local,
                     _ => return Err(format!("unknown mode {value}")),
                 }

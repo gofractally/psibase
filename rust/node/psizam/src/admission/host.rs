@@ -111,7 +111,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// `checkImports(module, allowLocal)`
-pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<(), String> {
+pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool, allow_debug: bool) -> Result<(), String> {
     for import in &module.imports {
         let name = format!("{}.{}", text(import.module), text(import.field));
         if import.kind != ExternalKind::Function {
@@ -130,6 +130,11 @@ pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<()
                 "native WASM imports {name}, which is not a host function"
             ));
         };
+        if !allow_debug && found.name == DEBUG_HOST_FUNCTION {
+            return Err(format!(
+                "native WASM imports {name}, which only a service of a debug chain may"
+            ));
+        }
         // `module.types.at(import.type.func_t)`: the parser checked the index.
         let Some(ty) = module.types.get(import.func_type as usize) else {
             return Err("vector".into());

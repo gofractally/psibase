@@ -130,6 +130,7 @@ impl Producing {
             code: code.to_vec(),
         };
         let data = GenesisActionData {
+            debug: None,
             memo: String::new(),
             services: vec![
                 service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),

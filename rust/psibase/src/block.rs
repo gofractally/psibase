@@ -68,6 +68,10 @@ impl Action {
 pub struct GenesisActionData {
     pub memo: String,
     pub services: Vec<GenesisService>,
+    /// The chain's debug status (doc/consensus/host-api.md, section 6):
+    /// set, its services may import `writeConsole`. Absent is false. It is
+    /// in the genesis block, so under the chain id, and never changes.
+    pub debug: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]

@@ -199,7 +199,7 @@ fn exports_are_enumerated() {
                 let path = entry.path();
                 if path.extension().is_some_and(|e| e == "wasm") {
                     let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                    modules.push((name, std::fs::read(&path).unwrap(), Scope::Chain));
+                    modules.push((name, std::fs::read(&path).unwrap(), Scope::DebugChain));
                 }
             }
         }
@@ -207,7 +207,7 @@ fn exports_are_enumerated() {
     // In CI the service modules of the C++ build are part of this test.
     if std::env::var_os("PSINODE_REQUIRE").is_some_and(|v| v == "1") {
         assert!(
-            modules.iter().any(|(_, _, scope)| matches!(scope, Scope::Chain)),
+            modules.iter().any(|(_, _, scope)| matches!(scope, Scope::DebugChain)),
             "PSINODE_REQUIRE=1: no service module; PSINODE_VM_MODULES must name the C++ build directory (its *.wasm): {:?}",
             std::env::var_os("PSINODE_VM_MODULES")
         );
@@ -355,7 +355,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .obtain(
             &second,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(host_start.clone()),
             None,
         )
@@ -366,7 +366,7 @@ fn the_module_cache_admits_compiles_keeps_and_evicts() {
         .obtain(
             &performance,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(host.clone()),
             None,
         )
@@ -399,7 +399,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(wasm.clone()),
             None,
         )
@@ -465,7 +465,7 @@ fn what_the_pool_cannot_hold_runs_on_the_engine_without_one() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(sixteen.clone()),
             None,
         )
@@ -515,7 +515,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         .obtain(
             &key,
             &options,
-            Scope::Chain,
+            Scope::DebugChain,
             || Ok::<_, String>(wasm.clone()),
             None,
         )
@@ -530,7 +530,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
     );
     let loaded = cache
-        .obtain(&key, &options, Scope::Chain, no_code, None)
+        .obtain(&key, &options, Scope::DebugChain, no_code, None)
         .unwrap();
     assert_eq!((cache.stats().compiled, cache.stats().loaded), (0, 1));
     let mut instance = cache
@@ -571,7 +571,7 @@ fn artifacts_are_stored_loaded_and_discarded_when_damaged() {
         Some(ArtifactCache::new(Box::new(Shared(store.clone())))),
     );
     assert!(matches!(
-        cache.obtain(&key, &options, Scope::Chain, no_code, None),
+        cache.obtain(&key, &options, Scope::DebugChain, no_code, None),
         Err(ObtainError::Code(_))
     ));
     assert_eq!(cache.stats().discarded, 1);
@@ -697,7 +697,7 @@ impl Host for Typed {
 #[test]
 fn a_host_error_arrives_with_its_type_through_nested_calls() {
     let wasm = corpus("host.wat");
-    let admitted = admit_with(&wasm, &VmOptions::default(), 0, Scope::Chain).unwrap();
+    let admitted = admit_with(&wasm, &VmOptions::default(), 0, Scope::DebugChain).unwrap();
     let runtime = Runtime::new(
         EngineOptions::unpooled(FloatProfile::Strict, false),
         &host_imports::<Typed>().unwrap(),

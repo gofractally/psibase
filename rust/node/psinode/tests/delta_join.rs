@@ -98,6 +98,7 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 
 fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![GenesisService {
             service: psibase::TRANSACTION_SERVICE,

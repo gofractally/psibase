@@ -413,6 +413,7 @@ impl Chain {
             tapos: Default::default(),
             actions: vec![Action {
                 rawData: psio::to_pssz(&GenesisActionData {
+                    debug: None,
                     memo: String::new(),
                     services,
                 }),

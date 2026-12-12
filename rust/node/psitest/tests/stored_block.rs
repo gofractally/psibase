@@ -48,6 +48,7 @@ fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, 
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         if num == 2 {
             let data = GenesisActionData {
+                debug: None,
                 memo: String::new(),
                 services: vec![GenesisService {
                     service: psibase::TRANSACTION_SERVICE,

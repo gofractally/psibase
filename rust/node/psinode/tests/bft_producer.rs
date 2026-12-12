@@ -186,6 +186,7 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
             // the block each builds on, which it reads here.)
             let before = db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?;
             let status = StatusRow {
+                debug: None,
                 // (the id of the chain's first block, as `ForkDb::chain_id`
                 // has it for a chain that is not executed)
                 chainId: before.map_or_else(|| id_of(block), |row| row.chainId),

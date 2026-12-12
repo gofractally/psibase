@@ -237,6 +237,7 @@ fn set_consensus_action(producers: &ConsensusData) -> Action {
 /// C++ `makeBoot`.
 pub fn make_boot(producers: &ConsensusData) -> Vec<SignedTransaction> {
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![GenesisService {
             service: account("transact"),

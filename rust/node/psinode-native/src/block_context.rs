@@ -73,6 +73,7 @@ fn default_status() -> StatusRow {
         current: BlockHeader::default(),
         head: None,
         consensus: JointConsensus::default(),
+        debug: None,
     }
 }
 
@@ -159,6 +160,9 @@ pub struct BlockContext {
     pub is_producing: Cell<bool>,
     pub is_read_only: bool,
     pub is_genesis_block: Cell<bool>,
+    /// In the genesis block: the debug status of the genesis record, once
+    /// a genesis action has run.
+    pub genesis_debug: Cell<Option<bool>>,
     pub need_genesis_action: Cell<bool>,
     pub started: Cell<bool>,
     pub active: Cell<bool>,
@@ -397,6 +401,7 @@ impl BlockContext {
             is_producing: Cell::new(is_producing),
             is_read_only,
             is_genesis_block: Cell::new(false),
+            genesis_debug: Cell::new(None),
             need_genesis_action: Cell::new(false),
             started: Cell::new(false),
             active: Cell::new(false),
@@ -1283,6 +1288,11 @@ impl BlockContext {
         let block_id = head.blockId;
         if self.is_genesis_block.get() {
             status.chainId = block_id;
+            // (the genesis block's services write the row unchecked)
+            check(
+                status.is_debug() == (self.genesis_debug.get() == Some(true)),
+                "the status row's debug is not the genesis record's",
+            )?;
         }
 
         // These values will be replaced at the start of the next block.

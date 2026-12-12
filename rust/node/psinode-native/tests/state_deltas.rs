@@ -94,6 +94,7 @@ fn signed(transaction: Transaction) -> SignedTransaction {
 
 fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![GenesisService {
             service: psibase::TRANSACTION_SERVICE,
@@ -1212,6 +1213,7 @@ fn a_native_row_no_block_could_have_written_is_refused_when_applied() {
     header.newConsensus = Some(Default::default());
     header.authCode = Some(Default::default());
     let status = nt::StatusRow {
+        debug: None,
         chainId: [3u8; 32].into(),
         current: header.clone(),
         head: Some(psibase::BlockInfo { header: header.clone(), blockId: psibase::block_id(&header) }),

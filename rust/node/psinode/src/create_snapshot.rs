@@ -718,6 +718,7 @@ mod tests {
 
     fn status(next: Option<BlockNum>) -> StatusRow {
         let mut status = StatusRow {
+            debug: None,
             chainId: Checksum256::default(),
             current: psibase::BlockHeader::default(),
             head: None,

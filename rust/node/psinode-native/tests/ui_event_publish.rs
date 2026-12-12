@@ -98,6 +98,7 @@ fn emitting_transact() -> Vec<u8> {
 
 fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![GenesisService {
             service: psibase::TRANSACTION_SERVICE,

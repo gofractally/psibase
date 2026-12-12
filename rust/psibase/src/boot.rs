@@ -64,6 +64,9 @@ fn genesis_transaction<R: Read + Seek>(
     let genesis_action_data = GenesisActionData {
         memo: "".to_string(),
         services,
+        // A debug chain, until the packages have release builds (services
+        // that do not import writeConsole): host-api.md, section 6.
+        debug: Some(true),
     };
 
     let actions = vec![Action {

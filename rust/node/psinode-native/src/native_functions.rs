@@ -182,6 +182,11 @@ fn verify_status_change(tc: &TransactionContext, value: &[u8], old_value: Option
     }
     let status: StatusRow = psio::from_pssz_trusted(value);
     let old = old_value.and_then(|old| psio::pssz::try_from_pssz_trusted::<StatusRow>(old).ok());
+    // The chain's debug status is the genesis record's for good
+    check(
+        old.as_ref().is_none_or(|old| old.is_debug() == status.is_debug()),
+        "the chain's debug status does not change",
+    )?;
     let old_next = old.as_ref().and_then(|old| old.consensus.next.as_ref());
     if old_next == status.consensus.next.as_ref() {
         return Ok(());

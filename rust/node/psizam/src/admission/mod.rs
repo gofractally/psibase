@@ -58,8 +58,12 @@ use self::reader::Fail;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// The chain's rule for service code (`admitNativeWasm`, `allowLocal`
-    /// false): what a transaction that sets code is checked with.
+    /// false): what a transaction that sets code is checked with, on a
+    /// chain whose debug status is not set: `writeConsole` is refused.
     Chain,
+    /// The chain's rule on a chain whose debug status is set (host-api.md,
+    /// section 6): the same, with `writeConsole`.
+    DebugChain,
     /// The same, also accepting the host functions of node-local services
     /// (`allowLocal` true). Never for code a transaction puts on chain.
     Local,
@@ -230,7 +234,7 @@ fn run(
 
     let mut entry_points = EntryPoints::default();
     if scope != Scope::Module {
-        host::check_imports(&module, scope == Scope::Local)
+        host::check_imports(&module, scope == Scope::Local, scope != Scope::Chain)
             .map_err(|reason| refuse(Stage::Service, reason))?;
         entry_points =
             host::entry_points(&module).map_err(|reason| refuse(Stage::Service, reason))?;

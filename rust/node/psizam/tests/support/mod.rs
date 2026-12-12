@@ -59,6 +59,7 @@ pub fn line(result: &Result<Admitted, Refusal>, scope: Scope) -> String {
 pub fn scope_name(scope: Scope) -> &'static str {
     match scope {
         Scope::Chain => "service",
+        Scope::DebugChain => "debug",
         Scope::Local => "local",
         Scope::Module => "module",
     }
@@ -67,6 +68,7 @@ pub fn scope_name(scope: Scope) -> &'static str {
 pub fn scope_letter(scope: Scope) -> char {
     match scope {
         Scope::Chain => 'C',
+        Scope::DebugChain => 'D',
         Scope::Local => 'L',
         Scope::Module => 'M',
     }

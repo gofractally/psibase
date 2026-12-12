@@ -43,6 +43,7 @@ fn status(id: Checksum256, previous: Checksum256, next: bool) -> StatusRow {
     head.header.blockNum = u32::from_be_bytes(id[..4].try_into().unwrap());
     head.blockId = id;
     let mut status = StatusRow {
+        debug: None,
         chainId: [0; 32],
         current: Default::default(),
         head: Some(head),

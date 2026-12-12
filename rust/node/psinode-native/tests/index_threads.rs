@@ -861,6 +861,7 @@ fn genesis(load: Load) -> SignedTransaction {
     };
     let privileged = CodeRow::IS_PRIVILEGED;
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![
             GenesisService {

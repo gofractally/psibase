@@ -437,6 +437,22 @@ impl TransactionContext {
                 "invalid genesis action data",
             )?;
             let data: GenesisActionData = psio::from_pssz_trusted(&action.rawData);
+            // The chain's debug status is the genesis record's: admission
+            // in this block reads it from here, and the status row gets
+            // the node's copy.
+            let debug = data.debug == Some(true);
+            match self.block_context.genesis_debug.get() {
+                Some(first) => check(first == debug, "the genesis records differ in debug")?,
+                None => {
+                    self.block_context.genesis_debug.set(Some(debug));
+                    if let Some(mut status) =
+                        db.kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &nt::status_key())?
+                    {
+                        status.debug = debug.then_some(true);
+                        db.kv_put(psibase::StatusRow::DB, &nt::status_key(), &status)?;
+                    }
+                }
+            }
             for service in &data.services {
                 check(service.service.value != 0, "account 0 is reserved")?;
                 check(
@@ -938,6 +954,19 @@ impl TransactionContext {
     /// the write and waits at the first execution; this node has no compile
     /// threads and compiles at the first execution. Whether a compile
     /// succeeds never decides the write.
+    /// The chain's debug status (host-api.md, section 6): the genesis
+    /// record's in the genesis block, the status row's after it.
+    pub fn chain_debug(&self) -> Result<bool> {
+        let bc = &self.block_context;
+        if bc.is_genesis_block.get() {
+            return Ok(bc.genesis_debug.get() == Some(true));
+        }
+        Ok(bc
+            .db
+            .kv_get::<psibase::StatusRow, _>(psibase::StatusRow::DB, &nt::status_key())?
+            .is_some_and(|status| status.is_debug()))
+    }
+
     pub fn admit_code(
         &self,
         _hash: &Checksum256,
@@ -946,7 +975,13 @@ impl TransactionContext {
         local: bool,
     ) -> Result<()> {
         let options = vm_options(&self.imp.wasm_config.borrow().vmOptions);
-        let scope = if local { Scope::Local } else { Scope::Chain };
+        let scope = if local {
+            Scope::Local
+        } else if self.chain_debug()? {
+            Scope::DebugChain
+        } else {
+            Scope::Chain
+        };
         psizam::admission::admit_with(code, &options, vm_version, scope)
             .map(|_| ())
             .map_err(|refusal| Error::msg(refusal.to_string()))

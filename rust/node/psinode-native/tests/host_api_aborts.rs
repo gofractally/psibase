@@ -166,6 +166,7 @@ impl Chain {
         };
         let (a, b, leaf) = (account("mida"), account("midb"), account("leaf"));
         let data = GenesisActionData {
+            debug: None,
             memo: String::new(),
             services: vec![
                 service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, TRANSACT_WAT),

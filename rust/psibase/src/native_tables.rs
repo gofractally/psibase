@@ -126,9 +126,19 @@ pub struct StatusRow {
     pub current: BlockHeader,
     pub head: Option<BlockInfo>,
     pub consensus: JointConsensus,
+    /// The chain's debug status, the node's copy of the genesis record's
+    /// (`GenesisActionData::debug`). Absent is false. A write that changes
+    /// it is refused.
+    pub debug: Option<bool>,
 }
 
 impl StatusRow {
+    /// Whether this is a debug chain: its services may import
+    /// `writeConsole`.
+    pub fn is_debug(&self) -> bool {
+        self.debug == Some(true)
+    }
+
     pub const DB: DbId = DbId::Native;
 
     pub fn key(&self) -> (NativeTable, NativeIndex) {

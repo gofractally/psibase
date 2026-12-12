@@ -63,6 +63,7 @@ fn status(previous: Checksum256, id: Checksum256) -> StatusRow {
     head.header.blockNum = number(&id);
     head.blockId = id;
     StatusRow {
+        debug: None,
         chainId: [0; 32],
         current: Default::default(),
         head: Some(head),

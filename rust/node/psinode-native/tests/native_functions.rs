@@ -31,6 +31,9 @@ use std::rc::Rc;
 
 const CONFORMANCE_WASM: &[u8] =
     include_bytes!("../../conformance/native-conformance.wasm");
+/// The same service with `writeConsole`: what a debug chain admits.
+const CONFORMANCE_DEBUG_WASM: &[u8] =
+    include_bytes!("../../conformance/native-conformance-debug.wasm");
 const SCRIPTS: &str = include_str!("data/conformance-scripts.json");
 const MAGIC: &[u8] = b"PSICONF\x02";
 
@@ -54,6 +57,12 @@ fn conf() -> AccountNumber {
 
 impl Chain {
     fn new(name: &str) -> Chain {
+        Chain::with(name, None, CONFORMANCE_WASM).unwrap_or_else(|e| panic!("genesis: {e}"))
+    }
+
+    /// A chain whose genesis record has this debug status and this code
+    /// for the conformance service, or what its genesis failed with.
+    fn with(name: &str, debug: Option<bool>, conformance: &[u8]) -> Result<Chain, String> {
         let scratch = Scratch::new(name);
         let shared = SharedDatabase::open(
             &scratch.join("node"),
@@ -73,8 +82,8 @@ impl Chain {
             writer,
             revision,
         };
-        chain.genesis();
-        chain
+        chain.genesis(debug, conformance)?;
+        Ok(chain)
     }
 
     fn block(&self) -> Rc<BlockContext> {
@@ -96,7 +105,7 @@ impl Chain {
         self.revision = revision;
     }
 
-    fn genesis(&mut self) {
+    fn genesis(&mut self, debug: Option<bool>, conformance: &[u8]) -> Result<(), String> {
         let transact = wat::parse_str(TRANSACT_WAT).unwrap();
         let service = |name: AccountNumber, flags: u64, code: &[u8]| GenesisService {
             service: name,
@@ -106,6 +115,7 @@ impl Chain {
             code: code.to_vec(),
         };
         let data = GenesisActionData {
+            debug,
             memo: String::new(),
             services: vec![
                 service(psibase::TRANSACTION_SERVICE, CodeRow::IS_PRIVILEGED, &transact),
@@ -113,7 +123,7 @@ impl Chain {
                 service(
                     conf(),
                     CodeRow::ALLOW_SUBJECTIVE_MODE | CodeRow::ALLOW_CALLBACK_MODE,
-                    CONFORMANCE_WASM,
+                    conformance,
                 ),
             ],
         };
@@ -132,8 +142,10 @@ impl Chain {
         };
         let bc = self.block();
         let (trace, result) = bc.push_transaction(trx, false, true);
-        result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
+        let _ = trace;
+        result.map_err(|e| e.what())?;
         self.finish(bc);
+        Ok(())
     }
 
     /// Gives or takes the conformance service's privilege, as `setcode`
@@ -255,6 +267,84 @@ fn every_case_ends_as_recorded() {
         recorded == text,
         "doc/consensus/host-api-vectors/conformance.json is not what the node does (PSIBASE_WRITE_VECTORS=1 writes it)"
     );
+}
+
+/// The chain's debug status (host-api.md, section 6): the genesis record's,
+/// copied to the status row, changed by no write; `writeConsole` is
+/// imported by the services of a debug chain only.
+#[test]
+fn write_console_is_imported_on_a_debug_chain_only() {
+    const REFUSED: &str = "native WASM imports env.writeConsole, which only a service of a debug chain may";
+    const FIXED: &str = "the chain's debug status does not change";
+    let word = |data: &mut Vec<u8>, n: u32| data.extend_from_slice(&n.to_le_bytes());
+    let bytes = |data: &mut Vec<u8>, b: &[u8]| {
+        data.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        data.extend_from_slice(b);
+    };
+    // kvOpen native (2), read and write, then one put
+    let put = |key: &[u8], value: &[u8]| {
+        let mut data = MAGIC.to_vec();
+        word(&mut data, 11);
+        word(&mut data, 2);
+        bytes(&mut data, &[]);
+        word(&mut data, 3);
+        word(&mut data, 16);
+        word(&mut data, 0);
+        bytes(&mut data, key);
+        bytes(&mut data, value);
+        word(&mut data, 0);
+        data
+    };
+    let status = |chain: &Chain| -> psibase::StatusRow {
+        let bc = chain.block();
+        bc.db.kv_get(psibase::StatusRow::DB, &psibase::status_key()).unwrap().unwrap()
+    };
+    let status_key = psio::to_key(&psibase::status_key());
+    let code_row = psibase::CodeByHashRow {
+        codeHash: psibase::sha256(CONFORMANCE_DEBUG_WASM),
+        vmType: 0,
+        vmVersion: 1,
+        code: CONFORMANCE_DEBUG_WASM.to_vec(),
+    };
+    let set_code = put(&psio::to_key(&code_row.key()), &psio::to_pssz(&code_row));
+
+    // A genesis service that imports it, on a chain that is not one
+    for debug in [None, Some(false)] {
+        let refused = Chain::with("debug-refused", debug, CONFORMANCE_DEBUG_WASM).err();
+        assert_eq!(refused.as_deref(), Some(REFUSED), "{debug:?}");
+    }
+
+    // A chain that is not a debug chain: the row says so, code that
+    // imports writeConsole is not set, and no write makes it one
+    let mut chain = Chain::new("debug-off");
+    chain.set_privileged(true);
+    assert!(!status(&chain).is_debug());
+    assert_eq!(chain.run(set_code.clone()).error_text().as_deref(), Some(REFUSED));
+    let mut row = status(&chain);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    row.debug = Some(false);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None, "absent is false");
+    row.debug = Some(true);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+    assert!(!status(&chain).is_debug());
+
+    // A debug chain: the genesis service is admitted and writes to the
+    // console, code that imports it is set, and no write ends the status
+    let mut chain = Chain::with("debug-on", Some(true), CONFORMANCE_DEBUG_WASM).unwrap();
+    chain.set_privileged(true);
+    assert!(status(&chain).is_debug());
+    let mut console = MAGIC.to_vec();
+    word(&mut console, 3);
+    bytes(&mut console, b"hello");
+    assert_eq!(chain.run(console).error_text(), None);
+    assert_eq!(chain.run(set_code).error_text(), None);
+    let mut row = status(&chain);
+    assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text(), None);
+    for debug in [None, Some(false)] {
+        row.debug = debug;
+        assert_eq!(chain.run(put(&status_key, &psio::to_pssz(&row))).error_text().as_deref(), Some(FIXED));
+    }
+    assert!(status(&chain).is_debug());
 }
 
 /// What the C++ answers do not cover, because a chain service cannot reach
