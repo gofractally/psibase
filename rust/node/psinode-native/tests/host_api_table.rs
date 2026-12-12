@@ -30,7 +30,6 @@ fn number(table: &Value, name: &str) -> u64 {
 }
 
 #[test]
-#[ignore = "the table is the definition the node is being moved to (doc/consensus/host-api.md)"]
 fn the_imports_are_the_tables() {
     let table = table();
     let imports = table["imports"].as_array().expect("imports");
@@ -46,7 +45,17 @@ fn the_imports_are_the_tables() {
             assert_eq!(types(&entry["results"]), function.results, "{}", function.name);
         }
     };
-    agree("chain", HOST_FUNCTIONS);
+    // (the node's table of what a chain's service imports holds the one
+    // debug-gated function too: admission tells them apart by the chain)
+    let chain: Vec<HostFunction> = HOST_FUNCTIONS
+        .iter()
+        .copied()
+        .filter(|f| f.name != psizam::admission::DEBUG_HOST_FUNCTION)
+        .collect();
+    agree("chain", &chain);
+    let debug = of("debug");
+    assert_eq!(debug.len(), 1);
+    assert_eq!(debug[0]["name"], psizam::admission::DEBUG_HOST_FUNCTION);
     agree("local", LOCAL_HOST_FUNCTIONS);
     assert_eq!(
         imports.len(),
@@ -56,13 +65,14 @@ fn the_imports_are_the_tables() {
 }
 
 #[test]
-#[ignore = "the table is the definition the node is being moved to (doc/consensus/host-api.md)"]
 fn the_index_gas_is_the_tables() {
     let table = table();
     assert_eq!(number(&table, "HOST_CALL"), index_gas::HOST_CALL);
     assert_eq!(number(&table, "DATABASE_CALL"), index_gas::DATABASE_CALL);
     assert_eq!(number(&table, "HOST_BYTE"), index_gas::HOST_BYTE);
     assert_eq!(number(&table, "SHA256_BYTE"), index_gas::SHA256_BYTE);
+    assert_eq!(number(&table, "SCAN_ROW"), index_gas::SCAN_ROW);
+    assert_eq!(number(&table, "REMOVE_ROW"), index_gas::REMOVE_ROW);
     let imports = table["imports"].as_array().expect("imports");
     assert_eq!(imports.len(), index_gas::RULES.len(), "one rule for each import");
     for import in imports {
@@ -73,5 +83,80 @@ fn the_index_gas_is_the_tables() {
             amount => Rule::Charged(number(&table, amount)),
         };
         assert_eq!(index_gas::rule(name), want, "{name}");
+    }
+}
+
+/// A module with these exports and nothing else, each a function of the
+/// given type.
+fn module_exporting(exports: &[(&str, &[&str], &[&str])]) -> Vec<u8> {
+    let mut wat = String::from("(module (memory 1)");
+    for (name, params, results) in exports {
+        let params: String = params.iter().map(|t| format!(" (param {t})")).collect();
+        let body: String = results.iter().map(|t| format!(" ({t}.const 0)")).collect();
+        let results: String = results.iter().map(|t| format!(" (result {t})")).collect();
+        wat += &format!(" (func (export \"{name}\"){params}{results}{body})");
+    }
+    wat += ")";
+    wat::parse_str(&wat).expect("wat")
+}
+
+#[test]
+fn the_exports_are_the_tables() {
+    let table = table();
+    let exports = table["exports"].as_array().expect("exports");
+    let list = |value: &Value| -> Vec<String> {
+        value.as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect()
+    };
+    let rows: Vec<(String, Vec<String>, Vec<String>, String)> = exports
+        .iter()
+        .map(|e| {
+            (
+                e["name"].as_str().unwrap().to_string(),
+                list(&e["params"]),
+                list(&e["results"]),
+                e["required"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let admitted = |exports: &[(&str, &[&str], &[&str])]| {
+        psizam::admission::admit(&module_exporting(exports), &psizam::admission::VmOptions::default()).is_ok()
+    };
+    fn refs(row: &(String, Vec<String>, Vec<String>, String)) -> (Vec<&str>, Vec<&str>) {
+        (row.1.iter().map(String::as_str).collect(), row.2.iter().map(String::as_str).collect())
+    }
+    let always: Vec<&(String, Vec<String>, Vec<String>, String)> =
+        rows.iter().filter(|row| row.3 == "always").collect();
+    // With every required export, and each other export of the table in turn
+    for row in &rows {
+        let mut exports: Vec<(&str, Vec<&str>, Vec<&str>)> = Vec::new();
+        for needed in always.iter().filter(|needed| needed.0 != row.0) {
+            let (params, results) = refs(needed);
+            exports.push((&needed.0, params, results));
+        }
+        let (params, results) = refs(row);
+        exports.push((&row.0, params.clone(), results.clone()));
+        let as_slices: Vec<(&str, &[&str], &[&str])> =
+            exports.iter().map(|(n, p, r)| (*n, p.as_slice(), r.as_slice())).collect();
+        assert!(admitted(&as_slices), "{} with the table's type", row.0);
+        // The same export with one more parameter is another type
+        let mut wrong = params.clone();
+        wrong.push("i32");
+        let mut refused = as_slices.clone();
+        *refused.last_mut().unwrap() = (&row.0, wrong.as_slice(), results.as_slice());
+        assert!(!admitted(&refused), "{} with another type", row.0);
+    }
+    // Without a required export
+    for missing in &always {
+        let others: Vec<(&str, Vec<&str>, Vec<&str>)> = always
+            .iter()
+            .filter(|row| row.0 != missing.0)
+            .map(|row| {
+                let (params, results) = refs(row);
+                (row.0.as_str(), params, results)
+            })
+            .collect();
+        let as_slices: Vec<(&str, &[&str], &[&str])> =
+            others.iter().map(|(n, p, r)| (*n, p.as_slice(), r.as_slice())).collect();
+        assert!(!admitted(&as_slices), "without {}", missing.0);
     }
 }

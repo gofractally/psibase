@@ -50,7 +50,7 @@ mod writer;
 
 use std::fmt;
 
-pub use self::host::{EntryPoints, HostFunction, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
+pub use self::host::{EntryPoints, HostFunction, DEBUG_HOST_FUNCTION, HOST_FUNCTIONS, LOCAL_HOST_FUNCTIONS};
 pub use self::options::{AboveCeiling, Member, VmOptions};
 
 use self::reader::Fail;
@@ -351,13 +351,13 @@ mod tests {
             (refusal.stage, refusal.reason.as_str()),
             (Stage::Configuration, "vmVersion is not supported")
         );
-        // A module that is not a service: no start, no called.
+        // A module that is not a service: no called.
         let refusal = admit(&wasm, &options).unwrap_err();
         assert_eq!(
             (refusal.stage, refusal.reason.as_str()),
             (
                 Stage::Service,
-                "native WASM must export start, a function (i64) -> ()"
+                "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()"
             )
         );
         // Measured without the pair limits.
