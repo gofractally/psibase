@@ -63,8 +63,21 @@ vault (`Vault`, in the default sets).
   `tools/vault-demo/install.sh` and `tools/page-load` go on working; the
   content policy is therefore written twice (here and in `psibase.json`).
   They go when packages do.
-- **The content policy forbids framing** (`frame-ancestors 'none'`), so the
-  wallet opens on its own host and not inside the dock. That is as it was;
-  whether a wallet should be framed by the dock is not decided.
+- **In the dock the vault's own pages are a detour.** The content policy
+  names the dock (`frame-ancestors 'self' home.{{root}}`: the dock's origin
+  and nothing else may frame the wallet; gofractally/psibase#2514, until
+  then it was `'none'` and the dock showed an empty box). Inside the dock's
+  frame the wallet draws no bar of its own, and what needs a page of the
+  vault's own (unlock, the recovery phrase, bringing a wallet in, the
+  vault's page) cannot be reached from a frame: the button takes the tab to
+  the wallet's own address (`dock.leave`), where the person presses it
+  again, and the vault's page returns to the dock (`site/src/slots.tsx`,
+  `toVaultPage`). The dock letting the app in front go to the vault's page
+  directly would save that press; it is the dock's to decide.
+- **A chain that has the package `BtcWallet.psi` installed serves the
+  package's site, not the deployed folder's**: `sites` answers before the
+  folder in Files (HttpServer, `siteFallbackApplies`). Deploying the folder
+  changes nothing there until the package's files are removed from `sites`
+  or the package is installed again from a new build.
 - **Outside hosts** are fixed in the content policy; the per-app list a user
   sets (gofractally/psibase#2456) is not built.
