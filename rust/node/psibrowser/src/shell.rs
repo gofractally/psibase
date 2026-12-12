@@ -173,14 +173,79 @@ fn stays_inside(network: &Network, url: &str) -> bool {
     network.owns(url) || !(url.starts_with("http://") || url.starts_with("https://"))
 }
 
-fn open_outside(url: &str) {
+/// The variable that says nobody is at the program (it is driven by a
+/// script): passkeys are made and used without a question, and nothing
+/// outside the network is opened.
+const UNATTENDED: &str = "PSIBROWSER_UNATTENDED_PASSKEYS";
+
+fn unattended() -> bool {
+    std::env::var_os(UNATTENDED).is_some_and(|v| v == "1")
+}
+
+/// WHAT POINTS OUTSIDE THE NETWORK. The window shows the network and
+/// nothing else, so an address outside it is for the person's own browser.
+/// But a page does not start another program: a redirect, a script, a
+/// frame and a link all arrive here the same way, and the web view does
+/// not say which it was. So the PERSON is asked, by this program (not by
+/// the page), once at a time; an address they declined is not asked about
+/// again in this run. With nobody at the program nothing is opened.
+#[derive(Default)]
+struct Outside {
+    asking: std::sync::atomic::AtomicBool,
+    declined: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+/// The address as a person is shown it: no control characters, not endless.
+fn shown_address(url: &str) -> String {
+    let clean = || url.chars().filter(|c| !c.is_control());
+    let mut shown: String = clean().take(300).collect();
+    if clean().count() > 300 {
+        shown.push('…');
+    }
+    shown
+}
+
+fn open_outside(outside: &std::sync::Arc<Outside>, network: &str, url: &str) {
+    use std::sync::atomic::Ordering;
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return;
     }
-    let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    if let Err(e) = std::process::Command::new(program).arg(url).spawn() {
-        log::warn!(target: "psibrowser", "{program} {url}: {e}");
+    if unattended() {
+        eprintln!("psibrowser: not opened (nobody is at the program): {}", shown_address(url));
+        return;
     }
+    if outside.declined.lock().is_ok_and(|declined| declined.contains(url)) || outside.asking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let (outside, network, url) = (outside.clone(), network.to_string(), url.to_string());
+    std::thread::spawn(move || {
+        if person_agrees(&network, &url) {
+            if let Err(e) = std::process::Command::new("open").arg(&url).spawn() {
+                log::warn!(target: "psibrowser", "open {url}: {e}");
+            }
+        } else if let Ok(mut declined) = outside.declined.lock() {
+            declined.insert(url);
+        }
+        outside.asking.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Asks the person whether their browser is to open `url`.
+#[cfg(target_os = "macos")]
+fn person_agrees(network: &str, url: &str) -> bool {
+    use crate::passkeys::macos::{dialog, quoted};
+    dialog(&format!(
+        "display dialog {} with title \"psibrowser\" buttons {{\"Not Now\", \"Open in Browser\"}} default button \"Not Now\"",
+        quoted(&format!("A page of {network} points outside the network:\n\n{}\n\nOpen it in your browser?", shown_address(url)))
+    ))
+    .is_some_and(|answer| answer.contains("Open in Browser"))
+}
+
+/// (No way to ask here: the address is said, and not opened.)
+#[cfg(not(target_os = "macos"))]
+fn person_agrees(_network: &str, url: &str) -> bool {
+    eprintln!("psibrowser: outside the network, not opened: {}", shown_address(url));
+    false
 }
 
 /// Asks the node where it is, every [`POLL`], until the node is gone.
@@ -546,7 +611,7 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
     };
     // PSIBROWSER_UNATTENDED_PASSKEYS=1 (for driving this with nobody at
     // it): passkeys made and used without a question, kept in memory only.
-    let authenticator = if std::env::var_os("PSIBROWSER_UNATTENDED_PASSKEYS").is_some_and(|v| v == "1") {
+    let authenticator = if unattended() {
         eprintln!("psibrowser: PSIBROWSER_UNATTENDED_PASSKEYS: passkeys are made and used without asking and are not kept");
         Some(crate::passkeys::unattended())
     } else {
@@ -569,26 +634,35 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
         identifier.copy_from_slice(&digest[..16]);
         builder.with_data_store_identifier(identifier)
     };
+    let outside = std::sync::Arc::new(Outside::default());
+    // Where the window starts and what "Home" means. Light mode: the Home
+    // app's own address (the network's own address is no app's: a node
+    // answers it with a redirect and has no folder to check). Full mode:
+    // the network's own address, which this program's node sends on.
+    let start = if light_mode { network.app("home") } else { network.home() };
     let builder = builder
         .with_html(own_page(if light_mode { "Starting light mode" } else { "Starting the node" }, waiting))
         .with_navigation_handler({
-            let network = network.clone();
+            let (network, outside) = (network.clone(), outside.clone());
             move |url| {
                 if stays_inside(&network, &url) {
                     return true;
                 }
-                open_outside(&url);
+                if trace() {
+                    eprintln!("psibrowser: outside the network, not followed: {}", shown_address(&url));
+                }
+                open_outside(&outside, &network.host, &url);
                 false
             }
         })
         .with_new_window_req_handler({
-            let network = network.clone();
+            let (network, outside) = (network.clone(), outside.clone());
             let proxy = event_loop.create_proxy();
             move |url, _| {
                 if network.owns(&url) {
                     let _ = proxy.send_event(UserEvent::Go(url));
                 } else {
-                    open_outside(&url);
+                    open_outside(&outside, &network.host, &url);
                 }
                 NewWindowResponse::Deny
             }
@@ -849,7 +923,7 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
                 if !live && ended.is_none() {
                     if no_wait || now_at.caught_up(now(), RECENT_SECONDS) {
                         live = true;
-                        let _ = webview.load_url(&network.home());
+                        let _ = webview.load_url(&start);
                     } else if now_at != progress {
                         let heading = if now_at.head == 0 { "Waiting for the network" } else { "Syncing" };
                         let detail = serde_free_json_string(&progress_line(&now_at));
@@ -874,7 +948,7 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
             Event::UserEvent(UserEvent::Light(started)) => {
                 light = Some(started);
                 live = true;
-                let _ = webview.load_url(&network.home());
+                let _ = webview.load_url(&start);
                 retitle = true;
             }
             Event::UserEvent(UserEvent::LightTick) => {
@@ -974,15 +1048,11 @@ pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::li
                 // process. Also while it syncs: that is when a peer is added.
                 "settings" | "home" if node_runs && ended.is_none() => {
                     live = true;
-                    let url = if id == "settings" {
-                        network.app("x-admin")
-                    } else {
-                        network.home()
-                    };
+                    let url = if id == "settings" { network.app("x-admin") } else { start.clone() };
                     let _ = webview.load_url(&url);
                 }
                 "home" if light.is_some() => {
-                    let _ = webview.load_url(&network.home());
+                    let _ = webview.load_url(&start);
                 }
                 "back" if live => {
                     let _ = webview.go_back();
@@ -1147,6 +1217,13 @@ mod tests {
             named.origin_of("https://Tokens.psinet.example:443/a"),
             Some(("https://tokens.psinet.example".to_string(), "tokens.psinet.example".to_string()))
         );
+        // Light mode's first page: the Home app's own address.
+        assert_eq!(network.app("home"), "http://home.psibase.localhost:8080/");
+        // The network's redirect of its own address to an app is a page of
+        // the network; the provider's own port is not.
+        assert!(stays_inside(&network, "http://www.psibase.localhost:8080/"));
+        assert!(!stays_inside(&network, "http://www.psibase.localhost:8180/"));
+        assert_eq!(shown_address("https://example.com/\u{7}a"), "https://example.com/a");
         assert!(stays_inside(&network, "about:blank"));
         assert!(!stays_inside(&network, "https://example.com/"));
     }

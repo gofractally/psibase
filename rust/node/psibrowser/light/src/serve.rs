@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -107,7 +107,22 @@ pub struct Light {
     /// word (`--show-unverified`): the accounts, `common-api` for the
     /// shared library under `/common/` of any host.
     let_through: Mutex<std::collections::BTreeSet<String>>,
+    /// Whose pages or code were refused in this run because the chain
+    /// gives nothing to check them against (named as in `let_through`).
+    not_shown: Mutex<std::collections::BTreeSet<String>>,
+    /// Whether code the chain gives nothing to check against is let
+    /// through on a provider's word: `--show-unverified`, or the person's
+    /// press of the button of the refusal page ([`SWITCH`]) in this run.
+    show_unverified: AtomicBool,
+    /// What only a refusal page shown AS THE WINDOW'S PAGE carries, so
+    /// that the press of its button is the person's and no page's.
+    switch_token: String,
 }
+
+/// Where the button of a refusal page is posted to (on any host of the
+/// network), with the token of this run: from then until the program
+/// ends, unverified code is let through as with `--show-unverified`.
+pub const SWITCH: &str = "/.well-known/psibrowser-light/show-unverified";
 
 /// What a window's title or a status line says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +171,10 @@ pub fn account_of(host: &str, network: &str) -> Result<Option<String>, ()> {
     }
     Ok(Some(label.to_string()))
 }
+
+/// How the network's own address (no app's) is named among whose pages
+/// were let through or refused.
+pub const NETWORK_ITSELF: &str = "the network's own address";
 
 /// Whether a content type is of something a browser runs or renders as a
 /// document of the origin.
@@ -225,12 +244,16 @@ impl Light {
             }
             (None, _) => return Err(format!("the network could not be followed from its chain id: {why}")),
         };
+        let show = config.show_unverified;
+        let mut token = [0u8; 16];
+        rustls::crypto::ring::default_provider().secure_random.fill(&mut token).map_err(|_| "no random numbers".to_string())?;
+        let token = crate::hex(&token);
         let leader = kept.as_ref().and_then(|kept| kept.leader);
         let proven = kept.and_then(|kept| kept.proven).and_then(|(number, id)| Some((Final { number, id: crate::unhex32(&id)?, event_root: [0; 32] }, 0)));
         let store = Store::open(&directory.join("blocks")).map_err(|e| e.to_string())?;
         let mut all: Vec<Box<dyn crate::content::Source>> = sources;
         all.extend(providers.iter().cloned().map(|provider| Box::new(provider) as Box<dyn crate::content::Source>));
-        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default(), let_through: Mutex::default() });
+        let light = Arc::new(Light { config, chain, providers, content: Content::new(store, all), state: Mutex::new(State { held, leader, proven, sites: HashMap::new() }), counters: Counters::default(), let_through: Mutex::default(), not_shown: Mutex::default(), show_unverified: AtomicBool::new(show), switch_token: token });
         light.save_chain();
         Ok(light)
     }
@@ -261,9 +284,36 @@ impl Light {
     }
 
     /// Whose pages or code this run has let through unverified, in order
-    /// of name. Empty without `--show-unverified`: such code is refused.
+    /// of name. Empty unless unverified code is shown: it is refused.
     pub fn on_the_providers_word(&self) -> Vec<String> {
         self.let_through.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Whose pages or code this run refused for want of anything to check
+    /// them against, in order of name.
+    pub fn not_shown(&self) -> Vec<String> {
+        self.not_shown.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// Whether unverified code is let through (the option, or the person's
+    /// press of the refusal page's button in this run).
+    pub fn shows_unverified(&self) -> bool {
+        self.show_unverified.load(Ordering::Relaxed)
+    }
+
+    /// The apps this run has shown from a folder it proved, in order of name.
+    pub fn verified_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = self.state.lock().unwrap().sites.iter().filter(|(_, site)| site.is_some()).map(|(account, _)| account.clone()).collect();
+        apps.sort();
+        apps
+    }
+
+    /// Whether the app at `host` was refused in this run (and still is).
+    pub fn refused_host(&self, host: &str) -> bool {
+        match account_under(host, &self.config.names) {
+            Ok(account) => !self.shows_unverified() && self.not_shown.lock().unwrap().contains(&account.unwrap_or_else(|| NETWORK_ITSELF.to_string())),
+            Err(()) => false,
+        }
     }
 
     /// Whether the app at `host` is shown from a folder this program verified.
@@ -465,17 +515,25 @@ impl Light {
 /// A connection of the listener: a socket, or TLS over one.
 pub trait Conn: Read + Write {
     fn set_read_timeout(&mut self, limit: Option<Duration>);
+    /// Whether the window reached this over TLS (its pages are `https:`).
+    fn secure(&self) -> bool;
 }
 
 impl Conn for TcpStream {
     fn set_read_timeout(&mut self, limit: Option<Duration>) {
         let _ = TcpStream::set_read_timeout(self, limit);
     }
+    fn secure(&self) -> bool {
+        false
+    }
 }
 
 impl Conn for rustls::StreamOwned<rustls::ServerConnection, TcpStream> {
     fn set_read_timeout(&mut self, limit: Option<Duration>) {
         let _ = self.sock.set_read_timeout(limit);
+    }
+    fn secure(&self) -> bool {
+        true
     }
 }
 
@@ -527,6 +585,9 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         302 => "Found",
+        303 => "See Other",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
         304 => "Not Modified",
         404 => "Not Found",
         406 => "Not Acceptable",
@@ -542,29 +603,178 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// THE NETWORK'S ADDRESS IS THIS PROGRAM'S. The head of a request as a
+/// provider is sent it: for the network AS THE WINDOW HAS IT, which is the
+/// `Host` the window sent (name and port) and the window's scheme. A node
+/// builds every address it gives out from those (a redirect, the hosts of
+/// a policy, a sign-in or sign-up link, a sibling app's URL), so what
+/// comes back names this program's address and never the provider's own,
+/// and NOTHING IN A REPLY IS REWRITTEN: not a header, not a body. (What a
+/// page may say of how it was reached is not passed on: the scheme is this
+/// listener's word.)
+pub fn provider_request(head: &Head, secure: bool) -> String {
+    let upgrade = head.header("upgrade").is_some();
+    let mut request = format!("{} {} {}\r\n", head.method, head.target, head.version);
+    for (name, value) in &head.headers {
+        let lower = name.to_ascii_lowercase();
+        if lower == "keep-alive" || lower.starts_with("proxy-") || lower == "forwarded" || lower.starts_with("x-forwarded-") || (lower == "connection" && !upgrade) {
+            continue;
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str(&format!("X-Forwarded-Proto: {}\r\n", if secure { "https" } else { "http" }));
+    if !upgrade {
+        request.push_str("Connection: close\r\n");
+    }
+    request.push_str("\r\n");
+    request
+}
+
+/// A query value, percent-encoded.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// What [`encode`] made, back. `None`: not that.
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            out.push(u8::from_str_radix(text.get(at + 1..at + 3)?, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The value of `name` in a target's query, as written there.
+fn query_value<'a>(target: &'a str, name: &str) -> Option<&'a str> {
+    target.split_once('?')?.1.split('&').find_map(|pair| pair.split_once('=').filter(|(key, _)| *key == name).map(|(_, value)| value))
+}
+
+/// The authority the window has the NETWORK under, from the `Host` of a
+/// request to an app's address or to the network's own.
+fn network_authority(host: &str, account: Option<&str>) -> String {
+    let rest = match account {
+        Some(account) => host.get(account.len() + 1..).unwrap_or(host),
+        None => host,
+    };
+    rest.to_ascii_lowercase()
+}
+
+/// How a person gets on from a refusal of code that nothing on the chain
+/// says how to check.
+#[derive(Debug, Clone, Default)]
+pub struct Proceed {
+    /// Where the button posts to (with this run's token). `None`: the
+    /// refusal is not the window's own page, and has no button.
+    pub action: Option<String>,
+    /// The apps shown from a proven folder so far in this run: name and address.
+    pub verified: Vec<(String, String)>,
+}
+
+/// The option that lets unverified code through, as a person types it.
+pub const OPTION: &str = "--show-unverified";
+
 /// The page of this program's that stands where something was refused.
-pub fn refusal_page(what: &str) -> String {
+/// With `proceed`: the refusal is of code the chain gives nothing to check
+/// against, and the page says how to see it anyway.
+pub fn refusal_page(what: &str, proceed: Option<&Proceed>) -> String {
+    let mut more = String::new();
+    if let Some(proceed) = proceed {
+        more.push_str(&format!(
+            "<h2>To see it anyway</h2><p>It can be shown as a browser would show it: on the word of the provider this program asks, unchecked. The window's title then says UNVERIFIED and names whose pages those are.</p><p>Start this program with <code>{OPTION}</code> (with <code>dev/light-peer.sh</code>: add <code>-- {OPTION}</code> at the end)"
+        ));
+        match &proceed.action {
+            Some(action) => more.push_str(&format!(
+                ", or:</p><form method=\"post\" action=\"{}\"><button>Show unverified pages on the provider's word until this program is quit</button></form>",
+                escape(action)
+            )),
+            None => more.push_str(".</p>"),
+        }
+        if !proceed.verified.is_empty() {
+            more.push_str("<h2>Checked on this device</h2><p>");
+            for (name, address) in &proceed.verified {
+                more.push_str(&format!("<a href=\"{}\">{}</a> ", escape(address), escape(name)));
+            }
+            more.push_str("</p>");
+        }
+    }
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Not shown</title><style>body{{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:48px 24px;display:flex;justify-content:center}}main{{max-width:34em}}h1{{font-size:22px;margin:0 0 12px}}p{{margin:0 0 12px}}small{{font-size:13px;opacity:.7}}</style></head><body><main><h1>This was not shown</h1><p>{}</p><p><small>psibrowser, light mode: what cannot be checked against the network is not shown.</small></p></main></body></html>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\"><title>Not shown</title><style>body{{font:17px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:48px 24px;display:flex;justify-content:center}}main{{max-width:34em}}h1{{font-size:22px;margin:0 0 12px}}h2{{font-size:17px;margin:24px 0 8px}}p{{margin:0 0 12px}}small{{font-size:13px;opacity:.7}}code{{font:14px ui-monospace,monospace}}button{{font:inherit;padding:10px 16px;border-radius:8px;border:1px solid;background:none;color:inherit;cursor:pointer}}a{{color:inherit;margin-right:12px}}</style></head><body><main><h1>This was not shown</h1><p>{}</p>{more}<p><small>psibrowser, light mode: what cannot be checked against the network is not shown.</small></p></main></body></html>",
         escape(what)
     )
 }
 
 impl Light {
     fn refuse(&self, client: &mut dyn Conn, head: &Head, status: u16, what: &str) {
+        self.refuse_with(client, head, status, what, None)
+    }
+
+    /// Refuses code that nothing on the chain says how to check: `whose`
+    /// is noted for the title, and the page says how to see it anyway.
+    fn refuse_unverified(&self, client: &mut dyn Conn, head: &Head, account: Option<&str>, whose: String, what: &str) {
+        self.not_shown.lock().unwrap().insert(whose);
+        let network = network_authority(head.header("host").unwrap_or(""), account);
+        let scheme = if client.secure() { "https" } else { "http" };
+        // The button is on the window's own page only (a top-level
+        // navigation, by the browser's own word in a header no script can
+        // set): a page of the network cannot read the token out of a
+        // refusal it fetched or framed, so it cannot press for the person.
+        let top = head.header("sec-fetch-dest").is_some_and(|dest| dest.eq_ignore_ascii_case("document")) && head.method == "GET";
+        let proceed = Proceed {
+            action: top.then(|| format!("{SWITCH}?token={}&to={}", self.switch_token, encode(&head.target))),
+            verified: self.verified_apps().into_iter().map(|app| (app.clone(), format!("{scheme}://{app}.{network}/"))).collect(),
+        };
+        self.refuse_with(client, head, 502, what, Some(&proceed))
+    }
+
+    fn refuse_with(&self, client: &mut dyn Conn, head: &Head, status: u16, what: &str, proceed: Option<&Proceed>) {
         self.counters.refused.fetch_add(1, Ordering::Relaxed);
         eprintln!("psibrowser: light: refused {} {}: {what}", head.header("host").unwrap_or(""), head.target);
         let page = head.header("accept").is_some_and(|accept| accept.contains("text/html"));
-        let (content_type, body) = if page { ("text/html; charset=utf-8", refusal_page(what)) } else { ("text/plain; charset=utf-8", format!("{what}\n")) };
+        let (content_type, body) = if page { ("text/html; charset=utf-8", refusal_page(what, proceed)) } else { ("text/plain; charset=utf-8", format!("{what}\n")) };
         let body = if head.method == "HEAD" { String::new() } else { body };
         let _ = client.write_all(
             format!(
-                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{MARK}: refused\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{MARK}: refused\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'\r\nConnection: close\r\n\r\n{body}",
                 reason(status),
                 body.len()
             )
             .as_bytes(),
         );
+    }
+
+    /// The button of a refusal page ([`SWITCH`]): with this run's token,
+    /// unverified code is let through from now until the program ends, and
+    /// the window is sent back to what it had asked for.
+    fn switch(&self, client: &mut dyn Conn, head: &Head) {
+        if head.method != "POST" {
+            return self.refuse(client, head, 405, "This is the address of a button of this program's own page.");
+        }
+        if query_value(&head.target, "token") != Some(self.switch_token.as_str()) {
+            return self.refuse(client, head, 403, "Only the button of this program's own page, in this run, turns on the showing of unverified pages.");
+        }
+        let length = head.header("content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+        if length > 4096 || client.read_exact(&mut vec![0u8; length]).is_err() {
+            return;
+        }
+        let to = query_value(&head.target, "to").and_then(decode).filter(|to| to.starts_with('/') && !to.starts_with("//") && !to.starts_with(SWITCH) && !to.chars().any(|c| c.is_control())).unwrap_or_else(|| "/".to_string());
+        self.show_unverified.store(true, Ordering::Relaxed);
+        eprintln!("psibrowser: light: the button of the refusal page was pressed: unverified pages are shown on the provider's word until the program ends");
+        let _ = client.write_all(format!("HTTP/1.1 303 See Other\r\nLocation: {to}\r\nContent-Length: 0\r\n{MARK}: refused\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes());
     }
 
     /// Sends a reply made from a verified folder. Whether the connection
@@ -609,6 +819,9 @@ impl Light {
             let Ok(account) = account_under(&host, &self.config.names) else {
                 return self.refuse(client, &head, 421, &format!("{host} is not an address of this network."));
             };
+            if head.target.split('?').next() == Some(SWITCH) {
+                return self.switch(client, &head);
+            }
             // What the app's folder has at the path, if it is a verified one.
             let mut fallback = None;
             if let (true, Some(account)) = (head.method == "GET" || head.method == "HEAD", &account) {
@@ -651,41 +864,14 @@ impl Light {
         if client.read_exact(&mut body).is_err() {
             return;
         }
-        let upgrade = head.header("upgrade").is_some();
-        // The request as the provider is to get it: under the provider's
-        // own name for the network (the window may show it under another).
-        let request_for = |provider: &Provider| {
-            let mut request = format!("{} {} {}\r\n", head.method, head.target, head.version);
-            for (name, value) in &head.headers {
-                let lower = name.to_ascii_lowercase();
-                if lower == "keep-alive" || lower.starts_with("proxy-") || (lower == "connection" && !upgrade) {
-                    continue;
-                }
-                if lower == "host" {
-                    match &account {
-                        Some(account) => request.push_str(&format!("Host: {account}.{}\r\n", provider.network)),
-                        None => request.push_str(&format!("Host: {}\r\n", provider.network)),
-                    }
-                    continue;
-                }
-                request.push_str(&format!("{name}: {value}\r\n"));
-            }
-            if !upgrade {
-                request.push_str("Connection: close\r\n");
-            }
-            request.push_str("\r\n");
-            let mut request = request.into_bytes();
-            request.extend_from_slice(&body);
-            request
-        };
+        let mut request = provider_request(&head, client.secure()).into_bytes();
+        request.extend_from_slice(&body);
 
         let mut provider = None;
-        let mut asked_as = String::new();
         for candidate in &self.providers {
             if let Ok(mut stream) = candidate.connect() {
-                if stream.write_all(&request_for(candidate)).is_ok() {
+                if stream.write_all(&request).is_ok() {
                     provider = Some(stream);
-                    asked_as = candidate.network.clone();
                     break;
                 }
             }
@@ -701,7 +887,7 @@ impl Light {
         // is given it too, and none can change it.
         if head.method == "POST" && head.target.split('?').next() == Some("/push_transaction") {
             for other in self.providers.iter().skip(1).cloned() {
-                let request = request_for(&other);
+                let request = request.clone();
                 let _ = std::thread::Builder::new().name("psibrowser-light-forward".to_string()).spawn(move || {
                     if let Ok(mut stream) = other.connect() {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
@@ -717,7 +903,12 @@ impl Light {
             return self.refuse(client, &head, 502, "The provider did not answer.");
         };
         let status: u16 = first.split(' ').nth(1).and_then(|code| code.parse().ok()).unwrap_or(0);
-        let content_type = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).map_or("", |(_, value)| value.as_str());
+        // A redirect is no page: a browser shows nothing of it and goes
+        // where it says. It is passed on as that alone (no body, whatever
+        // type the provider gave one), on the provider's word like any
+        // answer; where it leads is checked or refused when it is asked for.
+        let redirect = matches!(status, 301 | 302 | 303 | 307 | 308) && headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("location"));
+        let content_type = if redirect { "" } else { headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).map_or("", |(_, value)| value.as_str()) };
         // Where the app's server has only a page or code to offer (or
         // nothing), the verified folder's own answer for the path is the
         // one sent: its page for such a path, or its not-found.
@@ -725,45 +916,36 @@ impl Light {
             self.send_verified(client, reply, true);
             return;
         }
-        if is_code(content_type) && !self.config.show_unverified {
+        // Whose code it is, for the title: let through, or not shown.
+        let whose = || if head.target.starts_with(site::COMMON_PREFIX) { "common-api".to_string() } else { account.clone().unwrap_or_else(|| NETWORK_ITSELF.to_string()) };
+        if is_code(content_type) && !self.shows_unverified() {
             let what = match &account {
                 Some(account) if !self.verified_host(head.header("host").unwrap_or("")) => format!(
-                    "The network publishes nothing this program could check the pages of {account} against: it keeps them in the old store (sites), not in its files. Start with --show-unverified to see such apps as a browser would, on the provider's word."
+                    "The network publishes nothing this program could check the pages of {account} against: it keeps them in its old store (sites), not in its files."
                 ),
-                _ => format!("The provider answered {} with a page or code ({content_type}) that is not a file of the app's published folder, so it cannot be checked.", head.target),
+                Some(account) => format!("The provider answered {} with a page or code ({content_type}) that is not a file of the folder {account} published, so it cannot be checked.", head.target),
+                None => format!("The provider answered {} at the network's own address with a page or code ({content_type}); only an app's published folder can be checked.", head.target),
             };
-            return self.refuse(client, &head, 502, &what);
+            return self.refuse_unverified(client, &head, account.as_deref(), whose(), &what);
         }
         self.counters.passed.fetch_add(1, Ordering::Relaxed);
         if is_code(content_type) {
-            // (Only with --show-unverified.) Whose it is, for the title.
-            let whose = if head.target.starts_with(site::COMMON_PREFIX) { "common-api".to_string() } else { account.clone().unwrap_or_else(|| "the network's own address".to_string()) };
-            self.let_through.lock().unwrap().insert(whose);
+            self.let_through.lock().unwrap().insert(whose());
         }
         let switching = status == 101;
-        let shown_as = {
-            let host = head.header("host").unwrap_or("");
-            match &account {
-                Some(account) => host.strip_prefix(&format!("{account}.")).unwrap_or(host).to_string(),
-                None => host.to_string(),
-            }
-        };
         let mut answer = format!("{first}\r\n");
         for (name, value) in &headers {
             let lower = name.to_ascii_lowercase();
             if lower == "keep-alive" || (lower == "connection" && !switching) || lower == MARK.to_ascii_lowercase() {
                 continue;
             }
-            // A policy names the network as the provider was asked for it
-            // (its `{{root}}`); the window has it under this program's
-            // name, and a frame of one app in another is allowed by that
-            // name or not at all. Only the name is changed, and only here:
-            // the reply is the provider's word either way.
-            if lower == "content-security-policy" && !asked_as.is_empty() && asked_as != shown_as {
-                answer.push_str(&format!("{name}: {}\r\n", value.replace(&asked_as, &shown_as)));
+            if redirect && (lower.starts_with("content-") || lower == "transfer-encoding") {
                 continue;
             }
             answer.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if redirect {
+            answer.push_str("Content-Length: 0\r\n");
         }
         answer.push_str(&format!("{MARK}: unverified\r\n"));
         if !switching {
@@ -775,6 +957,9 @@ impl Light {
         }
         if switching {
             return pump(client, provider);
+        }
+        if redirect {
+            return;
         }
         let mut buffer = vec![0u8; 64 * 1024];
         loop {
@@ -903,7 +1088,45 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_is_asked_for_the_network_as_the_window_has_it() {
+        // The window's Host (its own port, not the provider's) is what is
+        // sent, with the window's scheme; what a page claimed of either is not.
+        let head = Head::parse("GET /common/enter?path=/ HTTP/1.1\r\nHost: home.psibase.localhost:8391\r\nX-Forwarded-Proto: http\r\nForwarded: proto=http;host=elsewhere\r\nX-Forwarded-Host: elsewhere\r\nCookie: a=b\r\nConnection: keep-alive").unwrap();
+        assert_eq!(provider_request(&head, true), "GET /common/enter?path=/ HTTP/1.1\r\nHost: home.psibase.localhost:8391\r\nCookie: a=b\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n");
+        assert!(provider_request(&head, false).contains("\r\nX-Forwarded-Proto: http\r\n"));
+        // A socket that is switched keeps what switches it.
+        let socket = Head::parse("GET /ws HTTP/1.1\r\nHost: psibase.localhost:8391\r\nUpgrade: websocket\r\nConnection: Upgrade").unwrap();
+        assert_eq!(provider_request(&socket, false), "GET /ws HTTP/1.1\r\nHost: psibase.localhost:8391\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nX-Forwarded-Proto: http\r\n\r\n");
+    }
+
+    #[test]
+    fn the_network_as_the_window_has_it() {
+        assert_eq!(network_authority("Home.Psibase.Localhost:8391", Some("home")), "psibase.localhost:8391");
+        assert_eq!(network_authority("psinet.example", None), "psinet.example");
+    }
+
+    #[test]
+    fn a_refusal_of_unverified_code_says_how_to_go_on() {
+        let target = "/a b?x=1&y=<2>";
+        let action = format!("{SWITCH}?token=00ff&to={}", encode(target));
+        assert_eq!(action, "/.well-known/psibrowser-light/show-unverified?token=00ff&to=/a%20b%3Fx%3D1%26y%3D%3C2%3E");
+        assert_eq!(query_value(&action, "token"), Some("00ff"));
+        assert_eq!(query_value(&action, "to").and_then(decode).as_deref(), Some(target));
+        assert_eq!(decode("%zz"), None);
+        // The window's own page: the option, the button, what was checked.
+        let page = refusal_page("why", Some(&Proceed { action: Some(action.clone()), verified: vec![("forum".to_string(), "https://forum.psinet.example/".to_string())] }));
+        assert!(page.contains("--show-unverified") && page.contains(&format!("<form method=\"post\" action=\"{}\">", escape(&action))));
+        assert!(page.contains("Show unverified pages on the provider's word until this program is quit"));
+        assert!(page.contains("<a href=\"https://forum.psinet.example/\">forum</a>"));
+        // A refusal a page fetched or framed: the option, and no button (no token).
+        let framed = refusal_page("why", Some(&Proceed::default()));
+        assert!(framed.contains("--show-unverified") && !framed.contains("<form") && !framed.contains("token="));
+        // Any other refusal says nothing of the option.
+        assert!(!refusal_page("why", None).contains("--show-unverified"));
+    }
+
+    #[test]
     fn the_refusal_page_shows_no_markup_of_its_cause() {
-        assert!(refusal_page("<script>x</script>").contains("&lt;script&gt;"));
+        assert!(refusal_page("<script>x</script>", None).contains("&lt;script&gt;"));
     }
 }

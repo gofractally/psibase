@@ -492,12 +492,12 @@ pub mod macos {
     /// none to offer (no Touch ID and no password), with a plain dialog.
     pub struct System;
 
-    fn dialog(script: &str) -> Option<String> {
+    pub(crate) fn dialog(script: &str) -> Option<String> {
         let output = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
-    fn quoted(text: &str) -> String {
+    pub(crate) fn quoted(text: &str) -> String {
         format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
     }
 

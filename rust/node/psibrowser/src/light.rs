@@ -79,28 +79,40 @@ pub fn status_line(status: &Status) -> String {
 
 /// WHAT WAS CHECKED, for the title. `verified`: the page's own host is
 /// shown from a folder this program proved. `let_through`: whose pages or
-/// code this run let through on a provider's word (`--show-unverified`).
-/// A verified host's page may still have loaded some of those (the shared
-/// library under `/common/`, the supervisor's frame), so they are NAMED,
-/// not hidden behind "verified", and not blown up to a blanket
+/// code this run let through on a provider's word (`--show-unverified`, or
+/// the button of the refusal page). `not_shown`: whose were refused for
+/// want of anything to check them against. A verified host's page may
+/// still have loaded some of the first, or be missing some of the second
+/// (the shared library under `/common/`, the supervisor's frame), so they
+/// are NAMED: not hidden behind "verified", and not blown up to a blanket
 /// "UNVERIFIED" either.
-pub fn title_state(verified: bool, crash_tolerant: bool, let_through: &[String]) -> String {
+pub fn title_state(verified: bool, crash_tolerant: bool, let_through: &[String], not_shown: &[String]) -> String {
     if !verified {
         return "light: UNVERIFIED, on the provider's word".to_string();
     }
     // (A crash-tolerant network: the files are the ones ONE producer signed for.)
-    let files = if crash_tolerant { "light: files verified, on one producer's signature" } else { "light: files verified" };
-    if let_through.is_empty() {
-        files.to_string()
-    } else {
-        format!("{files}; UNVERIFIED, on the provider's word: {}", let_through.join(", "))
+    let mut state = if crash_tolerant { "light: files verified, on one producer's signature" } else { "light: files verified" }.to_string();
+    if !let_through.is_empty() {
+        state.push_str(&format!("; UNVERIFIED, on the provider's word: {}", let_through.join(", ")));
     }
+    if !not_shown.is_empty() {
+        state.push_str(&format!("; NOT SHOWN, nothing to check against: {}", not_shown.join(", ")));
+    }
+    state
 }
 
 /// What the window's title says of the page at `host`: whether what it is
 /// made of was checked.
 pub fn title(light: &Light, host: &str, page_title: &str) -> String {
-    let state = title_state(light.verified_host(host), light.status().crash_tolerant, &light.on_the_providers_word());
+    // The page in the window is this program's refusal: nothing of the
+    // host's is shown.
+    if light.refused_host(host) && !light.verified_host(host) {
+        return format!("{host} · light: NOT SHOWN, the network publishes nothing to check it against");
+    }
+    // What was refused before unverified pages were turned on is shown
+    // since (on the next load), and is then named as let through.
+    let not_shown = if light.shows_unverified() { Vec::new() } else { light.not_shown() };
+    let state = title_state(light.verified_host(host), light.status().crash_tolerant, &light.on_the_providers_word(), &not_shown);
     let page: String = page_title.chars().filter(|c| !c.is_control()).take(60).collect();
     if page.is_empty() {
         format!("{host} · {state}")
@@ -115,9 +127,10 @@ mod tests {
 
     #[test]
     fn the_title_names_what_was_let_through() {
-        assert_eq!(title_state(true, false, &[]), "light: files verified");
-        assert_eq!(title_state(true, true, &[]), "light: files verified, on one producer's signature");
-        assert_eq!(title_state(true, true, &["common-api".to_string(), "supervisor".to_string()]), "light: files verified, on one producer's signature; UNVERIFIED, on the provider's word: common-api, supervisor");
-        assert_eq!(title_state(false, true, &["common-api".to_string()]), "light: UNVERIFIED, on the provider's word");
+        assert_eq!(title_state(true, false, &[], &[]), "light: files verified");
+        assert_eq!(title_state(true, true, &[], &[]), "light: files verified, on one producer's signature");
+        assert_eq!(title_state(true, true, &["common-api".to_string(), "supervisor".to_string()], &[]), "light: files verified, on one producer's signature; UNVERIFIED, on the provider's word: common-api, supervisor");
+        assert_eq!(title_state(true, false, &[], &["common-api".to_string(), "supervisor".to_string()]), "light: files verified; NOT SHOWN, nothing to check against: common-api, supervisor");
+        assert_eq!(title_state(false, true, &["common-api".to_string()], &["x".to_string()]), "light: UNVERIFIED, on the provider's word");
     }
 }
