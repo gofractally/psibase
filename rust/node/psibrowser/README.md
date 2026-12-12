@@ -1,4 +1,23 @@
-# psibrowser: a full node with a window
+# psibrowser: a psibase network in a window of its own
+
+Two modes of one program:
+
+* `--mode full` (the default): a full node with a window. Everything
+  below, except where it says light mode.
+* `--mode light`: no node. The network is followed by its producers'
+  signatures, every file of an app is checked against what the chain
+  published before the window is given it, and what an app asks is
+  answered by a provider, on its word. Design, what is and is not checked,
+  and the open questions: [`LIGHT.md`](LIGHT.md). The checks are a crate of
+  their own with no node and no window in it: `light/`.
+
+> **RENAMED 2026-12-12: `--light` is now `--skip-transaction-proofs`.**
+> The old flag never meant a light client: it is a full node that does not
+> verify the proofs of the transactions in the blocks it receives. There
+> is no alias; `--light` is an unknown option. Nothing outside this
+> directory used it. `NodeConfig::light` is `skip_transaction_proofs`.
+
+## Full mode
 
 One executable. It syncs a psibase network into a database of its own
 (`rust/node/psinode`, linked as a library, on a thread of its own) and shows the
@@ -30,7 +49,8 @@ one process
 | The network's own name | `src/proxy.rs`, `--name <domain>`: WebKit counts every `*.localhost` name as a site of its own (gofractally/psibase#2376), so under local names the supervisor's frame in an app's page gets none of its cookies. With `--name` the window shows the network as `https://<app>.<domain>/`: its data store is given a proxy inside this program (a public setting, macOS 14+). A connection to the name or a subdomain of it is joined to this node and to nothing else: the name is never looked up, and what the network's pages are made of cannot come from another machine. Any other connection (an app calling a service of somebody else's: a Bitcoin API, a price feed) is passed on to where it was going, untouched, as from any browser. The pages are the ones any browser gets, unchanged |
 | Who is signed in | `src/session.rs`: the window's title starts with the account the node gives for the session of the page in the window, then the page's host, then the head block; the page's own title is last, cut. The node is asked by this program (with the cookies the web view holds for that host, on the loopback port), on each page load and every few seconds: a page is not asked, and cannot write the part that is vouched for |
 | Storage monitor | `src/monitor.rs`, View › Storage Monitor (⇧⌘M): a window drawn by this program, about 60 times a second, from the storage engine's passive health reader (`sal::HealthReader`, through the node's `SharedDatabase::health_reader`): one copy of the segments' meta a frame (16 bytes a segment), no lock a writer or the compactor takes, nothing asked of the node's thread, nothing serialized. What the store is made of by bytes, operations and bytes written a second, how far the oldest read lock is behind the recycle queue's end (a reader that stays, a long query or a pause, holds emptied segments back and shows as a plateau), and every segment as a square with how much of it is freed; what changed since the frame before is lit for a moment. The numbers are averaged over about a second and put up anew twice a second, each at a place that does not depend on its value (digits of one width). The system's font, 3 by 5 letters where there is none |
-| Light mode | `--light`: the proofs of the transactions in received blocks are not verified (`SystemContext::verify_transaction_proofs`, off). Blocks still need the producers' signatures and are still executed here |
+| Skipping transaction proofs | `--skip-transaction-proofs` (was `--light`): the proofs of the transactions in received blocks are not verified (`SystemContext::verify_transaction_proofs`, off). Blocks still need the producers' signatures and are still executed here. Full mode only |
+| Light mode | `--mode light --chain <id> --peer http://<node>`: `src/light.rs` starts `light/` where the node would have been started: the same loopback ports, the same certificate, the same proxy for `--name`, the same passkeys. See "Light mode" below |
 | Headless | `--headless`: the node only, with progress on standard output |
 
 ## Where this is
@@ -44,7 +64,7 @@ It links the node with the feature `embedding`, which no crate of the node
 workspace turns on. Behind that feature, and so not in `psinode` at all:
 `psinode::run::run_embedded` with a `run::Embedding`, which can ask that
 the node take the producers' word for the proofs of the transactions in
-received blocks (light mode) and hand what it would forward to the
+received blocks (`--skip-transaction-proofs`) and hand what it would forward to the
 producers to this program. A node run that way is an *embedded follower*:
 
 - refused, before anything is opened, if it has a producer's name or a key;
@@ -52,7 +72,7 @@ producers to this program. A node run that way is an *embedded follower*:
 - refusing a producer's name later, signing nothing, and stopped if it is
   ever found in a producer's state;
 - its database marked `TRANSACTION-PROOFS-NOT-VERIFIED` when it runs
-  light, and a node that may sign does not open a database with that mark.
+  that way, and a node that may sign does not open a database with that mark.
 
 Also in the node, for every node: the null account (the name of a node
 that has none) is not a producer to the node itself whatever a producer
@@ -76,7 +96,72 @@ PSIBROWSER_UNATTENDED_PASSKEYS=1 ...                                     # for d
 
 Without `PSIBROWSER_EMBED_PREFIX` the executable needs `--prefix <installation>`.
 
-## What was checked (2026-12-04, arm64 macOS)
+## Light mode
+
+```sh
+cd rust/node/psibrowser
+cargo build --release                      # no PSIBROWSER_EMBED_PREFIX needed for light mode: there is no node to install services for
+# The first run names the network: its chain id, from a source you trust. (Run without --chain and the
+# program prints the id the provider claims, to compare; it does not take it.)
+target/release/psibrowser --mode light --chain <64 hex digits> --name <the network's domain> --peer http://<a node>
+target/release/psibrowser --mode light --headless --data /tmp/l --host psibase.localhost --port 8092 --peer http://127.0.0.1:8080 --chain <id>
+target/release/psibrowser --mode light ... --show-unverified   # also shows apps the chain gives nothing to check (title: UNVERIFIED)
+cargo test -p psibrowser-light             # every check, each with what it must refuse (light/tests/light.rs)
+```
+
+What it needs of the network: BFT consensus, producers with keys
+(`verify-k1` or `verify-r1`), the `Merkle` and `Ipfs` packages, and a
+provider that serves their query services over plain HTTP. On a
+crash-tolerant chain, or one whose producers have no keys, it does not
+start: there is nothing to verify by (`LIGHT.md`, M7, M8).
+
+How a request is answered (`light/src/serve.rs`):
+
+| Request | Answer | Marked |
+|---|---|---|
+| `GET`/`HEAD` of a path that names a file (or a folder's `index.html`) in the app's proven `site` folder | from that folder, every block hashed to its content id, headers made here by the node's own site rule | `Psibase-Light: verified` |
+| `GET` of a path the folder has nothing at | the provider (the app's server) is asked. Data is passed back. If it offers a page or code, or a 404, the folder's own answer for such a path is sent instead (its `index.html` where it has `_spa`, else its not-found) | `unverified`, or `verified` for the folder's answer |
+| anything else (`POST`, queries, `/common/…`, an app with no proven folder) | the provider's answer, as it came, never a page, script, stylesheet or wasm (those are refused unless `--show-unverified`) | `Psibase-Light: unverified` |
+| `POST /push_transaction` | passed to the first provider that answers, and a copy to every other | `unverified` |
+| anything that fails a check | a page of this program's that says what failed; 502 | `Psibase-Light: refused` |
+
+The window's title says `light: files verified` or `light: UNVERIFIED, on
+the provider's word` for the page's host. It does not say who is signed
+in: in light mode only a provider could be asked, and the title holds what
+this program vouches for.
+
+The provider is sent requests under the name it was given by (`--peer
+http://psinet.example` gets `Host: <app>.psinet.example`); named by a
+number, it is taken to answer to `--name` (or `--host`).
+
+### What was checked (2026-12-12, arm64 macOS)
+
+Against a scratch chain (`psinode-rs` of `bytemaster/head`, one BFT
+producer with a secp256k1 block key, the dev packages, `Merkle`, `Forum`):
+
+* `cargo test -p psibrowser-light`: 35 tests. The proofs in
+  `light/tests/data` are that chain's; a changed byte of a signature, a
+  proof, a claim, an event, a folder's listing, a chunk, a copy on disk,
+  and an older version of a site are each refused;
+* headless, `dev/light-walk.py <light port> <provider port> <network>
+  <app>`: every file of Forum's published folder (6 files) and of Tokens'
+  (13) came back `verified` with the bytes the node itself serves; a query
+  came back `unverified`;
+* `dev/tamper-proxy.py` between the two, changing one byte of Forum's main
+  script: that script refused (502, the reason on the page), the other 5
+  files verified, nothing of the changed script kept;
+* Home, Supervisor, Vault and the shared library (`/common/…`) are NOT
+  verified on this head: they are in the old `sites` store, which emits
+  nothing to prove them by (`LIGHT.md`, M1). Without `--show-unverified`
+  Home's page is refused with a page that says so; an app's page that
+  needs the supervisor does not get far.
+
+NOT checked: the window in light mode with a person at it (the code path
+is `shell.rs`'s, built; see the report in `LIGHT.md`), a network with more
+than one producer, `verify-r1` producers on a chain (the signature check
+has its own tests), a websocket through the pass-through, Linux.
+
+## What was checked in full mode (2026-12-04, arm64 macOS)
 
 Against a dev chain (`psibase boot` with the dev packages) produced by a
 `psinode-rs` of this commit on `127.0.0.1:8090`:
@@ -86,7 +171,7 @@ Against a dev chain (`psibase boot` with the dev packages) produced by a
 * the window: loaded `http://www.psibase.localhost:<port>/` from the node of
   the same process; the trace's probe read the home page's title and text;
   ended with status 0 on SIGTERM;
-* `--light`: same head block id as the producer;
+* `--light` (now `--skip-transaction-proofs`): same head block id as the producer;
   `psinode-native`'s `a_node_that_trusts_the_producers_does_not_verify_transaction_proofs`.
 
 What the probe says WKWebView gives a page at `http://www.psibase.localhost:<port>`:

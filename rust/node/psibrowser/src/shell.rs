@@ -252,6 +252,10 @@ pub fn headless(config: NodeConfig) -> u8 {
 
 enum UserEvent {
     Node(NodeEvent),
+    /// Light mode runs (light.rs): what it serves from.
+    Light(std::sync::Arc<psibrowser_light::serve::Light>),
+    /// Light mode: time to say again where the network was followed to.
+    LightTick,
     Progress(Progress),
     /// A page asked for a new window on a page of the network: it is shown
     /// in this one.
@@ -473,7 +477,33 @@ p{{opacity:.75;white-space:pre-wrap}}</style>\
 }
 
 /// The node with a window. Returns the exit status.
-pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
+/// Light mode without a window (light.rs): the listener only. Runs until
+/// the process is stopped. Returns the exit status if it could not start.
+pub fn headless_light(config: NodeConfig, options: crate::light::LightOptions) -> u8 {
+    let network = Network { host: config.host.clone(), port: Some(config.port), secure: false };
+    let light = match crate::light::start(&config, &options) {
+        Ok(light) => light,
+        Err(message) => {
+            eprintln!("psibrowser: {message}");
+            return 1;
+        }
+    };
+    println!("psibrowser: light mode: following the network {}", psibrowser_light::hex(&light.chain));
+    println!("psibrowser: serving {}", network.home());
+    let mut last = None;
+    loop {
+        let status = light.status();
+        let key = (status.proven.map(|(block, _)| block), status.changes, status.sites);
+        if last != Some(key) {
+            println!("psibrowser: {}", crate::light::status_line(&status));
+            last = Some(key);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+pub fn window(config: NodeConfig, no_wait: bool, light_options: Option<crate::light::LightOptions>) -> u8 {
+    let light_mode = light_options.is_some();
     // Over TLS where the node serves it (tls.rs): the web view keeps a
     // `Secure` cookie only from a page it loaded over HTTPS.
     let network = match (&config.name, config.tls_port) {
@@ -498,7 +528,9 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
             return 1;
         }
     };
-    let waiting = if peers == 0 {
+    let waiting = if light_mode {
+        "Following the network by its producers' signatures."
+    } else if peers == 0 {
         "No peer was named (--peer): this node has only what its database already holds."
     } else {
         "Connecting to the network."
@@ -529,7 +561,7 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         builder.with_data_store_identifier(identifier)
     };
     let builder = builder
-        .with_html(own_page("Starting the node", waiting))
+        .with_html(own_page(if light_mode { "Starting light mode" } else { "Starting the node" }, waiting))
         .with_navigation_handler({
             let network = network.clone();
             move |url| {
@@ -661,10 +693,39 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
             let _ = proxy.send_event(UserEvent::Node(event));
         }
     };
-    if let Err(e) = node::spawn(config, tell) {
-        eprintln!("psibrowser: {e}");
-        return 1;
+    match light_options {
+        // Light mode: no node. Its start asks a provider, so it is not
+        // done on the window's thread.
+        Some(options) => {
+            let proxy = event_loop.create_proxy();
+            let started = std::thread::Builder::new().name("psibrowser-light".to_string()).spawn(move || match crate::light::start(&config, &options) {
+                Ok(light) => {
+                    let _ = proxy.send_event(UserEvent::Light(light));
+                    loop {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if proxy.send_event(UserEvent::LightTick).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(message) => {
+                    let _ = proxy.send_event(UserEvent::Node(NodeEvent::Ended(Err(message))));
+                }
+            });
+            if let Err(e) = started {
+                eprintln!("psibrowser: {e}");
+                return 1;
+            }
+        }
+        None => {
+            if let Err(e) = node::spawn(config, tell) {
+                eprintln!("psibrowser: {e}");
+                return 1;
+            }
+        }
     }
+    // Light mode, once it runs.
+    let mut light: Option<std::sync::Arc<psibrowser_light::serve::Light>> = None;
 
     // Whether the web view is on the network's pages (or on this program's).
     let mut live = false;
@@ -752,7 +813,8 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                     Ok(code) => format!("The node stopped with status {code}. Its log has the reason."),
                     Err(message) => message.clone(),
                 };
-                let _ = webview.load_html(&own_page("The node is not running", &detail));
+                let heading = if light_mode { "The network could not be followed" } else { "The node is not running" };
+                let _ = webview.load_html(&own_page(heading, &detail));
                 live = false;
                 ended = Some(result);
                 retitle = true;
@@ -782,6 +844,15 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                         ask_who(&webview, host);
                     }
                 }
+            }
+            Event::UserEvent(UserEvent::Light(started)) => {
+                light = Some(started);
+                live = true;
+                let _ = webview.load_url(&network.home());
+                retitle = true;
+            }
+            Event::UserEvent(UserEvent::LightTick) => {
+                retitle = true;
             }
             Event::UserEvent(UserEvent::Go(url)) => {
                 if live {
@@ -884,6 +955,9 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                     };
                     let _ = webview.load_url(&url);
                 }
+                "home" if light.is_some() => {
+                    let _ = webview.load_url(&network.home());
+                }
                 "back" if live => {
                     let _ = webview.go_back();
                 }
@@ -900,6 +974,8 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                             Err(_) => 1,
                         });
                     }
+                    // Light mode has no node to stop first.
+                    None if light_mode => *control_flow = ControlFlow::ExitWithCode(0),
                     None => {
                         closing = true;
                         window.set_visible(false);
@@ -931,6 +1007,8 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
                             Err(_) => 1,
                         });
                     }
+                    // Light mode has no node to stop first.
+                    None if light_mode => *control_flow = ControlFlow::ExitWithCode(0),
                     None => {
                         closing = true;
                         window.set_visible(false);
@@ -952,14 +1030,19 @@ pub fn window(config: NodeConfig, no_wait: bool) -> u8 {
         }
         if retitle {
             let here = if live { webview.url().ok().and_then(|url| network.origin_of(&url)).map(|(_, host)| host) } else { None };
-            let text = match &here {
-                Some(host) => {
+            let text = match (&here, &light) {
+                // Light mode: whether what the page is made of was checked.
+                // (Who is signed in is not said: only a provider could be
+                // asked, and the title holds what this program vouches for.)
+                (Some(host), Some(light)) => crate::light::title(light, host, &page_title),
+                (None, Some(light)) => crate::session::title(None, &crate::light::status_line(&light.status()), ""),
+                (Some(host), None) => {
                     let state = if ended.is_some() { "node stopped".to_string() } else { format!("block {}", progress.head) };
                     let known = who.as_ref().filter(|(at, _)| at == host).map(|(_, account)| account);
                     crate::session::title(Some((host, known)), &state, &page_title)
                 }
-                None => {
-                    let state = if ended.is_some() { "node stopped".to_string() } else { progress_line(&progress) };
+                (None, None) => {
+                    let state = if ended.is_some() { if light_mode { "not following the network".to_string() } else { "node stopped".to_string() } } else if light_mode { "light mode".to_string() } else { progress_line(&progress) };
                     crate::session::title(None, &state, "")
                 }
             };

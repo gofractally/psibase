@@ -187,13 +187,13 @@ policy into `ipfs-core` so both link one copy.
 
 | | Missing | Consequence here | Whose |
 |---|---|---|---|
-| M1 | **Home, Supervisor, Vault, CommonApi (`/common/*`, the shared library every page loads) and most apps keep their site in `sites`**, which emits nothing (`CMakeLists.txt:1487`, `:1504`, `:1747`: `DATA GLOB …/dist/* /` with a dependency on `Sites`). In Files on this head: Tokens, Forum, AppStore, Exchange, Favor, VirtualServer (`site-store = "files"`) | Those origins cannot be verified. They are the ones that hold keys. Light mode refuses them unless started with `--show-unverified`, and then says UNVERIFIED in the title | services (psibase-ea); the owner's rule already is "Sites is deprecated" |
-| M2 | **The path to file rule is the app's server's, not the chain's.** An account with a registered server is answered by it first (`packages/user/Ipfs/SITES.md:9`); it serves its pages by calling `serve_site(&request, "site")` (`SITES.md:38`) but may name another folder or answer a path itself. The event says what `/site` is, not that the server serves it | This program assumes the convention: a `GET` whose path the verified `/site` folder answers IS that file. A server that would have answered otherwise is not asked. The book's PB-V-O1 is this question | services |
+| M1 | **Home, Supervisor, Vault, CommonApi (`/common/*`, the shared library every page loads) and most apps keep their site in `sites`**, which emits nothing (`CMakeLists.txt:1487`, `:1504`, `:1747`: `DATA GLOB …/dist/* /` with a dependency on `Sites`). In Files on this head: Tokens, Forum, AppStore, Exchange, Favor, VirtualServer (`site-store = "files"`) | Those origins cannot be verified. They are the ones that hold keys. Light mode refuses them unless started with `--show-unverified`, and then says UNVERIFIED in the title. **Measured (2026-12-12): Forum's own page and every file of its folder verify, and the page then asks for `/common/preferences.js` and `/common/common-lib.js`, which are CommonApi's, in `sites`: refused. So on this head no app RUNS fully verified: the shared library is code in every app's origin and nothing on the chain says what it is. With `--show-unverified` it is let through and the guarantee for that app is gone with it** | services (psibase-ea); the owner's rule already is "Sites is deprecated" |
+| M2 | **The path to file rule is the app's server's, not the chain's.** An account with a registered server is answered by it first (`packages/user/Ipfs/SITES.md:9`); it serves its pages by calling `serve_site(&request, "site")` (`SITES.md:38`) but may name another folder or answer a path itself. The event says what `/site` is, not that the server serves it | This program assumes the convention for a path that NAMES A FILE of the verified `/site` folder (or a folder's `index.html`): that file is the answer, and the server is not asked. For a path the folder has nothing at, the server is asked first, as on the node (Forum's is `serve_pql(…).or_else(serve_site)`: a `GET /pql?…` is the server's): data is passed back unverified; where the server offers a page or code, or a 404, the folder's own answer for such a path is sent instead (its `index.html` under `_spa`, else its not-found). So no code reaches a page but from the verified folder, and a server that would have answered a FILE's path itself is not heard. The book's PB-V-O1 is this question | services |
 | M3 | **A proof expires.** A merkle event is kept 30 days at most (`service/src/lib.rs:119`, `APP.md:332`; in practice nothing is dropped yet, `packages/user/Merkle/DESIGN.md:116`), and the confirm that makes its block final is dropped after `confirm-retention`, 30 days by default (`LIGHT-RECORDS.md:167`); `block_proven` needs a confirm within 255 blocks of the event's block (`query-service/src/lib.rs:482`) | A site unchanged for longer cannot be proven to a client that starts then. A client that verified it earlier keeps its root. The book's PB-V4 asks for a certificate that "does not expire while the version it certifies is current" | services + node |
 | M4 | **Not the latest.** A proof shows that a folder WAS the account's site at block N, not that it still is. `merkle` answers the latest event under a key, on its word | A provider can keep a client on an older version, never move it back: a root from a block below the one held is refused. The book's PB-V3; its sequence number is the block number here |
-| M5 | **What a boot set before `events` opened its tree** has no event (`APP.md:343`), nor the code of `merkle` and `events` themselves | Measured on a dev chain: the sites of the boot's packages DID get events (the tree is open from `events`' init). The first services' code did not |
+| M5 | **What a boot set before `events` opened its tree** has no event (`APP.md:343`), nor the code of `merkle` and `events` themselves | Measured on a dev chain: the sites of the boot's packages DID get events (Tokens' and Forum's proved). Whether the first services' code has `CodeSet` events was not measured; nothing here reads code hashes yet |
 | M6 | **No door for a stored block as it is hashed.** A folder's entries come as a JSON listing (`GET /ipfs/<id>`) and their `Tsize` from `stat`; the node is checked against the hash only after this program builds the dag-pb node again | Two requests a folder; a listing of more than 200 names is paged. A raw-block door (`?format=raw`, as an IPFS trustless gateway) would be one request and need no builder here | services |
-| M7 | **The newest final block cannot be proven unless it has a merkle event**: `block_proven` refuses a block with none, and is reachable only through `blockProofs` for an emitter's keys or `checkpoint` | The proven head in the title is the newest checkpoint (every `range` blocks, 128 by default) | services |
+| M7 | **The newest final block cannot be proven unless it has a merkle event**: `block_proven` refuses a block with none, and is reachable only through `blockProofs` for an emitter's keys or `checkpoint`. And a checkpoint block has a range root only if a block of its range had an event (`packages/user/Merkle/core/src/range.rs:14`, RL-O28): measured on a quiet chain, `checkpoint(384)` … `checkpoint(1024)` all answer "that block is not a checkpoint with a range root" | The newest block this program can say is PROVEN final is the newest of: a checkpoint of a range that had events, and the block of an app's site event. On a quiet network that is old, and how far the network has moved since is the provider's word (`identity`). Nothing served depends on it: a site's root is proven at its own block | services |
 | M8 | The event root does not commit to the number of events (`RECEIPT-FORMAT.md:73`) | None for this use: what is proven is that the leaf is under the root | undecided there (PB-E-O30) |
 
 ## The data path
@@ -215,13 +215,18 @@ policy into `ipfs-core` so both link one copy.
 5. The reply is built here and sent. A file of more than one chunk is
    sent chunk by chunk, each checked before it is sent.
 
-**A query** (`POST /graphql`, `POST /pql`, any `GET` the site folder does
-not answer, the events socket): passed to the first provider as it came,
-and the answer passed back with `Psibase-Light: unverified`. It is the
-provider's word. The owner's ruling (above) is that this is acceptable; no
-second provider is asked. A passed-through answer that is a page, a
-script, a stylesheet or a wasm module is **refused** (it would be code this
-program did not check), unless the app is one shown unverified.
+**A query** (`POST /graphql`, `POST /pql`, any `GET` of a path the site
+folder has nothing at, the events socket): passed to the first provider
+that takes the connection, as it came but for the `Host` (the provider's
+own name for the network: the one `--peer` gave it by, or `--name` when it
+was given by a number), and the answer passed back with `Psibase-Light:
+unverified` and `X-Content-Type-Options: nosniff`. It is the provider's
+word. The owner's ruling (above) is that this is acceptable; no second
+provider is asked. A passed-through answer that is a page, a script, a
+stylesheet, an SVG, XML or a wasm module is never passed on: where the
+app's verified folder has an answer for the path (M2) that is sent, else
+the request is **refused**, unless the program was started with
+`--show-unverified`.
 
 **A transaction** (`POST /push_transaction`): passed to the first
 provider, whose answer the page gets, and copied to every other provider
@@ -231,11 +236,14 @@ word (a transaction's inclusion is under `trxHash`, a hash of the whole
 body, not a tree: `header-v2.md:55`; there is no proof of one transaction
 short of the block's body).
 
-**The follower**: at start `descent`; then every 30 s `identity` (told,
-not proven: head, range) and `checkpoint(number: the newest checkpoint,
-changesKnown)`, checked with `relay_core::check_checkpoint`. The title's
-block is the newest PROVEN final block, and says how old it is. Apps in
-use are asked for a newer site event on the same turn.
+**The follower**: at start `descent` (refused: light mode does not start,
+unless a chain was followed before and no provider answers, when it starts
+from what is kept). Then every 30 s: `identity` (told, not proven: head,
+range); `checkpoint(number: the newest multiple of the range,
+changesKnown)` where the provider has one (M7), checked with
+`relay_core::check_checkpoint`; and for each app opened in this run,
+`blockProofs` again with `blocksHeld` naming the block held. What does not
+prove changes nothing that is held.
 
 ## What is not verified
 
@@ -271,22 +279,28 @@ costs. "The provider" is the node the user's requests go to.
 ## When a check fails
 
 Nothing that failed a check reaches the web view. The reply is a page of
-this program's (`text/html` for a navigation, `text/plain` otherwise),
-status 502, `Psibase-Light: refused`, that says in a sentence what failed
-and names the file and the provider:
+this program's (`text/html` if the request accepts it, `text/plain`
+otherwise), status 502, `Psibase-Light: refused`, `Cache-Control:
+no-store`, a policy that runs nothing, that says in a sentence what failed
+and names the content id and the provider:
 
-- a chunk or a folder that does not hash to its id: "The provider sent
-  bytes for `<path>` that are not the file the network published. It was
-  not shown.";
-- a site whose proof does not hold (a path that does not fold, a block
-  that is not final, a signature that does not verify, an older root);
+- a chunk, a folder or a file's list of chunks that does not hash to its
+  id: "The provider 127.0.0.1:8394 sent bytes for bafkrei… that is not
+  what the network published. It was not used.";
+- a site whose proof does not hold (a leaf not under the root, a block not
+  final, a signature that does not verify, a proof from producers not
+  followed, an older version than the one held): "The site of forum could
+  not be checked against the network. …";
 - an app with nothing to check against (M1), with how to show it anyway;
-- a passed-through answer that is code.
+- a passed-through answer that is code;
+- a host that is not the network's (421).
 
-The bad bytes are dropped; a later request asks again (another provider if
-more than one is named: they are tried in order). The follower failing
-(the provider's `descent` does not lead from the anchor) stops light mode
-before any page is shown.
+The bad bytes are dropped, never stored; a later request asks again
+(another provider if more than one is named: they are tried in order). A
+file of more than one chunk is sent chunk by chunk: one that fails ends
+the reply short of its `Content-Length`, which a browser treats as a
+failed load. The follower failing at start (the provider's `descent` does
+not lead from the anchor) stops light mode before any page is shown.
 
 ## A new release of an app
 
@@ -310,7 +324,7 @@ Not built: telling an open page that its site moved (the book's IP-O11);
     anchor.json                           the chain id; the verify services and their code hashes; never rewritten
     chain.json                            the consensus held (hash), changes followed, the newest proven final block
     sites/<account>.json                  the app's root: folder id, block number and id it was proven at, when
-    blocks/<first two of the id>/<id>     a chunk's bytes, or a folder's entries (ipfs_core::folder_pack), by content id
+    blocks/<two of the id>/<id>           a chunk's bytes; `<id>.folder`: a folder's entries (ipfs_core::folder_pack); `<id>.file`: a large file's chunks (pssz)
   tls/  passkeys in the login keychain, the web view's store: unchanged
 ```
 
@@ -335,17 +349,29 @@ Built (`light/`, linked by `psibrowser --mode light`; `--headless` runs it
 without a window):
 
 - the follower from the chain id (`descent`), block and checkpoint proofs,
-  native `verify-k1` / `verify-r1`;
-- sites from Files: proof, folders, chunks, the path rule, the store;
-- pass-through for everything else, refusal of unverified code,
-  transactions to every provider;
-- unit tests for each check with inputs changed, on proofs recorded from a
-  real BFT chain (`light/tests/data/`).
+  native `verify-k1` / `verify-r1` (`light/src/chain.rs`, `sig.rs`);
+- sites from Files: proof, folders, chunks, the path rule, the store
+  (`content.rs`, `site.rs`, `store.rs`);
+- the listener: verified replies, pass-through, refusal of unverified
+  code, transactions to every provider, the refusal page, TLS with the
+  data directory's certificate (`serve.rs`, `provider.rs`);
+- in the program: `--mode light`, `--chain`, `--show-unverified`, the
+  window (the same proxy, certificate and passkeys; the title says
+  `light: files verified` or `light: UNVERIFIED, on the provider's word`),
+  `--headless` (`src/light.rs`, `src/shell.rs`);
+- 35 tests, each check with its inputs changed, on proofs recorded from a
+  real BFT chain (`light/tests/data/`), and a provider that lies
+  (`light/tests/light.rs`); `dev/light-walk.py` and `dev/tamper-proxy.py`
+  for the same against a running chain. What was run: `README.md`, "Light
+  mode".
 
 Not built: TLS to a provider (plain HTTP only, as `forward.rs` is today);
-the storage monitor (there is no store of the node's to show); Node
-Settings (there is no node); eviction; the newest head between
-checkpoints (M7); anything for a crash-tolerant chain.
+who is signed in, in the title (only a provider could say); a start page
+of this program's own that lists the apps that can be verified (the window
+opens the network's home, which on this head is refused: M1); telling an
+open page its site moved; the storage monitor and Node Settings (there is
+no node); eviction of kept files; the newest head between events (M7);
+anything for a crash-tolerant chain; a download.
 
 ## Alternatives not taken
 
@@ -393,12 +419,18 @@ For the node's owners (rust-d9):
 For the services' owner (psibase-ea):
 
 5. M1: Home, Supervisor, Vault and CommonApi in Files. Until then light
-   mode cannot verify the origins that matter most.
+   mode cannot verify the origins that matter most, and because every
+   app's page loads the shared library from `/common/`, no app runs fully
+   verified. CommonApi is the first to move: `/common/*` is answered on
+   every host, so its proof would be one event (key: `common-api`) that
+   every host's `/common/` path is checked against.
 6. M2 / PB-V-O1: where a site's version lives, so that the event names
    what is served and not what `/site` is.
 7. M3 / PB-V4: a certificate that does not expire: `ipfs.attestSite(account)`
    (anyone may call and pay) to emit the current root again, or the node
    keeping the newest event and its confirm for each key.
 8. M6: a raw-block door. M7: `blockFinal(number, changesKnown)` for any
-   final block.
+   final block the node holds a confirm at or after (today only a block
+   with a merkle event, or a checkpoint of a range that had one, can be
+   proven: a quiet network's head cannot).
 9. The path rule and the default policy in `ipfs-core`, one copy.

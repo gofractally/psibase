@@ -39,10 +39,11 @@ pub struct NodeConfig {
     pub tls_port: Option<u16>,
     /// The peers to sync from
     pub peers: Vec<String>,
-    /// Light: the node takes the producers' word for the proofs of the
+    /// The node takes the producers' word for the proofs of the
     /// transactions in the blocks it receives. It still requires the
     /// producers' signature on every block and still executes every block.
-    pub light: bool,
+    /// (Not light mode, which has no node: light.rs.)
+    pub skip_transaction_proofs: bool,
     /// More options of `psinode`, as they would be on its command line
     pub extra: Vec<String>,
 }
@@ -267,11 +268,12 @@ fn run(config: &NodeConfig, tell: Box<dyn Fn(NodeEvent) + Send>) -> Result<i32, 
     // `--mount` and the config file's `mount`: what x-admin serves the
     // packages from (psinode/MOUNTS.md).
     psinode::mounts::install(&options, &startup, &settings)?;
-    // What only a program that links the node may ask of it: light mode,
+    // What only a program that links the node may ask of it: that the
+    // proofs of transactions are not verified,
     // and, since this node never produces, that what it is given to
     // forward goes to its peers (forward.rs).
     let embedding = psinode::run::Embedding {
-        trust_producers_for_transaction_proofs: config.light,
+        trust_producers_for_transaction_proofs: config.skip_transaction_proofs,
         forward_to_producers: crate::forward::to_peers(&config.peers),
     };
     let subsystems: Vec<Box<dyn Subsystem>> = vec![Box::new(Link(tell))];

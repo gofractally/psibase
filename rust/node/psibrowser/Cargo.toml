@@ -31,9 +31,13 @@ path = "src/main.rs"
 [dependencies]
 psibase = { path = "../../psibase" }
 # `embedding`: what only a program that links the node may ask of it
-# (light mode, the transactions it is given). The node is built without it.
+# (not to verify transaction proofs, the transactions it is given). The
+# node is built without it.
 psinode = { path = "../psinode", features = ["embedding"] }
 psio = { path = "../../../external/psio/rust/psio" }
+# Light mode (src/light.rs, LIGHT.md): the checks, with no node and no
+# window in them.
+psibrowser-light = { path = "light" }
 log = "0.4"
 libc = "0.2"
 tao = "0.38"

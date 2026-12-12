@@ -34,8 +34,9 @@ pub const MARK: &str = "Psibase-Light";
 pub struct Config {
     /// `<data>/light`.
     pub directory: PathBuf,
-    /// The network's name: apps are at `<app>.<network>`.
-    pub network: String,
+    /// The names this program shows the network under: apps are at
+    /// `<app>.<name>`. (The window's, and the local one for tools.)
+    pub names: Vec<String>,
     /// Let code through that nothing on the chain says how to check.
     pub show_unverified: bool,
 }
@@ -120,6 +121,11 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String>
     let temporary = path.with_extension(format!("tmp{}", std::process::id()));
     let text = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     std::fs::write(&temporary, text).and_then(|_| std::fs::rename(&temporary, path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// [`account_of`], under any of the names.
+pub fn account_under(host: &str, names: &[String]) -> Result<Option<String>, ()> {
+    names.iter().find_map(|name| account_of(host, name).ok()).ok_or(())
 }
 
 /// An account's name, from the first label of a host under the network.
@@ -244,7 +250,7 @@ impl Light {
 
     /// Whether the app at `host` is shown from a folder this program verified.
     pub fn verified_host(&self, host: &str) -> bool {
-        match account_of(host, &self.config.network) {
+        match account_under(host, &self.config.names) {
             Ok(Some(account)) => self.state.lock().unwrap().sites.get(&account).is_some_and(|site| site.is_some()),
             _ => false,
         }
@@ -547,7 +553,7 @@ impl Light {
             client.set_read_timeout(Some(Duration::from_secs(60)));
             let Some(head) = read_head(client).and_then(|text| Head::parse(&text)) else { return };
             let Some(host) = head.header("host").map(str::to_string) else { return };
-            let Ok(account) = account_of(&host, &self.config.network) else {
+            let Ok(account) = account_under(&host, &self.config.names) else {
                 return self.refuse(client, &head, 421, &format!("{host} is not an address of this network."));
             };
             // What the app's folder has at the path, if it is a verified one.
@@ -574,13 +580,13 @@ impl Light {
                     }
                 }
             }
-            return self.pass(client, head, fallback);
+            return self.pass(client, head, account, fallback);
         }
     }
 
     /// Passes a request to a provider and its answer back. Ends the
     /// connection.
-    fn pass(self: &Arc<Self>, client: &mut dyn Conn, head: Head, fallback: Option<site::Reply>) {
+    fn pass(self: &Arc<Self>, client: &mut dyn Conn, head: Head, account: Option<String>, fallback: Option<site::Reply>) {
         if head.header("transfer-encoding").is_some() {
             return self.refuse(client, &head, 411, "A request whose length is not said is not passed on.");
         }
@@ -593,25 +599,37 @@ impl Light {
             return;
         }
         let upgrade = head.header("upgrade").is_some();
-        let mut request = format!("{} {} {}\r\n", head.method, head.target, head.version);
-        for (name, value) in &head.headers {
-            let lower = name.to_ascii_lowercase();
-            if lower == "keep-alive" || lower.starts_with("proxy-") || (lower == "connection" && !upgrade) {
-                continue;
+        // The request as the provider is to get it: under the provider's
+        // own name for the network (the window may show it under another).
+        let request_for = |provider: &Provider| {
+            let mut request = format!("{} {} {}\r\n", head.method, head.target, head.version);
+            for (name, value) in &head.headers {
+                let lower = name.to_ascii_lowercase();
+                if lower == "keep-alive" || lower.starts_with("proxy-") || (lower == "connection" && !upgrade) {
+                    continue;
+                }
+                if lower == "host" {
+                    match &account {
+                        Some(account) => request.push_str(&format!("Host: {account}.{}\r\n", provider.network)),
+                        None => request.push_str(&format!("Host: {}\r\n", provider.network)),
+                    }
+                    continue;
+                }
+                request.push_str(&format!("{name}: {value}\r\n"));
             }
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        if !upgrade {
-            request.push_str("Connection: close\r\n");
-        }
-        request.push_str("\r\n");
-        let mut request = request.into_bytes();
-        request.extend_from_slice(&body);
+            if !upgrade {
+                request.push_str("Connection: close\r\n");
+            }
+            request.push_str("\r\n");
+            let mut request = request.into_bytes();
+            request.extend_from_slice(&body);
+            request
+        };
 
         let mut provider = None;
         for candidate in &self.providers {
             if let Ok(mut stream) = candidate.connect() {
-                if stream.write_all(&request).is_ok() {
+                if stream.write_all(&request_for(candidate)).is_ok() {
                     provider = Some(stream);
                     break;
                 }
@@ -628,7 +646,7 @@ impl Light {
         // is given it too, and none can change it.
         if head.method == "POST" && head.target.split('?').next() == Some("/push_transaction") {
             for other in self.providers.iter().skip(1).cloned() {
-                let request = request.clone();
+                let request = request_for(&other);
                 let _ = std::thread::Builder::new().name("psibrowser-light-forward".to_string()).spawn(move || {
                     if let Ok(mut stream) = other.connect() {
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
@@ -653,8 +671,8 @@ impl Light {
             return;
         }
         if is_code(content_type) && !self.config.show_unverified {
-            let what = match account_of(head.header("host").unwrap_or(""), &self.config.network) {
-                Ok(Some(account)) if !self.verified_host(head.header("host").unwrap_or("")) => format!(
+            let what = match &account {
+                Some(account) if !self.verified_host(head.header("host").unwrap_or("")) => format!(
                     "The network publishes nothing this program could check the pages of {account} against: it keeps them in the old store (sites), not in its files. Start with --show-unverified to see such apps as a browser would, on the provider's word."
                 ),
                 _ => format!("The provider answered {} with a page or code ({content_type}) that is not a file of the app's published folder, so it cannot be checked.", head.target),

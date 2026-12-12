@@ -85,7 +85,12 @@ impl Provider {
             _ => 80,
         };
         let address = if authority.rsplit_once(':').is_some_and(|(_, port)| !port.contains(']')) { authority.to_string() } else { format!("{authority}:80") };
-        let network = if port == 80 { network.to_string() } else { format!("{network}:{port}") };
+        // The provider's own name for the network is the one it was named
+        // by; named by a number, it is taken to answer to `network`.
+        let host = authority.rsplit_once(':').filter(|(_, port)| !port.contains(']')).map_or(authority, |(host, _)| host);
+        let numbered = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
+        let name = if numbered { network.to_ascii_lowercase() } else { host.to_ascii_lowercase() };
+        let network = if port == 80 { name } else { format!("{name}:{port}") };
         Some(Provider { address, network })
     }
 
@@ -358,8 +363,8 @@ mod tests {
     fn a_peer_is_plain_http() {
         let at = |address: &str, network: &str| Some(Provider { address: address.to_string(), network: network.to_string() });
         assert_eq!(Provider::of_peer("http://127.0.0.1:8391", "psinet.example"), at("127.0.0.1:8391", "psinet.example:8391"));
-        assert_eq!(Provider::of_peer("http://node.example/", "psinet.example"), at("node.example:80", "psinet.example"));
-        assert_eq!(Provider::of_peer("node.example:8080", "psinet.example"), at("node.example:8080", "psinet.example:8080"));
+        assert_eq!(Provider::of_peer("http://node.example/", "psinet.example"), at("node.example:80", "node.example"));
+        assert_eq!(Provider::of_peer("node.example:8080", "psinet.example"), at("node.example:8080", "node.example:8080"));
         for other in ["https://node.example", "http://", "http://a@b:1", "http://x:notaport", "/tmp/socket"] {
             assert_eq!(Provider::of_peer(other, "psinet.example"), None, "{other}");
         }

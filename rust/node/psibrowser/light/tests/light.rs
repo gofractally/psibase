@@ -616,7 +616,7 @@ struct Run {
 impl Run {
     fn light_of(dir: &PathBuf, fake_port: u16, show_unverified: bool, chain: Option<[u8; 32]>) -> Result<Arc<Light>, String> {
         let provider = Provider::of_peer(&format!("http://127.0.0.1:{fake_port}"), NETWORK).unwrap();
-        Light::start(Config { directory: dir.join("light"), network: NETWORK.to_string(), show_unverified }, vec![provider], chain, Vec::new())
+        Light::start(Config { directory: dir.join("light"), names: vec![NETWORK.to_string()], show_unverified }, vec![provider], chain, Vec::new())
     }
 
     fn start(name: &str, lie: Lie, show_unverified: bool) -> Run {
