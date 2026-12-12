@@ -1993,26 +1993,138 @@ TEST_CASE("Transact: the records of applied transactions keep pace with the load
    CHECK(found.rows >= 1);
 }
 
-// THE FORM OF THE RECORD (gofractally/psibase#2475): one row for each
-// second of expiration, holding the first 48 bits of the id of every
-// transaction applied with that expiration, in order.
+// THE FORM OF THE RECORD (gofractally/psibase#2475): for each second of
+// expiration a first row, holding the first 48 bits of the id of the first
+// `IncludedTrx::firstRowIds` transactions applied with that expiration, in
+// order, and after that one overflow row for each first byte of an id.
 namespace
 {
-   std::vector<char> includedKey(TimePointSec expiration)
+   // The 18 bytes of a packed row before its list: the length of the fixed
+   // part, 4; the expiration, 8; the row's number, 2; the place of the list, 4.
+   constexpr std::size_t includedHeader = 18;
+
+   std::vector<char> includedKey(TimePointSec expiration, IncludedTrx::Row row = IncludedTrx::firstRow)
    {
       auto key = psibase::tablePrefix(Transact::service, 3);
       key.push_back(0);
-      psio::to_key(std::tuple{expiration}, key);
+      psio::to_key(std::tuple{expiration, row}, key);
       return key;
    }
-   // The row of a second, as it is stored
-   std::optional<std::vector<char>> includedRaw(TestChain& t, TimePointSec expiration)
+   // A row of a second, as it is stored
+   std::optional<std::vector<char>> includedRaw(TestChain&       t,
+                                                TimePointSec     expiration,
+                                                IncludedTrx::Row row = IncludedTrx::firstRow)
    {
-      return t.kvGetRaw(DbId::service, includedKey(expiration));
+      return t.kvGetRaw(DbId::service, includedKey(expiration, row));
+   }
+   // The bytes of a stored row's list
+   std::span<const char> includedList(const std::vector<char>& raw)
+   {
+      return std::span<const char>(raw).subspan(includedHeader);
    }
    Checksum256 includedIdOf(const SignedTransaction& trx)
    {
       return sha256(trx.transaction.data(), trx.transaction.size());
+   }
+   // What a lookup reads and answers (`isIncluded`, on the rows as stored)
+   struct IncludedLookup
+   {
+      bool        found     = false;
+      std::size_t rowsRead  = 0;
+      std::size_t bytesRead = 0;
+   };
+   IncludedLookup lookUpIncluded(TestChain& t, TimePointSec expiration, const Checksum256& id)
+   {
+      IncludedLookup result;
+      auto           first = includedRaw(t, expiration);
+      if (!first)
+         return result;
+      ++result.rowsRead;
+      result.bytesRead += first->size();
+      auto place = IncludedTrx::find(includedList(*first), IncludedTrx::entry(id));
+      if (place.found)
+      {
+         result.found = true;
+         return result;
+      }
+      if (place.count < IncludedTrx::firstRowIds)
+         return result;
+      auto overflow = includedRaw(t, expiration, IncludedTrx::overflowRow(id));
+      if (!overflow)
+         return result;
+      ++result.rowsRead;
+      result.bytesRead += overflow->size();
+      result.found = IncludedTrx::find(includedList(*overflow), IncludedTrx::entry(id)).found;
+      return result;
+   }
+   // The rows of a second: how many, how many entries, and whether each is
+   // a sorted list without repeats of entries that belong in it.
+   struct IncludedSecond
+   {
+      std::size_t rows        = 0;
+      std::size_t overflows   = 0;
+      std::size_t entries     = 0;
+      std::size_t largest     = 0;  // the most bytes of a value
+      bool        wellFormed  = true;
+   };
+   IncludedSecond includedSecond(TestChain& t, TimePointSec expiration)
+   {
+      IncludedSecond result;
+      for (unsigned row = 0; row <= 256; ++row)
+      {
+         auto raw = includedRaw(t, expiration, static_cast<IncludedTrx::Row>(row));
+         if (!raw)
+            continue;
+         ++result.rows;
+         if (row != 0)
+            ++result.overflows;
+         result.largest = std::max(result.largest, raw->size());
+         auto unpacked  = psio::from_pssz<IncludedTrx>(*raw);
+         result.entries += unpacked.ids.size();
+         // The bytes are the record as it packs: nothing else is in a row.
+         if (psio::to_pssz(unpacked) != *raw || unpacked.expiration != expiration ||
+             unpacked.row != row || raw->size() != includedHeader + 6 * unpacked.ids.size())
+            result.wellFormed = false;
+         if (!std::ranges::is_sorted(unpacked.ids) ||
+             std::ranges::adjacent_find(unpacked.ids) != unpacked.ids.end())
+            result.wellFormed = false;
+         if (unpacked.ids.empty() || unpacked.ids.size() > IncludedTrx::maxIds(unpacked.row))
+            result.wellFormed = false;
+         if (row != 0)
+            for (const auto& entry : unpacked.ids)
+               if (entry[0] != row - 1)
+                  result.wellFormed = false;
+      }
+      return result;
+   }
+   // test/IncludedSeed.cpp: writes what a test cannot arrange otherwise
+   // (`setMaxValue(size)`, `putRow(row)`)
+   AccountNumber addIncludedSeed(DefaultTestChain& t)
+   {
+      auto seed = t.addService("incl-seed", "IncludedSeed.wasm");
+      REQUIRE(t.from(SetCode::service)
+                  .to<SetCode>()
+                  .setFlags(seed, CodeRow::isPrivileged)
+                  .succeeded());
+      return seed;
+   }
+   Action nopAction(AccountNumber sender, std::uint32_t n)
+   {
+      return Action{.sender = sender, .service = AccountNumber{"nop"}, .rawData = psio::to_pssz(n)};
+   }
+   // Transactions of one expiration whose ids all begin with `lead`: found
+   // by trying numbers (one in 256 fits). `make(n)` is the n-th candidate.
+   template <typename F>
+   std::vector<SignedTransaction> withLeadingByte(std::uint8_t lead, std::size_t count, F&& make)
+   {
+      std::vector<SignedTransaction> result;
+      for (std::uint32_t n = 0; result.size() < count; ++n)
+      {
+         auto trx = make(n);
+         if (includedIdOf(trx)[0] == lead)
+            result.push_back(std::move(trx));
+      }
+      return result;
    }
 }  // namespace
 
@@ -2022,13 +2134,9 @@ TEST_CASE("Transact: a transaction is applied once; others of its second are app
    t.setAutoBlockStart(false);
    t.startBlock();
    auto alice = t.addAccount("alice");
-   auto nop   = [&](std::uint32_t n)
-   {
-      return Action{.sender = alice, .service = AccountNumber{"nop"}, .rawData = psio::to_pssz(n)};
-   };
    t.startBlock();
-   auto first  = t.signTransaction(t.makeTransaction({nop(1)}, 30));
-   auto second = t.signTransaction(t.makeTransaction({nop(2)}, 30));
+   auto first  = t.signTransaction(t.makeTransaction({nopAction(alice, 1)}, 30));
+   auto second = t.signTransaction(t.makeTransaction({nopAction(alice, 2)}, 30));
    REQUIRE(first.transaction->tapos().expiration().unpack() ==
            second.transaction->tapos().expiration().unpack());
    REQUIRE(includedIdOf(first) != includedIdOf(second));
@@ -2036,98 +2144,521 @@ TEST_CASE("Transact: a transaction is applied once; others of its second are app
    CHECK(Result<void>{t.pushTransaction(first)}.succeeded());
    CHECK(Result<void>{t.pushTransaction(second)}.succeeded());
    // and each of them only once: in the same block, and in a later one.
+   // (THE FIRST ROW refuses it, in the service's words.)
+   CHECK(Result<void>{t.pushTransaction(first)}.failed(IncludedTrx::duplicateText));
    CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
    t.startBlock();
-   CHECK(Result<void>{t.pushTransaction(first)}.failed("duplicate transaction"));
-   CHECK(Result<void>{t.pushTransaction(second)}.failed("duplicate transaction"));
-   // (A refused one left no entry: the second's row lists the two.)
+   CHECK(Result<void>{t.pushTransaction(first)}.failed(IncludedTrx::duplicateText));
+   CHECK(Result<void>{t.pushTransaction(second)}.failed(IncludedTrx::duplicateText));
+   // (A refused one left no entry: the second's one row lists the two.)
    auto expiration = first.transaction->tapos().expiration().unpack();
-   auto row        = psio::from_pssz<IncludedTrx>(includedRaw(t, expiration).value());
-   CHECK(row.ids.size() == 2);
+   auto rows       = includedSecond(t, expiration);
+   CHECK(rows.rows == 1);
+   CHECK(rows.entries == 2);
+   CHECK(rows.wellFormed);
 }
 
-TEST_CASE("Transact: a second's row is the sorted list of its transactions' first 48 bits")
+TEST_CASE("Transact: a second's first row is the sorted list of its transactions' first 48 bits")
 {
    DefaultTestChain t;
    t.setAutoBlockStart(false);
    t.startBlock();
    auto alice = t.addAccount("alice");
    t.startBlock();
-   constexpr int            count = 200;
+   constexpr int            count = 100;
    std::vector<Checksum256> ids;
    TimePointSec             expiration;
    for (int i = 0; i < count; ++i)
    {
-      Action nop{.sender  = alice,
-                 .service = AccountNumber{"nop"},
-                 .rawData = psio::to_pssz(std::uint32_t(i))};
-      auto   trx = t.signTransaction(t.makeTransaction({nop}, 40));
+      auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, i)}, 40));
       expiration = trx.transaction->tapos().expiration().unpack();
       ids.push_back(includedIdOf(trx));
       REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
    }
    auto raw = includedRaw(t, expiration).value();
-   // THE BYTES: 16 of the packed record (the length of its fixed part, 4;
-   // the expiration, 8; the place of the list, 4), and 6 bytes for each
-   // transaction, with nothing between them.
+   // THE BYTES: 18 of the packed record (the length of its fixed part, 4;
+   // the expiration, 8; the row's number, 2; the place of the list, 4),
+   // and 6 bytes for each transaction, with nothing between them.
    CHECK(IncludedTrx::idBytes == 6);
-   CHECK(raw.size() == 16 + 6 * count);
+   CHECK(raw.size() == includedHeader + 6 * count);
    auto row = psio::from_pssz<IncludedTrx>(raw);
    CHECK(row.expiration == expiration);
+   CHECK(row.row == IncludedTrx::firstRow);
    REQUIRE(row.ids.size() == count);
    CHECK(std::ranges::is_sorted(row.ids));
    CHECK(std::ranges::adjacent_find(row.ids) == row.ids.end());
+   // (The row is what the record packs as: the service wrote it by putting
+   // six bytes into the stored ones.)
+   CHECK(psio::to_pssz(row) == raw);
    // (As the bytes lie: each entry its 6 bytes, one after another.)
    for (int i = 0; i < count; ++i)
-      REQUIRE(std::memcmp(raw.data() + 16 + 6 * i, row.ids[i].data(), 6) == 0);
+      REQUIRE(std::memcmp(raw.data() + includedHeader + 6 * i, row.ids[i].data(), 6) == 0);
    for (const auto& id : ids)
    {
-      // An entry is the id's first 6 bytes.
+      // An entry is the id's first 6 bytes, found in the bytes as stored.
       CHECK(std::memcmp(IncludedTrx::entry(id).data(), id.data(), 6) == 0);
-      CHECK(row.contains(id));
+      auto place = IncludedTrx::find(includedList(raw), IncludedTrx::entry(id));
+      CHECK(place.found);
+      CHECK(place.count == count);
+      CHECK(row.ids[place.index] == IncludedTrx::entry(id));
    }
-   // One row for the second, however many its transactions.
+   // One row for the second: fewer than `firstRowIds` named it.
    auto found = includedRows(t, nowOf(t));
    auto key   = includedKey(expiration);
-   CHECK(found.seconds.count(std::vector<char>(key.end() - 8, key.end())) == 1);
+   // (The key: the table, the expiration, 8 bytes, and the row's number, 2.)
+   CHECK(key.size() == 21);
+   CHECK(found.seconds.count(std::vector<char>(key.end() - 10, key.end() - 2)) == 1);
    CHECK(found.rows == found.seconds.size());
 }
 
+// THE FIRST ROW HOLDS `firstRowIds` ENTRIES; the next transaction of the
+// second goes to the overflow row of its id's first byte, and all of them
+// are still found.
+TEST_CASE("Transact: a full first row, then one more: an overflow row, and both are searched")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   t.startBlock();
+   std::vector<SignedTransaction> trxs;
+   for (std::size_t i = 0; i < IncludedTrx::firstRowIds + 2; ++i)
+      trxs.push_back(t.signTransaction(t.makeTransaction({nopAction(alice, i)}, 40)));
+   auto expiration = trxs[0].transaction->tapos().expiration().unpack();
+
+   for (std::size_t i = 0; i < IncludedTrx::firstRowIds; ++i)
+      REQUIRE(Result<void>{t.pushTransaction(trxs[i])}.succeeded());
+   // EXACTLY FULL: one row, 18 + 6 * 128 bytes.
+   auto rows = includedSecond(t, expiration);
+   CHECK(rows.rows == 1);
+   CHECK(rows.entries == IncludedTrx::firstRowIds);
+   CHECK(includedRaw(t, expiration).value().size() == includedHeader + 6 * IncludedTrx::firstRowIds);
+   CHECK(includedRaw(t, expiration).value().size() == 786);
+
+   // ONE MORE: the first row is as it was, and the entry is in the
+   // overflow row of the id's first byte.
+   const auto& extra   = trxs[IncludedTrx::firstRowIds];
+   auto        extraId = includedIdOf(extra);
+   auto        before  = includedRaw(t, expiration).value();
+   REQUIRE(Result<void>{t.pushTransaction(extra)}.succeeded());
+   CHECK(includedRaw(t, expiration).value() == before);
+   rows = includedSecond(t, expiration);
+   CHECK(rows.rows == 2);
+   CHECK(rows.entries == IncludedTrx::firstRowIds + 1);
+   CHECK(rows.wellFormed);
+   auto overflow = includedRaw(t, expiration, IncludedTrx::overflowRow(extraId));
+   REQUIRE(!!overflow);
+   CHECK(overflow->size() == includedHeader + 6);
+   CHECK(IncludedTrx::overflowRow(extraId) == 1 + extraId[0]);
+   // Both are found: one of the first row by one read, the other by two.
+   auto inFirst = lookUpIncluded(t, expiration, includedIdOf(trxs[0]));
+   CHECK(inFirst.found);
+   CHECK(inFirst.rowsRead == 1);
+   auto inOverflow = lookUpIncluded(t, expiration, extraId);
+   CHECK(inOverflow.found);
+   CHECK(inOverflow.rowsRead == 2);
+   // One that was not applied is not.
+   CHECK(!lookUpIncluded(t, expiration, includedIdOf(trxs.back())).found);
+
+   // A DUPLICATE IS REFUSED FROM THE OVERFLOW ROW, and from the first row,
+   // in this block and in the next.
+   CHECK(Result<void>{t.pushTransaction(extra)}.failed(IncludedTrx::duplicateText));
+   CHECK(Result<void>{t.pushTransaction(trxs[0])}.failed(IncludedTrx::duplicateText));
+   t.startBlock();
+   CHECK(Result<void>{t.pushTransaction(extra)}.failed(IncludedTrx::duplicateText));
+   CHECK(Result<void>{t.pushTransaction(trxs[0])}.failed(IncludedTrx::duplicateText));
+   // (A refused one wrote nothing.)
+   CHECK(includedSecond(t, expiration).entries == IncludedTrx::firstRowIds + 1);
+   // The last one is applied: also to an overflow row.
+   CHECK(Result<void>{t.pushTransaction(trxs.back())}.succeeded());
+   CHECK(includedSecond(t, expiration).entries == IncludedTrx::firstRowIds + 2);
+   CHECK(includedRaw(t, expiration).value() == before);
+}
+
+TEST_CASE("Transact: a thousand transactions of one second: each is found, and refused a second time")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   t.startBlock();
+   constexpr std::size_t          count = 1000;
+   std::vector<SignedTransaction> trxs;
+   for (std::size_t i = 0; i < count; ++i)
+      trxs.push_back(t.signTransaction(t.makeTransaction({nopAction(alice, i)}, 40)));
+   auto expiration = trxs[0].transaction->tapos().expiration().unpack();
+   for (const auto& trx : trxs)
+   {
+      REQUIRE(trx.transaction->tapos().expiration().unpack() == expiration);
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   }
+   auto rows = includedSecond(t, expiration);
+   INFO("rows " << rows.rows << ", overflow rows " << rows.overflows << ", largest value "
+                << rows.largest << " bytes");
+   CHECK(rows.entries == count);
+   CHECK(rows.wellFormed);
+   // The first row is full and the other 872 are in the overflow rows of
+   // their first bytes: well over a hundred of the 256.
+   CHECK(includedRaw(t, expiration).value().size() == includedHeader + 6 * IncludedTrx::firstRowIds);
+   CHECK(rows.overflows > 100);
+   CHECK(rows.overflows <= 256);
+   // No row is near its bound.
+   CHECK(rows.largest == includedHeader + 6 * IncludedTrx::firstRowIds);
+   std::size_t mostRead = 0;
+   for (const auto& trx : trxs)
+   {
+      auto found = lookUpIncluded(t, expiration, includedIdOf(trx));
+      REQUIRE(found.found);
+      REQUIRE(found.rowsRead <= 2);
+      mostRead = std::max(mostRead, found.bytesRead);
+   }
+   // A lookup read at most the first row and one small overflow row.
+   CHECK(mostRead < 786 + 200);
+   t.startBlock();
+   for (const auto& trx : trxs)
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.failed(IncludedTrx::duplicateText));
+   CHECK(includedSecond(t, expiration).entries == count);
+}
+
+// AN OVERFLOW ROW HOLDS `overflowRowIds` ENTRIES. The transaction that
+// would be one more is refused in the service's words, and BEFORE ANY OF
+// ITS ACTIONS RUNS: its one action is one that fails with words of its
+// own, and those are not the words it is refused with.
+TEST_CASE("Transact: a full overflow row refuses the next transaction before its actions run")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   t.startBlock();
+   constexpr std::uint8_t lead = 0x5a;
+   // (An action that fails when it runs: no such service.)
+   auto failing = [&](std::uint32_t n)
+   {
+      return Action{.sender  = alice,
+                    .service = AccountNumber{"no-such-svc"},
+                    .rawData = psio::to_pssz(n)};
+   };
+   auto alone = t.pushTransaction(t.makeTransaction({failing(0)}, 40));
+   REQUIRE(alone.error.has_value());
+   INFO("the action's own failure: " << *alone.error);
+   REQUIRE(alone.error->find("too many transactions") == std::string::npos);
+
+   // The first row is filled by any transactions; then `overflowRowIds`
+   // whose ids begin with one byte.
+   TimePointSec expiration;
+   for (std::size_t i = 0; i < IncludedTrx::firstRowIds; ++i)
+   {
+      auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, 1'000'000 + i)}, 40));
+      expiration = trx.transaction->tapos().expiration().unpack();
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   }
+   auto same = withLeadingByte(
+       lead, IncludedTrx::overflowRowIds,
+       [&](std::uint32_t n) { return t.signTransaction(t.makeTransaction({nopAction(alice, n)}, 40)); });
+   for (const auto& trx : same)
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   auto row = IncludedTrx::overflowRow(includedIdOf(same[0]));
+   CHECK(row == 1 + lead);
+   auto full = includedRaw(t, expiration, row).value();
+   CHECK(full.size() == includedHeader + 6 * IncludedTrx::overflowRowIds);
+   CHECK(full.size() == 3090);
+   CHECK(includedSecond(t, expiration).wellFormed);
+
+   // ONE MORE of that first byte, whose action would fail: refused for the
+   // row, not for the action.
+   auto more = withLeadingByte(
+       lead, 1,
+       [&](std::uint32_t n) { return t.signTransaction(t.makeTransaction({failing(n)}, 40)); });
+   auto refused = t.pushTransaction(more[0]);
+   REQUIRE(refused.error.has_value());
+   CHECK(*refused.error == IncludedTrx::secondFullText);
+   // And one whose action would succeed: refused the same way.
+   auto good = withLeadingByte(lead, 1, [&](std::uint32_t n) {
+      return t.signTransaction(t.makeTransaction({nopAction(alice, 2'000'000 + n)}, 40));
+   });
+   CHECK(Result<void>{t.pushTransaction(good[0])}.failed(IncludedTrx::secondFullText));
+   // NOTHING CHANGED: the row is as it was, and no other row was made.
+   CHECK(includedRaw(t, expiration, row).value() == full);
+   auto rows = includedSecond(t, expiration);
+   CHECK(rows.entries == IncludedTrx::firstRowIds + IncludedTrx::overflowRowIds);
+   CHECK(rows.rows == 2);
+   // A transaction of another first byte, and the same one with another
+   // expiration, are applied.
+   auto other = withLeadingByte(lead + 1, 1, [&](std::uint32_t n) {
+      return t.signTransaction(t.makeTransaction({nopAction(alice, 3'000'000 + n)}, 40));
+   });
+   CHECK(Result<void>{t.pushTransaction(other[0])}.succeeded());
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopAction(alice, 2'000'000)}, 41))}
+             .succeeded());
+   // An applied one of the full row is still refused as a duplicate.
+   CHECK(Result<void>{t.pushTransaction(same[7])}.failed(IncludedTrx::duplicateText));
+}
+
+// A CHAIN WHOSE LARGEST VALUE IS SMALLER THAN A ROW MAY BECOME
+// (`ConfigRow::maxValueSize`): the transaction whose row would not fit is
+// refused in the service's words, before its actions, and not by the
+// store's "value is too big" after them.
+TEST_CASE("Transact: a chain with a small largest value refuses in the service's words")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   auto seed  = addIncludedSeed(t);
+   t.startBlock();
+   auto setLargestValue = [&](std::uint32_t size)
+   {
+      auto act = Action{.sender  = seed,
+                        .service = seed,
+                        .method  = MethodNumber{"setMaxValue"},
+                        .rawData = psio::to_pssz(std::tuple{size})};
+      REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({act}, 50))}.succeeded());
+      REQUIRE(t.kvGet<ConfigRow>(ConfigRow::db, ConfigRow::key()).value().maxValueSize == size);
+   };
+   constexpr std::uint8_t lead = 0x33;
+
+   SECTION("an overflow row stops at what fits")
+   {
+      // Room for a full first row (786 bytes) and for 200 entries of an
+      // overflow row, not for its 512.
+      constexpr std::size_t fits = 200;
+      setLargestValue(includedHeader + 6 * fits);
+      TimePointSec expiration;
+      for (std::size_t i = 0; i < IncludedTrx::firstRowIds; ++i)
+      {
+         auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, 1'000'000 + i)}, 40));
+         expiration = trx.transaction->tapos().expiration().unpack();
+         REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+      }
+      auto same = withLeadingByte(lead, fits + 1, [&](std::uint32_t n) {
+         return t.signTransaction(t.makeTransaction({nopAction(alice, n)}, 40));
+      });
+      for (std::size_t i = 0; i < fits; ++i)
+         REQUIRE(Result<void>{t.pushTransaction(same[i])}.succeeded());
+      auto row = IncludedTrx::overflowRow(includedIdOf(same[0]));
+      CHECK(includedRaw(t, expiration, row).value().size() == includedHeader + 6 * fits);
+      auto refused = t.pushTransaction(same[fits]);
+      REQUIRE(refused.error.has_value());
+      CHECK(*refused.error == IncludedTrx::secondFullText);
+      CHECK(includedRaw(t, expiration, row).value().size() == includedHeader + 6 * fits);
+      // Another first byte has its own row, and room.
+      auto other = withLeadingByte(lead + 1, 1, [&](std::uint32_t n) {
+         return t.signTransaction(t.makeTransaction({nopAction(alice, 2'000'000 + n)}, 40));
+      });
+      CHECK(Result<void>{t.pushTransaction(other[0])}.succeeded());
+   }
+   SECTION("under a first row's bound, a second holds what fits in its one row")
+   {
+      // Room for 100 entries: the first row cannot fill, so the second
+      // has no overflow rows.
+      constexpr std::size_t fits = 100;
+      setLargestValue(includedHeader + 6 * fits);
+      std::vector<SignedTransaction> trxs;
+      for (std::size_t i = 0; i < fits + 1; ++i)
+         trxs.push_back(t.signTransaction(t.makeTransaction({nopAction(alice, i)}, 40)));
+      auto expiration = trxs[0].transaction->tapos().expiration().unpack();
+      for (std::size_t i = 0; i < fits; ++i)
+         REQUIRE(Result<void>{t.pushTransaction(trxs[i])}.succeeded());
+      auto refused = t.pushTransaction(trxs[fits]);
+      REQUIRE(refused.error.has_value());
+      CHECK(*refused.error == IncludedTrx::secondFullText);
+      auto rows = includedSecond(t, expiration);
+      CHECK(rows.rows == 1);
+      CHECK(rows.entries == fits);
+      // With another expiration it is applied; an applied one is a duplicate.
+      CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopAction(alice, fits)}, 41))}
+                .succeeded());
+      CHECK(Result<void>{t.pushTransaction(trxs[0])}.failed(IncludedTrx::duplicateText));
+   }
+}
+
 // TWO IDS THAT BEGIN WITH THE SAME 48 BITS ARE ONE ENTRY. Such a pair cannot
-// be found by trying, and the tester does not keep a row written straight
-// into a chain's state across a block's start, so this is shown on the row
-// itself, with the two functions the chain's check and record are
-// (`contains` before a transaction runs: "duplicate transaction"; `insert`
-// after it). That a `contains` refuses on the chain is the test of the same
-// transaction twice, above.
+// be found by trying, so the other transaction's entry is written into the
+// row of the second as that transaction would have left it (by a privileged
+// service of the test), and the transaction is pushed: it is refused, and
+// the words say what is true of it.
 TEST_CASE("Transact: a transaction whose id begins as an applied one's of its second is refused")
 {
    DefaultTestChain t;
-   auto             alice = t.addAccount("alice");
-   Action           nop{.sender = alice, .service = AccountNumber{"nop"}};
-   auto             trx   = t.signTransaction(t.makeTransaction({nop}, 30));
-   auto             id    = includedIdOf(trx);
-   auto             other = id;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   auto seed  = addIncludedSeed(t);
+   t.startBlock();
+   auto putRow = [&](const IncludedTrx& row)
+   {
+      // (In a transaction of another expiration: its own entry is elsewhere.)
+      auto act = Action{.sender  = seed,
+                        .service = seed,
+                        .method  = MethodNumber{"putRow"},
+                        .rawData = psio::to_pssz(std::tuple{row})};
+      REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({act}, 50))}.succeeded());
+   };
+   auto trx        = t.signTransaction(t.makeTransaction({nopAction(alice, 1)}, 30));
+   auto id         = includedIdOf(trx);
+   auto expiration = trx.transaction->tapos().expiration().unpack();
+   auto other      = id;
    other[IncludedTrx::idBytes] ^= 1;  // (the first byte past the 48 bits)
    REQUIRE(other != id);
-   IncludedTrx row{trx.transaction->tapos().expiration().unpack(), {}};
-   CHECK(!row.contains(id));
-   REQUIRE(row.insert(other));
-   // The other one was applied: this one is found, and has no entry of its own.
-   CHECK(row.contains(id));
-   CHECK(!row.insert(id));
-   CHECK(row.ids.size() == 1);
+   CHECK(IncludedTrx::entry(other) == IncludedTrx::entry(id));
+   CHECK(IncludedTrx::overflowRow(other) == IncludedTrx::overflowRow(id));
    // One that differs within the 48 bits is another entry.
    auto third = id;
    third[IncludedTrx::idBytes - 1] ^= 1;
-   CHECK(!row.contains(third));
-   CHECK(row.insert(third));
-   CHECK(row.ids.size() == 2);
-   CHECK(std::ranges::is_sorted(row.ids));
-   // On the chain, the transaction itself is applied (nothing of the other is there),
-   CHECK(Result<void>{t.pushTransaction(trx)}.succeeded());
-   // and with the same expiration it is refused from then on.
-   CHECK(Result<void>{t.pushTransaction(trx)}.failed("duplicate transaction"));
+   CHECK(IncludedTrx::entry(third) != IncludedTrx::entry(id));
+
+   // THE WORDS: not that this transaction was applied (it was not), but
+   // that one with its expiration and the same first 48 bits was.
+   CHECK(std::string_view{IncludedTrx::duplicateText} ==
+         "duplicate transaction: one with this expiration and the same first 48 bits of its id "
+         "was already applied");
+
+   SECTION("the other one is in the first row")
+   {
+      REQUIRE(!includedRaw(t, expiration));
+      putRow(IncludedTrx{expiration, IncludedTrx::firstRow, {IncludedTrx::entry(other)}});
+      auto refused = t.pushTransaction(trx);
+      REQUIRE(refused.error.has_value());
+      CHECK(*refused.error == IncludedTrx::duplicateText);
+      // It has no entry of its own.
+      CHECK(includedSecond(t, expiration).entries == 1);
+   }
+   SECTION("the first row is full and the other one is in the overflow row")
+   {
+      // (A full first row of entries that are not this one's.)
+      IncludedTrx first{expiration, IncludedTrx::firstRow, {}};
+      for (std::size_t i = 0; i < IncludedTrx::firstRowIds; ++i)
+      {
+         auto entry = IncludedTrx::entry(id);
+         entry[1]   = static_cast<std::uint8_t>(entry[1] + 1 + i / 250);
+         entry[2]   = static_cast<std::uint8_t>(i);
+         first.ids.push_back(entry);
+      }
+      std::ranges::sort(first.ids);
+      REQUIRE(std::ranges::adjacent_find(first.ids) == first.ids.end());
+      REQUIRE(!std::ranges::binary_search(first.ids, IncludedTrx::entry(id)));
+      putRow(first);
+      auto row = IncludedTrx::overflowRow(id);
+      putRow(IncludedTrx{expiration, row, {IncludedTrx::entry(other)}});
+      auto refused = t.pushTransaction(trx);
+      REQUIRE(refused.error.has_value());
+      CHECK(*refused.error == IncludedTrx::duplicateText);
+      CHECK(includedSecond(t, expiration).entries == IncludedTrx::firstRowIds + 1);
+   }
+   SECTION("nothing of the other is there: it is applied, and then refused")
+   {
+      CHECK(Result<void>{t.pushTransaction(trx)}.succeeded());
+      CHECK(Result<void>{t.pushTransaction(trx)}.failed(IncludedTrx::duplicateText));
+   }
+}
+
+// EVERY ROW OF A SECOND GOES WHEN THE SECOND HAS PASSED: the first row and
+// the overflow rows, at the start of the first block after it.
+TEST_CASE("Transact: a passed second's rows are all removed, the overflow rows too")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   for (int i = 0; i < 8; ++i)
+      t.startBlock();
+   constexpr std::size_t count = 400;
+   TimePointSec          expiration;
+   for (std::size_t i = 0; i < count; ++i)
+   {
+      // (Two seconds to live; a block is a second.)
+      auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, i)}, 2));
+      expiration = trx.transaction->tapos().expiration().unpack();
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   }
+   auto rows = includedSecond(t, expiration);
+   CHECK(rows.entries == count);
+   CHECK(rows.overflows > 100);
+   REQUIRE(nowOf(t) < expiration);
+   // Until the second has passed they stand.
+   while (true)
+   {
+      t.startBlock();
+      if (!(nowOf(t) < expiration))
+         break;
+      REQUIRE(includedSecond(t, expiration).entries == count);
+   }
+   // The block whose time is the expiration or after it: none is left.
+   rows = includedSecond(t, expiration);
+   CHECK(rows.rows == 0);
+   auto found = includedRows(t, nowOf(t));
+   CHECK(found.passed == 0);
+   CHECK(found.rows == 0);
+}
+
+// A CHAIN THAT WAS STOPPED finds every standing second expired when it
+// starts again. A block's start removes the rows of at most 64 seconds
+// (`maxIncludedRemoved`), and a transaction lives less than an hour
+// (`maxTrxLifetime`, 3600): at most 3,599 seconds stand, which 57 blocks
+// remove. While they do, transactions are applied as ever.
+TEST_CASE("Transact: after a stop the rows of an hour of seconds are removed in 57 blocks")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   for (int i = 0; i < 8; ++i)
+      t.startBlock();
+   REQUIRE(includedRows(t, nowOf(t)).rows == 0);
+   // ONE TRANSACTION FOR EVERY SECOND a transaction may name: 1 to 3,599
+   // seconds from now.
+   constexpr std::uint32_t longest = 3599;
+   constexpr std::uint32_t busy    = 1800;  // a second with overflow rows
+   for (std::uint32_t life = 1; life <= longest; ++life)
+      REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nopAction(alice, life)}, life))}
+                  .succeeded());
+   CHECK(Result<void>{t.pushTransaction(t.makeTransaction({nopAction(alice, 0)}, longest + 1))}
+             .failed("transaction was submitted too early"));
+   TimePointSec busySecond;
+   for (std::uint32_t i = 0; i < 300; ++i)
+   {
+      auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, 10'000 + i)}, busy));
+      busySecond = trx.transaction->tapos().expiration().unpack();
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+   }
+   auto busyRows = includedSecond(t, busySecond).rows;
+   CHECK(busyRows > 100);
+   auto standing = includedRows(t, nowOf(t));
+   CHECK(standing.seconds.size() == longest);
+   CHECK(standing.rows == longest + busyRows - 1);
+   CHECK(standing.passed == 0);
+
+   // THE STOP: the next block is two hours later. Every second has passed.
+   t.startBlock(2 * 60 * 60 * 1000);
+   // A transaction is applied while rows of passed seconds stand, once; a
+   // row that stays refuses nothing. (Its own second is far off: one more
+   // second and one more row stand from here on.)
+   auto during = t.signTransaction(t.makeTransaction({nopAction(alice, 20'000)}, 1000));
+   REQUIRE(Result<void>{t.pushTransaction(during)}.succeeded());
+   REQUIRE(Result<void>{t.pushTransaction(during)}.failed(IncludedTrx::duplicateText));
+   std::size_t left   = longest;
+   int         blocks = 0;
+   while (true)
+   {
+      ++blocks;
+      // This block's start removed 64 seconds, whole: the oldest ones.
+      left       = left > 64 ? left - 64 : 0;
+      auto found = includedRows(t, nowOf(t));
+      INFO("block " << blocks << " after the stop: " << found.seconds.size() << " seconds, "
+                    << found.rows << " rows");
+      REQUIRE(found.passed == found.rows - 1);
+      REQUIRE(found.seconds.size() == left + 1);
+      // A second goes whole: the busy one's rows are all there or all gone.
+      auto ofBusy = includedSecond(t, busySecond).rows;
+      REQUIRE((ofBusy == busyRows || ofBusy == 0));
+      if (left == 0)
+         break;
+      t.startBlock();
+   }
+   CHECK(blocks == 57);
+   CHECK(includedRows(t, nowOf(t)).rows == 1);
+   CHECK(Result<void>{t.pushTransaction(during)}.failed(IncludedTrx::duplicateText));
 }
 
 // WHAT THIS TABLE COSTS THE STATE FOR A TRANSACTION (gofractally/psibase#2475):
@@ -2144,12 +2675,8 @@ TEST_CASE("Transact: what a transaction's record costs the state")
    auto push = [&](int n, std::uint32_t tag)
    {
       for (int i = 0; i < n; ++i)
-      {
-         Action nop{.sender  = alice,
-                    .service = AccountNumber{"nop"},
-                    .rawData = psio::to_pssz(std::uint32_t(tag + i))};
-         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nop}, 30))}.succeeded());
-      }
+         REQUIRE(Result<void>{t.pushTransaction(t.makeTransaction({nopAction(alice, tag + i)}, 30))}
+                     .succeeded());
    };
    auto bytes = [&] { return includedRows(t, nowOf(t)).bytes; };
    t.startBlock();
@@ -2158,13 +2685,100 @@ TEST_CASE("Transact: what a transaction's record costs the state")
    auto quiet = bytes() - before;
    t.startBlock();
    before = bytes();
-   push(400, 2000);
+   push(100, 2000);
    auto busy = bytes() - before;
-   INFO("a quiet block's one transaction: " << quiet << " bytes of key and value; a busy block's 400: "
-                                           << busy << " bytes, " << busy / 400.0 << " each");
-   // One second's key and 16 bytes, and 6 bytes for each transaction.
-   CHECK(quiet == includedKey(TimePointSec{}).size() + 16 + 6);
-   CHECK(busy == includedKey(TimePointSec{}).size() + 16 + 6 * 400);
-   WARN("included transactions, bytes of state: a quiet block's one transaction " << quiet
-        << "; a busy block's 400 transactions " << busy << " (" << busy / 400.0 << " each)");
+   t.startBlock();
+   before         = bytes();
+   auto rowsThen  = includedRows(t, nowOf(t)).rows;
+   push(400, 3000);
+   auto crowded     = bytes() - before;
+   auto crowdedRows = includedRows(t, nowOf(t)).rows - rowsThen;
+   // One row's key (21 bytes) and 18 bytes, and 6 bytes for each transaction.
+   auto key = includedKey(TimePointSec{}).size();
+   CHECK(key == 21);
+   CHECK(quiet == key + includedHeader + 6);
+   CHECK(busy == key + includedHeader + 6 * 100);
+   // Past the first row: a key and 18 bytes for each overflow row begun.
+   CHECK(crowded == crowdedRows * (key + includedHeader) + 6 * 400);
+   WARN("included transactions, bytes of state: a quiet block's one transaction "
+        << quiet << "; a block's 100 transactions " << busy << " (" << busy / 100.0
+        << " each); a block's 400 transactions " << crowded << " in " << crowdedRows << " rows ("
+        << crowded / 400.0 << " each)");
+}
+
+// WHAT A TRANSACTION'S CHECK AND RECORD READ AND WRITE, by how many
+// transactions of its second were applied before it
+// (gofractally/psibase#2475). After: the rows as they are stored, measured
+// (the first row is read; the overflow row of the id is read if the first
+// row is full; the row the entry goes into is written). Before: one row
+// for the second, 16 bytes and 6 for each transaction, read whole twice
+// (the check, and again before the write) and written whole once.
+TEST_CASE("Transact: bytes read and written for the n-th transaction of a second")
+{
+   DefaultTestChain t;
+   t.setAutoBlockStart(false);
+   t.startBlock();
+   auto alice = t.addAccount("alice");
+   for (int i = 0; i < 8; ++i)
+      t.startBlock();
+   constexpr std::size_t  sizes[] = {1, 128, 129, 1000, 5000};
+   constexpr std::size_t  last    = 5000;
+   TimePointSec           expiration;
+   std::size_t            next          = 0;
+   std::size_t            totalRead     = 0;
+   std::size_t            totalWritten  = 0;
+   std::size_t            oldRead       = 0;
+   std::size_t            oldWritten    = 0;
+   std::size_t            mostRead      = 0;
+   std::size_t            mostWritten   = 0;
+   std::string            report;
+   for (std::size_t n = 1; n <= last; ++n)
+   {
+      auto trx   = t.signTransaction(t.makeTransaction({nopAction(alice, n)}, 40));
+      auto id    = includedIdOf(trx);
+      expiration = trx.transaction->tapos().expiration().unpack();
+      // What the check reads
+      auto        read  = lookUpIncluded(t, expiration, id);
+      REQUIRE(!read.found);
+      REQUIRE(Result<void>{t.pushTransaction(trx)}.succeeded());
+      // What the record wrote: the row the entry is in now
+      auto        first = includedRaw(t, expiration).value();
+      std::size_t written;
+      if (IncludedTrx::find(includedList(first), IncludedTrx::entry(id)).found)
+         written = first.size();
+      else
+         written = includedRaw(t, expiration, IncludedTrx::overflowRow(id)).value().size();
+      // The row of all n, as it was: 16 bytes and 6 for each
+      std::size_t oldReadNow    = n == 1 ? 0 : 2 * (16 + 6 * (n - 1));
+      std::size_t oldWrittenNow = 16 + 6 * n;
+      totalRead += read.bytesRead;
+      totalWritten += written;
+      oldRead += oldReadNow;
+      oldWritten += oldWrittenNow;
+      mostRead    = std::max(mostRead, read.bytesRead);
+      mostWritten = std::max(mostWritten, written);
+      REQUIRE(read.rowsRead <= 2);
+      REQUIRE(read.bytesRead <= 786 + 3090);
+      REQUIRE(written <= 3090);
+      if (n == sizes[next])
+      {
+         report += "\n  n = " + std::to_string(n) + ": before, read " + std::to_string(oldReadNow) +
+                   " written " + std::to_string(oldWrittenNow) + " (all n: read " +
+                   std::to_string(oldRead) + " written " + std::to_string(oldWritten) +
+                   "); after, read " + std::to_string(read.bytesRead) + " in " +
+                   std::to_string(read.rowsRead) + " rows, written " + std::to_string(written) +
+                   " (all n: read " + std::to_string(totalRead) + " written " +
+                   std::to_string(totalWritten) + ")";
+         ++next;
+      }
+   }
+   // However many transactions name the second, one of them reads and
+   // writes no more than the two rows' bounds; at 5,000 a row is far below.
+   CHECK(mostRead < 786 + 400);
+   CHECK(mostWritten <= 786);
+   CHECK(includedSecond(t, expiration).entries == last);
+   CHECK(includedSecond(t, expiration).wellFormed);
+   WARN("included transactions, value bytes read and written by the n-th transaction of one "
+        "second (and by all n together):"
+        << report);
 }

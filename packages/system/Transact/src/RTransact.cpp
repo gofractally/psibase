@@ -68,7 +68,9 @@ namespace
 
    // Whether this node has the transaction already: it waits for its
    // signature checks or its trial, it waits to be included, or it is in
-   // the chain and has not expired. Lookups only (no section, nothing run).
+   // the chain and has not expired. Lookups only (no section, nothing run):
+   // of the chain's record at most two rows of 3 KiB, searched as they are
+   // stored (`isIncluded`).
    bool isKnown(const Checksum256& id, TimePointSec expiration)
    {
       if (RTransact::Session{}.open<PendingTransactionTable>().get(id))
@@ -2194,6 +2196,13 @@ void RTransact::recv(psio::pssz_view<SignedTransaction> trx)
    // chain) is done with here, by lookups, before anything is run for it.
    // Validating it first cost a run of transact, accounts and the auth
    // service for every copy that arrived.
+   //
+   // DROPPED WITHOUT AN ANSWER, and "in the chain" is by the first 48 bits
+   // of the id within its second of expiration (`isIncluded`): one time in
+   // 2^48 a DIFFERENT transaction is dropped here as known. Its sender
+   // gets no refusal from this path; pushed to a block it is refused with
+   // `IncludedTrx::duplicateText`, and it is sent again with another
+   // expiration.
    if (isKnown(id, trx.transaction()->tapos().expiration()))
       return;
    bool enforceAuth = validateTransaction(id, trx);

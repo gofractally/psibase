@@ -264,28 +264,44 @@ namespace SystemService
       // they list have expired and are refused as expired from here on
       // (gofractally/psibase#2475).
       //
-      // THE BOUND, and why it cannot fall behind. There is one row for a
-      // second of expiration, however many transactions the second has, so
-      // in normal running a block finds as many rows to remove as seconds
-      // have passed since the block before: one or two. Up to
-      // `maxIncludedRemoved` are removed at a block's start. A chain that
-      // was stopped finds every standing row expired when it starts again:
-      // at most one for each second of the longest lifetime a transaction
-      // may have (`maxTrxLifetime`, 3600), which is 57 blocks of this
-      // bound; it catches up by itself, and while it does a row that
-      // stays a little longer refuses nothing that would have been applied.
+      // THE BOUND, and why it cannot fall behind. A block's start removes
+      // every row (the first and the overflow rows) of up to
+      // `maxIncludedRemoved` seconds of expiration. In normal running a
+      // block finds as many seconds to remove as have passed since the
+      // block before: one or two. A chain that was stopped finds every
+      // standing second expired when it starts again: at most one for
+      // each second of the longest lifetime a transaction may have
+      // (`maxTrxLifetime`, 3600), which is 57 blocks of this bound; it
+      // catches up by itself, and while it does a row that stays a little
+      // longer refuses nothing that would have been applied.
+      //
+      // A second has one row unless more than `IncludedTrx::firstRowIds`
+      // transactions named it, and at most 257. Every row removed here was
+      // begun by a transaction that was applied, so the removals of a
+      // block are no more than the transactions of the blocks that wrote
+      // them. The rows are removed by their keys: none is read.
       auto includedTable = tables.open<IncludedTrxTable>();
       auto includedIndex = includedTable.getIndex<0>();
       auto includedEnd   = includedIndex.end();
-      for (int i = 0; i < maxIncludedRemoved; ++i)
+      std::optional<TimePointSec> removing;
+      for (int seconds = 0;;)
       {
          auto it = includedIndex.begin();
          if (it == includedEnd)
             break;
-         auto obj = *it;
-         if (obj.expiration > stat.current.time)
+         auto key = psio::from_key<std::tuple<TimePointSec, IncludedTrx::Row>>(
+             psio::trusted{it.keyWithoutPrefix()});
+         auto expiration = std::get<0>(key);
+         if (expiration > stat.current.time)
             break;
-         includedTable.remove(obj);
+         if (removing != expiration)
+         {
+            if (seconds == maxIncludedRemoved)
+               break;
+            ++seconds;
+            removing = expiration;
+         }
+         includedTable.erase(key);
       }
 
       auto snap    = tables.open<SnapshotInfoTable>();
@@ -1228,6 +1244,77 @@ namespace SystemService
       statusTable.put(status);
    }
 
+   // The chain's largest value (`ConfigRow::maxValueSize`), as the node
+   // holds a write to it. One member of the row, read through a view.
+   static std::uint32_t maxValueSize()
+   {
+      auto row = Native::tables().open<ConfigTable>().getView({});
+      return row ? row->view().maxValueSize() : ConfigRow{}.maxValueSize;
+   }
+
+   // THE CHECK AND THE RECORD of an applied transaction (see IncludedTrx,
+   // gofractally/psibase#2475): at most two rows read, one written.
+   //
+   // Refuses, with this service's own texts: a transaction whose entry is
+   // there; one whose row is full; one whose row would be larger than the
+   // chain's largest value, which the node would refuse at the write with
+   // a text of its own. Otherwise writes the row the entry belongs in with
+   // the entry in its place: the stored bytes with six more.
+   //
+   // On its own and not inlined: see announceApplied.
+   [[gnu::noinline]] static void recordIncluded(IncludedTrxTable   table,
+                                                TimePointSec       expiration,
+                                                const Checksum256& id)
+   {
+      auto index = table.getIndex<0>();
+      auto value = IncludedTrx::entry(id);
+      auto limit = maxValueSize();
+
+      auto row    = IncludedTrx::firstRow;
+      auto stored = index.getView(std::tuple{expiration, row});
+      IncludedTrx::Place place{0, 0, false};
+      if (stored)
+      {
+         place = IncludedTrx::find(psio::bytes(stored->view().ids()), value);
+         check(!place.found, IncludedTrx::duplicateText);
+         if (place.count >= IncludedTrx::firstRowIds)
+         {
+            // The first row is full: the entry is in, or goes to, the
+            // overflow row of the id's first byte.
+            row    = IncludedTrx::overflowRow(id);
+            stored = index.getView(std::tuple{expiration, row});
+            place  = {0, 0, false};
+            if (stored)
+            {
+               place = IncludedTrx::find(psio::bytes(stored->view().ids()), value);
+               check(!place.found, IncludedTrx::duplicateText);
+            }
+         }
+      }
+      check(place.count < IncludedTrx::maxIds(row), IncludedTrx::secondFullText);
+
+      std::vector<char> bytes;
+      if (stored)
+      {
+         // The list is the end of the row: the new row is the stored one
+         // with the entry's bytes at its place.
+         auto old  = stored->bytes();
+         auto list = psio::bytes(stored->view().ids());
+         auto at   = static_cast<std::size_t>(list.data() - old.data()) +
+                     place.index * IncludedTrx::idBytes;
+         bytes.reserve(old.size() + IncludedTrx::idBytes);
+         bytes.insert(bytes.end(), old.begin(), old.begin() + at);
+         bytes.insert(bytes.end(), value.begin(), value.end());
+         bytes.insert(bytes.end(), old.begin() + at, old.end());
+      }
+      else
+      {
+         bytes = psio::to_pssz(IncludedTrx{expiration, row, {value}});
+      }
+      check(bytes.size() <= limit, IncludedTrx::secondFullText);
+      table.put(psio::pssz_view<IncludedTrx>{bytes});
+   }
+
    static ActionResults processTransactionImpl(
        psio::pssz_view<psio::shared_pssz<psibase::Transaction>> arg,
        bool                                                          speculative)
@@ -1259,14 +1346,16 @@ namespace SystemService
       auto tapos  = trx.tapos().unpack();
       auto claims = trx.claims().unpack();
 
-      auto tables        = Transact::Tables(Transact::service, KvMode::readWrite);
-      auto includedTable = tables.open<IncludedTrxTable>();
+      auto tables = Transact::Tables(Transact::service, KvMode::readWrite);
       {
-         // (Refused before anything of it runs. See IncludedTrx.)
-         auto second = includedTable.getIndex<0>().get(tapos.expiration);
-         check(!second || !second->contains(id), "duplicate transaction");
-         check(!second || second->ids.size() < IncludedTrx::maxIds,
-               "too many transactions expire in this second: send it with another expiration");
+         // CHECKED AND RECORDED before anything of it runs (see
+         // IncludedTrx). Nothing a transaction runs reads or writes this
+         // table, so the entry may be written here, where the row was
+         // read; if the transaction fails the entry goes with the rest of
+         // it. Inside the storage window, as the system's own: nobody is
+         // charged for it.
+         SystemStorage sys;
+         recordIncluded(tables.open<IncludedTrxTable>(), tapos.expiration, id);
       }
 
       bool enforceAuth = checkTapos(id, tapos, speculative, isStartBlock(trx));
@@ -1324,19 +1413,9 @@ namespace SystemService
 
       // The last action has returned: the window is closed. What it held,
       // less the system's spans, was told action by action above. The
-      // record of the transaction below, the callbacks and settlement are
-      // the system's.
+      // callbacks and settlement below are the system's.
       auto stored   = closeStorageWindow();
       auto closedAt = stored.windowEnd;
-
-      {
-         // The transaction's entry, in its place in its second's list. (The
-         // row as it is now: read again, after the actions.)
-         auto second = includedTable.getIndex<0>().get(tapos.expiration)
-                           .value_or(IncludedTrx{tapos.expiration, {}});
-         check(second.insert(id), "duplicate transaction");
-         includedTable.put(second);
-      }
 
       // Who is told it was applied (gofractally/psibase#2311): see
       // announceApplied

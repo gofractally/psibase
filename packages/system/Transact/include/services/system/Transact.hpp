@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <span>
 #include <psibase/Service.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -180,41 +182,77 @@ namespace SystemService
    // THE TRANSACTIONS IN THE CHAIN THAT HAVE NOT EXPIRED, kept so that none
    // is applied twice (gofractally/psibase#2475).
    //
-   // ONE ROW FOR EACH SECOND OF EXPIRATION. The key is the expiration; the
-   // value is 16 bytes of the packed record (the length of its fixed part,
-   // 4 bytes; the expiration again, 8; the place of the list, 4) and then
-   // the list: the FIRST 48 BITS of the id of every transaction applied
-   // with that expiration (`IncludedTrx::idBytes`, 6 bytes each), in
-   // ascending order, with nothing between them and no count. So a
-   // transaction costs the chain's state 6 bytes until its second has
-   // passed, and a second costs one key and 16 bytes.
+   // AN ENTRY is the FIRST 48 BITS of a transaction's id
+   // (`IncludedTrx::idBytes`, 6 bytes). A ROW is a sorted list of entries:
+   // 18 bytes of the packed record (the length of its fixed part, 4; the
+   // expiration, 8; the row's number within its second, 2; the place of
+   // the list, 4) and then the entries, in ascending order, with nothing
+   // between them and no count.
    //
-   // (It was one row for each transaction, a key and a value of 92 bytes
-   // together, removed 20 a block: a chain applying more than 20
-   // transactions a block kept every row for good.)
+   // THE ROWS OF A SECOND OF EXPIRATION. The key is (expiration, row):
    //
-   // CHECK: read the second's row, search the list: present, "duplicate
-   // transaction". RECORD: insert in order, write the row back. The row is
-   // copied whole for each transaction of its second; that is small beside
-   // what the database copies for any write.
+   //   row 0, the FIRST ROW: the first `firstRowIds` (128) transactions
+   //          applied with that expiration. 18 + 6 * 128 = 786 bytes at
+   //          the most. A second with no more transactions than that has
+   //          this row alone.
+   //   row 1 + b, an OVERFLOW ROW: the transactions applied after the
+   //          first row was full whose id begins with the byte b. At most
+   //          `overflowRowIds` (512) entries, 18 + 6 * 512 = 3,090 bytes.
    //
-   // THE SAME TRANSACTION ALWAYS GIVES THE SAME ENTRY, so a transaction is
-   // never applied twice. Two DIFFERENT transactions of one second whose
-   // ids begin with the same 48 bits are one entry: the second of them is
-   // refused as a duplicate, and its sender sends it again with another
-   // expiration (see `idBytes` for how often).
+   // An overflow row exists only in a second whose first row holds
+   // `firstRowIds` entries, and a first row never shrinks: so a first row
+   // with fewer entries says, by itself, that the second has no other row.
    //
-   // REMOVAL is the block's start alone: every row whose second has passed
-   // (see Transact::startBlock for its bound). Nothing is removed by a
-   // transaction.
+   // WHY THESE BOUNDS. 128: a second of a busy chain (a block is a second;
+   // a transaction names its expiration to the second) seldom has more, so
+   // the common case is one small row. 512: a block holds 4 MiB of
+   // transactions, of 100 bytes or more each, so under 41,943 of them; if
+   // all of them name one second, an overflow row gets (41,943 - 128) / 256
+   // = 164 entries on average, the ids being hashes (a standard deviation
+   // of 13), and 512 is 27 deviations above that. A second holds 128 + 256
+   // * 512 = 131,200 transactions at the most. Whoever fills one overflow
+   // row on purpose (512 applied transactions whose ids begin alike) has
+   // refused, for that one second, the transactions whose ids begin with
+   // that byte: one in 256, each of which is sent again with another
+   // expiration.
    //
-   // A SECOND'S ROW IS NOT SPLIT. `maxIds` bounds it: above what a block
-   // holds today (4 MiB of transactions of 100 bytes or more is under
-   // 42,000 transactions, a row of 252 KB if all of them expire in one
-   // second), and 384 KiB of list. A chain that applies more transactions
-   // of one second than that would split the row HERE, by the leading bits
-   // of the id (the key becomes the expiration and those bits), which
-   // changes neither the check nor what an entry is.
+   // CHECK AND RECORD, before anything of the transaction runs
+   // (`recordIncluded` in Transact.cpp): read the first row and search it;
+   // only if it is full, read the one overflow row of the id's first byte
+   // and search that; then write ONE row, the one the entry belongs in,
+   // with the entry in its place. So a transaction reads at most two rows
+   // and writes one, 3,090 bytes each at the most, however many
+   // transactions name its second. The search and the insertion are on the
+   // row's bytes as they are stored: no list is unpacked.
+   //
+   // REFUSALS, each before any action of the transaction has run:
+   //   `duplicateText`     the entry is there;
+   //   `secondFullText`    the row the entry belongs in is full, or would
+   //                       be larger than the chain's largest value
+   //                       (`ConfigRow::maxValueSize`, read each time). On
+   //                       a chain whose largest value is under 786 bytes
+   //                       the first row cannot fill, so that chain has no
+   //                       overflow rows and a second holds what fits in
+   //                       one row.
+   //
+   // THE SAME TRANSACTION ALWAYS GIVES THE SAME ENTRY IN THE SAME ROW, so a
+   // transaction is never applied twice. Two DIFFERENT transactions of one
+   // second whose ids begin with the same 48 bits are one entry: the second
+   // of them is refused with `duplicateText`, and its sender sends it again
+   // with another expiration (see `idBytes` for how often).
+   //
+   // WHAT IT COSTS THE STATE. Stored: 6 bytes for a transaction until its
+   // second has passed, and a key (21 bytes) and 18 bytes for each row.
+   // Counted (the node counts a row as 128 + max(key + value, 128) bytes,
+   // and a rewrite by what the row grew, doc/consensus/storage-billing.md):
+   // a transaction that begins a row is counted 256; the next ones of that
+   // row 0, until key and value together pass 128 bytes (the 15th entry);
+   // from there 6 each. It is the system's own write (a span of
+   // `SystemStorage`): it goes on the capacity curve and nobody is charged.
+   //
+   // REMOVAL is the block's start alone: every row of every second that
+   // has passed (see Transact::startBlock for its bound). Nothing is
+   // removed by a transaction.
    struct IncludedTrx
    {
       /// THE WIDTH OF AN ENTRY: the first 48 bits of a transaction's id.
@@ -225,12 +263,27 @@ namespace SystemService
       /// A transaction's entry: the first `idBytes` bytes of its id. Entries
       /// are in the order of those bytes.
       using Entry = std::array<std::uint8_t, idBytes>;
+      /// A row's number within its second
+      using Row = std::uint16_t;
+
+      /// The first row of a second
+      static constexpr Row firstRow = 0;
+      /// The most entries of a first row
+      static constexpr std::size_t firstRowIds = 128;
+      /// The most entries of an overflow row
+      static constexpr std::size_t overflowRowIds = 512;
+
+      /// The refusal of a transaction whose entry is there
+      static constexpr const char* duplicateText =
+          "duplicate transaction: one with this expiration and the same first 48 bits of its id "
+          "was already applied";
+      /// The refusal of a transaction whose row cannot take its entry
+      static constexpr const char* secondFullText =
+          "too many transactions with this expiration: send it with another expiration";
 
       psibase::TimePointSec expiration;
+      Row                   row = firstRow;
       std::vector<Entry>    ids;
-
-      /// The most entries of one second
-      static constexpr std::size_t maxIds = 65536;
 
       static Entry entry(const psibase::Checksum256& id)
       {
@@ -238,35 +291,71 @@ namespace SystemService
          std::copy_n(id.begin(), idBytes, result.begin());
          return result;
       }
-      bool contains(const psibase::Checksum256& id) const
+      /// The overflow row of a transaction
+      static Row overflowRow(const psibase::Checksum256& id)
       {
-         return std::binary_search(ids.begin(), ids.end(), entry(id));
+         return static_cast<Row>(1 + static_cast<std::uint8_t>(id[0]));
       }
-      /// Puts the transaction's entry in its place. False: it is there.
-      bool insert(const psibase::Checksum256& id)
+      /// The most entries of that row
+      static constexpr std::size_t maxIds(Row row)
       {
-         auto value = entry(id);
-         auto pos   = std::lower_bound(ids.begin(), ids.end(), value);
-         if (pos != ids.end() && *pos == value)
-            return false;
-         ids.insert(pos, value);
-         return true;
+         return row == firstRow ? firstRowIds : overflowRowIds;
+      }
+
+      /// Where an entry is, or belongs, in a packed list
+      struct Place
+      {
+         std::size_t count;  // entries in the list
+         std::size_t index;  // the entry's place
+         bool        found;  // it is there
+      };
+      /// Searches a list as it is stored: `list` is the bytes of the
+      /// entries, `idBytes` each, in order.
+      static Place find(std::span<const char> list, const Entry& value)
+      {
+         std::size_t count = list.size() / idBytes;
+         std::size_t lo    = 0;
+         std::size_t hi    = count;
+         while (lo < hi)
+         {
+            auto mid = lo + (hi - lo) / 2;
+            if (std::memcmp(list.data() + mid * idBytes, value.data(), idBytes) < 0)
+               lo = mid + 1;
+            else
+               hi = mid;
+         }
+         bool found = lo < count &&
+                      std::memcmp(list.data() + lo * idBytes, value.data(), idBytes) == 0;
+         return {count, lo, found};
       }
    };
-   PSIO_REFLECT(IncludedTrx, expiration, ids)
-   using IncludedTrxTable = psibase::Table<IncludedTrx, &IncludedTrx::expiration>;
+   PSIO_REFLECT(IncludedTrx, expiration, row, ids)
+   using IncludedTrxKey   = psibase::CompositeKey<&IncludedTrx::expiration, &IncludedTrx::row>;
+   using IncludedTrxTable = psibase::Table<IncludedTrx, IncludedTrxKey{}>;
    PSIO_REFLECT_TYPENAME(IncludedTrxTable)
 
    /// Whether the transaction `id`, of that expiration, is in the chain and
    /// has not expired. (Also true, one time in 2^48, of another transaction
-   /// of the same second: see IncludedTrx.)
+   /// of the same second: see IncludedTrx.) It reads the second's first row
+   /// and, only if that row is full, the one overflow row of the id; it
+   /// searches their bytes as they are stored.
    template <typename Table>
    bool isIncluded(const Table&                table,
                    psibase::TimePointSec       expiration,
                    const psibase::Checksum256& id)
    {
-      auto row = table.template getIndex<0>().get(expiration);
-      return row && row->contains(id);
+      auto index = table.template getIndex<0>();
+      auto value = IncludedTrx::entry(id);
+      auto first = index.getView(std::tuple{expiration, IncludedTrx::firstRow});
+      if (!first)
+         return false;
+      auto place = IncludedTrx::find(psio::bytes(first->view().ids()), value);
+      if (place.found)
+         return true;
+      if (place.count < IncludedTrx::firstRowIds)
+         return false;
+      auto overflow = index.getView(std::tuple{expiration, IncludedTrx::overflowRow(id)});
+      return overflow && IncludedTrx::find(psio::bytes(overflow->view().ids()), value).found;
    }
 
    enum class CallbackType : std::uint32_t
