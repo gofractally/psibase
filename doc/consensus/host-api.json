@@ -1,5 +1,5 @@
 {
- "description": "The host functions a service may import and the functions it must export, with the numbers both nodes build from. One file for both nodes, both SDKs and tools/check-wasm-imports.py; doc/consensus/host-api.md is the prose and quotes this file. gate: 'chain' = any service; 'local' = node-local services only; 'debug' = a service on a chain only when the chain's debug status is set, a node-local service always. indexGas: what an index service's call pays per call ('HOST_CALL', 'DATABASE_CALL', 'free'), or 'refused'; the per-byte and per-row amounts are in numbers. exports: 'required' always | never (optional) | 'arguments' (needed to be called with arguments or to use the alloc form).",
+ "description": "The host functions a service may import and the functions it must export, with the numbers both nodes build from. One file for both nodes, both SDKs and tools/check-wasm-imports.py; doc/consensus/host-api.md is the prose and quotes this file. gate: 'chain' = any service; 'local' = node-local services only; 'debug' = a service on a chain only when the chain's debug status is set, a node-local service always. indexGas: what an index service's call pays per call ('HOST_CALL', 'DATABASE_CALL', 'free'), or 'refused'; the per-byte and per-row amounts are in numbers. exports: 'required' always | never (optional) | 'arguments' (needed to be called with arguments or to use the alloc form; when present its type must be this one). A number's status is 'set' or 'proposed' (waits for a measurement or a ruling; null = not yet stated). 'arguments' on an import names its parameters in order and is for readers only.",
  "numbers": {
   "HOST_CALL": {
    "value": 500,
@@ -16,6 +16,50 @@
   "SHA256_BYTE": {
    "value": 20,
    "status": "set"
+  },
+  "SCAN_ROW": {
+   "value": 1000,
+   "status": "proposed"
+  },
+  "REMOVE_ROW": {
+   "value": 2500,
+   "status": "proposed"
+  },
+  "MAX_SCAN_ROWS": {
+   "value": 64,
+   "status": "set"
+  },
+  "MAX_REMOVE_ROWS": {
+   "value": 1024,
+   "status": "proposed"
+  },
+  "SCAN_RESULT_FIXED": {
+   "value": 17,
+   "status": "set"
+  },
+  "MAX_SCAN_KEY": {
+   "value": 128,
+   "status": "set"
+  },
+  "MAX_SCAN_VALUE": {
+   "value": 15728640,
+   "status": "set"
+  },
+  "STACK_USAGE_FOR_CALL": {
+   "value": 4096,
+   "status": "set"
+  },
+  "MAX_ABORT_BYTES": {
+   "value": null,
+   "status": "proposed"
+  },
+  "MAX_ARGS_BYTES": {
+   "value": null,
+   "status": "proposed"
+  },
+  "MAX_OPEN_HANDLES": {
+   "value": null,
+   "status": "proposed"
   }
  },
  "imports": [
@@ -28,23 +72,11 @@
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "chain",
-   "indexGas": "HOST_CALL"
-  },
-  {
-   "module": "env",
-   "name": "getKey",
-   "params": [
-    "i32",
-    "i32"
-   ],
-   "results": [
-    "i32"
-   ],
-   "gate": "chain",
-   "indexGas": "HOST_CALL"
+   "indexGas": "HOST_CALL",
+   "arguments": "(dest, destSize, offset): the remainder of the last non-database result"
   },
   {
    "module": "env",
@@ -54,7 +86,7 @@
     "i32"
    ],
    "results": [],
-   "gate": "chain",
+   "gate": "debug",
    "indexGas": "HOST_CALL"
   },
   {
@@ -66,7 +98,8 @@
    ],
    "results": [],
    "gate": "chain",
-   "indexGas": "free"
+   "indexGas": "free",
+   "arguments": "the page's abort(ptr, len): bytes, kept as bytes"
   },
   {
    "module": "env",
@@ -104,27 +137,23 @@
   },
   {
    "module": "env",
-   "name": "getCurrentAction",
-   "params": [],
-   "results": [
-    "i32"
-   ],
-   "gate": "chain",
-   "indexGas": "HOST_CALL"
-  },
-  {
-   "module": "env",
    "name": "call",
    "params": [
+    "i64",
+    "i64",
+    "i64",
     "i32",
     "i32",
-    "i64"
-   ],
-   "results": [
+    "i64",
+    "i32",
     "i32"
    ],
+   "results": [
+    "i64"
+   ],
    "gate": "chain",
-   "indexGas": "HOST_CALL"
+   "indexGas": "HOST_CALL",
+   "arguments": "(sender, service, method, args, argsLen, flags, dest, destSize)"
   },
   {
    "module": "env",
@@ -191,12 +220,16 @@
   {
    "module": "env",
    "name": "importHandles",
-   "params": [],
-   "results": [
+   "params": [
+    "i32",
     "i32"
    ],
+   "results": [
+    "i64"
+   ],
    "gate": "chain",
-   "indexGas": "HOST_CALL"
+   "indexGas": "HOST_CALL",
+   "arguments": "(dest, destSize)"
   },
   {
    "module": "env",
@@ -206,11 +239,15 @@
     "i32",
     "i32",
     "i32",
+    "i32",
     "i32"
    ],
-   "results": [],
+   "results": [
+    "i64"
+   ],
    "gate": "chain",
-   "indexGas": "DATABASE_CALL"
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, key, keyLen, value, valueLen, flags)"
   },
   {
    "module": "env",
@@ -226,71 +263,76 @@
   },
   {
    "module": "env",
+   "name": "kvRemoveRange",
+   "params": [
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i64"
+   ],
+   "gate": "chain",
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, lower, lowerLen, upper, upperLen, flags, maxRows)"
+  },
+  {
+   "module": "env",
    "name": "kvGet",
    "params": [
     "i32",
     "i32",
+    "i32",
+    "i32",
+    "i32",
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "chain",
-   "indexGas": "DATABASE_CALL"
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, key, keyLen, dest, destSize, offset)"
   },
   {
    "module": "env",
-   "name": "kvGreaterEqual",
+   "name": "kvScan",
    "params": [
     "i32",
     "i32",
     "i32",
-    "i32"
-   ],
-   "results": [
-    "i32"
-   ],
-   "gate": "chain",
-   "indexGas": "DATABASE_CALL"
-  },
-  {
-   "module": "env",
-   "name": "kvLessThan",
-   "params": [
+    "i32",
+    "i32",
+    "i32",
     "i32",
     "i32",
     "i32",
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "chain",
-   "indexGas": "DATABASE_CALL"
-  },
-  {
-   "module": "env",
-   "name": "kvMax",
-   "params": [
-    "i32",
-    "i32",
-    "i32"
-   ],
-   "results": [
-    "i32"
-   ],
-   "gate": "chain",
-   "indexGas": "DATABASE_CALL"
+   "indexGas": "DATABASE_CALL",
+   "arguments": "(handle, lower, lowerLen, upper, upperLen, flags, dest, destSize, maxRows, maxValue)"
   },
   {
    "module": "env",
    "name": "kvGetStorageUsage",
-   "params": [],
-   "results": [
+   "params": [
+    "i32",
     "i32"
    ],
+   "results": [
+    "i64"
+   ],
    "gate": "chain",
-   "indexGas": "refused"
+   "indexGas": "refused",
+   "arguments": "(dest, destSize)"
   },
   {
    "module": "env",
@@ -365,13 +407,16 @@
    "name": "readFile",
    "params": [
     "i32",
+    "i32",
+    "i32",
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "chain",
-   "indexGas": "refused"
+   "indexGas": "refused",
+   "arguments": "(path, pathLen, dest, destSize)"
   },
   {
    "module": "env",
@@ -502,13 +547,15 @@
     "i32",
     "i32",
     "i64",
+    "i32",
     "i32"
    ],
    "results": [
-    "i32"
+    "i64"
    ],
    "gate": "local",
-   "indexGas": "refused"
+   "indexGas": "refused",
+   "arguments": "(name, nameLen, offset, dest, destSize)"
   },
   {
    "module": "env",
@@ -554,31 +601,50 @@
  ],
  "exports": [
   {
+   "name": "called",
+   "params": [
+    "i64",
+    "i64",
+    "i64",
+    "i32",
+    "i32"
+   ],
+   "results": [],
+   "required": "always"
+  },
+  {
+   "name": "psibase_alloc",
+   "params": [
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "required": "arguments"
+  },
+  {
    "name": "start",
    "params": [
     "i64"
    ],
    "results": [],
-   "required": "always"
-  },
-  {
-   "name": "called",
-   "params": [
-    "i64",
-    "i64"
-   ],
-   "results": [],
-   "required": "always"
+   "required": "never"
   },
   {
    "name": "serve",
-   "params": [],
+   "params": [
+    "i32",
+    "i32"
+   ],
    "results": [],
    "required": "never"
   },
   {
    "name": "processTransaction",
-   "params": [],
+   "params": [
+    "i32",
+    "i32"
+   ],
    "results": [],
    "required": "never"
   }
