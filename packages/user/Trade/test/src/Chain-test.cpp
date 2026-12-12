@@ -1,19 +1,33 @@
 // `trade` on a test chain: the three services as they are installed, the
 // token service as it is at head, the events as a node would deliver them,
 // the index service on its index thread, and the queries over HTTP.
+//
+// What is held here to the standard: every action and every text it refuses
+// with, in the order the checks are written; the pinned numbers, with the
+// events they send; who may do what; and, for every query, that a page which
+// has the query's answer and the events since can work out the present
+// answer without asking again (the replay test of the app guide).
 
 #include <catch2/catch_all.hpp>
 #include <psibase/DefaultTestChain.hpp>
 #include <psibase/UiEvent.hpp>
+#include <psio/json.hpp>
+#include <psio/json_value.hpp>
 #include <services/system/Accounts.hpp>
 #include <services/system/AuthAny.hpp>
 #include <services/system/Db.hpp>
-#include <services/system/SetCode.hpp>
 #include <services/system/HttpServer.hpp>
+#include <services/system/SetCode.hpp>
 #include <services/user/Tokens.hpp>
 #include <services/user/Trade.hpp>
 #include <services/user/TradeChain.hpp>
 #include <services/user/TradeWire.hpp>
+
+#include <algorithm>
+#include <cstdio>
+#include <format>
+#include <map>
+#include <set>
 
 using namespace psibase;
 using namespace UserService;
@@ -21,16 +35,19 @@ using namespace UserService::TradeNs;
 
 namespace
 {
-   using u64 = std::uint64_t;
-   using u32 = std::uint32_t;
+   using u64  = std::uint64_t;
+   using u32  = std::uint32_t;
+   using Json = psio::json_value;
+
+   // ── the events, as a node holds them ───────────────────────────────────
 
    /// An event as a node holds it: who may read it, which event, its data
    struct Seen
    {
-      bool               everyone = false;
-      std::vector<u64>   readers;
-      unsigned           bit = 0;
-      std::vector<char>  data;
+      bool              everyone = false;
+      std::vector<u64>  readers;
+      unsigned          bit = 0;
+      std::vector<char> data;
    };
 
    template <typename T>
@@ -63,21 +80,156 @@ namespace
       return out;
    }
 
+   std::string dec(u128 v)
+   {
+      std::string out;
+      do
+      {
+         out.insert(out.begin(), static_cast<char>('0' + static_cast<int>(v % 10)));
+         v /= 10;
+      } while (v != 0);
+      return out;
+   }
+
+   // One line for each event: who it is for, its name, its fields. The tests
+   // say what they expect with the records of Trade.hpp.
+   std::string line(const Traded& r)
+   {
+      return std::format("everyone traded market={} side={} base={} quote={} fee={} poolBase={} legs={}",
+                         r.market, +r.side, r.base, r.quote, r.fee, r.poolBase, r.legs);
+   }
+   std::string line(const Activity& r)
+   {
+      return std::format("{} activity market={} kind={} token={} amount={} base={} quote={} fee={} order={}",
+                         r.account.str(), r.market, +r.kind, r.token, r.amount, r.base, r.quote,
+                         r.fee, r.order);
+   }
+   std::string line(const MarketCreated& r)
+   {
+      return std::format("everyone marketCreated market={} base={} quote={}", r.market, r.base,
+                         r.quote);
+   }
+   std::string line(const PoolChanged& r)
+   {
+      return std::format(
+          "everyone poolChanged market={} poolBase={} poolQuote={} shares={} feeBase={} feeQuote={}",
+          r.market, r.poolBase, r.poolQuote, r.shares, r.feeBase, r.feeQuote);
+   }
+   std::string line(const LevelChanged& r)
+   {
+      return std::format(
+          "everyone levelChanged market={} side={} m={} x={} generation={} remaining={} shares={} acc={} open={}",
+          r.market, +r.side, r.m, +r.x, r.generation, r.remaining, dec(r.shares), dec(r.acc),
+          r.open);
+   }
+   std::string line(const BalanceChanged& r)
+   {
+      return std::format("{} balanceChanged token={} amount={}", r.account.str(), r.token, r.amount);
+   }
+   std::string line(const OrderChanged& r)
+   {
+      return std::format(
+          "{} orderChanged order={} market={} side={} m={} x={} generation={} shares={} acc0={} taken={} open={}",
+          r.account.str(), r.order, r.market, +r.side, r.m, +r.x, r.generation, dec(r.shares),
+          dec(r.acc0), r.taken, r.open);
+   }
+   std::string line(const PoolShareChanged& r)
+   {
+      return std::format("{} poolShareChanged market={} shares={}", r.account.str(), r.market,
+                         r.shares);
+   }
+
+   /// The record an event's data is the packing of, and nothing but it
+   template <typename T>
+   T unpack(const Seen& e)
+   {
+      T v = psio::from_pssz<T>(std::span<const char>(e.data));
+      REQUIRE(psio::to_pssz(v) == e.data);
+      return v;
+   }
+
+   std::string describe(const Seen& e)
+   {
+      std::string text;
+      switch (e.bit)
+      {
+         case EventBit::traded:
+            text = line(unpack<Traded>(e));
+            break;
+         case EventBit::activity:
+            text = line(unpack<Activity>(e));
+            break;
+         case EventBit::marketCreated:
+            text = line(unpack<MarketCreated>(e));
+            break;
+         case EventBit::poolChanged:
+            text = line(unpack<PoolChanged>(e));
+            break;
+         case EventBit::levelChanged:
+            text = line(unpack<LevelChanged>(e));
+            break;
+         case EventBit::balanceChanged:
+            text = line(unpack<BalanceChanged>(e));
+            break;
+         case EventBit::orderChanged:
+            text = line(unpack<OrderChanged>(e));
+            break;
+         case EventBit::poolShareChanged:
+            text = line(unpack<PoolShareChanged>(e));
+            break;
+         default:
+            FAIL("an event the standard does not have: " << e.bit);
+      }
+      // It went to those the record is for: everybody, or the one account
+      if (e.everyone)
+         REQUIRE(text.starts_with("everyone "));
+      else
+      {
+         REQUIRE(e.readers.size() == 1);
+         REQUIRE(text.starts_with(AccountNumber{e.readers[0]}.str() + " "));
+      }
+      return text;
+   }
+
+   bool present(const char* file)
+   {
+      if (std::FILE* f = std::fopen(file, "rb"))
+      {
+         std::fclose(f);
+         return true;
+      }
+      return false;
+   }
+
+   // ── the chain ──────────────────────────────────────────────────────────
+
+   /// `db` with the rule that lets a query service read the rows its app's
+   /// index service keeps (branch db-open-events): where a chain has it the
+   /// query service needs no privilege
+   constexpr const char* dbWithTheRule = "Db-open-events.wasm";
+
    struct Fixture
    {
       DefaultTestChain t;
       AccountNumber    alice{"alice"}, bob{"bob"}, carol{"carol"};
       u32              base = 0, quote = 0;
 
-      Fixture()
+      /// `designed`: the index rows are read by the rule in `db`. Otherwise
+      /// the query service is installed privileged and opens the index
+      /// thread's database itself: an arrangement for a chain whose `db`
+      /// does not have the rule yet, and nothing to ship.
+      explicit Fixture(bool designed = false)
       {
+         using namespace SystemService;
+         if (designed)
+            REQUIRE(show(false, t.pushTransaction(t.makeTransaction(
+                                    {transactor<SetCode>{Db::service, SetCode::service}.setCode(
+                                        Db::service, 0, 0, readWholeFile(dbWithTheRule))}))) == "");
          install(Trade::service, "Trade.wasm", 0);
-         // (privileged only so that it can read the index thread's database
-         // where the chain's `db` does not have the rule for it yet)
-         install(Trade::queryService, "RTrade.wasm", CodeRow::isPrivileged);
+         install(Trade::queryService, "RTrade.wasm", designed ? 0 : CodeRow::isPrivileged);
          install(Trade::indexService, "TradeIndex.wasm", 0);
          REQUIRE(t.from(Trade::service)
-                     .to<SystemService::HttpServer>()
+                     .to<HttpServer>()
                      .registerServer(Trade::queryService)
                      .succeeded());
          for (auto a : {alice, bob, carol})
@@ -105,6 +257,7 @@ namespace
          REQUIRE(show(false, t.pushTransaction(t.makeTransaction(std::move(actions)))) == "");
       }
 
+      /// A plain token (T9): every account of the tests accepts it
       u32 token()
       {
          auto id = t.from(alice)
@@ -127,14 +280,17 @@ namespace
          return id;
       }
       auto as(AccountNumber a) { return t.from(a).to<Trade>(); }
+      TokensAddress asideOf(AccountNumber a)
+      {
+         return TokensAddress::held(a, Trade::service, Trade::setAside);
+      }
+      /// T2: the depositor sets the amount aside for the service
       void setAside(AccountNumber a, u32 token, u64 amount)
       {
          REQUIRE(t.from(a)
                      .to<Tokens>()
-                     .transfer(token, TokensAddress::own(a),
-                               TokensAddress::held(a, Trade::service, Trade::setAside),
-                               Quantity{amount}, Memo{""}, std::vector<std::uint8_t>{},
-                               std::uint8_t{0}, std::uint8_t{0})
+                     .transfer(token, TokensAddress::own(a), asideOf(a), Quantity{amount}, Memo{""},
+                               std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})
                      .succeeded());
       }
       void fund(AccountNumber a, u32 token, u64 amount)
@@ -142,9 +298,15 @@ namespace
          setAside(a, token, amount);
          REQUIRE(as(a).deposit(token, amount).succeeded());
       }
+      /// What an account has in the token service, what it has set aside
+      /// for `trade`, and what `trade` holds there (T8)
       u64 outside(AccountNumber a, u32 token)
       {
          return t.from(a).to<Tokens>().getBalance(token, a).returnVal().value;
+      }
+      u64 aside(AccountNumber a, u32 token)
+      {
+         return t.from(a).to<Tokens>().getEscrow(token, asideOf(a)).returnVal().amount.value;
       }
       u64 holding(u32 token) { return outside(Trade::service, token); }
 
@@ -172,18 +334,737 @@ namespace
                out.push_back(decode(e));
          return out;
       }
+      /// ... as text, in an order that does not matter (A10)
+      std::vector<std::string> told()
+      {
+         std::vector<std::string> out;
+         for (const auto& e : events())
+            out.push_back(describe(e));
+         std::sort(out.begin(), out.end());
+         return out;
+      }
    };
 
-   std::string hex(std::span<const char> bytes)
+   std::vector<std::string> these(std::vector<std::string> lines)
    {
-      static const char digits[] = "0123456789abcdef";
-      std::string       out;
-      for (unsigned char b : bytes)
+      std::sort(lines.begin(), lines.end());
+      return lines;
+   }
+
+   /// The action was refused by `trade` with exactly this text
+   template <typename R>
+   bool refused(R&& result, std::string_view text)
+   {
+      const auto& error = result.trace().error;
+      const auto  want  = "service 'trade' aborted with message: " + std::string(text);
+      if (error && *error == want)
+         return true;
+      UNSCOPED_INFO("expected \"" << want << "\", got "
+                                  << (error ? "\"" + *error + "\"" : std::string("success")));
+      return false;
+   }
+
+   bool contains(std::string_view text, std::string_view part)
+   {
+      return text.find(part) != std::string_view::npos;
+   }
+
+   // ── the queries, read ──────────────────────────────────────────────────
+
+   const Json& member(const Json& v, std::string_view key)
+   {
+      const Json* p = v.find(key);
+      if (!p)
+         FAIL("the answer has no member " << key);
+      return *p;
+   }
+   /// An integer of an answer: a number or a string of decimal digits is the
+   /// same to every reader (G2)
+   u128 natural(const Json& v)
+   {
+      std::string_view text;
+      if (const auto* n = v.as_number())
+         text = n->text;
+      else if (const auto* s = v.as_string())
+         text = *s;
+      REQUIRE(!text.empty());
+      u128 out = 0;
+      for (char c : text)
       {
-         out += digits[b >> 4];
-         out += digits[b & 15];
+         REQUIRE((c >= '0' && c <= '9'));
+         out = out * 10 + static_cast<unsigned>(c - '0');
       }
       return out;
+   }
+   u64 n64(const Json& node, std::string_view key)
+   {
+      const u128 v = natural(member(node, key));
+      REQUIRE(v <= ~u64{0});
+      return static_cast<u64>(v);
+   }
+   u32 n32(const Json& node, std::string_view key)
+   {
+      const u128 v = natural(member(node, key));
+      REQUIRE(v <= ~u32{0});
+      return static_cast<u32>(v);
+   }
+   int whole(const Json& node, std::string_view key)
+   {
+      const auto* n = member(node, key).as_number();
+      REQUIRE(n);
+      const auto v = n->as_int64();
+      REQUIRE(v);
+      return static_cast<int>(*v);
+   }
+   bool flag(const Json& node, std::string_view key)
+   {
+      const bool* b = member(node, key).as_bool();
+      REQUIRE(b);
+      return *b;
+   }
+
+   struct QMarket
+   {
+      u32 id = 0, base = 0, quote = 0;
+      u64 poolBase = 0, poolQuote = 0, shares = 0, feeBase = 0, feeQuote = 0;
+      static constexpr const char* fields =
+          "id base quote poolBase poolQuote shares feeBase feeQuote";
+      static QMarket read(const Json& n)
+      {
+         return {n32(n, "id"),        n32(n, "base"),   n32(n, "quote"),   n64(n, "poolBase"),
+                 n64(n, "poolQuote"), n64(n, "shares"), n64(n, "feeBase"), n64(n, "feeQuote")};
+      }
+      std::string text() const
+      {
+         return std::format("market {} base {} quote {} pool {} / {} shares {} fees {} / {}", id,
+                            base, quote, poolBase, poolQuote, shares, feeBase, feeQuote);
+      }
+   };
+   struct QLevel
+   {
+      u32  m = 0;
+      int  x = 0;
+      u32  generation = 0;
+      u64  remaining  = 0;
+      u128 shares = 0, acc = 0;
+      static constexpr const char* fields = "m x generation remaining shares acc";
+      static QLevel read(const Json& n)
+      {
+         return {n32(n, "m"),         whole(n, "x"),
+                 n32(n, "generation"), n64(n, "remaining"),
+                 natural(member(n, "shares")), natural(member(n, "acc"))};
+      }
+      std::string text() const
+      {
+         return std::format("level {} * 2^{} generation {} remaining {} shares {} acc {}", m, x,
+                            generation, remaining, dec(shares), dec(acc));
+      }
+   };
+   struct QTrade
+   {
+      u32 market = 0, side = 0;
+      u64 base = 0, quote = 0, fee = 0, poolBase = 0;
+      u32 legs = 0;
+      static constexpr const char* fields = "market side base quote fee poolBase legs";
+      static QTrade read(const Json& n)
+      {
+         return {n32(n, "market"), n32(n, "side"),     n64(n, "base"), n64(n, "quote"),
+                 n64(n, "fee"),    n64(n, "poolBase"), n32(n, "legs")};
+      }
+      std::string text() const
+      {
+         return std::format("trade market {} side {} base {} quote {} fee {} poolBase {} legs {}",
+                            market, side, base, quote, fee, poolBase, legs);
+      }
+   };
+   struct QBalance
+   {
+      u32 token  = 0;
+      u64 amount = 0;
+      static constexpr const char* fields = "token amount";
+      static QBalance read(const Json& n) { return {n32(n, "token"), n64(n, "amount")}; }
+      std::string text() const { return std::format("token {} amount {}", token, amount); }
+   };
+   struct QOrder
+   {
+      u64  id = 0;
+      u32  market = 0, side = 0, m = 0;
+      int  x = 0;
+      u32  generation = 0;
+      u128 shares = 0, acc0 = 0;
+      u64  taken = 0, remaining = 0, claimable = 0;
+      bool open = false;
+      static constexpr const char* fields =
+          "id market side m x generation shares acc0 taken remaining claimable open";
+      static QOrder read(const Json& n)
+      {
+         return {n64(n, "id"),
+                 n32(n, "market"),
+                 n32(n, "side"),
+                 n32(n, "m"),
+                 whole(n, "x"),
+                 n32(n, "generation"),
+                 natural(member(n, "shares")),
+                 natural(member(n, "acc0")),
+                 n64(n, "taken"),
+                 n64(n, "remaining"),
+                 n64(n, "claimable"),
+                 flag(n, "open")};
+      }
+      std::string text() const
+      {
+         return std::format(
+             "order {} market {} side {} at {} * 2^{} generation {} shares {} acc0 {} taken {} remaining {} claimable {} open {}",
+             id, market, side, m, x, generation, dec(shares), dec(acc0), taken, remaining,
+             claimable, open);
+      }
+   };
+   struct QShare
+   {
+      u32 market = 0;
+      u64 shares = 0;
+      static constexpr const char* fields = "market shares";
+      static QShare read(const Json& n) { return {n32(n, "market"), n64(n, "shares")}; }
+      std::string text() const { return std::format("market {} shares {}", market, shares); }
+   };
+   struct QHistory
+   {
+      std::string account;
+      u32         market = 0, kind = 0, token = 0;
+      u64         amount = 0, base = 0, quote = 0, fee = 0, order = 0;
+      static constexpr const char* fields = "account market kind token amount base quote fee order";
+      static QHistory read(const Json& n)
+      {
+         const auto* account = member(n, "account").as_string();
+         REQUIRE(account);
+         return {*account,      n32(n, "market"), n32(n, "kind"), n32(n, "token"), n64(n, "amount"),
+                 n64(n, "base"), n64(n, "quote"),  n64(n, "fee"),  n64(n, "order")};
+      }
+      std::string text() const
+      {
+         return std::format("{} market {} kind {} token {} amount {} base {} quote {} fee {} order {}",
+                            account, market, kind, token, amount, base, quote, fee, order);
+      }
+   };
+
+   Json answer(const std::string& body)
+   {
+      INFO(body);
+      Json doc = psio::from_ijson<Json>(body);
+      REQUIRE(doc.find("errors") == nullptr);
+      return doc;
+   }
+
+   /// A list of a query, whole: every page of it, walked by its cursors
+   template <typename Row>
+   std::vector<Row> list(Fixture&                     f,
+                         std::optional<AccountNumber> user,
+                         std::string_view             field,
+                         std::string_view             args,
+                         int                          pageSize = 100)
+   {
+      std::vector<Row> out;
+      std::string      after;
+      for (;;)
+      {
+         std::string a{args};
+         if (!a.empty())
+            a += ", ";
+         a += std::format("first: {}", pageSize);
+         if (!after.empty())
+            a += std::format(", after: \"{}\"", after);
+         const std::string inner = std::format(
+             "{}({}) {{ edges {{ node {{ {} }} cursor }} pageInfo {{ hasNextPage hasPreviousPage }} }}",
+             field, a, Row::fields);
+         const std::string text = user ? std::format("{{ me(user: \"{}\") {{ {} }} }}", user->str(),
+                                                     inner)
+                                       : std::format("{{ public {{ {} }} }}", inner);
+         INFO(text);
+         const Json  doc   = answer(user ? f.queryAs(*user, text) : f.query(text));
+         const Json& conn  = member(member(member(doc, "data"), user ? "me" : "public"), field);
+         const auto* edges = member(conn, "edges").as_array();
+         REQUIRE(edges);
+         REQUIRE(edges->size() <= static_cast<std::size_t>(pageSize));
+         for (const Json& e : *edges)
+            out.push_back(Row::read(member(e, "node")));
+         const Json& info = member(conn, "pageInfo");
+         REQUIRE(flag(info, "hasPreviousPage") == !after.empty());
+         if (!flag(info, "hasNextPage"))
+            return out;
+         REQUIRE(!edges->empty());
+         const auto* cursor = member(edges->back(), "cursor").as_string();
+         REQUIRE(cursor);
+         after = *cursor;
+      }
+   }
+
+   /// Every query's answer, for every market and every account of the tests
+   struct Person
+   {
+      std::vector<QBalance>                balances;
+      std::vector<QShare>                  shares;
+      std::map<u32, std::vector<QOrder>>   orders;   // by market
+      std::map<u32, std::vector<QHistory>> history;  // by market; 0: deposits and withdrawals
+   };
+   struct World
+   {
+      std::vector<QMarket>                               markets;
+      std::map<u32, QMarket>                             market;  // `market(id)`
+      std::map<std::pair<u32, u32>, std::vector<QLevel>> levels;  // by market and side
+      std::map<u32, std::vector<QTrade>>                 trades;
+      std::map<u64, Person>                              people;
+   };
+
+   World look(Fixture& f, int pageSize = 100)
+   {
+      World w;
+      w.markets = list<QMarket>(f, {}, "markets", "", pageSize);
+      for (const auto& mk : w.markets)
+      {
+         const Json doc = answer(f.query(
+             std::format("{{ public {{ market(id: {}) {{ {} }} }} }}", mk.id, QMarket::fields)));
+         w.market[mk.id] = QMarket::read(member(member(member(doc, "data"), "public"), "market"));
+         for (u32 side : {u32{bid}, u32{ask}})
+            w.levels[{mk.id, side}] = list<QLevel>(
+                f, {}, "levels", std::format("market: {}, side: {}", mk.id, side), pageSize);
+         w.trades[mk.id] =
+             list<QTrade>(f, {}, "trades", std::format("market: {}", mk.id), pageSize);
+      }
+      for (auto a : {f.alice, f.bob, f.carol})
+      {
+         Person& p  = w.people[a.value];
+         p.balances = list<QBalance>(f, a, "balances", "", pageSize);
+         // (the standard does not say in what order balances come)
+         std::sort(p.balances.begin(), p.balances.end(),
+                   [](const QBalance& l, const QBalance& r) { return l.token < r.token; });
+         p.shares     = list<QShare>(f, a, "poolShares", "", pageSize);
+         p.history[0] = list<QHistory>(f, a, "history", "market: 0", pageSize);
+         for (const auto& mk : w.markets)
+         {
+            const std::string arg = std::format("market: {}", mk.id);
+            p.orders[mk.id]       = list<QOrder>(f, a, "orders", arg, pageSize);
+            p.history[mk.id]      = list<QHistory>(f, a, "history", arg, pageSize);
+         }
+      }
+      return w;
+   }
+
+   /// The answers as text, each list under the query it is the answer of
+   using Sections = std::map<std::string, std::vector<std::string>>;
+
+   template <typename Row>
+   void section(Sections& s, std::string label, const std::vector<Row>& rows)
+   {
+      if (rows.empty())
+         return;
+      auto& out = s[std::move(label)];
+      for (const auto& r : rows)
+         out.push_back(r.text());
+   }
+   Sections sections(const World& w)
+   {
+      Sections s;
+      section(s, "markets", w.markets);
+      for (const auto& [id, mk] : w.market)
+         s[std::format("market({})", id)].push_back(mk.text());
+      for (const auto& [key, rows] : w.levels)
+         section(s, std::format("levels(market {}, side {})", key.first, key.second), rows);
+      for (const auto& [id, rows] : w.trades)
+         section(s, std::format("trades(market {})", id), rows);
+      for (const auto& [who, p] : w.people)
+      {
+         const std::string name = AccountNumber{who}.str();
+         section(s, name + " balances", p.balances);
+         section(s, name + " poolShares", p.shares);
+         for (const auto& [id, rows] : p.orders)
+            section(s, std::format("{} orders(market {})", name, id), rows);
+         for (const auto& [id, rows] : p.history)
+            section(s, std::format("{} history(market {})", name, id), rows);
+      }
+      return s;
+   }
+
+   /// T6: what the books say `trade` holds of a token: the balances, the
+   /// pools and their fee pots, and what every order has left and may claim
+   u64 booked(const World& w, u32 token)
+   {
+      u128 sum = 0;
+      for (const auto& mk : w.markets)
+      {
+         if (mk.base == token)
+            sum += u128{mk.poolBase} + mk.feeBase;
+         if (mk.quote == token)
+            sum += u128{mk.poolQuote} + mk.feeQuote;
+      }
+      for (const auto& [who, p] : w.people)
+      {
+         for (const auto& b : p.balances)
+            if (b.token == token)
+               sum += b.amount;
+         for (const auto& [id, rows] : p.orders)
+            for (const auto& o : rows)
+            {
+               const QMarket& mk = w.market.at(id);
+               if ((o.side == bid ? mk.quote : mk.base) == token)
+                  sum += o.remaining;
+               if ((o.side == bid ? mk.base : mk.quote) == token)
+                  sum += o.claimable;
+            }
+      }
+      REQUIRE(sum <= ~u64{0});
+      return static_cast<u64>(sum);
+   }
+
+   // ── a page ─────────────────────────────────────────────────────────────
+
+   /// What a page holds: the answers it once asked for, brought up to date
+   /// by the events alone. `apply` reads nothing but the event and what the
+   /// page already has.
+   struct Mirror
+   {
+      World w;
+      /// What the events have said of a level's generations
+      struct Gen
+      {
+         u64  remaining = 0;
+         u128 shares = 0, acc = 0;
+         bool open = false;
+      };
+      std::map<std::tuple<u32, u32, u32, int, u32>, Gen> gens;
+
+      /// An order's two computed figures, from its own and its
+      /// generation's (section 2 of the standard)
+      static void revalue(QOrder& o, const Gen& g)
+      {
+         REQUIRE((g.remaining == 0 || o.shares <= ~u128{0} / g.remaining));
+         o.remaining       = g.shares ? static_cast<u64>(o.shares * g.remaining / g.shares) : 0;
+         const u128 gained = g.acc - o.acc0;
+         REQUIRE((o.shares == 0 || gained <= ~u128{0} / o.shares));
+         o.claimable = static_cast<u64>((o.shares * gained) >> 64) - o.taken;
+         o.open      = g.open;
+      }
+      QMarket& marketOf(u32 id)
+      {
+         for (auto& mk : w.markets)
+            if (mk.id == id)
+               return mk;
+         w.markets.push_back(QMarket{.id = id});
+         return w.markets.back();
+      }
+
+      void apply(const Seen& e)
+      {
+         switch (e.bit)
+         {
+            case EventBit::traded:
+            {
+               const auto r    = unpack<Traded>(e);
+               auto&      rows = w.trades[r.market];
+               rows.insert(rows.begin(),
+                           QTrade{r.market, r.side, r.base, r.quote, r.fee, r.poolBase, r.legs});
+               break;
+            }
+            case EventBit::activity:
+            {
+               const auto r    = unpack<Activity>(e);
+               auto&      rows = w.people[e.readers.at(0)].history[r.market];
+               rows.insert(rows.begin(), QHistory{r.account.str(), r.market, r.kind, r.token,
+                                                  r.amount, r.base, r.quote, r.fee, r.order});
+               break;
+            }
+            case EventBit::marketCreated:
+            {
+               const auto r       = unpack<MarketCreated>(e);
+               QMarket&   mk      = marketOf(r.market);
+               mk.base            = r.base;
+               mk.quote           = r.quote;
+               w.market[r.market] = mk;
+               break;
+            }
+            case EventBit::poolChanged:
+            {
+               const auto r       = unpack<PoolChanged>(e);
+               QMarket&   mk      = marketOf(r.market);
+               mk.poolBase        = r.poolBase;
+               mk.poolQuote       = r.poolQuote;
+               mk.shares          = r.shares;
+               mk.feeBase         = r.feeBase;
+               mk.feeQuote        = r.feeQuote;
+               w.market[r.market] = mk;
+               break;
+            }
+            case EventBit::levelChanged:
+            {
+               const auto r    = unpack<LevelChanged>(e);
+               auto&      rows = w.levels[{r.market, r.side}];
+               std::erase_if(rows, [&](const QLevel& l) { return l.m == r.m && l.x == r.x; });
+               if (r.open && r.remaining != 0)
+               {
+                  // The best price first: the lowest ask, the highest bid
+                  const auto after = [&](const QLevel& l)
+                  {
+                     const auto mine = std::pair{int{r.x}, u32{r.m}}, its = std::pair{l.x, l.m};
+                     return r.side == ask ? mine < its : mine > its;
+                  };
+                  rows.insert(std::find_if(rows.begin(), rows.end(), after),
+                              QLevel{r.m, r.x, r.generation, r.remaining, r.shares, r.acc});
+               }
+               const Gen g{r.remaining, r.shares, r.acc, r.open};
+               gens[{r.market, r.side, r.m, r.x, r.generation}] = g;
+               // What every order of the generation has left and may claim
+               for (auto& [who, p] : w.people)
+                  for (auto& o : p.orders[r.market])
+                     if (o.side == r.side && o.m == r.m && o.x == r.x &&
+                         o.generation == r.generation)
+                        revalue(o, g);
+               break;
+            }
+            case EventBit::balanceChanged:
+            {
+               const auto r    = unpack<BalanceChanged>(e);
+               auto&      rows = w.people[e.readers.at(0)].balances;
+               std::erase_if(rows, [&](const QBalance& b) { return b.token == r.token; });
+               if (r.amount != 0)
+                  rows.insert(std::find_if(rows.begin(), rows.end(),
+                                           [&](const QBalance& b) { return b.token > r.token; }),
+                              QBalance{r.token, r.amount});
+               break;
+            }
+            case EventBit::orderChanged:
+            {
+               const auto r    = unpack<OrderChanged>(e);
+               auto&      rows = w.people[e.readers.at(0)].orders[r.market];
+               const auto at   = std::find_if(rows.begin(), rows.end(),
+                                              [&](const QOrder& o) { return o.id == r.order; });
+               if (!r.open)
+               {
+                  if (at != rows.end())
+                     rows.erase(at);
+                  break;
+               }
+               if (at != rows.end())
+               {
+                  // It was paid: what it has earned is what it was
+                  const u64 earned = at->claimable + at->taken;
+                  at->taken        = r.taken;
+                  at->claimable    = earned - r.taken;
+                  break;
+               }
+               // A new order is of its level's open generation
+               QOrder o{r.order,  r.market, r.side,  r.m, r.x, r.generation,
+                        r.shares, r.acc0,   r.taken, 0,   0,   true};
+               if (const auto g = gens.find({r.market, r.side, r.m, r.x, r.generation});
+                   g != gens.end())
+                  revalue(o, g->second);
+               rows.insert(std::find_if(rows.begin(), rows.end(),
+                                        [&](const QOrder& other) { return other.id > o.id; }),
+                           o);
+               break;
+            }
+            case EventBit::poolShareChanged:
+            {
+               const auto r    = unpack<PoolShareChanged>(e);
+               auto&      rows = w.people[e.readers.at(0)].shares;
+               std::erase_if(rows, [&](const QShare& s) { return s.market == r.market; });
+               if (r.shares != 0)
+                  rows.insert(std::find_if(rows.begin(), rows.end(),
+                                           [&](const QShare& s) { return s.market > r.market; }),
+                              QShare{r.market, r.shares});
+               break;
+            }
+            default:
+               FAIL("an event the standard does not have: " << e.bit);
+         }
+      }
+   };
+
+   /// The page against the chain: every query asked again
+   void compare(Fixture& f, const Mirror& page, std::string_view after)
+   {
+      // (`trades` and `history` are read a block behind)
+      f.t.startBlock();
+      f.t.startBlock();
+      const World now  = look(f);
+      const auto  mine = sections(page.w), fresh = sections(now);
+      INFO("after: " << after);
+      std::set<std::string> labels;
+      for (const auto& [label, rows] : mine)
+         labels.insert(label);
+      for (const auto& [label, rows] : fresh)
+         labels.insert(label);
+      static const std::vector<std::string> nothing;
+      for (const auto& label : labels)
+      {
+         INFO(label);
+         const auto a = mine.find(label), b = fresh.find(label);
+         CHECK((a == mine.end() ? nothing : a->second) == (b == fresh.end() ? nothing : b->second));
+      }
+      // T6: the token service holds for `trade` at least what its books say
+      for (u32 token : {f.base, f.quote})
+      {
+         INFO("token " << token);
+         CHECK(f.holding(token) >= booked(now, token));
+      }
+   }
+
+   /// A walk through every action in every way that changes a query, the
+   /// page compared with the chain after each
+   void replay(Fixture& f)
+   {
+      const auto alice = f.alice, bob = f.bob, carol = f.carol;
+      for (auto a : {alice, bob, carol})
+      {
+         f.fund(a, f.base, 10'000'000'000'000);
+         f.fund(a, f.quote, 10'000'000'000'000);
+      }
+      // What the page starts from: a market, a level partly taken, trades
+      REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+      const u64 first = f.as(carol).place(1, ask, 801, -3, 300'000).returnVal();
+      REQUIRE(f.as(bob).take(1, buy, 100'000, std::nullopt, false).succeeded());
+      REQUIRE(f.as(bob).take(1, buy, 700'000, std::nullopt, false).succeeded());
+      (void)f.events();
+      f.t.startBlock();
+      f.t.startBlock();
+
+      Mirror page;
+      page.w = look(f);
+      {
+         const auto s = sections(page.w);
+         REQUIRE(s.count("markets"));
+         REQUIRE(s.count("levels(market 1, side 1)"));
+         REQUIRE(s.at("trades(market 1)").size() == 2);
+         REQUIRE(s.count("carol orders(market 1)"));
+         REQUIRE(s.count("alice poolShares"));
+         REQUIRE(s.count("bob history(market 0)"));
+         REQUIRE(page.w.people[carol.value].orders[1].at(0).claimable != 0);
+      }
+
+      std::size_t events = 0;
+      const auto  step   = [&](const char* what, auto&& act)
+      {
+         INFO(what);
+         act();
+         const auto seen = f.events();
+         REQUIRE(!seen.empty());
+         for (const auto& e : seen)
+         {
+            (void)describe(e);
+            page.apply(e);
+         }
+         events += seen.size();
+         compare(f, page, what);
+      };
+
+      u64 order = 0;
+      step("a claim that keeps the order", [&] { REQUIRE(f.as(carol).claim(first).succeeded()); });
+      step("a bid", [&] { order = f.as(bob).place(1, bid, 799, -3, 1'000'000).returnVal(); });
+      const u64 bobsBid = order;
+      step("join", [&] { REQUIRE(f.as(alice).join(1, 500'000'000).succeeded()); });
+      step("leave", [&] { REQUIRE(f.as(alice).leave(1, 200'000'000).succeeded()); });
+      step("a second maker at a level",
+           [&] { REQUIRE(f.as(alice).place(1, ask, 801, -3, 50'000).succeeded()); });
+      step("a sell through the pool into the bid, the rest resting",
+           [&]
+           {
+              const auto out =
+                  f.as(carol).take(1, sell, 5'000'000, Price{799, -3}, true).returnVal();
+              REQUIRE(out.order != 0);
+              REQUIRE(out.base > 10'012);
+              order = out.order;
+           });
+      const u64 carolsRest = order;
+      step("a claim of a generation closed with dust",
+           [&] { REQUIRE(f.as(bob).claim(bobsBid).succeeded()); });
+      step("a buy from the level alone",
+           [&]
+           {
+              const auto out = f.as(bob).take(1, buy, 300'000, std::nullopt, false).returnVal();
+              REQUIRE(out.base == 300'000);
+           });
+      step("a cancel of an order partly taken, the last of its level",
+           [&] { REQUIRE(f.as(carol).cancel(carolsRest).succeeded()); });
+      step("an order at the level that was emptied",
+           [&] { REQUIRE(f.as(carol).place(1, ask, 799, -3, 20'000).succeeded()); });
+      step("a second market, the same pair the other way round",
+           [&]
+           {
+              REQUIRE(f.as(alice).create(f.quote, f.base, 4'000'000'000, 1'000'000'000).returnVal() ==
+                      2);
+           });
+      step("a bid at a price below one",
+           [&] { order = f.as(bob).place(2, bid, 1000, -12, 500'000).returnVal(); });
+      const u64 lowBid = order;
+      step("a sell that takes all of the bid",
+           [&]
+           {
+              const auto out =
+                  f.as(carol).take(2, sell, 100'000'000, Price{1000, -12}, false).returnVal();
+              REQUIRE(out.order == 0);
+           });
+      step("a claim of a generation closed with nothing left",
+           [&] { REQUIRE(f.as(bob).claim(lowBid).succeeded()); });
+      step("withdraw", [&] { REQUIRE(f.as(bob).withdraw(f.base, 1'000'000).succeeded()); });
+      step("deposit", [&] { f.fund(carol, f.quote, 5'000); });
+      step("a buy that brings the pool to its bound",
+           [&]
+           {
+              REQUIRE(f.as(bob).take(2, buy, 1'000'000'000, Price{1001, -12}, false).succeeded());
+           });
+      step("an ask at the bound",
+           [&] { order = f.as(carol).place(2, ask, 1001, -12, 10'000'000).returnVal(); });
+      const u64 nearlyTaken = order;
+      step("a buy of all but 100 of it",
+           [&]
+           {
+              const auto out = f.as(bob).take(2, buy, 9'999'900, std::nullopt, false).returnVal();
+              REQUIRE(out.base == 9'999'900);
+           });
+      step("a place that closes the nearly empty generation first",
+           [&] { REQUIRE(f.as(alice).place(2, ask, 1001, -12, 1'000'000).succeeded()); });
+      step("a claim of a generation closed with something left",
+           [&] { REQUIRE(f.as(carol).claim(nearlyTaken).succeeded()); });
+      step("a buy whose remainder rests",
+           [&]
+           {
+              const auto out =
+                  f.as(bob).take(2, buy, 50'000'000, Price{1001, -12}, true).returnVal();
+              REQUIRE(out.base == 1'000'000);
+              REQUIRE(out.order != 0);
+              order = out.order;
+           });
+      step("a cancel of an order nobody took from",
+           [&] { REQUIRE(f.as(bob).cancel(order).succeeded()); });
+      step("a take that only rests",
+           [&]
+           {
+              const auto out = f.as(carol).take(1, sell, 50'000, Price{1023, 0}, true).returnVal();
+              REQUIRE(out.base == 0);
+              REQUIRE(out.order != 0);
+           });
+      step("a third market, at a price far from one",
+           [&]
+           {
+              REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000, 2'000'000'000'000).returnVal() ==
+                      3);
+           });
+      step("a bid that cannot buy one atom",
+           [&] { order = f.as(bob).place(3, bid, 512, 11, 10'000).returnVal(); });
+      step("a sell that passes it over",
+           [&]
+           {
+              const auto out = f.as(carol).take(3, sell, 1'000, std::nullopt, false).returnVal();
+              REQUIRE(out.base == 1'000);
+           });
+      step("a claim of an order passed over",
+           [&] { REQUIRE(f.as(bob).claim(order).succeeded()); });
+      step("a cancel in a level others are in",
+           [&] { REQUIRE(f.as(carol).cancel(first).succeeded()); });
+      step("leave, all but the least", [&] { REQUIRE(f.as(alice).leave(3, 1).succeeded()); });
+
+      // The same answers, however small the pages they are read in
+      f.t.startBlock();
+      CHECK(sections(look(f, 3)) == sections(look(f)));
+      std::printf("replay: %zu events applied\n", events);
    }
 }  // namespace
 
@@ -206,50 +1087,482 @@ TEST_CASE("chain: the call that opens the rows is the SDK's", "[wire]")
    }
 }
 
-TEST_CASE("chain: first walk", "[chain0]")
+TEST_CASE("chain: the pinned numbers and the events they send", "[chain][pinned]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob, carol = f.carol;
+   const u32  B = f.base, Q = f.quote;
+   const auto take_ = TradeNs::Kind::take;
+
+   // What each has in the service
+   u64 aliceB = 2'000'000'000, aliceQ = 200'000'000'000;
+   u64 bobB = 1'000'000'000, bobQ = 1'000'000'000'000;
+   u64 carolB = 1'000'000'000, carolQ = 1'000'000'000;
+   f.fund(alice, B, aliceB);
+   CHECK(f.told() == these({line(BalanceChanged{alice, B, aliceB}),
+                            line(Activity{alice, 0, TradeNs::Kind::deposit, B, aliceB, 0, 0, 0, 0})}));
+   f.fund(alice, Q, aliceQ);
+   f.fund(bob, B, bobB);
+   f.fund(bob, Q, bobQ);
+   f.fund(carol, B, carolB);
+   f.fund(carol, Q, carolQ);
+   CHECK(f.holding(B) == aliceB + bobB + carolB);
+   (void)f.events();
+
+   // The pool
+   u64 X = 1'000'000'000, Y = 100'000'000'000, FX = 0, FY = 0;
+   const u64 T = X;
+   CHECK(f.as(alice).create(B, Q, X, Y).returnVal() == 1);
+   aliceB -= X;
+   aliceQ -= Y;
+   CHECK(f.told() ==
+         these({line(MarketCreated{1, B, Q}), line(PoolChanged{1, X, Y, T, 0, 0}),
+                line(BalanceChanged{alice, B, aliceB}), line(BalanceChanged{alice, Q, aliceQ}),
+                line(PoolShareChanged{alice, 1, T}),
+                line(Activity{alice, 1, TradeNs::Kind::create, 0, 0, X, Y, 0, 0})}));
+
+   // A buy bounded by 801 * 2^-3 = 100.125
+   auto out = f.as(bob).take(1, buy, 5'000'000, Price{801, -3}, false).returnVal();
+   CHECK((out.base == 624'414 && out.quote == 62'480'414 && out.fee == 62'481 && out.order == 0));
+   X -= 624'414;
+   Y += 62'480'414;
+   FY += 62'481;
+   CHECK(X == 999'375'586);
+   CHECK(Y == 100'062'480'414);
+   bobB += 624'414;
+   bobQ -= 62'480'414 + 62'481;
+   CHECK(f.told() ==
+         these({line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}),
+                line(Traded{1, buy, 624'414, 62'480'414, 62'481, 624'414, 1}),
+                line(Activity{bob, 1, take_, 0, 0, 624'414, 62'480'414, 62'481, 0})}));
+
+   // An ask level at that price, and a buy of 200,000 from it
+   CHECK(f.as(carol).place(1, ask, 801, -3, 300'000).returnVal() == 1);
+   carolB -= 300'000;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, ask, 801, -3, 0, 300'000, 300'000, 0, true}),
+                line(OrderChanged{carol, 1, 1, ask, 801, -3, 0, 300'000, 0, 0, true}),
+                line(BalanceChanged{carol, B, carolB}),
+                line(Activity{carol, 1, TradeNs::Kind::place, 0, 0, 300'000, 0, 0, 1})}));
+
+   out = f.as(bob).take(1, buy, 200'000, std::nullopt, false).returnVal();
+   CHECK((out.base == 200'000 && out.quote == 20'025'000 && out.fee == 20'025 && out.order == 0));
+   const u128 acc = (u128{20'025'000} << 64) / 300'000;
+   CHECK(dec(acc) == "1231320166920112570368");
+   FY += 20'025;
+   bobB += 200'000;
+   bobQ -= 20'025'000 + 20'025;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, ask, 801, -3, 0, 100'000, 300'000, acc, true}),
+                line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}),
+                line(Traded{1, buy, 200'000, 20'025'000, 20'025, 0, 1}),
+                line(Activity{bob, 1, take_, 0, 0, 200'000, 20'025'000, 20'025, 0})}));
+
+   // An order of 50,000 joining afterwards gets 150,000 shares
+   CHECK(f.as(alice).place(1, ask, 801, -3, 50'000).returnVal() == 2);
+   aliceB -= 50'000;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, ask, 801, -3, 0, 150'000, 450'000, acc, true}),
+                line(OrderChanged{alice, 2, 1, ask, 801, -3, 0, 150'000, acc, 0, true}),
+                line(BalanceChanged{alice, B, aliceB}),
+                line(Activity{alice, 1, TradeNs::Kind::place, 0, 0, 50'000, 0, 0, 2})}));
+
+   // The first maker has earned 20,025,000; the claim pays it and keeps the
+   // order, and a second claim has nothing to do
+   CHECK(f.as(carol).claim(1).succeeded());
+   carolQ += 20'025'000;
+   CHECK(f.told() ==
+         these({line(BalanceChanged{carol, Q, carolQ}),
+                line(OrderChanged{carol, 1, 1, ask, 801, -3, 0, 300'000, 0, 20'025'000, true}),
+                line(Activity{carol, 1, TradeNs::Kind::claim, 0, 0, 0, 20'025'000, 0, 1})}));
+   CHECK(refused(f.as(carol).claim(1), "nothing done"));
+   CHECK(f.told().empty());
+
+   // A bid level at 799 * 2^-3 = 99.875 with 1,000,000: the pool is first
+   // sold down to that price, so that a sell meets the level
+   out = f.as(bob).take(1, sell, 100'000'000, Price{799, -3}, false).returnVal();
+   CHECK((out.base != 0 && out.order == 0));
+   X += out.base;
+   Y -= out.quote;
+   FX += out.fee;
+   bobB -= out.base + out.fee;
+   bobQ += out.quote;
+   CHECK(f.told() ==
+         these({line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}),
+                line(Traded{1, sell, out.base, out.quote, out.fee, out.base, 1}),
+                line(Activity{bob, 1, take_, 0, 0, out.base, out.quote, out.fee, 0})}));
+
+   CHECK(f.as(carol).place(1, bid, 799, -3, 1'000'000).returnVal() == 3);
+   carolQ -= 1'000'000;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, bid, 799, -3, 0, 1'000'000, 1'000'000, 0, true}),
+                line(OrderChanged{carol, 3, 1, bid, 799, -3, 0, 1'000'000, 0, 0, true}),
+                line(BalanceChanged{carol, Q, carolQ}),
+                line(Activity{carol, 1, TradeNs::Kind::place, 0, 0, 0, 1'000'000, 0, 3})}));
+
+   // A sell of 5,000 into it receives 499,375
+   out = f.as(bob).take(1, sell, 5'000, std::nullopt, false).returnVal();
+   CHECK((out.base == 5'000 && out.quote == 499'375 && out.fee == 5 && out.order == 0));
+   u128 bidAcc = (u128{5'000} << 64) / 1'000'000;
+   FX += 5;
+   bobB -= 5'005;
+   bobQ += 499'375;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, bid, 799, -3, 0, 500'625, 1'000'000, bidAcc, true}),
+                line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}), line(Traded{1, sell, 5'000, 499'375, 5, 0, 1}),
+                line(Activity{bob, 1, take_, 0, 0, 5'000, 499'375, 5, 0})}));
+
+   // The level could buy at most 10,012: 5,012 more, which leaves it 52,
+   // too little for one atom, and closes it
+   out = f.as(bob).take(1, sell, 20'000, Price{799, -3}, false).returnVal();
+   CHECK((out.base == 5'012 && out.quote == 500'573 && out.fee == 6 && out.order == 0));
+   bidAcc += (u128{5'012} << 64) / 1'000'000;
+   FX += 6;
+   bobB -= 5'018;
+   bobQ += 500'573;
+   CHECK(f.told() ==
+         these({line(LevelChanged{1, bid, 799, -3, 0, 52, 1'000'000, bidAcc, false}),
+                line(PoolChanged{1, X, Y, T, FX, FY}), line(BalanceChanged{bob, B, bobB}),
+                line(BalanceChanged{bob, Q, bobQ}), line(Traded{1, sell, 5'012, 500'573, 6, 0, 1}),
+                line(Activity{bob, 1, take_, 0, 0, 5'012, 500'573, 6, 0})}));
+
+   // Its maker claims what it bought (each fill rounded down: 10,011) and
+   // the 52 the level could not spend; the order is gone
+   const u64 bought = static_cast<u64>((u128{1'000'000} * bidAcc) >> 64);
+   CHECK(bought == 10'011);
+   CHECK(f.as(carol).claim(3).succeeded());
+   carolB += bought;
+   carolQ += 52;
+   CHECK(f.told() ==
+         these({line(BalanceChanged{carol, B, carolB}), line(BalanceChanged{carol, Q, carolQ}),
+                line(OrderChanged{carol, 3, 1, bid, 799, -3, 0, 1'000'000, 0, bought, false}),
+                line(Activity{carol, 1, TradeNs::Kind::claim, 0, 0, bought, 52, 0, 3})}));
+   CHECK(refused(f.as(carol).claim(3), "no order"));
+
+   // The queries say the same
+   f.t.startBlock();
+   f.t.startBlock();
+   const World w = look(f);
+   CHECK(w.market.at(1).text() == QMarket{1, B, Q, X, Y, T, FX, FY}.text());
+   CHECK(w.levels.at({1, bid}).empty());
+   REQUIRE(w.levels.at({1, ask}).size() == 1);
+   CHECK(w.levels.at({1, ask})[0].text() == QLevel{801, -3, 0, 150'000, 450'000, acc}.text());
+   CHECK(w.trades.at(1).size() == 5);
+   CHECK(w.trades.at(1).back().text() ==
+         QTrade{1, buy, 624'414, 62'480'414, 62'481, 624'414, 1}.text());
+   CHECK(w.trades.at(1).front().text() == QTrade{1, sell, 5'012, 500'573, 6, 0, 1}.text());
+   const auto& orders = w.people.at(carol.value).orders.at(1);
+   REQUIRE(orders.size() == 1);
+   CHECK(orders[0].text() ==
+         QOrder{1, 1, ask, 801, -3, 0, 300'000, 0, 20'025'000, 100'000, 0, true}.text());
+   CHECK(w.people.at(alice.value).orders.at(1).at(0).text() ==
+         QOrder{2, 1, ask, 801, -3, 0, 150'000, acc, 0, 50'000, 0, true}.text());
+   CHECK(w.people.at(bob.value).balances.at(0).text() == QBalance{B, bobB}.text());
+   CHECK(w.people.at(bob.value).balances.at(1).text() == QBalance{Q, bobQ}.text());
+   CHECK(w.people.at(alice.value).shares.at(0).text() == QShare{1, T}.text());
+   // carol in market 1, newest first: claim, place, claim, place
+   const auto& history = w.people.at(carol.value).history.at(1);
+   REQUIRE(history.size() == 4);
+   CHECK(history[0].text() ==
+         QHistory{"carol", 1, TradeNs::Kind::claim, 0, 0, bought, 52, 0, 3}.text());
+   CHECK(history[3].text() ==
+         QHistory{"carol", 1, TradeNs::Kind::place, 0, 0, 300'000, 0, 0, 1}.text());
+   CHECK(w.people.at(carol.value).history.at(0).size() == 2);
+   CHECK(f.holding(B) >= booked(w, B));
+   CHECK(f.holding(Q) >= booked(w, Q));
+}
+
+TEST_CASE("chain: every refusal, in the order of the checks", "[chain][errors]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob, carol = f.carol;
+   const u32  B = f.base, Q = f.quote;
+   const u32  nowhere = 999'999;  // a token there is not
+   const Price bad{0, 0};
+
+   // Nothing exists yet: no market and no order come before everything else
+   CHECK(refused(f.as(bob).join(9, 0), "no market"));
+   CHECK(refused(f.as(bob).leave(9, 0), "no market"));
+   CHECK(refused(f.as(bob).place(9, 7, 0, 0, 0), "no market"));
+   CHECK(refused(f.as(bob).take(9, 7, 0, bad, false), "no market"));
+   CHECK(refused(f.as(bob).cancel(9), "no order"));
+   CHECK(refused(f.as(bob).claim(9), "no order"));
+
+   // deposit, withdraw
+   CHECK(refused(f.as(bob).deposit(B, 0), "zero amount"));
+   CHECK(refused(f.as(bob).withdraw(B, 0), "zero amount"));
+   CHECK(refused(f.as(bob).withdraw(B, 1), "insufficient balance"));
+   CHECK(refused(f.as(bob).withdraw(nowhere, 1), "insufficient balance"));
+
+   // create: same token, pool too small, insufficient balance (base, quote)
+   CHECK(refused(f.as(bob).create(B, B, 0, 0), "same token"));
+   CHECK(refused(f.as(bob).create(B, Q, 999'999, 1'000'000), "pool too small"));
+   CHECK(refused(f.as(bob).create(B, Q, 1'000'000, 999'999), "pool too small"));
+   CHECK(refused(f.as(bob).create(B, Q, 1'000'000, 1'000'000), "insufficient balance"));
+   CHECK(refused(f.as(bob).create(nowhere, Q, 1'000'000, 1'000'000), "insufficient balance"));
+   f.fund(bob, B, 3'000'000'000);
+   CHECK(refused(f.as(bob).create(B, Q, 1'000'000, 1'000'000), "insufficient balance"));
+   CHECK(refused(f.as(bob).create(B, nowhere, 1'000'000, 1'000'000), "insufficient balance"));
+
+   // A market whose pool stands exactly at 800 * 2^-3 = 100
+   f.fund(alice, B, 2'000'000'000);
+   f.fund(alice, Q, 200'000'000'000);
+   REQUIRE(f.as(alice).create(B, Q, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+   (void)f.events();
+   f.t.startBlock();
+   const auto before = sections(look(f));
+
+   // join, leave
+   CHECK(refused(f.as(bob).join(1, 0), "zero amount"));
+   CHECK(refused(f.as(carol).join(1, 1), "insufficient balance"));
+   // (bob has the base for it and not the quote)
+   CHECK(refused(f.as(bob).join(1, 1'000'000'000), "insufficient balance"));
+   CHECK(refused(f.as(alice).leave(1, 0), "insufficient shares"));
+   CHECK(refused(f.as(bob).leave(1, 1), "insufficient shares"));
+   CHECK(refused(f.as(alice).leave(1, 1'000'000'001), "insufficient shares"));
+   CHECK(refused(f.as(alice).leave(1, 1'000'000'000), "pool too small"));
+   CHECK(refused(f.as(alice).leave(1, 999'000'001), "pool too small"));
+
+   // place: bad side, bad price, order too small, insufficient balance,
+   // would cross
+   CHECK(refused(f.as(bob).place(1, 2, 0, 0, 0), "bad side"));
+   CHECK(refused(f.as(bob).place(1, bid, 511, 0, 0), "bad price"));
+   CHECK(refused(f.as(bob).place(1, bid, 1024, 0, 0), "bad price"));
+   CHECK(refused(f.as(bob).place(1, ask, 512, 65, 0), "bad price"));
+   CHECK(refused(f.as(bob).place(1, ask, 512, -65, 0), "bad price"));
+   CHECK(refused(f.as(bob).place(1, ask, 801, -3, 9'999), "order too small"));
+   CHECK(refused(f.as(carol).place(1, ask, 799, -3, 10'000), "insufficient balance"));
+   CHECK(refused(f.as(bob).place(1, bid, 799, -3, 10'000), "insufficient balance"));
+   // (against the pool: an ask below its price, a bid above it)
+   CHECK(refused(f.as(bob).place(1, ask, 799, -3, 10'000), "would cross"));
+   CHECK(refused(f.as(alice).place(1, bid, 801, -3, 10'000), "would cross"));
+
+   // take: bad side, zero amount, bad price, insufficient balance, nothing
+   // done
+   CHECK(refused(f.as(bob).take(1, 2, 0, bad, false), "bad side"));
+   CHECK(refused(f.as(bob).take(1, buy, 0, bad, false), "zero amount"));
+   CHECK(refused(f.as(bob).take(1, buy, 1, bad, false), "bad price"));
+   CHECK(refused(f.as(bob).take(1, sell, 1, Price{1023, 65}, true), "bad price"));
+   CHECK(refused(f.as(carol).take(1, sell, 1'000, std::nullopt, false), "insufficient balance"));
+   CHECK(refused(f.as(bob).take(1, buy, 1'000, std::nullopt, false), "insufficient balance"));
+   // (the limit stops it before the first leg; and a remainder too small
+   // to rest is not placed)
+   CHECK(refused(f.as(alice).take(1, buy, 1'000, Price{799, -3}, false), "nothing done"));
+   CHECK(refused(f.as(alice).take(1, buy, 10, Price{799, -3}, true), "nothing done"));
+   CHECK(refused(f.as(alice).take(1, sell, 1'000, Price{801, -3}, false), "nothing done"));
+
+   // Not one of them changed anything or told anybody anything
+   CHECK(f.told().empty());
+   f.t.startBlock();
+   CHECK(sections(look(f)) == before);
+
+   // The book: at the pool's own price a bid and an ask both rest, and the
+   // second of them would cross the first
+   const u64 theBid = f.as(alice).place(1, bid, 800, -3, 10'000).returnVal();
+   CHECK(refused(f.as(bob).place(1, ask, 800, -3, 10'000), "would cross"));
+   CHECK(refused(f.as(bob).place(1, ask, 799, -3, 10'000), "would cross"));
+   CHECK(f.as(alice).cancel(theBid).succeeded());
+   const u64 theAsk = f.as(bob).place(1, ask, 800, -3, 10'000).returnVal();
+   CHECK(refused(f.as(alice).place(1, bid, 800, -3, 10'000), "would cross"));
+
+   // cancel, claim: no order, not owner, nothing done
+   CHECK(refused(f.as(alice).cancel(theBid), "no order"));
+   CHECK(refused(f.as(alice).cancel(theAsk), "not owner"));
+   CHECK(refused(f.as(alice).claim(theAsk), "not owner"));
+   CHECK(refused(f.as(bob).claim(theAsk), "nothing done"));
+
+   // overflow: an ask at the highest price there is, behind a pool that
+   // gives out; the quote of five atoms of it does not fit
+   f.fund(bob, Q, 10'000'000'000);
+   REQUIRE(f.as(alice).create(B, Q, 2'000'000, 2'000'000).returnVal() == 2);
+   CHECK(f.as(alice).place(2, ask, 1023, 64, 10'000).succeeded());
+   CHECK(refused(f.as(bob).take(2, buy, 1'000'005, std::nullopt, false), "overflow"));
+   // (up to the pool's end it trades)
+   const auto out = f.as(bob).take(2, buy, 1'000'005, Price{1023, 0}, false).returnVal();
+   CHECK((out.base == 1'000'000 && out.quote == 2'000'000 && out.fee == 2'000));
+}
+
+TEST_CASE("chain: deposits and withdrawals, and the token service", "[chain][tokens]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob;
+   const u32  B     = f.base;
+   const u64  start = f.outside(bob, B);
+
+   // Nothing set aside: the token service refuses, in its own words
+   CHECK(!f.as(bob).deposit(B, 100).succeeded());
+   CHECK(f.holding(B) == 0);
+
+   // 150 set aside, 100 deposited: exactly 100 is pulled
+   f.setAside(bob, B, 150);
+   CHECK(f.outside(bob, B) == start - 150);
+   CHECK(f.as(bob).deposit(B, 100).succeeded());
+   CHECK(f.told() == these({line(BalanceChanged{bob, B, 100}),
+                            line(Activity{bob, 0, TradeNs::Kind::deposit, B, 100, 0, 0, 0, 0})}));
+   CHECK(f.aside(bob, B) == 50);
+   CHECK(f.holding(B) == 100);
+   // Nobody else's deposit reaches what bob set aside, and bob's own not
+   // more than is there
+   CHECK(!f.as(alice).deposit(B, 50).succeeded());
+   CHECK(!f.as(bob).deposit(B, 51).succeeded());
+   CHECK(f.aside(bob, B) == 50);
+   CHECK(f.holding(B) == 100);
+   // What was not deposited is still bob's: it takes it back
+   CHECK(f.t.from(bob)
+             .to<Tokens>()
+             .transfer(B, f.asideOf(bob), TokensAddress::own(bob), Quantity{u64{50}}, Memo{""},
+                       std::vector<std::uint8_t>{}, std::uint8_t{0}, std::uint8_t{0})
+             .succeeded());
+   CHECK(f.outside(bob, B) == start - 100);
+
+   // A withdrawal lands in the account's own balance
+   CHECK(refused(f.as(bob).withdraw(B, 101), "insufficient balance"));
+   CHECK(refused(f.as(alice).withdraw(B, 1), "insufficient balance"));
+   CHECK(f.as(bob).withdraw(B, 40).succeeded());
+   CHECK(f.told() == these({line(BalanceChanged{bob, B, 60}),
+                            line(Activity{bob, 0, TradeNs::Kind::withdraw, B, 40, 0, 0, 0, 0})}));
+   CHECK(f.outside(bob, B) == start - 60);
+   CHECK(f.holding(B) == 60);
+   // ... and the last of it leaves no balance behind
+   CHECK(f.as(bob).withdraw(B, 60).succeeded());
+   CHECK(f.told() == these({line(BalanceChanged{bob, B, 0}),
+                            line(Activity{bob, 0, TradeNs::Kind::withdraw, B, 60, 0, 0, 0, 0})}));
+   CHECK(f.holding(B) == 0);
+   f.t.startBlock();
+   const World w = look(f);
+   CHECK(w.people.at(bob.value).balances.empty());
+   // newest first
+   const auto& history = w.people.at(bob.value).history.at(0);
+   REQUIRE(history.size() == 3);
+   CHECK(history[0].text() == QHistory{"bob", 0, TradeNs::Kind::withdraw, B, 60, 0, 0, 0, 0}.text());
+   CHECK(history[2].text() == QHistory{"bob", 0, TradeNs::Kind::deposit, B, 100, 0, 0, 0, 0}.text());
+}
+
+TEST_CASE("chain: what is refused for who asks", "[chain][senders]")
+{
+   Fixture    f;
+   const auto alice = f.alice, bob = f.bob;
+   f.fund(alice, f.base, 2'000'000'000);
+   f.fund(alice, f.quote, 200'000'000'000);
+   f.fund(bob, f.quote, 1'000'000);
+   REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+   const u64 order = f.as(bob).place(1, bid, 799, -3, 500'000).returnVal();
+
+   // An order is its owner's
+   CHECK(refused(f.as(alice).cancel(order), "not owner"));
+   CHECK(refused(f.as(alice).claim(order), "not owner"));
+
+   // The personal half of the queries is for the one who is signed in
+   f.t.startBlock();
+   f.t.startBlock();
+   for (std::string_view inner :
+        {"balances { edges { node { token amount } } }",
+         "orders(market: 1) { edges { node { id remaining } } }",
+         "poolShares { edges { node { market shares } } }",
+         "history(market: 1) { edges { node { kind order } } }"})
+   {
+      const auto text = std::format("{{ me(user: \"bob\") {{ {} }} }}", inner);
+      INFO(text);
+      const auto mine = f.queryAs(bob, text);
+      CHECK(!contains(mine, "errors"));
+      CHECK(contains(mine, "\"edges\""));
+      for (const auto& reply : {f.queryAs(alice, text), f.query(text)})
+      {
+         INFO(reply);
+         CHECK(contains(reply, "permission denied"));
+         CHECK(!contains(reply, "\"edges\""));
+      }
+   }
+   // The public half does not look at who asks
+   const std::string_view everybody =
+       "{ public { levels(market: 1, side: 0) { edges { node { m x remaining } } } } }";
+   CHECK(f.query(everybody) == f.queryAs(alice, everybody));
+   CHECK(contains(f.query(everybody), "500000"));
+
+   // The index service takes no action from anybody: only the node's
+   // index requests reach it
+   const Action act{.sender  = alice,
+                    .service = Trade::indexService,
+                    .method  = MethodNumber{"index"},
+                    .rawData = {}};
+   const auto trace = f.t.pushTransaction(f.t.makeTransaction({act}));
+   REQUIRE(trace.error);
+   CHECK(contains(*trace.error, "trade+2 takes no actions"));
+}
+
+TEST_CASE("chain: a page is at most 100 rows, and pages follow one another", "[chain][pages]")
+{
+   Fixture    f;
+   const auto alice = f.alice;
+   f.fund(alice, f.base, 2'000'000'000);
+   f.fund(alice, f.quote, 200'000'000'000);
+   REQUIRE(f.as(alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal() == 1);
+   // 103 asks at 103 prices above the pool's
+   for (u32 i = 0; i < 103; ++i)
+      REQUIRE(f.as(alice).place(1, ask, static_cast<std::uint16_t>(801 + i), -3, 10'000).succeeded());
+   f.t.startBlock();
+   f.t.startBlock();
+
+   const auto levels = list<QLevel>(f, {}, "levels", "market: 1, side: 1");
+   REQUIRE(levels.size() == 103);
+   for (u32 i = 0; i < 103; ++i)
+      CHECK(levels[i].m == 801 + i);  // the best price first
+   const auto orders = list<QOrder>(f, alice, "orders", "market: 1");
+   REQUIRE(orders.size() == 103);
+   for (u32 i = 0; i < 103; ++i)
+      CHECK(orders[i].id == i + 1);  // the oldest first
+   const auto history = list<QHistory>(f, alice, "history", "market: 1");
+   REQUIRE(history.size() == 104);
+   CHECK(history.front().order == 103);  // the newest first
+   CHECK(history.back().kind == TradeNs::Kind::create);
+
+   const auto count = [&](std::string_view args) -> std::pair<std::size_t, bool>
+   {
+      const Json doc = answer(f.query(std::format(
+          "{{ public {{ levels(market: 1, side: 1{}) {{ edges {{ cursor }} pageInfo {{ hasNextPage }} }} }} }}",
+          args)));
+      const Json& conn = member(member(member(doc, "data"), "public"), "levels");
+      return {member(conn, "edges").as_array()->size(), flag(member(conn, "pageInfo"), "hasNextPage")};
+   };
+   CHECK(count("") == std::pair{std::size_t{100}, true});
+   CHECK(count(", first: 1000") == std::pair{std::size_t{100}, true});
+   CHECK(count(", first: 103") == std::pair{std::size_t{100}, true});
+   CHECK(count(", first: 0") == std::pair{std::size_t{0}, true});
+   CHECK(count(", first: 5") == std::pair{std::size_t{5}, true});
+   // What is not a page is an error
+   for (std::string_view args : {", first: -1", ", after: \"zz\"", ", after: \"00\""})
+   {
+      const auto reply = f.query(std::format(
+          "{{ public {{ levels(market: 1, side: 1{}) {{ edges {{ cursor }} }} }} }}", args));
+      INFO(reply);
+      CHECK(contains(reply, "errors"));
+   }
+   // A side there is not has no levels
+   CHECK(list<QLevel>(f, {}, "levels", "market: 1, side: 2").empty());
+   CHECK(list<QLevel>(f, {}, "levels", "market: 7, side: 1").empty());
+   CHECK(contains(f.query("{ public { market(id: 7) { id } } }"), "null"));
+
+   // Pages of seven say the same as pages of a hundred
+   CHECK(sections(look(f, 7)) == sections(look(f)));
+}
+
+TEST_CASE("chain: a page follows every query by the events alone", "[chain][replay]")
 {
    Fixture f;
-   f.fund(f.alice, f.base, 2'000'000'000);
-   f.fund(f.alice, f.quote, 200'000'000'000);
-   f.fund(f.bob, f.quote, 1'000'000'000'000);
-   f.fund(f.carol, f.base, 1'000'000'000);
-   CHECK(f.holding(f.base) == 3'000'000'000);
+   replay(f);
+}
 
-   auto m = f.as(f.alice).create(f.base, f.quote, 1'000'000'000, 100'000'000'000).returnVal();
-   CHECK(m == 1);
-   auto out = f.as(f.bob).take(m, buy, 5'000'000, Price{801, -3}, false).returnVal();
-   CHECK((out.base == 624'414 && out.quote == 62'480'414 && out.fee == 62'481 && out.order == 0));
-   auto first = f.as(f.carol).place(m, ask, 801, -3, 300'000).returnVal();
-   CHECK(first == 1);
-   out = f.as(f.bob).take(m, buy, 200'000, std::nullopt, false).returnVal();
-   CHECK((out.base == 200'000 && out.quote == 20'025'000 && out.fee == 20'025));
-   CHECK(f.as(f.carol).claim(first).succeeded());
-   CHECK(f.as(f.carol).claim(first).failed("nothing done"));
-   CHECK(f.as(f.bob).withdraw(f.base, 824'414).succeeded());
-   CHECK(f.outside(f.bob, f.base) == (u64{1} << 59) + 824'414);
-
-   for (const auto& e : f.events())
-      std::printf("event %u %s %s\n", e.bit,
-                  e.everyone ? "everyone" : AccountNumber{e.readers.at(0)}.str().c_str(),
-                  hex(e.data).c_str());
-   f.t.startBlock();
-   for (auto text : {
-            "{ public { market(id: 1) { id base quote poolBase poolQuote shares feeBase feeQuote } } }",
-            "{ public { markets { edges { node { id poolBase } cursor } pageInfo { hasNextPage } } } }",
-            "{ public { levels(market: 1, side: 1) { edges { node { m x generation remaining shares acc } cursor } } } }",
-            "{ public { trades(market: 1) { edges { node { market side base quote fee poolBase legs } cursor } } } }",
-        })
-      std::printf("%s\n -> %s\n", text, f.query(text).c_str());
-   for (auto text : {
-            "{ me(user: \"carol\") { balances { edges { node { token amount } } } } }",
-            "{ me(user: \"carol\") { orders(market: 1) { edges { node { id market side m x generation shares acc0 taken remaining claimable open } } } } }",
-            "{ me(user: \"carol\") { history(market: 1) { edges { node { account market kind token amount base quote fee order } } } } }",
-            "{ me(user: \"carol\") { history(market: 0) { edges { node { account market kind token amount base quote fee order } } } } }",
-            "{ me(user: \"alice\") { poolShares { edges { node { market shares } } } } }",
-        })
-      std::printf("%s\n -> %s\n", text, f.queryAs(f.carol, text).c_str());
-   std::printf("alice: %s\n",
-               f.queryAs(f.alice, "{ me(user: \"alice\") { poolShares { edges { node { market shares } } } } }").c_str());
-   std::printf("nobody: %s\n",
-               f.query("{ me(user: \"alice\") { poolShares { edges { node { market shares } } } } }").c_str());
+TEST_CASE("chain: the same, the index rows read by the rule in db", "[chain][designed]")
+{
+   if (!present(dbWithTheRule))
+   {
+      WARN(dbWithTheRule << " is not here: not run");
+      return;
+   }
+   Fixture f{true};
+   replay(f);
 }
