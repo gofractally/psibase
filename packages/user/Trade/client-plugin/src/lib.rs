@@ -189,6 +189,9 @@ async fn follow() -> Result<()> {
             }
             let service = with(|s| s.state.service);
             let events: Vec<wire::Event> = update.events.iter().filter_map(|body| wire::of_body(body, service)).collect();
+            if events.len() != update.events.len() {
+                not_read(&update.events, service);
+            }
             let delta = with(|s| s.state.apply_message(update.block, &events));
             if !State::is_empty(&delta) {
                 emit().block(delta);
@@ -209,6 +212,21 @@ async fn follow() -> Result<()> {
         }
         if !heard {
             let _ = host::sleep(2_000).await;
+        }
+    }
+}
+
+/// Says, for the developer, each event of this service that is not one of
+/// the standard's eight records: a service that emits another number or
+/// packs another way keeps the page from following it, and this is the
+/// only place that shows.
+fn not_read(bodies: &[Vec<u8>], service: u64) {
+    for body in bodies {
+        if let Some((emitter, index, data)) = event_wire::unpack_body(body) {
+            if emitter == service && wire::decode(index, data).is_none() {
+                let hex: String = data.iter().take(48).map(|b| format!("{b:02x}")).collect();
+                pcp::log(&format!("trade: an event that is not the standard's (Amendment 3 E1/E2, Amendment 6 I1): number {index}, {} bytes of data: {hex}", data.len()));
+            }
         }
     }
 }

@@ -75,7 +75,8 @@ export const useTrade = (plugin: TradePlugin): Trade => {
             setUser(known);
             void load(store.marketId, known);
         });
-        void load(0, known);
+        // (`/?market=N` opens that market; otherwise the first there is.)
+        void load(Number(new URLSearchParams(location.search).get("market")) || 0, known);
         return () => {
             offBlock();
             offReset();

@@ -73,7 +73,8 @@ const TABS = ["Orders", "Funds", "Pool", "History"] as const;
 export const App = ({ plugin, chrome, signIn }: { plugin: TradePlugin; chrome: ReactNode; signIn: () => void }) => {
     const trade = useTrade(plugin);
     useStorePart(trade.store, (d) => d.markets && d.pool);
-    const [tab, setTab] = useState<(typeof TABS)[number]>("Orders");
+    // (`/?funds=back`: the wallet led back here after its question; the deposit ticket is where the person left it.)
+    const [tab, setTab] = useState<(typeof TABS)[number]>(() => (new URLSearchParams(location.search).has("funds") ? "Funds" : "Orders"));
     const [picked, setPicked] = useState<{ m: number; x: number; n: number } | null>(null);
     const onPick = useCallback((m: number, x: number) => setPicked((p) => ({ m, x, n: (p?.n ?? 0) + 1 })), []);
     const { store } = trade;

@@ -159,3 +159,23 @@ field straddle the cut (one too few or one too many of identical rows).
 PROPOSED: `traded` and `activity`, and the Trade and History entry, carry the block and a
 sequence number within it (or one running number per market / per account); then the join is by
 key and exact.
+
+## P15. "The PSSZ packing of a record" (E2): with the record's header
+
+A record that may gain members (the default of the Rust derive and of `PSIO_REFLECT`) is packed
+with the size of its fixed part first; one declared as never changing is packed without. The two
+are different bytes. BUILT TO: the DEFAULT, extensible record, exactly `psio::to_pssz(record)` of
+a struct with the default derive, which is also what an argument list (a tuple of the same
+members) packs to (held by a test). Both builds must emit that form. (The Rust builder's file
+raises the same point as its A8.)
+
+## P16. A visitor on a network with the sign-in gate sees nothing unless `trade`'s host is public
+
+The page shows a visitor the public market and asks nothing personal. On a network whose
+identity gate is on (the test chains are), a request to `trade.<root>` without a session is
+answered "sign-in required" and the visitor is sent to sign in before the page loads at all. For
+the public view to be public, the package must make `trade`'s host public
+(`http.setPublic(true)` from the account `trade`, as Mining and Relay do), AND the query service
+must then refuse `me(user)` to a request with no session or another user's (A11) by itself.
+Neither build's text says so. BUILT TO: the page works either way; with the gate on, "a visitor"
+is whoever has not chosen an account for this app yet and is led to sign in.

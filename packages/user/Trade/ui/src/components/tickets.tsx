@@ -212,14 +212,29 @@ export const OrdersPanel = ({ trade }: { trade: Trade }) => {
     );
 };
 
+const DRAFT = "trade:deposit-draft";
+/** The deposit that was being made when the wallet asked, if the page was just entered from there (`/?funds=back`). */
+const readDraft = (): { token: number; amount: string } | null => {
+    try {
+        if (!new URLSearchParams(location.search).has("funds")) return null;
+        const kept = JSON.parse(sessionStorage.getItem(DRAFT) ?? "null");
+        return kept && typeof kept.token === "number" && typeof kept.amount === "string" ? kept : null;
+    } catch {
+        return null;
+    }
+};
+
 /** Balances at the exchange beside the wallet's, with deposit and withdraw. */
 export const FundsPanel = ({ trade }: { trade: Trade }) => {
     useStorePart(trade.store, (d) => d.funds || d.pool);
     const { store, plugin } = trade;
     const { m } = tokensOf(trade);
     const ids = [...new Set([...(m ? [m.base, m.quote] : []), ...store.balances.keys()])];
-    const [token, setToken] = useState(0);
-    const [amount, setAmount] = useState("");
+    // What was typed is kept across the visit to the wallet (it asks on a page of its own): nothing is lost by leaving.
+    const draft = useRef<{ token: number; amount: string } | null>(readDraft());
+    const [token, setToken] = useState(draft.current?.token ?? 0);
+    const [amount, setAmount] = useState(draft.current?.amount ?? "");
+    const [back, setBack] = useState(!!draft.current);
     const [wallets, setWallets] = useState<Map<number, Wallet>>(new Map());
     const { busy, run, said } = useCommand(trade);
     const chosen = ids.includes(token) ? token : (ids[0] ?? 0);
@@ -245,9 +260,15 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
         if (trade.user) void readWallets();
     }, [trade.user, readWallets]);
 
-    const act = (what: "deposit" | "withdraw") =>
+    const act = (what: "deposit" | "withdraw") => {
+        setBack(false);
+        if (what === "deposit") sessionStorage.setItem(DRAFT, JSON.stringify({ token: chosen, amount }));
+        return send(what);
+    };
+    const send = (what: "deposit" | "withdraw") =>
         run(() => (what === "deposit" ? plugin.call("deposit", { token: chosen, amount: atoms, back: "/?funds=back" }) : plugin.call("withdraw", { token: chosen, amount: atoms })), what === "deposit" ? "Deposited." : "Withdrawn to your wallet.").then((ok) => {
             if (ok) setAmount("");
+            if (ok) sessionStorage.removeItem(DRAFT);
             void readWallets();
         });
     const asks = [...wallets.values()].some((w) => w.state === "ask");
@@ -299,7 +320,9 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
                     </select>
                 </label>
                 <Field id="funds-amount" label="Amount" value={amount} onChange={setAmount} unit={info?.label} />
-                <p className="trade-line">{read && "problem" in read ? read.problem : "Deposit moves tokens from your wallet to trade with. Withdraw sends them back."}</p>
+                <p className="trade-line" id="funds-line">
+                    {read && "problem" in read ? read.problem : back ? "Back from your wallet. Press Deposit to finish." : "Deposit moves tokens from your wallet to trade with. Withdraw sends them back."}
+                </p>
                 <div className="trade-two">
                     <button type="button" id="funds-deposit" className="trade-button" disabled={!atoms || busy} onClick={() => void act("deposit")}>
                         Deposit

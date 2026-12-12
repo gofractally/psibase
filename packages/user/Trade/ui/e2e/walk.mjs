@@ -1,0 +1,263 @@
+// The Trade page against a REAL build of the service, in Chromium with a
+// virtual passkey: sign up, deposit (through the wallet's approval),
+// place an order, take against the pool and against a level, see the
+// order's "left" and "to claim" change BY EVENT when somebody else trades
+// with its level (no reload), claim, cancel, join and leave the pool,
+// withdraw. Screenshots light, dark and at phone width.
+//
+// The chain: walk-chain.sh. Run from a directory that holds
+// node_modules/playwright-core:
+//   PSIBASE_HOST=<host> NODE_EXTRA_CA_CERTS=<ca.pem> PSIBASE=<psibase> CHAIN_DIR=<dir> SHOTS=<dir> node walk.mjs <port>
+import { T, browser, carryOn, check, done, originOf, person, rand, root, shots, step } from "../../../Home/ui/e2e/lib.mjs";
+import { requireCli } from "../../../Tokens/ui/e2e/chain-cli.mjs";
+import { claimWelcome } from "../../../Tokens/ui/e2e/welcome.mjs";
+
+const port = process.argv[2];
+const TRADE = originOf("trade");
+const cli = requireCli(port);
+// (A refused push says why in what the client wrote: that is the step's failure.)
+for (const method of ["push", "pushed"]) {
+    const run = cli[method];
+    cli[method] = (...args) => {
+        try {
+            return run(...args);
+        } catch (e) {
+            throw new Error(`${method} refused: ${String(e.stderr ?? e.message).replace(/\s+/g, " ").slice(-500)}`);
+        }
+    };
+}
+const name = "trd" + rand();
+const MAKER = "mkr" + rand();
+const own = (a) => ({ trustee: a, beneficiary: a, kind: 0, tag: "" });
+const aside = (a) => ({ trustee: a, beneficiary: "trade", kind: 16, tag: "" });
+const tokens = (sender, method, data) => ({ sender, service: "tokens", method, data });
+const transfer = (sender, token, from, to, units) => tokens(sender, "transfer", { token_id: token, from, to, amount: { value: units }, memo: "", data: "", flags: 0, terms: 0 });
+const trade = (sender, method, data) => ({ sender, service: "trade", method, data });
+
+const p = await person({ width: 1200, height: 1000 });
+const { page } = p;
+// (Everything the page's console said, over the whole walk: the steps keep only their own.)
+const heard = [];
+page.on("console", (m) => heard.push(m.text().slice(0, 400)));
+const text = (sel) => page.locator(sel).first().innerText({ timeout: T });
+const visible = (sel) => page.locator(sel).first().isVisible().catch(() => false);
+const frame = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
+const shot = (label) => page.screenshot({ path: `${shots}/${label}.png`, fullPage: true });
+const said = async (scope, pattern, ms = 60000) => {
+    await page.waitForFunction(([s, r]) => [...document.querySelectorAll(`${s} .trade-ok, ${s} .trade-problem, ${s} .trade-need`)].some((el) => new RegExp(r).test(el.textContent)), [scope, pattern.source], { timeout: ms }).catch(async () => {
+        throw new Error(`"${pattern.source}" was not said in ${scope}; it shows: ${(await page.locator(scope).innerText().catch(() => "")).replace(/\s+/g, " ").slice(-300)}`);
+    });
+};
+const orders = () => page.locator("#orders .trade-row:visible").allInnerTexts().then((rows) => rows.map((r) => r.replace(/\n/g, " | ")));
+const here = (token) => page.locator(`#funds .trade-row[data-token="${token}"] [data-here]`).innerText({ timeout: T });
+
+/**
+ * Waits for what an action changed to SHOW. First with no reload: then it came by the service's event. If it does
+ * not, the page is loaded again (the queries answer it) and the step says so: "ONLY AFTER A RELOAD".
+ */
+const events = { by: 0, reload: 0 };
+const shown = async (what, holds, tab = "", ms = 15000) => {
+    const wait = (time) => page.waitForFunction(holds.fn, holds.arg, { timeout: time }).then(() => true, () => false);
+    if (await wait(ms)) {
+        events.by += 1;
+        await frame();
+        return `${what}: by its event`;
+    }
+    await page.goto(`${TRADE}/?market=${MARKET}`);
+    await page.waitForSelector("#ticket", { timeout: T });
+    if (tab) await page.click(tab);
+    if (!(await wait(30000))) throw new Error(`${what}: not shown, also after a reload`);
+    events.reload += 1;
+    await frame();
+    return `${what}: ONLY AFTER A RELOAD (no event changed the page)`;
+};
+const where = (fn, arg) => ({ fn, arg });
+
+let PSI = 0;
+let T2 = 0;
+let MARKET = 0;
+// (1.0 is 512 * 2^-9: the grid around the pool's first price.)
+const X = -9;
+
+await step(p, "the chain: a maker with a token, a pool of it against the network's token, a ladder on each side", async () => {
+    PSI = cli.networkToken();
+    check(PSI > 0, "the chain has no network token");
+    cli.account(MAKER);
+    T2 = Number(cli.pushed([tokens(MAKER, "create", { precision: 4, max_issued: { value: 10 ** 15 } })], "tokens", "create"));
+    check(T2 > 0, "no token was made");
+    cli.push([tokens(MAKER, "mint", { token_id: T2, amount: { value: 10 ** 11 }, memo: "" }), transfer("prod", PSI, own("prod"), own(MAKER), 400_000_000)]);
+    cli.push([transfer(MAKER, T2, own(MAKER), aside(MAKER), 300_000_000), trade(MAKER, "deposit", { token: T2, amount: 300_000_000 }), transfer(MAKER, PSI, own(MAKER), aside(MAKER), 300_000_000), trade(MAKER, "deposit", { token: PSI, amount: 300_000_000 })]);
+    MARKET = Number(cli.pushed([trade(MAKER, "create", { base: T2, quote: PSI, x0: 20_000_000, y0: 20_000_000 })], "trade", "create"));
+    check(MARKET > 0, `the market is ${MARKET}`);
+    cli.push([517, 519, 522].map((m) => trade(MAKER, "place", { market: MARKET, side: 1, m, x: X, amount: 500_000 })));
+    // (Below 1.0 the grid is one exponent down: 0.986 is 1010 * 2^-10.)
+    cli.push([1010, 1006].map((m) => trade(MAKER, "place", { market: MARKET, side: 0, m, x: X - 1, amount: 500_000 })));
+    return `market ${MARKET}: token #${T2} against #${PSI}`;
+});
+
+await step(p, "a visitor sees the market and nothing of an account's", async () => {
+    await page.goto(`${TRADE}/?market=${MARKET}`);
+    await page.waitForFunction((host) => location.host !== host || !!document.querySelector("#pool-price, #sign-in"), `trade.${root}`, { timeout: T });
+    if (new URL(page.url()).host !== `trade.${root}`) return `sent to ${new URL(page.url()).host} (the network asks visitors to sign in)`;
+    await page.waitForSelector("#asks .trade-row", { timeout: T });
+    check((await page.locator("#asks .trade-row:visible").count()) === 3 && (await page.locator("#bids .trade-row:visible").count()) === 2, "the book is not the maker's ladder");
+    check((await page.locator("#ticket").count()) === 0, "a visitor has a ticket");
+    await shot("real-visitor");
+    return `price ${await text("#pool-price")}`;
+});
+
+await step(p, `sign up as ${name} and arrive at the page`, async () => {
+    if (await visible("#sign-in")) await page.click("#sign-in");
+    await carryOn(p, name, async () => new URL(page.url()).host === `trade.${root}` && (await visible("#ticket")));
+    await page.waitForSelector("#asks .trade-row", { timeout: T });
+    return `book: ${await page.locator("#asks .trade-row:visible").count()} asks, ${await page.locator("#bids .trade-row:visible").count()} bids; price ${await text("#pool-price")}`;
+});
+
+await step(p, "the new account takes the network's token into its wallet", async () => {
+    const got = await claimWelcome(page, { root, psi: PSI });
+    cli.fuel(name);
+    cli.push([transfer("prod", PSI, own("prod"), own(name), 9_000_000)]);
+    return got;
+});
+
+await step(p, "deposit: the wallet asks on its own page; approved there, the deposit is finished here and the balance shows it", async () => {
+    await page.goto(`${TRADE}/?market=${MARKET}`);
+    await page.waitForSelector("#tab-funds", { timeout: T });
+    await page.click("#tab-funds");
+    await page.selectOption("#funds-token", String(PSI));
+    await page.fill("#funds-amount", "600");
+    await page.click("#funds-deposit");
+    await page.waitForSelector("#funds .trade-ok, #funds .trade-problem, #funds .trade-need", { timeout: 60000 });
+    let how = "the wallet did not ask";
+    if (await visible("#funds .trade-need")) {
+        const sentence = await text("#funds .trade-need p");
+        await page.click("#funds .trade-need button");
+        await page.waitForURL((u) => u.host === `tokens.${root}`, { timeout: 60000 });
+        await carryOn(p, name, async () => (await visible("#approve")) || new URL(page.url()).host === `trade.${root}`, 90000);
+        if (await visible("#approve")) {
+            await page.waitForFunction(() => !document.querySelector("#approve").disabled, null, { timeout: T });
+            await page.click("#approve");
+        }
+        await page.waitForURL((u) => u.host === `trade.${root}`, { timeout: 60000 });
+        await page.waitForSelector("#funds-deposit:not([disabled])", { timeout: T });
+        check((await page.inputValue("#funds-amount")) === "600", "the amount typed was lost by the visit to the wallet");
+        await page.click("#funds-deposit");
+        how = `the wallet said "${sentence}"; approved there; back, the amount was still in the ticket`;
+    }
+    await said("#funds", /Deposited/);
+    await frame();
+    check((await here(PSI)) === "600", `the balance here reads ${await here(PSI)}`);
+    await shot("real-funds");
+    return `${how}; balance here: ${await here(PSI)}`;
+});
+
+await step(p, "place: a buy order at 0.99 is in the book and in the account's orders", async () => {
+    await page.click("#tab-orders");
+    await page.click("#mode-price");
+    await page.fill("#ticket-price", "0.9903");
+    await page.fill("#ticket-amount", "20");
+    await page.click("#ticket-send");
+    await said("#ticket", /in the book/);
+    const how = await shown("the order in the list and its level in the book", where(() => document.querySelectorAll("#orders .trade-row").length >= 1 && [...document.querySelectorAll("#bids .trade-row")].some((r) => r.textContent.startsWith("0.99"))));
+    const rows = await orders();
+    check(rows.length === 1 && /^Buy \| 0\.99\d* \| 20 /.test(rows[0]), `the orders read ${JSON.stringify(rows)}`);
+    return `${rows[0]}; ${how}`;
+});
+
+await step(p, "take against the pool, then against a level: bought, and the book and balances follow by events", async () => {
+    await page.click("#mode-now");
+    await page.fill("#ticket-price", "");
+    await page.fill("#ticket-amount", "2");
+    const price = await text("#pool-price");
+    await page.click("#ticket-send");
+    await said("#ticket", /Bought/);
+    const first = await shown("the pool's new price", where((was) => document.querySelector("#pool-price")?.innerText !== was, price));
+    const level = (await page.locator("#asks .trade-row:visible").first().innerText()).replace(/\n/g, " | ");
+    await page.fill("#ticket-amount", "40");
+    await page.click("#ticket-send");
+    await said("#ticket", /Bought/);
+    const second = await shown("the level that was taken from", where((was) => document.querySelector("#asks .trade-row")?.innerText.replace(/\n/g, " | ") !== was, level));
+    const now = (await page.locator("#asks .trade-row:visible").first().innerText()).replace(/\n/g, " | ");
+    const trades = await page.locator("#trades .trade-row:visible").count();
+    return `pool ${price} -> ${await text("#pool-price")} (${first}); best ask ${level} -> ${now} (${second}); ${trades} trades listed`;
+}, false);
+
+await step(p, "SOMEBODY ELSE sells into the order's level: its left and to-claim change with no reload and no query", async () => {
+    const was = (await orders())[0];
+    cli.push([trade(MAKER, "take", { market: MARKET, side: 1, amount: 1_500_000, limit: null, rest: false })]);
+    const how = await shown("the order's left and to-claim", where((before) => document.querySelector("#orders .trade-row")?.innerText.replace(/\n/g, " | ") !== before, was));
+    const now = (await orders())[0];
+    check(!/ \| 0 [^|]+ \| Claim/.test(now), `nothing is to claim: ${now}`);
+    await shot("real-orders");
+    return `${was}  ->  ${now}; ${how}`;
+}, false);
+
+await step(p, "claim, then cancel", async () => {
+    const before = (await orders())[0];
+    await page.locator("#orders .trade-row:visible").first().locator('button[data-what="claim"]').click();
+    await said("#yours", /Claimed/);
+    const claimed = await shown("the claim", where((was) => (document.querySelector("#orders .trade-row")?.innerText.replace(/\n/g, " | ") ?? "") !== was, before));
+    const after = await orders();
+    await page.click("#side-sell");
+    await page.click("#mode-price");
+    await page.fill("#ticket-price", "1.2");
+    await page.fill("#ticket-amount", "3");
+    await page.click("#ticket-send");
+    await said("#ticket", /in the book/);
+    const count = after.length;
+    const placed = await shown("the sell order", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length === n + 1, count));
+    await page.locator("#orders .trade-row:visible").first().locator('button[data-what="cancel"]').click();
+    await said("#yours", /cancelled/);
+    const cancelled = await shown("the cancel", where((n) => [...document.querySelectorAll("#orders .trade-row")].filter((r) => r.style.display !== "none").length === n, count));
+    return `after the claim: ${JSON.stringify(after)} (${claimed}); a sell order placed (${placed}) and cancelled (${cancelled})`;
+}, false);
+
+await step(p, "join and leave the pool", async () => {
+    await page.click("#tab-pool");
+    await page.fill("#pool-add", "10");
+    await page.click("#pool-join");
+    await said("#pool-panel", /You joined/);
+    const joined = await shown("the account's part of the pool", where(() => /Your part of the pool/.test(document.querySelector("#pool-mine")?.textContent ?? "")), "#tab-pool");
+    const part = await text("#pool-mine");
+    await page.fill("#pool-out", "100");
+    await page.click("#pool-leave");
+    await said("#pool-panel", /You left/);
+    const left = await shown("the part taken out", where(() => /earn the 0.1% fee/.test(document.querySelector("#pool-mine")?.textContent ?? "")), "#tab-pool");
+    return `${part} (${joined}); left (${left})`;
+}, false);
+
+await step(p, "withdraw, and the history", async () => {
+    await page.click("#tab-funds");
+    await page.selectOption("#funds-token", String(PSI));
+    const before = await here(PSI);
+    await page.fill("#funds-amount", "25");
+    await page.click("#funds-withdraw");
+    await said("#funds", /Withdrawn/);
+    const how = await shown("the balance after the withdrawal", where(([token, was]) => document.querySelector(`#funds .trade-row[data-token="${token}"] [data-here]`)?.innerText !== was, [PSI, before]), "#tab-funds");
+    const after = await here(PSI);
+    check(Math.abs(Number(before.replace(/,/g, "")) - Number(after.replace(/,/g, "")) - 25) < 1e-6, `the balance went from ${before} to ${after}`);
+    await page.click("#tab-history");
+    await page.waitForSelector("#activity .trade-row", { timeout: T });
+    const lines = (await page.locator("#activity .trade-row").allInnerTexts()).map((l) => l.replace(/\n/g, " "));
+    return `balance here ${before} -> ${after} (${how}); history: ${lines.slice(0, 5).join(" / ")}`;
+}, false);
+
+await step(p, "screenshots: light, dark, phone", async () => {
+    await page.click("#tab-orders");
+    await shot("real-light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    await shot("real-dark");
+    await page.evaluate(() => document.documentElement.classList.remove("dark"));
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await page.waitForSelector("#asks .trade-row", { timeout: T });
+    await frame();
+    await shot("real-phone");
+}, false);
+
+console.log(`\nchanges shown by an event: ${events.by}; only after a reload: ${events.reload}`);
+console.log("what the plugin said of events it could not read:\n" + [...new Set(heard.filter((l) => l.includes("not the standard's")))].slice(0, 12).join("\n"));
+await done();
+await browser.close();

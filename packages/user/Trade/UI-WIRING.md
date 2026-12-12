@@ -56,8 +56,14 @@ and registers the query service as `trade`'s server.
   sends the user back after an approval).
 - The events must be emitted by the account `trade` (not by the query or index service): a
   subscription is to the plugin's own service.
-- The default content policy of a site is enough. No `setPublic`: the personal queries need the
-  user's session; the public ones are asked the same way and name no account.
+- The default content policy of a site is enough.
+- For a VISITOR to see the market on a network with the sign-in gate, `trade`'s host must be
+  public: `{ sender = "trade", service = "http", method = "setPublic", data = { isPublic = true } }`
+  in `postinstall` (as Mining has), and the query service must itself refuse `me(user)` to a
+  request that is not that user's. Without it the page still works: a visitor is led to sign in
+  first (SPEC-PROBLEMS P16).
+- The account `trade` needs fuel if anything is uploaded to its site after installation
+  (`e2e/walk-chain.sh` gives it some).
 - Dependencies of the package: `Tokens` (deposits and withdrawals; the wallet's client plugin
   adds the transfer), `Sites`, `HttpServer`, `Accounts`, `Transact`, `Supervisor`.
 
