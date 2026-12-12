@@ -277,3 +277,68 @@ fn nothing_that_needs_an_account_is_asked_for_a_visitor() {
         assert!(text.starts_with("query { public {") && !text.contains("me("), "{text}");
     }
 }
+
+/// An ask of `id` at another price that has earned `earned` quote (token 2), `taken` of it paid, with `remaining` base (token 1) left.
+fn earning(id: u64, m: u16, earned: u64, taken: u64, remaining: u64, closed: bool) -> Held {
+    Held { id, market: 1, side: 1, m, x: -3, generation: 0, s: 1_000, acc0: 0, taken, remaining, earned, said_closed: closed }
+}
+
+#[test]
+fn the_claims_put_in_front_of_an_action_that_spends() {
+    use trade_client_plugin::fold::{stale_refusal, MOST_CLAIMS};
+    let mut s = state();
+    s.own.balances.insert(2, 100);
+    s.hold(earning(10, 810, 500, 0, 7, false));
+    s.hold(earning(11, 811, 900, 100, 7, false)); // pays 800
+    s.hold(earning(12, 812, 50, 50, 7, false)); // pays nothing
+    s.hold(earning(13, 813, 300, 0, 40, true)); // its level ended: pays 300 of token 2 and gives 40 of token 1 back
+    let by_id = |id: u64| *s.own.orders.get(&id).unwrap();
+    assert_eq!(s.pays(&by_id(11)), [(2, 800), (1, 0)]);
+    assert_eq!(s.pays(&by_id(13)), [(2, 300), (1, 40)]);
+
+    // Covered by the stored balance: nothing in front.
+    assert_eq!(s.claims_for(&[(2, Some(100))]), Vec::<u64>::new());
+    // Short by 1: the order that pays most, alone.
+    assert_eq!(s.claims_for(&[(2, Some(101))]), vec![11]);
+    // Short by 801: the largest, then the next.
+    assert_eq!(s.claims_for(&[(2, Some(901))]), vec![11, 10]);
+    // More than all of them pay: all that pay anything, largest first; the one with nothing to pay is never claimed
+    // (a claim that pays nothing is refused, and with it the transaction).
+    assert_eq!(s.claims_for(&[(2, Some(1_000_000))]), vec![11, 10, 13]);
+    // An amount the plugin cannot know (a buy with no limit): everything the orders pay of the token.
+    assert_eq!(s.claims_for(&[(2, None)]), vec![11, 10, 13]);
+    // Token 1 comes back only from the order whose level ended.
+    assert_eq!(s.claims_for(&[(1, Some(30))]), vec![13]);
+    // Two tokens (a join): an order chosen for the first counts for the second with what it pays of it.
+    assert_eq!(s.claims_for(&[(1, Some(30)), (2, Some(350))]), vec![13]);
+    assert_eq!(s.claims_for(&[(1, Some(30)), (2, Some(450))]), vec![13, 11]);
+
+    // The bound: never more than sixteen claims, whatever is needed.
+    for id in 100..140 {
+        s.hold(earning(id, 820 + (id as u16 - 100), 10 + id, 0, 1, false));
+    }
+    let many = s.claims_for(&[(2, None)]);
+    assert_eq!(many.len(), MOST_CLAIMS);
+    assert_eq!(&many[..3], &[11, 10, 13], "largest first");
+    assert_eq!(MOST_CLAIMS, 16);
+
+    // "Cancel all": oldest first, sixteen in a transaction, and how many are left.
+    let (first, left) = s.cancels();
+    assert_eq!(first.len(), 16);
+    assert_eq!(first[0], 5);
+    assert_eq!(left as usize, s.own.orders.len() - 16);
+
+    // What a join takes of both tokens, rounded up (the pool: 1_000_000_000 base, 100_000_000_000 quote, 1_000_000_000 shares).
+    assert_eq!(s.join_needs(1, 3), Some([(1, Some(3)), (2, Some(300))]));
+    assert_eq!(s.join_needs(9, 3), None);
+
+    // A build that settles by itself (Amendment 15): nothing in front, whatever is needed.
+    s.collects = true;
+    assert_eq!(s.claims_for(&[(2, None)]), Vec::<u64>::new());
+    s.collects = false;
+
+    // The refusals after which the orders are read again and the transaction sent once more.
+    assert!(stale_refusal("nothing done"));
+    assert!(stale_refusal("chain: no order"));
+    assert!(!stale_refusal("insufficient balance"));
+}

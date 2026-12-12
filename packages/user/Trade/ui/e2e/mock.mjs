@@ -1,6 +1,6 @@
 // The Trade page over its mock (yarn build:mock -> dist-mock), in headless
 // Chromium: a visitor sees the market and nothing of an account's; signed
-// in, every ticket is used once; an order's "left" and "to claim" change
+// in, every ticket is used once; an order's "filled" and "left" change
 // when SOMEBODY ELSE trades with its level, by the event, with no reload
 // and no query; screenshots light, dark and at phone width; and the
 // main-thread measurements (src/mock/perf.ts).
@@ -303,8 +303,11 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
 }
 
 // ---- signed in: every ticket ----------------------------------------------
-{
-    const page = await open("user=alice");
+// Twice: against a build that collects by itself (Amendment 15: the plugin sends nothing extra), and against a
+// build from before it (the plugin's claims go in front, out of sight). The person sees and does the same.
+for (const build of ["", "&no-collect"]) {
+    console.log(build ? "-- a build from before Amendment 15 --" : "-- a build with Amendment 15 --");
+    const page = await open(`user=alice${build}`);
     await page.waitForSelector("#orders .trade-row");
     const requests = await page.evaluate(() => ({ ...window.mock.service.requests }));
     const orderText = (id) => page.locator(`#orders .trade-row[data-order="${id}"]:visible`).innerText();
@@ -325,7 +328,7 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.waitForFunction(() => document.querySelector(".trade-ok")?.textContent === "Your order is in the book.");
     await frame(page);
     const newest = Number(await page.locator("#orders .trade-row:visible").first().getAttribute("data-order"));
-    check("place: the order is in the list with all of it left and nothing to claim", /40 PSI/.test(await orderText(newest)) && /\n0 USD/.test(await orderText(newest)), (await orderText(newest)).replace(/\n/g, " | "));
+    check("place: the order is in the list, nothing filled, all of it left, open", /Filled 0 USD, 40 PSI left/.test(await orderText(newest)) && /\nOpen\n/.test(await orderText(newest)), (await orderText(newest)).replace(/\n/g, " | "));
 
     // A refusal, in words.
     await page.click("#side-buy");
@@ -346,23 +349,39 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await frame(page);
     const now = await orderText(first);
     const after = await page.evaluate(() => ({ ...window.mock.service.requests }));
-    check("another account's trade changes the order's left and to-claim with no reload", was !== now && !/\n0 USD/.test(now), `${was.replace(/\n/g, " | ")}  ->  ${now.replace(/\n/g, " | ")}`);
+    check("another account's trade changes the order's filled and left with no reload", was !== now && !/Filled 0 USD/.test(now) && /\n(Partly filled|Filled|Ended)\n/.test(now), `${was.replace(/\n/g, " | ")}  ->  ${now.replace(/\n/g, " | ")}`);
     check("and no query was made for it", before.public === after.public && before.personal === after.personal, JSON.stringify(after));
 
-    // claim, then cancel
-    const row = page.locator(`#orders .trade-row[data-order="${first}"]:visible`);
-    await row.locator('button[data-what="claim"]').click();
-    await page.waitForFunction(() => /Claimed/.test(document.querySelector("#yours .trade-ok")?.textContent ?? ""));
+    // NOTHING ASKS THE PERSON TO COLLECT: no claim control, no "to claim", no word about it.
+    const yours = await text(page, "#yours");
+    check("there is no claim control and no word about claiming or collecting", (await page.locator('[data-what="claim"]').count()) === 0 && !/claim|collect|dust/i.test(yours), yours.replace(/\n/g, " | ").slice(0, 200));
+    // THE ONE BALANCE: what the orders earned is shown as usable at once.
+    await page.click("#side-buy");
+    await page.click("#mode-price");
+    const one = await page.evaluate(() => {
+        const u = window.store().usable(2);
+        return { stored: `${u.stored}`, fromOrders: `${u.fromOrders}`, total: `${u.total}` };
+    });
+    const availableText = await text(page, "#ticket-available");
+    const typed = (atoms) => `${atoms.slice(0, -4) || "0"}.${atoms.slice(-4).padStart(4, "0")}`;
+    check("the balance line shows the proceeds as usable before anything was collected", BigInt(one.fromOrders) > 0n && availableText.replace(/,/g, "").includes(String(Number(typed(one.total)))), `${availableText} (stored ${one.stored}, from orders ${one.fromOrders})`);
+    // A SECOND ORDER THAT NEEDS THE PROCEEDS, with no claim pressed: all of the one balance, at a price far under the market.
+    await page.fill("#ticket-price", "50");
+    await page.fill("#ticket-amount", typed(one.total));
+    await page.click("#ticket-send");
+    await page.waitForFunction(() => document.querySelector("#ticket .trade-ok")?.textContent === "Your order is in the book." || document.querySelector("#ticket .trade-problem"));
     await frame(page);
-    const stillThere = await row.count();
-    check("claim: paid", stillThere === 0 || /\n0 USD/.test(await orderText(first)));
-    const fresh = page.locator(`#orders .trade-row[data-order="${newest}"]:visible`);
-    check("claim is not offered where nothing is to claim", await fresh.locator('button[data-what="claim"]').isDisabled());
+    const sent = await page.evaluate(() => ({ ok: document.querySelector("#ticket .trade-ok")?.textContent ?? document.querySelector("#ticket .trade-problem")?.textContent, claims: window.mock.sent.claims.length, rereads: window.mock.sent.rereads, lastTransaction: window.mock.service.transactions.at(-1), collected: window.mock.service.collected.at(-1), left: `${window.store().usable(2).total}`, stored: `${window.mock.service.balance("alice", 2)}` }));
+    check("the second order went through in ONE transaction, spending the proceeds", sent.ok === "Your order is in the book." && sent.left === "0" && sent.stored === "0" && sent.lastTransaction === sent.claims + 1, JSON.stringify(sent));
+    check(build ? "(a build from before: the plugin put the claims in front, at most 16; the stale-view retry was not needed)" : "(a build that collects: the plugin sent nothing in front; the service collected)", build ? sent.claims >= 1 && sent.claims <= 16 && sent.rereads === 0 : sent.claims === 0 && sent.collected >= 1, JSON.stringify(sent));
+    const second = Number(await page.locator("#orders .trade-row:visible").first().getAttribute("data-order"));
+
+    // cancel one
     const count = await page.locator("#orders .trade-row:visible").count();
-    await fresh.locator('button[data-what="cancel"]').click();
+    await page.locator(`#orders .trade-row[data-order="${second}"]:visible button[data-what="cancel"]`).click();
     await page.waitForFunction(() => /cancelled/.test(document.querySelector("#yours .trade-ok")?.textContent ?? ""));
     await frame(page);
-    check("cancel: the order is gone", (await page.locator(`#orders .trade-row[data-order="${newest}"]:visible`).count()) === 0 && (await page.locator("#orders .trade-row:visible").count()) === count - 1);
+    check("cancel: the order is gone, and what it held is in the balance", (await page.locator(`#orders .trade-row[data-order="${second}"]:visible`).count()) === 0 && (await page.locator("#orders .trade-row:visible").count()) === count - 1 && (await page.evaluate(() => `${window.store().usable(2).total}`)) === one.total);
     await page.screenshot({ path: `${shots}/mock-orders-light.png`, fullPage: true });
 
     // deposit, withdraw
@@ -399,6 +418,30 @@ const frame = (page) => page.evaluate(() => new Promise((ok) => requestAnimation
     await page.waitForSelector("#activity .trade-row");
     const lines = await page.locator("#activity .trade-row").allInnerTexts();
     check("the history has the account's own lines, newest first", lines[0].startsWith("Leave pool") && lines.some((l) => l.startsWith("Trade")), lines.slice(0, 4).join(" / ").replace(/\n/g, " "));
+
+    // CANCEL ALL ORDERS, with a plain question first.
+    await page.click("#tab-orders");
+    const open0 = await page.locator("#orders .trade-row:visible").count();
+    await page.click("#cancel-all");
+    check("Cancel all orders asks first, in plain words", /Cancel (all \d+ orders|your order) in this market\?/.test(await text(page, "#cancel-all-ask")), await text(page, "#cancel-all-ask"));
+    await page.click("#cancel-all-no");
+    check("No leaves them", (await page.locator("#orders .trade-row:visible").count()) === open0 && open0 > 0);
+    await page.click("#cancel-all");
+    await page.click("#cancel-all-yes");
+    await page.waitForFunction(() => /All your orders/.test(document.querySelector("#yours .trade-ok")?.textContent ?? ""));
+    await frame(page);
+    check("Yes cancels every order of the market", (await page.evaluate(() => [...window.mock.service.orders.values()].filter((o) => o.owner === "alice").length)) === 0 && (await page.locator("#orders .trade-row:visible").count()) === 0 && (await page.locator("#cancel-all").count()) === 0);
+
+    // WITHDRAW EVERYTHING: "Max" fills the one balance; nothing is left behind.
+    await page.click("#tab-funds");
+    for (const token of [1, 2]) {
+        await page.selectOption("#funds-token", String(token));
+        await page.click("#funds-max");
+        await page.click("#funds-withdraw");
+        await page.waitForFunction((t) => window.mock.service.balance("alice", t) === 0n, token);
+        await frame(page);
+    }
+    check("Max and Withdraw leave nothing behind, of either token", (await here(1)) === "0" && (await here(2)) === "0" && (await page.evaluate(() => `${window.store().usable(1).total}/${window.store().usable(2).total}`)) === "0/0", `${await here(1)} / ${await here(2)}`);
 
     const end = await page.evaluate(() => ({ ...window.mock.service.requests }));
     console.log(`requests of the whole walk: at load ${JSON.stringify(requests)}, at the end ${JSON.stringify(end)}`);

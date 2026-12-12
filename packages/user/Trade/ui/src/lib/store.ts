@@ -15,6 +15,7 @@
 //   the orders of the level that changed only), so there is no
 //   arithmetic here at all: amounts stay text until a row is on screen.
 import type { Series } from "./candles";
+import { type Usable, usable } from "./funds";
 import { priceKey } from "./num";
 import type { Activity, Candles, Delta, Entered, Level, Market, Mine, Order, TokenInfo, Trade } from "./plugin";
 import { idOf } from "./plugin";
@@ -145,6 +146,16 @@ export class Store {
 
     market(): Market | undefined {
         return this.markets.get(this.marketId);
+    }
+
+    /**
+     * THE ONE BALANCE of a token (lib/funds.ts): what the service holds plus what the account's orders have earned
+     * and not been paid, and what comes back from an order whose level ended. Worked out when a view asks (a row on
+     * screen), never per event. An action's events are applied together (`applyDelta` is one message), so it does
+     * not move when the service only settled orders: the stored balance rises by what the orders no longer owe.
+     */
+    usable(token: number): Usable {
+        return usable(token, this.balances, this.orders.values(), this.markets);
     }
 
     // ---- the first reads ----

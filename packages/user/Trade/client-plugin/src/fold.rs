@@ -137,6 +137,10 @@ pub struct State {
     pub recent: Vec<GenKey>,
     pub recent_block: u32,
     pub backlog: VecDeque<(u32, Event)>,
+    /// The service settles an account's orders by itself where an action
+    /// needs it (Amendment 15): nothing is put in front of an action.
+    /// Learned from the account's first read (`Order.page`).
+    pub collects: bool,
 }
 
 pub fn market_row(id: u32, base: u32, quote: u32, pool: [u64; 5]) -> Market {
@@ -565,4 +569,128 @@ pub fn follows(user: &str) -> bool {
 /// places not known (amounts of it are in its smallest unit).
 pub fn unknown_token(id: u32) -> TokenInfo {
     TokenInfo { id, precision: 0, label: format!("Token {id}"), known: false }
+}
+
+// ---- what an action needs, and the orders that are settled in front of it ----
+//
+// THE ONE BALANCE (the owner, 2026-12-12): a person sees ONE figure for a
+// token: what the service holds for them PLUS what their orders have
+// earned and not yet been paid (and, for an order whose price level has
+// ended, what it still offered, which comes back with it). Nothing asks
+// the person to collect anything.
+//
+// So that the figure can be SPENT as shown, a build of the service that
+// does not settle an account's orders by itself is helped here, out of
+// sight: an action that spends a token (place, take, withdraw, join) is
+// sent with `claim` actions of the account's own orders IN FRONT of it,
+// in the same transaction. THE RULE:
+// - only if the stored balance does not cover what the action needs;
+// - only orders that would pay the token needed (proceeds, or what comes
+//   back from an ended level), the one that pays most first (the lower id
+//   on a tie), until stored + chosen covers the need;
+// - at most `MOST_CLAIMS` (16) claims in one transaction, over all the
+//   tokens the action needs.
+// This is the one place that decides it (`State::collects`): a build that
+// settles what an action needs by itself (Amendment 15) gets nothing in
+// front, and "cancel all" is its one action `cancelAll`.
+//
+// HOW A BUILD IS KNOWN TO HAVE THE RULE (asked once, with no action of
+// the user's): Amendment 15, P9 gives an order the field `page`. The
+// account's first read asks it; a build that answers it has Amendment 15
+// (P3 and `cancelAll` came with it), a build that refuses the field has
+// not, and is asked once more without it (SPEC-PROBLEMS P20).
+
+/// The most `claim` actions put in front of one action, and the most
+/// `cancel` actions of one "cancel all" transaction.
+pub const MOST_CLAIMS: usize = 16;
+
+/// How much of a token an action needs: `None` where the plugin cannot
+/// say (a buy with no limit): then everything the orders would pay of it.
+pub type Need = (u32, Option<u64>);
+
+impl State {
+    /// What settling an order now would pay: (the token it earns, its
+    /// proceeds not yet paid) and (the token it offers, what comes back:
+    /// only where its level has ended).
+    pub fn pays(&self, held: &Held) -> [(u32, u64); 2] {
+        let Some(market) = self.markets.get(&held.market) else { return [(0, 0); 2] };
+        let (offered, earned) = if held.side & 1 == 0 { (market.quote, market.base) } else { (market.base, market.quote) };
+        let closed = held.said_closed || self.closed(&held.gen_key());
+        [(earned, held.earned.saturating_sub(held.taken)), (offered, if closed { held.remaining } else { 0 })]
+    }
+
+    /// The orders to claim in front of an action that needs `needs`, by
+    /// the rule above. Empty where the stored balances cover it.
+    pub fn claims_for(&self, needs: &[Need]) -> Vec<u64> {
+        let mut chosen: Vec<u64> = Vec::new();
+        if self.collects {
+            return chosen;
+        }
+        // (What the orders already chosen pay, of every token: a claim pays up to two.)
+        let mut coming: BTreeMap<u32, u64> = BTreeMap::new();
+        for (token, need) in needs {
+            let have = self.own.balances.get(token).copied().unwrap_or(0).saturating_add(coming.get(token).copied().unwrap_or(0));
+            let mut short = match need {
+                Some(need) if *need <= have => continue,
+                Some(need) => Some(need - have),
+                None => None,
+            };
+            let mut paying: Vec<(u64, u64)> = self
+                .own
+                .orders
+                .values()
+                .filter(|held| !chosen.contains(&held.id))
+                .filter_map(|held| {
+                    let pays: u64 = self.pays(held).iter().filter(|(t, _)| t == token).map(|(_, amount)| *amount).sum();
+                    (pays > 0).then_some((pays, held.id))
+                })
+                .collect();
+            paying.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            for (pays, id) in paying {
+                if chosen.len() >= MOST_CLAIMS || short == Some(0) {
+                    break;
+                }
+                chosen.push(id);
+                if let Some(held) = self.own.orders.get(&id) {
+                    for (t, amount) in self.pays(held) {
+                        *coming.entry(t).or_default() += amount;
+                    }
+                }
+                short = short.map(|s| s.saturating_sub(pays));
+            }
+        }
+        chosen
+    }
+
+    /// The first orders of "cancel all": the account's orders in the open
+    /// market, oldest first, at most `MOST_CLAIMS`; and how many are left
+    /// after them.
+    pub fn cancels(&self) -> (Vec<u64>, u32) {
+        let ids: Vec<u64> = self.own.orders.keys().copied().take(MOST_CLAIMS).collect();
+        let left = self.own.orders.len() - ids.len();
+        (ids, left as u32)
+    }
+
+    /// What `join(market, shares)` takes of the two tokens (A1: each part
+    /// of the reserves and of the fee pot, rounded up). None: no such market.
+    pub fn join_needs(&self, market: u32, shares: u64) -> Option<[Need; 2]> {
+        let m = self.markets.get(&market)?;
+        let n = |text: &str| text.parse::<u128>().unwrap_or(0);
+        let total = n(&m.shares);
+        if total == 0 {
+            return None;
+        }
+        let part = |v: u128| (v * shares as u128).div_ceil(total);
+        let cap = |v: u128| v.min(u64::MAX as u128) as u64;
+        Some([(m.base, Some(cap(part(n(&m.pool_base)) + part(n(&m.fee_base))))), (m.quote, Some(cap(part(n(&m.pool_quote)) + part(n(&m.fee_quote)))))])
+    }
+}
+
+/// Whether a refusal may be of a claim (or a cancel) that this plugin put
+/// into the transaction from a view of the orders that was a moment old
+/// (the same account settled the order from another tab or device): the
+/// orders are then read again and the transaction is made and sent ONCE
+/// more.
+pub fn stale_refusal(text: &str) -> bool {
+    text.contains("nothing done") || text.contains("no order")
 }

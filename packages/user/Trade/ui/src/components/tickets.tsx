@@ -6,7 +6,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { Trade } from "@/hooks/use-trade";
 import { useStorePart } from "@/hooks/use-trade";
-import { amountWords, atomsOf, ceilDiv, gridPrice, priceNumber, priceWords } from "@/lib/num";
+import { MOST_CLAIMS, NEAR_CAP, ORDER_CAP } from "@/lib/funds";
+import { amountTyped, amountWords, atomsOf, ceilDiv, gridPrice, priceNumber, priceWords } from "@/lib/num";
 import { type Activity, KIND_WORDS, type Order, type Wallet } from "@/lib/plugin";
 import { needsUser, refusalWords } from "@/lib/words";
 
@@ -84,7 +85,7 @@ const tokensOf = (trade: Trade) => {
 
 /** Buy or sell: now (take) or at a price of the person's (place). */
 export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: number; x: number; n: number } | null }) => {
-    useStorePart(trade.store, (d) => d.pool || d.funds);
+    useStorePart(trade.store, (d) => d.pool || d.funds || d.ordersMoved || d.orders.length > 0);
     const { m, pb, pq, bl, ql } = tokensOf(trade);
     const [side, setSide] = useState<0 | 1>(0);
     const [mode, setMode] = useState<"now" | "price">("now");
@@ -113,6 +114,10 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
     const offersQuote = mode === "price" && buying;
     const read = amount.trim() === "" ? null : atomsOf(amount, offersQuote ? pq : pb);
     const atoms = read && "atoms" in read ? read.atoms : "";
+
+    // What there is to spend: a buy spends the quote token, a sell the base. THE ONE BALANCE (lib/funds.ts).
+    const spends = buying ? m.quote : m.base;
+    const available = trade.store.usable(spends).total;
 
     let line = "";
     let problem = read && "problem" in read ? read.problem : "";
@@ -164,6 +169,11 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
                     <input id="ticket-rest" type="checkbox" checked={rest} disabled={!grid} onChange={(e) => setRest(e.target.checked)} /> Leave what is not filled as an order
                 </label>
             )}
+            {trade.user && (
+                <p className="trade-line" id="ticket-available">
+                    Available in your trading balance: {amountWords(`${available}`, buying ? pq : pb)} {buying ? ql : bl}
+                </p>
+            )}
             <p className="trade-line" id="ticket-line">
                 {problem || line || (trade.user ? "Type an amount." : "Sign in to trade.")}
             </p>
@@ -175,42 +185,84 @@ export const OrderTicket = ({ trade, picked }: { trade: Trade; picked: { m: numb
     );
 };
 
-/** The user's orders with Cancel and Claim on each. */
+/** The user's orders: how each stands, Cancel on each, and "Cancel all orders". */
 export const OrdersPanel = ({ trade }: { trade: Trade }) => {
     useStorePart(trade.store, (d) => d.ordersMoved);
     const { run, said } = useCommand(trade);
     const busy = useRef(0);
-    const onAct = useCallback(
-        (what: "cancel" | "claim", order: Order) => {
+    const [asking, setAsking] = useState(false);
+    const { store, plugin } = trade;
+    const count = store.orderIds.length;
+    const onCancel = useCallback(
+        (order: Order) => {
             if (busy.current) return;
             busy.current = order.id;
-            void run(() => trade.plugin.call(what, { order: order.id }), what === "cancel" ? "Order cancelled. What was left is back in your balance." : "Claimed into your balance.").finally(() => {
+            // (An order that was filled a moment before the cancel is settled by the service, and the cancel is no error: the row goes either way.)
+            void run(() => plugin.call("cancel", { order: order.id }), "Order cancelled. What it held is in your balance.").finally(() => {
                 busy.current = 0;
             });
         },
-        [run, trade.plugin],
+        [run, plugin],
     );
-    const more = () => void trade.plugin.call("more_orders", {}).then((page) => ((trade.store.moreOrders = page.more), trade.store.addOrders(page.orders)));
+    // "Cancel all orders": the service's one action where it has it; else the plugin sends the cancels, sixteen
+    // to a transaction, and is asked again until none is left (at most 256 orders: sixteen rounds).
+    const cancelAll = () => {
+        setAsking(false);
+        if (busy.current) return;
+        busy.current = -1;
+        void run(async () => {
+            let last = { block: 0, cancelled: 0, left: 0 };
+            for (let round = 0; round < ORDER_CAP / MOST_CLAIMS; round++) {
+                last = await plugin.call("cancel_all", {});
+                if (last.left === 0 || last.cancelled === 0) break;
+            }
+            return last;
+        }, "All your orders in this market are cancelled. What they held is in your balance.").finally(() => {
+            busy.current = 0;
+        });
+    };
+    const more = () => void plugin.call("more_orders", {}).then((page) => ((store.moreOrders = page.more), store.addOrders(page.orders)));
     return (
         <div>
-            {trade.store.orderIds.length === 0 ? (
+            {count === 0 ? (
                 <p className="trade-line">No orders in this market. “At my price” places one.</p>
             ) : (
                 <div className="trade-row trade-row-order trade-head">
                     <span>Side</span>
                     <span className="trade-price">Price</span>
-                    <span className="trade-num">Left</span>
-                    <span className="trade-num">To claim</span>
-                    <span />
+                    <span className="trade-num">Filled and left</span>
+                    <span className="trade-status">Status</span>
                     <span />
                 </div>
             )}
-            <OrdersList store={trade.store} onAct={onAct} busy={busy} />
-            {trade.store.moreOrders && (
+            <OrdersList store={store} onCancel={onCancel} busy={busy} />
+            {store.moreOrders && (
                 <button type="button" className="trade-link" onClick={more}>
                     More orders
                 </button>
             )}
+            {/* Only near the most an account may have (Amendment 15, P4): how many there are. */}
+            {count >= NEAR_CAP && !store.moreOrders && (
+                <p className="trade-line" id="orders-count">
+                    {count} of {ORDER_CAP} orders: an account can have {ORDER_CAP} open at a time.
+                </p>
+            )}
+            {count > 0 &&
+                (asking ? (
+                    <p className="trade-line" id="cancel-all-ask" role="alertdialog" aria-label="Cancel all orders?">
+                        Cancel {count === 1 ? "your order" : `all ${count} orders`} in this market? What they hold goes back to your balance.{" "}
+                        <button type="button" className="trade-link" id="cancel-all-yes" onClick={cancelAll}>
+                            Yes, cancel {count === 1 ? "it" : "them"}
+                        </button>{" "}
+                        <button type="button" className="trade-link" id="cancel-all-no" onClick={() => setAsking(false)}>
+                            No
+                        </button>
+                    </p>
+                ) : (
+                    <button type="button" className="trade-link" id="cancel-all" onClick={() => setAsking(true)}>
+                        Cancel all orders
+                    </button>
+                ))}
             {said}
         </div>
     );
@@ -230,7 +282,7 @@ const readDraft = (): { token: number; amount: string } | null => {
 
 /** Balances at the exchange beside the wallet's, with deposit and withdraw. */
 export const FundsPanel = ({ trade }: { trade: Trade }) => {
-    useStorePart(trade.store, (d) => d.funds || d.pool);
+    useStorePart(trade.store, (d) => d.funds || d.pool || d.ordersMoved || d.orders.length > 0);
     const { store, plugin } = trade;
     const { m } = tokensOf(trade);
     const ids = [...new Set([...(m ? [m.base, m.quote] : []), ...store.balances.keys()])];
@@ -281,17 +333,19 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
         <div id="funds">
             <div className="trade-row trade-row-3 trade-head">
                 <span>Token</span>
-                <span className="trade-num">Here</span>
+                <span className="trade-num">To trade with</span>
                 <span className="trade-num">In your wallet</span>
             </div>
             {ids.map((id) => {
                 const t = store.tokens.get(id);
                 const w = wallets.get(id);
+                // THE ONE BALANCE: what is held plus what the account's orders have earned (lib/funds.ts). The split is a detail, under the pointer.
+                const one = store.usable(id);
                 return (
                     <div key={id} className="trade-row trade-row-3" data-token={id}>
                         <span>{t?.label ?? `#${id}`}</span>
-                        <span className="trade-num" data-here>
-                            {amountWords(store.balances.get(id) ?? "0", t?.precision ?? 0)}
+                        <span className="trade-num" data-here data-stored={`${one.stored}`} title={one.fromOrders > 0n ? `Of which ${amountWords(`${one.fromOrders}`, t?.precision ?? 0)} from your filled orders` : undefined}>
+                            {amountWords(`${one.total}`, t?.precision ?? 0)}
                         </span>
                         <span className="trade-num">{w?.state === "granted" ? amountWords(w.balance, t?.precision ?? 0) : "—"}</span>
                     </div>
@@ -324,6 +378,10 @@ export const FundsPanel = ({ trade }: { trade: Trade }) => {
                     </select>
                 </label>
                 <Field id="funds-amount" label="Amount" value={amount} onChange={setAmount} unit={info?.label} />
+                {/* "Max": everything that can be withdrawn as the page sees it. If more became possible meanwhile, the rest simply stays. */}
+                <button type="button" className="trade-link" id="funds-max" disabled={store.usable(chosen).total === 0n} onClick={() => setAmount(amountTyped(`${store.usable(chosen).total}`, info?.precision ?? 0))}>
+                    Max: {amountWords(`${store.usable(chosen).total}`, info?.precision ?? 0)} {info?.label}
+                </button>
                 <p className="trade-line" id="funds-line">
                     {read && "problem" in read ? read.problem : back ? "Back from your wallet. Press Deposit to finish." : "Deposit moves tokens from your wallet to trade with. Withdraw sends them back."}
                 </p>

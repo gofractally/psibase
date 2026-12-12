@@ -286,7 +286,7 @@ span.trade-market {
     background: var(--c-pool);
 }
 .trade-row-4 {
-    grid-template-columns: 50px minmax(0, 1.25fr) minmax(0, 0.9fr) minmax(58px, auto);
+    grid-template-columns: 50px minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(58px, auto);
 }
 .trade-time {
     text-align: right;
@@ -334,8 +334,13 @@ span.trade-market {
 .trade-row-3 {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
 }
+.trade-status {
+    color: var(--t-muted);
+    font-size: 12px;
+    text-align: right;
+}
 .trade-row-order {
-    grid-template-columns: 34px minmax(0, 0.8fr) minmax(0, 1.3fr) minmax(0, 1.3fr) auto auto;
+    grid-template-columns: 34px minmax(0, 0.7fr) minmax(0, 2.4fr) minmax(64px, auto) auto;
     height: 34px;
     gap: 6px;
 }
@@ -559,11 +564,16 @@ span.trade-ask,
         grid-column: 3 / 5;
         color: var(--t-muted);
     }
-    .trade-row-order.tall > button:nth-child(5) {
+    .trade-row-order.tall > span:nth-child(3) {
+        grid-column: 1 / 5;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .trade-row-order.tall > span:nth-child(4) {
         grid-row: 1;
         grid-column: 3;
     }
-    .trade-row-order.tall > button:nth-child(6) {
+    .trade-row-order.tall > button:nth-child(5) {
         grid-row: 1;
         grid-column: 4;
     }

@@ -18,6 +18,9 @@ export const amountWords = (atoms: string, precision: number): string => {
     return part ? `${grouped}.${part}` : grouped;
 };
 
+/** Atoms as a person would type them: the same digits with no thousands separators (what "Max" puts in a field). */
+export const amountTyped = (atoms: string, precision: number): string => amountWords(atoms, precision).replace(/,/g, "");
+
 /**
  * What a person typed, as atoms; or why it is not an amount. Digits with
  * at most one point; commas only as thousands separators; never rounded.

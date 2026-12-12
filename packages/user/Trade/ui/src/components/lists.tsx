@@ -5,6 +5,7 @@
 import { useEffect, useRef } from "react";
 
 import { amountWords, baseFor, priceNumber, priceWords } from "@/lib/num";
+import { orderWords } from "@/lib/funds";
 import type { Order } from "@/lib/plugin";
 import type { Store } from "@/lib/store";
 import { VList, put } from "@/lib/vlist";
@@ -131,29 +132,24 @@ export const TradesList = ({ store }: { store: Store }) => {
     return <div ref={host} id="trades" className="trade-list" role="list" aria-label="Recent trades" />;
 };
 
-/** Whether a claim would do something (A6): something to pay, or a closed level to clear. */
-export const canClaim = (o: Order): boolean => o.claimable !== "0" || o.closed;
-
-/** The user's orders, newest first: what is left, what can be claimed, and the two presses. */
-export const OrdersList = ({ store, onAct, busy }: { store: Store; onAct: (what: "cancel" | "claim", order: Order) => void; busy: React.RefObject<number> }) => {
+/**
+ * The user's orders, newest first: how much was filled and what is left, where it stands, and Cancel. Nothing
+ * here asks the person to collect anything: what an order earned is in their balance as shown (lib/funds.ts).
+ */
+export const OrdersList = ({ store, onCancel, busy }: { store: Store; onCancel: (order: Order) => void; busy: React.RefObject<number> }) => {
     const host = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const el = host.current!;
         // At phone width a row is two lines: the figures under the side and price.
         const tall = matchMedia("(max-width: 480px)").matches;
         const make = () => {
-            const row = cells(`trade-row trade-row-order${tall ? " tall" : ""}`, 4, ["", "trade-price", "trade-num", "trade-num"])();
-            for (const [what, label] of [
-                ["claim", "Claim"],
-                ["cancel", "Cancel"],
-            ]) {
-                const button = document.createElement("button");
-                button.type = "button";
-                button.dataset.what = what;
-                button.textContent = label;
-                button.className = "trade-row-button";
-                row.appendChild(button);
-            }
+            const row = cells(`trade-row trade-row-order${tall ? " tall" : ""}`, 4, ["", "trade-price", "trade-num", "trade-status"])();
+            const button = document.createElement("button");
+            button.type = "button";
+            button.dataset.what = "cancel";
+            button.textContent = "Cancel";
+            button.className = "trade-row-button";
+            row.appendChild(button);
             return row;
         };
         const orderAt = (index: number) => store.orders.get(store.orderIds[store.orderIds.length - 1 - index]);
@@ -162,25 +158,25 @@ export const OrdersList = ({ store, onAct, busy }: { store: Store; onAct: (what:
             if (!o) return;
             const [pb, pq, bl, ql] = precisions(store);
             const bid = o.side === 0;
+            const { filled, left, status } = orderWords(o);
             row.dataset.order = String(o.id);
+            row.dataset.status = status;
             put(row.children[0] as HTMLElement, bid ? "Buy" : "Sell");
             (row.children[0] as HTMLElement).className = bid ? "trade-bid" : "trade-ask";
             put(row.children[1] as HTMLElement, priceWords(priceNumber(o.m, o.x, pb, pq)));
-            // A bid offers quote and earns base; an ask the other way.
-            put(row.children[2] as HTMLElement, `${tall ? "Left " : ""}${amountWords(o.remaining, bid ? pq : pb)} ${bid ? ql : bl}${o.closed ? " (closed)" : ""}`);
-            put(row.children[3] as HTMLElement, `${tall ? "To claim " : ""}${amountWords(o.claimable, bid ? pb : pq)} ${bid ? bl : ql}`);
-            const claim = row.children[4] as HTMLButtonElement;
-            const off = !canClaim(o) || busy.current === o.id;
-            if (claim.disabled !== off) claim.disabled = off;
-            const cancel = row.children[5] as HTMLButtonElement;
-            if (cancel.disabled !== (busy.current === o.id)) cancel.disabled = busy.current === o.id;
+            // A bid offers quote and receives base; an ask the other way. What is left of an order whose price level
+            // has ended comes back to the balance: "returned".
+            put(row.children[2] as HTMLElement, `Filled ${amountWords(`${filled}`, bid ? pb : pq)} ${bid ? bl : ql}, ${amountWords(`${left}`, bid ? pq : pb)} ${bid ? ql : bl} ${status === "ended" ? "returned" : "left"}`);
+            put(row.children[3] as HTMLElement, status === "ended" ? "Ended" : status === "filled" ? "Filled" : status === "partly filled" ? "Partly filled" : "Open");
+            const cancel = row.children[4] as HTMLButtonElement;
+            if (cancel.disabled !== (busy.current !== 0)) cancel.disabled = busy.current !== 0;
         };
         const list = new VList(el, tall ? 56 : 34, make, fill);
         list.setCount(store.orderIds.length);
         const press = (e: Event) => {
-            const what = (e.target as HTMLElement).dataset?.what as "cancel" | "claim" | undefined;
-            const order = what ? orderAt(list.indexOf(e.target)) : undefined;
-            if (what && order) onAct(what, order);
+            const what = (e.target as HTMLElement).dataset?.what;
+            const order = what === "cancel" ? orderAt(list.indexOf(e.target)) : undefined;
+            if (order) onCancel(order);
         };
         el.addEventListener("click", press);
         const index = (id: number): number => {
@@ -212,6 +208,6 @@ export const OrdersList = ({ store, onAct, busy }: { store: Store; onAct: (what:
             el.removeEventListener("click", press);
             el.replaceChildren();
         };
-    }, [store, onAct, busy]);
+    }, [store, onCancel, busy]);
     return <div ref={host} id="orders" className="trade-list trade-list-orders" role="list" aria-label="Your orders" />;
 };

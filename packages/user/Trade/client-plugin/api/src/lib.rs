@@ -270,6 +270,15 @@ pub struct Receipt {
     pub block: u32,
 }
 
+/// What "cancel all" did in one transaction, and how many of the
+/// account's orders in the open market are left after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CancelledAll {
+    pub block: u32,
+    pub cancelled: u32,
+    pub left: u32,
+}
+
 interface! {
     pub trait Api = "trade" {
         fn login(user: String, service: String, chain: String);
@@ -307,6 +316,14 @@ interface! {
         fn grant_wallet() -> bool;
 
         // ---- commands: one transaction each. Amounts are atoms as text ----
+        //
+        // ONE BALANCE: a view shows, for a token, the stored balance plus
+        // what the account's orders have earned and not been paid. So
+        // that it can be spent as shown, `place`, `take`, `withdraw` and
+        // `join` are sent with `claim`s of the account's own orders in
+        // front, in the same transaction, where the stored balance does
+        // not cover them: enough to cover, at most 16 (the plugin's
+        // `fold.rs` has the rule). A view does nothing for it.
 
         /// ONE transaction of two plugins (Amendment 3, T2 and T3): the
         /// wallet's plugin is asked for the user's transfer into the
@@ -327,6 +344,10 @@ interface! {
         /// A resting order: `amount` of the asset the side offers.
         fn place(market: u32, side: u8, m: u16, x: i8, amount: String) -> Receipt;
         fn cancel(order: u64) -> Receipt;
+        /// Cancels the account's orders in the open market, oldest
+        /// first: at most 16 in one transaction (each cancel also pays
+        /// what its order had earned). `left` not 0: call again.
+        fn cancel_all() -> CancelledAll;
         fn claim(order: u64) -> Receipt;
         /// `amount` of base, bought (0) or sold (1). `limit_m` 0: no
         /// limit. `rest`: what is left rests at the limit.
