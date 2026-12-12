@@ -328,10 +328,10 @@ describe("a plugin's subscription in GraphQL text (host.ts)", () => {
         const h = made("root");
         expect(await h.subscribe(query)).toEqual([{ sub: 1, service: 1n, target: "/pql", body: fromHex(mine.request), contentType: "application/octet-stream" }]);
         h.arrives({ type: "result", sub: 1, block: 44, status: 200, body: fromHex(mine.answer) });
-        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [] }]]);
+        expect(h.replies.map((r) => [r.method, JSON.parse(r.json)])).toEqual([["next", { block: 44, answer: toHex(bytes('{"data":{"mine":"alice"}}')), events: [], time: null }]]);
         // Events after it are the service's own bytes, as ever.
         h.arrives({ type: "events", sub: 1, block: 45, bodies: [new Uint8Array([1, 2])] });
-        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"] });
+        expect(JSON.parse(h.replies[1].json)).toEqual({ block: 45, answer: null, events: ["0102"], time: null });
     });
     it("for a text service: the text, to `/graphql`, as it always was", async () => {
         const h = made(undefined);

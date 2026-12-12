@@ -132,14 +132,17 @@ export const socketCodec = {
 
     /**
      * The block a body announces, if it is the node's block event (the
-     * transaction service's, with the block event's bit). None otherwise.
+     * transaction service's, with the block event's bit): its number and its
+     * TIME, in microseconds since 1970 as the node wrote it (below 2^53, so
+     * a number holds it whole). None otherwise.
      */
-    blockEvent: (body: Uint8Array, transact: bigint): { block: number } | undefined => {
+    blockEvent: (body: Uint8Array, transact: bigint): { block: number; time: number } | undefined => {
         if (!UiEventBody.validate(body).ok) return undefined;
         const { service, type, data } = UiEventBody.decode(body);
         if (service !== transact || (type & EVENT_TYPE_BITS) !== BLOCK_EVENT_BIT || !BlockEvent.validate(data).ok)
             return undefined;
-        return { block: BlockEvent.decode(data).blockNum };
+        const { blockNum, time } = BlockEvent.decode(data);
+        return { block: blockNum, time: Number(time) };
     },
 };
 

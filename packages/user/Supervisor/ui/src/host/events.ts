@@ -54,8 +54,12 @@ export type EventSocketDeps = {
 
 export type EventSocketHandlers = {
     state(state: SocketState): void;
-    /** The chain's head moved to `block`. */
-    head(block: number): void;
+    /**
+     * The chain's head moved to `block`, made at `time` (microseconds since 1970: the block's own time,
+     * from the node's block event). This notice is the only message of the socket that says a block's
+     * time: `EventsOfBlock` and `QueryResult` name their block by number alone.
+     */
+    head(block: number, time: number): void;
     answer(sub: number, block: number, status: number, body: Uint8Array): void;
     events(sub: number, block: number, bodies: Uint8Array[]): void;
     /** The subscription is over; `reason` is a failure with a kind. */
@@ -140,7 +144,7 @@ export const createEventSocket = (deps: EventSocketDeps, on: EventSocketHandlers
                 if (message.sub === BLOCK_SUB) {
                     for (const body of message.bodies) {
                         const head = deps.codec.blockEvent(body, transact);
-                        if (head) on.head(head.block);
+                        if (head) on.head(head.block, head.time);
                     }
                 } else if (wanted.has(message.sub)) on.events(message.sub, message.block, message.bodies);
                 return;

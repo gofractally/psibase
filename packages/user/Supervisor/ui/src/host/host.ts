@@ -1539,13 +1539,18 @@ export class ClientHost {
                         if (this.plugins.has(channel.app))
                             channel.send({ kind: "state", state: this.stateFor(channel.app, true) });
                 },
-                head: (block) => {
+                head: (block, time) => {
                     this.head = block;
                     this.saw(block);
-                    // The block moved on for everybody, also for those it held nothing for.
+                    // The block moved on for everybody, also for those it held nothing for. THE BLOCK'S
+                    // TIME goes with this notice and with no other update (`Update.time`): the node says
+                    // it in the block's own event, which is the last of its block, after the events of
+                    // its transactions were sent. So a subscriber to a service is told the time of the
+                    // blocks that held nothing for it; a subscriber to the HEAD (`subscribe_head`) is
+                    // told every block's. Who is told what, and when, is as it was (`tellsOf`).
                     for (const sub of [...this.subs.values()])
                         if (sub.answered !== undefined && block > sub.answered && tellsOf(sub, block, 0))
-                            this.reply(sub.call, "next", { block, answer: null, events: [] });
+                            this.reply(sub.call, "next", { block, answer: null, events: [], time });
                 },
                 answer: (number, block, status, body) => {
                     const sub = this.subs.get(number);
@@ -1582,7 +1587,7 @@ export class ClientHost {
                     // An answer used for the app's pages: they do not read below it (floor.ts, 3).
                     this.raise(this.pagesFor(sub.app, 0), block);
                     this.failedSubs.delete(sub.app);
-                    this.reply(sub.call, "next", { block, answer: toHex(body), events: [] });
+                    this.reply(sub.call, "next", { block, answer: toHex(body), events: [], time: null });
                 },
                 events: (number, block, bodies) => {
                     const sub = this.subs.get(number);
@@ -1596,7 +1601,7 @@ export class ClientHost {
                     if (bodies.length > 0) this.raise(this.channels, block);
                     // (A notice with nothing in it, of a block the subscriber was told of already, is not said again.)
                     if (!tellsOf(sub, block, bodies.length)) return;
-                    this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex) });
+                    this.reply(sub.call, "next", { block, answer: null, events: bodies.map(toHex), time: null });
                 },
                 // The chain switched forks: what was held of the other branch is no floor (the socket ends the subscriptions itself).
                 reset: () => this.dropFloors("the chain switched forks", false),
@@ -1629,7 +1634,7 @@ export class ClientHost {
             // nothing is asked of the node for it.
             this.events().start();
             this.subs.set(sub, { call: call.id, app: call.app, answered: this.head, head: true, told: this.head });
-            return this.reply(call.id, "next", { block: this.head, answer: "", events: [] });
+            return this.reply(call.id, "next", { block: this.head, answer: "", events: [], time: null });
         }
         if (!this.deps.user) {
             // The node tells a guest of blocks only, and closes the socket
