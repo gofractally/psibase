@@ -367,48 +367,6 @@ namespace SystemService
       table.put(config);
    }
 
-   // The two numbers of what a stored row is billed as
-   // (gofractally/psibase#2437). Shaped as the setters above: this
-   // service's own action, which the producers send, and the node checks
-   // the row when it is written.
-   //
-   // The floor is 0 for both. No value makes a row free: its cost is
-   // never less than its key and value, and a stored key always has the
-   // node's prefix for the service. With both at 0 a row is billed its
-   // key and value and nothing else, the rule before #2437, which a chain
-   // may want. The ceiling is the node's (ConfigRow::storageCostCeiling,
-   // 65536: 512 cache lines): above it the row is refused whoever writes
-   // it. No value in the range can stop the transaction that sets it
-   // again, because the charge is made at settlement on the net of the
-   // transaction and this setter rewrites a row that exists; what the
-   // producers' staged transaction stores besides is theirs to afford.
-   void Transact::setStorageRowOverhead(uint32_t bytes)
-   {
-      check(getSender() == getReceiver(), "Wrong sender");
-      auto _      = recurse();
-      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
-      auto config = table.get({}).value_or(ConfigRow{});
-      check(bytes <= ConfigRow::storageCostCeiling,
-            "storageRowOverhead must be at most " +
-                std::to_string(ConfigRow::storageCostCeiling));
-      config.storageRowOverhead = bytes;
-      // The node checks the range when the row is written.
-      table.put(config);
-   }
-
-   void Transact::setStorageMinObject(uint32_t bytes)
-   {
-      check(getSender() == getReceiver(), "Wrong sender");
-      auto _      = recurse();
-      auto table  = Native::tables(KvMode::readWrite).open<ConfigTable>();
-      auto config = table.get({}).value_or(ConfigRow{});
-      check(bytes <= ConfigRow::storageCostCeiling,
-            "storageMinObject must be at most " + std::to_string(ConfigRow::storageCostCeiling));
-      config.storageMinObject = bytes;
-      // The node checks the range when the row is written.
-      table.put(config);
-   }
-
    // The least maxServicesPerTransaction may be while the objective
    // callbacks name `callbackServices` distinct services.
    //
