@@ -1097,6 +1097,17 @@ impl Chain {
         }
     }
 
+    /// Makes `trx` a sequenced transaction (gofractally/psibase#2512): its
+    /// `expiration` carries `sequence`, a number of the account that sends
+    /// its first action, and it names the head as its reference block.
+    ///
+    /// TEMPORARY for #2512, to be replaced by the SDK view of Tapos.
+    pub fn fill_tapos_sequenced(&self, trx: &mut Transaction, sequence: u32) {
+        self.fill_tapos(trx, 0);
+        trx.tapos.expiration = TimePointSec::from_ticks(sequence as i64);
+        trx.tapos.flags |= Tapos::SEQUENCED_FLAG;
+    }
+
     /// Propose, via [`staged_tx`](crate::services::staged_tx), that `sender`
     /// call an action on the `W` service, wrapped in a proposal by `proposer`.
     /// Intended for tests.
