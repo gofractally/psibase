@@ -108,7 +108,7 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
    const auto signedBlock = unhex(c["signedBlock"]);
    auto       block       = psio::from_pssz<SignedBlock>(std::span<const char>{signedBlock});
    // BlockMessage is unchanged, to the byte
-   CHECK(frame(BlockMessage{block}) == unhex(c["blockMessage"]));
+   CHECK_THAT(frame(BlockMessage{block}), sameBytesAs(unhex(c["blockMessage"])));
 
    // deflated parts, and the parts as they are: the same block
    for (const char* name : {"frame", "framePlain"})
@@ -116,8 +116,8 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
       INFO(name);
       const auto bytes = unhex(c[name]);
       auto       msg   = unframe<BlockPartsMessage>(bytes);
-      CHECK(frame(msg) == bytes);
-      CHECK(psio::to_pssz(blockOfParts(msg)) == signedBlock);
+      CHECK_THAT(frame(msg), sameBytesAs(bytes));
+      CHECK_THAT(psio::to_pssz(blockOfParts(msg)), sameBytesAs(signedBlock));
       CHECK(msg.signature == block.signature);
       auto        parts = storedParts(msg.block);
       std::size_t said  = parts[0].size + parts[1].size + parts[2].size;
@@ -130,7 +130,8 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
    // This node's own parts of the block: sent, and read back
    {
       BlockPartsMessage msg{.block = toStored(block.block), .signature = block.signature};
-      CHECK(psio::to_pssz(blockOfParts(unframe<BlockPartsMessage>(frame(msg)))) == signedBlock);
+      CHECK_THAT(psio::to_pssz(blockOfParts(unframe<BlockPartsMessage>(frame(msg)))),
+                 sameBytesAs(signedBlock));
       CHECK(msg.block.size() < unframe<BlockPartsMessage>(unhex(c["framePlain"])).block.size());
    }
    // without proofs: the row with its last part 00, the other parts the
@@ -143,7 +144,7 @@ TEST_CASE("block parts: the BlockPartsMessage vectors", "[parts]")
       CHECK(!bare.block.proofs.has_value());
       auto expected = block;
       expected.block.proofs.reset();
-      CHECK(psio::to_pssz(bare) == psio::to_pssz(expected));
+      CHECK_THAT(psio::to_pssz(bare), sameBytesAs(psio::to_pssz(expected)));
    }
    // refused, each under its limit and with its reason (W5)
    REQUIRE(c["refused"].Size() == 5);
