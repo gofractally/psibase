@@ -6,7 +6,7 @@
 // request has no attachment to give).
 import type { ClientPluginState } from "@psibase/common-lib";
 
-import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, Status } from "@/plugin";
+import type { ChatPlugin, Connection, ConvInfo, ConvLine, Events, Hex, Member, MessageLine, Methods, Page, Person, PersonState, Status } from "@/plugin";
 
 export type Call = { method: keyof Methods; args: Record<string, unknown> };
 
@@ -34,9 +34,9 @@ export const DAY = 86_400_000;
 export class FakePlugin implements ChatPlugin {
     calls: Call[] = [];
     convs: Conv[] = [];
-    /** Contacts and Profiles: who the account knows, and every account of the network. */
+    /** Contacts and Profiles: who the account knows, and every account of the network (`state`: "no-key" never opened Chat). */
     contacts: Person[] = [];
-    accounts = new Map<string, { name: string; avatar: string; has_chat_key: boolean }>();
+    accounts = new Map<string, { name: string; avatar: string; state: PersonState }>();
     online = new Set<string>();
     /** Contacts' own: nicknames (lower case) only Contacts knows -> the account. */
     book = new Map<string, string>();
@@ -75,13 +75,26 @@ export class FakePlugin implements ChatPlugin {
         this.keyVersion = 1;
         return this;
     }
-    account(account: string, name = "", has_chat_key = true, avatar = "") {
-        this.accounts.set(account, { name, avatar, has_chat_key });
+    /** An account of the network. `opened`: it has opened Chat (it has a chat key). */
+    account(account: string, name = "", opened = true, avatar = "") {
+        this.accounts.set(account, { name, avatar, state: opened ? "ready" : "no-key" });
         return this;
     }
-    contact(account: string, nickname = "", name = "", has_chat_key = true, avatar = "") {
-        this.account(account, name, has_chat_key, avatar);
-        this.contacts.push({ account, nickname, name, avatar, has_chat_key });
+    contact(account: string, nickname = "", name = "", opened = true, avatar = "") {
+        this.account(account, name, opened, avatar);
+        this.contacts.push({ account, nickname, name, avatar, state: opened ? "ready" : "no-key", me: false });
+        return this;
+    }
+    /** The key an account that never opened Chat now has: what waited for it goes. */
+    opens(account: string) {
+        this.accounts.get(account)!.state = "ready";
+        for (const c of this.convs.filter((x) => !x.group && x.members.includes(account)))
+            for (const line of c.messages.filter((m) => m.state === "waiting")) {
+                line.state = "sent";
+                line.note = "";
+                c.waiting = false;
+                this.emit("changed", { conv: c.conv });
+            }
         return this;
     }
     dm(n: number, peer: string, more: Partial<Conv> = {}) {
@@ -149,7 +162,8 @@ export class FakePlugin implements ChatPlugin {
     }
     private lineOf(c: Conv): ConvLine {
         const lastLine = c.messages.at(-1);
-        const peer = c.group ? null : (c.members.find((m) => m !== this.user) ?? null);
+        // (The conversation with oneself has one member: its peer is the account itself.)
+        const peer = c.group ? null : (c.members.find((m) => m !== this.user) ?? this.user);
         return {
             conv: c.conv,
             group: c.group,
@@ -161,7 +175,7 @@ export class FakePlugin implements ChatPlugin {
             unread: c.messages.filter((m) => !m.mine && m.kind === "text" && Number(m.sent_ms) > c.read_to).length,
             request: c.request,
             safety_changed: c.safety_changed,
-            online: !!peer && this.online.has(peer),
+            online: !!peer && peer !== this.user && this.online.has(peer),
             waiting: c.waiting,
         };
     }
@@ -251,8 +265,13 @@ export class FakePlugin implements ChatPlugin {
                     const s = args as Methods["send_text"]["args"];
                     const c = this.conv(s.conv);
                     const answered = s.reply_to ? c.messages.find((m) => m.id === s.reply_to) : undefined;
+                    // Nobody else there: a note to self is read, a line in a group of one is sent. To an account with no chat key: it waits.
+                    const others = c.members.filter((m) => m !== this.user);
+                    const unopened = others.filter((m) => this.accounts.get(m)?.state === "no-key");
+                    if (unopened.length) c.waiting = true;
                     const line = this.say(Number.parseInt(s.conv, 16), this.user, s.text, (this.now += 1000), {
-                        state: "sending",
+                        state: others.length === 0 ? (c.group ? "sent" : "read") : unopened.length ? "waiting" : "sending",
+                        note: unopened.length ? `${unopened.join(", ")} has not opened Chat yet. This waits on this device and is sent the first time they open Chat.` : "",
                         reply_to: s.reply_to,
                         reply_preview: answered?.text ?? null,
                         attachments: s.attachments.map((at, index) => ({ index, name: at.name, mime: at.mime, size: at.bytes.length / 2 })),
@@ -297,12 +316,11 @@ export class FakePlugin implements ChatPlugin {
                     return null;
                 case "open_dm": {
                     const account: string = a.account;
-                    const known = this.accounts.get(account);
-                    if (!known) throw new Error(`${account} is not an account.`);
-                    if (!known.has_chat_key) throw new Error(`${account} has not opened Chat yet.`);
-                    let c = this.convs.find((x) => !x.group && x.members.includes(account));
+                    if (!this.accounts.has(account)) throw new Error(`there is no account named ${account}`);
+                    const self = account === this.user;
+                    let c = this.convs.find((x) => !x.group && (self ? x.members.every((m) => m === account) : x.members.includes(account)));
                     if (!c) {
-                        this.dm(this.nextId++, account);
+                        this.dm(this.nextId++, account, self ? { title: "Notes to self", members: [account] } : {});
                         c = this.convs.at(-1)!;
                     }
                     return c.conv;
@@ -310,6 +328,8 @@ export class FakePlugin implements ChatPlugin {
                 case "create_group": {
                     const g = args as Methods["create_group"]["args"];
                     if (g.members.length + 1 > 32) throw new Error("A group has at most 32 members.");
+                    const keyless = g.members.find((m) => this.accounts.get(m)?.state !== "ready");
+                    if (keyless) throw new Error(`${keyless} has no chat key yet: an account can be added to a group after it has opened Chat`);
                     const n = this.nextId++;
                     this.group(n, g.name, [this.user, ...g.members]);
                     this.say(n, this.user, g.name, (this.now += 1000), { kind: "group", note: "created" });
@@ -359,10 +379,17 @@ export class FakePlugin implements ChatPlugin {
                     return null;
                 case "people":
                 case "people_in_contacts": {
-                    const filter = (a.filter as string).toLowerCase();
-                    const found = this.contacts.filter((c) => !filter || [c.account, c.nickname, c.name].some((text) => text.toLowerCase().includes(filter)));
+                    const filter = (a.filter as string).trim().toLowerCase();
+                    const found = this.contacts.filter((c) => !filter || [c.account, c.nickname, c.name].some((text) => text.toLowerCase().includes(filter))).map((c) => ({ ...c, state: this.accounts.get(c.account)?.state ?? c.state }));
+                    // The account itself, first: "Notes to self".
+                    const own = this.accounts.get(this.user);
+                    if (!filter || this.user.includes(filter) || "notes to self".startsWith(filter)) found.unshift({ account: this.user, nickname: "", name: own?.name ?? "", avatar: own?.avatar ?? "", state: "ready", me: true });
+                    // The name that was typed: an account (with or without a chat key), or none.
                     const exact = this.accounts.get(filter);
-                    if (exact && filter !== this.user && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, has_chat_key: exact.has_chat_key });
+                    const nameLike = /^[a-z][a-z0-9-]{0,17}$/.test(filter);
+                    const stands = this.lookup === "allowed" || (method === "people_in_contacts" && this.contactsAnswer === "allow") ? this.book.has(filter) : false;
+                    if (exact && filter !== this.user && !found.some((c) => c.account === filter)) found.push({ account: filter, nickname: "", name: exact.name, avatar: exact.avatar, state: exact.state, me: false });
+                    else if (!exact && nameLike && !stands) found.push({ account: filter, nickname: "", name: "", avatar: "", state: "no-account", me: false });
                     if (method === "people_in_contacts") {
                         if (this.lookup === "ask") {
                             if (this.contactsAnswer === "declined") throw new Error("declined: you did not let chat look up your contacts' names");
@@ -374,7 +401,7 @@ export class FakePlugin implements ChatPlugin {
                     }
                     const known = this.lookup === "allowed" ? this.book.get(filter) : undefined;
                     const said = known ? this.accounts.get(known) : undefined;
-                    if (known && said && !found.some((c) => c.account === known)) found.push({ account: known, nickname: filter, name: said.name, avatar: said.avatar, has_chat_key: said.has_chat_key });
+                    if (known && said && !found.some((c) => c.account === known)) found.push({ account: known, nickname: filter, name: said.name, avatar: said.avatar, state: said.state, me: false });
                     return found;
                 }
                 case "contacts_lookup":

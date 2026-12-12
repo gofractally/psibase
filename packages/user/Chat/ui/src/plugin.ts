@@ -75,7 +75,7 @@ export type Status = {
 export type ConvLine = {
     conv: Hex;
     group: boolean;
-    /** The other account of a conversation of two; null for a group. */
+    /** The other account of a conversation of two; null for a group. MY OWN ACCOUNT: the conversation with myself, whose title is "Notes to self". */
     peer: string | null;
     title: string;
     last_text: string;
@@ -86,7 +86,7 @@ export type ConvLine = {
     request: boolean;
     safety_changed: boolean;
     online: boolean;
-    /** Something of mine waits for the other side to come online. */
+    /** Something of mine is "waiting": for the other account's first chat key (it never opened Chat), or for a direct channel. */
     waiting: boolean;
 };
 
@@ -138,18 +138,32 @@ export type MessageLine = {
      *                  is what it was done to (the group's name, or the accounts, separated by spaces);
      *   kind "missed": "video" or "voice";
      *   kind "safety": the keys of `from` changed;
-     *   state "failed" or "waiting": why, in the plugin's (or the host's) words.
+     *   state "failed" or "waiting": why, in the plugin's (or the host's) words. "waiting": the recipient has no chat
+     *                  key yet (sent the first time it opens Chat; fails after 30 days), or it is too large for the mailbox.
+     *   A message where there is nobody else (a group of me alone) is "sent" with no transaction; a note to myself "read".
      * A message of somebody else's is always "sent".
      */
     note: string;
 };
+
+/**
+ * What the chain says of an account (the plugin's api, `person`):
+ *   "ready":      it has chat keys; a message is sealed to it and sent at once;
+ *   "no-key":     the account EXISTS and never opened Chat (a service's account never will). It can be written to:
+ *                 the message waits on this device ("waiting") and is sent the first time it opens Chat. It cannot
+ *                 be put in a group before that;
+ *   "no-account": the network has no account of this name. Only the name that was typed is ever answered so.
+ */
+export type PersonState = "ready" | "no-key" | "no-account";
 
 export type Person = {
     account: string;
     nickname: string;
     name: string;
     avatar: string;
-    has_chat_key: boolean;
+    state: PersonState;
+    /** My own account: the conversation with it is "Notes to self". Listed first. */
+    me: boolean;
 };
 
 export type OutAttachment = { name: string; mime: string; bytes: Hex };
@@ -208,8 +222,11 @@ export type Methods = {
     set_draft: In<OnConv & { text: string }, null>;
     typing: In<OnConv & { on: boolean }, null>;
 
+    /** Any account that exists (one with no chat key yet: what is written waits), and my own (Notes to self). Refused for a name that is no account. */
     open_dm: In<{ account: string }, Hex>;
+    /** `members`: the others, NONE to 31. With none the group is me alone (no transaction) and people are added later. Each must have a chat key. */
     create_group: In<{ name: string; members: string[] }, Hex>;
+    /** The added get the group's log and what is written from then on, nothing from before. Each must have a chat key. */
     add_members: In<OnConv & { members: string[] }, null>;
     remove_members: In<OnConv & { members: string[] }, null>;
     rename_group: In<OnConv & { name: string }, null>;
@@ -219,7 +236,7 @@ export type Methods = {
     decline_request: In<OnConv, null>;
     acknowledge_safety: In<OnConv, null>;
 
-    /** As the person types: it never raises a question of Contacts (a nickname is found only once Chat is allowed there). */
+    /** As the person types: my own account first, the people I talk to, and the account of exactly the name typed with what the chain says of it (`state`). It never raises a question of Contacts (a nickname is found only once Chat is allowed there). */
     people: In<{ filter: string }, Person[]>;
     /** Whether Contacts lets Chat look names up (so that `people` finds a contact by a nickname). Asks the person nothing. */
     contacts_lookup: In<Record<string, never>, boolean>;

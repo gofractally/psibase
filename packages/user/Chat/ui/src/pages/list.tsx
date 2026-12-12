@@ -45,7 +45,7 @@ const Row = ({ line, open }: { line: ConvLine; open: boolean }) => {
                         </span>
                         {line.safety_changed && <ShieldAlert className="warn-mark" role="img" aria-label="Safety info changed" />}
                         {line.waiting && (
-                            <span className="hint" data-testid="waiting" title="Something you sent waits until they are online">
+                            <span className="hint" data-testid="waiting" title="Something you sent waits on this device: until they open Chat for the first time, or until they are online">
                                 <Clock aria-hidden /> waiting
                             </span>
                         )}

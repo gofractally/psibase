@@ -673,16 +673,89 @@ describe("a new message", () => {
     const people = () => all("person").map((p) => p.dataset.person);
     const person = (account: string) => document.querySelector<HTMLButtonElement>(`[data-testid="person"][data-person="${account}"]`);
 
-    it("offers the people the account knows, with their names, and not the ones who never opened Chat", async () => {
+    it("offers the account itself first, then the people it knows with their names; one who never opened Chat can be written to", async () => {
         const plugin = talking();
         await show(plugin, "/new");
         expect(plugin.made("people")).toContainEqual({ filter: "" });
-        expect(people()).toEqual(["bob", "carol", "dave"]);
+        expect(people()).toEqual(["alice", "bob", "carol", "dave"]);
+        expect(text(person("alice"))).toBe("Notes to self@aliceFor you alone, kept on this device");
         expect(text(person("bob"))).toBe("Bobby@bob");
         expect(text(person("carol"))).toBe("Carol Jones@carol");
-        expect(person("dave")!.disabled).toBe(true);
+        expect(person("dave")!.disabled).toBe(false);
         expect(text(person("dave"))).toBe("@davehas not opened Chat yet");
-        expect(accountsIn(find("people"))).toEqual(["bob", "carol", "dave"]);
+        expect(all("person").map((p) => p.dataset.state)).toEqual(["me", "ready", "ready", "no-key"]);
+        expect(accountsIn(find("people"))).toEqual(["alice", "bob", "carol", "dave", "dave"]);
+    });
+
+    it("says in plain words which of three things a typed name is", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        const filter = () => find<HTMLInputElement>("people-filter");
+        // 1. No such account.
+        await type(filter(), "zed");
+        expect(people()).toEqual([]);
+        expect(text(find("person-gone"))).toBe("No such account: nobody on this network has the account name “zed”. Check the spelling; an account name is typed exactly.");
+        expect(find("people-none")).toBeNull();
+        expect(find("person-waits")).toBeNull();
+        // 2. An account that exists and never opened Chat: what is true today, and what will happen.
+        await type(filter(), "frank");
+        expect(people()).toEqual(["frank"]);
+        expect(find("person-gone")).toBeNull();
+        expect(text(find("person-waits"))).toBe(
+            "@frank has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.",
+        );
+        expect(person("frank")!.disabled).toBe(false);
+        expect(text()).not.toContain("not an account");
+        // 3. Ready: the account, and nothing said about it.
+        await type(filter(), "erin");
+        expect(people()).toEqual(["erin"]);
+        expect(text(person("erin"))).toBe("Erin Vale@erin");
+        expect(find("person-waits")).toBeNull();
+        expect(find("person-gone")).toBeNull();
+        // What cannot be an account name at all.
+        await type(filter(), "No Such!");
+        expect(people()).toEqual([]);
+        expect(text(find("people-none"))).toBe('Nobody in your contacts matches "No Such!", and "No Such!" cannot be an account name.');
+    });
+
+    it("writes to an account that never opened Chat: the message waits, and goes when they open it", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await type(find<HTMLInputElement>("people-filter"), "frank");
+        await press(person("frank"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "frank" }]);
+        const conv = find("conversation")!.dataset.conv!;
+        await type(composer(), "welcome, frank");
+        await press(find("send"));
+        const sent = bubbles().at(-1)!;
+        expect(sent.dataset.state).toBe("waiting");
+        expect(text(find("state", sent))).toBe("Waiting: frank has not opened Chat yet. This waits on this device and is sent the first time they open Chat.");
+        expect(find("retry", sent)).toBeNull();
+        expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeTruthy();
+        await say(() => plugin.opens("frank"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("sent");
+        expect(find("waiting", document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"]`)!)).toBeNull();
+    });
+
+    it("opens Notes to self from the account's own line: read at once, nobody to call", async () => {
+        const plugin = talking();
+        await show(plugin, "/new");
+        await press(person("alice"));
+        expect(plugin.made("open_dm")).toEqual([{ account: "alice" }]);
+        expect(text(find("conv-title"))).toBe("Notes to self");
+        expect(accountsIn(document.querySelector(".conv-who"))).toEqual(["alice"]);
+        expect(text(find("notes-bar"))).toBe("Notes to self: only you read these. They are kept on this device and sent to nobody.");
+        expect(find("call-audio")).toBeNull();
+        await type(composer(), "dentist on friday");
+        await press(find("send"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("read");
+        const conv = find("conversation")!.dataset.conv!;
+        expect(text(document.querySelector(`[data-testid="conv-row"][data-conv="${conv}"] .row-title`))).toBe("Notes to self");
+        // Typed by name too.
+        await go("/new");
+        await type(find<HTMLInputElement>("people-filter"), "alice");
+        expect(people()).toEqual(["alice"]);
+        expect(find("person-gone")).toBeNull();
     });
 
     it("narrows by what is typed, and opens the conversation with the one pressed", async () => {
@@ -701,7 +774,7 @@ describe("a new message", () => {
         await show(plugin, "/new");
         await type(find<HTMLInputElement>("people-filter"), "eri");
         expect(people()).toEqual([]);
-        expect(text(find("people-none"))).toContain('Nobody in your contacts matches "eri"');
+        expect(text(find("person-gone"))).toContain("No such account");
         await type(find<HTMLInputElement>("people-filter"), "erin");
         expect(people()).toEqual(["erin"]);
         expect(text(person("erin"))).toBe("Erin Vale@erin");
@@ -709,11 +782,6 @@ describe("a new message", () => {
         expect(plugin.made("open_dm")).toEqual([{ account: "erin" }]);
         const conv = find("conversation")!.dataset.conv!;
         expect(plugin.conv(conv).members).toEqual(["alice", "erin"]);
-        // A typed account that never opened Chat is found and cannot be pressed.
-        await go("/new");
-        await type(find<HTMLInputElement>("people-filter"), "frank");
-        expect(person("frank")!.disabled).toBe(true);
-        expect(text(person("frank"))).toContain("has not opened Chat yet");
     });
 });
 
@@ -730,7 +798,11 @@ describe("a group", () => {
         await type(find<HTMLInputElement>("group-name"), "Book club");
         await press(person("bob"));
         await press(person("carol"));
+        // Nobody is put in a group before they have opened Chat, and the account itself is in it already.
         expect(person("dave")!.disabled).toBe(true);
+        expect(text(person("dave"))).toBe("@davehas not opened Chat yet: can be added after they open Chat");
+        expect(find("person-waits")).toBeNull();
+        expect(person("alice")).toBeNull();
         expect(text(find("group-count"))).toBe("3 of 32 members, you included.");
         expect(accountsIn(find("group-chosen"))).toEqual(["bob", "carol"]);
         // Unticked again.
@@ -743,6 +815,42 @@ describe("a group", () => {
         expect(members()).toEqual(["alice", "bob", "carol"]);
         expect(text(document.querySelector('[data-member="alice"]'))).toContain("you · admin");
         expect(find<HTMLInputElement>("group-name")!.value).toBe("Book club");
+    });
+
+    it("is made with only its maker, written in, and people are added later", async () => {
+        const plugin = talking();
+        await show(plugin, "/new-group");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(true);
+        expect(text(find("group-alone"))).toBe("You can create the group with only you in it and add people later.");
+        await type(find<HTMLInputElement>("group-name"), "Shopping");
+        expect(text(find("group-count"))).toBe("1 of 32 members, you included.");
+        expect(find<HTMLButtonElement>("group-create")!.disabled).toBe(false);
+        expect(text(find("group-create"))).toBe("Create group with only me");
+        await press(find("group-create"));
+        expect(plugin.made("create_group")).toEqual([{ name: "Shopping", members: [] }]);
+        // Its sheet: one member, and the way to add people.
+        expect(members()).toEqual(["alice"]);
+        expect(text(find("group-alone"))).toBe("Only you are in this group. What you write here is kept on this device and sent to nobody.");
+        expect(text(find("members-add"))).toBe("Add people");
+        // The conversation says so too, and what is written there is simply sent: there is nobody to deliver it to.
+        await press(find("info-back"));
+        expect(text(find("alone-bar"))).toContain("Only you are in this group. What you write is kept on this device; people you add later see what is written after they join.");
+        expect(find("call-audio")).toBeNull();
+        await type(composer(), "milk");
+        await press(find("send"));
+        expect(bubbles().at(-1)!.dataset.state).toBe("sent");
+        // Add people: from the conversation's own line, with what the added will and will not see.
+        await press(find("alone-add"));
+        await press(find("members-add"));
+        expect(text(find("members-add-note"))).toBe("31 more can join (32 at most). People you add see what is written after they join, not what was written before.");
+        expect(person("dave")!.disabled).toBe(true);
+        await press(person("bob"));
+        await press(find("members-add-done"));
+        expect(plugin.made("add_members")).toEqual([{ conv: plugin.convs.at(-1)!.conv, members: ["bob"] }]);
+        expect(members()).toEqual(["alice", "bob"]);
+        expect(find("group-alone")).toBeNull();
+        await press(find("info-back"));
+        expect(find("alone-bar")).toBeNull();
     });
 
     it("holds at most 32, its maker among them", async () => {

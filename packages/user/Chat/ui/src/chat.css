@@ -823,6 +823,11 @@ button.person:disabled {
     font-weight: 600;
     font-size: 15px;
 }
+/* What is said of an account under its row (it has not opened Chat yet): in line with the names, past the face. */
+.person-note {
+    margin: 0;
+    padding: 0 14px 10px 65px;
+}
 .tick {
     width: 18px;
     height: 18px;

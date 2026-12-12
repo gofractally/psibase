@@ -1,7 +1,9 @@
 // A CONVERSATION'S SHEET: who is in it. For a group: its name (any member
 // may change it), its members (any member may add, up to 32; ONLY THE
 // ADMIN may remove another, so only the admin is shown the way to), and
-// the way out.
+// the way out. A group may have its maker as its only member: "Add
+// people" is how it grows. Whoever is added sees what is written from
+// then on, never what was written before.
 import { ArrowLeft, LogOut, ShieldAlert, UserMinus, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -109,17 +111,22 @@ const Info = ({ conv }: { conv: Hex }) => {
             </ul>
             {info.group && !info.request && !info.left && (
                 <div className="form">
+                    {info.members.length === 1 && (
+                        <p className="muted small" data-testid="group-alone">
+                            Only you are in this group. What you write here is kept on this device and sent to nobody.
+                        </p>
+                    )}
                     {adding === null ? (
                         <button type="button" className="btn" data-testid="members-add" disabled={room <= 0} onClick={() => setAdding([])}>
-                            <UserPlus aria-hidden /> Add members
+                            <UserPlus aria-hidden /> Add people
                         </button>
                     ) : (
                         <>
-                            <p className="muted small">
-                                {room - adding.length} more can join ({GROUP_CAP} at most).
+                            <p className="muted small" data-testid="members-add-note">
+                                {room - adding.length} more can join ({GROUP_CAP} at most). People you add see what is written after they join, not what was written before.
                             </p>
                             <PeoplePicker
-                                label="Add members"
+                                label="Add people"
                                 chosen={adding}
                                 exclude={info.members.map((m) => m.account)}
                                 full={adding.length >= room}

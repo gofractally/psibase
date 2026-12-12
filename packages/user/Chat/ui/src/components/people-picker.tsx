@@ -1,8 +1,17 @@
-// WHO TO WRITE TO (`people(filter)`): the people the account talks to,
-// narrowed by what is typed, and the account whose exact name is typed
-// (Chat's own service says whether it has a chat key: Contacts is not
-// needed for that). With the names and pictures Profiles has. An account
-// that has published no chat key cannot be written to yet, and is shown so.
+// WHO TO WRITE TO (`people(filter)`): the account itself first ("Notes to
+// self"), the people it talks to, narrowed by what is typed, and THE
+// ACCOUNT WHOSE EXACT NAME IS TYPED, whatever it is. Chat's own service
+// says which of three things a name is (Contacts is not needed for that),
+// and each is said in plain words:
+//
+//   1. no such account: the network has no account of that name;
+//   2. an account that EXISTS and never opened Chat: there is no key to
+//      seal a message to yet. It can be written to all the same: the
+//      message waits on this device and is sent the first time they open
+//      Chat. (Into a group it can be put only after that.)
+//   3. ready: nothing is said.
+//
+// With the names and pictures Profiles has.
 //
 // A NICKNAME OF THE PERSON'S CONTACTS is Contacts' to say, and Contacts
 // asks the person, once, whether Chat may look names up. THAT QUESTION IS
@@ -88,8 +97,11 @@ export const PeoplePicker = ({
             (failure) => mine === asked.current && setError(why(failure)),
         );
     }, [plugin, filter]);
-    const hidden = new Set([user, ...exclude]);
-    const rows = (people ?? []).filter((p) => !hidden.has(p.account));
+    // (A picker of several is a group's: the account itself is in it already, so it is not offered there.)
+    const several = chosen !== undefined;
+    const hidden = new Set(several ? [user, ...exclude] : exclude);
+    const rows = (people ?? []).filter((p) => p.state !== "no-account" && !hidden.has(p.account));
+    const gone = (people ?? []).find((p) => p.state === "no-account");
     const typed = filter.trim();
     return (
         <div className="picker">
@@ -145,8 +157,10 @@ export const PeoplePicker = ({
             <ul className="people" data-testid="people">
                 {rows.map((person) => {
                     const ticked = chosen?.includes(person.account) ?? false;
-                    const off = !person.has_chat_key || (full && !ticked);
-                    const words = person.nickname || person.name;
+                    const unopened = person.state === "no-key";
+                    // Nobody is put in a group before they have a chat key; a message to them can be written now.
+                    const off = (several && unopened) || (full && !ticked);
+                    const words = person.me ? "Notes to self" : person.nickname || person.name;
                     return (
                         <li key={person.account}>
                             <button
@@ -154,29 +168,41 @@ export const PeoplePicker = ({
                                 className="person"
                                 data-testid="person"
                                 data-person={person.account}
+                                data-state={person.me ? "me" : person.state}
                                 disabled={off}
-                                aria-pressed={chosen ? ticked : undefined}
+                                aria-pressed={several ? ticked : undefined}
                                 onClick={() => onPick(person)}
                             >
                                 <Face account={person.account} avatar={person.avatar} size={40} />
                                 <span className="person-names">
                                     {words && <span className="person-name">{words}</span>}
                                     <Account name={person.account} />
-                                    {!person.has_chat_key && <small className="muted">has not opened Chat yet</small>}
+                                    {person.me && <small className="muted">For you alone, kept on this device</small>}
+                                    {unopened && <small className="muted">{several ? "has not opened Chat yet: can be added after they open Chat" : "has not opened Chat yet"}</small>}
                                 </span>
                                 {ticked && <Check aria-hidden className="tick" />}
                             </button>
+                            {unopened && !several && (
+                                <p className="muted small person-note" data-testid="person-waits">
+                                    <Account name={person.account} /> has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.
+                                </p>
+                            )}
                         </li>
                     );
                 })}
             </ul>
-            {people !== null && rows.length === 0 && (
+            {gone && (
+                <p className="muted pad" data-testid="person-gone">
+                    No such account: nobody on this network has the account name “{gone.account}”. Check the spelling; an account name is typed exactly.
+                </p>
+            )}
+            {people !== null && rows.length === 0 && !gone && (
                 <p className="muted pad" data-testid="people-none">
                     {!typed
                         ? "Nobody yet. Type the exact account name of the person, or a nickname from your contacts."
                         : lookup.kind === "allowed"
-                          ? `Nobody in your contacts matches "${typed}", and no account has exactly that name.`
-                          : `No account has exactly the name "${typed}", and nobody you talk to matches it.`}
+                          ? `Nobody in your contacts matches "${typed}", and "${typed}" cannot be an account name.`
+                          : `"${typed}" cannot be an account name, and nobody you talk to matches it.`}
                 </p>
             )}
         </div>

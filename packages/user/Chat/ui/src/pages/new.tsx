@@ -1,5 +1,8 @@
-// A NEW MESSAGE (pick one person: `open_dm`) and A NEW GROUP (a name and
-// up to 31 others: `create_group`, then the group's own sheet).
+// A NEW MESSAGE (pick one person: `open_dm`; one's own account is "Notes
+// to self") and A NEW GROUP (a name and NONE to 31 others: `create_group`,
+// then the group's own sheet). A group needs nobody else to be made: with
+// only its maker it is a place to write, and people are added later from
+// its sheet.
 import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -77,7 +80,7 @@ export const NewGroup = () => {
                 className="form"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (name.trim() && members.length) create();
+                    if (name.trim()) create();
                 }}
             >
                 <label>
@@ -87,6 +90,11 @@ export const NewGroup = () => {
                 <p className="muted small" data-testid="group-count">
                     {members.length + 1} of {GROUP_CAP} members, you included.
                 </p>
+                {members.length === 0 && (
+                    <p className="muted small" data-testid="group-alone">
+                        You can create the group with only you in it and add people later.
+                    </p>
+                )}
                 {members.length > 0 && (
                     <p className="chosen" data-testid="group-chosen">
                         {members.map((account) => (
@@ -101,8 +109,8 @@ export const NewGroup = () => {
                         {error}
                     </p>
                 )}
-                <button type="submit" className="btn primary" data-testid="group-create" disabled={busy || !name.trim() || members.length === 0}>
-                    Create group
+                <button type="submit" className="btn primary" data-testid="group-create" disabled={busy || !name.trim()}>
+                    {members.length === 0 ? "Create group with only me" : "Create group"}
                 </button>
             </form>
             <PeoplePicker

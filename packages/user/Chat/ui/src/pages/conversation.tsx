@@ -158,6 +158,9 @@ const Conversation = ({ conv }: { conv: Hex }) => {
             }),
         );
     const left = info?.left ?? false;
+    // The conversation with my own account, and a group I am the only member of: nobody else reads what is written.
+    const notes = !!info && !info.group && peer?.account === user;
+    const alone = !!info && info.group && !left && info.members.length === 1;
     return (
         <div className="conversation" data-testid="conversation" data-conv={conv}>
             <header className="conv-head">
@@ -181,7 +184,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                     )}
                 </div>
                 <span className="grow" />
-                {info && !request && !left && (
+                {info && !request && !left && !notes && !alone && (
                     <>
                         <button type="button" className="icon-btn" aria-label="Voice call" data-testid="call-audio" disabled={busy} onClick={() => void call(false)}>
                             <Phone aria-hidden />
@@ -255,6 +258,19 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                         Delete
                     </button>
                 </div>
+            )}
+            {notes && (
+                <p className="banner" data-testid="notes-bar">
+                    <span>Notes to self: only you read these. They are kept on this device and sent to nobody.</span>
+                </p>
+            )}
+            {alone && (
+                <p className="banner" data-testid="alone-bar">
+                    <span>Only you are in this group. What you write is kept on this device; people you add later see what is written after they join.</span>
+                    <Link to={`/c/${conv}/info`} className="btn" data-testid="alone-add">
+                        Add people
+                    </Link>
+                </p>
             )}
             {info && left && (
                 <p className="banner" data-testid="left-bar">

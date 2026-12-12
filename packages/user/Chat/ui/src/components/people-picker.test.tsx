@@ -90,7 +90,8 @@ describe("names in Contacts", () => {
         expect(plugin.made("people_in_contacts")).toEqual([]);
         expect(people()).toEqual([]);
         expect(text(find("contacts-search"))).toBe("Search my contacts for “sis”");
-        expect(text(find("people-none"))).toBe('No account has exactly the name "sis", and nobody you talk to matches it.');
+        expect(find("people-none")).toBeNull();
+        expect(text(find("person-gone"))).toBe("No such account: nobody on this network has the account name “sis”. Check the spelling; an account name is typed exactly.");
         // The exact account name is found with no Contacts at all.
         await type("erin");
         expect(people()).toEqual(["erin"]);
@@ -106,8 +107,9 @@ describe("names in Contacts", () => {
         expect(people()).toEqual(["erin"]);
         expect(find("contacts-search")).toBeNull();
         await type("");
-        expect(people()).toEqual([]);
+        expect(people()).toEqual(["alice"]);
         await type("sis");
+        expect(find("person-gone")).toBeNull();
         expect(people()).toEqual(["erin"]);
         expect(plugin.made("people_in_contacts")).toHaveLength(1);
         expect(find("contacts-search")).toBeNull();
