@@ -117,7 +117,7 @@ pub const SERVICE_TARGET: &str = "wasm32-wasip1";
 /// `--cfg`, see `service_rustflags`), so that a change of how the value is
 /// made, or a target directory that was filled before there was a wrapper,
 /// is built again instead of being taken for up to date.
-pub const KEY_VERSION: &str = "psibase_metadata_v2";
+pub const KEY_VERSION: &str = "psibase_metadata_v3";
 
 /// What the generated crate is.
 const GENERATED_CRATE_IDENTITY: &str = "generated service crate";
