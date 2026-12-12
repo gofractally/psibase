@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <psibase/Service.hpp>
 #include <psibase/nativeTables.hpp>
 
@@ -201,6 +202,25 @@ namespace SystemService
    /// How far ahead of the block's time a transaction that is not
    /// sequenced may expire
    inline constexpr psibase::Seconds hashWindow{10};
+   /// What a signer adds to the time of the HEAD block it has just read
+   /// (never to its own clock) for the expiration of a transaction that is
+   /// not sequenced. Two seconds less than `hashWindow`: the block that
+   /// takes the transaction is later than the head the signer read.
+   /// (`Tapos::HASH_SIGN_AHEAD_SECONDS` of the Rust library.)
+   inline constexpr psibase::Seconds hashSignAhead{8};
+   static_assert(hashSignAhead < hashWindow);
+   /// The expiration a transaction that is not sequenced is signed with:
+   /// `ahead` after the head block's time in whole seconds, rounded down
+   /// (`Tapos::hash_expiration` of the Rust library)
+   constexpr psibase::TimePointSec hashExpiration(psibase::BlockTime headTime,
+                                                  psibase::Seconds   ahead = hashSignAhead)
+   {
+      return std::chrono::floor<psibase::Seconds>(headTime) + ahead;
+   }
+   // (the Rust library's test of the same rule: a head at 1,800,000,000.75 s)
+   static_assert(
+       hashExpiration(psibase::BlockTime{psibase::MicroSeconds{1'800'000'000'750'000}}) ==
+       psibase::TimePointSec{psibase::Seconds{1'800'000'008}});
    /// How far above the block's time, in seconds, a sequence may be
    inline constexpr std::uint32_t maxSequenceAhead = 3600;
    /// A sequenced transaction is valid while the head is at most this many

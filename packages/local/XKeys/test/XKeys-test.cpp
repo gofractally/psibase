@@ -7,6 +7,7 @@
 #include <services/local/XHttp.hpp>
 #include <services/system/AuthSig.hpp>
 #include <services/system/Spki.hpp>
+#include <services/system/Transact.hpp>
 #include <services/user/Nop.hpp>
 #include "XKeysCaller.hpp"
 
@@ -46,16 +47,24 @@ TEST_CASE("create account and sign")
    auto key = t.post<SpkiBody>(XKeysCaller::service, "/new", EmptyBody{}).value;
    REQUIRE(t.to<AuthSig>().newAccount(alice, KeySpec::of(key), KeySpec::of(key)).succeeded());
 
-   // The service uses wall-clock time to set the expiration, so
-   // we need to sync the chain's time.
-   t.startBlock(
-       std::chrono::time_point_cast<BlockTime::duration>(std::chrono::system_clock::now()));
+   // The service counts the expiration from the head block's time, not
+   // from the wall clock: the chain's time is the tester's own.
+   t.startBlock();
+   auto head = t.kvGet<StatusRow>(StatusRow::db, statusKey()).value().current.time;
 
    auto tx = t.post<PsszBody<SignedTransaction>>(
                   XKeysCaller::service, "/sign",
                   JsonBody{std::vector{Action{
                       .sender = alice, .service = Nop::service, .method = MethodNumber{"nop"}}}})
                  .value;
+
+   // (The request ended the block that was in production: that block is
+   // the head the transaction was signed at.)
+   auto         tapos      = tx.transaction->tapos();
+   TimePointSec expiration = tapos.expiration();
+   CHECK(tapos.flags() == 0);
+   CHECK(expiration > head);
+   CHECK(expiration <= std::chrono::floor<Seconds>(head) + SystemService::hashSignAhead);
 
    expect(t.pushTransaction(tx));
 }

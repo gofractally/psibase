@@ -292,8 +292,9 @@ namespace
 
       Fixture()
       {
-         // The service signs with the wall clock; the chain follows it.
-         syncTime();
+         // The service signs from the head block's time: the chain's time
+         // is the tester's own, nowhere near the wall clock.
+         nextBlock();
          // A node that creates accounts, with the development provider
          REQUIRE(t.http(XSignup::service)
                      .put<HttpReply>("/config",
@@ -310,21 +311,12 @@ namespace
          REQUIRE(t.http(XSignup::service).get<SponsorInfo>("/sponsor").ready);
       }
 
-      // Starts a block at the time of the wall clock, or a second after the
-      // last block if that is later (blocks are at least a second apart).
-      // The service dates the transactions it issues by the wall clock and
-      // they are valid for well under a minute, so the chain must not run
-      // far ahead of it: a block is started only for a transaction.
-      void syncTime()
-      {
-         auto wall =
-             std::chrono::time_point_cast<BlockTime::duration>(std::chrono::system_clock::now());
-         auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey()).value();
-         auto least  = status.current.time + std::chrono::seconds(1);
-         if (status.head)
-            least = std::max(least, status.head->header.time + std::chrono::seconds(1));
-         t.startBlock(std::max(wall, least));
-      }
+      // Starts a block, a second after the last. The service dates the
+      // transactions it issues from the time of the head block, not from
+      // the wall clock, and they are valid for eight seconds after it
+      // (gofractally/psibase#2512): the block that takes one must be the
+      // next few, so a block is started only for a transaction.
+      void nextBlock() { t.startBlock(); }
 
       auto as(const Guest& guest) { return t.http(XSignup::service).auth_bearer(guest.token); }
 
@@ -340,8 +332,20 @@ namespace
 
       void push(const IssuedTransaction& issued)
       {
-         syncTime();
-         auto trace = t.pushTransaction(psio::from_pssz<SignedTransaction>(issued.transaction));
+         auto trx = psio::from_pssz<SignedTransaction>(issued.transaction);
+         // Signed from the head block's time, for at most what a signer
+         // may give: not sequenced, after the head, at most eight seconds
+         // after it. (Blocks pushed since it was issued only add to the
+         // head's time.)
+         auto status = t.kvGet<StatusRow>(StatusRow::db, statusKey()).value();
+         REQUIRE(status.head);
+         auto         head       = status.head->header.time;
+         TimePointSec expiration = trx.transaction->tapos().expiration();
+         CHECK(trx.transaction->tapos().flags() == 0);
+         CHECK(expiration <= std::chrono::floor<Seconds>(head) + SystemService::hashSignAhead);
+         CHECK(issued.valid_seconds <= SystemService::hashSignAhead.count());
+         nextBlock();
+         auto trace = t.pushTransaction(std::move(trx));
          INFO(trace.error.value_or(""));
          REQUIRE(!trace.error);
       }
@@ -371,10 +375,12 @@ namespace
       // An action of `account`, signed with `key`
       void act(Action action, const Key& key)
       {
-         syncTime();
-         // The same action is sent more than once in a second: the
-         // expiration tells the transactions apart.
-         auto trace = t.pushTransaction(t.makeTransaction({std::move(action)}, 5 + sent++ % 30),
+         nextBlock();
+         // The same action is sent more than once: the expiration tells
+         // the transactions apart. (At most ten seconds after the block's
+         // time: the chain accepts no more of a transaction that is not
+         // sequenced.)
+         auto trace = t.pushTransaction(t.makeTransaction({std::move(action)}, 2 + sent++ % 8),
                                         {key.pair()});
          INFO(trace.error.value_or(""));
          REQUIRE(!trace.error);
