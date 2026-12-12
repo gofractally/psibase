@@ -2093,3 +2093,51 @@ TEST_CASE("bench: what a query costs", "[.qbench]")
            me(std::format("history(market: 1, first: {})", n) + conn(QHistory::fields)));
    }
 }
+
+// The tester does a block's index work when the block is finished. Blocks of
+// the same number of transactions are finished with one request in each and
+// with 21: the difference is what twenty requests cost the index thread.
+TEST_CASE("bench: what the index thread spends on a request", "[.ibench]")
+{
+   if (!present(probe))
+   {
+      WARN(probe << " is not here: not run");
+      return;
+   }
+   Fixture    f{false, probe};
+   u32        market = 5000;
+   const int  txs    = 20;
+   const auto finish = [&](int each, bool trade)
+   {
+      std::vector<long long> ns;
+      for (int rep = 0; rep < 40; ++rep)
+      {
+         for (int i = 0; i < txs; ++i)
+         {
+            std::vector<Action> actions;
+            for (int j = 0; j < each; ++j)
+               actions.push_back(ask_(f, Trade::service, trade ? Index::gasWithTrade : Index::gas, f.alice,
+                                      ++market, trade));
+            REQUIRE(!f.t.pushTransaction(f.t.makeTransaction(std::move(actions))).error);
+         }
+         const auto t0 = std::chrono::steady_clock::now();
+         f.t.finishBlock();
+         const auto t1 = std::chrono::steady_clock::now();
+         ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+      }
+      return Times::at(ns, 50);
+   };
+   for (int round = 0; round < 3; ++round)
+   {
+      const long long one = finish(1, false), many = finish(21, false);
+      const long long oneT = finish(1, true), manyT = finish(21, true);
+      std::printf("ibench finishing a block of %d transactions: 1 request each %lld ns, 21 each %lld ns: %lld ns a "
+                  "request; with a trade %lld and %lld: %lld ns a request\n",
+                  txs, one, many, (many - one) / (20 * txs), oneT, manyT, (manyT - oneT) / (20 * txs));
+   }
+   // every one of them was kept
+   f.t.startBlock();
+   f.t.startBlock();
+   CHECK(list<QHistory>(f, f.alice, "history", std::format("market: {}", market)).size() == 1);
+   CHECK(list<QTrade>(f, {}, "trades", std::format("market: {}", market)).size() == 1);
+}
