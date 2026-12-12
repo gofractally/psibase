@@ -1,8 +1,9 @@
 import htm from "/common/htm.module.js";
 import {
+    fetchHead,
     getJson,
-    getTaposForHeadBlock,
     packAction,
+    sequencedTapos,
     signAndPushTransactionToBlock,
 } from "/common/common-lib.js";
 
@@ -26,12 +27,21 @@ async function pushTransaction(transaction, keys, addMsg, clearMsg) {
             })
         );
         addMsg("getting tapos");
-        // Every member of the tapos must be sent
-        transaction.tapos = {
-            flags: 0,
-            ...(await getTaposForHeadBlock()),
-            ...transaction.tapos,
-        };
+        // The header is made HERE, when the transaction is pushed, from
+        // the node's head block (gofractally/psibase#2512): a person
+        // filled the form in and pressed, so it is SEQUENCED. Its
+        // sequence, the head's time in seconds or one above the last this
+        // page signed for the first action's sender, travels in
+        // `expiration`; it is good for 120 blocks. This computer's clock
+        // is not read. (Every member of the tapos must be sent. A member
+        // the text gives is kept: whoever writes a header by hand means
+        // it.)
+        const { sequence, ...tapos } = sequencedTapos(
+            await fetchHead(),
+            transaction.actions[0].sender
+        );
+        transaction.tapos = { ...tapos, ...transaction.tapos };
+        addMsg(`sequence ${sequence} of ${transaction.actions[0].sender}`);
         const reply = await signAndPushTransactionToBlock("", transaction, keys);
         addMsg(`\nIn block ${reply.block?.number}\n`);
         addMsg(JSON.stringify(reply.trace, null, 4));
@@ -66,14 +76,8 @@ function ActionButtons({ setTrx }) {
             setTrx(
                 JSON.stringify(
                     {
-                        tapos: {
-                            // The expiration is in whole seconds
-                            expiration: new Date(
-                                Math.floor(Date.now() / 1000) * 1000 +
-                                    10 * 60 * 1000
-                            ),
-                            flags: 0,
-                        },
+                        // (No header: it is made when the transaction is
+                        // pushed, from the node's head block.)
                         actions: [
                             {
                                 sender: service,

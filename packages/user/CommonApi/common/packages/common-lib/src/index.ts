@@ -1,5 +1,7 @@
 export * from "./key-conversions";
 export * from "./rpc";
+// A transaction's header: the head block's time and the two modes of replay protection.
+export * from "./tapos";
 export * from "./verifier";
 export * from "./wif";
 export * from "./webauthn-recover";

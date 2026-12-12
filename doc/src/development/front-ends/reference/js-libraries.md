@@ -73,6 +73,8 @@ Currently psibase hosts multiple JavaScript modules in the `/common/` service ta
 }
 ```
 
+`getTaposForHeadBlock(baseUrl)` gives the whole `tapos` of a transaction that is signed and sent at once: the node's head as the reference block and an expiration 8 seconds after the head block's time (the chain accepts at most 10 seconds after the block that takes it). For a transaction a person confirms, `sequencedTapos(await fetchHead(baseUrl), account)` gives a sequenced header, good for 120 blocks; `account` is the sender of the first action. See [Tapos](../../../default-apps/common-api.md#tapos).
+
 `Action` has these fields:
 
 ```
