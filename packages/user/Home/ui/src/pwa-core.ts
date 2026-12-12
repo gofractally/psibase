@@ -85,6 +85,8 @@ export interface Pitch {
     /** The words of the one button that installs; undefined where the browser has no question (the steps are shown). */
     install?: string;
     steps: string[];
+    /** Said under the buttons: where installing is found once this card is gone. */
+    after: string;
 }
 
 /**
@@ -99,7 +101,7 @@ export interface Pitch {
  * - nothing from a store, and it updates itself: ONLY with the worker (it fetches each new build).
  */
 export const pitchOf = (way: Way, network: string, has: { kept: boolean }): Pitch => {
-    if (way !== "prompt" && way !== "ios" && way !== "mac-safari") return { headline: "", benefits: [], steps: [] };
+    if (way !== "prompt" && way !== "ios" && way !== "mac-safari") return { headline: "", benefits: [], steps: [], after: "" };
     const place = way === "ios" ? "Home Screen" : way === "mac-safari" ? "Dock" : "device";
     const benefits: Pitch["benefits"] = [
         {
@@ -120,7 +122,85 @@ export const pitchOf = (way: Way, network: string, has: { kept: boolean }): Pitc
         benefits,
         install: way === "prompt" ? `Install ${network}` : undefined,
         steps: stepsOf(way, network),
+        after: "You can install any time from the network menu.",
     };
+};
+
+/**
+ * THE LEVEL (README, decision 39): how this device reaches the network, from the least a person can do to the most.
+ * `web`: a tab of a browser. `installed`: the installed web app. `light`, `full`: the program (psibrowser) in one of
+ * its two modes. Each step up is offered from the one below, less loudly the higher a person already is.
+ */
+export type Level = "web" | "installed" | "light" | "full";
+export const LEVELS: readonly Level[] = ["web", "installed", "light", "full"];
+
+/** What a page can tell about how it is being used. */
+export interface LevelSeen {
+    userAgent: string;
+    /** The browser says this is the installed app (its display mode, or an iPhone's `navigator.standalone`). */
+    standalone: boolean;
+    /** What a reply of this host said in the header `Psibase-Light` (psibrowser's light mode marks every reply); null: nothing. */
+    light: string | null;
+}
+
+/** THE PROGRAM SAYS WHICH IT IS in the user agent of its web view: `psibrowser/<version> (light)` or `(full)`. */
+const PROGRAM = /(?:^|\s)psibrowser\/[0-9A-Za-z.+-]+ \((light|full)\)/;
+
+/**
+ * WHICH LEVEL THIS IS. The program's own word first (its user agent), then the mark of its light mode on a reply,
+ * then the browser's word that this is the installed app; with none of them it is a tab of a browser. (A psibrowser
+ * that does not yet say what it is in its user agent reads as light when its replies are marked, and otherwise as
+ * the web: its full mode cannot be told from a tab until it does.)
+ */
+export const levelOf = (seen: LevelSeen): Level => {
+    const said = PROGRAM.exec(seen.userAgent)?.[1];
+    if (said === "light" || said === "full") return said;
+    if (seen.light === "verified" || seen.light === "unverified") return "light";
+    return seen.standalone ? "installed" : "web";
+};
+
+/** The level above, or undefined at the top. */
+export const nextLevel = (level: Level): Level | undefined => LEVELS[LEVELS.indexOf(level) + 1];
+
+/** The chooser page, and its part for a level. */
+export const WAYS_PAGE = "/ways.html";
+export const waysAt = (level?: Level) => (level === "light" || level === "full" ? `${WAYS_PAGE}#way-${level}` : level === "installed" ? `${WAYS_PAGE}#way-installed` : WAYS_PAGE);
+
+export interface LevelRow {
+    level: Level;
+    /** Where the person is, in a line. */
+    title: string;
+    /** A quiet check mark: this level is one a person chose to install. */
+    mark: boolean;
+    /** The one-line gain of the next step, or what cannot be done here. */
+    line?: string;
+    /** The press that installs (`install`: the browser's own question) or shows the steps (`how`); only on the web. */
+    install?: { act: "install" | "how"; label: string };
+    /** The steps, where the browser has no question of its own. */
+    steps: string[];
+    /** The way to the chooser page: loud words on the web, calmer ones above. */
+    link?: { label: string; href: string };
+}
+
+/**
+ * THE ROW OF THE NETWORK'S PANEL that says the level and offers the next one. It is always there, and nothing takes
+ * it away: it is where installing is found after the landing page's invitation was answered "Not now".
+ * HOW HARD EACH STEP IS PUSHED: web to installed, a primary press and the gain in a line; installed to the program,
+ * one calm line and a link; light to full, a quiet link; full, nothing. Every line is true of this build (the
+ * statements about the program are ways-core.ts's own).
+ */
+export const levelRow = (level: Level, network: string, way: Way, has: { kept: boolean }): LevelRow => {
+    if (level === "full") return { level, title: "Full node: every page and every answer from your own copy", mark: true, steps: [] };
+    if (level === "light") return { level, title: "Light app: pages checked on this device", mark: true, steps: [], link: { label: "Full node: private, and fast queries", href: waysAt("full") } };
+    if (level === "installed")
+        return { level, title: "Installed app", mark: true, line: "Next: the desktop app checks pages against the network itself.", steps: [], link: { label: "The desktop app", href: `${WAYS_PAGE}#way-app` } };
+    const gain = has.kept ? "The installed app has a window of its own and starts at once." : "The installed app has a window of its own, with every app inside it.";
+    const link = { label: "Other ways", href: WAYS_PAGE };
+    const title = `You are using ${network} in a browser tab`;
+    if (way === "prompt") return { level, title, mark: false, line: gain, install: { act: "install", label: "Install the app" }, steps: [], link };
+    if (way === "ios" || way === "mac-safari") return { level, title, mark: false, line: gain, install: { act: "how", label: "Install the app" }, steps: stepsOf(way, network), link };
+    // (Firefox; a Chromium that has not offered, or where it is installed already and this is a tab beside it.)
+    return { level, title, mark: false, line: "This browser has not offered to install it here.", steps: [], link };
 };
 
 /**

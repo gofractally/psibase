@@ -21,7 +21,7 @@
 // was put away (forgotten when the account signs out).
 import { account, preferences } from "@psibase/common-lib/account";
 
-import { type Glyph, type Kept, type Way, LAST_KEY, PWA_KEY, SESSION_KEY, cardDue, lastOf, pitchOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
+import { type Glyph, type Kept, type Level, type Way, LAST_KEY, PWA_KEY, SESSION_KEY, WAYS_PAGE, cardDue, lastOf, levelOf, levelRow, pitchOf, readKept, resumeAt, stepsOf, takesOverNow, wayOf } from "./pwa-core";
 import "./pwa.css";
 
 type InstallQuestion = Event & { prompt(): Promise<unknown>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
@@ -140,6 +140,18 @@ window.addEventListener("appinstalled", () => {
 });
 for (const query of ["(display-mode: standalone)", "(display-mode: window-controls-overlay)"]) media(query)?.addEventListener?.("change", () => changed());
 
+// THE LEVEL (README, decision 39): web, installed, the program in light mode, the program in full mode. The program's
+// light mode marks every reply (`Psibase-Light`): asked once, of a file the worker never answers.
+let lightSaid: string | null = null;
+const level = (): Level => levelOf({ userAgent: navigator.userAgent, standalone: installedNow || standalone(), light: lightSaid });
+void fetch("/sw.js", { method: "HEAD", cache: "no-store" }).then(
+    (reply) => {
+        lightSaid = reply.headers.get("Psibase-Light");
+        if (lightSaid) changed();
+    },
+    () => undefined,
+);
+
 const install = async () => {
     const ask = question;
     if (!ask) return;
@@ -171,6 +183,15 @@ const GLYPHS: Record<Glyph, string> = {
     key: "M14.5 10a4.5 4.5 0 1 0-4.2 4.5L12 16h2v2h2v2h3v-3l-5-5a4.5 4.5 0 0 0 .5-2zM9 9h.01",
     renew: "M19 12a7 7 0 0 1-12.5 4.3M5 12a7 7 0 0 1 12.5-4.3M17.5 4v4h-4M6.5 20v-4h4",
 };
+const tick = () => {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("d", "M5 12.5l4.5 4.5L19 7.500");
+    svg.append(path);
+    return svg;
+};
 const glyph = (name: Glyph) => {
     const svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
@@ -201,6 +222,8 @@ const drawCard = () => {
         el("ul", { class: "pwa-why" }, ...pitch.benefits.map((line) => el("li", {}, glyph(line.glyph), el("div", {}, el("b", {}, line.title), el("span", {}, line.text))))),
         ...(pitch.steps.length ? [el("p", { class: "pwa-how" }, "How:"), el("ol", { class: "pwa-steps" }, ...pitch.steps.map((step) => el("li", {}, step)))] : []),
         el("div", { class: "row" }, ...(pitch.install ? [el("button", { class: "press", type: "button", "data-pwa": "install" }, pitch.install)] : []), el("button", { class: "press quiet", type: "button", "data-pwa": "later" }, "Not now")),
+        // (Where it is found afterwards: the network's panel, `rows("net")`. And the page that says every way in.)
+        el("p", { class: "pwa-after" }, pitch.after, " ", el("a", { class: "link", href: WAYS_PAGE }, "Other ways to use it")),
     );
     card.hidden = false;
 };
@@ -516,7 +539,28 @@ export const pwa = {
      * in the installed app, "Reload" (it has no browser button for it).
      */
     rows(where: "net" | "settings"): Node[] {
-        if (where === "net") return update ? [row("update", `Update ${at.network}`, "A new version is ready. This page is loaded again.", { id: "pwa-update" }), el("div", { class: "rule" })] : [];
+        if (where === "net") {
+            // THE LEVEL, always there: where installing is found after "Not now", and the next step up from wherever this is.
+            const now = levelRow(level(), at.network, way(), { kept: shellKept() });
+            const said = el(
+                "section",
+                { id: "pwa-level", "data-level": now.level, "aria-label": "How you are using this network" },
+                el("b", {}, ...(now.mark ? [tick()] : []), now.title),
+                ...(now.line ? [el("small", {}, now.line)] : []),
+                ...(now.install || now.link
+                    ? [
+                          el(
+                              "div",
+                              { class: "row" },
+                              ...(now.install ? [el("button", { class: "press", type: "button", id: "pwa-level-install", "data-pwa": now.install.act, ...(now.install.act === "how" ? { "aria-expanded": String(how) } : {}) }, now.install.label)] : []),
+                              ...(now.link ? [el("a", { class: now.level === "web" ? "press quiet" : "link", id: "pwa-level-more", href: now.link.href }, now.link.label)] : []),
+                          ),
+                      ]
+                    : []),
+                ...(how && now.steps.length ? [el("ol", { class: "pwa-steps" }, ...now.steps.map((step) => el("li", {}, step)))] : []),
+            );
+            return [...(update ? [row("update", `Update ${at.network}`, "A new version is ready. This page is loaded again.", { id: "pwa-update" })] : []), said, el("div", { class: "rule" })];
+        }
         const how_ = way();
         const rows: Node[] = [];
         if (how_ === "prompt") rows.push(row("install", `Install ${at.network}`, "As an app of its own on this device", { id: "pwa-install" }));
@@ -542,6 +586,10 @@ export const pwa = {
     },
     get standalone() {
         return standalone();
+    },
+    /** How this device reaches the network: web, installed, light, full. */
+    get level() {
+        return level();
     },
     /** When "Not now" was pressed on the invitation (ms), or null. */
     get later() {

@@ -27,6 +27,23 @@ body[data-width="narrow"] .pwa-why b, body[data-width="narrow"] .pwa-why span, b
 body[data-width="narrow"] #pwa-card .press { flex: 1; }
 body[data-width="narrow"] .pwa-steps { font-size: 15px; }
 
+#pwa-card .pwa-after { margin: 12px 0 0; color: var(--soft); font-size: 13px; }
+body[data-width="narrow"] #pwa-card .pwa-after { font-size: 15px; }
+
+/* THE LEVEL: the first thing of the network's panel. How this device reaches the network, and the next step up. */
+#pwa-level { padding: 10px 12px 12px; }
+#pwa-level b { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+#pwa-level b svg { flex: none; width: 18px; height: 18px; fill: none; stroke: var(--ok, var(--go)); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+#pwa-level small { display: block; margin-top: 2px; color: var(--soft); font-size: 13px; line-height: 1.35; }
+#pwa-level .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+#pwa-level .press, #pwa-level a.link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 16px; font-size: 15px; box-sizing: border-box; }
+#pwa-level a.link { padding: 0 4px; color: var(--go); text-decoration: none; }
+#pwa-level a.link:hover { text-decoration: underline; }
+#pwa-level[data-level="web"] { border-left: 3px solid var(--go); }
+body[data-width="narrow"] #pwa-level b, body[data-width="narrow"] #pwa-level .press, body[data-width="narrow"] #pwa-level a.link { font-size: 17px; }
+body[data-width="narrow"] #pwa-level small { font-size: 15px; }
+body[data-width="narrow"] #pwa-level[data-level="web"] .press { flex: 1; }
+
 /* NO NETWORK. As the dock starts: over the whole stage, in place of everything. Later: one line under the bar. */
 #pwa-offline[data-when="boot"] { position: fixed; z-index: 28; inset: var(--top) 0 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px calc(24px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px)); background: var(--bg); color: var(--text); text-align: center; }
 #pwa-offline[data-when="boot"] h1 { margin: 0; font-size: 22px; }

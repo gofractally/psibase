@@ -7,9 +7,10 @@
 // the test beside this file holds the ones that must never be softened.
 //
 // This file draws nothing and reads nothing of the browser.
+import type { Level } from "./pwa-core";
 
-/** One of the ways, or one of the app's two modes. */
-export type WayId = "web" | "installed" | "light" | "full";
+/** One of the ways, or one of the app's two modes: the dock's levels (pwa-core.ts). */
+export type WayId = Level;
 
 /** A way as a card says it. */
 export interface Way {
@@ -112,26 +113,13 @@ export const COMPARE: readonly Row[] = [
     { what: "To install", cells: { web: "Nothing", installed: "Add it from the browser", light: "Build from source", full: "Build from source" } },
 ];
 
-/** What the page can tell about how it is being used. It never guesses: `undefined` says nothing. */
-export interface Seen {
-    /** The browser says the page runs as an installed app (its display mode, or an iPhone's `navigator.standalone`). */
-    standalone: boolean;
-    /** What this page's own reply said in the header `Psibase-Light` (psibrowser's light mode marks every reply). */
-    light: string | null;
-}
-
 /**
- * Which way this page is being used, where that is known. A tab of a browser and the window of the app in full
- * mode look the same to a page, so neither is ever claimed.
+ * WHICH WAY THIS PAGE IS BEING USED is the dock's reading (pwa-core.ts `levelOf`: the program's user agent, the mark
+ * of its light mode on a reply, the browser's display mode; with none of them, a tab of a browser). The page marks
+ * that one "You are here" and the one above it as the next step.
  */
-export const usingNow = (seen: Seen): WayId | undefined => {
-    if (seen.light === "verified" || seen.light === "unverified") return "light";
-    if (seen.standalone) return "installed";
-    return undefined;
-};
-
 /** Light mode, and this very page was passed on unchecked (the dock is not yet in the network's file store). */
-export const uncheckedHere = (seen: Seen) => seen.light === "unverified";
+export const uncheckedHere = (seen: { light: string | null }) => seen.light === "unverified";
 export const UNCHECKED_NOTE = "This page itself was not checked: Home is not yet published in the network's file store, so it was shown on the provider's word.";
 
 /** The network's host, from the dock's (`home.<network>`), without the port. */

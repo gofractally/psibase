@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { APP, COLUMNS, COMPARE, WAYS, networkOf, titleOf, uncheckedHere, usingNow, way } from "./ways-core";
+import { APP, COLUMNS, COMPARE, WAYS, networkOf, titleOf, uncheckedHere, way } from "./ways-core";
 
 const all = (id: Parameters<typeof way>[0]) => [way(id).what, way(id).goodFor, ...way(id).gets, ...way(id).costs].join(" ");
 
@@ -61,14 +61,9 @@ describe("ways to use the network", () => {
         expect(JSON.stringify([APP, WAYS, COMPARE])).not.toMatch(/https?:\/\/[a-z]/);
     });
 
-    it("says which way is in use only where it is known", () => {
-        expect(usingNow({ standalone: false, light: null })).toBeUndefined();
-        expect(usingNow({ standalone: true, light: null })).toBe("installed");
-        expect(usingNow({ standalone: false, light: "verified" })).toBe("light");
-        expect(usingNow({ standalone: false, light: "unverified" })).toBe("light");
-        // A header of another value is nobody's mark.
-        expect(usingNow({ standalone: false, light: "yes" })).toBeUndefined();
-        expect(uncheckedHere({ standalone: false, light: "unverified" })).toBe(true);
-        expect(uncheckedHere({ standalone: false, light: "verified" })).toBe(false);
+    it("says when this very page was shown unchecked", () => {
+        expect(uncheckedHere({ light: "unverified" })).toBe(true);
+        expect(uncheckedHere({ light: "verified" })).toBe(false);
+        expect(uncheckedHere({ light: null })).toBe(false);
     });
 });

@@ -804,6 +804,42 @@ Each with the alternative that was not taken.
     again at every launch: a person who said no would stop reading it;
     promising "works offline": it does not, the shell opens and says that
     there is no network.
+39. **The level: Web, Installed, Light, Full, said in the network's panel
+    with the next step up.** How a device reaches the network is a ladder:
+    a tab of a browser, the installed web app, the program (psibrowser)
+    in light mode, the program in full mode ("Ways to use the network",
+    below, says what each gives). The dock knows which rung it is on
+    (`pwa-core.ts` `levelOf`): the program's own word in its web view's
+    user agent (`psibrowser/<version> (light)` or `(full)`), else the mark
+    its light mode puts on every reply (`Psibase-Light`, asked once of
+    `/sw.js`), else the browser's display mode, else a tab. THE FIRST ROW
+    OF THE NETWORK'S PANEL says it and offers the rung above (`levelRow`,
+    drawn by `pwa.rows("net")`), always, with nothing that dismisses it:
+    it is where installing is found after the invitation of decision 38
+    was answered "Not now", and the card says so under its buttons ("You
+    can install any time from the network menu"). HOW HARD EACH STEP IS
+    PUSHED falls as a person climbs: on the web, "You are using <network>
+    in a browser tab", the gain in one line, a primary "Install the app"
+    (the browser's own question, or the steps on an iPhone and in Safari:
+    the same flow as the card and the row in Settings, which is one
+    function in `pwa.ts`) and "Other ways"; in the installed app, a check
+    mark, "Installed app", and one calm line with a link to the program;
+    in the light app, a quiet link to the full node; in the full node,
+    where it is and nothing more. Where a browser has not offered to
+    install, the row says that and shows no press that could do nothing.
+    WHERE IT LIVES: the network's panel, because the level is about how
+    this device reaches the network, which the dock itself knows (the
+    bar's rule); the account's panel stays about the account. THE BAR
+    ITSELF IS NOT TOUCHED: a dot on the network's button was considered
+    and left out, since the bar would then carry a second thing to read
+    on every page of every app for something one press away. Alternatives
+    not taken: the row in the account's panel (the level is the same for
+    every account on the device); a row that can be dismissed (then
+    nothing would say how to install); offering the program from the web
+    as loudly as the installed app (it has no download yet: the chooser
+    page says "Build from source"). KNOWN GAP: a psibrowser that does not
+    yet put its name in the user agent reads as the light app when its
+    replies are marked, and in full mode as a tab of a browser.
 
 ## Ways to use the network (`/ways.html`)
 
@@ -820,15 +856,15 @@ and no link pretends there is.
 - A DOCUMENT OF ITS OWN on the dock's host (`ui/ways.html`, `src/ways.ts`,
   `src/ways.css`), not a part of the dock's page: it has no bar and puts
   nothing in one. It holds no session and asks the network nothing.
-- Reached from Settings ("Ways to use <network>", a plain link) and back
-  with "‹ Home". The install card links to it the same way:
-  `el("a", { class: "link", href: "/ways.html" }, "Other ways to use it")`.
+- Reached from the network's panel (the level's row: "Other ways", and
+  the link to the next step), from the install card ("Other ways to use
+  it") and from Settings ("Ways to use <network>"); back with "‹ Home".
 - The dock's worker keeps it with the shell (it is a file of the build),
   so it opens with no network.
-- It marks the way in use only where a page can know: the installed app
-  (the display mode), and psibrowser's light mode (this page's own reply
-  carries `Psibase-Light`). A browser's tab and psibrowser's full mode
-  look the same to a page, so neither is claimed.
+- It marks the way in use "You are here" and the one above it "The next
+  step up", by the dock's own reading of the level (decision 39,
+  `levelOf`): the program's user agent, the mark of its light mode on
+  this page's own reply (`Psibase-Light`), the display mode, else a tab.
 - The build gives the host one style sheet, so every rule of this page is
   under `html.ways` with `w-` classes; checked in headless Chromium at
   375, 440 and 1280 px in both schemes (no sideways scroll, 17 pt text on
