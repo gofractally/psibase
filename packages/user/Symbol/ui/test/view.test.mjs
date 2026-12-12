@@ -97,7 +97,7 @@ test('the page: host-only, its modules preloaded, the dock\'s chrome marked, no 
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<meta name="psibase-plugins" content="host-only"/);
   for (const file of readdirSync(new URL('../src', import.meta.url))) assert.ok(html.includes(`href="./src/${file}"`), `${file} is preloaded`);
-  assert.match(html, /class="who" data-dock-hide/);
+  assert.match(html, /<header class="top" data-dock-hide>/);
   // Its own icon, for the dock: an SVG in the document itself (nothing fetched).
   assert.match(html, /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,%3Csvg/);
   const sources = ['app.js', 'view.js'].map(file => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'));
