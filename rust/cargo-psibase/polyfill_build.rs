@@ -12,10 +12,14 @@
 //   cargo-psibase itself is part of used to reach this one, and a build
 //   script's cargo sets them even when they are empty;
 // - CARGO_PROFILE_*, CARGO_TARGET_* and the like are taken out of the
-//   environment, every setting of the release profile is given on the
-//   command line (which goes before a cargo configuration file), and the
-//   target's own linker is named last: a developer's [profile.release] or
-//   [target.wasm32-wasip1] does not reach the polyfill;
+//   environment and CARGO_INCREMENTAL is set to 0; every setting of the
+//   release profile is given on the command line (which goes before a
+//   cargo configuration file), for the profile and for each table that
+//   goes before the profile ([profile.release.package."*"] and the two
+//   packages by name); and the target's own linker is named last: a
+//   developer's [profile.release], a per-package override or a
+//   [target.wasm32-wasip1] linker does not reach the polyfill (the test
+//   in src/main.rs builds it under such a configuration file);
 // - the paths rustc may write (a panic's file) are remapped, as for a
 //   service.
 //
@@ -98,22 +102,34 @@ pub fn build_polyfill(cargo: &OsStr, source: &Path, work: &Path, out: &Path) -> 
             command.env_remove(&variable);
         }
     }
+    command.env("CARGO_INCREMENTAL", "0");
     // And what a cargo configuration file says ([profile.release] in
-    // ~/.cargo/config.toml or above the build directory): every setting of
-    // the profile is given here, which goes before any file. They are the
-    // manifest's two (lto, opt-level) and cargo's defaults for the rest.
-    for setting in [
-        "opt-level=\"s\"",
-        "lto=true",
-        "codegen-units=16",
-        "debug=false",
-        "debug-assertions=false",
-        "overflow-checks=false",
-        "panic=\"unwind\"",
-        "incremental=false",
-        "strip=\"debuginfo\"",
-    ] {
+    // ~/.cargo/config.toml or in a directory above this build): every
+    // setting of the profile is given here, which goes before any file.
+    // They are the manifest's two (lto, opt-level) and cargo's defaults
+    // for the rest.
+    for setting in ["lto=true", "panic=\"unwind\"", "strip=\"debuginfo\""] {
         command.arg("--config").arg(format!("profile.release.{setting}"));
+    }
+    // These can also be set for a package or for all of them, and such a
+    // table goes before the profile's own: they are given for each of the
+    // tables that can apply to the two packages of this build.
+    for table in [
+        "profile.release".to_string(),
+        "profile.release.package.\"*\"".to_string(),
+        "profile.release.package.wasi".to_string(),
+        format!("profile.release.package.{name}"),
+    ] {
+        for setting in [
+            "opt-level=\"s\"",
+            "codegen-units=16",
+            "debug=false",
+            "debug-assertions=false",
+            "overflow-checks=false",
+            "incremental=false",
+        ] {
+            command.arg("--config").arg(format!("{table}.{setting}"));
+        }
     }
     let status = command
         // Cargo looks for configuration files from the directory it is
