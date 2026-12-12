@@ -98,6 +98,7 @@ add_page_build(CommonApiCommonLib_js ${COMMON_LIB_DIR}
     BYPRODUCTS
         ${COMMON_LIB_DIR}/dist/common-lib.js
         ${COMMON_LIB_DIR}/dist/account.js
+        ${COMMON_LIB_DIR}/dist/preferences.js
         ${COMMON_LIB_DIR}/dist/common-lib.umd.cjs
         ${COMMON_LIB_DIR}/dist/index.d.ts
     DEPENDS ${YARN_INSTALL_STAMP}
