@@ -521,6 +521,16 @@ void psibase::TestChain::fillTapos(Transaction& t, uint32_t expire_sec) const
    t.tapos.refBlockSuffix = suffix;
 }
 
+void psibase::TestChain::fillTaposSequenced(Transaction& t, uint32_t sequence) const
+{
+   ScopedSelectChain s{id};
+   t.tapos.expiration     = TimePointSec{Seconds{sequence}};
+   t.tapos.flags         |= Tapos::sequenced_flag;
+   auto [index, suffix]   = SystemService::headTapos();
+   t.tapos.refBlockIndex  = index;
+   t.tapos.refBlockSuffix = suffix;
+}
+
 psibase::Transaction psibase::TestChain::makeTransaction(std::vector<Action>&& actions,
                                                          uint32_t              expire_sec) const
 {
