@@ -22,6 +22,10 @@ data = [
     # frame the pages).
     { src = "../site-settings", dst = "/" },
 ]
+# The network's own room (`chat_wire::DEFAULT_ROOM`): its row is made by
+# the service's account when the package is installed. `init` does nothing
+# where the room is there already, so an install over an install is safe.
+postinstall = [{ sender = "chat", service = "chat", method = "init", data = {} }]
 
 [dependencies]
 chat-wire = { path = "../wire", version = "0.29.0" }

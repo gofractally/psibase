@@ -11,6 +11,19 @@
 /// An account, as its number.
 pub type Account = u64;
 
+/// The name of the network's own room: the one room every account is in.
+///
+/// The name is reserved (`createRoom` refuses it to everybody) and its row
+/// is made by the service itself when the package is installed (`init`),
+/// with the service's own account (`chat`) as its creator and first admin.
+/// Nobody joins or leaves it on chain: who is in it is who is connected,
+/// which no table holds, so its `members` is always 0 and it has no place
+/// in the featured order. Its bans, its admins, its description and its
+/// accent are kept as any room's. The title and picture a client shows for
+/// it are the network's own name and logo (read from Branding when shown):
+/// the row's `title` and `picture` are stored and not shown.
+pub const DEFAULT_ROOM: &str = "everyone";
+
 /// The bounds of the service's inputs and what it keeps.
 pub mod limits {
     /// A public key: a compressed SEC1 point of P-256 (`02` or `03`, then x).
@@ -39,10 +52,9 @@ pub mod limits {
 
     // The registry of rooms.
 
-    /// A room's name has the form of an account name, of this many
-    /// characters (an account name is at most 10: it is kept as a number).
+    /// A room's name is text of this many bytes (`a_room_name`).
     pub const ROOM_NAME_MIN: usize = 3;
-    pub const ROOM_NAME_MAX: usize = 10;
+    pub const ROOM_NAME_MAX: usize = 32;
     /// The most bytes of a room's title (at least 1, one line).
     pub const MAX_TITLE: usize = 64;
     /// The most bytes of a room's description (one line; may be empty).
@@ -60,6 +72,25 @@ pub mod limits {
     pub const CLOSE_SWEEP: u32 = 64;
     /// The most rows of a closed room one `sweepRoom` removes.
     pub const MAX_ROOM_SWEEP: u8 = 64;
+
+    /// Whether `byte` is one a room's name is written with: `a` to `z`, a
+    /// digit or `-`.
+    pub fn name_byte(byte: u8) -> bool {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+    }
+
+    /// Whether `name` can be a room's: 3 to 32 of `a` to `z`, the digits
+    /// and `-`, a letter first, no `-` last and no two `-` together. It is
+    /// kept as this text, and the order of rooms by name is the order of
+    /// these bytes.
+    pub fn a_room_name(name: &str) -> bool {
+        let bytes = name.as_bytes();
+        (ROOM_NAME_MIN..=ROOM_NAME_MAX).contains(&bytes.len())
+            && bytes[0].is_ascii_lowercase()
+            && bytes[bytes.len() - 1] != b'-'
+            && bytes.iter().all(|byte| name_byte(*byte))
+            && !bytes.windows(2).any(|pair| pair == b"--")
+    }
 
     /// Whether these four bytes then a digest can be a content id of Files:
     /// version 1, codec raw (0x55) or dag-pb (0x70), sha2-256, 32 bytes.
@@ -138,10 +169,11 @@ pub mod events {
     /// queries give it (`room`), or `present` false and nothing else for a
     /// room that is gone (and then it is gone from every list: of rooms, of
     /// its members and bans, and of the rooms an account joined). To
-    /// everybody: the registry is public. `keeper` 0: none.
+    /// everybody: the registry is public. `name`: the room's name, as text
+    /// (in every room event). `keeper` 0: none.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct RoomChanged {
-        pub name: Account,
+        pub name: String,
         pub present: bool,
         pub title: String,
         pub description: String,
@@ -161,7 +193,7 @@ pub mod events {
     /// since it is the event of every join.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct RoomMember {
-        pub name: Account,
+        pub name: String,
         pub account: Account,
         pub joined: bool,
         pub members: u32,
@@ -174,7 +206,7 @@ pub mod events {
     /// author's lines from here on.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct RoomBan {
-        pub name: Account,
+        pub name: String,
         pub account: Account,
         pub banned: bool,
         pub members: u32,
@@ -186,7 +218,7 @@ pub mod events {
     /// device made the change.
     #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema)]
     pub struct RoomMembership {
-        pub name: Account,
+        pub name: String,
         pub account: Account,
         pub joined: bool,
     }
@@ -303,7 +335,7 @@ mod tests {
     #[test]
     fn the_largest_room_events_fit_an_event_and_each_has_its_readers() {
         let largest = RoomChanged {
-            name: u64::MAX,
+            name: "n".repeat(ROOM_NAME_MAX),
             present: true,
             title: "t".repeat(MAX_TITLE),
             description: "d".repeat(MAX_DESCRIPTION),
@@ -318,17 +350,42 @@ mod tests {
             bans: MAX_BANS,
         };
         let size = Event::RoomChanged(largest.clone()).data().len();
+        println!("ROOM-CHANGED-BYTES {size} of {MAX_EVENT_DATA}");
         assert!(size <= 512, "{size} bytes: a quarter of what an event may carry");
+        assert!(MAX_EVENT_DATA >= 4 * 512);
         // Whatever readers are given, a room's row, members and bans go to everybody.
         assert_eq!(round(Event::RoomChanged(largest), &[1, 2]), Audience::Public);
-        assert_eq!(round(Event::RoomChanged(RoomChanged { name: 5, ..Default::default() }), &[]), Audience::Public);
-        let joined = Event::RoomMember(RoomMember { name: 5, account: 7, joined: true, members: u32::MAX });
-        assert!(joined.data().len() <= 32, "the event of every join is small");
+        let longest = "n".repeat(ROOM_NAME_MAX);
+        assert_eq!(round(Event::RoomChanged(RoomChanged { name: longest.clone(), ..Default::default() }), &[]), Audience::Public);
+        let joined = Event::RoomMember(RoomMember { name: longest.clone(), account: 7, joined: true, members: u32::MAX });
+        assert!(joined.data().len() <= 64, "{} bytes: the event of every join is small", joined.data().len());
         assert_eq!(round(joined, &[1]), Audience::Public);
-        assert_eq!(round(Event::RoomBan(RoomBan { name: 5, account: 7, banned: true, members: 3, bans: MAX_BANS }), &[1]), Audience::Public);
+        assert_eq!(round(Event::RoomBan(RoomBan { name: longest.clone(), account: 7, banned: true, members: 3, bans: MAX_BANS }), &[1]), Audience::Public);
         // An account's own list of rooms: to it alone, whatever was given.
-        assert_eq!(round(Event::RoomMembership(RoomMembership { name: 5, account: 7, joined: true }), &[1, 2, 3]), Audience::Accounts(vec![7]));
-        assert_eq!(round(Event::RoomMembership(RoomMembership { name: 5, account: 7, joined: false }), &[]), Audience::Accounts(vec![7]));
+        assert_eq!(round(Event::RoomMembership(RoomMembership { name: longest.clone(), account: 7, joined: true }), &[1, 2, 3]), Audience::Accounts(vec![7]));
+        assert_eq!(round(Event::RoomMembership(RoomMembership { name: longest, account: 7, joined: false }), &[]), Audience::Accounts(vec![7]));
+    }
+
+    #[test]
+    fn a_room_name_is_3_to_32_small_letters_digits_and_hyphens_that_begin_with_a_letter() {
+        let longest = "abcdefghijklmnopqrstuvwxyz-01234";
+        assert_eq!((longest.len(), ROOM_NAME_MAX, ROOM_NAME_MIN), (32, 32, 3));
+        for good in ["abc", "a-b", "a1b", "a12", "psibase-developers", "the-long-name-of-a-room", "x-1-y-2", "everyone", longest] {
+            assert!(a_room_name(good), "{good}");
+        }
+        let too_long = format!("{longest}a");
+        for bad in [
+            "", "a", "ab", too_long.as_str(), "1ab", "-ab", "9lives", "ab-", "abc-", "a--b", "a---b", "Abc", "aBc", "ABC", "a_b", "a.b", "a b", " abc", "abc ", "a:b", "a/b", "caf\u{e9}", "abc\0", "a\0c", "abc\n",
+            "\u{430}\u{431}\u{432}",
+        ] {
+            assert!(!a_room_name(bad), "{bad:?}");
+        }
+        // The network's own room has a name of the same form (and no other rule keeps it apart).
+        assert!(a_room_name(crate::DEFAULT_ROOM));
+        // The order of rooms is the order of their names' bytes: a name sorts before every name it begins.
+        let mut names = vec!["music-box", "music", "mus", "musicians", "music2", "art"];
+        names.sort();
+        assert_eq!(names, ["art", "mus", "music", "music-box", "music2", "musicians"]);
     }
 
     #[test]
