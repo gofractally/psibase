@@ -298,6 +298,10 @@ mod service {
 
     #[action]
     fn serveSys(request: HttpRequest) -> Option<HttpReply> {
-        serve_graphql(&request, Query)
+        // The queries, then the site: the pages are the folder `site` of
+        // this account's files in the file store (`site-store = "files"`
+        // in ../service/Cargo.toml), which an account with a server of its
+        // own names itself.
+        serve_graphql(&request, Query).or_else(|| psibase::serve_site(&request, "site"))
     }
 }
