@@ -107,7 +107,7 @@ psinode - The psibase blockchain server
 
 - `--tls-cert` *file*
 
-  A file containing the certificate chain that the server will use. The key must be specified as well using `--tls-key`. This certificate will be used both as a server certificate for incoming https connections and as a client certificate for outing p2p connections using https. The certificate should be a wildcard certificate, valid for both *host* and \*.*host*.
+  A file containing the certificate chain that the server will use. The key must be specified as well using `--tls-key`. This certificate is the server certificate for incoming https connections. It is not shown on the connections psinode makes (to a peer, or to a server that a service sends a request to): there psinode presents no client certificate, also when the server asks for one. The certificate should be a wildcard certificate, valid for both *host* and \*.*host*.
 
 - `--tls-key` *file*
 
@@ -116,6 +116,8 @@ psinode - The psibase blockchain server
 - `--tls-trustfile` *file*
 
   This file should contain trusted root certification authorities used to verify certificates. If it is not provided a system dependent default will be used.
+
+  The certificate of a server that psinode connects to must also be for that server: its name (or its address, when it is reached by address) is looked for in the certificate's subjectAltName and nowhere else. A certificate that names the server only as its subject's common name is refused. A wildcard stands for one whole label, the first (`*.example.com`, not `w*.example.com`).
 
 ### Configuration File
 

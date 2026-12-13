@@ -2268,16 +2268,24 @@ void run(const std::string&              db_path,
 #ifdef PSIBASE_ENABLE_SSL
    http_config->tls_context =
        std::make_shared<boost::asio::ssl::context>(boost::asio::ssl::context::tlsv13);
+   // The connections the node makes have a context of their own: the
+   // certificate and key below are the listeners', and are not shown to a
+   // server the node connects to.
+   http_config->tls_client_context =
+       std::make_shared<boost::asio::ssl::context>(boost::asio::ssl::context::tlsv13);
    boost::asio::ssl::context& sslContext(*http_config->tls_context);
-   if (root_ca.empty())
+   for (auto* context : {http_config->tls_context.get(), http_config->tls_client_context.get()})
    {
-      sslContext.set_default_verify_paths();
-   }
-   else
-   {
-      for (const auto& ca : root_ca)
+      if (root_ca.empty())
       {
-         sslContext.load_verify_file(ca);
+         context->set_default_verify_paths();
+      }
+      else
+      {
+         for (const auto& ca : root_ca)
+         {
+            context->load_verify_file(ca);
+         }
       }
    }
    if (!tls_cert.empty())
