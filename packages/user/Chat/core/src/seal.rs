@@ -35,6 +35,10 @@ pub const SEAL_RANDOM: usize = 64;
 pub enum Kind {
     Mail,
     Intro,
+    /// A call's media offer, its answer, and every other signal of a call.
+    CallOffer,
+    CallAnswer,
+    Call,
 }
 
 impl Kind {
@@ -42,6 +46,9 @@ impl Kind {
         match self {
             Kind::Mail => "mail",
             Kind::Intro => "intro",
+            Kind::CallOffer => "call-offer",
+            Kind::CallAnswer => "call-answer",
+            Kind::Call => "call",
         }
     }
 }

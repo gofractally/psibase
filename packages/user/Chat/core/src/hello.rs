@@ -1,5 +1,6 @@
-//! The handshake of a new direct channel, and the binding of a call to
-//! its DTLS session.
+//! The handshake of a new direct channel. (A call's media has a connection
+//! of its own, bound to the accounts' keys by its signed offer and answer:
+//! `crate::call`.)
 //!
 //! Each side sends a signed `Hello` naming the two DTLS fingerprints of
 //! the SDP it applied. A side accepts the other's when it is signed by the
@@ -11,12 +12,11 @@
 //! fresh nonce of the other side.
 
 use crate::keys::{self, digest, PinnedKey, ToSign};
-use crate::wire::{self, Account, CallBind, CallBindSigned, Hello, Proof, SignedHello, Transcript};
+use crate::wire::{self, Account, Hello, Proof, SignedHello, Transcript};
 use crate::Id;
 
 pub const DOMAIN_HELLO: &[u8] = b"psibase chat/2/hello";
 pub const DOMAIN_PROOF: &[u8] = b"psibase chat/2/proof";
-pub const DOMAIN_CALLBIND: &[u8] = b"psibase chat/2/callbind";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelloError {
@@ -30,8 +30,6 @@ pub enum HelloError {
     /// This side's own Hello, sent back.
     Reflected,
     BadSignature,
-    /// A CallBind for another call.
-    WrongCall,
 }
 
 /// What a Hello's sender signs.
@@ -94,41 +92,6 @@ pub fn verify_proof(mine: &Hello, theirs: &Hello, proof: &Proof, peer: &PinnedKe
         return Err(HelloError::WrongKeyVersion);
     }
     if !keys::verify(peer, &proof_to_sign(theirs, mine), &proof.sig) {
-        return Err(HelloError::BadSignature);
-    }
-    Ok(())
-}
-
-fn bind_to_sign(account: Account, version: u32, bind: &CallBind) -> ToSign {
-    let signed = CallBindSigned { account, version, call: bind.call, fp_local: bind.fp_local, fp_remote: bind.fp_remote };
-    ToSign::of("call-bind", digest(DOMAIN_CALLBIND, &wire::pack(&signed).expect("a CallBindSigned is fixed-size")))
-}
-
-/// Binds `call` to the DTLS session whose fingerprints are given (this
-/// side's certificate and the other side's, from the SDP in use). NOT
-/// SIGNED: `sig` is zero until the caller puts in the vault's signature.
-pub fn make_call_bind(account: Account, version: u32, call: Id, fp_local: [u8; 32], fp_remote: [u8; 32]) -> (CallBind, ToSign) {
-    let bind = CallBind { call, fp_local, fp_remote, sig: [0u8; 64] };
-    let what = bind_to_sign(account, version, &bind);
-    (bind, what)
-}
-
-/// Checks the peer's CallBind: for this call, for the session this side
-/// sees (its own fingerprints, mirrored), signed by the peer's pinned key.
-pub fn verify_call_bind(
-    bind: &CallBind,
-    peer: &PinnedKey,
-    call: &Id,
-    my_fp_local: &[u8; 32],
-    my_fp_remote: &[u8; 32],
-) -> Result<(), HelloError> {
-    if &bind.call != call {
-        return Err(HelloError::WrongCall);
-    }
-    if &bind.fp_local != my_fp_remote || &bind.fp_remote != my_fp_local {
-        return Err(HelloError::WrongFingerprint);
-    }
-    if !keys::verify(peer, &bind_to_sign(peer.account, peer.version, bind), &bind.sig) {
         return Err(HelloError::BadSignature);
     }
     Ok(())

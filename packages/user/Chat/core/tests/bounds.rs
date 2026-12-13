@@ -134,10 +134,25 @@ struct AckT {
     ids: Vec<[u8; 16]>,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
-struct CallSdpT {
+struct CallOfferT {
     video: bool,
+    join: bool,
+    fp: [u8; 32],
     #[psio(max = 12001)]
     sdp: String,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct CallAnswerT {
+    video: bool,
+    fp: [u8; 32],
+    offer_fp: [u8; 32],
+    #[psio(max = 12001)]
+    sdp: String,
+}
+#[derive(PsszPack, PsszUnpack, Clone, Default)]
+struct CallRosterT {
+    #[psio(max = 9)]
+    parties: Vec<chat_core::wire::CallParty>,
 }
 #[derive(PsszPack, PsszUnpack, Clone, Default)]
 struct HaveT {
@@ -225,8 +240,12 @@ fn every_unpack_refuses_a_field_over_its_bound() {
     let named = |n: usize| PictureRefT { hash: [0; 32], mime: s(n), size: 1 };
     bounded::<chat_core::wire::PictureRef, _>("PictureRef.mime", &named(MAX_MIME), &named(MAX_MIME + 1));
     bounded::<Sdp, _>("Sdp.sdp", &SdpT { sdp: s(MAX_SDP) }, &SdpT { sdp: s(MAX_SDP + 1) });
-    let call = |n: usize| CallSdpT { video: true, sdp: s(n) };
-    bounded::<CallSdp, _>("CallSdp.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
+    let call = |n: usize| CallOfferT { video: true, join: false, fp: [0; 32], sdp: s(n) };
+    bounded::<chat_core::wire::CallOffer, _>("CallOffer.sdp", &call(MAX_SDP), &call(MAX_SDP + 1));
+    let answer = |n: usize| CallAnswerT { video: true, fp: [0; 32], offer_fp: [0; 32], sdp: s(n) };
+    bounded::<chat_core::wire::CallAnswer, _>("CallAnswer.sdp", &answer(MAX_SDP), &answer(MAX_SDP + 1));
+    let roster = |n: usize| CallRosterT { parties: vec![chat_core::wire::CallParty::default(); n] };
+    bounded::<chat_core::wire::CallRoster, _>("CallRoster.parties", &roster(8), &roster(9));
     let entry = |k: usize, v: usize| EntryT { key: s(k), value: vec![0; v], lamport: 1, device: [0; 16], deleted: false };
     bounded::<Entry, _>("Entry.key", &entry(MAX_STATE_KEY, 1), &entry(MAX_STATE_KEY + 1, 1));
     bounded::<Entry, _>("Entry.value", &entry(1, MAX_STATE_VALUE), &entry(1, MAX_STATE_VALUE + 1));
@@ -331,6 +350,7 @@ fn every_frame_and_body_round_trips() {
     let id = [7u8; 16];
     let op = SignedOp::default();
     let entry = Entry { key: "k".into(), value: vec![1, 2], lamport: 9, device: id, deleted: false };
+    let call = |what: CallWhat| Body::Call(chat_core::wire::CallSignal { call: id, from_device: id, to_device: Some(id), what });
     let bodies = vec![
         Body::Text(Text { text: "héllo".into(), reply_to: Some(id), attachments: vec![Attachment { name: "a".into(), mime: "b/c".into(), bytes: vec![1, 2, 3] }] }),
         Body::React(React { target: id, emoji: "🎉".into(), on: false }),
@@ -343,6 +363,15 @@ fn every_frame_and_body_round_trips() {
         Body::Intro(Intro { from_device: id, to_device: Some(id), cid: [1; 8], what: IntroWhat::Bye }),
         Body::Own(Own { entries: vec![entry.clone()] }),
         Body::Picture(chat_core::wire::GroupPicture { op: op.clone(), bytes: vec![9, 8, 7] }),
+        call(CallWhat::Offer(chat_core::wire::CallOffer { video: true, join: false, fp: [1; 32], sdp: "v=0".into() })),
+        call(CallWhat::Answer(chat_core::wire::CallAnswer { video: false, fp: [2; 32], offer_fp: [1; 32], sdp: "v=0".into() })),
+        call(CallWhat::Ringing),
+        call(CallWhat::Decline),
+        call(CallWhat::Busy),
+        call(CallWhat::Hangup(chat_core::wire::CallEnd { reason: chat_core::wire::call_end::TIMEOUT })),
+        call(CallWhat::Taken(chat_core::wire::CallTaken { device: id, accepted: true })),
+        call(CallWhat::Media(chat_core::wire::CallMedia { audio: true, video: false })),
+        call(CallWhat::Roster(chat_core::wire::CallRoster { parties: vec![chat_core::wire::CallParty { account: 7, device: id }] })),
     ];
     for body in bodies {
         let m = Message { id, conv: id, sent_ms: 1, body };
@@ -354,30 +383,22 @@ fn every_frame_and_body_round_trips() {
     let alice = who(1);
     let sealed = seal(&alice, &[alice.pin()], &text(id, 1, "x"), &rnd(1)).unwrap();
     let space = Space { kind: SPACE_STATE, conv: [0; 16] };
-    let whats = vec![
-        CallWhat::Ring(Ring { conv: id, video: true }),
-        CallWhat::Accept,
-        CallWhat::Decline,
-        CallWhat::Hangup,
-        CallWhat::Busy,
-    ];
-    let mut frames = vec![
+    let frames = vec![
         Frame::Hello(make_hello(&alice, id, [1; 32], [2; 32], [3; 32])),
         Frame::Proof(Proof { sig: [4; 64] }),
-        Frame::Mail(sealed),
+        Frame::Mail(sealed.clone()),
         Frame::Part(Part { id, index: 1, count: 2, bytes: vec![1, 2, 3] }),
         Frame::Typing(Typing { conv: id, on: true }),
         Frame::Ack(Ack { ids: vec![id] }),
-        Frame::CallBind(CallBind { call: id, fp_local: [1; 32], fp_remote: [2; 32], sig: [3; 64] }),
         Frame::Summary(Summary { space, count: 3, xor: id }),
         Frame::Have(Have { space, more: true, ids: vec![id] }),
         Frame::Want(Want { space, ids: vec![id] }),
         Frame::State(StateEntries { entries: vec![entry] }),
-        Frame::CallOffer(chat_core::wire::CallOffer { call: id, conv: id, offer: CallSdp { video: true, sdp: "v=0".into() } }),
-        Frame::CallAnswer(chat_core::wire::CallAnswer { call: id, answer: CallSdp { video: false, sdp: "v=0".into() } }),
+        Frame::CallOffer(sealed.clone()),
+        Frame::CallAnswer(sealed.clone()),
+        Frame::Call(sealed.clone()),
         Frame::Fetched(chat_core::wire::Fetched { space, sent: 2, missing: 1 }),
     ];
-    frames.extend(whats.into_iter().map(|what| Frame::Call(Call { call: id, what })));
     for f in frames {
         let bytes = chat_core::schema::pack(&f).unwrap();
         assert_eq!(open_frame(&bytes), Ok(f));

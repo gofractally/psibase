@@ -126,6 +126,22 @@ fn rules(me: Account, sealed: &Sealed, slot: &MySlot, secret: &[u8; 32], lookup:
                 return Err(Reject::WrongConversation);
             }
         }
+        Body::Call(_) => {
+            // A call's signal: of the conversation of the two, or of a
+            // group both are members of here. From the account's own
+            // other device (the call was taken there): of dm(me, me).
+            if from == me {
+                if *conv != conv::dm(me, me) {
+                    return Err(Reject::NotOwn);
+                }
+            } else if *conv != conv::dm(me, from) {
+                match (lookup.membership(conv, from), lookup.membership(conv, me)) {
+                    (Membership::Group(true), Membership::Group(true)) => {}
+                    (Membership::Group(_), Membership::Group(_)) => return Err(Reject::NotMember),
+                    _ => return Err(Reject::UnknownConversation),
+                }
+            }
+        }
         Body::Group(ops) => {
             if ops.ops.is_empty() || ops.ops.iter().any(|op| op.op.group != *conv) {
                 return Err(Reject::BadOps);

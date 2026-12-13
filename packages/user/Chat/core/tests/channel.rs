@@ -1,6 +1,6 @@
 mod common;
 use chat_core::conv;
-use chat_core::hello::{verify_call_bind, verify_hello, verify_proof, HelloError};
+use chat_core::hello::{verify_hello, verify_proof, HelloError};
 use chat_core::parts::{part_id, split, Assembler, PartError};
 use chat_core::recon::{self, Collector, ReconError};
 use chat_core::wire::{
@@ -107,30 +107,6 @@ fn a_replayed_hello_with_its_old_proof_does_not_verify_against_a_fresh_nonce() {
         Err(HelloError::BadSignature),
         "but nobody without alice's key can follow it with a Proof"
     );
-}
-
-#[test]
-fn a_call_bind_verifies_for_its_call_and_session_and_no_other() {
-    let (alice, mallory) = (who(1), who(66));
-    let call = [7; 16];
-    let bind = make_call_bind(&alice, call, FP_A, FP_B);
-    let bind = match open_frame(&chat_core::schema::pack(&Frame::CallBind(bind)).unwrap()).unwrap() {
-        Frame::CallBind(b) => b,
-        _ => panic!(),
-    };
-    // Bob: his certificate is B, the other side's is A.
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_B, &FP_A), Ok(()));
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &[8; 16], &FP_B, &FP_A), Err(HelloError::WrongCall));
-    // The media goes through somebody else's certificate.
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_B, &FP_M1), Err(HelloError::WrongFingerprint));
-    assert_eq!(verify_call_bind(&bind, &alice.pin(), &call, &FP_M2, &FP_A), Err(HelloError::WrongFingerprint));
-    // Signed by somebody else, or altered.
-    let forged = make_call_bind(&mallory.claiming(alice.account, 1), call, FP_A, FP_B);
-    assert_eq!(verify_call_bind(&forged, &alice.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
-    assert_eq!(verify_call_bind(&bind, &mallory.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
-    let mut altered = bind.clone();
-    altered.sig[5] ^= 1;
-    assert_eq!(verify_call_bind(&altered, &alice.pin(), &call, &FP_B, &FP_A), Err(HelloError::BadSignature));
 }
 
 // ------------------------------------------------------------------ parts

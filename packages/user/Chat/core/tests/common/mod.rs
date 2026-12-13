@@ -10,7 +10,7 @@ use chat_core::hello;
 use chat_core::keys::{self, PinnedKey, Sig, ToSign};
 use chat_core::receive::{self, Lookup, Membership, Received};
 use chat_core::seal::{self, Kind, MySlot, OpenError, SealError};
-use chat_core::wire::{Account, Body, CallBind, Knock, Message, Op, Proof, RoomLine, Sealed, SignedHello, SignedOp, Text, Welcome, What};
+use chat_core::wire::{Account, Body, Knock, Message, Op, Proof, RoomLine, Sealed, SignedHello, SignedOp, Text, Welcome, What};
 use chat_core::Id;
 use psibase_app_keys as app_keys;
 use std::cell::RefCell;
@@ -155,12 +155,6 @@ pub fn make_hello(by: &Who, device: Id, nonce: [u8; 32], fp_local: [u8; 32], fp_
 
 pub fn make_proof(by: &Who, mine: &chat_core::wire::Hello, theirs: &chat_core::wire::Hello) -> Proof {
     Proof { sig: by.sign(&hello::make_proof(mine, theirs)) }
-}
-
-pub fn make_call_bind(by: &Who, call: Id, fp_local: [u8; 32], fp_remote: [u8; 32]) -> CallBind {
-    let (mut bind, what) = hello::make_call_bind(by.account, by.version, call, fp_local, fp_remote);
-    bind.sig = by.sign(&what);
-    bind
 }
 
 pub fn make_knock(by: &Who, to: Account, at_ms: u64, nonce: [u8; 16]) -> Knock {

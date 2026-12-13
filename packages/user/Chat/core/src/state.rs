@@ -55,6 +55,8 @@ fn rank(entry: &Entry) -> u64 {
         time_of(entry).map_or(0, |at| u64::MAX - at.min(u64::MAX - 1))
     } else if is_latest(&entry.key) {
         reacted(entry).map_or(0, |said| said.at_ms.saturating_add(1))
+    } else if entry.key.starts_with(CALL) {
+        call_log(entry).map_or(0, |log| ((log.outcome as u64) << 32 | log.secs as u64).saturating_add(1))
     } else {
         0
     }
@@ -74,6 +76,19 @@ pub const EARLIEST: [&str; 4] = [SEEN, GOT, READ_BY, AT];
 pub const REACT: &str = "react/";
 /// The keys whose LATEST saying holds.
 pub const LATEST: [&str; 1] = [REACT];
+
+/// What became of a call (`call/<conv>/<call>` = pssz `wire::CallLog`): THE
+/// GREATER OUTCOME HOLDS, and of two answered ones the longer (a device
+/// that only rang says "missed"; the one that answered says for how long).
+pub const CALL: &str = "call/";
+
+/// What a [`CALL`] entry says; none for a tombstone or a value that is no `CallLog`.
+pub fn call_log(entry: &Entry) -> Option<wire::CallLog> {
+    if entry.deleted {
+        return None;
+    }
+    wire::unpack::<wire::CallLog>(&entry.value).ok().filter(|log| (1..=wire::call_outcome::ANSWERED).contains(&log.outcome))
+}
 
 pub fn is_earliest(key: &str) -> bool {
     EARLIEST.iter().any(|class| key.starts_with(class))

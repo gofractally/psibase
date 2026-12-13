@@ -18,6 +18,10 @@ fn sealed(body: Body) -> Sealed {
     seal(&alice, &[alice.pin()], &message, &rnd(1)).unwrap()
 }
 
+fn call(what: CallWhat) -> Body {
+    Body::Call(CallSignal { call: ID, from_device: ID, to_device: None, what })
+}
+
 fn intro() -> Body {
     Body::Intro(Intro { from_device: ID, to_device: None, cid: [1; 8], what: IntroWhat::Hello })
 }
@@ -39,10 +43,9 @@ fn sample(name: &str) -> Option<ChatWire> {
         "part" => ChatWire::Part(Part { id: ID, index: 1, count: 2, bytes: vec![1, 2, 3] }),
         "typing" => ChatWire::Typing(Typing { conv: ID, on: true }),
         "ack" => ChatWire::Ack(Ack { ids: vec![ID] }),
-        "call" => ChatWire::Call(Call { call: ID, what: CallWhat::Ring(Ring { conv: ID, video: true }) }),
-        "call-offer" => ChatWire::CallOffer(CallOffer { call: ID, conv: ID, offer: CallSdp { video: true, sdp: "v=0".into() } }),
-        "call-answer" => ChatWire::CallAnswer(CallAnswer { call: ID, answer: CallSdp { video: false, sdp: "v=0".into() } }),
-        "call-bind" => ChatWire::CallBind(CallBind { call: ID, fp_local: [1; 32], fp_remote: [2; 32], sig: [3; 64] }),
+        "call" => ChatWire::Call(sealed(call(CallWhat::Ringing))),
+        "call-offer" => ChatWire::CallOffer(sealed(call(CallWhat::Offer(CallOffer { video: true, join: false, fp: [1; 32], sdp: "v=0".into() })))),
+        "call-answer" => ChatWire::CallAnswer(sealed(call(CallWhat::Answer(CallAnswer { video: false, fp: [2; 32], offer_fp: [1; 32], sdp: "v=0".into() })))),
         "summary" => ChatWire::Summary(Summary { space, count: 3, xor: ID }),
         "have" => ChatWire::Have(Have { space, more: true, ids: vec![ID] }),
         "want" => ChatWire::Want(Want { space, ids: vec![ID] }),
@@ -57,19 +60,32 @@ fn inside(name: &str) -> Option<Message> {
     let body = match name {
         "message" => Body::Group(GroupOps { ops: vec![SignedOp::default()] }),
         "introduction" => intro(),
+        "call-offering" => call(CallWhat::Offer(CallOffer { video: true, join: true, fp: [1; 32], sdp: "v=0".into() })),
+        "call-answering" => call(CallWhat::Answer(CallAnswer { video: true, fp: [2; 32], offer_fp: [1; 32], sdp: "v=0".into() })),
+        "call-signal" => call(CallWhat::Hangup(CallEnd { reason: call_end::LEFT })),
         _ => return None,
     };
     Some(Message { id: ID, conv: ID, sent_ms: 5, body })
 }
 
-const SEALED: [&str; 2] = ["mail", "intro"];
+const SEALED: [&str; 5] = ["mail", "intro", "call", "call-offer", "call-answer"];
 
 #[test]
 fn every_declared_type_goes_round() {
     let schema = ChatWire::schema();
-    assert_eq!((schema.app.as_str(), schema.version), ("chat", 2));
-    // THE CONTEXT of every signature and box names this version.
+    assert_eq!((schema.app.as_str(), schema.version), ("chat", 3));
     assert_eq!(schema.version, chat_core::keys::SCHEMA_VERSION);
+    // THE CONTEXT of a signature or a box names the version that DEFINED its type: a type never changes under its
+    // name, so what was sealed as `mail` under version 2 opens under every later version of the schema.
+    for of in &schema.messages {
+        let since = chat_core::keys::since(&of.name);
+        assert!(since >= 2 && since <= schema.version, "{}", of.name);
+        assert_eq!(since == 3, ["call", "call-offer", "call-answer"].contains(&of.name.as_str()), "{}", of.name);
+    }
+    assert_eq!(chat_core::keys::context("mail"), b"chat/mail/2");
+    assert_eq!(chat_core::keys::context("intro"), b"chat/intro/2");
+    assert_eq!(chat_core::keys::context("hello"), b"chat/hello/2");
+    assert_eq!(chat_core::keys::context("call-offer"), b"chat/call-offer/3");
     let published: MessageSchema = psio::from_pssz(&schema::published()).unwrap();
     let mut wire = 0;
     for of in &schema.messages {
@@ -91,7 +107,7 @@ fn every_declared_type_goes_round() {
         let packed = schema::pack(&message).unwrap();
         assert_eq!(ChatWire::open(&packed), Ok(message.clone()), "{}", of.name);
         let header = open_envelope(&packed).unwrap();
-        assert_eq!((header.app.as_str(), header.r#type.as_str(), header.version, header.sealed, header.id), ("chat", of.name.as_str(), 2, of.sealed, None));
+        assert_eq!((header.app.as_str(), header.r#type.as_str(), header.version, header.sealed, header.id), ("chat", of.name.as_str(), 3, of.sealed, None));
         // The flag turned: refused, each way.
         let turned = psio::to_pssz(&MessageEnvelope { sealed: !header.sealed, ..header.clone() });
         let expected = if of.sealed { MessageError::SealedSentClear(of.name.clone()) } else { MessageError::ClearClaimsSealed(of.name.clone()) };
@@ -103,8 +119,8 @@ fn every_declared_type_goes_round() {
         assert_eq!((said.r#type.as_str(), said.sealed), (of.name.as_str(), of.sealed));
         assert!(said.json.starts_with('{'), "{}: {}", of.name, said.json);
     }
-    assert_eq!(wire, 19, "the types an envelope may name");
-    assert_eq!(schema.messages.len(), 21);
+    assert_eq!(wire, 18, "the types an envelope may name");
+    assert_eq!(schema.messages.len(), 23);
 }
 
 #[test]
@@ -127,9 +143,9 @@ fn the_published_schema_is_the_file_the_site_serves() {
     assert_eq!(
         names,
         [
-            "mail sealed", "intro sealed", "knock clear", "welcome clear", "room-line clear", "hello clear", "proof clear", "part clear", "typing clear", "ack clear", "call clear",
-            "call-offer clear", "call-answer clear", "call-bind clear", "summary clear", "have clear", "want clear", "fetched clear", "state clear", "message clear in mail",
-            "introduction clear in intro",
+            "mail sealed", "intro sealed", "knock clear", "welcome clear", "room-line clear", "hello clear", "proof clear", "part clear", "typing clear", "ack clear", "call sealed",
+            "call-offer sealed", "call-answer sealed", "summary clear", "have clear", "want clear", "fetched clear", "state clear", "message clear in mail",
+            "introduction clear in intro", "call-offering clear in call-offer", "call-answering clear in call-answer", "call-signal clear in call",
         ]
     );
     let calls: Vec<String> = published.calls.iter().map(|call| format!("{}: {} -> {}", call.name, call.request, call.reply)).collect();
@@ -168,12 +184,19 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     assert_eq!(taken(Carrier::Mailbox), ["mail"]);
     // Through the dock (the node passes it and could read it): what is sealed, and what is clear, signed and without content.
     // (And a `part`: a piece of an `intro` larger than the introducer passes at once. Its bytes are sealed.)
-    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part"]);
+    // (And a call's signals, which are sealed to the other account and signed like an introduction.)
+    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part", "call", "call-offer", "call-answer"]);
     assert_eq!(taken(Carrier::Signal), ["intro", "part"]);
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
     assert_eq!(taken(Carrier::Room), ["room-line"]);
     // What is clear and unsigned rides only a verified channel.
-    for name in ["typing", "ack", "call", "call-offer", "call-answer", "summary", "have", "want", "fetched", "state"] {
+    for name in ["call", "call-offer", "call-answer"] {
+        assert!(taken(Carrier::Channel).contains(&name), "{name}");
+        for carrier in [Carrier::Mailbox, Carrier::Signal, Carrier::Handshake, Carrier::Room] {
+            assert!(!taken(carrier).contains(&name), "{name} by {carrier:?}");
+        }
+    }
+    for name in ["typing", "ack", "summary", "have", "want", "fetched", "state"] {
         assert!(taken(Carrier::Channel).contains(&name), "{name}");
         for carrier in [Carrier::Mailbox, Carrier::Peer, Carrier::Signal, Carrier::Handshake, Carrier::Room] {
             assert!(!taken(carrier).contains(&name), "{name} by {carrier:?}");

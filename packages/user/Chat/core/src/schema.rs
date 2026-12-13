@@ -9,20 +9,20 @@
 //! to what the types here say).
 //!
 //! CLEAR OR SEALED, truthfully:
-//! - SEALED (`mail`, `intro`): the body is a [`Sealed`]: signed by the
+//! - SEALED (`mail`, `intro`, and a call's `call-offer`, `call-answer`,
+//!   `call`): the body is a [`Sealed`]: signed by the
 //!   sender's key in Chat, its content sealed to each recipient's (the
 //!   keys anybody derives from the roots an account published). What it
 //!   opens to is a [`Message`] (the types `inside`).
 //! - CLEAR and signed, readable by anybody who carries them, with no
 //!   content beyond who and when: `knock`, `welcome` (for an account that
 //!   cannot be sealed to yet), `hello`, `proof` (the handshake of a direct
-//!   channel, which names the DTLS session), `call-bind`; and `room-line`,
+//!   channel, which names the DTLS session); and `room-line`,
 //!   a line of a PUBLIC room.
 //! - CLEAR and unsigned, because they ride ONLY inside a direct channel
 //!   that is already verified (DTLS between the two devices, its
 //!   fingerprints signed by both accounts' keys in Chat in `hello`/`proof`):
-//!   `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`,
-//!   `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
+//!   `part`, `typing`, `ack`, `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
 //!   from no other carrier ([`Carrier::takes`]): through the dock or the
 //!   mailbox they would be readable by the node, so they are refused there.
 //!   ONE EXCEPTION, which gives the node nothing to read: a `part` also
@@ -33,17 +33,22 @@
 //!
 //! CALLS (the optional pairing; a request may be answered by several
 //! devices, and the app chooses): `knock` -> `welcome`, `call-offer` ->
-//! `call-answer`, `summary` -> `have`, `want` -> `fetched`.
+//! `call-answer`, `summary` -> `have`, `want` -> `fetched`. A CALL'S OFFER
+//! is answered when a person accepts, which may be most of a minute later,
+//! so its answer is no reply the dock waits fifteen seconds for: both go as
+//! plain envelopes (no `id`), and the pairing is the call's id inside them.
+//! `call-offer -> call-answer` therefore documents what answers what and
+//! is declared nowhere the dock would time it.
 
 use crate::wire::{
-    Ack, Call, CallAnswer, CallBind, CallOffer, Fetched, Have, Knock, Message, Part, Proof, RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError, MAX_FRAME,
-    MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SDP, MAX_SEALED,
+    Ack, Fetched, Have, Knock, Message, Part, Proof, RoomLine, Sealed, SignedHello, StateEntries, Summary, Typing, Want, Welcome, WireError, MAX_FRAME,
+    MAX_CALL, MAX_PART_BYTES, MAX_ROOM_NAME, MAX_ROOM_TEXT, MAX_SEALED,
 };
 pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 2 {
+    pub enum ChatWire: app = "chat", version = 3 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
@@ -54,10 +59,9 @@ psibase_client_plugin::messages! {
         clear Part("part") => Part, max = MAX_PART_BYTES + 64;
         clear Typing("typing") => Typing, max = 32;
         clear Ack("ack") => Ack, max = MAX_FRAME;
-        clear Call("call") => Call, max = 64;
-        clear CallOffer("call-offer") => CallOffer, max = MAX_SDP + 64;
-        clear CallAnswer("call-answer") => CallAnswer, max = MAX_SDP + 64;
-        clear CallBind("call-bind") => CallBind, max = 160;
+        sealed Call("call") => Sealed, max = MAX_CALL;
+        sealed CallOffer("call-offer") => Sealed, max = MAX_CALL;
+        sealed CallAnswer("call-answer") => Sealed, max = MAX_CALL;
         clear Summary("summary") => Summary, max = 64;
         clear Have("have") => Have, max = MAX_FRAME;
         clear Want("want") => Want, max = MAX_FRAME;
@@ -71,6 +75,11 @@ psibase_client_plugin::messages! {
         "message" in "mail" => Message;
         // What an `intro` opens to: a `Message` whose body is `Intro`.
         "introduction" in "intro" => Message;
+        // What the three envelopes of a call open to: a `Message` whose
+        // body is `Call` (an offer, an answer, any other signal).
+        "call-offering" in "call-offer" => Message;
+        "call-answering" in "call-answer" => Message;
+        "call-signal" in "call" => Message;
     }
     calls {
         "knock": "knock" => "welcome";
@@ -111,7 +120,8 @@ impl Carrier {
             Carrier::Signal => matches!(message, Intro(_) | Part(_)),
             // (A `part` here is a piece of an `intro` that is larger than the introducer passes at once: what the
             // pieces make is opened as an `intro`, sealed and signed, or it is nothing.)
-            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_)),
+            // (A call's signals are sealed and signed like an introduction: they come through the introducer too.)
+            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_) | Call(_) | CallOffer(_) | CallAnswer(_)),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
             Carrier::Channel => !matches!(message, Knock(_) | Welcome(_) | RoomLine(_) | Intro(_)),
             Carrier::Room => matches!(message, RoomLine(_)),

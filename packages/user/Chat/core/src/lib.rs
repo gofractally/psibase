@@ -17,6 +17,7 @@
 //! vault, and every function here that needs one is two steps
 //! (`crate::keys`).
 
+pub mod call;
 pub mod clear;
 pub mod conv;
 pub mod group;

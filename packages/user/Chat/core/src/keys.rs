@@ -36,17 +36,30 @@ pub type Sig = [u8; 64];
 
 /// The app: what an account's keys here are derived for.
 pub const APP: &str = "chat";
-/// The version of Chat's message schema (`crate::schema`): in every context.
-pub const SCHEMA_VERSION: u32 = 2;
+/// The version of Chat's message schema (`crate::schema`): additive, raised
+/// when a type is added. 3: a call's signals (`call-offer`, `call-answer`,
+/// `call`) are sealed and signed.
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// THE VERSION OF THE SCHEMA AT WHICH A TYPE WAS DEFINED AS IT IS: the
+/// number in its context. A type's meaning never changes under its name,
+/// so neither does its context: what was sealed or signed as `mail` under
+/// version 2 opens and verifies under every later version of the schema.
+pub fn since(name: &str) -> u32 {
+    match name {
+        "call-offer" | "call-answer" | "call" => 3,
+        _ => 2,
+    }
+}
 
 /// The number of the account `chat` (`psibase::AccountNumber`).
 pub fn app() -> u64 {
     psibase_names::account_number_from_str(APP)
 }
 
-/// The context of a message type: `chat/<type>/<schema version>`.
+/// The context of a message type: `chat/<type>/<the schema version that defined it>`.
 pub fn context(name: &str) -> Vec<u8> {
-    format!("{APP}/{name}/{SCHEMA_VERSION}").into_bytes()
+    format!("{APP}/{name}/{}", since(name)).into_bytes()
 }
 
 /// The keys of an account in Chat as a peer pinned them: made from one
