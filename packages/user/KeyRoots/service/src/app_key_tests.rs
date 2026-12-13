@@ -215,14 +215,30 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
         answer(&chain, carol, &format!("query {{ account(account: \"{name}\") {{ state version firstContact statement }} }}"))["account"].clone()
     };
     assert_eq!(
-        (said("alice")["state"].as_str(), said("alice")["statement"].as_str()),
+        (
+            said("alice")["state"].as_str(),
+            said("alice")["statement"].as_str()
+        ),
         (Some("first-contact"), Some(""))
     );
 
     // NOT A KEY: refused, and the row is as it was.
-    for bad in [vec![], vec![2; 32], vec![2; 34], vec![4; 33], first(1, alice), [vec![2u8], vec![0xff; 32]].concat()] {
-        let refused = why(Wrapper::push_from(&chain, alice).publishStatement(bad.clone()).get());
-        assert!(refused.contains(NOT_A_STATEMENT_KEY), "{}: {refused}", hex(&bad));
+    for bad in [
+        vec![],
+        vec![2; 32],
+        vec![2; 34],
+        vec![4; 33],
+        first(1, alice),
+        [vec![2u8], vec![0xff; 32]].concat(),
+    ] {
+        let refused = why(Wrapper::push_from(&chain, alice)
+            .publishStatement(bad.clone())
+            .get());
+        assert!(
+            refused.contains(NOT_A_STATEMENT_KEY),
+            "{}: {refused}",
+            hex(&bad)
+        );
     }
     assert_eq!(account_row(&chain, alice), Some(without.clone()));
 
@@ -231,10 +247,19 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
         .publishStatement(statement(9, alice))
         .get()?;
     assert_eq!(account_row(&chain, alice), Some(without.clone()));
-    assert_eq!(account_row(&chain, bob).unwrap().statement, Some(statement(9, alice)));
+    assert_eq!(
+        account_row(&chain, bob).unwrap().statement,
+        Some(statement(9, alice))
+    );
     // Nor auth-sig, whose one action never touches a row that is there.
     let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
-        .initAccount(alice, InitKeys { statement: Some(statement(9, alice)), ..init(first(1, alice)) })
+        .initAccount(
+            alice,
+            InitKeys {
+                statement: Some(statement(9, alice)),
+                ..init(first(1, alice))
+            },
+        )
         .get());
     assert!(refused.contains(HAS_KEYS), "{refused}");
     assert_eq!(account_row(&chain, alice), Some(without.clone()));
@@ -248,13 +273,21 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
         ..without.clone()
     };
     assert_eq!(account_row(&chain, alice), Some(filled.clone()));
-    assert_eq!(unhex(said("alice")["statement"].as_str().unwrap()), statement(1, alice));
-    assert_eq!(unhex(said("alice")["firstContact"].as_str().unwrap()), first(1, alice));
+    assert_eq!(
+        unhex(said("alice")["statement"].as_str().unwrap()),
+        statement(1, alice)
+    );
+    assert_eq!(
+        unhex(said("alice")["firstContact"].as_str().unwrap()),
+        first(1, alice)
+    );
 
     // A SECOND FILL, with the same key or another: it succeeds (it may ride a person's transaction) and
     // REPLACES NOTHING.
     for again in [statement(1, alice), statement(2, alice)] {
-        Wrapper::push_from(&chain, alice).publishStatement(again).get()?;
+        Wrapper::push_from(&chain, alice)
+            .publishStatement(again)
+            .get()?;
         assert_eq!(account_row(&chain, alice), Some(filled.clone()));
     }
     // Nor does a publication of the account's key over it change the row.
@@ -267,7 +300,9 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
     // removing a first-contact key replaces no statement key, and a fill over it still does nothing.
     Wrapper::push_from(&chain, alice).removeAccount().get()?;
     assert_eq!(account_row(&chain, alice), None);
-    let refused = why(Wrapper::push_from(&chain, alice).publishStatement(statement(2, alice)).get());
+    let refused = why(Wrapper::push_from(&chain, alice)
+        .publishStatement(statement(2, alice))
+        .get());
     assert!(refused.contains(NO_ACCOUNT_ROW), "{refused}");
     Wrapper::push_from(&chain, alice)
         .publishAccount(APP_KEYS_SUITE, first(2, alice))
@@ -277,7 +312,9 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
         ..filled.clone()
     };
     assert_eq!(account_row(&chain, alice), Some(again.clone()));
-    Wrapper::push_from(&chain, alice).publishStatement(statement(2, alice)).get()?;
+    Wrapper::push_from(&chain, alice)
+        .publishStatement(statement(2, alice))
+        .get()?;
     assert_eq!(account_row(&chain, alice), Some(again.clone()));
     // Removed twice: the same.
     Wrapper::push_from(&chain, alice).removeAccount().get()?;
@@ -292,13 +329,22 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
     Wrapper::push_from(&chain, bob)
         .publishAccount(APP_KEYS_SUITE, first(1, bob))
         .get()?;
-    assert_eq!(account_row(&chain, bob).unwrap().statement, Some(statement(9, alice)));
+    assert_eq!(
+        account_row(&chain, bob).unwrap().statement,
+        Some(statement(9, alice))
+    );
 
     // AN ACCOUNT THAT REMOVED ITS ROW IS NOT A NEW ACCOUNT: auth-sig cannot hand keys over for it, while it has
     // no row and after it has one again.
     Wrapper::push_from(&chain, alice).removeAccount().get()?;
     let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
-        .initAccount(alice, InitKeys { statement: Some(statement(9, alice)), ..init(first(3, alice)) })
+        .initAccount(
+            alice,
+            InitKeys {
+                statement: Some(statement(9, alice)),
+                ..init(first(3, alice))
+            },
+        )
         .get());
     assert!(refused.contains(HAD_KEYS), "{refused}");
     assert_eq!(account_row(&chain, alice), None);
@@ -311,17 +357,37 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
     // AT CREATION: auth-sig hands a statement key over with the first-contact key, or none; one that is not a
     // key aborts (and the creation with it).
     let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
-        .initAccount(carol, InitKeys { statement: Some(vec![2; 32]), ..init(first(1, carol)) })
+        .initAccount(
+            carol,
+            InitKeys {
+                statement: Some(vec![2; 32]),
+                ..init(first(1, carol))
+            },
+        )
         .get());
     assert!(refused.contains(NOT_A_STATEMENT_KEY), "{refused}");
     assert_eq!(account_row(&chain, carol), None);
     Wrapper::push_from(&chain, AUTH_SIG)
-        .initAccount(carol, InitKeys { statement: Some(statement(1, carol)), ..init(first(1, carol)) })
+        .initAccount(
+            carol,
+            InitKeys {
+                statement: Some(statement(1, carol)),
+                ..init(first(1, carol))
+            },
+        )
         .get()?;
-    assert_eq!(account_row(&chain, carol).unwrap().statement, Some(statement(1, carol)));
+    assert_eq!(
+        account_row(&chain, carol).unwrap().statement,
+        Some(statement(1, carol))
+    );
     // And that one is not replaced either.
-    Wrapper::push_from(&chain, carol).publishStatement(statement(2, carol)).get()?;
-    assert_eq!(account_row(&chain, carol).unwrap().statement, Some(statement(1, carol)));
+    Wrapper::push_from(&chain, carol)
+        .publishStatement(statement(2, carol))
+        .get()?;
+    assert_eq!(
+        account_row(&chain, carol).unwrap().statement,
+        Some(statement(1, carol))
+    );
     Ok(())
 }
 
@@ -373,8 +439,14 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
         hex(&psio::to_pssz(&with)),
         "0900000002090000004a00000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
     );
-    assert_eq!(psio::from_pssz::<InitKeys>(&psio::to_pssz(&with)).unwrap(), with);
-    assert_eq!(psio::from_pssz::<Before>(&psio::to_pssz(&with)).unwrap(), before);
+    assert_eq!(
+        psio::from_pssz::<InitKeys>(&psio::to_pssz(&with)).unwrap(),
+        with
+    );
+    assert_eq!(
+        psio::from_pssz::<Before>(&psio::to_pssz(&with)).unwrap(),
+        before
+    );
 
     // THE ROW, the same: without a statement key it is the bytes of the row before the member existed, and
     // such a row reads as one with none.
@@ -403,7 +475,10 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
         hex(&psio::to_pssz(&row)),
         "1100000000b82a1b83aedf0401000000021100000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139"
     );
-    assert_eq!(psio::from_pssz::<Account>(&psio::to_pssz(&row_before)).unwrap(), row);
+    assert_eq!(
+        psio::from_pssz::<Account>(&psio::to_pssz(&row_before)).unwrap(),
+        row
+    );
     let filled = Account {
         statement: Some(vec![2; 33]),
         ..row.clone()
@@ -412,7 +487,10 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
         hex(&psio::to_pssz(&filled)),
         "1500000000b82a1b83aedf040100000002150000005600000003ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b55a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac13901020202020202020202020202020202020202020202020202020202020202020202"
     );
-    assert_eq!(psio::from_pssz::<RowBefore>(&psio::to_pssz(&filled)).unwrap(), row_before);
+    assert_eq!(
+        psio::from_pssz::<RowBefore>(&psio::to_pssz(&filled)).unwrap(),
+        row_before
+    );
     // publishStatement's argument.
     assert_eq!(
         hex(&psio::to_pssz(&(vec![0x44u8; 33],))),

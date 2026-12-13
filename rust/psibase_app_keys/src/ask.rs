@@ -168,8 +168,14 @@ pub fn open_answer(
     secret.fill(0);
     let said = opened?;
     match said.split_first() {
-        Some((&KIND_PLAIN_KEY, key)) if kind == KIND_PLAIN_KEY && is_public_key(key) => Ok((kind, key.to_vec())),
-        Some((&KIND_EXTENDED_KEY, key)) if kind == KIND_EXTENDED_KEY && Xpub::decode(key).is_ok() => Ok((kind, key.to_vec())),
+        Some((&KIND_PLAIN_KEY, key)) if kind == KIND_PLAIN_KEY && is_public_key(key) => {
+            Ok((kind, key.to_vec()))
+        }
+        Some((&KIND_EXTENDED_KEY, key))
+            if kind == KIND_EXTENDED_KEY && Xpub::decode(key).is_ok() =>
+        {
+            Ok((kind, key.to_vec()))
+        }
         _ => Err(Error::NotOpened),
     }
 }

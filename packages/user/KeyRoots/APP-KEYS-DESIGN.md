@@ -623,7 +623,7 @@ remainder case of section 6A: pending, and it rides the account's first transact
 - Host: an account whose row was written at creation has nothing pending at its first sign-in; a row that holds
   another key than the vault's is told.
 
-## 6C. The live ask (the owner's ruling, 2026-12-13; DESIGN ONLY, nothing of it is built)
+## 6C. The live ask (the owner's ruling, 2026-12-13; BUILT in part 7: carried in messages; the live carrier is not)
 
 THE OWNER, about the bundled publication of 6A: "this whole design seems flaky to me... lets establish a backup
 pattern, a peer can always contact you over webrtc and ask for the key". So a published row stops being the only
@@ -963,53 +963,144 @@ row; an app's own request refused; no answer holds a private key, an extension o
 and the guard that lists which files may make a private key (`ask.ts` is the one added, called by `session.ts`
 alone). Rust: `tests/ask_key.rs` (5).
 
-NOT BUILT, and who builds it:
-- THE HOST'S PART (Supervisor): the two host calls below, the read of the row, the nonce (16 random bytes of
-  the host's), the remembering of an answer under the row it was verified under, `key_of`'s third branch, and
-  the bounds of part 1 (the vault asked at most once a (sender, app) a minute and 60 times an hour). Until it
-  is built no plugin can reach the three operations.
-- THE TERMINAL: its vault process holds no master, so it makes and answers no ask.
-- The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs).
+**THE HOST'S PART, BUILT** (after the landing commit; the second review's N11 is its list of musts).
 
-**What an app calls (for Chat and Mail; PROPOSED shape of the two host calls; the app's part is to CARRY TWO
-BYTE STRINGS IT DOES NOT READ).**
+Three host calls, THE KEY DIRECTORY'S PLUGIN'S ALONE (`rust/psibase_client_plugin/src/host.rs`; the broker
+refuses every other caller, `rust/psibase_broker/src/broker.rs` `key_ask_call`; Supervisor's host checks it
+again, `host/key-ask.ts` and `host.ts`):
 
 ```
-key_of(account, app) -> KeyOf { state, key, kind, ..., ask: Option<bytes[49]> }        (exists; `ask` is new)
-key_reply(account, app, ask: Option<bytes[49]>, answer: Option<bytes>) -> Option<bytes>          (new)
+key_ask(to, app) -> MadeAsk { ask[49], first_contact[65] }
+key_answer(from, app, ask[49]) -> answer (66 or 98 bytes)
+key_answer_open(from, app, ask[49], answer) -> OpenedAnswer { opened, kind, key, first_contact }
 ```
 
-The app is the broker's stamp in both, never an argument an app chooses.
+WHAT THE HOST DECIDES, and no caller can:
+- THE OTHER ACCOUNT'S PUBLISHED KEY IS READ FROM THE CHAIN BY THE HOST (`firstContactOf`), for the ask and for
+  the opening. It is no argument. The plugin is told which key it was, and drops the result where it read
+  another itself.
+- THE 16 RANDOM BYTES ARE THE HOST'S, fresh for every ask. An answer is taken to the vault only if its first 16
+  bytes are those of the ask the plugin says this device made (checked by the broker and the host; the plugin
+  keeps the ask it made and hands it over).
+- THE KIND OF KEY ANSWERED is the one the app declared on this device (`app_publish`), plain where it declared
+  none. The plugin does not choose it.
+- REMOVE HOLDS. For an app whose published key the person removed and holds, NO ANSWER IS MADE: the call fails
+  with the kind `key-held`, the plugin puts nothing in the reply, and THE ASKER STAYS ON THE PUBLIC CHILD (which
+  always opens), exactly as before the ask existed. Where the device cannot tell whether the key is held, none
+  is made either. The hold is checked before anything remembered is said again.
+- AN ANSWER IS MADE ONLY INSIDE A CALL THAT A PAGE OF THAT APP BEGAN: the person is doing something there.
+  Never in a chain no page began (a subscription's update, a timer: a message arriving), nor one another app's
+  page began. The host cannot see that the person is sending to that very account: that is the app's part
+  (below), as it is the app's part not to send what the person did not send.
+- HOW OFTEN (`AskBounds`): an answer already made for the same ask and kind, and an answer already opened, are
+  said again from memory. Otherwise the vault is asked AT MOST ONCE A (SENDER, APP) A MINUTE AND 60 TIMES AN
+  HOUR IN ALL, for answering and for opening each; the rest is refused, the plugin drops it in silence, and the
+  next message brings it again. In memory, for the host's life. THE DOCK'S GATE (who may reach a person on the
+  live channel, part 1) is NOT applied here: this carriage is inside messages an app already delivered, and
+  which messages reach the person is that app's. It applies when the live carrier is built.
+- Nothing but the three public values leaves: the vault's other members are not passed on (tested).
 
-SENDING to somebody (`to`):
-1. `k = key_of(to)`. Seal to `k.key` as today (`KeyOf::seal`).
-2. If `k.ask` is there, put it IN THE MESSAGE, in a field of the app's own envelope, INSIDE WHAT IS SEALED OR
-   BESIDE IT (it is public; inside costs nothing and tells an onlooker less). It is there exactly while the
-   host holds no answered key for `to`: the app does not decide.
+`key_of` AND `key_reply` (`KeyRoots/client-plugin`; the decisions are pure functions of the interface crate:
+`decide_answer`, `take_answer`, `held_app`):
+- `key_of`'s THIRD BRANCH. Where the app has no published row and this device holds THE ACCOUNT'S OWN ANSWER,
+  taken under the account's published key as the chain has it now: the answer's key, of its kind, in the
+  child's place. The row comes first where there is one. While the answer is the first-contact child, `KeyOf`
+  carries `ask` (the same ask until it is answered: the vault is asked once an account and app), for the app's
+  own plugin asking about its own app, about somebody else.
+- `key_reply(account, app, ask, answer)`: `app` must be the app whose plugin calls. AN ANSWER is opened only
+  where this device made the ask it names, for the published key the chain holds and this device uses, and
+  only where those very bytes were not opened before. The key it says: none in use yet, it is used and
+  remembered (as a first row is, and counted against what one app makes the device remember); the same key,
+  nothing; ANOTHER KEY THAN THE ONE IN USE IS KEPT APART (`DifferingAnswer`), `key_of` answers `changed` (3)
+  WITH NO KEY, and the account's panel lists it under "Keys that changed" with both fingerprints. "Use the new
+  key" there adopts it; not pressing adopts nothing, and nothing is sealed meanwhile. "The key in use" is, in
+  order: the app's published row; the answer in use; a row this device remembered that is gone from the chain.
+- AN APP'S ROW PUBLISHED AFTER AN ANSWER WAS TAKEN is compared with the answer: the same key, used; another,
+  `changed` (2), shown. An answer taken under another published key of the account counts for nothing.
+- The device's rows: `Ask` (the ask made), `Answer` (the answer in use, with the published key it was opened
+  under and its own bytes), `DifferingAnswer`.
 
-RECEIVING a message from somebody (`from`), after opening it:
-3. Hand the host what came with it: `key_reply(from, ask = the message's ask if it had one, answer = the
-   message's answer if it had one)`. The host verifies an answer under `from`'s row as it remembers it and
-   remembers the key; a wrong or stale answer is dropped in silence and changes nothing.
-4. `key_reply` RETURNS BYTES ONLY WHEN THERE IS AN ASK TO ANSWER: the answer of this account's vault. The app
-   KEEPS THEM WITH THE CONVERSATION (its own store) and attaches them to THE NEXT MESSAGE THE PERSON SENDS to
-   `from` in this app, in the envelope's answer field. Never a message made to carry it. If the person never
-   replies, nothing is sent, and the sender stays on the public child (the accepted end state for one-way mail).
-5. Keep attaching the same answer to each reply UNTIL a box from `from` opens under the app's own key
-   (`AppKey::plain("enc")` and not `AppKey::first_contact()`): that says the move is done. Nothing is
-   acknowledged; a lost reply only means the next one carries it again.
+**THE CALL SHAPE, AS BUILT, for Chat and Mail. THE APP'S PART IS TO CARRY TWO BYTE STRINGS IT DOES NOT READ.**
+(It differs from the shape first proposed here in ONE thing: the app keeps the ASK, not the answer, and hands
+it over WHEN THE PERSON SENDS; the answer is made then, never on arrival.)
+
+```
+key_of(account, app) -> KeyOf { ..., ask: Option<bytes[49]> }
+key_reply(account, app, ask: Option<bytes[49]>, answer: Option<bytes>) -> Option<bytes>
+```
+
+SENDING to `to`:
+1. `k = key_of(to, app)`; seal to `k.key`. If `k.ask` is there, put it in the envelope's `ask` field.
+2. If the app holds an ask that came from `to` (4): `key_reply(to, app, ask = that, answer = None)`. If it
+   returns bytes, put them in the envelope's `answer` field. `None`: put nothing (the person holds the app's
+   key removed, the vault is locked, it was asked too often, or the call is not one the app's page began).
+
+RECEIVING a message from `from`, after opening it:
+3. If the envelope has an `answer`: `key_reply(from, app, ask = None, answer = that)`. Nothing comes back.
+4. If it has an `ask`: KEEP IT WITH THE CONVERSATION (the app's own store). It is answered in 2, when the
+   person next writes to `from`, and not before.
+5. Once a box from `from` opens under the app's own key and carries no ask, forget the kept ask: they have the
+   key. Until then every reply carries the answer again; nothing is acknowledged.
 
 WHAT THE ENVELOPE NEEDS: two optional fields, `ask: Option<[u8; 49]>` and `answer: Option<Vec<u8>>` (66 or 98
-bytes), packed with the envelope (pssz) as any other member. Trailing and optional, so an envelope without them
-is the bytes it was.
+bytes), packed with the envelope (pssz) as any other member, INSIDE WHAT IS SEALED (they are public; inside
+costs nothing and tells an onlooker less). Trailing and optional, so an envelope without them is the bytes it
+was.
 
 FOR A ROOM (Chat; children of the room owner's extended key): the same two fields in the first message to the
-owner; the answer's kind is 2 and the key is the owner's extended key, from which members derive the room's
-children.
+owner; the app declares the extended kind, the answer's kind is 2 and the key is the owner's extended key, from
+which members derive the room's children.
 
-WHAT AN APP MUST NOT DO: read, change or make either value; attach an answer to anything the person did not
-send; send an ask to anybody but the account `key_of` was asked about; treat an answer as proof of anything to a
-third party (it is none: the asker could have made it).
+WHAT AN APP MUST NOT DO: read, change or make either value; call `key_reply` with an ask except while the
+person is sending to that account; attach an answer to anything the person did not send; send an ask to
+anybody but the account `key_of` was asked about; treat an answer as proof of anything to a third party (it is
+none: the asker could have made it).
+
+A PLUGIN THAT CALLS `key_of` IS BUILT WITH THE DIRECTORY'S INTERFACE CRATE OF THE SAME COMMIT: `KeyOf` gained
+`ask` (and `unremembered` before it).
+
+**KeyNotes does exactly this** (`KeyNotes/plugin-core`: what is sealed is `Body { text, ask, answer }`; the
+kept ask is its device row `Asked`). `open_from(from, sealed)` is the opening that knows the sender; the page
+has a "From" field for it, and a button that declares the extended kind on that device (the walk's way to a
+differing answer).
+
+**WALKED** (`forum-build/app-keys/notes/e2e/app-keys-ask.mjs`; two new accounts, two devices, the scratch
+chain; in `notes-y`, whose notes are NOT transactions and are carried by hand, as a chat or a mail carries its
+own: so neither account ever has a row of the app's). 12 steps and no page error, all pass:
+1. each account's key is published by a note to itself in `notes-x`;
+2. FIRST CONTACT: alice seals to bob in `notes-y`: to the public child, and an ask rides in the note;
+3. bob opens it; nothing is answered on arrival;
+4. bob writes back: his vault's answer rides his own reply (with his own ask for her key); he has no row in
+   `notes-y`;
+5. alice opens the reply; her next note is sealed to bob's OWN KEY in `notes-y`, with no ask;
+6. bob opens it (and the first, to the child, still opens); `notes-x` does not open it;
+7. `notes-y` on bob's device declares the other kind of key; a minute later (the host's bound) his next reply
+   carries that answer;
+8. alice opens it: the answer differs from the key she uses; she is told his key changed and NOTHING IS SEALED;
+9. her account's panel lists "bob's key in notes-y has changed"; she does not press; it is not adopted, and
+   still nothing is sealed.
+
+NOT WALKED, tested in units: Remove's hold refusing an answer; the bounds; an answer outside a page's call;
+adopting a differing answer by the press; an app's row published after an answer.
+
+NOT BUILT:
+- THE TERMINAL: its vault process holds no master, so it makes and answers no ask. `key_of` there answers as
+  before, with no `ask` (the host has no such call), and `key_reply` returns nothing.
+- The live carrier of part 1 (the introducer's `key-ask` / `key-answer` blobs), and with it the dock's gate.
+- Any app but KeyNotes. Chat and Mail are on other branches.
+- N12 of the second review ("a context beginning `psibase/` is refused to an app's secret call"): THERE IS NO
+  SUCH CALL. No host call hands an app a secret of its extension (`app_secret` exists in neither host; the
+  terminal's vault lists it among what it refuses). The rule is to be built with that call if it ever is.
+
+KNOWN LIMITS of what is built:
+- An ask names no asker: whoever's ask is answered learns the account's key in the app it names, of the kind
+  the app declared. It is a public value, the one a row would hold; Remove's hold is the person's way to
+  withhold it.
+- A differing answer leaves the list only by being adopted, or when the account's published key is another.
+  There is no "keep the one I use" press, as there is none for a changed row.
+- Two devices of one account on which an app declared different kinds answer with different keys; the asker
+  sees the second as a changed key. (They never seal two texts under one key: part 7's amendment.)
+- The bounds are the host's memory: a new host (a browser restart) starts them again.
 
 ### Open, for the owner or the coordinator
 
@@ -1659,6 +1750,11 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   host marks it, logs it once, and answers the plugin `other-passkey`; no page shows it yet); the appended
   action is not yet counted by an app's fuel budget (the peer's).
 
+- THE ASK'S HOST PART (6C part 7; after the landing commit): the three host calls of the directory's plugin
+  alone (`host.rs`, the broker's `key_ask_call`, Supervisor's `host/key-ask.ts`), `key_of`'s third branch and
+  `key_reply` (`KeyRoots/client-plugin`, `tests/ask.rs`), KeyNotes carrying the two values, and the walk
+  `app-keys-ask.mjs`.
+
 ## 14. Landing note: publication with what the person is doing (2026-12-13)
 
 **What lands.** The account's key and each app's key are published by actions appended to a transaction the
@@ -1810,5 +1906,6 @@ chain that bills, so the host's two reads of the resource service work in the br
 - Signing is not built (9, 9A). The old roots (`Roots`, `History`, `set`, `ks/roots`, `ks/app-sign`) stay until
   that is ruled.
 - THE ASK (6C): the library and the vault's three operations are built and pinned, with one amendment to the
-  design (the kind is in the answer's context: part 7). The host's calls, the terminal and any app's use are
-  not. The coordinator's label (6D) is design text and vectors only.
+  design (the kind is in the answer's context: part 7). AT THE LANDING COMMIT the host's calls are not there;
+  they are built in the commits after it (part 7, "The host's part, built"). The coordinator's label (6D) is
+  design text and vectors only.

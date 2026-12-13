@@ -199,7 +199,10 @@ fn the_three_operations_are_the_vector() {
     let asked = ask(&asker, bob.account, &bobs, chat, &nonce).unwrap();
     assert_eq!(
         hex(&asked),
-        format!("{}032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6", "5a".repeat(16))
+        format!(
+            "{}032be02e9abc3f596a5c0e46d32d52ebd224175235f8d92450b1ff24591e9603e6",
+            "5a".repeat(16)
+        )
     );
     let answered = answer(&bob, chat, KIND_PLAIN_KEY, &asked).unwrap();
     assert_eq!(
@@ -219,7 +222,14 @@ fn the_three_operations_are_the_vector() {
         open_answer(&asker, bob.account, &bobs, chat, &extended).unwrap(),
         (
             KIND_EXTENDED_KEY,
-            bob.extension(chat).unwrap().extended("enc").unwrap().public().unwrap().encode().to_vec()
+            bob.extension(chat)
+                .unwrap()
+                .extended("enc")
+                .unwrap()
+                .public()
+                .unwrap()
+                .encode()
+                .to_vec()
         )
     );
 }
@@ -228,7 +238,10 @@ fn the_three_operations_are_the_vector() {
 #[test]
 fn an_answer_is_of_one_ask_one_app_one_account_and_one_asker() {
     let (alice, bob, chat) = people();
-    let (asker, other_asker) = (alice.extension(KEY_ROOTS).unwrap(), bob.extension(KEY_ROOTS).unwrap());
+    let (asker, other_asker) = (
+        alice.extension(KEY_ROOTS).unwrap(),
+        bob.extension(KEY_ROOTS).unwrap(),
+    );
     let bobs = bob.first_contact().unwrap().public().unwrap();
     let alices = alice.first_contact().unwrap().public().unwrap();
     let asked = ask(&asker, bob.account, &bobs, chat, &[1; 16]).unwrap();
@@ -237,22 +250,55 @@ fn an_answer_is_of_one_ask_one_app_one_account_and_one_asker() {
     // An old answer for a new ask: the new ask's nonce in front of the old box.
     let mut replayed = answered.clone();
     replayed[..16].copy_from_slice(&[2; 16]);
-    assert_eq!(open_answer(&asker, bob.account, &bobs, chat, &replayed), Err(Error::NotOpened));
+    assert_eq!(
+        open_answer(&asker, bob.account, &bobs, chat, &replayed),
+        Err(Error::NotOpened)
+    );
     // Another app; another account's row; another asker; one changed byte.
-    assert_eq!(open_answer(&asker, bob.account, &bobs, KEY_ROOTS, &answered), Err(Error::NotOpened));
-    assert_eq!(open_answer(&asker, bob.account, &alices, chat, &answered), Err(Error::NotOpened));
-    assert_eq!(open_answer(&asker, alice.account, &bobs, chat, &answered), Err(Error::NotOpened));
-    assert_eq!(open_answer(&other_asker, bob.account, &bobs, chat, &answered), Err(Error::NotOpened));
+    assert_eq!(
+        open_answer(&asker, bob.account, &bobs, KEY_ROOTS, &answered),
+        Err(Error::NotOpened)
+    );
+    assert_eq!(
+        open_answer(&asker, bob.account, &alices, chat, &answered),
+        Err(Error::NotOpened)
+    );
+    assert_eq!(
+        open_answer(&asker, alice.account, &bobs, chat, &answered),
+        Err(Error::NotOpened)
+    );
+    assert_eq!(
+        open_answer(&other_asker, bob.account, &bobs, chat, &answered),
+        Err(Error::NotOpened)
+    );
     let mut changed = answered.clone();
     *changed.last_mut().unwrap() ^= 1;
-    assert_eq!(open_answer(&asker, bob.account, &bobs, chat, &changed), Err(Error::NotOpened));
+    assert_eq!(
+        open_answer(&asker, bob.account, &bobs, chat, &changed),
+        Err(Error::NotOpened)
+    );
     // SOMEBODY ELSE ANSWERS (alice's own vault, for an ask made to bob): it does not open.
     let forged = answer(&alice, chat, KIND_PLAIN_KEY, &asked).unwrap();
-    assert_eq!(open_answer(&asker, bob.account, &bobs, chat, &forged), Err(Error::NotOpened));
+    assert_eq!(
+        open_answer(&asker, bob.account, &bobs, chat, &forged),
+        Err(Error::NotOpened)
+    );
     // The asker's extension must be its extension in key-roots: an app's own extension makes no ask.
-    assert_eq!(ask(&alice.extension(chat).unwrap(), bob.account, &bobs, chat, &[1; 16]), Err(Error::InvalidInput));
+    assert_eq!(
+        ask(
+            &alice.extension(chat).unwrap(),
+            bob.account,
+            &bobs,
+            chat,
+            &[1; 16]
+        ),
+        Err(Error::InvalidInput)
+    );
     // An ask of the wrong length, of a one-time key that is no point, of a kind that is none: refused.
-    assert_eq!(answer(&bob, chat, KIND_PLAIN_KEY, &asked[..48]), Err(Error::InvalidInput));
+    assert_eq!(
+        answer(&bob, chat, KIND_PLAIN_KEY, &asked[..48]),
+        Err(Error::InvalidInput)
+    );
     let mut bad = asked;
     bad[16] = 5;
     assert!(answer(&bob, chat, KIND_PLAIN_KEY, &bad).is_err());
@@ -261,6 +307,12 @@ fn an_answer_is_of_one_ask_one_app_one_account_and_one_asker() {
     // TWO ASKS NEVER SHARE A ONE-TIME KEY, and the same ask is the same bytes on any of the asker's devices.
     let again = ask(&asker, bob.account, &bobs, chat, &[1; 16]).unwrap();
     assert_eq!(again, asked);
-    assert_ne!(ask(&asker, bob.account, &bobs, chat, &[3; 16]).unwrap()[16..], asked[16..]);
-    assert_ne!(ask(&asker, bob.account, &bobs, KEY_ROOTS, &[1; 16]).unwrap()[16..], asked[16..]);
+    assert_ne!(
+        ask(&asker, bob.account, &bobs, chat, &[3; 16]).unwrap()[16..],
+        asked[16..]
+    );
+    assert_ne!(
+        ask(&asker, bob.account, &bobs, KEY_ROOTS, &[1; 16]).unwrap()[16..],
+        asked[16..]
+    );
 }
