@@ -760,9 +760,13 @@ fn the_terminal_files_and_profile_list_themselves_as_their_packages_install_them
     }
 
     // An account's picture is still answered at the Profile app's address
-    // (other apps show it from there), beside the app's own pages.
+    // (other apps show it from there), beside the app's own pages. It is a
+    // file of the account's own files, in the folder it let the Profile app
+    // keep (`apps/profiles/avatar`), and is read from there.
     let alice = apps(&chain, &["alice"])[0];
-    profiles::Wrapper::push_from(&chain, alice).uploadAvatar(PNG.to_vec(), psibase::image_content_type::PNG).get()?;
+    ipfs::Wrapper::push_from(&chain, alice).grant(profiles::SERVICE, profiles::picture::QUOTA).get()?;
+    let picture = store(&chain, alice, PNG);
+    ipfs::Wrapper::push_from(&chain, alice).setAppPath(profiles::SERVICE, profiles::picture::FILE.into(), picture.to_string()).get()?;
     chain.finish_block();
     let picture = chain.http(&HttpRequest { host: "profiles.psibase.io".into(), method: "GET".into(), target: "/avatar/alice".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
     assert_eq!((picture.status, picture.contentType.as_str(), &picture.body[..]), (200, "image/png", PNG));
