@@ -7,24 +7,24 @@ import { askHomeToAllow } from "@shared/lib/dummy-dock";
 import type { Data, Host, MyHosts, Ping, Review } from "./api";
 
 const host = (h: Partial<Host> & Pick<Host, "account" | "domain">): Host => ({
-    name: "", inNetwork: false, verified: true, picture: null, pitch: "", countries: [], storagePrice: "0.50", transferPrice: "0.02", relayPrice: "",
-    freeFirst: "2", offers: ["files"], stars: 0, reviews: 0, starCounts: [0, 0, 0, 0, 0], firstChoiceOf: 0, listedBy: 0, producer: false, points: [], about: "",
+    name: "", inNetwork: false, verified: true, picture: null, pitch: "", countries: [], storagePrice: "0.50", transferPrice: "0.02",
+    grace: "2", offers: ["files"], stars: 0, reviews: 0, starCounts: [0, 0, 0, 0, 0], firstChoiceOf: 0, listedBy: 0, producer: false, points: [], about: "",
     key: "02a1 9f3c … 77e0", ...h,
 });
 
 const HOSTS: Host[] = [
     host({ account: "psiber", name: "Psiber", domain: "psiber.psinet.example", inNetwork: true, pitch: "Fast nodes in Frankfurt and Amsterdam", countries: ["DE", "NL"],
-        storagePrice: "0.80", relayPrice: "0.05", offers: ["files", "mailbox", "relay"], stars: 4.6, reviews: 212, starCounts: [131, 51, 17, 9, 4], firstChoiceOf: 1840, listedBy: 3120, producer: true,
+        storagePrice: "0.80", offers: ["files", "mailbox", "relay"], stars: 4.6, reviews: 212, starCounts: [131, 51, 17, 9, 4], firstChoiceOf: 1840, listedBy: 3120, producer: true,
         points: ["Daily copies kept in a second country", "No request logs kept past a day", "Answers support mail within a day"],
         about: "We have run nodes for Psinet since its first month. Two sites, our own machines, power from the grid's renewable share.\n\nAsk us anything at hello@psiber.example." }),
     host({ account: "tessera", name: "Tessera", domain: "tessera.psinet.example", inNetwork: true, pitch: "A co-operative of eleven members", countries: ["DE"],
-        storagePrice: "0.70", relayPrice: "0.04", offers: ["files", "relay"], stars: 4.4, reviews: 97, starCounts: [58, 25, 9, 3, 2], firstChoiceOf: 610, listedBy: 1405,
+        storagePrice: "0.70", offers: ["files", "relay"], stars: 4.4, reviews: 97, starCounts: [58, 25, 9, 3, 2], firstChoiceOf: 610, listedBy: 1405,
         points: ["Owned by its members", "Prices set by a yearly vote"], about: "Tessera is owned by the people who use it." }),
     host({ account: "nordhost", name: "Nordhost", domain: "nordhost.example", pitch: "Cold, cheap and far north", countries: ["IS"],
         storagePrice: "0.55", offers: ["files"], stars: 4.1, reviews: 38, starCounts: [19, 10, 5, 3, 1], firstChoiceOf: 122, listedBy: 560,
         points: ["Geothermal power", "Largest files welcome"], about: "Storage in Iceland." }),
     host({ account: "kumo", name: "Kumo", domain: "kumo.example", pitch: "Tokyo and Osaka", countries: ["JP"],
-        storagePrice: "0.40", relayPrice: "0.06", offers: ["files", "mailbox", "relay"], stars: 3.9, reviews: 21, starCounts: [9, 6, 3, 2, 1], firstChoiceOf: 80, listedBy: 240,
+        storagePrice: "0.40", offers: ["files", "mailbox", "relay"], stars: 3.9, reviews: 21, starCounts: [9, 6, 3, 2, 1], firstChoiceOf: 80, listedBy: 240,
         points: ["Lowest price listed"], about: "Hosting in Japan." }),
     host({ account: "attic", domain: "attic.example", verified: false, countries: ["US", "BR"], storagePrice: "0.10", listedBy: 3 }),
 ];

@@ -184,7 +184,7 @@ export const HostPage = ({ account, sheet }: { account: string; sheet: string | 
                     <Fact name="Relay">
                         {h.offers.includes("relay") ? (
                             <>
-                                <Chip tone="good">offered</Chip> {h.relayPrice} PSI per GB passed between two devices that cannot reach each other
+                                <Chip tone="good">offered</Chip> for two devices that cannot reach each other; what it carries is counted as transfer, at the same price
                             </>
                         ) : (
                             <>
@@ -192,7 +192,7 @@ export const HostPage = ({ account, sheet }: { account: string; sheet: string | 
                             </>
                         )}
                     </Fact>
-                    <Fact name="Before it asks you to pay">up to {h.freeFirst} PSI of use</Fact>
+                    <Fact name="Before you pay">it lets you run up {h.grace} PSI of use; past what you paid ahead plus that, reads and its relay stop until you pay (nothing is deleted)</Fact>
                     <Fact name="Where its nodes are (as it says)">
                         <span className="flex flex-wrap gap-1.5">
                             {h.countries.map((c) => (

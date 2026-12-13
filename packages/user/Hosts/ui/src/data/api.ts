@@ -21,12 +21,10 @@ export type Host = {
     countries: string[];
     /** PSI for one GB kept for one month. */
     storagePrice: string;
-    /** PSI for one GB sent or received. */
+    /** PSI for one GB sent, received or relayed: what a relay carries is counted as transfer (there is no price of its own). */
     transferPrice: string;
-    /** PSI for one GB relayed between two devices; "": no relay offered. */
-    relayPrice: string;
-    /** What a host lets an account use before it asks to be paid, in PSI. */
-    freeFirst: string;
+    /** What the host lets an account run up before paying, in PSI: its own risk (its `credit_limit` on chain). Not a monthly allowance. */
+    grace: string;
     offers: Offer[];
     /** Average of the reviews, 0 to 5; 0 with `reviews` 0. */
     stars: number;
