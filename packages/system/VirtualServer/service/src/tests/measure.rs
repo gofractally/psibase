@@ -6,8 +6,12 @@
 //! an ordinary transaction emits one UI event to its payer and nothing
 //! else). The timing runs only when `VSERVER_MEASURE` is set: it is long.
 //!
-//! With the temporary instrumentation of `kvtrace` (not in the tree) the
-//! rows the service read and wrote in each of its calls are printed too.
+//! The calls are read from the trace. (The rows the service read and wrote
+//! in each call were once printed here from console lines of a temporary
+//! instrumentation; a service's console output is compiled to nothing in
+//! release, the instrumentation is not in the tree, and the count it gave
+//! was always 0 without it. It is gone, not replaced: nothing here says
+//! how many rows billing reads or writes.)
 
 use super::helpers::{buy_fuel, enable_billing, initial_setup, send};
 use crate::Wrapper;
@@ -24,36 +28,6 @@ fn name(i: usize) -> AccountNumber {
         s
     };
     format!("rcp{}", letters(i)).parse().unwrap()
-}
-
-/// The rows this service read and wrote, by its call, as the temporary
-/// instrumentation wrote them to the console. Nothing without it.
-fn rows(trace: &TransactionTrace) -> Vec<(String, Vec<String>)> {
-    fn walk(atrace: &ActionTrace, out: &mut Vec<(String, Vec<String>)>) {
-        let own = atrace.action.service == Wrapper::SERVICE;
-        let mut lines = Vec::new();
-        for inner in &atrace.inner_traces {
-            match &inner.inner {
-                InnerTraceEnum::ConsoleTrace(console) if own => {
-                    lines.extend(console.console.to_string().lines().filter(|l| l.starts_with("KV ")).map(str::to_string))
-                }
-                _ => {}
-            }
-        }
-        if own {
-            out.push((atrace.action.method.to_string(), lines));
-        }
-        for inner in &atrace.inner_traces {
-            if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
-                walk(child, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for atrace in &trace.action_traces {
-        walk(atrace, &mut out);
-    }
-    out
 }
 
 /// Every call any service made of another, in order: `sender => service::method`.
@@ -109,15 +83,10 @@ fn describe(label: &str, chain: &Chain, trace: &TransactionTrace) -> (usize, usi
     if let Some(settled) = trace.storage_settled() {
         println!("MEASURE {label}: stored {settled:?}");
     }
-    let by_call = rows(trace);
-    let (mut gets, mut puts) = (0, 0);
-    for (method, lines) in &by_call {
-        gets += lines.iter().filter(|l| l.starts_with("KV get") || l.starts_with("KV greater")).count();
-        puts += lines.iter().filter(|l| l.starts_with("KV put") || l.starts_with("KV remove")).count();
-        println!("MEASURE {label}: vserver::{method}: {}", if lines.is_empty() { "-".to_string() } else { lines.join("; ") });
-    }
-    println!("MEASURE {label}: the billing service read {gets} rows and wrote {puts} in {} calls", by_call.len());
-    for call in calls(trace) {
+    let calls = calls(trace);
+    let own = format!(" => {}::", Wrapper::SERVICE);
+    println!("MEASURE {label}: the billing service was called {} times", calls.iter().filter(|call| call.contains(&own)).count());
+    for call in calls {
         println!("MEASURE {label}: call {call}");
     }
     // BILLING IS PASSIVE: one event, to the payer, stored nowhere.
