@@ -5,6 +5,7 @@ import { PackageInfo } from "@/types";
 import { queryClient } from "@shared/lib/query-client";
 
 import { type BootPlan } from "./boot-run";
+import { refuseNodeServices } from "./chain-packages";
 import { chain } from "./chain-endpoints";
 import { exportKeyToPEM } from "./keys";
 import { queryKeys } from "./query-keys";
@@ -33,6 +34,8 @@ export const prepareBoot = async ({
     txSigningPubKeyPem,
     compression,
 }: BootChainParams): Promise<BootPlan> => {
+    // Before anything is set, fetched or built (src/lib/chain-packages.ts).
+    refuseNodeServices(packages);
     try {
         await chain.extendConfig({
             producer: producerName,
