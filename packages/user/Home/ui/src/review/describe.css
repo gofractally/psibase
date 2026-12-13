@@ -1,0 +1,50 @@
+/* THE SERVICE'S WORDS, FRAMED (src/review/describe.ts). The border, the title, the ground and the "Show all" are Home's:
+   nothing in the frame can change them. Colours: Settings' where the box stands in Settings' manner, else the dock's. */
+.action { display: grid; gap: 8px; }
+.action + .action { margin-top: 16px; }
+.action-head { display: flex; align-items: flex-start; gap: 12px; }
+.action-head > div { flex: 1; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.action-head code { justify-self: start; }
+.action-head code, .facts code, .args td { font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--s-2nd, var(--dim)); background: none; padding: 0; overflow-wrap: anywhere; }
+.action-n { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--s-fill, var(--hi)); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chip { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 8px; border-radius: 10px; background: var(--s-fill, var(--hi)); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--s-2nd, var(--dim)); white-space: nowrap; }
+#review-stage .chip .icon { width: 12px; height: 12px; }
+.chip.home { background: var(--s-pill, color-mix(in srgb, var(--acc) 18%, transparent)); color: var(--s-tint, var(--acc)); }
+.chip.quick { background: none; box-shadow: inset 0 0 0 1px var(--s-sep, var(--line)); }
+.said-by { border: 1px solid var(--s-sep, var(--line)); border-radius: 10px; overflow: hidden; background: var(--s-bg, var(--bg)); }
+.said-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--s-sep, var(--line)); font-size: 13px; line-height: 18px; font-weight: 600; color: var(--s-2nd, var(--dim)); }
+.said-by.none .said-head { font-weight: 400; }
+.said-hold { position: relative; }
+/* (The dock hides every frame in its stage that is not the app in front: these two say otherwise, by the stage's own name.) */
+#stage iframe.said-frame { display: block; width: 100%; height: 48px; border: 0; pointer-events: none; background: transparent; }
+#stage iframe.said-ruler { display: block; position: absolute; left: 0; top: 0; width: 100%; height: 8px; border: 0; visibility: hidden; pointer-events: none; background: transparent; }
+.said-by.cut .said-hold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 48px; background: linear-gradient(transparent, var(--s-bg, var(--bg))); pointer-events: none; }
+.said-more { display: block; width: 100%; min-height: 36px; border: 0; border-top: 1px solid var(--s-sep, var(--line)); background: none; color: var(--s-tint, var(--acc)); font: inherit; font-size: 15px; }
+.said-more:focus-visible, .said-ask:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); outline-offset: -2px; }
+.said-dropped { margin: 0; padding: 8px 12px; border-top: 1px solid var(--s-sep, var(--line)); font-size: 13px; line-height: 18px; color: var(--s-warn, var(--warn)); }
+.said-own { padding: 8px 12px 12px; }
+.said-own.waiting { min-height: 48px; display: grid; align-items: center; padding: 8px 12px; }
+.said-wrap { display: grid; gap: 8px; }
+.said-slot:empty { display: none; }
+.said-note { margin: 0; padding: 8px 12px; background: color-mix(in srgb, var(--s-warn, var(--warn)) 16%, transparent); color: var(--s-warn, var(--warn)); font-size: 13px; line-height: 18px; font-weight: 600; }
+.said-by.current { border-color: var(--s-warn, var(--warn)); }
+.version { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
+.version button { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; border: 0; border-radius: 6px; background: none; color: inherit; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
+#review-stage .version button .icon { width: 12px; height: 12px; }
+.version button:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); }
+.args-lead, .args-none { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
+.args-none { margin: 0; }
+.args { width: 100%; border-collapse: collapse; }
+.args th, .args td { padding: 4px 0; text-align: left; vertical-align: top; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.args th { width: 34%; padding-right: 12px; font-weight: 400; color: var(--s-2nd, var(--dim)); }
+.args td { color: var(--s-label, var(--text)); }
+.said-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 36px; padding: 0 12px; border: 1px solid var(--s-sep, var(--line)); border-radius: 10px; background: none; color: var(--s-tint, var(--acc)); font: inherit; font-size: 15px; text-align: left; }
+.said-ask .icon { width: 16px; height: 16px; flex: none; transition: transform .2s ease; }
+.said-ask .icon.down { transform: rotate(90deg); }
+.facts { margin: 0; display: grid; }
+.facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; min-height: 36px; padding: 8px 0; }
+.facts > div + div { border-top: 1px solid var(--s-sep, var(--line)); }
+.facts dt { flex: none; color: var(--s-2nd, var(--dim)); }
+.facts dd { margin: 0; min-width: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+body[data-width="narrow"] .said-more, body[data-width="narrow"] .said-ask { min-height: 44px; }
+@media (prefers-reduced-motion: reduce) { .said-ask .icon { transition: none; } }

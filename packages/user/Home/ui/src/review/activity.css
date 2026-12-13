@@ -1,0 +1,92 @@
+/* ACTIVITY and what goes with it (src/review/activity.ts), in Settings' manner: its colours, cards and type (settings.css). */
+#review-stage .settings.solo {
+    display: block;
+    .settings-main { margin: 0 auto; }
+    .settings-back.always { display: inline-flex; align-items: center; gap: 2px; min-height: 36px; margin: 0 0 8px -8px; padding: 0 8px 0 0; border: 0; border-radius: 8px; background: none; color: var(--s-tint); }
+    .settings-back.always .icon { width: 20px; height: 20px; stroke-width: 2.25; }
+    .page-head { display: flex; align-items: center; gap: 16px; margin: 0 0 24px; }
+    .page-head h2 { margin: 0; font-size: 28px; line-height: 34px; font-weight: 700; }
+    .page-head p { margin: 0; font-size: 15px; line-height: 20px; color: var(--s-2nd); }
+    .entry-head .state.pill { margin-top: 12px; }
+    .card.padded { padding: 4px 16px; }
+    .card.padded > * + * { background-position: 0 0; }
+    .card.padded > .action-wrap, .card.padded > .action { padding: 12px 0; }
+    .card.padded .action + .action, .action-wrap + .action-wrap { margin-top: 0; }
+    .action-wrap { display: grid; gap: 8px; }
+    .item.words.mono { font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .facts > div { font-size: 15px; line-height: 20px; }
+    .facts dd small { display: block; font-size: 13px; line-height: 18px; color: var(--s-2nd); }
+    .tx-id { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+    .tx-id .link { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; font-size: 13px; }
+    .tx-id .link .icon { width: 14px; height: 14px; }
+    .copied { font-size: 13px; color: var(--s-2nd); }
+
+    /* A state: a glyph and its words, in the state's colour. Never the colour alone. */
+    .state { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+    .state .icon { width: 16px; height: 16px; }
+    .state.ok { color: var(--s-meter); }
+    .state.bad { color: var(--s-red); }
+    .state.warn { color: var(--s-warn); }
+    .state.quiet { color: var(--s-2nd); }
+    .state.pill { min-height: 28px; padding: 0 12px; border-radius: 14px; background: var(--s-fill); white-space: normal; }
+    .state.proof { margin-left: 8px; }
+
+    /* A ROW OF THE LOG. */
+    .act-row { align-items: flex-start; padding: 10px 16px; }
+    .act-row > .tile { margin-top: 2px; }
+    .act-row > div { display: grid; gap: 4px; justify-items: start; }
+    .act-row .name { font-weight: 600; }
+    .act-row .via { font-weight: 400; color: var(--s-2nd); }
+    .act-row code { font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--s-2nd); background: none; padding: 0; overflow-wrap: anywhere; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+    .act-row small.node-said { margin: 0; color: var(--s-label); }
+    .act-end { flex: none; display: grid; justify-items: end; gap: 2px; text-align: right; }
+    .act-end b { font-size: 15px; line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .act-end small { margin: 0; font-variant-numeric: tabular-nums; }
+    .act-row > .icon.go { margin-top: 4px; }
+    .dot { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 50%; background: var(--s-red); }
+    .group-title.day { justify-content: space-between; font-variant-numeric: tabular-nums; }
+
+    /* THE TOTALS, and the filters. */
+    .totals { align-items: flex-start; }
+    .total { flex: none; width: 216px; display: grid; gap: 2px; justify-items: start; }
+    .total b { font-size: 28px; line-height: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .total small { font-size: 13px; line-height: 18px; color: var(--s-2nd); }
+    .total .link { margin: 8px 0 0 -12px; }
+    .filters { display: grid; gap: 8px; margin-top: 8px; }
+    .search-field { width: 100%; min-height: 36px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--s-fill); }
+    .search-field::placeholder { color: var(--s-2nd); }
+    .filter-row { display: flex; gap: 8px; overflow-x: auto; padding: 2px; margin: -2px; scrollbar-width: none; }
+    .filter { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px 0 12px; border: 0; border-radius: 16px; background: var(--s-card); font-size: 15px; line-height: 20px; transition: background-color .15s ease; }
+    .filter:has(.tile) { padding-left: 4px; }
+    .filter.on { background: var(--s-pill); font-weight: 600; }
+    .filter:focus-visible, .hold:focus-visible { outline: 2px solid var(--s-tint); outline-offset: 1px; }
+
+    /* A PRESS THAT MUST BE HELD: the fill runs across while it is held. */
+    .hold-row { display: flex; gap: 12px; margin-top: 8px; }
+    .hold { position: relative; flex: 1; min-height: 50px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--s-card); font-weight: 600; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+    .hold.quiet { color: var(--s-red); }
+    .hold.strong { background: var(--s-tint); color: #fff; }
+    .hold i { position: absolute; inset: 0; transform: scaleX(0); transform-origin: left; background: rgba(255, 255, 255, .28); }
+    .hold.quiet i { background: color-mix(in srgb, var(--s-red) 22%, transparent); }
+    .hold.held i { transform: scaleX(1); transition: transform .9s linear; }
+    .hold span { position: relative; }
+    @media (prefers-color-scheme: light) { .hold.strong { background: #0064d2; } }
+    @media (prefers-reduced-motion: reduce) { .hold.held i { transition: none; } .filter { transition: none; } }
+}
+body[data-width="narrow"] #review-stage .settings.solo {
+    .settings-main { padding-top: 8px; }
+    .settings-back.always { min-height: 44px; }
+    .page-head { align-items: flex-start; }
+    .totals { flex-direction: column; }
+    .total { width: auto; }
+    .filter { min-height: 44px; border-radius: 22px; }
+    .search-field { min-height: 44px; }
+    .act-row { flex-wrap: wrap; }
+    .act-row > div { flex-basis: calc(100% - 100px); }
+    .act-end { flex-basis: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 12px; padding-left: 42px; }
+    .act-row > .icon.go { position: absolute; right: 16px; }
+    .act-row { position: relative; padding-right: 36px; }
+    .hold-row { flex-direction: column-reverse; }
+    .facts > div { flex-wrap: wrap; gap: 0 16px; }
+}

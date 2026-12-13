@@ -6,6 +6,7 @@
 // person's already) · unknown-app (the store has no such app) · signed-out · slow · error.
 import { act, answer, is, wait } from "../../../../../shared-ui/lib/dummy";
 
+import { activityData, askedTx } from "./dummy-activity";
 import type { Data, Fuel, Grants, HostRelay, KeyRow, Pending, Relays, Sent, Session, Spend, SpendAll, SpendLimit, StoreApp, TestVerdict } from "./api";
 
 let relays: Relays = {
@@ -59,7 +60,7 @@ let waiting: Pending | null = {
     app: "chat",
     name: "Chat",
     reason: is("budget-reached") ? "budget" : is("rate-reached") ? "rate" : is("over-left") ? "over-left" : is("ask-above") ? "ask-above" : is("all-reached") ? "all" : "first",
-    tx: { app: "chat", actions: [{ service: "chat", method: "post" }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
+    tx: askedTx() ?? { app: "chat", actions: [{ service: "chat", method: "post", args: '{"room":42,"sealed":"8f1c…e07a","len":42}' }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
 };
 let held = is("low-fuel") ? 0.31 : is("draining", "limit") ? 3.2 : 8.75;
 const fuelNow = (): Fuel => ({ held: held.toFixed(2), capacity: "12.00", low: held < 1 });
@@ -87,9 +88,12 @@ const session = (): Session => ({ account, network: "Psinet" });
 
 const app = (a: Partial<StoreApp> & Pick<StoreApp, "account" | "name" | "summary" | "category">): StoreApp => ({ icon: null, publisher: a.account, stars: 4.5, reviews: 120, about: "", installed: false, ...a });
 // (The icons of the listings this tree has: packages/user/AppStore/icons. Chat, Mail and PsiTube have none there yet, so a letter is drawn for them.)
-const LISTED = { forum: new URL("../../../../AppStore/icons/forum.svg", import.meta.url).href, ipfs: new URL("../../../../AppStore/icons/ipfs.svg", import.meta.url).href };
+const LISTED = { forum: new URL("../../../../AppStore/icons/forum.svg", import.meta.url).href, ipfs: new URL("../../../../AppStore/icons/ipfs.svg", import.meta.url).href, tokens: new URL("../../../../AppStore/icons/tokens.svg", import.meta.url).href, vserver: new URL("../../../../AppStore/icons/vserver.svg", import.meta.url).href };
 // (Apps that come with the network: not in the store's list, and known by their account all the same.)
-const BUNDLED: StoreApp[] = [{ account: "ipfs", name: "Files", summary: "Your files, kept by the hosts you choose", category: "Productivity", icon: LISTED.ipfs, publisher: "ipfs", stars: 4.5, reviews: 120, about: "", installed: true }];
+const BUNDLED: StoreApp[] = [
+    { account: "explorer", name: "Explorer", summary: "Blocks and transactions", category: "Tools", icon: null, publisher: "explorer", stars: 4.5, reviews: 120, about: "", installed: true },
+    { account: "tokens", name: "Tokens", summary: "Balances and transfers", category: "Finance", icon: LISTED.tokens, publisher: "tokens", stars: 4.5, reviews: 120, about: "", installed: true },
+    { account: "vserver", name: "Resources", summary: "Fuel and what you paid ahead", category: "Tools", icon: LISTED.vserver, publisher: "vserver", stars: 4.5, reviews: 120, about: "", installed: true },{ account: "ipfs", name: "Files", summary: "Your files, kept by the hosts you choose", category: "Productivity", icon: LISTED.ipfs, publisher: "ipfs", stars: 4.5, reviews: 120, about: "", installed: true }];
 const APPS: StoreApp[] = [
     app({ account: "psitube", name: "PsiTube", summary: "Watch and publish video, kept by the hosts people choose", category: "Video", publisher: "psitube", stars: 4.3, reviews: 86, installed: is("installed"),
         about: "Channels, comments, likes and subscriptions. A video is kept by its uploader's host; you can keep a copy at yours.\n\nWatching a video kept by a host outside Psinet asks you first." }),
@@ -157,6 +161,7 @@ export const data: Data = {
         waiting = null;
         if (how !== "refuse") send("chat", 0.0021);
     },
+    ...activityData,
     onTransaction: (heard) => {
         listeners.add(heard);
         const stop = clock();

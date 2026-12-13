@@ -23,6 +23,20 @@ const NAMES = {
     chevron: "chevron-right",
     back: "chevron-left",
     empty: "inbox",
+    activity: "activity",
+    applied: "circle-check",
+    failed: "circle-x",
+    refused: "hand",
+    stopped: "shield-ban",
+    waiting: "clock",
+    expired: "timer-off",
+    unknown: "circle-help",
+    copy: "copy",
+    search: "search",
+    clear: "trash-2",
+    out: "external-link",
+    proof: "shield-check",
+    quick: "zap",
 } as const;
 export type IconName = keyof typeof NAMES;
 export type Colour = "blue" | "green" | "orange" | "red" | "indigo" | "gray" | "teal" | "pink";

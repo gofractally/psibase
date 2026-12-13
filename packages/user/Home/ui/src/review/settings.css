@@ -6,8 +6,6 @@
     --s-bg: #000000; --s-card: #1c1c1e; --s-sep: rgba(84, 84, 88, .6); --s-label: #ffffff; --s-2nd: #98989f; --s-3rd: #5a5a5f;
     --s-fill: rgba(118, 118, 128, .24); --s-press: rgba(255, 255, 255, .08); --s-tint: #0a84ff; --s-pill: rgba(10, 132, 255, .26);
     --s-on: #30d158; --s-meter: #30d158; --s-warn: #ff9f0a; --s-red: #ff453a; --s-knob: #636366;
-    --blue: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff453a; --indigo: #5e5ce6; --gray: #8e8e93; --teal: #40c8e0; --pink: #ff375f;
-    --squircle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M40 0H60C94 0 100 6 100 40V60C100 94 94 100 60 100H40C6 100 0 94 0 60V40C0 6 6 0 40 0Z'/%3E%3C/svg%3E");
     display: grid; grid-template-columns: 296px minmax(0, 1fr); min-height: calc(100vh - var(--top));
     background: var(--s-bg); color: var(--s-label);
     font: 17px/22px -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -17,27 +15,10 @@
         --s-bg: #f2f2f7; --s-card: #ffffff; --s-sep: rgba(60, 60, 67, .24); --s-label: #000000; --s-2nd: #6c6c70; --s-3rd: #c4c4c7;
         --s-fill: rgba(118, 118, 128, .12); --s-press: rgba(60, 60, 67, .1); --s-tint: #0066cc; --s-pill: rgba(0, 122, 255, .14);
         --s-on: #34c759; --s-meter: #248a3d; --s-warn: #c93400; --s-red: #d70015; --s-knob: #ffffff;
-        --blue: #007aff; --green: #34c759; --orange: #ff9500; --red: #ff3b30; --indigo: #5856d6; --gray: #8e8e93; --teal: #30b0c7; --pink: #ff2d55;
     }
 
     button, input, select { font: inherit; color: inherit; }
 
-    /* THE TILE. */
-    .tile {
-        --c: var(--gray); flex: none; position: relative; display: grid; place-items: center; width: 30px; height: 30px; color: #fff; isolation: isolate;
-        filter: drop-shadow(0 .5px 1px rgba(0, 0, 0, .22));
-        &::before { content: ""; position: absolute; z-index: -1; inset: 0; -webkit-mask: var(--squircle) center / 100% 100% no-repeat; mask: var(--squircle) center / 100% 100% no-repeat;
-            background: linear-gradient(180deg, rgba(255, 255, 255, .24), rgba(255, 255, 255, 0) 14%), linear-gradient(180deg, color-mix(in srgb, var(--c) 76%, #fff), var(--c)); }
-        .icon { position: relative; width: 18px; height: 18px; }
-        &.small { width: 24px; height: 24px; .icon { width: 14px; height: 14px; stroke-width: 2.25; } }
-        &.big { width: 60px; height: 60px; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .2)); .icon { width: 34px; height: 34px; stroke-width: 1.9; } }
-        &.app { --c: hsl(var(--h, 210) 62% 46%); font-size: 16px; font-weight: 700; line-height: 1; isolation: isolate; }
-        &.app.small { font-size: 13px; }
-        &.app.has-icon::before { display: none; }
-        &.app img { display: block; width: 100%; height: 100%; -webkit-mask: var(--squircle) center / 100% 100% no-repeat; mask: var(--squircle) center / 100% 100% no-repeat; }
-    }
-    .c-blue { --c: var(--blue); } .c-green { --c: var(--green); } .c-orange { --c: var(--orange); } .c-red { --c: var(--red); }
-    .c-indigo { --c: var(--indigo); } .c-gray { --c: var(--gray); } .c-teal { --c: var(--teal); } .c-pink { --c: var(--pink); }
     .icon { flex: none; width: 20px; height: 20px; }
     .icon.go { width: 16px; height: 16px; margin-right: -4px; color: var(--s-3rd); stroke-width: 2.5; transition: transform .2s ease; }
     .icon.go.down { transform: rotate(90deg); }
@@ -171,4 +152,39 @@ body[data-width="narrow"] #review-stage .settings {
     .gauge { flex-direction: column; align-items: stretch; gap: 20px; }
     .gauge-ring { align-self: center; }
     .gauge-side > b, .gauge-side > small { text-align: center; }
+}
+
+#review-stage .settings {
+    .item[disabled] { opacity: .4; }
+    .danger-words, .link.danger { color: var(--s-red); }
+    .link.strong.danger { background: color-mix(in srgb, var(--s-red) 14%, transparent); }
+    .item.confirm { display: grid; gap: 4px; }
+    .item.confirm .relay-acts { padding: 8px 0 0; }
+    .limit-fields select { max-width: 60%; }
+    .relay-acts { flex-wrap: wrap; }
+}
+
+/* THE TILE, wherever the review draws one (Settings, Activity, the dock's sheet): a glyph or an app's icon on a rounded
+   square with continuous corners, filled with a system colour from lighter at the top to the colour itself. */
+#review-stage {
+    --blue: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff453a; --indigo: #5e5ce6; --gray: #8e8e93; --teal: #40c8e0; --pink: #ff375f;
+    --squircle: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M40 0H60C94 0 100 6 100 40V60C100 94 94 100 60 100H40C6 100 0 94 0 60V40C0 6 6 0 40 0Z'/%3E%3C/svg%3E");
+    @media (prefers-color-scheme: light) {
+        --blue: #007aff; --green: #34c759; --orange: #ff9500; --red: #ff3b30; --indigo: #5856d6; --gray: #8e8e93; --teal: #30b0c7; --pink: #ff2d55;
+    }
+    .tile {
+        --c: var(--gray); flex: none; position: relative; display: grid; place-items: center; width: 30px; height: 30px; color: #fff; isolation: isolate;
+        filter: drop-shadow(0 .5px 1px rgba(0, 0, 0, .22));
+        &::before { content: ""; position: absolute; z-index: -1; inset: 0; -webkit-mask: var(--squircle) center / 100% 100% no-repeat; mask: var(--squircle) center / 100% 100% no-repeat;
+            background: linear-gradient(180deg, rgba(255, 255, 255, .24), rgba(255, 255, 255, 0) 14%), linear-gradient(180deg, color-mix(in srgb, var(--c) 76%, #fff), var(--c)); }
+        .icon { position: relative; width: 18px; height: 18px; }
+        &.small { width: 24px; height: 24px; .icon { width: 14px; height: 14px; stroke-width: 2.25; } }
+        &.big { width: 60px; height: 60px; filter: drop-shadow(0 2px 5px rgba(0, 0, 0, .2)); .icon { width: 34px; height: 34px; stroke-width: 1.9; } }
+        &.app { --c: hsl(var(--h, 210) 62% 46%); font-size: 16px; font-weight: 700; line-height: 1; isolation: isolate; }
+        &.app.small { font-size: 13px; }
+        &.app.has-icon::before { display: none; }
+        &.app img { display: block; width: 100%; height: 100%; -webkit-mask: var(--squircle) center / 100% 100% no-repeat; mask: var(--squircle) center / 100% 100% no-repeat; }
+    }
+    .c-blue { --c: var(--blue); } .c-green { --c: var(--green); } .c-orange { --c: var(--orange); } .c-red { --c: var(--red); }
+    .c-indigo { --c: var(--indigo); } .c-gray { --c: var(--gray); } .c-teal { --c: var(--teal); } .c-pink { --c: var(--pink); }
 }

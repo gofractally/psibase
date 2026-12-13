@@ -8,7 +8,9 @@
 import { type Session, data } from "@/data";
 
 import "../dock.css";
+import { activityPage, entryPage, stagedPage } from "./activity";
 import { arrivePage, landingPage, storePage } from "./arrive";
+import { describePage } from "./samples";
 import { h, mark } from "./dom";
 import { againBar, firstSheet, fuelPage, pulseFuel, stopFuel } from "./fuel";
 import { menuPanel, settingsFrame } from "./settings";
@@ -34,6 +36,15 @@ const bar = (session: Session, here: { app: string; name: string } | null) => {
     if (session.account) me.replaceChildren(mark(session.account, session.account, "avatar"), h("span", { class: "who" }, h("b", {}, session.account), h("span", { class: "fuel" }, h("i", { style: "width:72%" }))), h("span", { class: "ava" }, mark(session.account, session.account, "avatar"), h("span", { class: "fuel" }, h("i", { style: "width:72%" }))), h("span", { class: "caret", "aria-hidden": "true" }, "▾"));
     else me.replaceChildren(h("b", {}, "Sign in"));
     me.onclick = () => (session.account ? go(location.hash === "#menu" ? "" : "menu") : void data.signIn().then(() => draw()));
+    // THE FUEL LINE under the name opens Activity; a dot on it while something waits for the person's answer.
+    for (const line of me.querySelectorAll<HTMLElement>(".fuel")) {
+        line.title = "Activity";
+        line.onclick = (event) => (event.stopPropagation(), go("activity"));
+    }
+    if (session.account)
+        void data.staged().then((all) => {
+            if (all.some((one) => one.state === "waiting" && !one.responses.some((r) => r.account === session.account))) me.append(h("span", { class: "waits-dot", role: "img", "aria-label": "Something waits for your answer" }));
+        });
 };
 
 /** The account's drop-down, as the dock drops it from under the bar: short, with one "Settings" entry. */
@@ -92,6 +103,16 @@ const draw = async () => {
     if (place.startsWith("settings") && session.account) {
         bar(session, { app: "home", name: "Settings" });
         return settingsFrame(stage, session, place.split("/")[1] ?? "", new URLSearchParams(question), go);
+    }
+    if (place.startsWith("activity") && session.account) {
+        bar(session, { app: "home", name: "Activity" });
+        const [, one, id] = place.split("/");
+        if (one === "staged") return stagedPage(stage, Number(id), go);
+        return one ? entryPage(stage, one, go) : activityPage(stage, new URLSearchParams(question), new URLSearchParams(location.search).get("scenario") ?? "", go);
+    }
+    if (place === "describe") {
+        bar(session, { app: "home", name: "Activity" });
+        return describePage(stage);
     }
     if (place === "fuel") {
         bar(session, null);

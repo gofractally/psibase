@@ -15,8 +15,9 @@
 // through src/data.
 import { type Fuel, type Pending, type Spend, type SpendAll, type SpendLimit, data } from "@/data";
 
+import { actionAsked, facts } from "./describe";
 import { h, put, why } from "./dom";
-import { appTile, icon } from "./icons";
+import { appTile, icon, tile } from "./icons";
 
 type Go = (to: string) => void;
 
@@ -45,13 +46,29 @@ const limitFields = (id: string, limit: SpendLimit, changed: (now: SpendLimit) =
     return { node: h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Budget"), h("span", { class: "with-unit" }, budget, h("i", {}, "PSI")), per), h("label", {}, h("span", {}, "At most"), h("span", { class: "with-unit" }, rate, h("i", {}, "transactions a minute")))), read };
 };
 
+/**
+ * WHAT A TRANSACTION IS, AS HOME KNOWS IT: who sends, who pays, the estimate, and for each action the account that
+ * gets the message. What an action means is its service's to say: one row each that the person may open (open
+ * already where they chose so in Settings). What Home adds itself is marked.
+ */
+const txShown = (asked: Pending, sender: string, estimate: string | null, open: boolean) =>
+    h(
+        "div",
+        { class: "tx-shown" },
+        facts(["Sender", `@${sender}`], ["Fee payer", `@${sender}`], ["Estimated fuel", estimate === null ? "—" : `${estimate} PSI`], ["Block", "Not sent yet, so in no block"]),
+        h("h3", {}, asked.tx.actions.length > 1 ? `${asked.tx.actions.length} actions, in order` : "The action"),
+        ...asked.tx.actions.map((action, n) => actionAsked(n + 1, { sender, ...action }, open)),
+        ...(asked.tx.publishesKey ? [actionAsked(asked.tx.actions.length + 1, { sender, service: "keys", method: "publish", args: `{"app":"${asked.app}"}` }, open, true)] : []),
+        h("p", { class: "dimmed" }, "A service may say nothing of its action. You can still allow it: Home's facts above are what it is judged by."),
+    );
+
 /** The dock's sheet, from under the bar, over whatever is in front. */
 const sheet = (...kids: (Node | string | false)[]) => h("div", { class: "dock-sheet-back" }, h("div", { class: "dock-sheet", role: "dialog", "aria-modal": "true" }, ...kids.filter((kid): kid is Node | string => kid !== false)));
 
 // ---------------------------------------------------------------------------------------------------------------
 // 1. THE FIRST TRANSACTION OF AN APP.
 export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () => void) => {
-    const [estimate, proposed, fuel, every] = await Promise.all([data.estimate(asked.tx), data.spendDefault(), data.fuel(), data.spendAll()]);
+    const [estimate, proposed, fuel, every, session, open] = await Promise.all([data.estimate(asked.tx), data.spendDefault(), data.fuel(), data.spendAll(), data.session(), data.describeFirst()]);
     const who = appName(asked);
     const said = h("div", { class: "limit-said", "aria-live": "polite" });
     const fault = h("p", { class: "bad", role: "alert" });
@@ -93,13 +110,12 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
     const back = sheet(
         h("div", { class: "by" }, "Psinet asks · not the app"),
         h("h2", {}, `${who} wants to send its first transaction`),
-        h("ul", { class: "tx-does" }, ...asked.tx.actions.map((action) => h("li", {}, "It calls ", h("code", {}, action.method), " of the service ", h("code", {}, `@${action.service}`), action.service === asked.app ? ", its own." : ", which is not its own."))),
-        !!asked.tx.publishesKey && h("p", { class: "dimmed" }, `It also publishes ${asked.name}'s key for this account: one small extra action, this once.`),
+        txShown(asked, session.account ?? "", estimate.fuel, open),
         h(
             "p",
             { class: "tx-estimate" },
-            estimate.fuel === null ? h("b", {}, "The network could not estimate this one.") : h("span", {}, "The network's estimate for this one: ", h("b", {}, `${estimate.fuel} PSI`), " of fuel."),
-            estimate.fuel === null ? " It is sent only if you allow it, and it is still held to the limit below." : " An estimate only gates; what is counted is what it really uses.",
+            estimate.fuel === null ? h("b", {}, "The network gave no estimate for this one.") : "",
+            estimate.fuel === null ? " It is sent only if you allow it, and it is still held to the limit below." : "An estimate only gates; what is counted is what it really uses.",
         ),
         h("h3", {}, `What ${who} may use without asking again`),
         fields.node,
@@ -120,7 +136,7 @@ export const firstSheet = async (stage: HTMLElement, asked: Pending, pulse: () =
 // ---------------------------------------------------------------------------------------------------------------
 // 2. AN APP REACHED ITS LIMIT: a quiet bar under the dock's bar. The app's transaction waits; nothing is hidden.
 export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse: () => void) => {
-    const [spend, estimate, every] = await Promise.all([data.spend(asked.app), data.estimate(asked.tx), data.spendAll()]);
+    const [spend, estimate, every, session, open] = await Promise.all([data.spend(asked.app), data.estimate(asked.tx), data.spendAll(), data.session(), data.describeFirst()]);
     const limit = spend.limit;
     if (!limit) return;
     // (The app in front has a limit: the quota bar under it is drawn by review.ts, and stays.)
@@ -139,10 +155,15 @@ export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse
               ? [`${who} wants to send a transaction estimated at ${estimate.fuel ?? "an unknown amount of"} PSI.`, ` Only ${psi(left)} PSI is left of its ${limit.budget} PSI this ${period}, so it waits.${ends}`]
               : [`${who} has used ${spend.spent} of ${limit.budget} PSI this ${period}.`, ` Its next transaction waits.${ends}`];
     const bar = h("div", { class: "carried spend-bar", role: "status" });
+    // WHAT WAITS: shut, one press away; open already where one transaction is what is asked about, or the person chose so.
+    const shown = h("div", { class: "spend-shown" }, txShown(asked, session.account ?? "", estimate.fuel, open));
+    shown.hidden = !(open || asked.reason === "ask-above");
+    const more = h("button", { class: "press quiet spend-more", type: "button", "aria-expanded": String(!shown.hidden), onclick: () => ((shown.hidden = !shown.hidden), more.setAttribute("aria-expanded", String(!shown.hidden)), (more.textContent = shown.hidden ? "What it sends" : "Hide what it sends")) }, shown.hidden ? "What it sends" : "Hide what it sends");
     const answer = (how: "once" | "refuse", line: string) => void data.answer(asked.id, how).then(() => (put(bar, h("p", {}, line)), how === "once" && pulse()));
     put(
         bar,
         h("p", { class: "grow" }, h("b", {}, words[0]), words[1]),
+        more,
         h(
             "div",
             { class: "spend-acts" },
@@ -151,6 +172,7 @@ export const againBar = async (stage: HTMLElement, asked: Pending, go: Go, pulse
             h("button", { class: "press", type: "button", onclick: () => go(asked.reason === "all" || asked.reason === "ask-above" ? "settings/limits" : `settings/limits?app=${asked.app}`) }, "Raise the limit"),
         ),
     );
+    bar.append(shown);
     stage.prepend(bar);
 };
 
@@ -196,6 +218,7 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
                 h(
                     "div",
                     { class: "relay-acts" },
+                    h("button", { class: "link", type: "button", onclick: () => go(`activity?app=${spend.app}`) }, "This app's activity"),
                     h("button", { class: "link", type: "button", onclick: () => save(null) }, "Reset to default"),
                     h("button", { class: "link", type: "button", disabled: asks, onclick: () => save({ ...(spend.limit ?? proposed), ask: true }) }, "Always ask"),
                     h("button", { class: "link strong", type: "button", onclick: () => save(fields.read()) }, "Save"),
@@ -233,6 +256,7 @@ export const limitsPanel = async (panel: HTMLElement, opened: string | null, go:
             panel,
             head,
             gauge,
+            h("button", { class: "item", type: "button", onclick: () => go("activity") }, tile("activity", "pink", "small"), h("div", {}, "See activity", h("small", {}, "Every transaction this device signed, with what it used")), icon("chevron", "icon go")),
             h("p", { class: "said" }, "Past its limit an app waits and you are asked: no app can use more than you set here. While an app with a limit is in front, a thin bar under its name in the bar at the top shows how much of it is used."),
             h("div", { class: "head" }, h("span", {}, "All apps together")),
             h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Budget"), h("span", { class: "with-unit" }, allBudget, h("i", {}, "PSI")), allPer), h("label", {}, h("span", {}, "Ask above"), h("span", { class: "with-unit" }, above, h("i", {}, "PSI in one transaction")))),

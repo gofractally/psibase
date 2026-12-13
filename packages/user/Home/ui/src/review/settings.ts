@@ -14,7 +14,7 @@
 //   Published keys (claude/app-keys main.ts `keyRowsList`): Remove, and Publish again;
 //   Connections    connections.ts (claude/chat `connectionsPanel`).
 // The words of the rows are those files'. Everything shown comes through src/data.
-import { type Grants, type KeyRow, type Session, data } from "@/data";
+import { type ActivityKeeping, type Grants, type KeyRow, type Session, data } from "@/data";
 
 import { connectionsPanel } from "./connections";
 import { h, mark, put, why } from "./dom";
@@ -28,6 +28,7 @@ const SECTIONS: [string, string, string, IconName, Colour][] = [
     ["general", "General", "Appearance, installing, where apps open", "general", "gray"],
     ["apps", "Apps", "What each app may do while closed, and whom it may contact", "apps", "indigo"],
     ["limits", "Fuel limits", "What each app may use of your fuel without asking", "limits", "green"],
+    ["activity", "Activity", "What this device keeps of the transactions it signed", "activity", "pink"],
     ["keys", "Published keys", "The keys others seal messages to you with", "keys", "orange"],
     ["connections", "Connections", "The servers that help two devices reach each other", "connections", "blue"],
 ];
@@ -59,6 +60,11 @@ export const empty = (name: IconName, words: string) => h("div", { class: "empty
 /** THE ACCOUNT'S DROP-DOWN, short: who, fuel, the wallet, other accounts, and the four rows it ends with (main.ts `mePanel`). */
 export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut: () => void) => {
     const who = session.account ?? "";
+    const waits = h("span", { class: "dim" });
+    void data.staged().then((all) => {
+        const mine = all.filter((one) => one.state === "waiting" && !one.responses.some((r) => r.account === who)).length;
+        if (mine) waits.replaceChildren(h("span", { class: "waits-count" }, String(mine)));
+    });
     put(
         panel,
         h("div", { class: "item" }, mark(who, who, "avatar big"), h("div", {}, h("b", {}, `@${who}`), h("small", {}, "Signed in, for every app here"))),
@@ -71,6 +77,7 @@ export const menuPanel = (panel: HTMLElement, session: Session, go: Go, signOut:
         h("button", { class: "item dim", type: "button" }, "＋ Another account"),
         h("button", { class: "item dim", type: "button" }, "＋ Create a new account"),
         h("div", { class: "rule" }),
+        h("button", { class: "item", type: "button", onclick: () => go("activity") }, h("span", { class: "grow" }, "Activity"), waits),
         h("button", { class: "item", type: "button" }, "Profile"),
         h("button", { class: "item", type: "button" }, "Account & keys"),
         h("button", { class: "item", type: "button", onclick: () => go("settings") }, "Settings"),
@@ -191,6 +198,56 @@ const keys = async (pane: HTMLElement) => {
     draw();
 };
 
+const activity = async (pane: HTMLElement, go: Go) => {
+    let keeping: ActivityKeeping;
+    let first: boolean;
+    try {
+        [keeping, first] = await Promise.all([data.activityKeeping(), data.describeFirst()]);
+    } catch (error) {
+        return put(pane, h("p", { class: "said", role: "alert" }, why(error)));
+    }
+    let asking = new URLSearchParams(location.search).get("scenario") === "clearing";
+    let said = "";
+    const DAYS = [30, 90, 365];
+    const COUNTS = [1000, 5000, 20000];
+    const days = h("select", { "aria-label": "Keep entries for" }, ...DAYS.map((n) => h("option", { value: String(n), selected: n === keeping.days }, `${n} days`)));
+    const entries = h("select", { "aria-label": "Keep at most" }, ...COUNTS.map((n) => h("option", { value: String(n), selected: n === keeping.entries }, `${n.toLocaleString()} entries`)));
+    for (const field of [days, entries]) field.addEventListener("change", () => void data.setActivityKeeping(Number(days.value), Number(entries.value)));
+    const draw = () =>
+        put(
+            pane,
+            row("activity", "pink", "See activity", keeping.held ? `${keeping.held.toLocaleString()} entries` : "Nothing signed on this device yet", () => go("activity")),
+            h("div", { class: "head" }, h("span", {}, "Before you approve")),
+            h(
+                "button",
+                { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(first), onclick: () => ((first = !first), draw(), void data.setDescribeFirst(first)) },
+                h("div", {}, "Show apps' descriptions before I approve", h("small", {}, first ? "On a sheet, what each service says of its action stands open" : "Off: a sheet shows Home's own facts, and you may open what a service says")),
+                h("span", { class: `switch${first ? " on" : ""}`, "aria-hidden": "true" }),
+            ),
+            h("p", { class: "said" }, "Most transactions never show a sheet: within an app's budget they are sent, and appear in Activity with what their service says of them."),
+            h("div", { class: "head" }, h("span", {}, "How long it is kept")),
+            h("div", { class: "limit-fields" }, h("label", {}, h("span", {}, "Keep entries for"), days), h("label", {}, h("span", {}, "Keep at most"), entries)),
+            h("p", { class: "said" }, "Whichever comes first. ", keeping.shared ? "Shared between your devices — limits then count across all of them." : "Kept on this device."),
+            h("div", { class: "rule" }),
+            asking
+                ? h(
+                      "div",
+                      { class: "item words confirm", role: "alertdialog", "aria-label": "Clear history" },
+                      h("b", {}, `Clear all ${keeping.held.toLocaleString()} entries from this device?`),
+                      h("small", {}, "The list cannot be brought back. Nothing on the network changes: what was sent stays sent."),
+                      h(
+                          "div",
+                          { class: "relay-acts" },
+                          h("button", { class: "link", type: "button", onclick: () => ((asking = false), draw()) }, "Cancel"),
+                          h("button", { class: "link strong danger", type: "button", onclick: () => void data.clearActivity().then(async () => ((keeping = await data.activityKeeping()), (asking = false), (said = "Cleared."), draw())) }, "Clear history"),
+                      ),
+                  )
+                : h("button", { class: "item", type: "button", disabled: keeping.held === 0, onclick: () => ((asking = true), draw()) }, tile("clear", "red", "small"), h("div", { class: "danger-words" }, "Clear history")),
+            !!said && h("p", { class: "said", role: "status" }, said),
+        );
+    draw();
+};
+
 /** `/#settings` and `/#settings/<section>`. */
 export const settingsFrame = (stage: HTMLElement, session: Session, section: string, asked: URLSearchParams, go: Go) => {
     const narrow = window.innerWidth <= 700;
@@ -222,6 +279,7 @@ export const settingsFrame = (stage: HTMLElement, session: Session, section: str
     if (at[0] === "general") return general(pane, session);
     if (at[0] === "apps") return void apps(pane);
     if (at[0] === "keys") return void keys(pane);
+    if (at[0] === "activity") return void activity(pane, go);
     // (These two draw a head of their own with "Back", for a panel: the frame has the title and the way back.)
     pane.classList.add("own-head");
     if (at[0] === "limits") return void limitsPanel(pane, asked.get("app"), go);

@@ -80,7 +80,7 @@ export type Spend = {
 };
 
 /** A transaction an app wants sent. What the dock says of it is the dock's own fixed sentences with these facts filled in: never an app's or a schema's prose. */
-export type Tx = { app: string; actions: { service: string; method: string }[]; /** It also publishes the app's key for this account: one extra action, the first time. */ publishesKey?: boolean };
+export type Tx = { app: string; actions: { service: string; method: string; /** Who sends it (the person's account, unless said). */ sender?: string; /** The arguments as the schema reads them (pjson text); null or absent: the schema gives none. */ args?: string | null }[]; /** It also publishes the app's key for this account: one extra action, the first time. */ publishesKey?: boolean };
 
 /** The server's estimate of what a test run of the transaction used. null: it could not estimate (the run failed, or the node does not offer it). */
 export type Estimate = { fuel: Psi | null };
@@ -184,6 +184,33 @@ export interface Data {
     /** Told of every transaction that goes through Home, as it is sent. Answers the way to stop listening. */
     onTransaction(heard: (sent: Sent) => void): () => void;
 
+    /**
+     * WHAT AN ACTION MEANS, IN ITS SERVICE'S OWN WORDS: asked of the plugin of the action's SERVICE (never of the app
+     * that asked for the transaction). HTML and CSS only, at most 8 KiB; Home passes it through its allow-list and
+     * shows it in a frame that can do nothing. null: the service does not describe this action. Rejects: it could not be asked.
+     */
+    describe(service: string, method: string, args: string | null): Promise<Described | null>;
+    /** THE LOG of what this device signed, newest first: at most `first` (100 at most) entries after `after_id` (null: from the newest), of one app if `app` is given. No arguments of any action come with the list. */
+    activity(after_id: string | null, first: number, app?: string): Promise<ActivityRow[]>;
+    /** One entry whole, with its arguments, on the person's press. null: it is not kept (any more). */
+    activityEntry(id: string): Promise<ActivityEntry | null>;
+    /** Forgets the whole log on this device. */
+    clearActivity(): Promise<void>;
+    /** Told of every entry as it is written or settles. Answers the way to stop listening. */
+    onActivity(heard: (row: ActivityRow) => void): () => void;
+    /** How long the log is kept (a setting: 90 days or 5,000 entries, whichever comes first), how many it holds, and whether it is this device's alone. */
+    activityKeeping(): Promise<ActivityKeeping>;
+    setActivityKeeping(days: number, entries: number): Promise<void>;
+    /** The setting "Show apps' descriptions before I approve" (off unless the person turns it on): on a sheet, each action's description then stands open. */
+    describeFirst(): Promise<boolean>;
+    setDescribeFirst(on: boolean): Promise<void>;
+
+    /** STAGED TRANSACTIONS (the system's StagedTx) that name the person among the accounts whose answer counts, newest first; with those lately settled. */
+    staged(): Promise<Staged[]>;
+    stagedOne(id: number): Promise<Staged | null>;
+    /** The person's answer: StagedTx `accept` or `reject`, one transaction of theirs. */
+    answerStaged(id: number, how: "accept" | "reject"): Promise<void>;
+
     /** The person's own servers and choices, what the host offers, and whether the list is written to the account's files. */
     relays(): Promise<{ relays: Relays; host: HostRelay; synced: boolean }>;
     /** Keeps the whole setting (switches, removals, which is first, relay only): written to the account's sealed file at once. */
@@ -195,3 +222,82 @@ export interface Data {
     /** Contacts the one server from this device, on a press. */
     testRelay(url: string): Promise<TestVerdict>;
 }
+
+// THE LOG OF WHAT WAS SIGNED (a mock). The record is the one the supervisor is to write, field for field; the three
+// marked "proposed" are what the page needs besides (the owner: Home can say "sender, fee payer, CPU charged, time,
+// block proof, account that got the message"), for the supervisor's builder to take or refuse.
+export type Described = { /** The account whose plugin described it: the action's service. */ by: string; html: string };
+export type ActionRecord = {
+    sender: string;
+    /** The account that got the message. */
+    service: string;
+    method: string;
+    /** The packed arguments (hex); null: above 1 KiB, not kept. */
+    args: string | null;
+    args_sha256: string;
+    args_len: number;
+    /** Proposed: the arguments as the schema reads them (pjson text), where it gives them and they are kept. */
+    args_json: string | null;
+    /** Whose plugin describes it, and the content id (IPFS) of that plugin's wasm as it was loaded when this was signed. */
+    described_by: { service: string; plugin: string };
+    /** What that version of the plugin says of it, as stored (made once, at signing or later from the same version; never made again by a newer one); null: see `described_state`. */
+    described: { html: string } | null;
+    /** Proposed, to tell the three ways `described` is null apart: "none" (the service does not describe it), "pending" (not asked yet: at idle, or on first view), "gone" (that version of the plugin is no longer to be had). */
+    described_state: "described" | "none" | "pending" | "gone";
+    /** True only where the description was open before the press: the row opened, the setting on, or a staged transaction's review. */
+    shown_before: boolean;
+};
+export type Outcome = "refused-local" | "refused-person" | "pushed" | "applied" | "chain-refused" | "expired";
+export type LetThrough = "own" | "standing" | "budget" | "sheet" | "allow-once" | "first-approval";
+type EntryHead = {
+    id: string;
+    at_ms: number;
+    account: string;
+    /** The app whose page asked. */
+    app: string;
+    /** The app whose plugin acted, where the page's app went through another's; else the same. */
+    via: string;
+    /** The device's label. */
+    device: string;
+    tx_id: string | null;
+    expires_s: number;
+    let_through: LetThrough;
+    estimate: Psi | null;
+    used: Psi | null;
+    block: number | null;
+    outcome: Outcome;
+    /** Home's own rule that stopped or let it, with the dock's sentence. */
+    why: { rule: string; words: string } | null;
+    /** The node's refusal, in the node's words. */
+    refusal: { cause: string; text: string } | null;
+    /** Proposed: who paid the fuel, and the processor time charged (microseconds). */
+    payer: string;
+    cpu_us: number | null;
+};
+export type ActivityRow = EntryHead & { actions: { sender: string; service: string; method: string }[]; appended: { sender: string; service: string; method: string }[] };
+export type ActivityEntry = EntryHead & { actions: ActionRecord[]; /** What Home added of its own: a fuel refill, a key's publication. */ appended: ActionRecord[]; /** Proposed with the entry: the block's id. */ block_id: string | null; /** The proof that it is in that block; null: none is kept, and nothing is claimed. */ proof: string | null };
+export type ActivityKeeping = { days: number; entries: number; held: number; /** false: this device's alone. true: the later log, shared between the person's devices. */ shared: boolean };
+
+/**
+ * A STAGED TRANSACTION, as packages/system/StagedTx holds it: the row of StagedTxTable (id, txid, propose_block,
+ * propose_date, proposer, action_list, auto_exec) and its rows of ResponseTable (account, accepted). StagedTx keeps
+ * no time for a response (the time is the history event `updated`'s), no list of whose answer is needed and no
+ * count of how many (each sender's auth service decides, when asked), and no expiry; a transaction that was
+ * executed, rejected or removed is deleted, and only its events say what became of it. So `needed`, `enough` and
+ * `state` are ASSUMED here: something must work them out from the senders' auth services and the events.
+ */
+export type Staged = {
+    id: number;
+    txid: string;
+    propose_block: number;
+    propose_date_ms: number;
+    proposer: string;
+    auto_exec: boolean;
+    actions: { sender: string; service: string; method: string; args: string | null }[];
+    responses: { account: string; accepted: boolean; at_ms: number | null }[];
+    /** Assumed: the accounts whose answer counts, and how many acceptances are enough. */
+    needed: string[];
+    enough: number;
+    /** Assumed, from the events: "waiting", "ready" (enough accepted; not executed by itself), "executed", "rejected", "removed" (by its proposer). */
+    state: "waiting" | "ready" | "executed" | "rejected" | "removed";
+};

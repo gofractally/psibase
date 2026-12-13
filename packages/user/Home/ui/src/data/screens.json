@@ -85,6 +85,19 @@
             ]
         },
         {
+            "id": "settings-activity",
+            "title": "Settings › Activity: descriptions before approving, how long the log is kept, clearing it (mock)",
+            "path": "/#settings/activity",
+            "scenarios": [
+                "typical",
+                "opted-in",
+                "clearing",
+                "shared",
+                "none"
+            ],
+            "light": "all"
+        },
+        {
             "id": "quota-bar",
             "title": "Fuel: the quota bar under the app in front (mock)",
             "path": "/@chat/room/42#quota",
@@ -143,7 +156,7 @@
         },
         {
             "id": "tx-first",
-            "title": "Fuel: an app's first transaction, the dock asks (mock)",
+            "title": "An app's first transaction: Home's facts, each action's description one press away (mock)",
             "path": "/@chat/room/42#tx",
             "light": "all",
             "scenarios": [
@@ -151,12 +164,19 @@
                 "estimate-high",
                 "estimate-unavailable",
                 "low-fuel",
-                "bundled-key"
+                "bundled-key",
+                "from-chat",
+                "several",
+                "undescribed",
+                "opted-in",
+                "describe-failed",
+                "long",
+                "hostile"
             ]
         },
         {
             "id": "tx-again",
-            "title": "Fuel: an app reached its limit, the quiet bar (mock)",
+            "title": "An app reached its limit: the quiet bar, what it sends one press away (mock)",
             "path": "/@chat/room/42#tx",
             "light": "all",
             "scenarios": [
@@ -180,6 +200,81 @@
                 "limit",
                 "large"
             ]
+        },
+        {
+            "id": "activity",
+            "title": "Activity: what this device signed, newest first; what waits for you at the top (mock)",
+            "path": "/#activity",
+            "scenarios": [
+                "typical",
+                "shared",
+                "no-staged"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "activity-empty",
+            "title": "Activity: nothing signed yet (mock)",
+            "path": "/#activity",
+            "scenarios": [
+                "none"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "activity-filtered",
+            "title": "Activity, filtered: one app, the failed ones, a search (mock)",
+            "path": "/#activity",
+            "scenarios": [
+                "app",
+                "failed",
+                "search"
+            ]
+        },
+        {
+            "id": "activity-entry",
+            "title": "Activity: one entry, Home's facts and each action in its service's words (mock)",
+            "path": "/#activity/first",
+            "scenarios": [
+                "typical",
+                "several",
+                "via",
+                "undescribed",
+                "large-args",
+                "described-later",
+                "description-gone",
+                "current-version",
+                "chain-refused",
+                "refused-person",
+                "refused-local",
+                "pushed",
+                "expired",
+                "no-estimate",
+                "own"
+            ]
+        },
+        {
+            "id": "multisig-review",
+            "title": "A staged transaction (StagedTx) that waits for your answer: described before you answer (mock)",
+            "path": "/#activity/staged/7",
+            "scenarios": [
+                "typical",
+                "you-accepted",
+                "ready",
+                "executed",
+                "rejected",
+                "staged-hostile"
+            ],
+            "light": "all"
+        },
+        {
+            "id": "describe-classes",
+            "title": "What services say of their actions: one frame, Home's five classes, seven samples (mock)",
+            "path": "/#describe",
+            "scenarios": [
+                "typical"
+            ],
+            "light": "all"
         }
     ]
 }

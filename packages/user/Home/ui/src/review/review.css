@@ -146,3 +146,18 @@ body[data-width="narrow"] .fuel-words small { font-size: 15px; }
 .quota-still small { color: var(--dim); }
 .quota-still.whole { padding-bottom: 10px; }
 .quota-still.whole > .quota { position: static; }
+
+/* Something waits for the person's answer (a staged transaction): a dot on the account's button, a count in its menu. */
+#me { position: relative; }
+.waits-dot { position: absolute; top: 4px; right: 2px; width: 9px; height: 9px; border-radius: 50%; background: #ff453a; box-shadow: 0 0 0 2px var(--bar); }
+.waits-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; background: #d70015; color: #fff; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#me .fuel { cursor: pointer; }
+
+/* What a transaction is, on the dock's sheet and under its quiet bar (fuel.ts `txShown`). */
+.tx-shown { display: grid; gap: 8px; margin: 4px 0 8px; }
+.tx-shown .facts > div { min-height: 32px; padding: 6px 0; }
+.tx-shown h3 { margin: 8px 0 0; }
+.dock-sheet { width: min(560px, 100%); }
+.spend-bar { flex-wrap: wrap; }
+.spend-shown { flex-basis: 100%; max-width: 560px; margin: 0 auto; color: var(--text); }
+.spend-shown[hidden] { display: none; }
