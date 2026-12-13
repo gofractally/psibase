@@ -994,6 +994,24 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
         error!(Wrapper::push_from(&chain, ALICE).setNotice(deposits::MAX_NOTICE + 1))
             .contains("ninety days")
     );
+    // A HOST THAT SAID NOTHING HAS THE NOTICE EVERY HOST BEGINS WITH (seven days), told to the account before
+    // it gives notice: never none, which would let a deposit be taken back the moment it is asked for.
+    assert_eq!(
+        ask(
+            &chain,
+            Some(BOB),
+            r#"query { deposit(account: "bob", host: "alice") { noticeSecs } }"#
+        )["deposit"]["noticeSecs"],
+        deposits::DEFAULT_NOTICE
+    );
+    Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
+    let begun = NoticeTable::with_service(HOSTS)
+        .get_index_pk()
+        .get(&(BOB, ALICE))
+        .unwrap();
+    assert_eq!(begun.until - begun.given, deposits::DEFAULT_NOTICE);
+    assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("notice"));
+    Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
     Wrapper::push_from(&chain, ALICE).setNotice(3_600).get()?;
     Wrapper::push_from(&chain, BOB).giveNotice(ALICE).get()?;
     assert!(error!(Wrapper::push_from(&chain, BOB).giveNotice(ALICE)).contains("already"));

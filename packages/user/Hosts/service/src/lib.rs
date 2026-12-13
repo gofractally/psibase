@@ -179,12 +179,11 @@ pub mod tables {
         pub about: String,
         /// Seconds: when the account became a host.
         pub since: u32,
-        // (Added later: optional, at the end. The rule for every row that a
-        // node reads by itself.)
         /// Seconds an account waits, after giving notice, before it takes
-        /// back what it paid this host in advance. Absent:
-        /// `crate::deposits::DEFAULT_NOTICE`.
-        pub notice_secs: Option<u32>,
+        /// back what it paid this host in advance. A host begins with
+        /// `crate::deposits::DEFAULT_NOTICE` and may set another
+        /// (`setNotice`), nothing included.
+        pub notice_secs: u32,
     }
 
     #[table(name = "DomainTable", index = 1)]
@@ -812,6 +811,7 @@ pub mod service {
         let mut row = old.clone().unwrap_or_else(|| Host {
             account,
             since: now(),
+            notice_secs: crate::deposits::DEFAULT_NOTICE,
             ..Default::default()
         });
         row.cpu_price = cpu_price;
@@ -1295,7 +1295,7 @@ pub mod service {
             seconds <= crate::deposits::MAX_NOTICE,
             "a notice is at most ninety days",
         );
-        row.notice_secs = Some(seconds);
+        row.notice_secs = seconds;
         HostTable::new().put(&row).unwrap();
     }
 
@@ -1450,9 +1450,7 @@ pub mod service {
         let wait = HostTable::read()
             .get_index_pk()
             .get(&host)
-            .map_or(0, |row| {
-                row.notice_secs.unwrap_or(crate::deposits::DEFAULT_NOTICE)
-            });
+            .map_or(0, |row| row.notice_secs);
         let until = time.saturating_add(wait);
         NoticeTable::new()
             .put(&Notice {

@@ -642,9 +642,7 @@ mod service {
                 noticeSecs: HostTable::with_service(HOSTS)
                     .get_index_pk()
                     .get(&at)
-                    .map_or(0, |row| {
-                        row.notice_secs.unwrap_or(hosts::deposits::DEFAULT_NOTICE)
-                    }),
+                    .map_or(0, |row| row.notice_secs),
                 noticeGiven: notice.as_ref().map_or(0, |n| n.given),
                 noticeUntil: notice.as_ref().map_or(0, |n| n.until),
                 noticeFrees: notice
