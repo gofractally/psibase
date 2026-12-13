@@ -2731,6 +2731,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "psibase_macros"
 version = "0.29.0"
 dependencies = [
@@ -2755,6 +2766,7 @@ dependencies = [
  "k256",
  "p256",
  "pbkdf2",
+ "psibase_app_keys",
  "psio",
  "serde",
  "serde_json",
