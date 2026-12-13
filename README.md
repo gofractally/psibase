@@ -89,6 +89,8 @@ make install
 
 The built product lives in `CMAKE_INSTALL_PREFIX` (`$CMAKE_BINARY_DIR/psidk` in the above example).
 
+Rust is formatted with `tools/check-rustfmt.sh --write` before a commit; the landing call checks it (`rs-test-fmt`).
+
 #### Build flags
 
 The following are some of the common/useful build flags you can use to configure CMake that modify the build. Open the build directory and run `cmake -LH` to view a list of all options.

@@ -505,10 +505,26 @@ fn process_table_impls(
     for impl_item in table_impl.items.iter_mut() {
         if let ImplItem::Fn(method) = impl_item {
             let mut removable_attr_idxs = Vec::new();
+            // `#[computed_key]` beside `#[secondary_key(n)]`: the key is
+            // worked out from the row (a hash of a field, a field or a
+            // default), not a tuple of its fields. The schema says nothing
+            // of what it is made of.
+            let computed = method.attrs.iter().any(|attr| {
+                attr.style == AttrStyle::Outer && attr.meta.path().is_ident("computed_key")
+            });
+            let key_schema = |body: &Block| {
+                if computed {
+                    KeySchemaData::opaque()
+                } else {
+                    process_key_schema(body, field_names)
+                }
+            };
 
             for (attr_idx, attr) in method.attrs.iter().enumerate() {
                 if attr.style == AttrStyle::Outer {
-                    if attr.meta.path().is_ident("primary_key") {
+                    if attr.meta.path().is_ident("computed_key") {
+                        removable_attr_idxs.push(attr_idx);
+                    } else if attr.meta.path().is_ident("primary_key") {
                         let pk_method = &method.sig.ident;
                         check_unique_pk(pk_data, pk_method)?;
 
@@ -548,7 +564,7 @@ fn process_table_impls(
                                         sk_method.clone(),
                                         idx,
                                         sk_type,
-                                        process_key_schema(&method.block, field_names),
+                                        key_schema(&method.block),
                                     ));
                                 } else {
                                     emit_error!(method, "Invalid secondary key return type, make sure it is a psio key.");
@@ -571,7 +587,8 @@ fn process_table_impls(
                 }
             }
 
-            for i in removable_attr_idxs {
+            // (last first: an index is of the list as it was)
+            for i in removable_attr_idxs.into_iter().rev() {
                 method.attrs.remove(i);
             }
         }

@@ -64,6 +64,8 @@
             <section id="welcome" hidden>
                 <h1>Welcome</h1>
                 <p>Sign in to open your apps. You sign in once, for all of them.</p>
+                <!-- Signed out at an app's address: where the person was going, as text (src/arrive.ts). -->
+                <p id="welcome-to" class="hint" hidden></p>
                 <button class="press" data-do="sign-in">Sign in</button>
             </section>
             <!-- THE LANDING PAGE: the dock's own page, not a frame (main.ts, "the landing page"). -->
@@ -108,6 +110,8 @@
         <!-- The dock's own question before a window of another network is opened, and its note while one is open. -->
         <div id="bar" hidden></div>
         <div id="ring" role="alertdialog" aria-live="assertive" aria-label="Somebody is calling" hidden></div>
+        <!-- The dock's own line over the App Store's page of an app that is not installed: which app, and where the person was going, as text (src/arrive.ts; README, decision 45). -->
+        <div id="carried" role="status" hidden></div>
         <!-- The frame of the dock's own that opens that window (src/opener.ts). -->
         <iframe id="opener" src="/opener.html" title="" hidden></iframe>
         <noscript>The desktop needs scripts to run.</noscript>

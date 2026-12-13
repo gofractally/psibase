@@ -44,7 +44,8 @@ mod service {
     use std::collections::HashMap;
 
     fn account(q: &HashMap<String, String>, name: &str) -> AccountNumber {
-        AccountNumber::from_exact(q.get(name).map_or("", |s| s.as_str())).unwrap_or(AccountNumber::new(0))
+        AccountNumber::from_exact(q.get(name).map_or("", |s| s.as_str()))
+            .unwrap_or(AccountNumber::new(0))
     }
     fn number<T: std::str::FromStr>(q: &HashMap<String, String>, name: &str) -> Option<T> {
         q.get(name).and_then(|s| s.parse().ok())
@@ -52,9 +53,14 @@ mod service {
 
     #[action]
     #[allow(unused_variables)]
-    fn serveSys(request: HttpRequest, socket: Option<i32>, user: Option<AccountNumber>) -> Option<HttpReply> {
+    fn serveSys(
+        request: HttpRequest,
+        socket: Option<i32>,
+        user: Option<AccountNumber>,
+    ) -> Option<HttpReply> {
         if matches!(request.path().as_ref(), "/graphql" | "/pql" | "/pql-schema") {
-            return serve_pql(&request, &crate::Doors).or_else(|| serve_graphql(&request, crate::Doors));
+            return serve_pql(&request, &crate::Doors)
+                .or_else(|| serve_graphql(&request, crate::Doors));
         }
         let q = request.query();
         let trustee = account(&q, "trustee");
@@ -95,11 +101,17 @@ mod service {
                     kind: number(&q, "kind").unwrap_or(0),
                     tag: q.get("tag").cloned().unwrap_or_default(),
                 };
-                let amount = tokens::Wrapper::call().getEscrow(number(&q, "token").unwrap_or(0), address);
+                let amount =
+                    tokens::Wrapper::call().getEscrow(number(&q, "token").unwrap_or(0), address);
                 amount.amount.value.to_string()
             }
             _ => return None,
         };
-        Some(HttpReply { status: 200, contentType: "application/json".into(), body: body.into_bytes().into(), headers: vec![] })
+        Some(HttpReply {
+            status: 200,
+            contentType: "application/json".into(),
+            body: body.into_bytes().into(),
+            headers: vec![],
+        })
     }
 }

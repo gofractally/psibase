@@ -104,9 +104,7 @@ pub fn ec_point(spki: &[u8], key_type: KeyType) -> Option<&[u8]> {
 /// The type of the key whose DER SubjectPublicKeyInfo is `spki`, if a
 /// verifier exists for it and it is encoded as that verifier requires.
 pub fn key_type(spki: &[u8]) -> Option<KeyType> {
-    KEY_TYPES
-        .into_iter()
-        .find(|t| ec_point(spki, *t).is_some())
+    KEY_TYPES.into_iter().find(|t| ec_point(spki, *t).is_some())
 }
 
 /// The default verifier for the key whose DER SubjectPublicKeyInfo is
@@ -180,7 +178,10 @@ mod tests {
         assert!(is_allowed_verifier(VERIFY_BR1, &r1));
         assert!(!is_allowed_verifier(VERIFY_K1, &r1));
         assert!(!is_allowed_verifier(VERIFY_R1, &[]));
-        assert!(!is_allowed_verifier(AccountNumber::new(account_raw!("auth-sig")), &r1));
+        assert!(!is_allowed_verifier(
+            AccountNumber::new(account_raw!("auth-sig")),
+            &r1
+        ));
 
         assert_eq!(verified_key_type(VERIFY_BR1), Some(KeyType::Secp256r1));
         // The default is the first of the allowed verifiers.
@@ -207,7 +208,10 @@ mod tests {
             assert_eq!(verified_key_type(service), Some(key_type));
             assert_eq!(key_type.verifier(), service);
         }
-        assert_eq!(verified_key_type(AccountNumber::new(account_raw!("auth-sig"))), None);
+        assert_eq!(
+            verified_key_type(AccountNumber::new(account_raw!("auth-sig"))),
+            None
+        );
     }
 
     #[test]

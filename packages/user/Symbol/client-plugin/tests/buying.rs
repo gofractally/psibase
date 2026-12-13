@@ -21,7 +21,12 @@ fn wallets(id: u32) -> TokenInfo {
         _ => "",
     };
     // (The issuer's name of the token, as the wallet's record carries it.)
-    TokenInfo { id, symbol: symbol.to_string(), issuer_name: format!("issuer{id}.T{id}"), ..TokenInfo::default() }
+    TokenInfo {
+        id,
+        symbol: symbol.to_string(),
+        issuer_name: format!("issuer{id}.T{id}"),
+        ..TokenInfo::default()
+    }
 }
 
 /// HOW A TOKEN IS CALLED in what this plugin says: the wallet's own label
@@ -76,30 +81,52 @@ struct Host {
     to_nft: Vec<String>,
 }
 
-const NEEDS: &str = "needs-user: tokens 0123456789abcdef0123456789abcdef: approve this payment in your wallet";
+const NEEDS: &str =
+    "needs-user: tokens 0123456789abcdef0123456789abcdef: approve this payment in your wallet";
 
 impl Host {
     fn new(user: &str, wallet: Wallet) -> Host {
         broker::reset();
         broker::login(plugin, user, "symbol", "c0ffee");
-        Host { wallet, taken: false, price: 1250, free: None, refuse: None, next: 100, open: Default::default(), asked: Vec::new(), grant: "none", on_ask: "", reads: Vec::new(), submitted: Vec::new(), dropped: 0, to_nft: Vec::new() }
+        Host {
+            wallet,
+            taken: false,
+            price: 1250,
+            free: None,
+            refuse: None,
+            next: 100,
+            open: Default::default(),
+            asked: Vec::new(),
+            grant: "none",
+            on_ask: "",
+            reads: Vec::new(),
+            submitted: Vec::new(),
+            dropped: 0,
+            to_nft: Vec::new(),
+        }
     }
 
     fn node(&self, query: &str) -> String {
         if query.contains("quote(") {
-            return format!(r#"{{"data":{{"quote":{{"taken":{},"onSale":true,"price":"{}","token":1,"open":true}}}}}}"#, self.taken, self.price);
+            return format!(
+                r#"{{"data":{{"quote":{{"taken":{},"onSale":true,"price":"{}","token":1,"open":true}}}}}}"#,
+                self.taken, self.price
+            );
         }
         if query.contains("token(id: 1)") {
-            return r#"{"data":{"token":{"precision":2,"issuer":"symbol","symbol":"psi"}}}"#.to_string();
+            return r#"{"data":{"token":{"precision":2,"issuer":"symbol","symbol":"psi"}}}"#
+                .to_string();
         }
         if query.contains("token(id: 7)") {
-            return r#"{"data":{"token":{"precision":4,"issuer":"alice","symbol":""}}}"#.to_string();
+            return r#"{"data":{"token":{"precision":4,"issuer":"alice","symbol":""}}}"#
+                .to_string();
         }
         if query.contains("token(id: 8)") {
             return r#"{"data":{"token":{"precision":4,"issuer":"bob","symbol":""}}}"#.to_string();
         }
         if query.contains("token(id: 9)") {
-            return r#"{"data":{"token":{"precision":4,"issuer":"alice","symbol":"oak"}}}"#.to_string();
+            return r#"{"data":{"token":{"precision":4,"issuer":"alice","symbol":"oak"}}}"#
+                .to_string();
         }
         if query.contains("token(") {
             return r#"{"data":{"token":null}}"#.to_string();
@@ -114,17 +141,41 @@ impl Host {
     }
 
     fn applied() -> Vec<u8> {
-        psio::to_pssz(&Applied { id: "ab12".to_string(), block: None })
+        psio::to_pssz(&Applied {
+            id: "ab12".to_string(),
+            block: None,
+        })
     }
 
-    fn call(&mut self, origin: &str, from: &str, method: &str, body: Vec<u8>) -> Result<Vec<u8>, String> {
+    fn call(
+        &mut self,
+        origin: &str,
+        from: &str,
+        method: &str,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, String> {
         self.next += 1;
         let request = self.next;
-        rt::deliver(Envelope { instance: rt::instance(), request, from: from.to_string(), origin: Some(origin.to_string()), method: method.to_string(), body, ..Envelope::default() }, plugin);
+        rt::deliver(
+            Envelope {
+                instance: rt::instance(),
+                request,
+                from: from.to_string(),
+                origin: Some(origin.to_string()),
+                method: method.to_string(),
+                body,
+                ..Envelope::default()
+            },
+            plugin,
+        );
         for _ in 0..200 {
             for envelope in broker::sent() {
                 if envelope.in_reply_to == Some(request) {
-                    return if envelope.method == OK { Ok(envelope.body) } else { Err(psio::from_pssz::<String>(&envelope.body).unwrap()) };
+                    return if envelope.method == OK {
+                        Ok(envelope.body)
+                    } else {
+                        Err(psio::from_pssz::<String>(&envelope.body).unwrap())
+                    };
                 }
                 if envelope.in_reply_to.is_some() || envelope.request == 0 {
                     continue;
@@ -224,7 +275,16 @@ impl Host {
     }
 
     fn buy(&mut self, token: u32, name: &str, most: &str) -> Result<Done, String> {
-        self.view("buy", psio::to_pssz(&(token, name.to_string(), most.to_string(), "/?name=gold".to_string()))).map(|body| psio::from_pssz(&body).unwrap())
+        self.view(
+            "buy",
+            psio::to_pssz(&(
+                token,
+                name.to_string(),
+                most.to_string(),
+                "/?name=gold".to_string(),
+            )),
+        )
+        .map(|body| psio::from_pssz(&body).unwrap())
     }
 }
 
@@ -247,20 +307,42 @@ fn a_purchase_is_one_transaction_of_the_wallets_transfer_and_this_services_actio
     assert!(!asked.standing);
     assert_eq!(asked.back, "/?name=gold");
     // ONE transaction: the wallet's transfer first, then this plugin's own action.
-    assert_eq!(host.submitted, [vec![pair("tokens", "transfer"), pair("symbol", "buyfor")]]);
-    assert_eq!(done.text, format!("GOLD is yours. {} is now called GOLD.", called(7)));
+    assert_eq!(
+        host.submitted,
+        [vec![pair("tokens", "transfer"), pair("symbol", "buyfor")]]
+    );
+    assert_eq!(
+        done.text,
+        format!("GOLD is yours. {} is now called GOLD.", called(7))
+    );
 }
 
 #[test]
 fn while_the_person_has_not_decided_nothing_is_added_and_the_wallets_refusal_goes_up_as_it_is() {
     let mut host = Host::new("alice", Wallet::NeedsUser);
     assert_eq!(host.buy(7, "gold", "1250"), Err(NEEDS.to_string()));
-    assert!(host.submitted.is_empty() && host.open.is_empty(), "{:?} {:?}", host.submitted, host.open);
+    assert!(
+        host.submitted.is_empty() && host.open.is_empty(),
+        "{:?} {:?}",
+        host.submitted,
+        host.open
+    );
     assert_eq!(host.dropped, 1);
     // Asked again, the same, once she has decided: the same request.
     host.wallet = Wallet::Pays;
     host.buy(7, "gold", "1250").unwrap();
-    assert_eq!((&host.asked[0].amount, &host.asked[0].to, &host.asked[0].back), (&host.asked[1].amount, &host.asked[1].to, &host.asked[1].back));
+    assert_eq!(
+        (
+            &host.asked[0].amount,
+            &host.asked[0].to,
+            &host.asked[0].back
+        ),
+        (
+            &host.asked[1].amount,
+            &host.asked[1].to,
+            &host.asked[1].back
+        )
+    );
     assert_eq!(host.submitted.len(), 1);
 }
 
@@ -270,15 +352,25 @@ fn a_decline_is_taken_as_no_and_nothing_is_sent() {
     let refused = host.buy(7, "gold", "1250").unwrap_err();
     assert_eq!(refused, format!("declined: {}", words::DECLINED));
     assert!(host.submitted.is_empty());
-    assert_eq!((host.asked.len(), host.dropped), (1, 1), "asked once, not again in a loop");
+    assert_eq!(
+        (host.asked.len(), host.dropped),
+        (1, 1),
+        "asked once, not again in a loop"
+    );
 }
 
 #[test]
 fn a_symbol_bought_for_later_is_the_same_one_transaction() {
     let mut host = Host::new("alice", Wallet::Pays);
     let done = host.buy(0, "gold", "1250").unwrap();
-    assert_eq!(host.submitted, [vec![pair("tokens", "transfer"), pair("symbol", "create")]]);
-    assert_eq!(done.text, "GOLD is yours. Put it on one of your tokens whenever you like.");
+    assert_eq!(
+        host.submitted,
+        [vec![pair("tokens", "transfer"), pair("symbol", "create")]]
+    );
+    assert_eq!(
+        done.text,
+        "GOLD is yours. Put it on one of your tokens whenever you like."
+    );
 }
 
 #[test]
@@ -287,16 +379,29 @@ fn what_cannot_be_bought_is_said_before_the_wallet_is_asked() {
     // name; a price above what she saw.
     for (token, taken, most, says) in [
         (8, false, "1250", words::NOT_YOURS),
-        (9, false, "1250", "That token has a symbol already. Take it off first."),
+        (
+            9,
+            false,
+            "1250",
+            "That token has a symbol already. Take it off first.",
+        ),
         (55, false, "1250", "There is no such token."),
         (7, true, "1250", "GOLD is taken. Try another name."),
-        (7, false, "1249", "The price went up to 12.5 PSI while you were deciding. Look at it again."),
+        (
+            7,
+            false,
+            "1249",
+            "The price went up to 12.5 PSI while you were deciding. Look at it again.",
+        ),
     ] {
         let says = says.replace("PSI", &called(1));
         let mut host = Host::new("alice", Wallet::Pays);
         host.taken = taken;
         assert_eq!(host.buy(token, "gold", most), Err(says.clone()));
-        assert!(host.asked.is_empty() && host.submitted.is_empty(), "{says}: the wallet was asked");
+        assert!(
+            host.asked.is_empty() && host.submitted.is_empty(),
+            "{says}: the wallet was asked"
+        );
     }
     // Signed out.
     let mut host = Host::new("", Wallet::Pays);
@@ -307,15 +412,27 @@ fn what_cannot_be_bought_is_said_before_the_wallet_is_asked() {
 #[test]
 fn the_commands_are_this_apps_own_views_only() {
     let mut host = Host::new("alice", Wallet::Pays);
-    for (origin, from) in [("shop", "shop"), ("symbol", "shop"), ("tokens", "tokens"), ("tokens", "tokens/view"), ("", HOST)] {
+    for (origin, from) in [
+        ("shop", "shop"),
+        ("symbol", "shop"),
+        ("tokens", "tokens"),
+        ("tokens", "tokens/view"),
+        ("", HOST),
+    ] {
         for (method, body) in [
-            ("buy", psio::to_pssz(&(7u32, "gold".to_string(), "1250".to_string(), String::new()))),
+            (
+                "buy",
+                psio::to_pssz(&(7u32, "gold".to_string(), "1250".to_string(), String::new())),
+            ),
             ("put_on", psio::to_pssz(&(7u32, "gold".to_string()))),
             ("take_off", psio::to_pssz(&(9u32,))),
             ("token", psio::to_pssz(&(7u32,))),
         ] {
             let refused = host.call(origin, from, method, body).unwrap_err();
-            assert!(refused.contains("the symbol app's own view"), "{origin} {from} {method}: {refused}");
+            assert!(
+                refused.contains("the symbol app's own view"),
+                "{origin} {from} {method}: {refused}"
+            );
         }
     }
     assert!(host.asked.is_empty() && host.submitted.is_empty() && host.to_nft.is_empty());
@@ -325,7 +442,12 @@ fn the_commands_are_this_apps_own_views_only() {
 fn a_symbol_still_on_offer_from_the_service_goes_on_a_token_by_this_services_action_alone() {
     let mut host = Host::new("alice", Wallet::Pays);
     host.free = Some(r#"{"symbol":"gold","nft":3,"offered":true}"#);
-    let done: Done = psio::from_pssz(&host.view("put_on", psio::to_pssz(&(7u32, "GOLD".to_string()))).unwrap()).unwrap();
+    let done: Done = psio::from_pssz(
+        &host
+            .view("put_on", psio::to_pssz(&(7u32, "GOLD".to_string())))
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(host.submitted, [vec![pair("symbol", "assign")]]);
     assert!(host.to_nft.is_empty() && host.asked.is_empty());
     assert_eq!(done.text, format!("{} is now called GOLD.", called(7)));
@@ -338,34 +460,63 @@ fn a_symbol_somebody_else_offers_or_she_took_goes_through_the_nft_apps_plugin() 
     let mut host = Host::new("alice", Wallet::Pays);
     host.free = Some(r#"{"symbol":"gold","nft":3,"offered":true}"#);
     host.refuse = Some("the symbol's NFT is not on offer from the token's owner");
-    host.view("put_on", psio::to_pssz(&(7u32, "gold".to_string()))).unwrap();
+    host.view("put_on", psio::to_pssz(&(7u32, "gold".to_string())))
+        .unwrap();
     assert_eq!(host.to_nft, ["accept", "offer"]);
     assert_eq!(host.submitted, [vec![pair("symbol", "assign")]]);
     // One she took: offered on, not accepted again.
     let mut host = Host::new("alice", Wallet::Pays);
     host.free = Some(r#"{"symbol":"gold","nft":3,"offered":false}"#);
-    host.view("put_on", psio::to_pssz(&(7u32, "gold".to_string()))).unwrap();
+    host.view("put_on", psio::to_pssz(&(7u32, "gold".to_string())))
+        .unwrap();
     assert_eq!(host.to_nft, ["offer"]);
 }
 
 #[test]
 fn taking_a_symbol_off_is_this_services_action_alone() {
     let mut host = Host::new("alice", Wallet::Pays);
-    let done: Done = psio::from_pssz(&host.view("take_off", psio::to_pssz(&(9u32,))).unwrap()).unwrap();
+    let done: Done =
+        psio::from_pssz(&host.view("take_off", psio::to_pssz(&(9u32,))).unwrap()).unwrap();
     assert_eq!(host.submitted, [vec![pair("symbol", "unassign")]]);
     assert!(host.to_nft.is_empty());
-    assert_eq!(done.text, "OAK is off its token. It is still yours, to put on a token again.");
-    assert_eq!(host.view("take_off", psio::to_pssz(&(7u32,))).unwrap_err(), "That token has no symbol.");
-    assert_eq!(host.view("take_off", psio::to_pssz(&(8u32,))).unwrap_err(), words::NOT_YOURS);
+    assert_eq!(
+        done.text,
+        "OAK is off its token. It is still yours, to put on a token again."
+    );
+    assert_eq!(
+        host.view("take_off", psio::to_pssz(&(7u32,))).unwrap_err(),
+        "That token has no symbol."
+    );
+    assert_eq!(
+        host.view("take_off", psio::to_pssz(&(8u32,))).unwrap_err(),
+        words::NOT_YOURS
+    );
 }
 
 #[test]
 fn what_a_view_shows_of_a_name_and_of_a_token() {
     let mut host = Host::new("alice", Wallet::Pays);
-    let shown = |host: &mut Host, name: &str| -> Offer { psio::from_pssz(&host.view("offer", psio::to_pssz(&(name.to_string(),))).unwrap()).unwrap() };
+    let shown = |host: &mut Host, name: &str| -> Offer {
+        psio::from_pssz(
+            &host
+                .view("offer", psio::to_pssz(&(name.to_string(),)))
+                .unwrap(),
+        )
+        .unwrap()
+    };
     let gold = shown(&mut host, " Gold ");
-    assert_eq!((gold.symbol.as_str(), gold.state.as_str(), gold.says), ("GOLD", offer::FOR_SALE, format!("GOLD is available for 12.5 {}.", called(1))));
-    assert_eq!((gold.price.as_str(), gold.price_units.as_str()), ("12.5", "1250"));
+    assert_eq!(
+        (gold.symbol.as_str(), gold.state.as_str(), gold.says),
+        (
+            "GOLD",
+            offer::FOR_SALE,
+            format!("GOLD is available for 12.5 {}.", called(1))
+        )
+    );
+    assert_eq!(
+        (gold.price.as_str(), gold.price_units.as_str()),
+        ("12.5", "1250")
+    );
     // The token it is paid in is called as the WALLET calls it: its plugin's label, asked of the wallet.
     assert_eq!(gold.paid_in.label, called(1));
     // And what stands beside it on request is the wallet's too.
@@ -373,16 +524,35 @@ fn what_a_view_shows_of_a_name_and_of_a_token() {
     host.taken = true;
     assert_eq!(shown(&mut host, "gold").state, offer::TAKEN);
     // Not a name: said without asking the node (which would panic here on a query it does not know).
-    for (text, says) in [("", "A symbol is a short name for a token: 3 to 7 letters."), ("ab", "A symbol is 3 to 7 letters."), ("toolongname", "A symbol is 3 to 7 letters."), ("go1d", "A symbol has letters only: no digits, spaces or signs.")] {
+    for (text, says) in [
+        ("", "A symbol is a short name for a token: 3 to 7 letters."),
+        ("ab", "A symbol is 3 to 7 letters."),
+        ("toolongname", "A symbol is 3 to 7 letters."),
+        (
+            "go1d",
+            "A symbol has letters only: no digits, spaces or signs.",
+        ),
+    ] {
         let not = shown(&mut host, text);
-        assert_eq!((not.state.as_str(), not.says.as_str()), (offer::NOT_A_NAME, says));
+        assert_eq!(
+            (not.state.as_str(), not.says.as_str()),
+            (offer::NOT_A_NAME, says)
+        );
     }
-    let token = |host: &mut Host, id: u32| -> TokenChoice { psio::from_pssz(&host.view("token", psio::to_pssz(&(id,))).unwrap()).unwrap() };
+    let token = |host: &mut Host, id: u32| -> TokenChoice {
+        psio::from_pssz(&host.view("token", psio::to_pssz(&(id,))).unwrap()).unwrap()
+    };
     let hers = token(&mut host, 7);
-    assert_eq!((hers.token.label, hers.yours, hers.problem.as_str()), (called(7), true, ""));
+    assert_eq!(
+        (hers.token.label, hers.yours, hers.problem.as_str()),
+        (called(7), true, "")
+    );
     assert_eq!(token(&mut host, 8).problem, words::NOT_YOURS);
     let named = token(&mut host, 9);
-    assert_eq!((named.token.label, named.symbol.as_str()), (called(9), "OAK"));
+    assert_eq!(
+        (named.token.label, named.symbol.as_str()),
+        (called(9), "OAK")
+    );
     assert!(named.problem.contains("called OAK already"));
 }
 
@@ -398,34 +568,64 @@ fn amounts_in_words() {
 fn a_token_is_called_what_the_wallet_calls_it_whatever_that_is() {
     // The wallet's plugin is asked for each token shown, and what it answers is shown as it is.
     let mut host = Host::new("alice", Wallet::Pays);
-    let hers: TokenChoice = psio::from_pssz(&host.view("token", psio::to_pssz(&(7u32,))).unwrap()).unwrap();
+    let hers: TokenChoice =
+        psio::from_pssz(&host.view("token", psio::to_pssz(&(7u32,))).unwrap()).unwrap();
     assert_eq!(hers.token.label, wallets(7).label());
     let source = include_str!("../src/lib.rs");
     // Nothing in this plugin composes an issuer's name of a token.
-    assert!(!source.contains(r#"{issuer}.#"#) && !source.contains(r#"{issuer}.{name}"#), "the plugin works a token's name out itself");
+    assert!(
+        !source.contains(r#"{issuer}.#"#) && !source.contains(r#"{issuer}.{name}"#),
+        "the plugin works a token's name out itself"
+    );
     assert!(source.contains("info.label()"));
 }
 
 #[test]
 fn the_persons_own_tokens_are_the_wallets_list_under_their_grant_and_nobody_is_asked_unasked() {
     use symbol_client_plugin::api::{mine, MyTokens};
-    let mine_of = |host: &mut Host, ask: bool| -> Result<MyTokens, String> { host.view("my_tokens", psio::to_pssz(&(ask,))).map(|body| psio::from_pssz(&body).unwrap()) };
+    let mine_of = |host: &mut Host, ask: bool| -> Result<MyTokens, String> {
+        host.view("my_tokens", psio::to_pssz(&(ask,)))
+            .map(|body| psio::from_pssz(&body).unwrap())
+    };
     // No grant, and the page only looked: the wallet's refusal is the state "ask"; the person was asked nothing.
     let mut host = Host::new("alice", Wallet::Pays);
     let quiet = mine_of(&mut host, false).unwrap();
     assert_eq!((quiet.state.as_str(), quiet.tokens.len()), (mine::ASK, 0));
-    assert_eq!(host.reads, ["issued_by_user"], "request_read was sent without the person pressing for it");
+    assert_eq!(
+        host.reads,
+        ["issued_by_user"],
+        "request_read was sent without the person pressing for it"
+    );
     // She presses: the wallet is asked, and until she decided its needs-user goes up as it is.
     assert_eq!(mine_of(&mut host, true), Err(NEEDS.to_string()));
     // She allowed it: the wallet's list, each token as the WALLET calls it.
     host.on_ask = "granted";
     let shown = mine_of(&mut host, true).unwrap();
     assert_eq!(shown.state, mine::SHOWN);
-    assert_eq!(shown.tokens.iter().map(|t| (t.token.id, t.token.label.clone())).collect::<Vec<_>>(), [(7, called(7)), (9, called(9)), (12, called(12))]);
+    assert_eq!(
+        shown
+            .tokens
+            .iter()
+            .map(|t| (t.token.id, t.token.label.clone()))
+            .collect::<Vec<_>>(),
+        [(7, called(7)), (9, called(9)), (12, called(12))]
+    );
     assert!(shown.tokens.iter().all(|t| t.yours));
     // One with a symbol cannot take another, said in words; one its issuer has not named is marked.
-    assert_eq!((shown.tokens[0].problem.as_str(), shown.tokens[0].unnamed), ("", false));
-    assert_eq!((shown.tokens[1].problem.as_str(), shown.tokens[1].symbol.as_str()), ("It is called OAK already. Take that off to give it another.", "OAK"));
+    assert_eq!(
+        (shown.tokens[0].problem.as_str(), shown.tokens[0].unnamed),
+        ("", false)
+    );
+    assert_eq!(
+        (
+            shown.tokens[1].problem.as_str(),
+            shown.tokens[1].symbol.as_str()
+        ),
+        (
+            "It is called OAK already. Take that off to give it another.",
+            "OAK"
+        )
+    );
     assert!(shown.tokens[2].unnamed && shown.tokens[2].problem.is_empty());
     // From then on a look shows them with nothing asked.
     host.reads.clear();
@@ -436,6 +636,9 @@ fn the_persons_own_tokens_are_the_wallets_list_under_their_grant_and_nobody_is_a
     host.on_ask = "refused";
     assert_eq!(mine_of(&mut host, true).unwrap().state, mine::REFUSED);
     // Another app's plugin, and nobody signed in, are not answered.
-    assert!(host.call("shop", "shop", "my_tokens", psio::to_pssz(&(false,))).unwrap_err().contains("the symbol app's own view"));
+    assert!(host
+        .call("shop", "shop", "my_tokens", psio::to_pssz(&(false,)))
+        .unwrap_err()
+        .contains("the symbol app's own view"));
     assert!(mine_of(&mut Host::new("", Wallet::Pays), false).is_err());
 }

@@ -45,7 +45,9 @@
 //! Nothing here fails the transaction it travels with: whatever cannot be
 //! read or afforded adds nothing.
 
-use psibase_client_plugin::{self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, interface, table, Error, Page, Remote, Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
@@ -125,7 +127,13 @@ impl AutoFill {
     /// With nothing kept on this device: on, below 20 percent, up to the
     /// account's first fuel.
     pub fn default_setting() -> AutoFill {
-        AutoFill { id: 0, on: true, threshold_percent: DEFAULT_THRESHOLD_PERCENT, top_up: 0, at: 0 }
+        AutoFill {
+            id: 0,
+            on: true,
+            threshold_percent: DEFAULT_THRESHOLD_PERCENT,
+            top_up: 0,
+            at: 0,
+        }
     }
     /// What a fill brings the fuel to: the user's own level, or the first
     /// fuel the account was given (`initial`; 0: not known).
@@ -162,7 +170,12 @@ pub struct Setting {
 /// What is wrong with a setting, in words; none: it may be kept.
 /// `least`: the least a top-up level may be (the network's
 /// `newAccountFuel`), in the smallest unit.
-pub fn refused(threshold_percent: u32, top_up: Option<u64>, least: u64, least_text: &str) -> Option<String> {
+pub fn refused(
+    threshold_percent: u32,
+    top_up: Option<u64>,
+    least: u64,
+    least_text: &str,
+) -> Option<String> {
     if !(1..=100).contains(&threshold_percent) {
         return Some("fuel is filled when below 1 to 100 percent of the top-up level".to_string());
     }
@@ -230,7 +243,10 @@ pub struct Charge {
     pub cost_basis: u64,
     pub cost_in_use: u64,
 }
-table!(Charge, persistent, (u64, u64), |row| (row.account, row.newest_first));
+table!(Charge, persistent, (u64, u64), |row| (
+    row.account,
+    row.newest_first
+));
 
 /// What the network charges now, as its resource service says it: the same
 /// for every account, and nobody's own. Network and CPU are priced per
@@ -263,7 +279,8 @@ pub fn newest_first(block: u32, n: usize) -> u64 {
 /// subscriber is sent (a packed body: the service, the type, the data), if
 /// that is what the body is: a UI event is the kind bit 56.
 pub fn event_data(body: &[u8], bit: u64) -> Option<&[u8]> {
-    let u16_at = |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
+    let u16_at =
+        |at: usize| Some(u16::from_le_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize);
     let fixed = u16_at(0)?;
     if fixed < 18 {
         return None;
@@ -532,7 +549,9 @@ async fn own_account() -> Result<String> {
     }
     let (enabled, token) = billing().await?;
     if token.is_none() || !enabled {
-        return Err(Error::new("this network does not bill: no disk is sold or reserved"));
+        return Err(Error::new(
+            "this network does not bill: no disk is sold or reserved",
+        ));
     }
     Ok(user)
 }
@@ -579,9 +598,13 @@ const BILLING_FRESH_MS: u64 = 300_000;
 const RESOURCES_FRESH_MS: u64 = 10_000;
 
 fn data(answer: &str) -> Result<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(answer).map_err(|e| Error::new(format!("the resource service's answer: {e}")))?;
+    let value: serde_json::Value = serde_json::from_str(answer)
+        .map_err(|e| Error::new(format!("the resource service's answer: {e}")))?;
     if let Some(error) = value["errors"].get(0) {
-        return Err(Error::new(format!("the resource service: {}", error["message"].as_str().unwrap_or("refused the query"))));
+        return Err(Error::new(format!(
+            "the resource service: {}",
+            error["message"].as_str().unwrap_or("refused the query")
+        )));
     }
     Ok(value["data"].clone())
 }
@@ -598,17 +621,31 @@ fn units(value: &serde_json::Value) -> Result<(u64, String)> {
     if digits.is_empty() || text.chars().any(|c| !(c.is_ascii_digit() || c == '.')) {
         return Err(Error::new(format!("not an amount: {text}")));
     }
-    Ok((digits.parse().map_err(|_| Error::new(format!("not an amount: {text}")))?, text))
+    Ok((
+        digits
+            .parse()
+            .map_err(|_| Error::new(format!("not an amount: {text}")))?,
+        text,
+    ))
 }
 
 /// The prices in the resource service's answer. A network that does not
 /// bill has no pricing: said as that.
 pub fn prices_of(data: &serde_json::Value) -> Result<Prices> {
-    let (net, cpu, disk) = (&data["networkPricing"], &data["cpuPricing"], &data["diskPricing"]);
+    let (net, cpu, disk) = (
+        &data["networkPricing"],
+        &data["cpuPricing"],
+        &data["diskPricing"],
+    );
     if net.is_null() || cpu.is_null() {
         return Err(Error::new("this network has no prices: it does not bill"));
     }
-    let number = |value: &serde_json::Value| value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())).unwrap_or(0);
+    let number = |value: &serde_json::Value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+            .unwrap_or(0)
+    };
     let text = |value: &serde_json::Value| match value {
         serde_json::Value::String(text) => text.clone(),
         serde_json::Value::Null => String::new(),
@@ -635,7 +672,10 @@ async fn billing() -> Result<(bool, Option<u32>)> {
     }
     let data = data(&host::query("query { getBillingConfig { enabled token } }").await?)?;
     let config = &data["getBillingConfig"];
-    let read = (config["enabled"].as_bool().unwrap_or(false), config["token"].as_u64().map(|t| t as u32));
+    let read = (
+        config["enabled"].as_bool().unwrap_or(false),
+        config["token"].as_u64().map(|t| t as u32),
+    );
     HELD.with(|h| h.borrow_mut().billing = Some((read, now)));
     Ok(read)
 }
@@ -648,8 +688,15 @@ async fn quote(bytes: u64) -> Result<disk::Quote> {
     }
     // An account's own surge and reservation are its own: named only for
     // its own view. Anyone else is quoted the market's price.
-    let user = if pcp::card::for_this_caller() { host::user() } else { String::new() };
-    disk::quote_of(bytes, &data(&host::query(disk::quote_query(bytes, &user)).await?)?)
+    let user = if pcp::card::for_this_caller() {
+        host::user()
+    } else {
+        String::new()
+    };
+    disk::quote_of(
+        bytes,
+        &data(&host::query(disk::quote_query(bytes, &user)).await?)?,
+    )
 }
 
 /// An amount as the service wrote it, with the billing token's symbol.
@@ -667,9 +714,17 @@ async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
     if token.is_none() || !enabled {
         return Ok(String::new());
     }
-    let data = data(&host::query(&format!("query {{ {field}(bytes: {bytes}) billingToken {{ symbol }} }}")).await?)?;
+    let data = data(
+        &host::query(&format!(
+            "query {{ {field}(bytes: {bytes}) billingToken {{ symbol }} }}"
+        ))
+        .await?,
+    )?;
     let (_, amount) = units(&data[field])?;
-    Ok(priced(&amount, data["billingToken"]["symbol"].as_str().unwrap_or("")))
+    Ok(priced(
+        &amount,
+        data["billingToken"]["symbol"].as_str().unwrap_or(""),
+    ))
 }
 
 /// The first fuel the user was given, in the smallest unit; 0: the chain
@@ -677,19 +732,30 @@ async fn disk_quote(field: &str, bytes: u64) -> Result<String> {
 /// history holds it, and a plugin queries only its own service), and held:
 /// it never changes.
 async fn initial(user: &str, token: u32) -> Result<u64> {
-    if let Some((_, held)) = HELD.with(|h| h.borrow().initial.clone()).filter(|(of, _)| of == user) {
+    if let Some((_, held)) = HELD
+        .with(|h| h.borrow().initial.clone())
+        .filter(|(of, _)| of == user)
+    {
         return Ok(held);
     }
     let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
     let said = wallet.first_fuel(token).await?;
-    let units: u64 = if said.is_empty() { 0 } else { said.parse().map_err(|_| Error::new("the wallet's answer is not an amount"))? };
+    let units: u64 = if said.is_empty() {
+        0
+    } else {
+        said.parse()
+            .map_err(|_| Error::new("the wallet's answer is not an amount"))?
+    };
     HELD.with(|h| h.borrow_mut().initial = Some((user.to_string(), units)));
     Ok(units)
 }
 
 /// The user's setting on this device, or the defaults.
 async fn setting() -> Result<AutoFill> {
-    Ok(Table::<AutoFill>::new().get(&0).await?.unwrap_or_else(AutoFill::default_setting))
+    Ok(Table::<AutoFill>::new()
+        .get(&0)
+        .await?
+        .unwrap_or_else(AutoFill::default_setting))
 }
 
 /// The user's fuel, what it is topped up to and the percent below which
@@ -715,14 +781,20 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
         }
     }
     // (The account's name is the host's word: letters, digits and dashes.)
-    let query = format!(r#"query {{ userResources(account: "{user}") {{ balance escrow }} newAccountFuel }}"#);
+    let query = format!(
+        r#"query {{ userResources(account: "{user}") {{ balance escrow }} newAccountFuel }}"#
+    );
     // Read with the block the answer is of. (A client without that
     // service: the plain query, whose answer says no block.)
     let answer = match host::read(query.clone()).await {
         Ok(answer) => answer,
-        Err(_) => pcp::stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None },
+        Err(_) => pcp::stamp::Stamped {
+            body: host::query(query).await?.into_bytes(),
+            block: None,
+        },
     };
-    let text = String::from_utf8(answer.body).map_err(|_| Error::new("the resource service's answer is not text"))?;
+    let text = String::from_utf8(answer.body)
+        .map_err(|_| Error::new("the resource service's answer is not text"))?;
     let data = data(&text)?;
     let row = &data["userResources"];
     let (balance, balance_text) = units(&row["balance"])?;
@@ -737,7 +809,10 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
         // (Fuel is used by every transaction, so an answer is never
         // compared with what was written: one of the write's block or
         // later replaces what is held, one below it is dropped.)
-        match (pcp::stamp::order(h.stamp.as_ref(), answer.block.as_ref()), h.resources) {
+        match (
+            pcp::stamp::order(h.stamp.as_ref(), answer.block.as_ref()),
+            h.resources,
+        ) {
             (pcp::stamp::Order::Older, Some(((held, _, _), _))) => {
                 h.resources = Some(((held, level, threshold), now));
                 Some(held)
@@ -751,7 +826,9 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
         }
     });
     if let Some(held) = kept {
-        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let decimals = balance_text
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
         return Ok(((held, level, threshold), written(held, decimals)));
     }
     Ok((read, balance_text))
@@ -761,7 +838,9 @@ async fn resources(user: &str, token: u32, fresh: bool) -> Result<((u64, u64, u6
 /// not 0) and the fuel is below that percent of the top-up level
 /// (`capacity`); then what is missing to the level.
 pub fn refill(balance: u64, capacity: u64, threshold_percent: u64) -> u64 {
-    if threshold_percent == 0 || (balance as u128) >= (capacity as u128) * (threshold_percent as u128) / 100 {
+    if threshold_percent == 0
+        || (balance as u128) >= (capacity as u128) * (threshold_percent as u128) / 100
+    {
         return 0;
     }
     capacity.saturating_sub(balance)
@@ -784,7 +863,10 @@ fn charged(charge: &Charge) {
             let taken = charge.cost >= 0 && charge.credit > before;
             let waiting = if taken { 0 } else { waiting };
             h.waiting = waiting;
-            h.resources = Some(((charge.credit.saturating_add(waiting), capacity, threshold), at));
+            h.resources = Some((
+                (charge.credit.saturating_add(waiting), capacity, threshold),
+                at,
+            ));
         }
     });
 }
@@ -796,24 +878,36 @@ fn charged(charge: &Charge) {
 async fn listen(user: &str) -> Result<()> {
     // (The query is what a subscription starts with; its answer is the
     // fuel as of the block the events follow.)
-    let mut updates = host::subscribe(format!(r#"query {{ userResources(account: "{user}") {{ balanceUnits }} }}"#));
+    let mut updates = host::subscribe(format!(
+        r#"query {{ userResources(account: "{user}") {{ balanceUnits }} }}"#
+    ));
     while let Some(update) = updates.next().await {
         let update = update?;
         let mut n = 0;
         for body in &update.events {
             if let Some(figures) = event_data(body, SUMMARY).and_then(disk::summary) {
-                if let Some((scale, cpu_usage, net_usage)) = HELD.with(|h| h.borrow().scale.clone()) {
-                    emit().network(disk::overview_from(&figures, &scale, &cpu_usage, &net_usage));
+                if let Some((scale, cpu_usage, net_usage)) = HELD.with(|h| h.borrow().scale.clone())
+                {
+                    emit().network(disk::overview_from(
+                        &figures, &scale, &cpu_usage, &net_usage,
+                    ));
                 }
                 continue;
             }
-            let Some(charge) = billed(body, update.block, n) else { continue };
+            let Some(charge) = billed(body, update.block, n) else {
+                continue;
+            };
             n += 1;
             charged(&charge);
             Table::<Charge>::new().put(&charge).await?;
             if let Some((token, fee_ppm)) = HELD.with(|h| h.borrow().said_in.clone()) {
                 if !charge.reserve {
-                    emit().billed(disk::live_of(&record_of(&charge, pcp::now_ms() / 1000), charge.credit, fee_ppm, &token));
+                    emit().billed(disk::live_of(
+                        &record_of(&charge, pcp::now_ms() / 1000),
+                        charge.credit,
+                        fee_ppm,
+                        &token,
+                    ));
                 }
             }
         }
@@ -873,7 +967,9 @@ impl ApiHandler for Vserver {
         }
         start();
         // The table is this user's on this device, newest first.
-        let rows = Table::<Charge>::new().range(Page::first(count.min(pcp::page::MAX_PAGE))).await?;
+        let rows = Table::<Charge>::new()
+            .range(Page::first(count.min(pcp::page::MAX_PAGE)))
+            .await?;
         Ok(rows.nodes().cloned().collect())
     }
 
@@ -895,10 +991,14 @@ impl ApiHandler for Vserver {
             return Err(Error::of(pcp::kind::NOT_SIGNED_IN, "sign in first"));
         }
         let (enabled, token) = billing().await?;
-        let Some(token) = token.filter(|_| enabled) else { return Ok(Fuel::default()) };
+        let Some(token) = token.filter(|_| enabled) else {
+            return Ok(Fuel::default());
+        };
         start();
         let ((balance, capacity, threshold), balance_text) = resources(&user, token, true).await?;
-        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let decimals = balance_text
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
         let (waiting, least) = HELD.with(|h| (h.borrow().waiting.min(balance), h.borrow().least));
         let credit = balance - waiting;
         // (Asked once and held; where it cannot be read, it is not known.)
@@ -923,7 +1023,10 @@ impl ApiHandler for Vserver {
     }
 
     async fn card(&self) -> Result<pcp::card::Card> {
-        let mut card = pcp::card::Card { title: "Resources".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Resources".to_string(),
+            ..Default::default()
+        };
         if host::user().is_empty() {
             card.lines.push("Sign in to see your fuel".to_string());
             return Ok(card);
@@ -933,17 +1036,29 @@ impl ApiHandler for Vserver {
             card.lines.push("This network does not bill".to_string());
             return Ok(card);
         }
-        let (balance, capacity): (u64, u64) = (fuel.balance.parse().unwrap_or(0), fuel.capacity.parse().unwrap_or(0));
+        let (balance, capacity): (u64, u64) = (
+            fuel.balance.parse().unwrap_or(0),
+            fuel.capacity.parse().unwrap_or(0),
+        );
         card.lines.push(match capacity {
             0 => format!("Fuel {}", fuel.balance_text),
-            _ => format!("Fuel {} of {} ({}%)", fuel.balance_text, fuel.capacity_text, percent(balance, capacity)),
+            _ => format!(
+                "Fuel {} of {} ({}%)",
+                fuel.balance_text,
+                fuel.capacity_text,
+                percent(balance, capacity)
+            ),
         });
         if fuel.waiting != "0" {
-            card.lines.push(format!("{} is credit, {} waits to be taken into it", fuel.credit_text, fuel.waiting_text));
+            card.lines.push(format!(
+                "{} is credit, {} waits to be taken into it",
+                fuel.credit_text, fuel.waiting_text
+            ));
         }
         match fuel.threshold_percent {
             0 => {
-                card.lines.push("not refilled for you on this device".to_string());
+                card.lines
+                    .push("not refilled for you on this device".to_string());
                 if percent(balance, capacity) < 10 {
                     card.notice = "fuel is low".to_string();
                 }
@@ -963,8 +1078,15 @@ impl ApiHandler for Vserver {
             return Ok(disk::Overview::default());
         }
         start();
-        let (overview, scale) = disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)?;
-        HELD.with(|h| h.borrow_mut().scale = Some((scale, overview.cpu_usage_pct.clone(), overview.net_usage_pct.clone())));
+        let (overview, scale) =
+            disk::overview_of(&data(&host::query(disk::OVERVIEW_QUERY).await?)?)?;
+        HELD.with(|h| {
+            h.borrow_mut().scale = Some((
+                scale,
+                overview.cpu_usage_pct.clone(),
+                overview.net_usage_pct.clone(),
+            ))
+        });
         Ok(overview)
     }
 
@@ -974,9 +1096,16 @@ impl ApiHandler for Vserver {
             return Ok(disk::Overview::default());
         }
         let answer = host::read_at(disk::OVERVIEW_QUERY, block.saturating_add(BLOCKS_ON)).await?;
-        let text = String::from_utf8(answer.body).map_err(|_| Error::new("the resource service's answer is not text"))?;
+        let text = String::from_utf8(answer.body)
+            .map_err(|_| Error::new("the resource service's answer is not text"))?;
         let (overview, scale) = disk::overview_of(&data(&text)?)?;
-        HELD.with(|h| h.borrow_mut().scale = Some((scale, overview.cpu_usage_pct.clone(), overview.net_usage_pct.clone())));
+        HELD.with(|h| {
+            h.borrow_mut().scale = Some((
+                scale,
+                overview.cpu_usage_pct.clone(),
+                overview.net_usage_pct.clone(),
+            ))
+        });
         Ok(overview)
     }
 
@@ -989,14 +1118,21 @@ impl ApiHandler for Vserver {
     }
 
     async fn params(&self) -> Result<Vec<disk::Param>> {
-        Ok(disk::params_of(&data(&host::query(disk::PARAMS_QUERY).await?)?))
+        Ok(disk::params_of(&data(
+            &host::query(disk::PARAMS_QUERY).await?,
+        )?))
     }
 
     async fn holding(&self) -> Result<disk::Holding> {
         let user = own_account().await?;
         start();
         let data = data(&host::query(disk::holding_query(&user)).await?)?;
-        HELD.with(|h| h.borrow_mut().said_in = Some((disk::Token::of(&data), disk::number(&data["diskParams"]["giveBackFeePpm"]))));
+        HELD.with(|h| {
+            h.borrow_mut().said_in = Some((
+                disk::Token::of(&data),
+                disk::number(&data["diskParams"]["giveBackFeePpm"]),
+            ))
+        });
         disk::holding_of(&user, &data)
     }
 
@@ -1006,20 +1142,34 @@ impl ApiHandler for Vserver {
 
     async fn history(&self, count: u32, before: String) -> Result<disk::History> {
         let user = own_account().await?;
-        disk::history_of(&data(&host::query(disk::history_query(&user, count.clamp(1, pcp::page::MAX_PAGE), &before)).await?)?)
+        disk::history_of(&data(
+            &host::query(disk::history_query(
+                &user,
+                count.clamp(1, pcp::page::MAX_PAGE),
+                &before,
+            ))
+            .await?,
+        )?)
     }
 
     async fn own_bars(&self, days: u32) -> Result<Vec<disk::OwnBar>> {
         let user = own_account().await?;
         // The newest kept records, in one query, and the times of the
         // range's bars.
-        let history = disk::history_of(&data(&host::query(disk::history_query(&user, 1000, "")).await?)?)?;
+        let history = disk::history_of(&data(
+            &host::query(disk::history_query(&user, 1000, "")).await?,
+        )?)?;
         if history.rows.is_empty() {
             return Ok(Vec::new());
         }
         let bars = disk::bars_of(&data(&host::query(disk::bars_query(days)).await?)?)?;
         let times: Vec<u32> = bars.iter().map(|bar| bar.time).collect();
-        Ok(disk::own_bars(&history.rows, &times, disk::range_of(days).0, !history.more))
+        Ok(disk::own_bars(
+            &history.rows,
+            &times,
+            disk::range_of(days).0,
+            !history.more,
+        ))
     }
 
     async fn keep_history(&self, on: bool) -> Result<String> {
@@ -1040,7 +1190,9 @@ impl ApiHandler for Vserver {
         }
         let user = host::user();
         let (enabled, token) = billing().await?;
-        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: disk is not sold")) };
+        let Some(token) = token.filter(|_| enabled) else {
+            return Err(Error::new("this network does not bill: disk is not sold"));
+        };
         let estimate: u64 = quote(bytes).await?.total.parse().unwrap_or(0);
         let ((fuel, _, _), _) = resources(&user, token, true).await?;
         // What the fuel lacks for it, with a fiftieth of the estimate more:
@@ -1057,10 +1209,21 @@ impl ApiHandler for Vserver {
             // it is signed.
             let tx = host::open_transaction().await?;
             let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
-            let added: u64 = wallet.refuel(tx.handle(), token, missing.to_string(), "Fuel to reserve disk".to_string()).await?.parse().unwrap_or(0);
+            let added: u64 = wallet
+                .refuel(
+                    tx.handle(),
+                    token,
+                    missing.to_string(),
+                    "Fuel to reserve disk".to_string(),
+                )
+                .await?
+                .parse()
+                .unwrap_or(0);
             if fuel.saturating_add(added) < estimate {
                 tx.drop().await?;
-                return Err(Error::new("Your fuel and your balance together do not cover this reservation."));
+                return Err(Error::new(
+                    "Your fuel and your balance together do not cover this reservation.",
+                ));
             }
             tx.add("refresh_res", psio::to_pssz(&())).await?;
             tx.add("buy_disk", psio::to_pssz(&(bytes,))).await?;
@@ -1089,7 +1252,11 @@ impl ApiHandler for Vserver {
         own_view()?;
         let user = host::user();
         let (enabled, token) = billing().await?;
-        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: there is no fuel to buy")) };
+        let Some(token) = token.filter(|_| enabled) else {
+            return Err(Error::new(
+                "this network does not bill: there is no fuel to buy",
+            ));
+        };
         let ((balance, capacity, _), _) = resources(&user, token, true).await?;
         if capacity == 0 {
             return Err(Error::new("There is no level to fill to: the network keeps no first fuel for this account, and none is chosen on this device. Choose what to top up to."));
@@ -1104,7 +1271,14 @@ impl ApiHandler for Vserver {
         // client shows it to the user before it is signed.
         let tx = host::open_transaction().await?;
         let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
-        let added = wallet.refuel(tx.handle(), token, missing.to_string(), "Filling the resource buffer".to_string()).await?;
+        let added = wallet
+            .refuel(
+                tx.handle(),
+                token,
+                missing.to_string(),
+                "Filling the resource buffer".to_string(),
+            )
+            .await?;
         if added == "0" {
             return Ok(String::new());
         }
@@ -1114,7 +1288,9 @@ impl ApiHandler for Vserver {
         // (`refresh_res` took what was bought, and all that waited, into
         // the credit.)
         HELD.with(|h| h.borrow_mut().waiting = 0);
-        wrote(&applied, |(balance, capacity, threshold)| (balance.saturating_add(added), capacity, threshold));
+        wrote(&applied, |(balance, capacity, threshold)| {
+            (balance.saturating_add(added), capacity, threshold)
+        });
         Ok(applied.id)
     }
 
@@ -1124,31 +1300,63 @@ impl ApiHandler for Vserver {
         Ok(Setting {
             on: kept.on,
             threshold_percent: kept.threshold_percent as u32,
-            top_up: if kept.top_up == 0 { String::new() } else { kept.top_up.to_string() },
+            top_up: if kept.top_up == 0 {
+                String::new()
+            } else {
+                kept.top_up.to_string()
+            },
             at: kept.at,
         })
     }
 
-    async fn set_auto_fill(&self, on: bool, threshold_percent: u32, top_up: String, at: u64) -> Result<()> {
+    async fn set_auto_fill(
+        &self,
+        on: bool,
+        threshold_percent: u32,
+        top_up: String,
+        at: u64,
+    ) -> Result<()> {
         own_view()?;
         let user = host::user();
         let (enabled, token) = billing().await?;
-        let Some(token) = token.filter(|_| enabled) else { return Err(Error::new("this network does not bill: there is no fuel to keep filled")) };
+        let Some(token) = token.filter(|_| enabled) else {
+            return Err(Error::new(
+                "this network does not bill: there is no fuel to keep filled",
+            ));
+        };
         let text = top_up.trim();
         let level: Option<u64> = match text {
             "" => None,
-            digits if digits.bytes().all(|b| b.is_ascii_digit()) => Some(digits.parse().map_err(|_| Error::new("that top-up level is too large"))?),
-            _ => return Err(Error::new("a top-up level is a whole number of the billing token's smallest unit")),
+            digits if digits.bytes().all(|b| b.is_ascii_digit()) => Some(
+                digits
+                    .parse()
+                    .map_err(|_| Error::new("that top-up level is too large"))?,
+            ),
+            _ => {
+                return Err(Error::new(
+                    "a top-up level is a whole number of the billing token's smallest unit",
+                ))
+            }
         };
         // The least a level may be, as the network says it now.
         let (_, balance_text) = resources(&user, token, true).await?;
-        let decimals = balance_text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
+        let decimals = balance_text
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len());
         let least = HELD.with(|h| h.borrow().least);
         if let Some(why) = refused(threshold_percent, level, least, &written(least, decimals)) {
             return Err(Error::new(why));
         }
         // ON THIS DEVICE: one row of the host's own table. Nothing is sent.
-        Table::<AutoFill>::new().put(&AutoFill { id: 0, on, threshold_percent: threshold_percent as u8, top_up: level.unwrap_or(0), at: at.max(1) }).await?;
+        Table::<AutoFill>::new()
+            .put(&AutoFill {
+                id: 0,
+                on,
+                threshold_percent: threshold_percent as u8,
+                top_up: level.unwrap_or(0),
+                at: at.max(1),
+            })
+            .await?;
         Ok(())
     }
 
@@ -1156,14 +1364,18 @@ impl ApiHandler for Vserver {
         // Only the client itself asks this, for a transaction it is about
         // to have signed: no app's plugin, no view.
         if host::sender() != envelope::HOST {
-            return Err(Error::new("the client asks this before it signs a transaction"));
+            return Err(Error::new(
+                "the client asks this before it signs a transaction",
+            ));
         }
         let user = host::user();
         if user.is_empty() {
             return Ok(String::new());
         }
         let (enabled, token) = billing().await?;
-        let Some(token) = token.filter(|_| enabled) else { return Ok(String::new()) };
+        let Some(token) = token.filter(|_| enabled) else {
+            return Ok(String::new());
+        };
         let ((balance, capacity, threshold), _) = resources(&user, token, false).await?;
         let missing = refill(balance, capacity, threshold);
         if missing == 0 {
@@ -1172,13 +1384,17 @@ impl ApiHandler for Vserver {
         // The transfer is the wallet's action: its plugin adds it, at most
         // what is missing and no more than the user has.
         let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE));
-        let added = wallet.refuel(tx, token, missing.to_string(), REFILL_MEMO.to_string()).await?;
+        let added = wallet
+            .refuel(tx, token, missing.to_string(), REFILL_MEMO.to_string())
+            .await?;
         if added == "0" {
             return Ok(String::new());
         }
         // This service's own: the CPU limit of the transaction the refill
         // travels in becomes what the fuel then affords. It has no arguments.
-        host::join_transaction(tx).add("refresh_res", psio::to_pssz(&())).await?;
+        host::join_transaction(tx)
+            .add("refresh_res", psio::to_pssz(&()))
+            .await?;
         // What was read is no longer what is there.
         HELD.with(|h| h.borrow_mut().resources = None);
         Ok(format!("refilled {added} units of token {token} of fuel"))
@@ -1211,13 +1427,30 @@ mod tests {
     #[test]
     fn with_nothing_kept_auto_fill_is_on_below_twenty_percent_up_to_the_first_fuel() {
         let nothing = AutoFill::default_setting();
-        assert_eq!((nothing.on, nothing.threshold_percent, nothing.top_up, nothing.at), (true, 20, 0, 0));
+        assert_eq!(
+            (
+                nothing.on,
+                nothing.threshold_percent,
+                nothing.top_up,
+                nothing.at
+            ),
+            (true, 20, 0, 0)
+        );
         // An invited account's first fuel (100.0000) and a signed-up one's (13.7500): each is its own level.
         assert_eq!(nothing.level(1_000_000), 1_000_000);
         assert_eq!(nothing.level(137_500), 137_500);
-        assert_eq!(refill(199_999, nothing.level(1_000_000), nothing.threshold()), 800_001);
-        assert_eq!(refill(200_000, nothing.level(1_000_000), nothing.threshold()), 0);
-        assert_eq!(refill(27_499, nothing.level(137_500), nothing.threshold()), 110_001);
+        assert_eq!(
+            refill(199_999, nothing.level(1_000_000), nothing.threshold()),
+            800_001
+        );
+        assert_eq!(
+            refill(200_000, nothing.level(1_000_000), nothing.threshold()),
+            0
+        );
+        assert_eq!(
+            refill(27_499, nothing.level(137_500), nothing.threshold()),
+            110_001
+        );
         // The chain keeps no first fuel and nothing is chosen: there is no level, and nothing is filled.
         assert_eq!(nothing.level(0), 0);
         assert_eq!(refill(0, nothing.level(0), nothing.threshold()), 0);
@@ -1226,13 +1459,31 @@ mod tests {
     #[test]
     fn the_devices_setting_decides_a_refill() {
         // The user's own level overrides the first fuel, and a fill is to exactly that level.
-        let chosen = AutoFill { id: 0, on: true, threshold_percent: 50, top_up: 400_000, at: 7 };
+        let chosen = AutoFill {
+            id: 0,
+            on: true,
+            threshold_percent: 50,
+            top_up: 400_000,
+            at: 7,
+        };
         assert_eq!(chosen.level(1_000_000), 400_000);
-        assert_eq!(refill(199_999, chosen.level(1_000_000), chosen.threshold()), 200_001);
-        assert_eq!(199_999 + refill(199_999, chosen.level(1_000_000), chosen.threshold()), 400_000);
-        assert_eq!(refill(200_000, chosen.level(1_000_000), chosen.threshold()), 0);
+        assert_eq!(
+            refill(199_999, chosen.level(1_000_000), chosen.threshold()),
+            200_001
+        );
+        assert_eq!(
+            199_999 + refill(199_999, chosen.level(1_000_000), chosen.threshold()),
+            400_000
+        );
+        assert_eq!(
+            refill(200_000, chosen.level(1_000_000), chosen.threshold()),
+            0
+        );
         // Off: never, however low the fuel; the percent is kept for when it is turned on again.
-        let off = AutoFill { on: false, ..chosen.clone() };
+        let off = AutoFill {
+            on: false,
+            ..chosen.clone()
+        };
         assert_eq!((off.threshold(), off.threshold_percent), (0, 50));
         assert_eq!(refill(0, off.level(1_000_000), off.threshold()), 0);
         // (What is added is at most what is missing and no more than the balance has: the wallet's `refuel`.)
@@ -1244,10 +1495,18 @@ mod tests {
         assert_eq!(refused(20, None, least, "2.7500"), None);
         assert_eq!(refused(1, Some(27_500), least, "2.7500"), None);
         assert_eq!(refused(100, Some(u64::MAX), least, "2.7500"), None);
-        assert!(refused(0, None, least, "2.7500").unwrap().contains("1 to 100 percent"));
-        assert!(refused(101, None, least, "2.7500").unwrap().contains("1 to 100 percent"));
-        assert!(refused(20, Some(0), least, "2.7500").unwrap().contains("more than nothing"));
-        assert!(refused(20, Some(27_499), least, "2.7500").unwrap().contains("at least 2.7500"));
+        assert!(refused(0, None, least, "2.7500")
+            .unwrap()
+            .contains("1 to 100 percent"));
+        assert!(refused(101, None, least, "2.7500")
+            .unwrap()
+            .contains("1 to 100 percent"));
+        assert!(refused(20, Some(0), least, "2.7500")
+            .unwrap()
+            .contains("more than nothing"));
+        assert!(refused(20, Some(27_499), least, "2.7500")
+            .unwrap()
+            .contains("at least 2.7500"));
     }
 
     // THE ROW AS THE HOST KEEPS IT, which the browser's host reads to bound a
@@ -1259,11 +1518,23 @@ mod tests {
     #[test]
     fn the_devices_row_is_these_bytes_under_this_key() {
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let row = AutoFill { id: 0, on: true, threshold_percent: 35, top_up: 405_000, at: 1_796_385_600_123 };
+        let row = AutoFill {
+            id: 0,
+            on: true,
+            threshold_percent: 35,
+            top_up: 405_000,
+            at: 1_796_385_600_123,
+        };
         assert_eq!(hex(&psio::to_pssz(&row)), AUTO_FILL_ROW);
-        assert_eq!(hex(&psio::to_key(&<AutoFill as pcp::Row>::key(&row))), AUTO_FILL_KEY);
+        assert_eq!(
+            hex(&psio::to_key(&<AutoFill as pcp::Row>::key(&row))),
+            AUTO_FILL_KEY
+        );
         assert_eq!(<AutoFill as pcp::Row>::NAME, "AutoFill");
-        assert_eq!(psio::from_pssz::<AutoFill>(&psio::to_pssz(&row)).unwrap(), row);
+        assert_eq!(
+            psio::from_pssz::<AutoFill>(&psio::to_pssz(&row)).unwrap(),
+            row
+        );
     }
 
     const BILLED_BYTES: &str = "00b82a1b83aedf0401710000000000000060e3160000000000a4ffffffffffffffe2000000000000000f0000000000000008fffffffffffffff9ffffffffffffff010000000000000000010000000000005c010000000000002c0100000000000064000000000000009c00000000000000001000000000000000020000000000005c0000000000000007000000000000004000000000000000d20400000000000038000000000000008813000000000000701700000000000070110100000000008038010000000000";
@@ -1285,23 +1556,81 @@ mod tests {
     #[test]
     fn a_billing_event_is_read_from_what_a_subscriber_is_sent() {
         let data = BILLED_BYTES;
-        let data: Vec<u8> = (0..data.len() / 2).map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let data: Vec<u8> = (0..data.len() / 2)
+            .map(|i| u8::from_str_radix(&data[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
         assert_eq!(data.len(), 201);
         let ui = (1u64 << 56) | 1;
         let charge = billed(&body(ui, &data), 77, 2).expect("a billing event");
-        assert_eq!((charge.account, charge.newest_first, charge.block, charge.reserve), (0x04dfae831b2ab800, u64::MAX - ((77 << 16) | 2), 77, true));
-        assert_eq!((charge.net_bytes, charge.cpu_ns, charge.disk_bytes), (113, 1_500_000, -92));
-        assert_eq!((charge.net_cost, charge.cpu_cost, charge.disk_cost, charge.cost, charge.credit), (226, 15, -248, -7, 1));
-        assert_eq!((charge.disk_added, charge.disk_removed, charge.write_only_bytes), (256, 348, 300));
-        // The disk's part, which the event carries since reservations: in the order of the service's record.
-        let tail: Vec<u64> = (0..13).map(|i| u64::from_le_bytes(data[97 + 8 * i..105 + 8 * i].try_into().unwrap())).collect();
         assert_eq!(
-            [charge.disk_from_reserve, charge.disk_from_market, charge.disk_bought, charge.disk_sold, charge.disk_freed, charge.disk_pooled, charge.disk_redeemed, charge.disk_curve, charge.disk_surge, charge.reserved, charge.paid, charge.cost_basis, charge.cost_in_use].to_vec(),
+            (
+                charge.account,
+                charge.newest_first,
+                charge.block,
+                charge.reserve
+            ),
+            (0x04dfae831b2ab800, u64::MAX - ((77 << 16) | 2), 77, true)
+        );
+        assert_eq!(
+            (charge.net_bytes, charge.cpu_ns, charge.disk_bytes),
+            (113, 1_500_000, -92)
+        );
+        assert_eq!(
+            (
+                charge.net_cost,
+                charge.cpu_cost,
+                charge.disk_cost,
+                charge.cost,
+                charge.credit
+            ),
+            (226, 15, -248, -7, 1)
+        );
+        assert_eq!(
+            (
+                charge.disk_added,
+                charge.disk_removed,
+                charge.write_only_bytes
+            ),
+            (256, 348, 300)
+        );
+        // The disk's part, which the event carries since reservations: in the order of the service's record.
+        let tail: Vec<u64> = (0..13)
+            .map(|i| u64::from_le_bytes(data[97 + 8 * i..105 + 8 * i].try_into().unwrap()))
+            .collect();
+        assert_eq!(
+            [
+                charge.disk_from_reserve,
+                charge.disk_from_market,
+                charge.disk_bought,
+                charge.disk_sold,
+                charge.disk_freed,
+                charge.disk_pooled,
+                charge.disk_redeemed,
+                charge.disk_curve,
+                charge.disk_surge,
+                charge.reserved,
+                charge.paid,
+                charge.cost_basis,
+                charge.cost_in_use
+            ]
+            .to_vec(),
             tail
         );
-        assert_eq!(tail, [100, 156, 4096, 512, 92, 7, 64, 1234, 56, 5000, 6000, 70_000, 80_000]);
+        assert_eq!(
+            tail,
+            [100, 156, 4096, 512, 92, 7, 64, 1234, 56, 5000, 6000, 70_000, 80_000]
+        );
         let record = record_of(&charge, 9);
-        assert_eq!((record.from_reserve, record.reserved, record.paid, record.cost, record.time), (tail[0], tail[9], tail[10], -248, 9));
+        assert_eq!(
+            (
+                record.from_reserve,
+                record.reserved,
+                record.paid,
+                record.cost,
+                record.time
+            ),
+            (tail[0], tail[9], tail[10], -248, 9)
+        );
         // The event as it was before reservations (97 bytes) is not one: nothing is read as half a record.
         assert_eq!(billed(&body(ui, &data[..97]), 77, 0), None);
         // A history event with the same bit, another UI event, a body cut
@@ -1323,16 +1652,43 @@ mod tests {
         let mut data = Vec::new();
         data.extend_from_slice(&1235u32.to_le_bytes());
         data.extend_from_slice(&1_796_385_600u32.to_le_bytes());
-        for figure in [170_000u64, 21_250, 125_000, 9_900_000_000, 1_500_000_000, 950_000_000, 1_100_000_000, 19_000_000_000, 164_500, 82_000, 72] {
+        for figure in [
+            170_000u64,
+            21_250,
+            125_000,
+            9_900_000_000,
+            1_500_000_000,
+            950_000_000,
+            1_100_000_000,
+            19_000_000_000,
+            164_500,
+            82_000,
+            72,
+        ] {
             data.extend_from_slice(&figure.to_le_bytes());
         }
         let ui = (1u64 << 56) | SUMMARY;
-        let figures = event_data(&body(ui, &data), SUMMARY).and_then(disk::summary).expect("a summary");
-        assert_eq!((figures.block, figures.spot, figures.surge_ppm, figures.pool, figures.cpu_price, figures.net_price), (1235, 170_000, 125_000, 950_000_000, 82_000, 72));
+        let figures = event_data(&body(ui, &data), SUMMARY)
+            .and_then(disk::summary)
+            .expect("a summary");
+        assert_eq!(
+            (
+                figures.block,
+                figures.spot,
+                figures.surge_ppm,
+                figures.pool,
+                figures.cpu_price,
+                figures.net_price
+            ),
+            (1235, 170_000, 125_000, 950_000_000, 82_000, 72)
+        );
         // It is not a billing event, and a billing event is not one.
         assert_eq!(billed(&body(ui, &data), 77, 0), None);
         assert_eq!(event_data(&body((1 << 56) | BILLED, &data), SUMMARY), None);
-        assert_eq!(event_data(&body(ui, &data[..95]), SUMMARY).and_then(disk::summary), None);
+        assert_eq!(
+            event_data(&body(ui, &data[..95]), SUMMARY).and_then(disk::summary),
+            None
+        );
     }
 
     #[test]
@@ -1356,16 +1712,42 @@ mod tests {
         )
         .unwrap();
         let prices = prices_of(&data).unwrap();
-        assert_eq!((prices.net_unit, prices.net_price, prices.net_usage_pct.as_str()), (8, 3, "1.2500"));
-        assert_eq!((prices.cpu_unit, prices.cpu_price, prices.cpu_usage_pct.as_str()), (1_000_000, 42, "0.0000"));
-        assert_eq!((prices.disk_kib.as_str(), prices.disk_usage_pct.as_str()), ("0.0153", "7.5000"));
-        let none: serde_json::Value = serde_json::from_str(r#"{"networkPricing":null,"cpuPricing":null,"diskPricing":null,"diskCost":"0"}"#).unwrap();
-        assert!(prices_of(&none).unwrap_err().text().contains("does not bill"));
+        assert_eq!(
+            (
+                prices.net_unit,
+                prices.net_price,
+                prices.net_usage_pct.as_str()
+            ),
+            (8, 3, "1.2500")
+        );
+        assert_eq!(
+            (
+                prices.cpu_unit,
+                prices.cpu_price,
+                prices.cpu_usage_pct.as_str()
+            ),
+            (1_000_000, 42, "0.0000")
+        );
+        assert_eq!(
+            (prices.disk_kib.as_str(), prices.disk_usage_pct.as_str()),
+            ("0.0153", "7.5000")
+        );
+        let none: serde_json::Value = serde_json::from_str(
+            r#"{"networkPricing":null,"cpuPricing":null,"diskPricing":null,"diskCost":"0"}"#,
+        )
+        .unwrap();
+        assert!(prices_of(&none)
+            .unwrap_err()
+            .text()
+            .contains("does not bill"));
     }
 
     #[test]
     fn an_amount_is_read_as_its_digits() {
-        assert_eq!(units(&serde_json::json!("12.3456")).unwrap(), (123456, "12.3456".to_string()));
+        assert_eq!(
+            units(&serde_json::json!("12.3456")).unwrap(),
+            (123456, "12.3456".to_string())
+        );
         assert_eq!(units(&serde_json::json!("0.0000")).unwrap().0, 0);
         assert!(units(&serde_json::json!("1e9")).is_err());
         assert!(units(&serde_json::json!(null)).is_err());

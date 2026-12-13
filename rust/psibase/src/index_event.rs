@@ -26,7 +26,8 @@ pub const INDEX_THREADS: [u32; 2] = [2, 3];
 pub const MAX_INDEX_KEY: usize = 64;
 /// The most bytes of value of a request to [`CANNOT_FAIL_INDEX_THREAD`].
 /// (To another thread: what a UI event may carry.)
-pub const MAX_CANNOT_FAIL_EVENT_VALUE: usize = crate::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE as usize;
+pub const MAX_CANNOT_FAIL_EVENT_VALUE: usize =
+    crate::IndexConfigRow::MAX_CANNOT_FAIL_EVENT_VALUE as usize;
 /// `flags` of `indexEvent`: the request is a tombstone; it has no value.
 pub const INDEX_TOMBSTONE: u32 = 1;
 
@@ -171,11 +172,25 @@ mod tests {
                 blockNum: 9,
                 blockTime: time,
             };
-            let list = (AccountNumber::new(7), b"k1".to_vec(), value, 3u32, 1_000_000u64, 9u32, time);
+            let list = (
+                AccountNumber::new(7),
+                b"k1".to_vec(),
+                value,
+                3u32,
+                1_000_000u64,
+                9u32,
+                time,
+            );
             assert_eq!(psio::to_pssz(&args), psio::to_pssz(&list));
-            assert_eq!(psio::from_pssz::<IndexArgs>(&psio::to_pssz(&list)).unwrap(), args);
+            assert_eq!(
+                psio::from_pssz::<IndexArgs>(&psio::to_pssz(&list)).unwrap(),
+                args
+            );
         }
-        let end = EndBlockArgs { blockNum: 9, blockTime: time };
+        let end = EndBlockArgs {
+            blockNum: 9,
+            blockTime: time,
+        };
         assert_eq!(psio::to_pssz(&end), psio::to_pssz(&(9u32, time)));
         assert_eq!(index_method(), MethodNumber::from("index"));
         assert_eq!(end_block_method(), MethodNumber::from("endBlock"));
@@ -185,7 +200,10 @@ mod tests {
     /// cannot fail; the installer hands it to `setcode::setFlags`.
     #[test]
     fn a_package_names_the_flag() {
-        let info = crate::ServiceInfo { flags: vec!["indexCannotFail".into()], ..Default::default() };
+        let info = crate::ServiceInfo {
+            flags: vec!["indexCannotFail".into()],
+            ..Default::default()
+        };
         assert_eq!(info.parse_flags(), crate::CodeRow::INDEX_CANNOT_FAIL);
         assert_eq!(crate::CodeRow::INDEX_CANNOT_FAIL, 1 << 4);
     }

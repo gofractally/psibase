@@ -10,10 +10,18 @@ const MAX_EXPIRED_TICKET_ERASE_PER_MINT: usize = 32;
 
 #[psibase::service_tables]
 pub mod tables {
-    use psibase::{AccountNumber};
+    use psibase::AccountNumber;
 
     #[table(name = "WsTicketTable", index = 0, db = "Session")]
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct WsTicketRow {
         #[primary_key]
         pub ticket: String,
@@ -37,10 +45,18 @@ pub mod tables {
 mod service {
     use super::*;
     use crate::tables::WsTicketRow;
-    use psibase::{ServiceWrapper};
+    use psibase::ServiceWrapper;
     use serde::Deserialize;
 
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct WsTicketInfo {
         pub user: AccountNumber,
         pub app: AccountNumber,

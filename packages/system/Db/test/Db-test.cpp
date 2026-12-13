@@ -3,7 +3,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <psibase/DefaultTestChain.hpp>
+#include <psibase/testerApi.hpp>
 #include <psio/to_hex.hpp>
+#include <services/system/Accounts.hpp>
+#include <services/system/AuthAny.hpp>
+#include <services/system/SetCode.hpp>
+#include <services/test/IndexRead.hpp>
 #include <services/user/Nop.hpp>
 
 #include <algorithm>
@@ -399,4 +404,239 @@ TEST_CASE("the header of every block of a chain")
    // The boot's blocks are far larger than a service's memory would hold
    // many of
    CHECK(largest > 1024 * 1024);
+}
+
+// AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD (gofractally/psibase#2405)
+//
+// What an app's index service keeps in its thread's database (events1 to
+// events3, DbId 17 to 19) is what the app's queries answer from. `open` gives
+// those databases read only, and by the read rule of the service database:
+// the prefix must begin with the first 7 of the 8 bytes of the caller's
+// account as a key. The 8th byte is the sub-account, so a caller reads the
+// rows of its own account and of the other sub-accounts of the same primary
+// account, and nothing else.
+
+namespace
+{
+   using TestService::IndexRead;
+   using Bytes = std::vector<char>;
+
+   Bytes bytes(std::string_view text)
+   {
+      return {text.begin(), text.end()};
+   }
+
+   // The 8 bytes of an account as a key
+   Bytes keyOf(AccountNumber account)
+   {
+      return psio::encode(psio::key{}, account);
+   }
+
+   Bytes firstBytes(Bytes key, std::size_t n)
+   {
+      key.resize(n);
+      return key;
+   }
+
+   // Why the transaction failed, all of it; empty if it did not fail
+   std::string errorOf(TraceResult result)
+   {
+      return result.trace().error.value_or("");
+   }
+   // The refusal a caller of `db` is given: db's words as they are (no
+   // node puts the service's name before them)
+   std::string refused(std::string text)
+   {
+      return text;
+   }
+   // A row as text, to be printed when it is not the one expected
+   std::string text(const std::optional<Bytes>& row)
+   {
+      return row ? std::string{row->begin(), row->end()} : "<no row>";
+   }
+   const std::string allowed;
+
+   // IndexRead under `account`. A sub-account is made by its primary account.
+   void addReader(DefaultTestChain& t, AccountNumber account)
+   {
+      auto creator = account.subaccount() ? account.base() : Accounts::service;
+      REQUIRE(t.from(creator)
+                  .to<Accounts>()
+                  .newAccount(account, AuthAny::service, NewAccountMode::requireNew)
+                  .succeeded());
+      REQUIRE(t.from(account)
+                  .to<SetCode>()
+                  .setCode(account, 0, 0, readWholeFile("IndexRead.wasm"))
+                  .succeeded());
+   }
+
+   // The copy of IndexRead at `account`, called by the account itself
+   auto reader(TestChain& t, AccountNumber account)
+   {
+      return TestChain::ServiceUser<IndexRead>(t, account, account, KeyList{});
+   }
+
+   // The service at `account` asks `db` for `events` under `prefix`
+   auto openAs(DefaultTestChain& t,
+               AccountNumber     account,
+               DbId              events,
+               const Bytes&      prefix,
+               KvMode            mode = KvMode::read)
+   {
+      return errorOf(reader(t, account).open(events, prefix, mode));
+   }
+
+   struct IndexChain
+   {
+      DefaultTestChain t;
+      // An app: its primary account, its query service and its index service
+      AccountNumber app{"idxapp"};
+      AccountNumber query{"idxapp+1"};
+      AccountNumber index{"idxapp+2"};
+      // Another app's query service
+      AccountNumber otherApp{"othapp"};
+      AccountNumber other{"othapp+1"};
+      // An account whose name begins with the app's
+      AccountNumber alike{"idxappx"};
+
+      static constexpr DbId dbs[] = {DbId::events1, DbId::events2, DbId::events3};
+
+      Bytes rowValue(DbId db) const { return bytes("kept in " + to_string(db)); }
+
+      IndexChain()
+      {
+         // What the rule rests on: the accounts of one app differ in the
+         // last byte of their key and in nothing else.
+         REQUIRE(firstBytes(keyOf(query), 7) == firstBytes(keyOf(app), 7));
+         REQUIRE(firstBytes(keyOf(index), 7) == firstBytes(keyOf(app), 7));
+         REQUIRE(firstBytes(keyOf(other), 7) != firstBytes(keyOf(app), 7));
+         REQUIRE(firstBytes(keyOf(alike), 7) != firstBytes(keyOf(app), 7));
+
+         for (auto account : {app, query, otherApp, other, alike})
+            addReader(t, account);
+
+         // A row under the index service's account in each of the three
+         // databases. Only an index thread writes there in a block; a test
+         // puts the row between blocks and commits the state, the way the
+         // loader of a snapshot does.
+         t.finishBlock();
+         for (auto db : dbs)
+         {
+            auto key   = keyOf(index);
+            auto rest  = bytes("row");
+            auto value = rowValue(db);
+            key.insert(key.end(), rest.begin(), rest.end());
+            tester::raw::putEventsRow(t.nativeHandle(), db, key.data(), key.size(), value.data(),
+                                      value.size());
+         }
+         tester::raw::commitState(t.nativeHandle());
+         for (auto db : dbs)
+         {
+            auto key = keyOf(index);
+            key.insert(key.end(), {'r', 'o', 'w'});
+            REQUIRE(text(t.kvGetRaw(db, key)) == text(rowValue(db)));
+         }
+      }
+
+      // The service at `account` opens `db` under `prefix` and reads the
+      // row at `prefix` + `key`: the row as text, or why it was refused
+      std::string read(AccountNumber account, DbId db, const Bytes& prefix, const Bytes& key)
+      {
+         auto result = reader(t, account).read(db, prefix, key);
+         if (auto& error = result.trace().error)
+            return *error;
+         return text(result.returnVal());
+      }
+   };
+}  // namespace
+
+TEST_CASE("an app's services read what its index service keeps in an index thread's database")
+{
+   IndexChain c;
+   for (auto db : IndexChain::dbs)
+   {
+      INFO(to_string(db));
+      auto row = text(c.rowValue(db));
+      // (a) the query service, a sibling sub-account of the index service
+      CHECK(c.read(c.query, db, keyOf(c.index), bytes("row")) == row);
+      // (b) the primary account
+      CHECK(c.read(c.app, db, keyOf(c.index), bytes("row")) == row);
+      // A caller's own account
+      CHECK(openAs(c.t, c.query, db, keyOf(c.query)) == allowed);
+      CHECK(openAs(c.t, c.app, db, keyOf(c.app)) == allowed);
+      // The 7 bytes all the app's accounts share: the least a prefix may be
+      {
+         auto rest = keyOf(c.index);
+         rest.erase(rest.begin(), rest.begin() + 7);
+         rest.insert(rest.end(), {'r', 'o', 'w'});
+         CHECK(c.read(c.query, db, firstBytes(keyOf(c.app), 7), rest) == row);
+      }
+   }
+}
+
+TEST_CASE("an index thread's database is given to no other app")
+{
+   IndexChain c;
+   for (auto db : IndexChain::dbs)
+   {
+      INFO(to_string(db));
+      // (c) another app's service asks for the app's rows
+      CHECK(openAs(c.t, c.other, db, keyOf(c.index)) ==
+            refused("othapp+1 cannot read from another service's prefix: idxapp+2"));
+      CHECK(openAs(c.t, c.other, db, keyOf(c.app)) ==
+            refused("othapp+1 cannot read from another service's prefix: idxapp"));
+      CHECK(openAs(c.t, c.otherApp, db, keyOf(c.index)) ==
+            refused("othapp cannot read from another service's prefix: idxapp+2"));
+      // (d) an account whose name merely begins with the app's
+      CHECK(openAs(c.t, c.alike, db, keyOf(c.index)) ==
+            refused("idxappx cannot read from another service's prefix: idxapp+2"));
+      CHECK(openAs(c.t, c.query, db, keyOf(c.alike)) ==
+            refused("idxapp+1 cannot read from another service's prefix: idxappx"));
+      // (d) a prefix that holds more than the caller's app: the whole
+      // database, and every length short of the 7 bytes
+      for (std::size_t n = 0; n < 7; ++n)
+      {
+         INFO(n);
+         CHECK(openAs(c.t, c.query, db, firstBytes(keyOf(c.query), n)) ==
+               refused("idxapp+1 cannot read from another service's prefix"));
+      }
+   }
+}
+
+TEST_CASE("no service writes an index thread's database")
+{
+   IndexChain c;
+   for (auto db : IndexChain::dbs)
+   {
+      INFO(to_string(db));
+      for (auto mode : {KvMode::write, KvMode::readWrite})
+      {
+         // (e) its own prefix included
+         CHECK(openAs(c.t, c.query, db, keyOf(c.query), mode) ==
+               refused("idxapp+1 cannot write db " + to_string(db)));
+         CHECK(openAs(c.t, c.app, db, keyOf(c.app), mode) ==
+               refused("idxapp cannot write db " + to_string(db)));
+         CHECK(openAs(c.t, c.query, db, keyOf(c.index), mode) ==
+               refused("idxapp+1 cannot write db " + to_string(db)));
+         CHECK(openAs(c.t, c.other, db, keyOf(c.index), mode) ==
+               refused("othapp+1 cannot write db " + to_string(db)));
+         CHECK(openAs(c.t, c.query, db, {}, mode) ==
+               refused("idxapp+1 cannot write db " + to_string(db)));
+      }
+   }
+}
+
+// (f) The rule of the service database, which the rule above is taken from,
+// is what it was.
+TEST_CASE("the service database: read by the app, written by the account")
+{
+   IndexChain c;
+   CHECK(openAs(c.t, c.query, DbId::service, keyOf(c.query), KvMode::readWrite) == allowed);
+   CHECK(openAs(c.t, c.query, DbId::service, keyOf(c.app)) == allowed);
+   CHECK(openAs(c.t, c.query, DbId::service, keyOf(c.app), KvMode::write) ==
+         refused("idxapp+1 cannot write to another service's prefix: idxapp"));
+   CHECK(openAs(c.t, c.other, DbId::service, keyOf(c.app)) ==
+         refused("othapp+1 cannot read from another service's prefix: idxapp"));
+   CHECK(openAs(c.t, c.query, DbId::service, {}) ==
+         refused("idxapp+1 cannot read from another service's prefix"));
 }

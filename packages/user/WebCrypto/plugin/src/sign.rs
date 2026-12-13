@@ -129,7 +129,9 @@ mod tests {
 
     impl KeyStore for MemoryStore {
         fn put(&self, id: &str, private_key: &[u8]) {
-            self.0.borrow_mut().insert(id.to_string(), private_key.to_vec());
+            self.0
+                .borrow_mut()
+                .insert(id.to_string(), private_key.to_vec());
         }
         fn fetch(&self, id: &str) -> Option<Vec<u8>> {
             self.0.borrow().get(id).cloned()
@@ -163,7 +165,9 @@ mod tests {
         assert!(keys::find(&[&store], &spki(&key, false)).unwrap().is_none());
         assert!(keys::find(&[&store], &spki(&key, true)).unwrap().is_none());
         // The other key is untouched, and forgetting again is harmless.
-        assert!(keys::find(&[&store], &spki(&other, false)).unwrap().is_some());
+        assert!(keys::find(&[&store], &spki(&other, false))
+            .unwrap()
+            .is_some());
         keys::forget(&store, &spki(&key, false)).unwrap();
         assert!(keys::forget(&store, b"not a key").is_err());
     }
@@ -314,16 +318,12 @@ mod tests {
     #[test]
     fn curves_do_not_share_storage_ids() {
         let secret = [0x11u8; 32];
-        let p256_key = keys::PrivateKey::from_pkcs8_der(&pkcs8_without_public_key(
-            &P256_ALGORITHM,
-            &secret,
-        ))
-        .unwrap();
-        let k256_key = keys::PrivateKey::from_pkcs8_der(&pkcs8_without_public_key(
-            &K256_ALGORITHM,
-            &secret,
-        ))
-        .unwrap();
+        let p256_key =
+            keys::PrivateKey::from_pkcs8_der(&pkcs8_without_public_key(&P256_ALGORITHM, &secret))
+                .unwrap();
+        let k256_key =
+            keys::PrivateKey::from_pkcs8_der(&pkcs8_without_public_key(&K256_ALGORITHM, &secret))
+                .unwrap();
         assert!(matches!(p256_key, keys::PrivateKey::P256(_)));
         assert!(matches!(k256_key, keys::PrivateKey::K256(_)));
         assert_ne!(

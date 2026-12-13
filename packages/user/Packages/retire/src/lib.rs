@@ -35,7 +35,7 @@
 //! rather have its own writing actions delete a key each on their way. It
 //! opens the table's prefix for writing, which a query may not do.
 
-use psibase::{get_key_bytes, get_service, kv_greater_equal_value_size, kv_remove_bytes};
+use psibase::{get_service, kv_first_size, kv_remove_bytes};
 use psibase::{DbId, KvHandle, KvMode};
 
 /// The key prefix of table `table` of the running service
@@ -51,10 +51,10 @@ pub fn sweep_prefix(prefix: &[u8], max: u32) -> (u32, bool) {
     let mut deleted = 0;
     while deleted < max {
         // Only the key is taken: the row's bytes stay with the node
-        if kv_greater_equal_value_size(&handle, &[], 0).is_none() {
+        let Some((key, _)) = kv_first_size(&handle, &[], &[]) else {
             return (deleted, true);
-        }
-        kv_remove_bytes(&handle, &get_key_bytes());
+        };
+        kv_remove_bytes(&handle, &key);
         deleted += 1;
     }
     (deleted, false)

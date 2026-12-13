@@ -115,16 +115,23 @@ impl Module {
         let path = module_path()?;
         let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
         let engine = wasmtime::Engine::new(&crate::wasm::config())?;
-        let module = wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
+        let module =
+            wasmtime::Module::new(&engine, &bytes).context("vault.wasm is not a wasm module")?;
         // Its own domain: it is given nothing. A vault that imports
         // anything is not run.
         if let Some(import) = module.imports().next() {
-            bail!("vault.wasm imports {}.{}: a vault has no imports", import.module(), import.name());
+            bail!(
+                "vault.wasm imports {}.{}: a vault has no imports",
+                import.module(),
+                import.name()
+            );
         }
         let mut store = wasmtime::Store::new(&engine, ());
         let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
         Ok(Module {
-            memory: instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("vault.wasm exports no memory"))?,
+            memory: instance
+                .get_memory(&mut store, "memory")
+                .ok_or_else(|| anyhow!("vault.wasm exports no memory"))?,
             alloc: instance.get_typed_func(&mut store, "alloc")?,
             call: instance.get_typed_func(&mut store, "call")?,
             store,
@@ -135,10 +142,17 @@ impl Module {
         let packed = psio::to_pssz(request);
         let ptr = self.alloc.call(&mut self.store, packed.len() as u32)?;
         self.memory.write(&mut self.store, ptr as usize, &packed)?;
-        let out = self.call.call(&mut self.store, (ptr, packed.len() as u32))?;
+        let out = self
+            .call
+            .call(&mut self.store, (ptr, packed.len() as u32))?;
         let (ptr, len) = ((out >> 32) as usize, (out & 0xffff_ffff) as usize);
-        let data = self.memory.data(&self.store).get(ptr..ptr + len).ok_or_else(|| anyhow!("vault.wasm answered out of its memory"))?;
-        psio::from_pssz::<Reply>(data).map_err(|e| anyhow!("vault.wasm answered what is not a reply: {e}"))
+        let data = self
+            .memory
+            .data(&self.store)
+            .get(ptr..ptr + len)
+            .ok_or_else(|| anyhow!("vault.wasm answered out of its memory"))?;
+        psio::from_pssz::<Reply>(data)
+            .map_err(|e| anyhow!("vault.wasm answered what is not a reply: {e}"))
     }
 }
 
@@ -149,7 +163,11 @@ struct Server {
 
 impl Server {
     fn key_path(&self, name: &str) -> Result<PathBuf> {
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             bail!("a key's name is letters, digits, - and _: {name}");
         }
         Ok(self.home.path(format!("keys/{name}.key")))
@@ -162,19 +180,25 @@ impl Server {
 
     fn entropy(len: usize) -> Result<Vec<u8>> {
         let mut entropy = vec![0u8; len];
-        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
+            .map_err(|_| anyhow!("no randomness"))?;
         Ok(entropy)
     }
 
     fn file(&self, name: &str) -> Result<Vec<u8>> {
-        std::fs::read(self.key_path(name)?).with_context(|| format!("the vault has no key `{name}`"))
+        std::fs::read(self.key_path(name)?)
+            .with_context(|| format!("the vault has no key `{name}`"))
     }
 
     fn names(&self) -> Vec<String> {
         let mut names = Vec::new();
         if let Ok(entries) = std::fs::read_dir(self.home.path("keys")) {
             for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str().and_then(|n| n.strip_suffix(".key")) {
+                if let Some(name) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".key"))
+                {
                     names.push(name.to_string());
                 }
             }
@@ -192,24 +216,39 @@ impl Server {
     }
 
     fn handle(&mut self, ask: Ask) -> Result<Answer> {
-        let request = |m: &str| Request { method: m.to_string(), name: ask.name.clone(), ..Request::default() };
+        let request = |m: &str| Request {
+            method: m.to_string(),
+            name: ask.name.clone(),
+            ..Request::default()
+        };
         Ok(match ask.op.as_str() {
-            "names" => Answer { names: self.names(), ..Answer::default() },
+            "names" => Answer {
+                names: self.names(),
+                ..Answer::default()
+            },
             "generate" | "import" => {
                 let path = self.key_path(&ask.name)?;
                 if ask.op == "import" && ask.text.trim().is_empty() {
                     bail!("no key to take in");
                 }
                 let mut entropy = vec![0u8; 60];
-                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
+                    .map_err(|_| anyhow!("no randomness"))?;
                 let reply = self.module(Request {
                     passphrase: ask.passphrase.clone(),
-                    text: if ask.op == "import" { ask.text.clone() } else { String::new() },
+                    text: if ask.op == "import" {
+                        ask.text.clone()
+                    } else {
+                        String::new()
+                    },
                     entropy,
                     ..request(method::SEAL)
                 })?;
                 write_private(&path, &reply.file)?;
-                Answer { text: reply.text, ..Answer::default() }
+                Answer {
+                    text: reply.text,
+                    ..Answer::default()
+                }
             }
             // A key is put aside, not destroyed: its file is renamed, so
             // that it is no longer a key of the vault under that name.
@@ -219,15 +258,29 @@ impl Server {
                 // their file deleted (ONE file, `keys/<name>.roots`).
                 let _ = self.module.ask(&request(method::ROOTS_FORGET));
                 let _ = std::fs::remove_file(self.roots_path(&ask.name)?);
-                Answer { text: aside, ..Answer::default() }
+                Answer {
+                    text: aside,
+                    ..Answer::default()
+                }
             }
             "import_roots" => {
                 let path = self.roots_path(&ask.name)?;
-                let reply = self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), entropy: Self::entropy(28)?, ..request(method::ROOTS_SEAL) })?;
+                let reply = self.module(Request {
+                    passphrase: ask.passphrase.clone(),
+                    text: ask.text.clone(),
+                    entropy: Self::entropy(28)?,
+                    ..request(method::ROOTS_SEAL)
+                })?;
                 write_private(&path, &reply.file)?;
-                Answer { bytes: reply.bytes, ..Answer::default() }
+                Answer {
+                    bytes: reply.bytes,
+                    ..Answer::default()
+                }
             }
-            "has_roots" => Answer { flag: self.roots_path(&ask.name)?.is_file(), ..Answer::default() },
+            "has_roots" => Answer {
+                flag: self.roots_path(&ask.name)?.is_file(),
+                ..Answer::default()
+            },
             "app_decap" | "app_sign" | "app_secret" => {
                 if !self.roots_path(&ask.name)?.is_file() {
                     bail!("{NO_ROOTS}");
@@ -237,7 +290,15 @@ impl Server {
                     "app_secret" => method::APP_SECRET,
                     _ => method::APP_DECAP,
                 };
-                Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method) })?.bytes, ..Answer::default() }
+                Answer {
+                    bytes: self
+                        .module(Request {
+                            bytes: ask.bytes.clone(),
+                            ..request(method)
+                        })?
+                        .bytes,
+                    ..Answer::default()
+                }
             }
             // The file a key was put aside as is deleted: for a key whose
             // passphrase nobody has any more (`keep::sign_out`).
@@ -251,7 +312,17 @@ impl Server {
             // but yes or no.
             "opens" => {
                 let file = self.file(&ask.name)?;
-                Answer { flag: self.module.ask(&Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) }).is_ok_and(|reply| reply.error.is_none()), ..Answer::default() }
+                Answer {
+                    flag: self
+                        .module
+                        .ask(&Request {
+                            passphrase: ask.passphrase.clone(),
+                            file,
+                            ..request(method::EXPORT)
+                        })
+                        .is_ok_and(|reply| reply.error.is_none()),
+                    ..Answer::default()
+                }
             }
             // The key's file written again under another passphrase: opened
             // with the old one and sealed with the new one by the module,
@@ -262,48 +333,113 @@ impl Server {
                     bail!("a passphrase to keep the key under is needed");
                 }
                 let file = self.file(&ask.name)?;
-                let taken = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::EXPORT) })?.text;
+                let taken = self
+                    .module(Request {
+                        passphrase: ask.passphrase.clone(),
+                        file,
+                        ..request(method::EXPORT)
+                    })?
+                    .text;
                 let mut entropy = vec![0u8; 60];
-                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy).map_err(|_| anyhow!("no randomness"))?;
-                let reply = self.module(Request { passphrase: ask.text.clone(), text: taken, entropy, ..request(method::SEAL) })?;
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut entropy)
+                    .map_err(|_| anyhow!("no randomness"))?;
+                let reply = self.module(Request {
+                    passphrase: ask.text.clone(),
+                    text: taken,
+                    entropy,
+                    ..request(method::SEAL)
+                })?;
                 // The account's key roots are under the key's passphrase:
                 // put under the new one with it, by the module (nothing
                 // of them comes out), before either file is written.
                 let roots_path = self.roots_path(&ask.name)?;
                 let roots = match std::fs::read(&roots_path) {
-                    Ok(file) => Some(self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), file, entropy: Self::entropy(28)?, ..request(method::ROOTS_REWRAP) })?.file),
+                    Ok(file) => Some(
+                        self.module(Request {
+                            passphrase: ask.passphrase.clone(),
+                            text: ask.text.clone(),
+                            file,
+                            entropy: Self::entropy(28)?,
+                            ..request(method::ROOTS_REWRAP)
+                        })?
+                        .file,
+                    ),
                     Err(_) => None,
                 };
                 if let Some(roots) = roots {
                     write_private(&roots_path, &roots)?;
                 }
                 write_private(&path, &reply.file)?;
-                Answer { text: reply.text, ..Answer::default() }
+                Answer {
+                    text: reply.text,
+                    ..Answer::default()
+                }
             }
             "unlock" => {
                 let file = self.file(&ask.name)?;
-                let reply = self.module(Request { passphrase: ask.passphrase.clone(), file, ..request(method::OPEN) })?;
+                let reply = self.module(Request {
+                    passphrase: ask.passphrase.clone(),
+                    file,
+                    ..request(method::OPEN)
+                })?;
                 // The account's key roots, where this vault has them, are
                 // unlocked with its key. (A roots file that does not open
                 // does not keep the key locked: a use of the roots says so.)
                 if let Ok(file) = std::fs::read(self.roots_path(&ask.name)?) {
-                    let _ = self.module.ask(&Request { passphrase: ask.passphrase.clone(), file, ..request(method::ROOTS_OPEN) });
+                    let _ = self.module.ask(&Request {
+                        passphrase: ask.passphrase.clone(),
+                        file,
+                        ..request(method::ROOTS_OPEN)
+                    });
                 }
-                Answer { text: reply.text, ..Answer::default() }
+                Answer {
+                    text: reply.text,
+                    ..Answer::default()
+                }
             }
             "export" => {
                 let file = self.file(&ask.name)?;
                 // `text`: the form to write it in (empty: as it was taken in).
-                let reply = self.module(Request { passphrase: ask.passphrase.clone(), text: ask.text.clone(), file, ..request(method::EXPORT) })?;
-                Answer { text: reply.text, ..Answer::default() }
+                let reply = self.module(Request {
+                    passphrase: ask.passphrase.clone(),
+                    text: ask.text.clone(),
+                    file,
+                    ..request(method::EXPORT)
+                })?;
+                Answer {
+                    text: reply.text,
+                    ..Answer::default()
+                }
             }
             "public" => {
                 let file = self.file(&ask.name)?;
-                Answer { text: self.module(Request { file, ..request(method::PUBLIC) })?.text, ..Answer::default() }
+                Answer {
+                    text: self
+                        .module(Request {
+                            file,
+                            ..request(method::PUBLIC)
+                        })?
+                        .text,
+                    ..Answer::default()
+                }
             }
-            "unlocked" => Answer { flag: self.module(request(method::UNLOCKED))?.flag, ..Answer::default() },
-            "spki" => Answer { bytes: self.module(request(method::SPKI))?.bytes, ..Answer::default() },
-            "sign" => Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method::SIGN) })?.bytes, ..Answer::default() },
+            "unlocked" => Answer {
+                flag: self.module(request(method::UNLOCKED))?.flag,
+                ..Answer::default()
+            },
+            "spki" => Answer {
+                bytes: self.module(request(method::SPKI))?.bytes,
+                ..Answer::default()
+            },
+            "sign" => Answer {
+                bytes: self
+                    .module(Request {
+                        bytes: ask.bytes.clone(),
+                        ..request(method::SIGN)
+                    })?
+                    .bytes,
+                ..Answer::default()
+            },
             other => bail!("the vault process has no `{other}`"),
         })
     }
@@ -314,7 +450,11 @@ pub(crate) const NO_ROOTS: &str = "this terminal's vault has no key roots of the
 
 /// A key's name, as a file's: nothing that is a path.
 fn key_name(name: &str) -> Result<&str> {
-    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         bail!("a key's name is letters, digits, - and _: {name}");
     }
     Ok(name)
@@ -325,7 +465,11 @@ fn key_name(name: &str) -> Result<&str> {
 /// vault under that name. The new file's name.
 pub(crate) fn set_aside(home: &Home, name: &str) -> Result<String> {
     let aside = format!("{}.aside-{}", key_name(name)?, std::process::id());
-    std::fs::rename(home.path(format!("keys/{name}.key")), home.path(format!("keys/{aside}"))).with_context(|| format!("the vault has no key `{name}`"))?;
+    std::fs::rename(
+        home.path(format!("keys/{name}.key")),
+        home.path(format!("keys/{aside}")),
+    )
+    .with_context(|| format!("the vault has no key `{name}`"))?;
     Ok(aside)
 }
 
@@ -334,14 +478,21 @@ pub(crate) fn set_aside(home: &Home, name: &str) -> Result<String> {
 /// file itself (not a link, not a directory). Never a key of the vault
 /// (`<name>.key`), never anything outside `keys/`.
 pub(crate) fn discard_aside(home: &Home, name: &str, aside: &str) -> Result<()> {
-    let digits = aside.strip_prefix(key_name(name)?).and_then(|rest| rest.strip_prefix(".aside-")).unwrap_or_default();
+    let digits = aside
+        .strip_prefix(key_name(name)?)
+        .and_then(|rest| rest.strip_prefix(".aside-"))
+        .unwrap_or_default();
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         bail!("`{aside}` is not a file the key `{name}` was put aside as: nothing is deleted");
     }
     let path = home.path(format!("keys/{aside}"));
-    let seen = std::fs::symlink_metadata(&path).with_context(|| format!("no {}", path.display()))?;
+    let seen =
+        std::fs::symlink_metadata(&path).with_context(|| format!("no {}", path.display()))?;
     if !seen.file_type().is_file() {
-        bail!("{} is not a file (a link, or a directory): not deleted", path.display());
+        bail!(
+            "{} is not a file (a link, or a directory): not deleted",
+            path.display()
+        );
     }
     std::fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))
 }
@@ -359,11 +510,20 @@ pub async fn serve(home: Home) -> Result<()> {
     }
     let _ = std::fs::remove_file(&path);
     let module = Module::load()?;
-    let listener = tokio::net::UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
+    let listener = tokio::net::UnixListener::bind(&path)
+        .with_context(|| format!("binding {}", path.display()))?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    write_private(&home.path("vault.pid"), std::process::id().to_string().as_bytes())?;
-    let idle = Duration::from_secs(std::env::var("CLPSI_VAULT_IDLE").ok().and_then(|s| s.parse().ok()).unwrap_or(900));
+    write_private(
+        &home.path("vault.pid"),
+        std::process::id().to_string().as_bytes(),
+    )?;
+    let idle = Duration::from_secs(
+        std::env::var("CLPSI_VAULT_IDLE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(900),
+    );
     let me = unsafe { libc_getuid() };
     let mut server = Server { home, module };
     loop {
@@ -390,8 +550,14 @@ pub async fn serve(home: Home) -> Result<()> {
                     stop = true;
                     Answer::default()
                 }
-                Ok(ask) => server.handle(ask).unwrap_or_else(|error| Answer { error: Some(format!("{error:#}")), ..Answer::default() }),
-                Err(error) => Answer { error: Some(format!("not a request: {error}")), ..Answer::default() },
+                Ok(ask) => server.handle(ask).unwrap_or_else(|error| Answer {
+                    error: Some(format!("{error:#}")),
+                    ..Answer::default()
+                }),
+                Err(error) => Answer {
+                    error: Some(format!("not a request: {error}")),
+                    ..Answer::default()
+                },
             };
             if write_frame(&mut stream, &psio::to_pssz(&answer)).is_err() || stop {
                 break;
@@ -465,7 +631,8 @@ impl VaultClient {
         let gone = |_| anyhow!("host: the vault process ended: its keys are locked again");
         write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
         let frame = read_frame(&mut stream).map_err(gone)?;
-        let answer = psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        let answer =
+            psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
         match answer.error {
             Some(error) => bail!("{error}"),
             None => Ok(answer),
@@ -473,7 +640,11 @@ impl VaultClient {
     }
 
     fn named(op: &str, name: &str) -> Ask {
-        Ask { op: op.to_string(), name: name.to_string(), ..Ask::default() }
+        Ask {
+            op: op.to_string(),
+            name: name.to_string(),
+            ..Ask::default()
+        }
     }
 
     /// The names of the keys the vault has.
@@ -482,52 +653,103 @@ impl VaultClient {
     }
     /// Makes a key. Its public key (PEM).
     pub fn generate(&self, name: &str, passphrase: &str) -> Result<String> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("generate", name) })?.text)
+        Ok(self
+            .ask(Ask {
+                passphrase: passphrase.to_string(),
+                ..Self::named("generate", name)
+            })?
+            .text)
     }
     /// Takes in a key (the text of a PEM key file). Its public key.
     pub fn import(&self, name: &str, key: &str, passphrase: &str) -> Result<String> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: key.to_string(), ..Self::named("import", name) })?.text)
+        Ok(self
+            .ask(Ask {
+                passphrase: passphrase.to_string(),
+                text: key.to_string(),
+                ..Self::named("import", name)
+            })?
+            .text)
     }
     /// Gives a key out: as the text that was taken in (`form` empty), or
     /// as `pem` or `wif`.
     pub fn export(&self, name: &str, passphrase: &str, form: &str) -> Result<String> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: form.to_string(), ..Self::named("export", name) })?.text)
+        Ok(self
+            .ask(Ask {
+                passphrase: passphrase.to_string(),
+                text: form.to_string(),
+                ..Self::named("export", name)
+            })?
+            .text)
     }
     /// Puts a key under another passphrase: `old` opens it, `new` is the
     /// one from now on.
     pub fn rewrap(&self, name: &str, old: &str, new: &str) -> Result<()> {
-        self.ask(Ask { passphrase: old.to_string(), text: new.to_string(), ..Self::named("rewrap", name) }).map(|_| ())
+        self.ask(Ask {
+            passphrase: old.to_string(),
+            text: new.to_string(),
+            ..Self::named("rewrap", name)
+        })
+        .map(|_| ())
     }
     /// Takes a key out of the vault's list (its file is kept, renamed).
     /// Where the file is now.
     pub fn put_aside(&self, name: &str) -> Result<PathBuf> {
-        Ok(self.home.path("keys").join(self.ask(Self::named("put_aside", name))?.text))
+        Ok(self
+            .home
+            .path("keys")
+            .join(self.ask(Self::named("put_aside", name))?.text))
     }
     /// Whether a passphrase opens a key. Nothing is unlocked by asking.
     pub fn opens(&self, name: &str, passphrase: &str) -> bool {
-        self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("opens", name) }).is_ok_and(|answer| answer.flag)
+        self.ask(Ask {
+            passphrase: passphrase.to_string(),
+            ..Self::named("opens", name)
+        })
+        .is_ok_and(|answer| answer.flag)
     }
     /// Deletes the file a key was put aside as ([`VaultClient::put_aside`]).
     pub fn discard(&self, name: &str, aside: &std::path::Path) -> Result<()> {
-        let file = aside.file_name().map(|file| file.to_string_lossy().to_string()).unwrap_or_default();
-        self.ask(Ask { text: file, ..Self::named("discard", name) }).map(|_| ())
+        let file = aside
+            .file_name()
+            .map(|file| file.to_string_lossy().to_string())
+            .unwrap_or_default();
+        self.ask(Ask {
+            text: file,
+            ..Self::named("discard", name)
+        })
+        .map(|_| ())
     }
     /// Takes in the key roots of the account `name` (`handed`:
     /// `psibase_vault::roots::Handed`, JSON), under the passphrase its
     /// key is under. The two PUBLIC roots (65 + 65 bytes).
     pub fn import_roots(&self, name: &str, handed: &str, passphrase: &str) -> Result<Vec<u8>> {
-        Ok(self.ask(Ask { passphrase: passphrase.to_string(), text: handed.to_string(), ..Self::named("import_roots", name) })?.bytes)
+        Ok(self
+            .ask(Ask {
+                passphrase: passphrase.to_string(),
+                text: handed.to_string(),
+                ..Self::named("import_roots", name)
+            })?
+            .bytes)
     }
     /// Whether the vault keeps key roots of the account `name`.
     pub fn has_roots(&self, name: &str) -> bool {
-        self.ask(Self::named("has_roots", name)).is_ok_and(|answer| answer.flag)
+        self.ask(Self::named("has_roots", name))
+            .is_ok_and(|answer| answer.flag)
     }
     /// The account's key in ONE app, used (`op`: `app_decap`, each box's
     /// secret; `app_sign`, each digest's signature; `app_secret`, the
     /// account's own secret in the app for one context). Only for what
     /// the broker handed out (`psibase_broker::Broker::app_keys`).
-    pub fn app_keys(&self, name: &str, op: &str, asked: &psibase_vault::roots::Use) -> Result<Vec<Vec<u8>>> {
-        let answer = self.ask(Ask { bytes: psio::to_pssz(asked), ..Self::named(op, name) })?;
+    pub fn app_keys(
+        &self,
+        name: &str,
+        op: &str,
+        asked: &psibase_vault::roots::Use,
+    ) -> Result<Vec<Vec<u8>>> {
+        let answer = self.ask(Ask {
+            bytes: psio::to_pssz(asked),
+            ..Self::named(op, name)
+        })?;
         psio::from_pssz(&answer.bytes).map_err(|e| anyhow!("the vault's answer: {e}"))
     }
     pub fn public_key(&self, name: &str) -> Result<String> {
@@ -535,10 +757,15 @@ impl VaultClient {
     }
     /// Makes a key usable for signing for as long as the vault process lives.
     pub fn unlock(&self, name: &str, passphrase: &str) -> Result<()> {
-        self.ask(Ask { passphrase: passphrase.to_string(), ..Self::named("unlock", name) }).map(|_| ())
+        self.ask(Ask {
+            passphrase: passphrase.to_string(),
+            ..Self::named("unlock", name)
+        })
+        .map(|_| ())
     }
     pub fn is_unlocked(&self, name: &str) -> bool {
-        self.ask(Self::named("unlocked", name)).map_or(false, |a| a.flag)
+        self.ask(Self::named("unlocked", name))
+            .map_or(false, |a| a.flag)
     }
     /// The unlocked key's public key (DER): what a transaction's claim holds.
     pub fn spki(&self, name: &str) -> Result<Vec<u8>> {
@@ -546,11 +773,18 @@ impl VaultClient {
     }
     /// The signature of a transaction's digest.
     pub fn sign_digest(&self, name: &str, digest: &[u8]) -> Result<Vec<u8>> {
-        Ok(self.ask(Ask { bytes: digest.to_vec(), ..Self::named("sign", name) })?.bytes)
+        Ok(self
+            .ask(Ask {
+                bytes: digest.to_vec(),
+                ..Self::named("sign", name)
+            })?
+            .bytes)
     }
     /// Ends the vault process, if one runs: every key is locked.
     pub fn stop(&self) -> bool {
-        let Ok(mut stream) = UnixStream::connect(socket_path(&self.home)) else { return false };
+        let Ok(mut stream) = UnixStream::connect(socket_path(&self.home)) else {
+            return false;
+        };
         let sent = write_frame(&mut stream, &psio::to_pssz(&Self::named("stop", ""))).is_ok();
         let _ = read_frame(&mut stream);
         sent
@@ -563,10 +797,21 @@ impl VaultClient {
     /// the vault is asked to sign. The key's claim is the FIRST; claims the
     /// transaction came with (evidence) follow it in their order, and are
     /// part of what is signed.
-    pub fn prepare(&self, name: &str, mut transaction: psibase::Transaction) -> Result<(Vec<u8>, [u8; 32])> {
+    pub fn prepare(
+        &self,
+        name: &str,
+        mut transaction: psibase::Transaction,
+    ) -> Result<(Vec<u8>, [u8; 32])> {
         let spki = self.spki(name)?;
-        let service = psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
-        transaction.claims.insert(0, psibase::Claim { service, rawData: spki.into() });
+        let service =
+            psibase::verifier_for(&spki).ok_or_else(|| anyhow!("no verifier accepts this key"))?;
+        transaction.claims.insert(
+            0,
+            psibase::Claim {
+                service,
+                rawData: spki.into(),
+            },
+        );
         let packed = psio::to_pssz(&transaction);
         let digest = psibase::sha256(&packed);
         Ok((packed, digest))
@@ -611,7 +856,13 @@ mod tests {
             ..Request::default()
         });
         let text = maker
-            .handle(&Request { method: method::EXPORT.into(), name: "old".into(), passphrase: "x".into(), file: made.file, ..Request::default() })
+            .handle(&Request {
+                method: method::EXPORT.into(),
+                name: "old".into(),
+                passphrase: "x".into(),
+                file: made.file,
+                ..Request::default()
+            })
             .text;
         // The old writer.
         let random = ring::rand::SystemRandom::new();
@@ -619,10 +870,23 @@ mod tests {
         random.fill(&mut salt).unwrap();
         random.fill(&mut nonce).unwrap();
         let mut key = [0u8; 32];
-        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, NonZeroU32::new(200_000).unwrap(), &salt, b"correct horse", &mut key);
-        let sealing = aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
+        pbkdf2::derive(
+            pbkdf2::PBKDF2_HMAC_SHA256,
+            NonZeroU32::new(200_000).unwrap(),
+            &salt,
+            b"correct horse",
+            &mut key,
+        );
+        let sealing =
+            aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, &key).unwrap());
         let mut data = text.as_bytes().to_vec();
-        sealing.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(b"alice"), &mut data).unwrap();
+        sealing
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(b"alice"),
+                &mut data,
+            )
+            .unwrap();
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let file = serde_json::json!({
             "public_key": made.text, "kdf": "pbkdf2-hmac-sha256/aes-256-gcm", "iterations": 200_000,
@@ -637,7 +901,12 @@ mod tests {
             ..Request::default()
         });
         assert_eq!((opened.error, opened.text), (None, made.text));
-        let signed = vault.handle(&Request { method: method::SIGN.into(), name: "alice".into(), bytes: vec![1; 32], ..Request::default() });
+        let signed = vault.handle(&Request {
+            method: method::SIGN.into(),
+            name: "alice".into(),
+            bytes: vec![1; 32],
+            ..Request::default()
+        });
         assert_eq!(signed.bytes.len(), 64);
     }
 
@@ -655,15 +924,30 @@ mod tests {
             std::fs::write(keys(file), "sealed").unwrap();
         }
         std::fs::write(elsewhere.join("precious"), "not the vault's").unwrap();
-        let list = || std::fs::read_dir(dir.join("keys")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect::<std::collections::BTreeSet<String>>();
-        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<std::collections::BTreeSet<String>>();
+        let list = || {
+            std::fs::read_dir(dir.join("keys"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+                .collect::<std::collections::BTreeSet<String>>()
+        };
+        let set = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<std::collections::BTreeSet<String>>()
+        };
         // Put aside: renamed, under a name that is no key's; the file's content is as it was.
         let aside = set_aside(&home, "alice").unwrap();
         assert_eq!(aside, format!("alice.aside-{}", std::process::id()));
         assert_eq!(list(), set(&[&aside, "bob.key"]));
         assert_eq!(std::fs::read_to_string(keys(&aside)).unwrap(), "sealed");
-        assert!(set_aside(&home, "alice").is_err(), "there is no such key any more");
-        assert!(set_aside(&home, "../elsewhere/precious").is_err() && set_aside(&home, "").is_err());
+        assert!(
+            set_aside(&home, "alice").is_err(),
+            "there is no such key any more"
+        );
+        assert!(
+            set_aside(&home, "../elsewhere/precious").is_err() && set_aside(&home, "").is_err()
+        );
         // Nothing but a file this key was put aside as is deleted: not a key of the vault, not another
         // key's file, not a path, not a link, not a directory.
         std::os::unix::fs::symlink(elsewhere.join("precious"), keys("alice.aside-7")).unwrap();
@@ -684,8 +968,14 @@ mod tests {
         ] {
             assert!(discard_aside(&home, name, file).is_err(), "{name} {file}");
         }
-        assert_eq!(list(), set(&["alice.aside-7", "alice.aside-8", &aside, "bob.key"]));
-        assert_eq!(std::fs::read_to_string(elsewhere.join("precious")).unwrap(), "not the vault's");
+        assert_eq!(
+            list(),
+            set(&["alice.aside-7", "alice.aside-8", &aside, "bob.key"])
+        );
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.join("precious")).unwrap(),
+            "not the vault's"
+        );
         // The one file: deleted; a second time there is none.
         discard_aside(&home, "alice", &aside).unwrap();
         assert_eq!(list(), set(&["alice.aside-7", "alice.aside-8", "bob.key"]));

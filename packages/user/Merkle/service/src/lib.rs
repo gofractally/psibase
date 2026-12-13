@@ -21,7 +21,6 @@ pub use merkle_core::MAX_KEY;
 pub const MIN_DAYS: u16 = 1;
 pub const MAX_DAYS: u16 = 30;
 
-
 #[psibase::service_tables]
 pub mod tables {
     use psibase::AccountNumber;
@@ -31,7 +30,16 @@ pub mod tables {
     /// block's merkle events, from 0), and when its proof expires (seconds:
     /// the block's time plus the days stated, PB-E16).
     #[table(name = "EventTable", index = 0, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct EventRow {
         pub block: u32,
         pub event: u32,
@@ -50,7 +58,16 @@ pub mod tables {
     /// THE KEY INDEX (PB-E20): (emitter, key, block number, event number).
     /// The end of a key's range is its latest event.
     #[table(name = "ByKeyTable", index = 1, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct KeyRow {
         pub emitter: AccountNumber,
         pub key: Vec<u8>,
@@ -68,7 +85,16 @@ pub mod tables {
     /// of the block's events are made from. Its emitter is what anyone may
     /// be shown.
     #[table(name = "HashTable", index = 3, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HashRow {
         pub block: u32,
         pub event: u32,
@@ -84,7 +110,16 @@ pub mod tables {
 
     /// THE RANGE LENGTH P (relay.md RL-O22): a power of two. No row: 128.
     #[table(name = "RangeLengthTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RangeLength {
         pub length: u32,
     }
@@ -98,7 +133,16 @@ pub mod tables {
     /// range-root leaf. There is no row for a range with no merkle event:
     /// nothing is written at the start of a block of such a range.
     #[table(name = "RangeTable", index = 5)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Range {
         /// The checkpoint that ends the range.
         pub checkpoint: u32,
@@ -114,7 +158,16 @@ pub mod tables {
     /// A RANGE LEAF, for the query service: the event root of a block that
     /// has one. A block with no merkle event has no row: its leaf is zero.
     #[table(name = "RangeLeafTable", index = 6, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RangeLeaf {
         #[primary_key]
         pub block: u32,
@@ -124,7 +177,16 @@ pub mod tables {
     /// A CHECKPOINT THAT HAS A RANGE-ROOT LEAF, for the query service: its
     /// range root and its range's length.
     #[table(name = "RangeRootTable", index = 7, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct RangeRoot {
         #[primary_key]
         pub checkpoint: u32,
@@ -135,7 +197,16 @@ pub mod tables {
     /// A block that has merkle events: how many. Rewritten at each event
     /// of the block.
     #[table(name = "BlockTable", index = 2, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct BlockRow {
         #[primary_key]
         pub block: u32,
@@ -162,10 +233,30 @@ pub mod service {
 
     /// Keeps an event for its proof, in the write-only tables.
     fn keep(block: u32, event: u32, leaf: Leaf, hash: Checksum256, expires: i64) {
-        let _ = BlockTable::with_mode(KvMode::Write).put(&BlockRow { block, count: event + 1 });
-        let _ = HashTable::with_mode(KvMode::Write).put(&HashRow { block, event, emitter: leaf.emitter, hash });
-        let _ = ByKeyTable::with_mode(KvMode::Write).put(&KeyRow { emitter: leaf.emitter, key: leaf.key.clone(), block, event });
-        let _ = EventTable::with_mode(KvMode::Write).put(&EventRow { block, event, emitter: leaf.emitter, key: leaf.key, value: leaf.value, expires });
+        let _ = BlockTable::with_mode(KvMode::Write).put(&BlockRow {
+            block,
+            count: event + 1,
+        });
+        let _ = HashTable::with_mode(KvMode::Write).put(&HashRow {
+            block,
+            event,
+            emitter: leaf.emitter,
+            hash,
+        });
+        let _ = ByKeyTable::with_mode(KvMode::Write).put(&KeyRow {
+            emitter: leaf.emitter,
+            key: leaf.key.clone(),
+            block,
+            event,
+        });
+        let _ = EventTable::with_mode(KvMode::Write).put(&EventRow {
+            block,
+            event,
+            emitter: leaf.emitter,
+            key: leaf.key,
+            value: leaf.value,
+            expires,
+        });
     }
 
     /// SETS THE RANGE LENGTH P: a power of two from 2 to 65,536. Only the
@@ -180,7 +271,9 @@ pub mod service {
         if !is_range_length(length) {
             abort_message("a range length is a power of two from 2 to 65536");
         }
-        RangeLengthTable::read_write().put(&RangeLength { length }).unwrap();
+        RangeLengthTable::read_write()
+            .put(&RangeLength { length })
+            .unwrap();
     }
 
     /// THE START OF A BLOCK (relay.md "One proof of finality for a range
@@ -205,7 +298,9 @@ pub mod service {
             abort_message("only the events service says a block has started");
         }
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        let status = kv_get::<StatusRow, _>(&native, &status_key()).ok().flatten()?;
+        let status = kv_get::<StatusRow, _>(&native, &status_key())
+            .ok()
+            .flatten()?;
         let head = status.head?.header;
         let block = status.current.blockNum;
         if head.blockNum.checked_add(1) != Some(block) {
@@ -222,15 +317,25 @@ pub mod service {
         let table = RangeTable::read_write();
         let mut range = table.get_index_pk().get(&());
         // A range of another length or time: given up.
-        if range.as_ref().is_some_and(|range| range.checkpoint != ends || range.tree.count > place) {
+        if range
+            .as_ref()
+            .is_some_and(|range| range.checkpoint != ends || range.tree.count > place)
+        {
             table.erase(&());
             range = None;
         }
         if head.eventMerkleRoot != [0u8; 32] {
-            let mut growing = range.take().unwrap_or(Range { checkpoint: ends, flagged: false, tree: Default::default() });
+            let mut growing = range.take().unwrap_or(Range {
+                checkpoint: ends,
+                flagged: false,
+                tree: Default::default(),
+            });
             growing.tree.pad_to(place);
             growing.tree.push(head.eventMerkleRoot);
-            let _ = RangeLeafTable::with_mode(KvMode::Write).put(&RangeLeaf { block: head.blockNum, root: head.eventMerkleRoot });
+            let _ = RangeLeafTable::with_mode(KvMode::Write).put(&RangeLeaf {
+                block: head.blockNum,
+                root: head.eventMerkleRoot,
+            });
             if block != ends {
                 let _ = table.put(&growing);
             }
@@ -251,8 +356,18 @@ pub mod service {
         let hash = leaf_hash(&leaf);
         let now = status.current.time.floor::<psio::time::Seconds>().ticks();
         // First in this block's tree: `events` has just emptied it.
-        keep(block, 0, leaf, hash, now.saturating_add(MAX_DAYS as i64 * 86_400));
-        let _ = RangeRootTable::with_mode(KvMode::Write).put(&RangeRoot { checkpoint: block, length, root });
+        keep(
+            block,
+            0,
+            leaf,
+            hash,
+            now.saturating_add(MAX_DAYS as i64 * 86_400),
+        );
+        let _ = RangeRootTable::with_mode(KvMode::Write).put(&RangeRoot {
+            checkpoint: block,
+            length,
+            root,
+        });
         Some(hash)
     }
 
@@ -292,7 +407,10 @@ pub mod service {
             abort_message("a merkle event's proof is kept 1 to 30 days");
         }
         let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-        let current = kv_get::<StatusRow, _>(&native, &status_key()).unwrap().unwrap().current;
+        let current = kv_get::<StatusRow, _>(&native, &status_key())
+            .unwrap()
+            .unwrap()
+            .current;
         let block = current.blockNum;
         let now = current.time.floor::<psio::time::Seconds>().ticks();
 
@@ -309,11 +427,21 @@ pub mod service {
                     range.flagged = true;
                     table.put(&range).unwrap();
                 }
-                _ => table.put(&Range { checkpoint, flagged: true, tree: Default::default() }).unwrap(),
+                _ => table
+                    .put(&Range {
+                        checkpoint,
+                        flagged: true,
+                        tree: Default::default(),
+                    })
+                    .unwrap(),
             }
         }
 
-        let leaf = Leaf { emitter: get_sender(), key, value };
+        let leaf = Leaf {
+            emitter: get_sender(),
+            key,
+            value,
+        };
         // The block's tree: the leaf's place in it comes back.
         let hash = leaf_hash(&leaf);
         let event = events::Wrapper::call().merkleLeaf(hash);

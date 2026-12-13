@@ -80,15 +80,43 @@ pub mod service {
     /// review this replaced, 0 if it is new. `reviews`, `sum`: how many
     /// reviews the app has now and all their stars together.
     #[event(history)]
-    pub fn reviewed(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, was: u8, time: u32, reviews: u64, sum: u64) {}
+    pub fn reviewed(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        stars: u8,
+        was: u8,
+        time: u32,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     /// `account` removed its review of `app`, which had `stars`.
     #[event(history)]
-    pub fn reviewRemoved(audience: Audience, account: AccountNumber, app: AccountNumber, stars: u8, reviews: u64, sum: u64) {}
+    pub fn reviewRemoved(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        stars: u8,
+        reviews: u64,
+        sum: u64,
+    ) {
+    }
 
     /// `app` is listed, or its listing changed: the row's new values.
     #[event(history)]
-    pub fn listed(audience: Audience, app: AccountNumber, name: String, line: String, category: u8, folder_id: String, published: u32, updated: u32) {}
+    pub fn listed(
+        audience: Audience,
+        app: AccountNumber,
+        name: String,
+        line: String,
+        category: u8,
+        folder_id: String,
+        published: u32,
+        updated: u32,
+    ) {
+    }
 
     /// `app` is no longer listed.
     #[event(history)]
@@ -96,7 +124,14 @@ pub mod service {
 
     /// `account` added (`on`) or removed `app`; `count`: how many have it now.
     #[event(history)]
-    pub fn added(audience: Audience, account: AccountNumber, app: AccountNumber, on: bool, count: u64) {}
+    pub fn added(
+        audience: Audience,
+        account: AccountNumber,
+        app: AccountNumber,
+        on: bool,
+        count: u64,
+    ) {
+    }
 
     /// `account` removed the pre-added `app` from its own dock, or took it back.
     #[event(history)]

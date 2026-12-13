@@ -1,9 +1,9 @@
 #[allow(warnings)]
 mod bindings;
 
+use bindings::auth_dyn::plugin::types::{DynamicAuthPolicy, WeightedAuthorizer};
 use bindings::exports::auth_dyn::plugin::api::Guest as Api;
 use bindings::exports::auth_dyn::plugin::queries::Guest as Queries;
-use bindings::auth_dyn::plugin::types::{DynamicAuthPolicy, WeightedAuthorizer};
 use bindings::host::http::api::post_graphql_get_json;
 use bindings::host::types::types::Error;
 use bindings::transact::plugin::api::add_action_to_transaction;

@@ -9,7 +9,8 @@
 //! A module then pushes them to a chain of the tester.
 
 use psibase::{
-    AccountNumber, Action, Claim, CodeRow, DbId, GenesisActionData, GenesisService, SignedTransaction, Transaction,
+    AccountNumber, Action, Claim, CodeRow, DbId, GenesisActionData, GenesisService,
+    SignedTransaction, Transaction,
 };
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::{Database, SharedDatabase};
@@ -25,17 +26,27 @@ use std::rc::Rc;
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 /// The stored rows of blocks 2 (genesis) and 3 (empty) of a new chain,
 /// made as a node makes its blocks: with state deltas, so the header of
 /// block 3 names the delta of block 2. And the last block's id with what
 /// names its delta.
-fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, psibase::StateDeltaRef) {
-    let shared = SharedDatabase::open(&dir.join("source"), &DatabaseConfig::with_sizes(1 << 27), OpenMode::CreateNew).unwrap();
-    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+fn rows_and_last(
+    dir: &std::path::Path,
+) -> (Vec<Vec<u8>>, psibase::Checksum256, psibase::StateDeltaRef) {
+    let shared = SharedDatabase::open(
+        &dir.join("source"),
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::CreateNew,
+    )
+    .unwrap();
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
     let deltas = Rc::new(StateDeltas::new(shared.share(), None).unwrap());
     *system_context.state_deltas.borrow_mut() = Some(deltas.clone());
     let writer = shared.create_writer();
@@ -43,11 +54,14 @@ fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, 
     let mut rows = Vec::new();
     let mut last = None;
     for num in 2u32..=3 {
-        let bc = BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
-        bc.make_state_delta(last.map(|(_, reference)| reference)).unwrap();
+        let bc =
+            BlockContext::new(&system_context, revision.clone(), writer.clone(), true).unwrap();
+        bc.make_state_delta(last.map(|(_, reference)| reference))
+            .unwrap();
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
         if num == 2 {
             let data = GenesisActionData {
+                debug: None,
                 memo: String::new(),
                 services: vec![GenesisService {
                     service: psibase::TRANSACTION_SERVICE,
@@ -59,7 +73,10 @@ fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, 
             };
             let transaction = Transaction {
                 tapos: Default::default(),
-                actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],
+                actions: vec![Action {
+                    rawData: psio::to_pssz(&data),
+                    ..Default::default()
+                }],
                 claims: Vec::new(),
             };
             let trx = SignedTransaction {
@@ -70,11 +87,16 @@ fn rows_and_last(dir: &std::path::Path) -> (Vec<Vec<u8>>, psibase::Checksum256, 
             let (trace, result) = bc.push_transaction(trx, false, true);
             result.unwrap_or_else(|e| panic!("genesis: {e}\n{trace}"));
         }
-        let (next, id) = bc.write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None).unwrap();
+        let (next, id) = bc
+            .write_revision(&FixedProver::new(Vec::new()), &Claim::default(), None)
+            .unwrap();
         revision = next;
         let db = Database::new(shared.clone(), revision.clone());
         let _session = db.start_read().unwrap();
-        let row = db.kv_get_raw(DbId::BlockLog, &psio::to_key(&num)).unwrap().expect("the block's row");
+        let row = db
+            .kv_get_raw(DbId::BlockLog, &psio::to_key(&num))
+            .unwrap()
+            .expect("the block's row");
         assert_eq!(psibase::stored_block_id(&row).unwrap(), id);
         rows.push(row);
         last = Some((id, deltas.reference(&id).unwrap()));
@@ -122,15 +144,23 @@ fn module_at(rows: &[Vec<u8>], directory: Option<&std::path::Path>) -> String {
         at += row.len() + 16;
     }
     // the directory's path, and the four sizes of a new database
-    let path = directory.map(|d| d.to_str().unwrap().as_bytes().to_vec()).unwrap_or_default();
+    let path = directory
+        .map(|d| d.to_str().unwrap().as_bytes().to_vec())
+        .unwrap_or_default();
     wat.push_str(&format!("  (data (i32.const {at}) \"{}\")\n", data(&path)));
     let (path_at, sizes_at) = (at, at + path.len() + 16);
-    wat.push_str(&format!("  (data (i32.const {sizes_at}) \"{}\")\n", data(&[0, 0, 0, 8, 0, 0, 0, 0].repeat(4))));
+    wat.push_str(&format!(
+        "  (data (i32.const {sizes_at}) \"{}\")\n",
+        data(&[0, 0, 0, 8, 0, 0, 0, 0].repeat(4))
+    ));
     at = sizes_at + 32;
     assert!(at < 4 * 65536);
     // the key of the last block in the block log: its number, big-endian
     let last = 1 + rows.len() as u32;
-    wat.push_str(&format!("  (data (i32.const 64) \"{}\")\n", data(&last.to_be_bytes())));
+    wat.push_str(&format!(
+        "  (data (i32.const 64) \"{}\")\n",
+        data(&last.to_be_bytes())
+    ));
     wat.push_str("  (func (export \"_start\") (local $c i32)\n");
     match directory {
         None => wat.push_str(
@@ -183,7 +213,12 @@ fn psitest(module: &std::path::Path) -> (i32, String) {
         .spawn()
         .expect("psitest-rs starts");
     let mut stderr = String::new();
-    child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
     (child.wait().unwrap().code().unwrap_or(-1), stderr)
 }
 
@@ -210,7 +245,10 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     // (The first thing it fails: its header names the delta of block 2,
     // and the chain has no block before it.)
     assert!(
-        stderr.contains("the header of block 3 names ") && stderr.contains("as the state delta of the block before it, and this node made none for block 1"),
+        stderr.contains("the header of block 3 names ")
+            && stderr.contains(
+                "as the state delta of the block before it, and this node made none for block 1"
+            ),
         "{stderr}"
     );
 
@@ -242,22 +280,32 @@ fn a_test_pushes_blocks_given_their_stored_rows() {
     // place of previousDelta, empty, which no reader takes as a header
     // (`fourPlacesFourthEmpty` of the vectors).
     let (malformed, row) = with_more_places(1);
-    assert!(psio::from_pssz::<psibase::BlockHeader>(&malformed).is_err(), "no reader takes it");
+    assert!(
+        psio::from_pssz::<psibase::BlockHeader>(&malformed).is_err(),
+        "no reader takes it"
+    );
     let (status, stderr) = run("malformed-header.wat", &[row]);
     assert_eq!(status, 1, "{stderr}");
-    assert!(stderr.contains("not a stored block: its header is not a header"), "{stderr}");
+    assert!(
+        stderr.contains("not a stored block: its header is not a header"),
+        "{stderr}"
+    );
 
     // L3: three more places holding nothing (previousDelta and deltaSet
     // absent, and a fifth place no node knows). A reader that skips reads
     // it as the genesis header; it is not exactly that header's packing,
     // and the row is refused.
     let (not_exact, row) = with_more_places(3);
-    let read: psibase::BlockHeader = psio::from_pssz(&not_exact).expect("a reader that skips reads it");
+    let read: psibase::BlockHeader =
+        psio::from_pssz(&not_exact).expect("a reader that skips reads it");
     assert_eq!(psio::to_pssz(&read), header, "as the genesis header");
     assert!(psibase::exact_pssz::<psibase::BlockHeader>(&not_exact).is_err());
     let (status, stderr) = run("not-exact.wat", &[row]);
     assert_eq!(status, 1, "{stderr}");
-    assert!(stderr.contains("not a stored block: its header is not a header"), "{stderr}");
+    assert!(
+        stderr.contains("not a stored block: its header is not a header"),
+        "{stderr}"
+    );
 
     // And so is a row with a byte after its last part.
     let mut trailing = rows[0].clone();
@@ -279,20 +327,39 @@ fn the_head_of_a_chain_a_test_wrote_names_its_state_delta() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (rows, id, reference) = rows_and_last(&dir);
-    assert!(psibase::from_stored(&rows[1]).unwrap().header.previousDelta.is_some());
+    assert!(psibase::from_stored(&rows[1])
+        .unwrap()
+        .header
+        .previousDelta
+        .is_some());
     let chain = dir.join("chain");
     let path = dir.join("to-a-directory.wat");
     std::fs::write(&path, module_at(&rows, Some(&chain))).unwrap();
     let (status, stderr) = psitest(&path);
     assert_eq!((status, stderr.as_str()), (0, ""));
 
-    let shared = SharedDatabase::open(&chain, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+    let shared = SharedDatabase::open(
+        &chain,
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::ReadWrite,
+    )
+    .unwrap();
     let writer = shared.create_writer();
     assert_eq!(shared.get_head().block_id(), Some(&id));
     // (the same block run on the same state: the same delta)
-    assert_eq!(shared.get_delta_reference(&writer, &id).unwrap(), Some(reference));
-    let deltas = StateDeltas::new(shared.share(), Some(state_deltas::directory_of(&shared.directory()))).unwrap();
-    assert!(deltas.has(&id).unwrap(), "the delta of the head is in its file");
+    assert_eq!(
+        shared.get_delta_reference(&writer, &id).unwrap(),
+        Some(reference)
+    );
+    let deltas = StateDeltas::new(
+        shared.share(),
+        Some(state_deltas::directory_of(&shared.directory())),
+    )
+    .unwrap();
+    assert!(
+        deltas.has(&id).unwrap(),
+        "the delta of the head is in its file"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -316,7 +383,10 @@ fn delta_ref_module(rows: &[Vec<u8>], expected: &[u8], other: &[u8], len: usize)
   ;; expected reference; 320: the other one; 384: 32 bytes of nothing
 "#,
     );
-    wat.push_str(&format!("  (data (i32.const 256) \"{}\")\n", data(expected)));
+    wat.push_str(&format!(
+        "  (data (i32.const 256) \"{}\")\n",
+        data(expected)
+    ));
     wat.push_str(&format!("  (data (i32.const 320) \"{}\")\n", data(other)));
     let mut at = 1024usize;
     let mut places = Vec::new();
@@ -383,7 +453,10 @@ fn a_test_reads_and_writes_the_reference_of_a_blocks_state_delta() {
     let mut expected = reference.id.to_vec();
     expected.extend_from_slice(&reference.size.to_le_bytes());
     assert_eq!(packed, expected);
-    let other = psio::to_pssz(&psibase::StateDeltaRef { id: [0xab; 32], size: 0x0102_0304 });
+    let other = psio::to_pssz(&psibase::StateDeltaRef {
+        id: [0xab; 32],
+        size: 0x0102_0304,
+    });
     let run = |name: &str, len: usize| {
         let path = dir.join(name);
         std::fs::write(&path, delta_ref_module(&rows, &packed, &other, len)).unwrap();
@@ -395,7 +468,10 @@ fn a_test_reads_and_writes_the_reference_of_a_blocks_state_delta() {
     for len in [39, 41, 0] {
         let (status, stderr) = run("delta-ref-length.wat", len);
         assert_eq!(status, 1, "{len}: {stderr}");
-        assert!(stderr.contains("commitStateWithDelta: a state delta reference is 40 bytes"), "{len}: {stderr}");
+        assert!(
+            stderr.contains("commitStateWithDelta: a state delta reference is 40 bytes"),
+            "{len}: {stderr}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -460,7 +536,8 @@ fn the_dump_of_a_block_log_row_is_the_block() {
     assert_eq!(at, bytes.len());
     assert!(dumped.len() >= rows.len());
     for (key, value) in &dumped {
-        let block: psibase::Block = psibase::exact_pssz(value).expect("the dump of a block log row is a block");
+        let block: psibase::Block =
+            psibase::exact_pssz(value).expect("the dump of a block log row is a block");
         assert_eq!(psio::to_key(&block.header.blockNum), *key);
     }
     for row in &rows {
@@ -468,7 +545,12 @@ fn the_dump_of_a_block_log_row_is_the_block() {
         let block = psibase::from_stored(row).unwrap();
         let pssz = psio::to_pssz(&block);
         assert_ne!(&pssz, row);
-        assert_eq!(dumped.get(&psio::to_key(&block.header.blockNum)), Some(&pssz), "block {}", block.header.blockNum);
+        assert_eq!(
+            dumped.get(&psio::to_key(&block.header.blockNum)),
+            Some(&pssz),
+            "block {}",
+            block.header.blockNum
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

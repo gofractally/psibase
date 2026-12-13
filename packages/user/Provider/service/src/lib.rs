@@ -157,7 +157,10 @@ pub mod service {
             net_price,
             storage_price,
             credit_limit,
-            addresses: old.as_ref().map(|o| o.addresses.clone()).unwrap_or_default(),
+            addresses: old
+                .as_ref()
+                .map(|o| o.addresses.clone())
+                .unwrap_or_default(),
         };
         if old.as_ref() == Some(&row) {
             return;
@@ -171,8 +174,13 @@ pub mod service {
                 .history()
                 .prices(account, cpu_price, net_price, storage_price);
         }
-        if old.as_ref().map_or(true, |o| o.credit_limit != credit_limit) {
-            Wrapper::emit().history().credit_limit(account, credit_limit);
+        if old
+            .as_ref()
+            .map_or(true, |o| o.credit_limit != credit_limit)
+        {
+            Wrapper::emit()
+                .history()
+                .credit_limit(account, credit_limit);
         }
     }
 
@@ -182,12 +190,18 @@ pub mod service {
     fn addDomain(domain: String) {
         let account = get_sender();
         registered(account);
-        check(valid_domain(&domain), "not a host name: lowercase labels of letters, digits and hyphens, no port");
+        check(
+            valid_domain(&domain),
+            "not a host name: lowercase labels of letters, digits and hyphens, no port",
+        );
         let existing = domains_of(account);
         if existing.iter().any(|d| d.domain == domain) {
             return;
         }
-        check(existing.len() < MAX_DOMAINS, "a provider registers at most 8 domains");
+        check(
+            existing.len() < MAX_DOMAINS,
+            "a provider registers at most 8 domains",
+        );
         DomainTable::new()
             .put(&Domain {
                 provider: account,
@@ -209,7 +223,10 @@ pub mod service {
     fn setAddresses(addresses: Vec<String>) {
         let account = get_sender();
         let mut row = registered(account);
-        check(addresses.len() <= MAX_ADDRESSES, "a provider registers at most 8 addresses");
+        check(
+            addresses.len() <= MAX_ADDRESSES,
+            "a provider registers at most 8 addresses",
+        );
         for (i, a) in addresses.iter().enumerate() {
             check(valid_address(a), "not an IPv4 or IPv6 address");
             check(!addresses[..i].contains(a), "an address is listed twice");

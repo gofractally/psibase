@@ -11,7 +11,6 @@ use transact::plugin::api::add_action_to_transaction;
 
 use crate::trust::*;
 
-
 psibase::define_trust! {
     descriptions {
         Low => "",

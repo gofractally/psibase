@@ -884,7 +884,7 @@ class Live(delta_join_live.Live):
 
         def run():
             for package in ['Tokens', 'Symbol', 'Nft', 'Sites', 'Docs', 'Supervisor', 'Evaluations', 'Ipfs', 'Exchange', 'Escrow', 'Favor',
-                            'Contacts', 'Profiles', 'StagedTx', 'Identity', 'Www', 'AuthRecover', 'Registry', 'Chainmail', 'Branding',
+                            'Contacts', 'Profiles', 'StagedTx', 'Identity', 'Www', 'AuthRecover', 'Registry', 'Branding',
                             'BtcWallet', 'Bridge', 'Relay', 'Host', 'XAdmin']:
                 if self.stop_load.is_set():
                     return

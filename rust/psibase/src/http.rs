@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use crate::{AccountNumber};
+use crate::AccountNumber;
 use anyhow::anyhow;
 use percent_encoding::percent_decode;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -246,8 +246,20 @@ impl HttpReply {
     pub fn json<T: DeserializeOwned>(self) -> Result<T, anyhow::Error> {
         if self.status != 200 {
             let status = self.status;
-            if self.contentType == "text/html" {
+            // The reason, when the answer has one: the words of a refusal
+            // (host-api.md, section 16: a JSON object with `text`), or a
+            // page's text.
+            let json = self.contentType == "application/json";
+            if json || self.contentType == "text/html" {
                 if let Ok(msg) = self.text() {
+                    let msg = if json {
+                        serde_json::from_str::<serde_json::Value>(&msg)
+                            .ok()
+                            .and_then(|v| v.get("text")?.as_str().map(str::to_string))
+                            .unwrap_or(msg)
+                    } else {
+                        msg
+                    };
                     Err(anyhow!("Request returned {} {}", status, msg))?
                 }
             }
@@ -335,4 +347,35 @@ pub fn allow_cors_with_origin(origin: &str) -> Vec<HttpHeader> {
         HttpHeader::new("Access-Control-Allow-Methods", "POST, GET, OPTIONS, HEAD"),
         HttpHeader::new("Access-Control-Allow-Headers", "*"),
     ]
+}
+
+#[cfg(test)]
+mod reply_error_tests {
+    use super::*;
+
+    fn reply(status: u16, content_type: &str, body: &str) -> HttpReply {
+        HttpReply {
+            status,
+            contentType: content_type.into(),
+            body: body.as_bytes().to_vec().into(),
+            headers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_refusal_gives_its_words() {
+        let body = r#"{"cause":"service","error":{"trxId":"","bytes":"6e6f"},"text":"no"}"#;
+        let e = reply(500, "application/json", body)
+            .json::<serde_json::Value>()
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Request returned 500 no");
+    }
+
+    #[test]
+    fn json_that_is_no_refusal_is_given_whole() {
+        let e = reply(404, "application/json", "[1]")
+            .json::<serde_json::Value>()
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Request returned 404 [1]");
+    }
 }

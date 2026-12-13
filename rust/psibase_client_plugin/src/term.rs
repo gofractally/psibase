@@ -95,7 +95,12 @@ impl Frame {
             .iter()
             .flatten()
             .rev()
-            .find(|h| x >= h.x && x < h.x.saturating_add(h.cols) && y >= h.y && y < h.y.saturating_add(h.rows))
+            .find(|h| {
+                x >= h.x
+                    && x < h.x.saturating_add(h.cols)
+                    && y >= h.y
+                    && y < h.y.saturating_add(h.rows)
+            })
             .map(|h| h.key.as_str())
     }
 }
@@ -300,7 +305,9 @@ mod ratatui_backend {
                 let cell = &buffer[(area.x + x, area.y + y)];
                 let symbol = cell.symbol();
                 let (fg, bg, st) = (color(cell.fg), color(cell.bg), modifiers(cell.modifier));
-                let blank = (symbol == " " || symbol.is_empty()) && bg == 0 && st & (style::REVERSE | style::UNDERLINE) == 0;
+                let blank = (symbol == " " || symbol.is_empty())
+                    && bg == 0
+                    && st & (style::REVERSE | style::UNDERLINE) == 0;
                 if blank {
                     if let Some(run) = open.take() {
                         runs.push(run);
@@ -315,7 +322,14 @@ mod ratatui_backend {
                         if let Some(run) = open.take() {
                             runs.push(run);
                         }
-                        open = Some(Run { x, y, text: symbol.to_string(), fg, bg, style: st });
+                        open = Some(Run {
+                            x,
+                            y,
+                            text: symbol.to_string(),
+                            fg,
+                            bg,
+                            style: st,
+                        });
                     }
                 }
                 next_x = x + 1;
@@ -324,7 +338,13 @@ mod ratatui_backend {
                 runs.push(run);
             }
         }
-        Frame { cols: area.width, rows: area.height, runs, cursor, hits: None }
+        Frame {
+            cols: area.width,
+            rows: area.height,
+            runs,
+            cursor,
+            hits: None,
+        }
     }
 
     /// A ratatui back end that draws into a buffer and, when flushed, sends
@@ -347,8 +367,12 @@ mod ratatui_backend {
             self.buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
         }
         pub fn frame(&self) -> Frame {
-            let mut frame = frame_of(&self.buffer, self.cursor_shown.then_some((self.cursor.x, self.cursor.y)));
-            frame.hits = HITS.with(|hits| Some(hits.borrow().clone()).filter(|hits| !hits.is_empty()));
+            let mut frame = frame_of(
+                &self.buffer,
+                self.cursor_shown.then_some((self.cursor.x, self.cursor.y)),
+            );
+            frame.hits =
+                HITS.with(|hits| Some(hits.borrow().clone()).filter(|hits| !hits.is_empty()));
             frame
         }
     }
@@ -394,7 +418,10 @@ mod ratatui_backend {
         }
         fn window_size(&mut self) -> io::Result<WindowSize> {
             let size = Size::new(self.buffer.area.width, self.buffer.area.height);
-            Ok(WindowSize { columns_rows: size, pixels: Size::new(0, 0) })
+            Ok(WindowSize {
+                columns_rows: size,
+                pixels: Size::new(0, 0),
+            })
         }
         fn flush(&mut self) -> io::Result<()> {
             client().frame(self.frame());
@@ -413,7 +440,15 @@ mod ratatui_backend {
         if area.width == 0 || area.height == 0 {
             return;
         }
-        HITS.with(|hits| hits.borrow_mut().push(Hit { x: area.x, y: area.y, cols: area.width, rows: area.height, key: key.into() }));
+        HITS.with(|hits| {
+            hits.borrow_mut().push(Hit {
+                x: area.x,
+                y: area.y,
+                cols: area.width,
+                rows: area.height,
+                key: key.into(),
+            })
+        });
     }
 
     /// A view's screen: a ratatui terminal on the client's region.
@@ -423,7 +458,9 @@ mod ratatui_backend {
 
     impl Screen {
         pub fn new(cols: u16, rows: u16) -> Screen {
-            Screen { terminal: ratatui::Terminal::new(FrameBackend::new(cols, rows)).expect("a buffer") }
+            Screen {
+                terminal: ratatui::Terminal::new(FrameBackend::new(cols, rows)).expect("a buffer"),
+            }
         }
         pub fn resize(&mut self, cols: u16, rows: u16) {
             self.terminal.backend_mut().resize(cols, rows);

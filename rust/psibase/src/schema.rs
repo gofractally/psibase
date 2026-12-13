@@ -151,7 +151,10 @@ pub(crate) fn assert_schemas_equivalent(lhs: &ServiceSchema, rhs: &ServiceSchema
     let same = |what: String, lty: &AnyType, rty: &AnyType| {
         let result = dynamic::equivalent(&lhs.types, lty, &rhs.types, rty, Compare::Contract);
         if !result.ok {
-            panic!("{} does not match: {} ({})", what, result.reason, result.path);
+            panic!(
+                "{} does not match: {} ({})",
+                what, result.reason, result.path
+            );
         }
     };
     for (name, lty) in &lhs.actions {
@@ -230,8 +233,14 @@ pub(crate) fn assert_schemas_equivalent(lhs: &ServiceSchema, rhs: &ServiceSchema
                     for (lfield, rfield) in std::iter::zip(lindex, rindex) {
                         let tymatch = match (&lfield.r#type, &rfield.r#type) {
                             (Some(lty), Some(rty)) => {
-                                dynamic::equivalent(&lhs.types, lty, &rhs.types, rty, Compare::Contract)
-                                    .ok
+                                dynamic::equivalent(
+                                    &lhs.types,
+                                    lty,
+                                    &rhs.types,
+                                    rty,
+                                    Compare::Contract,
+                                )
+                                .ok
                             }
                             (None, None) => true,
                             _ => false,
@@ -539,8 +548,10 @@ pub fn action_handlers_recording(
                 .and_then(|schema| schema.action(value.method))
                 .map(|(name, _)| name.clone())
                 .unwrap_or_else(|| value.method.to_string());
-            Ok(serde_json::json!({"service": value.service.to_string(), "method": method})
-                .to_string())
+            Ok(
+                serde_json::json!({"service": value.service.to_string(), "method": method})
+                    .to_string(),
+            )
         },
         move |json: &str, _context: &JsonContext<'_>| {
             let value: serde_json::Value = serde_json::from_str(json).map_err(json_error)?;

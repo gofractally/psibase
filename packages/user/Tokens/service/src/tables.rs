@@ -9,7 +9,17 @@ pub mod tables {
 
     /// Service-wide settings: one row.
     #[table(name = "SettingsTable", index = 0)]
-    #[derive(Debug, Default, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Default,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct SettingsRow {
         /// The number of the newest token.
         pub last_token: u32,
@@ -23,7 +33,16 @@ pub mod tables {
     /// once, first; it is written only when a setting changes, never by
     /// a mint or a burn (the totals are `TotalsRow`).
     #[table(name = "TokenTable", index = 1)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TokenRecord {
         #[primary_key]
         pub id: u32,
@@ -69,7 +88,16 @@ pub mod tables {
     }
 
     /// A token as `getToken` answers it: its record and its totals.
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TokenRow {
         pub id: u32,
         pub precision: u8,
@@ -89,7 +117,16 @@ pub mod tables {
 
     /// A token's icon: the hash of a file stored by `sites`. Public.
     #[table(name = "IconTable", index = 2)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct IconRow {
         #[primary_key]
         pub token: u32,
@@ -106,7 +143,16 @@ pub mod tables {
     /// of the one key for a query. An action never reads a range of it:
     /// it gets by the whole key.
     #[table(name = "AddressTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AddressRow {
         pub beneficiary: AccountNumber,
         pub trustee: AccountNumber,
@@ -124,14 +170,30 @@ pub mod tables {
     impl AddressRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
-            (self.beneficiary, self.token, self.trustee, self.kind, self.tag_hi, self.tag_lo)
+            (
+                self.beneficiary,
+                self.token,
+                self.trustee,
+                self.kind,
+                self.tag_hi,
+                self.tag_lo,
+            )
         }
     }
 
     /// "Anyone may open an escrow of this kind, in this token, with me as
     /// its trustee, on these terms." Public.
     #[table(name = "OfferTable", index = 4)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct OfferRow {
         pub trustee: AccountNumber,
         pub token: u32,
@@ -152,7 +214,16 @@ pub mod tables {
     /// only queries read it. No action reads it and no rule depends on
     /// it. (It stands in for the indexer of gofractally/psibase#2405.)
     #[table(name = "ByTrusteeTable", index = 5, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct ByTrusteeRow {
         pub trustee: AccountNumber,
         pub token: u32,
@@ -164,7 +235,14 @@ pub mod tables {
     impl ByTrusteeRow {
         #[primary_key]
         fn pk(&self) -> (AccountNumber, u32, AccountNumber, u8, u64, u64) {
-            (self.trustee, self.token, self.beneficiary, self.kind, self.tag_hi, self.tag_lo)
+            (
+                self.trustee,
+                self.token,
+                self.beneficiary,
+                self.kind,
+                self.tag_hi,
+                self.tag_lo,
+            )
         }
     }
 
@@ -173,7 +251,16 @@ pub mod tables {
     /// rejected (no row: nothing). Read when that account accepts the
     /// token and by nothing else.
     #[table(name = "HolderTable", index = 6)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HolderRow {
         pub token: u32,
         pub account: AccountNumber,
@@ -190,7 +277,16 @@ pub mod tables {
     /// issues. In the write-only database: written once, when a token is
     /// created, and read by queries only.
     #[table(name = "IssuedTable", index = 7, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct IssuedRow {
         pub issuer: AccountNumber,
         pub token: u32,
@@ -207,7 +303,16 @@ pub mod tables {
     /// write-only database: written when an account accepts such a
     /// token, and read by queries only.
     #[table(name = "AcceptedTable", index = 8, db = "WriteOnly")]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct AcceptedRow {
         pub token: u32,
         pub account: AccountNumber,
@@ -225,7 +330,16 @@ pub mod tables {
     /// every transfer reads is no larger for it: `setName` reads and
     /// writes it, queries read it, and no other action touches it.
     #[table(name = "NameTable", index = 10)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct NameRow {
         #[primary_key]
         pub token: u32,
@@ -246,7 +360,16 @@ pub mod tables {
     /// burn): a row of their own, so that the record every transfer
     /// reads is not rewritten by them.
     #[table(name = "TotalsTable", index = 9)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TotalsRow {
         #[primary_key]
         pub token: u32,

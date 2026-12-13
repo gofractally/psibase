@@ -64,7 +64,11 @@ pub mod service {
         .then_some(user)
         .flatten();
         if request.method == "GET" {
-            if let Some(id) = request.target.to_string_lossy().strip_prefix("/header?hash=") {
+            if let Some(id) = request
+                .target
+                .to_string_lossy()
+                .strip_prefix("/header?hash=")
+            {
                 if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return reply(400, json!({"error":"Invalid Ethereum hash"}));
                 }

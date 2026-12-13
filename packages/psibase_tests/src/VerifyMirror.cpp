@@ -20,10 +20,15 @@ void VerifyMirror::verifySys(Checksum256 transactionHash, Claim claim, std::vect
 // `verifySys` is dispatched as any service's action is. Every other action
 // is accepted and does nothing (see the header: a test app's account runs
 // this and still takes that app's own action).
-extern "C" void called(AccountNumber receiver, AccountNumber sender)
+extern "C" void called(AccountNumber sender,
+                       AccountNumber receiver,
+                       MethodNumber  method,
+                       const char*   args,
+                       std::uint32_t argsLen)
 {
-   if (getCurrentAction().method == MethodNumber{"verifySys"})
-      dispatch<VerifyMirror>(sender, receiver);
+   psibase::EntryArguments given{args, argsLen};
+   if (method == MethodNumber{"verifySys"})
+      dispatch<VerifyMirror>(sender, receiver, method, given.bytes());
 }
 extern "C" void __wasm_call_ctors();
 extern "C" void start(AccountNumber thisService)

@@ -20,7 +20,10 @@ const SNAPSHOT: &str = r#"{"data":{
   "tokens":[]}}"#;
 
 fn sent() -> Vec<Envelope> {
-    broker::sent().into_iter().filter(|e| !(e.to == HOST && e.method == "card_changed")).collect()
+    broker::sent()
+        .into_iter()
+        .filter(|e| !(e.to == HOST && e.method == "card_changed"))
+        .collect()
 }
 
 /// The host's storage for persistent tables, as one device keeps it (NOT
@@ -38,16 +41,30 @@ fn enter(user: &str, store: &mut Store) {
         }
         for e in out {
             match e.method.as_str() {
-                "table_range" => broker::reply(plugin, e.request, OK, psio::to_pssz(&Connection::<Vec<u8>>::default())),
+                "table_range" => broker::reply(
+                    plugin,
+                    e.request,
+                    OK,
+                    psio::to_pssz(&Connection::<Vec<u8>>::default()),
+                ),
                 "subscribe" => subscription = Some(e.request),
                 _ => {}
             }
         }
     }
-    let update = host::Update { block: 40, answer: Some(SNAPSHOT.as_bytes().to_vec()), events: vec![] };
+    let update = host::Update {
+        block: 40,
+        answer: Some(SNAPSHOT.as_bytes().to_vec()),
+        events: vec![],
+    };
     // (Entered a second time in one test, the plugin's subscription is the one it has.)
     if let Some(subscription) = subscription {
-        broker::reply(plugin, subscription, psibase_client_plugin::envelope::NEXT, psio::to_pssz(&update));
+        broker::reply(
+            plugin,
+            subscription,
+            psibase_client_plugin::envelope::NEXT,
+            psio::to_pssz(&update),
+        );
     }
     host_serves(store);
 }
@@ -67,7 +84,12 @@ fn wallet_of_alice() -> Store {
 fn nobody_to_ask() -> String {
     let refusal = psibase_client_plugin::no_terminal("nobody is at a terminal to be asked");
     let read = psibase_client_plugin::Error::new(refusal.clone());
-    assert!(read.is_no_terminal() && read.needed().is_none() && read.text().starts_with(psibase_client_plugin::NO_TERMINAL), "{refusal}");
+    assert!(
+        read.is_no_terminal()
+            && read.needed().is_none()
+            && read.text().starts_with(psibase_client_plugin::NO_TERMINAL),
+        "{refusal}"
+    );
     refusal
 }
 
@@ -94,20 +116,37 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
             match e.method.as_str() {
                 "table_get" => {
                     let get = psio::from_pssz::<args::table_get>(&e.body).unwrap();
-                    broker::reply(plugin, e.request, OK, psio::to_pssz(&store.get(&(get.table, get.key)).cloned()));
+                    broker::reply(
+                        plugin,
+                        e.request,
+                        OK,
+                        psio::to_pssz(&store.get(&(get.table, get.key)).cloned()),
+                    );
                 }
                 "table_range" => {
                     let range = psio::from_pssz::<args::table_range>(&e.body).unwrap();
                     let mut rows = Connection::<Vec<u8>>::default();
-                    for (n, ((_, _), value)) in store.iter().filter(|((table, _), _)| *table == range.table).enumerate() {
-                        rows.edges.push(psibase_client_plugin::page::Edge { node: value.clone(), cursor: n.to_string() });
+                    for (n, ((_, _), value)) in store
+                        .iter()
+                        .filter(|((table, _), _)| *table == range.table)
+                        .enumerate()
+                    {
+                        rows.edges.push(psibase_client_plugin::page::Edge {
+                            node: value.clone(),
+                            cursor: n.to_string(),
+                        });
                     }
                     broker::reply(plugin, e.request, OK, psio::to_pssz(&rows));
                 }
                 "table_apply" => {
                     // All, or (a condition fails) none: as a host does.
-                    let writes = psio::from_pssz::<args::table_apply>(&e.body).unwrap().writes;
-                    let holds = writes.iter().all(|w| !w.check || store.get(&(w.table.clone(), w.key.clone())) == w.expect.as_ref());
+                    let writes = psio::from_pssz::<args::table_apply>(&e.body)
+                        .unwrap()
+                        .writes;
+                    let holds = writes.iter().all(|w| {
+                        !w.check
+                            || store.get(&(w.table.clone(), w.key.clone())) == w.expect.as_ref()
+                    });
                     if holds {
                         for write in writes {
                             match write.value {
@@ -122,7 +161,8 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
                     broker::reply(plugin, e.request, ERROR, psio::to_pssz(&nobody_to_ask()));
                     rest.push(e);
                 }
-                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" | "tx_add" | "tx_add_allowed" => {
+                "present" | "dismiss" | "dismiss_to" | "vouch" | "unvouch" | "tx_add"
+                | "tx_add_allowed" => {
                     broker::reply(plugin, e.request, OK, Vec::new());
                     rest.push(e);
                 }
@@ -132,11 +172,24 @@ fn host_serves(store: &mut Store) -> Vec<Envelope> {
     }
 }
 
-fn asks(store: &mut Store, from: &str, method: &str, body: Vec<u8>) -> (Result<Vec<u8>, String>, Vec<Envelope>) {
+fn asks(
+    store: &mut Store,
+    from: &str,
+    method: &str,
+    body: Vec<u8>,
+) -> (Result<Vec<u8>, String>, Vec<Envelope>) {
     broker::request(plugin, from, 700, method, body);
     let out = host_serves(store);
-    let reply = out.iter().find(|e| e.in_reply_to == Some(700)).unwrap_or_else(|| panic!("no reply to {method}: {out:?}")).clone();
-    let result = if reply.method == OK { Ok(reply.body) } else { Err(psio::from_pssz::<String>(&reply.body).unwrap()) };
+    let reply = out
+        .iter()
+        .find(|e| e.in_reply_to == Some(700))
+        .unwrap_or_else(|| panic!("no reply to {method}: {out:?}"))
+        .clone();
+    let result = if reply.method == OK {
+        Ok(reply.body)
+    } else {
+        Err(psio::from_pssz::<String>(&reply.body).unwrap())
+    };
     (result, out)
 }
 
@@ -152,7 +205,14 @@ struct Buy {
 }
 
 fn buy(amount: &'static str, to: &str) -> Buy {
-    Buy { amount, to: Address::own(to), memo: "tea", standing: None, back: "", from: Address::default() }
+    Buy {
+        amount,
+        to: Address::own(to),
+        memo: "tea",
+        standing: None,
+        back: "",
+        from: Address::default(),
+    }
 }
 
 const TX: u64 = 7;
@@ -169,14 +229,19 @@ fn pays(store: &mut Store, from: &str, buy: &Buy) -> (Result<bool, String>, Vec<
         buy.back.to_string(),
     ));
     let (reply, out) = asks(store, from, "request_payment", body);
-    (reply.map(|body| psio::from_pssz::<bool>(&body).unwrap()), out)
+    (
+        reply.map(|body| psio::from_pssz::<bool>(&body).unwrap()),
+        out,
+    )
 }
 
 /// The id of a `needs-user` refusal, which is in the form the broker holds
 /// the caller's request for: "needs-user: tokens <id>: ...".
 fn needed(said: &str) -> String {
     let error = psibase_client_plugin::Error::new(said.to_string());
-    let (app, id) = error.needed().unwrap_or_else(|| panic!("not needs-user: {said}"));
+    let (app, id) = error
+        .needed()
+        .unwrap_or_else(|| panic!("not needs-user: {said}"));
     assert_eq!(app, "tokens");
     id.to_string()
 }
@@ -185,23 +250,52 @@ fn needed(said: &str) -> String {
 fn recorded(store: &mut Store, from: &str, buy: &Buy) -> String {
     let (reply, out) = pays(store, from, buy);
     let id = needed(&reply.unwrap_err());
-    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")), "nothing is added to any transaction before the user decided");
-    let present = out.iter().find(|e| e.method == "present").expect("the wallet's own view is asked for");
+    assert!(
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "nothing is added to any transaction before the user decided"
+    );
+    let present = out
+        .iter()
+        .find(|e| e.method == "present")
+        .expect("the wallet's own view is asked for");
     let a = psio::from_pssz::<args::present>(&present.body).unwrap();
-    assert_eq!((a.route.as_str(), a.request.as_str()), ("request", id.as_str()));
+    assert_eq!(
+        (a.route.as_str(), a.request.as_str()),
+        ("request", id.as_str())
+    );
     id
 }
 
 fn request(store: &mut Store, id: &str) -> Result<api::Requested, String> {
-    asks(store, VIEW, "request", psio::to_pssz(&(id.to_string(),))).0.map(|body| psio::from_pssz(&body).unwrap())
+    asks(store, VIEW, "request", psio::to_pssz(&(id.to_string(),)))
+        .0
+        .map(|body| psio::from_pssz(&body).unwrap())
 }
 
 fn decide(store: &mut Store, id: &str, allow: bool) -> Result<api::Back, String> {
-    asks(store, VIEW, "decide", psio::to_pssz(&(id.to_string(), allow))).0.map(|body| psio::from_pssz(&body).unwrap())
+    asks(
+        store,
+        VIEW,
+        "decide",
+        psio::to_pssz(&(id.to_string(), allow)),
+    )
+    .0
+    .map(|body| psio::from_pssz(&body).unwrap())
 }
 
-fn decide_standing(store: &mut Store, id: &str, each: &str, total: &str, days: u32) -> (Result<api::Back, String>, Vec<Envelope>) {
-    let (reply, out) = asks(store, VIEW, "decide_standing", psio::to_pssz(&(id.to_string(), each.to_string(), total.to_string(), days)));
+fn decide_standing(
+    store: &mut Store,
+    id: &str,
+    each: &str,
+    total: &str,
+    days: u32,
+) -> (Result<api::Back, String>, Vec<Envelope>) {
+    let (reply, out) = asks(
+        store,
+        VIEW,
+        "decide_standing",
+        psio::to_pssz(&(id.to_string(), each.to_string(), total.to_string(), days)),
+    );
     (reply.map(|body| psio::from_pssz(&body).unwrap()), out)
 }
 
@@ -213,20 +307,48 @@ fn account(name: &str) -> psibase::AccountNumber {
 fn transfer(from: &str, to: &str, units: u64, memo: &str) -> Vec<u8> {
     use psibase::ServiceWrapper;
     let memo = psibase::Memo::try_from(memo.to_string()).unwrap();
-    let (from, to) = (tokens::Address::own(account(from)), tokens::Address::own(account(to)));
-    tokens::Wrapper::pack().transfer(1, from, to, psibase::services::token_types::Quantity::new(units), memo, vec![], 0, 0).rawData.to_vec()
+    let (from, to) = (
+        tokens::Address::own(account(from)),
+        tokens::Address::own(account(to)),
+    );
+    tokens::Wrapper::pack()
+        .transfer(
+            1,
+            from,
+            to,
+            psibase::services::token_types::Quantity::new(units),
+            memo,
+            vec![],
+            0,
+            0,
+        )
+        .rawData
+        .to_vec()
 }
 
 /// The one action the wallet added to the caller's transaction, WITH ITS WORD that the user allowed it and how
 /// (gofractally/psibase#2463): never added plainly, which a host would ask about or refuse.
 fn added(out: &[Envelope], how: Allowed) -> Vec<u8> {
-    assert!(!out.iter().any(|e| e.method == "tx_add"), "a payment is never added without the wallet's word: {out:?}");
-    let adds: Vec<_> = out.iter().filter(|e| e.method == "tx_add_allowed").collect();
+    assert!(
+        !out.iter().any(|e| e.method == "tx_add"),
+        "a payment is never added without the wallet's word: {out:?}"
+    );
+    let adds: Vec<_> = out
+        .iter()
+        .filter(|e| e.method == "tx_add_allowed")
+        .collect();
     assert_eq!(adds.len(), 1, "one action, the wallet's own: {out:?}");
     let add = psio::from_pssz::<args::tx_add_allowed>(&adds[0].body).unwrap();
-    assert_eq!(Allowed::from_wire(add.how), Some(how), "how the user allowed it");
+    assert_eq!(
+        Allowed::from_wire(add.how),
+        Some(how),
+        "how the user allowed it"
+    );
     assert_eq!(add.handle, TX, "into the transaction the caller opened");
-    assert_eq!((add.actions.len(), add.actions[0].method.as_str()), (1, "transfer"));
+    assert_eq!(
+        (add.actions.len(), add.actions[0].method.as_str()),
+        (1, "transfer")
+    );
     add.actions[0].data.clone()
 }
 
@@ -240,16 +362,42 @@ const NO_REQUEST: &str = "no-request: there is no such request to decide here";
 fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));
-    assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()), "128 random bits, as 32 hex digits: {id}");
+    assert!(
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "128 random bits, as 32 hex digits: {id}"
+    );
     assert!(!id.contains("shop"), "the id says nothing of who asked");
     let r = request(&mut store, &id).unwrap();
-    assert_eq!((r.id.as_str(), r.asker.as_str(), r.sender.as_str(), r.user.as_str()), (id.as_str(), "shop", "shop", "alice"), "who asked is the broker's stamp");
-    assert_eq!((r.what.as_str(), r.token, r.amount.as_str(), r.units.as_str()), ("payment", 1, "1.5000", "15000"));
-    assert_eq!((r.from.clone(), r.to.clone(), r.memo.as_str()), (Address::own("alice"), Address::own("bob"), "tea"));
+    assert_eq!(
+        (
+            r.id.as_str(),
+            r.asker.as_str(),
+            r.sender.as_str(),
+            r.user.as_str()
+        ),
+        (id.as_str(), "shop", "shop", "alice"),
+        "who asked is the broker's stamp"
+    );
+    assert_eq!(
+        (
+            r.what.as_str(),
+            r.token,
+            r.amount.as_str(),
+            r.units.as_str()
+        ),
+        ("payment", 1, "1.5000", "15000")
+    );
+    assert_eq!(
+        (r.from.clone(), r.to.clone(), r.memo.as_str()),
+        (Address::own("alice"), Address::own("bob"), "tea")
+    );
     assert_eq!((r.standing.clone(), r.state.as_str()), (None, "pending"));
     assert_eq!(r.expires, r.made + api::PAYMENT_WITHIN);
     assert_eq!((r.first_time, r.first_approved), (true, None));
-    assert_eq!(r.back, None, "before the decision the view has no address at all");
+    assert_eq!(
+        r.back, None,
+        "before the decision the view has no address at all"
+    );
     // Another request: another id, unrelated to the first.
     let other = recorded(&mut store, "shop", &buy("2", "bob"));
     assert_ne!(other, id);
@@ -257,8 +405,21 @@ fn a_payment_request_is_recorded_as_asked_under_an_id_that_cannot_be_guessed() {
     assert_eq!(recorded(&mut store, "shop", &buy("1.5", "bob")), id);
     assert_eq!(rows(&store, "Asked"), 2);
     // It is in the list of what waits, for the wallet's Permissions screen.
-    let list: Connection<api::Asking> = psio::from_pssz(&asks(&mut store, VIEW, "decisions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
-    assert!(list.nodes().any(|a| a.id == id && a.what == "payment" && a.amount.as_deref() == Some("1.5000") && a.token == "PSI"));
+    let list: Connection<api::Asking> = psio::from_pssz(
+        &asks(
+            &mut store,
+            VIEW,
+            "decisions",
+            psio::to_pssz(&(Page::first(10),)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(list.nodes().any(|a| a.id == id
+        && a.what == "payment"
+        && a.amount.as_deref() == Some("1.5000")
+        && a.token == "PSI"));
 }
 
 #[test]
@@ -271,19 +432,36 @@ fn the_wallets_own_view_alone_reads_and_decides_and_everybody_else_hears_the_sam
             for (method, body) in [
                 ("request", psio::to_pssz(&(id.to_string(),))),
                 ("decide", psio::to_pssz(&(id.to_string(), true))),
-                ("decide_standing", psio::to_pssz(&(id.to_string(), "1".to_string(), "1".to_string(), 30u32))),
+                (
+                    "decide_standing",
+                    psio::to_pssz(&(id.to_string(), "1".to_string(), "1".to_string(), 30u32)),
+                ),
             ] {
                 said.insert(asks(&mut store, from, method, body).0.expect_err(from));
             }
         }
     }
-    assert_eq!(said.len(), 1, "one refusal, whoever asks and whatever the id: {said:?}");
-    assert!(!said.iter().next().unwrap().starts_with("no-request"), "and it is not the answer about an id");
-    assert_eq!(request(&mut store, &id).unwrap().state, "pending", "nothing was decided");
+    assert_eq!(
+        said.len(),
+        1,
+        "one refusal, whoever asks and whatever the id: {said:?}"
+    );
+    assert!(
+        !said.iter().next().unwrap().starts_with("no-request"),
+        "and it is not the answer about an id"
+    );
+    assert_eq!(
+        request(&mut store, &id).unwrap().state,
+        "pending",
+        "nothing was decided"
+    );
     assert_eq!(rows(&store, "Approved"), 0);
     // The payment itself is asked by another app's PLUGIN only.
     for from in [VIEW, "shop/view", "tokens"] {
-        assert!(pays(&mut store, from, &buy("1.5", "bob")).0.is_err(), "{from}");
+        assert!(
+            pays(&mut store, from, &buy("1.5", "bob")).0.is_err(),
+            "{from}"
+        );
     }
 }
 
@@ -294,7 +472,12 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     for guessed in ["0123456789abcdef0123456789abcdef", "shop-1700000000000", ""] {
         assert_eq!(request(&mut store, guessed).unwrap_err(), NO_REQUEST);
         assert_eq!(decide(&mut store, guessed, true).unwrap_err(), NO_REQUEST);
-        assert_eq!(decide_standing(&mut store, guessed, "1", "1", 30).0.unwrap_err(), NO_REQUEST);
+        assert_eq!(
+            decide_standing(&mut store, guessed, "1", "1", 30)
+                .0
+                .unwrap_err(),
+            NO_REQUEST
+        );
     }
     // Used: approved, and taken by the asker's retry.
     let used = recorded(&mut store, "shop", &buy("1.5", "bob"));
@@ -307,7 +490,12 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     broker::advance(api::PAYMENT_WITHIN * 1000 + 2_000);
     assert_eq!(request(&mut store, &late).unwrap_err(), NO_REQUEST);
     assert_eq!(decide(&mut store, &late, true).unwrap_err(), NO_REQUEST);
-    assert_eq!(decide_standing(&mut store, &late, "1", "1", 30).0.unwrap_err(), NO_REQUEST);
+    assert_eq!(
+        decide_standing(&mut store, &late, "1", "1", 30)
+            .0
+            .unwrap_err(),
+        NO_REQUEST
+    );
     // Another user's: the wallet is entered as bob, on a host that keeps
     // one storage for both.
     let hers = recorded(&mut store, "shop", &buy("3", "carol"));
@@ -315,44 +503,108 @@ fn a_missing_a_used_an_expired_and_another_users_id_are_refused_in_the_same_word
     enter("bob", &mut store);
     assert_eq!(request(&mut store, &hers).unwrap_err(), NO_REQUEST);
     assert_eq!(decide(&mut store, &hers, true).unwrap_err(), NO_REQUEST);
-    assert_eq!(decide_standing(&mut store, &hers, "1", "1", 30).0.unwrap_err(), NO_REQUEST);
-    let list: Connection<api::Asking> = psio::from_pssz(&asks(&mut store, VIEW, "decisions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
+    assert_eq!(
+        decide_standing(&mut store, &hers, "1", "1", 30)
+            .0
+            .unwrap_err(),
+        NO_REQUEST
+    );
+    let list: Connection<api::Asking> = psio::from_pssz(
+        &asks(
+            &mut store,
+            VIEW,
+            "decisions",
+            psio::to_pssz(&(Page::first(10),)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
     assert!(list.edges.is_empty(), "nothing of it is listed for bob");
-    assert_eq!(rows(&store, "Approved"), 1, "only the one approval, by alice, was noted");
+    assert_eq!(
+        rows(&store, "Approved"),
+        1,
+        "only the one approval, by alice, was noted"
+    );
 }
 
 #[test]
 fn an_approval_covers_exactly_the_recorded_request_once() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));
-    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
-    assert_eq!(psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(), api::Back::default(), "a terminal's request has no address to go back to");
-    assert!(out.iter().any(|e| e.method == "dismiss"), "the client is told the decision is made");
-    assert!(out.iter().any(|e| e.to == VIEWS && e.method == "decisions_changed"));
-    assert!(!out.iter().any(|e| e.method.starts_with("tx_add") || e.method == "vouch"), "deciding adds nothing and vouches for nothing");
+    let (reply, out) = asks(
+        &mut store,
+        VIEW,
+        "decide",
+        psio::to_pssz(&(id.clone(), true)),
+    );
+    assert_eq!(
+        psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(),
+        api::Back::default(),
+        "a terminal's request has no address to go back to"
+    );
+    assert!(
+        out.iter().any(|e| e.method == "dismiss"),
+        "the client is told the decision is made"
+    );
+    assert!(out
+        .iter()
+        .any(|e| e.to == VIEWS && e.method == "decisions_changed"));
+    assert!(
+        !out.iter()
+            .any(|e| e.method.starts_with("tx_add") || e.method == "vouch"),
+        "deciding adds nothing and vouches for nothing"
+    );
     // Decided, it still answers (a page reloaded after Approve says so).
     let r = request(&mut store, &id).unwrap();
-    assert_eq!((r.state.as_str(), r.back.as_deref()), ("approved", Some("")));
-    assert!(decide(&mut store, &id, false).unwrap_err().starts_with("decided: "), "decided at most once");
+    assert_eq!(
+        (r.state.as_str(), r.back.as_deref()),
+        ("approved", Some(""))
+    );
+    assert!(
+        decide(&mut store, &id, false)
+            .unwrap_err()
+            .starts_with("decided: "),
+        "decided at most once"
+    );
     // Not what was approved: another amount, another destination, another
     // memo, another app. Each is a request of its own, and the approval stays.
-    for (from, other) in [("shop", buy("1.6", "bob")), ("shop", buy("1.5", "carol")), ("bank", buy("1.5", "bob"))] {
+    for (from, other) in [
+        ("shop", buy("1.6", "bob")),
+        ("shop", buy("1.5", "carol")),
+        ("bank", buy("1.5", "bob")),
+    ] {
         let (reply, out) = pays(&mut store, from, &other);
         needed(&reply.unwrap_err());
         assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
-    let (reply, _) = pays(&mut store, "shop", &Buy { memo: "coffee", ..buy("1.5", "bob") });
+    let (reply, _) = pays(
+        &mut store,
+        "shop",
+        &Buy {
+            memo: "coffee",
+            ..buy("1.5", "bob")
+        },
+    );
     needed(&reply.unwrap_err());
     assert_eq!(request(&mut store, &id).unwrap().state, "approved");
     // The asker's retry, the same request: the wallet adds ITS action to
     // the asker's transaction and says yes.
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"), "exactly what was recorded and shown");
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", "bob", 15000, "tea"),
+        "exactly what was recorded and shown"
+    );
     // Used up.
     assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
-    assert_ne!(needed(&reply.unwrap_err()), id, "asked once more, it is a new request for the user");
+    assert_ne!(
+        needed(&reply.unwrap_err()),
+        id,
+        "asked once more, it is a new request for the user"
+    );
     assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
 }
 
@@ -362,23 +614,66 @@ fn a_plugin_that_sends_for_another_apps_view_is_recorded_as_both_and_gets_no_sta
     // The user is in the shop; the shop's plugin called the bank's, which
     // asks the wallet: the stamps say sender bank, origin shop.
     let on = |store: &mut Store, standing: Option<Limits>| {
-        let body = psio::to_pssz(&(TX, 1u32, "1.5".to_string(), Address::default(), Address::own("bob"), "tea".to_string(), standing, String::new()));
-        let envelope = Envelope { instance: psibase_client_plugin::rt::instance(), request: 700, from: "bank".into(), origin: Some("shop".into()), method: "request_payment".into(), body, ..Envelope::default() };
+        let body = psio::to_pssz(&(
+            TX,
+            1u32,
+            "1.5".to_string(),
+            Address::default(),
+            Address::own("bob"),
+            "tea".to_string(),
+            standing,
+            String::new(),
+        ));
+        let envelope = Envelope {
+            instance: psibase_client_plugin::rt::instance(),
+            request: 700,
+            from: "bank".into(),
+            origin: Some("shop".into()),
+            method: "request_payment".into(),
+            body,
+            ..Envelope::default()
+        };
         psibase_client_plugin::rt::deliver(envelope, plugin);
         let out = host_serves(store);
-        let reply = out.iter().find(|e| e.in_reply_to == Some(700)).expect("a reply").clone();
-        (reply.method == OK, psio::from_pssz::<String>(&reply.body).unwrap_or_default(), out)
+        let reply = out
+            .iter()
+            .find(|e| e.in_reply_to == Some(700))
+            .expect("a reply")
+            .clone();
+        (
+            reply.method == OK,
+            psio::from_pssz::<String>(&reply.body).unwrap_or_default(),
+            out,
+        )
     };
     // It may not ask for a standing permission: that is for the app the user is in.
-    let (ok, said, _) = on(&mut store, Some(Limits { each: "2".into(), total: "5".into(), days: 30 }));
+    let (ok, said, _) = on(
+        &mut store,
+        Some(Limits {
+            each: "2".into(),
+            total: "5".into(),
+            days: 30,
+        }),
+    );
     assert!(!ok && !said.starts_with("needs-user"), "{said}");
     let (_, said, _) = on(&mut store, None);
     let id = needed(&said);
     let r = request(&mut store, &id).unwrap();
-    assert_eq!((r.asker.as_str(), r.sender.as_str()), ("shop", "bank"), "the app whose view started it, and the app whose plugin sent it");
+    assert_eq!(
+        (r.asker.as_str(), r.sender.as_str()),
+        ("shop", "bank"),
+        "the app whose view started it, and the app whose plugin sent it"
+    );
     // Nor can the user give one for it: once, or not.
     assert!(decide_standing(&mut store, &id, "2", "5", 30).0.is_err());
-    assert_eq!((rows(&store, "StandingTo"), rows(&store, "Standing"), rows(&store, "Approved")), (0, 0, 0));
+    assert_eq!(
+        (
+            rows(&store, "StandingTo"),
+            rows(&store, "Standing"),
+            rows(&store, "Approved")
+        ),
+        (0, 0, 0)
+    );
     decide(&mut store, &id, true).unwrap();
     // The approval is for (asker, sender, destination): the bank asking
     // from its OWN view is another request, and another first approval.
@@ -387,7 +682,10 @@ fn a_plugin_that_sends_for_another_apps_view_is_recorded_as_both_and_gets_no_sta
     assert!(request(&mut store, &own).unwrap().first_time);
     let (ok, _, out) = on(&mut store, None);
     assert!(ok);
-    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", "bob", 15000, "tea")
+    );
 }
 
 #[test]
@@ -401,16 +699,41 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     // The asker is told what it is always told: the user has to decide,
     // under this id. Not "declined", and not the host's refusal passed on.
     let id = needed(&said);
-    assert!(!psibase_client_plugin::Error::new(said.clone()).is_no_terminal(), "{said}");
-    assert!(out.iter().any(|e| e.method == "present"), "the view was asked for");
-    assert!(!out.iter().any(|e| e.method.starts_with("tx_add")), "nothing is added");
+    assert!(
+        !psibase_client_plugin::Error::new(said.clone()).is_no_terminal(),
+        "{said}"
+    );
+    assert!(
+        out.iter().any(|e| e.method == "present"),
+        "the view was asked for"
+    );
+    assert!(
+        !out.iter().any(|e| e.method.starts_with("tx_add")),
+        "nothing is added"
+    );
     // The record: pending, under the same id, nothing declined, nothing approved.
     let r = request(&mut store, &id).unwrap();
-    assert_eq!((r.id.as_str(), r.state.as_str(), r.back.clone()), (id.as_str(), "pending", None));
+    assert_eq!(
+        (r.id.as_str(), r.state.as_str(), r.back.clone()),
+        (id.as_str(), "pending", None)
+    );
     assert_eq!((r.first_time, r.first_approved), (true, None));
     assert_eq!((rows(&store, "Asked"), rows(&store, "Approved")), (1, 0));
-    let list: Connection<api::Asking> = psio::from_pssz(&asks(&mut store, VIEW, "decisions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
-    assert!(list.nodes().all(|a| a.status == api::decision::WAITING), "nothing is marked declined");
+    let list: Connection<api::Asking> = psio::from_pssz(
+        &asks(
+            &mut store,
+            VIEW,
+            "decisions",
+            psio::to_pssz(&(Page::first(10),)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        list.nodes().all(|a| a.status == api::decision::WAITING),
+        "nothing is marked declined"
+    );
     // Asked again with still nobody there, any number of times: the same
     // request, still to be decided; never "no".
     for _ in 0..3 {
@@ -431,14 +754,24 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
     let other = needed(&reply.unwrap_err());
     assert_ne!(other, id);
     assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
-    assert_eq!(request(&mut store, &id).unwrap().state, "approved", "the approval is as it was");
+    assert_eq!(
+        request(&mut store, &id).unwrap().state,
+        "approved",
+        "the approval is as it was"
+    );
     assert_eq!(request(&mut store, &other).unwrap().state, "pending");
     // The retry of the approved request needs nobody at a terminal: the
     // wallet adds its action, once.
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
-    assert!(!out.iter().any(|e| e.method == "present"), "an approved request asks for no view");
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", "bob", 15000, "tea")
+    );
+    assert!(
+        !out.iter().any(|e| e.method == "present"),
+        "an approved request asks for no view"
+    );
     NOBODY_THERE.with(|nobody| nobody.set(false));
 }
 
@@ -446,11 +779,18 @@ fn nobody_at_a_terminal_is_not_a_decline_the_request_stays_askable_and_an_approv
 fn a_decline_is_for_that_request_only_and_adds_nothing() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));
-    assert_eq!(decide(&mut store, &id, false).unwrap(), api::Back::default());
+    assert_eq!(
+        decide(&mut store, &id, false).unwrap(),
+        api::Back::default()
+    );
     assert_eq!(request(&mut store, &id).unwrap().state, "declined");
     let (reply, out) = pays(&mut store, "shop", &buy("1.5", "bob"));
     assert_eq!(reply, Ok(false), "the asker hears no");
-    assert!(!out.iter().any(|e| e.method.starts_with("tx_add") || e.method == "present"), "nothing is added, and the user is not brought back");
+    assert!(
+        !out.iter()
+            .any(|e| e.method.starts_with("tx_add") || e.method == "present"),
+        "nothing is added, and the user is not brought back"
+    );
     assert_eq!(rows(&store, "Asked"), 0, "heard once: off the record");
     assert_eq!(rows(&store, "Approved"), 0, "a decline notes no approval");
     // The user repeats the action in the app: a new request.
@@ -461,15 +801,26 @@ fn a_decline_is_for_that_request_only_and_adds_nothing() {
 fn the_first_approval_is_noted_by_an_approval_only_and_for_that_asker_and_destination() {
     let mut store = wallet_of_alice();
     let first = recorded(&mut store, "shop", &buy("1", "bob"));
-    assert_eq!(rows(&store, "Approved"), 0, "a request being stored notes nothing");
+    assert_eq!(
+        rows(&store, "Approved"),
+        0,
+        "a request being stored notes nothing"
+    );
     assert!(request(&mut store, &first).unwrap().first_time);
-    assert_eq!(rows(&store, "Approved"), 0, "nor does the screen being opened");
+    assert_eq!(
+        rows(&store, "Approved"),
+        0,
+        "nor does the screen being opened"
+    );
     decide(&mut store, &first, false).unwrap();
     assert_eq!(rows(&store, "Approved"), 0, "nor a decline");
     assert_eq!(pays(&mut store, "shop", &buy("1", "bob")).0, Ok(false));
 
     let second = recorded(&mut store, "shop", &buy("1", "bob"));
-    assert!(request(&mut store, &second).unwrap().first_time, "still the first approval, after a decline");
+    assert!(
+        request(&mut store, &second).unwrap().first_time,
+        "still the first approval, after a decline"
+    );
     let asked = store.clone();
     decide(&mut store, &second, true).unwrap();
     assert_eq!(rows(&store, "Approved"), 1, "written with the approval");
@@ -486,7 +837,11 @@ fn the_first_approval_is_noted_by_an_approval_only_and_for_that_asker_and_destin
     let r = request(&mut store, &third).unwrap();
     assert_eq!((r.first_time, r.first_approved), (false, when));
     decide(&mut store, &third, true).unwrap();
-    assert_eq!(request(&mut store, &third).unwrap().first_approved, when, "a later approval does not move the date");
+    assert_eq!(
+        request(&mut store, &third).unwrap().first_approved,
+        when,
+        "a later approval does not move the date"
+    );
     // The same asker, ANOTHER destination: the first again.
     let elsewhere = recorded(&mut store, "shop", &buy("4", "carol"));
     assert!(request(&mut store, &elsewhere).unwrap().first_time);
@@ -498,9 +853,20 @@ fn the_first_approval_is_noted_by_an_approval_only_and_for_that_asker_and_destin
 #[test]
 fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_users_limits() {
     let mut store = wallet_of_alice();
-    let asked = Buy { standing: Some(Limits { each: "2".into(), total: "5".into(), days: 30 }), ..buy("1.5", "bob") };
+    let asked = Buy {
+        standing: Some(Limits {
+            each: "2".into(),
+            total: "5".into(),
+            days: 30,
+        }),
+        ..buy("1.5", "bob")
+    };
     let id = recorded(&mut store, "shop", &asked);
-    assert_eq!(request(&mut store, &id).unwrap().standing, asked.standing, "what was asked for is shown");
+    assert_eq!(
+        request(&mut store, &id).unwrap().standing,
+        asked.standing,
+        "what was asked for is shown"
+    );
     // Limits that cannot be given decide nothing.
     assert!(decide_standing(&mut store, &id, "5", "2", 30).0.is_err());
     assert!(decide_standing(&mut store, &id, "1", "1", 0).0.is_err());
@@ -509,35 +875,84 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
     // The limits are the USER's: here more a payment than was asked, less in all.
     let (reply, out) = decide_standing(&mut store, &id, "3", "4", 10);
     reply.unwrap();
-    let vouch = out.iter().find(|e| e.method == "vouch").expect("the host is told, as for any standing permission");
-    assert_eq!(psio::from_pssz::<args::vouch>(&vouch.body).unwrap().app, "shop");
+    let vouch = out
+        .iter()
+        .find(|e| e.method == "vouch")
+        .expect("the host is told, as for any standing permission");
+    assert_eq!(
+        psio::from_pssz::<args::vouch>(&vouch.body).unwrap().app,
+        "shop"
+    );
     assert!(out.iter().any(|e| e.method == "dismiss"));
-    assert_eq!((rows(&store, "StandingTo"), rows(&store, "Standing")), (1, 0));
+    assert_eq!(
+        (rows(&store, "StandingTo"), rows(&store, "Standing")),
+        (1, 0)
+    );
     let listed = |store: &mut Store| -> Vec<api::StandingPermission> {
-        let list: Connection<api::StandingPermission> =
-            psio::from_pssz(&asks(store, VIEW, "payment_permissions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
+        let list: Connection<api::StandingPermission> = psio::from_pssz(
+            &asks(
+                store,
+                VIEW,
+                "payment_permissions",
+                psio::to_pssz(&(Page::first(10),)),
+            )
+            .0
+            .unwrap(),
+        )
+        .unwrap();
         list.edges.into_iter().map(|e| e.node).collect()
     };
     let given = listed(&mut store);
     assert_eq!(given.len(), 1);
-    assert_eq!((given[0].app.as_str(), given[0].each.as_str(), given[0].total.as_str(), given[0].days), ("shop", "3.0000", "4.0000", 10));
-    assert_eq!((given[0].to.clone(), given[0].taken.as_str()), (Some(Address::own("bob")), "0.0000"));
+    assert_eq!(
+        (
+            given[0].app.as_str(),
+            given[0].each.as_str(),
+            given[0].total.as_str(),
+            given[0].days
+        ),
+        ("shop", "3.0000", "4.0000", 10)
+    );
+    assert_eq!(
+        (given[0].to.clone(), given[0].taken.as_str()),
+        (Some(Address::own("bob")), "0.0000")
+    );
     // The request, once decided, says the limits the USER set and not the
     // ones that were asked: the same as the Permissions list.
     let decided = request(&mut store, &id).unwrap();
     assert_eq!(decided.state, "approved");
-    assert_eq!(decided.standing, Some(Limits { each: "3.0000".into(), total: "4.0000".into(), days: 10 }));
+    assert_eq!(
+        decided.standing,
+        Some(Limits {
+            each: "3.0000".into(),
+            total: "4.0000".into(),
+            days: 10
+        })
+    );
     assert_ne!(decided.standing, asked.standing);
     // This payment was approved as asked: the retry adds it.
     let (reply, out) = pays(&mut store, "shop", &asked);
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out, Allowed::Once), transfer("alice", "bob", 15000, "tea"));
+    assert_eq!(
+        added(&out, Allowed::Once),
+        transfer("alice", "bob", 15000, "tea")
+    );
     // The next one needs no screen: added at once, counted.
     let (reply, out) = pays(&mut store, "shop", &buy("2.5", "bob"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out, Allowed::Standing), transfer("alice", "bob", 25000, "tea"));
-    assert!(!out.iter().any(|e| e.method == "present"), "nobody is asked");
-    assert_eq!(rows(&store, "Asked"), 0, "and nothing is recorded as a request");
+    assert_eq!(
+        added(&out, Allowed::Standing),
+        transfer("alice", "bob", 25000, "tea")
+    );
+    assert!(
+        !out.iter().any(|e| e.method == "present"),
+        "nobody is asked"
+    );
+    assert_eq!(
+        rows(&store, "Asked"),
+        0,
+        "and nothing is recorded as a request"
+    );
     assert_eq!(listed(&mut store)[0].taken, "2.5000");
     // Outside its scope the user is asked: over one payment's limit, over
     // what is left, another destination, another app, another source.
@@ -546,19 +961,51 @@ fn in_future_gives_a_permission_for_that_app_token_and_destination_with_the_user
         ("shop", buy("2", "bob")),
         ("shop", buy("1", "carol")),
         ("bank", buy("1", "bob")),
-        ("shop", Buy { from: Address::held("alice", "alice", 16), ..buy("1", "bob") }),
+        (
+            "shop",
+            Buy {
+                from: Address::held("alice", "alice", 16),
+                ..buy("1", "bob")
+            },
+        ),
     ] {
         let (reply, out) = pays(&mut store, from, &other);
         needed(&reply.unwrap_err());
         assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     }
-    assert_eq!(listed(&mut store)[0].taken, "2.5000", "what was not paid is not counted");
+    assert_eq!(
+        listed(&mut store)[0].taken,
+        "2.5000",
+        "what was not paid is not counted"
+    );
     // Only the wallet's own view lists and takes back.
-    assert!(asks(&mut store, "shop", "payment_permissions", psio::to_pssz(&(Page::first(10),))).0.is_err());
-    assert!(asks(&mut store, "shop", "revoke_payment", psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob")))).0.is_err());
-    let (reply, out) = asks(&mut store, VIEW, "revoke_payment", psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob"))));
+    assert!(asks(
+        &mut store,
+        "shop",
+        "payment_permissions",
+        psio::to_pssz(&(Page::first(10),))
+    )
+    .0
+    .is_err());
+    assert!(asks(
+        &mut store,
+        "shop",
+        "revoke_payment",
+        psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob")))
+    )
+    .0
+    .is_err());
+    let (reply, out) = asks(
+        &mut store,
+        VIEW,
+        "revoke_payment",
+        psio::to_pssz(&("shop".to_string(), 1u32, Address::own("bob"))),
+    );
     reply.unwrap();
-    assert!(out.iter().any(|e| e.method == "unvouch"), "none remains for the shop: the host forgets");
+    assert!(
+        out.iter().any(|e| e.method == "unvouch"),
+        "none remains for the shop: the host forgets"
+    );
     let (reply, _) = pays(&mut store, "shop", &buy("1", "bob"));
     needed(&reply.unwrap_err());
 }
@@ -568,12 +1015,23 @@ fn a_permission_to_the_apps_own_balance_is_todays_and_pay_takes_under_the_same_o
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1", "shop"));
     decide_standing(&mut store, &id, "2", "5", 30).0.unwrap();
-    assert_eq!((rows(&store, "StandingTo"), rows(&store, "Standing")), (0, 1));
+    assert_eq!(
+        (rows(&store, "StandingTo"), rows(&store, "Standing")),
+        (0, 1)
+    );
     assert_eq!(pays(&mut store, "shop", &buy("1", "shop")).0, Ok(true));
     let (reply, out) = pays(&mut store, "shop", &buy("2", "shop"));
     assert_eq!(reply, Ok(true));
-    assert_eq!(added(&out, Allowed::Standing), transfer("alice", "shop", 20000, "tea"));
-    let mine: Option<api::StandingPermission> = psio::from_pssz(&asks(&mut store, "shop", "my_permission", psio::to_pssz(&(1u32,))).0.unwrap()).unwrap();
+    assert_eq!(
+        added(&out, Allowed::Standing),
+        transfer("alice", "shop", 20000, "tea")
+    );
+    let mine: Option<api::StandingPermission> = psio::from_pssz(
+        &asks(&mut store, "shop", "my_permission", psio::to_pssz(&(1u32,)))
+            .0
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(mine.unwrap().taken, "2.0000");
 }
 
@@ -582,7 +1040,11 @@ fn a_request_and_an_approval_nobody_came_back_for_run_out() {
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &buy("1.5", "bob"));
     broker::advance(api::PAYMENT_WITHIN * 1000 - 5_000);
-    assert_eq!(request(&mut store, &id).unwrap().state, "pending", "until its time");
+    assert_eq!(
+        request(&mut store, &id).unwrap().state,
+        "pending",
+        "until its time"
+    );
     decide(&mut store, &id, true).unwrap();
     broker::advance(10_000);
     // The approval ran out with the request: the retry is asked anew.
@@ -590,7 +1052,11 @@ fn a_request_and_an_approval_nobody_came_back_for_run_out() {
     assert_ne!(needed(&reply.unwrap_err()), id);
     assert!(!out.iter().any(|e| e.method.starts_with("tx_add")));
     assert_eq!(request(&mut store, &id).unwrap_err(), NO_REQUEST);
-    assert_eq!(rows(&store, "Asked"), 1, "the one that ran out left the table");
+    assert_eq!(
+        rows(&store, "Asked"),
+        1,
+        "the one that ran out left the table"
+    );
 }
 
 #[test]
@@ -598,11 +1064,17 @@ fn an_app_cannot_fill_the_table() {
     let mut store = wallet_of_alice();
     let amounts = ["1", "2", "3", "4", "5", "6", "7", "8"];
     assert_eq!(amounts.len(), api::MAX_WAITING);
-    let ids: std::collections::BTreeSet<String> = amounts.iter().map(|amount| recorded(&mut store, "shop", &buy(amount, "bob"))).collect();
+    let ids: std::collections::BTreeSet<String> = amounts
+        .iter()
+        .map(|amount| recorded(&mut store, "shop", &buy(amount, "bob")))
+        .collect();
     assert_eq!(ids.len(), api::MAX_WAITING);
     let (reply, out) = pays(&mut store, "shop", &buy("9", "bob"));
     let said = reply.unwrap_err();
-    assert!(!said.starts_with("needs-user") && said.contains("8 requests waiting"), "{said}");
+    assert!(
+        !said.starts_with("needs-user") && said.contains("8 requests waiting"),
+        "{said}"
+    );
     assert!(!out.iter().any(|e| e.method == "present"));
     assert_eq!(rows(&store, "Asked"), api::MAX_WAITING);
     // One that waits already is still answered with its own id.
@@ -613,64 +1085,165 @@ fn an_app_cannot_fill_the_table() {
     broker::advance(api::PAYMENT_WITHIN * 1000 + 2_000);
     let again = recorded(&mut store, "shop", &buy("9", "bob"));
     assert!(!ids.contains(&again));
-    assert_eq!(rows(&store, "Asked"), 2, "the shop's new one, and the bank's (which leaves when the bank next asks)");
+    assert_eq!(
+        rows(&store, "Asked"),
+        2,
+        "the shop's new one, and the bank's (which leaves when the bank next asks)"
+    );
 }
 
 #[test]
 fn where_to_return_is_a_path_on_the_askers_own_origin_and_is_given_only_after_the_decision() {
     let mut store = wallet_of_alice();
-    for elsewhere in ["https://evil.example/funds", "//evil.example/funds", "funds", "/a\\b", "javascript:alert(1)", "/a\nb"] {
-        let (reply, out) = pays(&mut store, "shop", &Buy { back: elsewhere, ..buy("1.5", "bob") });
+    for elsewhere in [
+        "https://evil.example/funds",
+        "//evil.example/funds",
+        "funds",
+        "/a\\b",
+        "javascript:alert(1)",
+        "/a\nb",
+    ] {
+        let (reply, out) = pays(
+            &mut store,
+            "shop",
+            &Buy {
+                back: elsewhere,
+                ..buy("1.5", "bob")
+            },
+        );
         let said = reply.unwrap_err();
-        assert!(!said.starts_with("needs-user") && said.contains("a path on shop's own pages"), "{elsewhere}: {said}");
+        assert!(
+            !said.starts_with("needs-user") && said.contains("a path on shop's own pages"),
+            "{elsewhere}: {said}"
+        );
         assert!(!out.iter().any(|e| e.method == "present"));
     }
     assert_eq!(rows(&store, "Asked"), 0);
-    let asked = Buy { back: "/funds?draft=7", ..buy("1.5", "bob") };
+    let asked = Buy {
+        back: "/funds?draft=7",
+        ..buy("1.5", "bob")
+    };
     let id = recorded(&mut store, "shop", &asked);
     assert_eq!(request(&mut store, &id).unwrap().back, None);
     // THE HOST IS TOLD where the person goes back to, from the record:
     // the app that asked, as it was stamped, and the path it gave. The
     // view is given no address and does nothing after the decision.
-    let (reply, out) = asks(&mut store, VIEW, "decide", psio::to_pssz(&(id.clone(), true)));
-    assert_eq!(psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(), api::Back::default());
-    let told: Vec<(String, String, String)> =
-        out.iter().filter(|e| e.method == "dismiss_to").map(|e| psio::from_pssz(&e.body).unwrap()).collect();
-    assert_eq!(told, vec![(id.clone(), "shop".to_string(), "/funds?draft=7".to_string())]);
-    let order: Vec<&str> = out.iter().map(|e| e.method.as_str()).filter(|m| m.starts_with("dismiss")).collect();
-    assert_eq!(order, ["dismiss", "dismiss_to"], "the decision is said first, then where to go");
-    assert_eq!(request(&mut store, &id).unwrap().back.as_deref(), Some("/funds?draft=7"));
+    let (reply, out) = asks(
+        &mut store,
+        VIEW,
+        "decide",
+        psio::to_pssz(&(id.clone(), true)),
+    );
+    assert_eq!(
+        psio::from_pssz::<api::Back>(&reply.unwrap()).unwrap(),
+        api::Back::default()
+    );
+    let told: Vec<(String, String, String)> = out
+        .iter()
+        .filter(|e| e.method == "dismiss_to")
+        .map(|e| psio::from_pssz(&e.body).unwrap())
+        .collect();
+    assert_eq!(
+        told,
+        vec![(id.clone(), "shop".to_string(), "/funds?draft=7".to_string())]
+    );
+    let order: Vec<&str> = out
+        .iter()
+        .map(|e| e.method.as_str())
+        .filter(|m| m.starts_with("dismiss"))
+        .collect();
+    assert_eq!(
+        order,
+        ["dismiss", "dismiss_to"],
+        "the decision is said first, then where to go"
+    );
+    assert_eq!(
+        request(&mut store, &id).unwrap().back.as_deref(),
+        Some("/funds?draft=7")
+    );
     // The retry may come from another page of the asker's: where to
     // return is not part of what is paid.
-    assert_eq!(pays(&mut store, "shop", &Buy { back: "/elsewhere", ..buy("1.5", "bob") }).0, Ok(true));
+    assert_eq!(
+        pays(
+            &mut store,
+            "shop",
+            &Buy {
+                back: "/elsewhere",
+                ..buy("1.5", "bob")
+            }
+        )
+        .0,
+        Ok(true)
+    );
 }
 
 #[test]
-fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_before_the_user_is_asked() {
+fn only_the_users_own_tokens_are_asked_for_and_what_cannot_be_paid_is_refused_before_the_user_is_asked(
+) {
     let mut store = wallet_of_alice();
     let refused = |store: &mut Store, buy: Buy| -> String {
         let (reply, out) = pays(store, "shop", &buy);
-        assert!(!out.iter().any(|e| e.method == "present" || e.method.starts_with("tx_add")));
+        assert!(!out
+            .iter()
+            .any(|e| e.method == "present" || e.method.starts_with("tx_add")));
         let said = reply.unwrap_err();
         assert!(!said.starts_with("needs-user"), "{said}");
         said
     };
     // Somebody else's tokens.
-    refused(&mut store, Buy { from: Address::own("bob"), ..buy("1", "shop") });
-    refused(&mut store, Buy { from: Address::held("alice", "bob", 16), ..buy("1", "shop") });
+    refused(
+        &mut store,
+        Buy {
+            from: Address::own("bob"),
+            ..buy("1", "shop")
+        },
+    );
+    refused(
+        &mut store,
+        Buy {
+            from: Address::held("alice", "bob", 16),
+            ..buy("1", "shop")
+        },
+    );
     // Nothing, not an amount, more places than the token has; no such account; a tag that is none.
     for amount in ["0", "", "x", "1.00001"] {
         refused(&mut store, buy(amount, "bob"));
     }
     refused(&mut store, buy("1", "Not An Account"));
-    refused(&mut store, Buy { to: Address { tag: "zz".into(), ..Address::own("bob") }, ..buy("1", "bob") });
+    refused(
+        &mut store,
+        Buy {
+            to: Address {
+                tag: "zz".into(),
+                ..Address::own("bob")
+            },
+            ..buy("1", "bob")
+        },
+    );
     // To where it comes from.
     refused(&mut store, buy("1", "alice"));
     // Limits that could not be given.
-    refused(&mut store, Buy { standing: Some(Limits { each: "5".into(), total: "2".into(), days: 30 }), ..buy("1", "bob") });
+    refused(
+        &mut store,
+        Buy {
+            standing: Some(Limits {
+                each: "5".into(),
+                total: "2".into(),
+                days: 30,
+            }),
+            ..buy("1", "bob")
+        },
+    );
     assert_eq!(rows(&store, "Asked"), 0);
     // What somebody holds FOR the user is the user's: asked for.
-    recorded(&mut store, "shop", &Buy { from: Address::held("shop", "alice", 16), ..buy("1", "alice") });
+    recorded(
+        &mut store,
+        "shop",
+        &Buy {
+            from: Address::held("shop", "alice", 16),
+            ..buy("1", "alice")
+        },
+    );
 }
 
 /// OUT OF WHAT AN APP HOLDS FOR THE USER: the app that holds it may ask to
@@ -682,43 +1255,94 @@ fn an_app_asks_to_bring_home_only_what_it_holds_for_the_user_and_only_to_the_use
     let mut store = wallet_of_alice();
     let refused = |store: &mut Store, asker: &str, buy: Buy| -> String {
         let (reply, out) = pays(store, asker, &buy);
-        assert!(!out.iter().any(|e| e.method == "present" || e.method.starts_with("tx_add")));
+        assert!(!out
+            .iter()
+            .any(|e| e.method == "present" || e.method.starts_with("tx_add")));
         let said = reply.unwrap_err();
         assert!(!said.starts_with("needs-user"), "{said}");
         said
     };
-    let home = |holder: &str| Buy { from: Address::held(holder, "alice", 16), memo: "home", ..buy("1", "alice") };
+    let home = |holder: &str| Buy {
+        from: Address::held(holder, "alice", 16),
+        memo: "home",
+        ..buy("1", "alice")
+    };
     // ANOTHER APP'S HOLDING: not this app's to ask about.
     assert_eq!(refused(&mut store, "shop", home("bazaar")), "shop may ask to take your tokens out of what it holds for you, not out of what bazaar holds for you");
     // ANOTHER USER'S: not the user's tokens at all (the rule above this one).
-    refused(&mut store, "shop", Buy { from: Address::held("shop", "bob", 16), ..buy("1", "alice") });
+    refused(
+        &mut store,
+        "shop",
+        Buy {
+            from: Address::held("shop", "bob", 16),
+            ..buy("1", "alice")
+        },
+    );
     // A DESTINATION THAT IS NOT THE USER'S BALANCE: somebody else, another holding of the app's, a sub-account.
-    for to in [Address::own("bob"), Address::held("shop", "alice", 17), Address::held("alice", "alice", 16)] {
+    for to in [
+        Address::own("bob"),
+        Address::held("shop", "alice", 17),
+        Address::held("alice", "alice", 16),
+    ] {
         assert_eq!(refused(&mut store, "shop", Buy { to, ..home("shop") }), "out of what shop holds for you, it may ask only to bring your tokens into your own balance");
     }
     // NO STANDING PERMISSION for this direction yet.
-    refused(&mut store, "shop", Buy { standing: Some(Limits { each: "1".into(), total: "5".into(), days: 30 }), ..home("shop") });
+    refused(
+        &mut store,
+        "shop",
+        Buy {
+            standing: Some(Limits {
+                each: "1".into(),
+                total: "5".into(),
+                days: 30,
+            }),
+            ..home("shop")
+        },
+    );
     assert_eq!(rows(&store, "Asked"), 0);
     // ITS OWN HOLDING, HOME: the user is asked; approved, the wallet adds the transfer out of the holding, once.
     let id = recorded(&mut store, "shop", &home("shop"));
     let asked = request(&mut store, &id).unwrap();
     let place = |a: &api::Address| (a.trustee.clone(), a.beneficiary.clone(), a.kind);
-    assert_eq!((asked.asker.as_str(), place(&asked.from), place(&asked.to)), ("shop", ("shop".to_string(), "alice".to_string(), 16), ("alice".to_string(), "alice".to_string(), 0)));
+    assert_eq!(
+        (asked.asker.as_str(), place(&asked.from), place(&asked.to)),
+        (
+            "shop",
+            ("shop".to_string(), "alice".to_string(), 16),
+            ("alice".to_string(), "alice".to_string(), 0)
+        )
+    );
     decide(&mut store, &id, true).unwrap();
     let (reply, out) = pays(&mut store, "shop", &home("shop"));
     assert_eq!(reply, Ok(true));
     assert!(!added(&out, Allowed::Once).is_empty());
     // A sub-account of the user's own (held by the user) is not an app's holding: asked for as before.
-    recorded(&mut store, "shop", &Buy { from: Address::held("alice", "alice", 16), ..buy("1", "shop") });
+    recorded(
+        &mut store,
+        "shop",
+        &Buy {
+            from: Address::held("alice", "alice", 16),
+            ..buy("1", "shop")
+        },
+    );
 }
 
 #[test]
 fn a_name_is_a_tag_as_it_is_written() {
-    assert_eq!(api::tag_of_name("savings").unwrap(), "736176696e6773000000000000000000");
-    assert_eq!(api::name_of_tag("736176696e6773000000000000000000").as_deref(), Some("savings"));
+    assert_eq!(
+        api::tag_of_name("savings").unwrap(),
+        "736176696e6773000000000000000000"
+    );
+    assert_eq!(
+        api::name_of_tag("736176696e6773000000000000000000").as_deref(),
+        Some("savings")
+    );
     // 16 bytes exactly; a letter of two bytes counts as two.
     assert_eq!(api::tag_of_name("sixteen bytes ok").unwrap().len(), 32);
-    assert_eq!(api::name_of_tag(&api::tag_of_name("été 2026").unwrap()).as_deref(), Some("été 2026"));
+    assert_eq!(
+        api::name_of_tag(&api::tag_of_name("été 2026").unwrap()).as_deref(),
+        Some("été 2026")
+    );
     for (name, why) in [
         ("seventeen bytes!!", "17 bytes long"),
         ("ééééééééé", "18 bytes long"),
@@ -732,10 +1356,20 @@ fn a_name_is_a_tag_as_it_is_written() {
         assert!(said.contains(why), "{name:?}: {said}");
     }
     // Compared exactly: no case folding.
-    assert_ne!(api::tag_of_name("Savings").unwrap(), api::tag_of_name("savings").unwrap());
+    assert_ne!(
+        api::tag_of_name("Savings").unwrap(),
+        api::tag_of_name("savings").unwrap()
+    );
     // A tag that is not a name is shown as what it is: a hash, zeros
     // inside, a zero first, not UTF-8.
-    for tag in ["9f86d081884c7d659a2feaa0c55ad015", "73610076696e67730000000000000000", "00736176696e67730000000000000000", "ff000000000000000000000000000000", "", "7361"] {
+    for tag in [
+        "9f86d081884c7d659a2feaa0c55ad015",
+        "73610076696e67730000000000000000",
+        "00736176696e67730000000000000000",
+        "ff000000000000000000000000000000",
+        "",
+        "7361",
+    ] {
         assert_eq!(api::name_of_tag(tag), None, "{tag}");
     }
 }
@@ -744,24 +1378,67 @@ fn a_name_is_a_tag_as_it_is_written() {
 fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_in_words() {
     let mut store = wallet_of_alice();
     let make = |store: &mut Store, name: &str| {
-        broker::request(plugin, VIEW, 700, "create_sub_account", psio::to_pssz(&(1u32, name.to_string(), "5".to_string(), false)));
+        broker::request(
+            plugin,
+            VIEW,
+            700,
+            "create_sub_account",
+            psio::to_pssz(&(1u32, name.to_string(), "5".to_string(), false)),
+        );
         host_serves(store)
     };
     let out = make(&mut store, "a name that is too long");
-    let reply = out.iter().find(|e| e.in_reply_to == Some(700)).expect("refused at once");
+    let reply = out
+        .iter()
+        .find(|e| e.in_reply_to == Some(700))
+        .expect("refused at once");
     let said = psio::from_pssz::<String>(&reply.body).unwrap();
-    assert!(said.contains("a sub-account's name") && said.contains("23 bytes long") && said.contains("16 bytes at most"), "{said}");
+    assert!(
+        said.contains("a sub-account's name")
+            && said.contains("23 bytes long")
+            && said.contains("16 bytes at most"),
+        "{said}"
+    );
     assert!(!out.iter().any(|e| e.method == "submit"), "nothing is sent");
 
     let out = make(&mut store, "savings");
-    let submit = out.iter().find(|e| e.method == "submit").expect("one transaction");
-    let actions = psio::from_pssz::<args::submit>(&submit.body).unwrap().actions;
-    assert_eq!(actions.iter().map(|a| a.method.as_str()).collect::<Vec<_>>(), ["setoffer", "transfer"]);
+    let submit = out
+        .iter()
+        .find(|e| e.method == "submit")
+        .expect("one transaction");
+    let actions = psio::from_pssz::<args::submit>(&submit.body)
+        .unwrap()
+        .actions;
+    assert_eq!(
+        actions
+            .iter()
+            .map(|a| a.method.as_str())
+            .collect::<Vec<_>>(),
+        ["setoffer", "transfer"]
+    );
     use psibase::ServiceWrapper;
     let alice = account("alice");
-    let to = tokens::Address { trustee: alice, beneficiary: alice, kind: api::sub_account::PASSING, tag: "736176696e6773000000000000000000".to_string() };
-    let expected = tokens::Wrapper::pack().transfer(1, tokens::Address::own(alice), to, psibase::services::token_types::Quantity::new(50000), psibase::Memo::try_from(String::new()).unwrap(), vec![], 0, 0);
-    assert_eq!(actions[1].data, expected.rawData.to_vec(), "the escrow's tag is the name's own bytes, zero padded: no hash");
+    let to = tokens::Address {
+        trustee: alice,
+        beneficiary: alice,
+        kind: api::sub_account::PASSING,
+        tag: "736176696e6773000000000000000000".to_string(),
+    };
+    let expected = tokens::Wrapper::pack().transfer(
+        1,
+        tokens::Address::own(alice),
+        to,
+        psibase::services::token_types::Quantity::new(50000),
+        psibase::Memo::try_from(String::new()).unwrap(),
+        vec![],
+        0,
+        0,
+    );
+    assert_eq!(
+        actions[1].data,
+        expected.rawData.to_vec(),
+        "the escrow's tag is the name's own bytes, zero padded: no hash"
+    );
 }
 
 /// (The reviewer's check.) After a decision every record says what the
@@ -769,22 +1446,63 @@ fn a_sub_account_is_made_under_its_name_as_the_tag_and_a_longer_name_is_refused_
 /// ones, and no limits at all where no permission was given.
 #[test]
 fn once_decided_a_request_says_the_limits_the_user_set_and_never_the_asked_ones() {
-    let asked = Buy { standing: Some(Limits { each: "2".into(), total: "5".into(), days: 30 }), ..buy("1.5", "bob") };
+    let asked = Buy {
+        standing: Some(Limits {
+            each: "2".into(),
+            total: "5".into(),
+            days: 30,
+        }),
+        ..buy("1.5", "bob")
+    };
     // Approved with other limits: more a payment, less in all, fewer days.
     let mut store = wallet_of_alice();
     let id = recorded(&mut store, "shop", &asked);
-    assert_eq!(request(&mut store, &id).unwrap().standing, asked.standing, "while it waits: the proposal");
+    assert_eq!(
+        request(&mut store, &id).unwrap().standing,
+        asked.standing,
+        "while it waits: the proposal"
+    );
     decide_standing(&mut store, &id, "3", "4", 10).0.unwrap();
-    let set = Some(Limits { each: "3.0000".into(), total: "4.0000".into(), days: 10 });
+    let set = Some(Limits {
+        each: "3.0000".into(),
+        total: "4.0000".into(),
+        days: 10,
+    });
     assert_eq!(request(&mut store, &id).unwrap().standing, set);
-    let list: Connection<api::StandingPermission> =
-        psio::from_pssz(&asks(&mut store, VIEW, "payment_permissions", psio::to_pssz(&(Page::first(10),))).0.unwrap()).unwrap();
-    let listed: Vec<_> = list.edges.iter().map(|e| Some(Limits { each: e.node.each.clone(), total: e.node.total.clone(), days: e.node.days })).collect();
-    assert_eq!(listed, vec![set], "the Permissions list and the request say the same");
+    let list: Connection<api::StandingPermission> = psio::from_pssz(
+        &asks(
+            &mut store,
+            VIEW,
+            "payment_permissions",
+            psio::to_pssz(&(Page::first(10),)),
+        )
+        .0
+        .unwrap(),
+    )
+    .unwrap();
+    let listed: Vec<_> = list
+        .edges
+        .iter()
+        .map(|e| {
+            Some(Limits {
+                each: e.node.each.clone(),
+                total: e.node.total.clone(),
+                days: e.node.days,
+            })
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        vec![set],
+        "the Permissions list and the request say the same"
+    );
     // The asker's retry is still matched against what it ASKED.
     assert_eq!(pays(&mut store, "shop", &asked).0, Ok(true));
     // Approved once: no permission was given, and none is shown as given.
-    let other = Buy { standing: asked.standing.clone(), ..buy("1.5", "carol") };
+    let other = Buy {
+        standing: asked.standing.clone(),
+        ..buy("1.5", "carol")
+    };
     let id = recorded(&mut store, "shop", &other);
     decide(&mut store, &id, true).unwrap();
     let once = request(&mut store, &id).unwrap();
@@ -795,5 +1513,8 @@ fn once_decided_a_request_says_the_limits_the_user_set_and_never_the_asked_ones(
     let id = recorded(&mut store, "shop", &other);
     decide(&mut store, &id, false).unwrap();
     let declined = request(&mut store, &id).unwrap();
-    assert_eq!((declined.state.as_str(), declined.standing), ("declined", None));
+    assert_eq!(
+        (declined.state.as_str(), declined.standing),
+        ("declined", None)
+    );
 }

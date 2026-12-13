@@ -10,6 +10,7 @@ import { sha256 } from "@noble/hashes/sha256";
 
 // (This one module of the shared library, from its source: it imports nothing, and the sign-in pages take nothing else with it.)
 import { fetchHead, isSequenceRefusal, raiseSequence, sequencedTapos, signedElsewhereText } from "../../../../CommonApi/common/packages/common-lib/src/tapos";
+import { requestFailed } from "./failed";
 import { bytesToHex, hexToBytes } from "./key-format";
 import type { AccountKeys } from "./passkey";
 import { requireInBlock } from "./push-reply";
@@ -40,7 +41,7 @@ const postForBytes = async (
         body: JSON.stringify(json),
     });
     if (!res.ok) {
-        throw new Error((await res.text()) || "The network refused the request.");
+        throw new Error(requestFailed(res.status, await res.text().catch(() => "")));
     }
     return new Uint8Array(await res.arrayBuffer());
 };

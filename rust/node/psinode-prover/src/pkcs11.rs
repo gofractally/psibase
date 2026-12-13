@@ -114,7 +114,11 @@ impl Pkcs11Library {
     /// Whether the token in `slot` is initialized. The node lists only
     /// those (`get_pkcs11_tokens`).
     pub fn token_initialized(&self, slot: Slot) -> Result<bool, Error> {
-        Ok(self.ctx.get_token_info(slot).map_err(ck)?.token_initialized())
+        Ok(self
+            .ctx
+            .get_token_info(slot)
+            .map_err(ck)?
+            .token_initialized())
     }
 
     /// The slot of the one token that `uri` names (C++ `getPKCS11Slot`,
@@ -196,7 +200,12 @@ impl Pkcs11Session {
 
     /// Whether the user is logged in (C++: state `rw_user_functions`)
     pub fn unlocked(&self) -> Result<bool, Error> {
-        let info = self.session.lock().unwrap().get_session_info().map_err(ck)?;
+        let info = self
+            .session
+            .lock()
+            .unwrap()
+            .get_session_info()
+            .map_err(ck)?;
         Ok(info.session_state() == SessionState::RwUser)
     }
 
@@ -250,7 +259,9 @@ fn get_public_key(session: &Session, private_key: ObjectHandle) -> Result<Vec<u8
         }
     }
     let (Some(params), Some(point)) = (params, point) else {
-        return Err(Error::Pkcs11("The key has no public key on the token".into()));
+        return Err(Error::Pkcs11(
+            "The key has no public key on the token".into(),
+        ));
     };
     let key_type = if params == PARAMS_SECP256K1 {
         KeyType::Secp256k1
@@ -482,7 +493,9 @@ impl Prover for PKCS11Prover {
         }
         let guard = self.session.session.lock().unwrap();
         let mut signature = match self.mechanism {
-            SignMechanism::EcdsaSha256 => guard.sign(&Mechanism::EcdsaSha256, self.private_key, data),
+            SignMechanism::EcdsaSha256 => {
+                guard.sign(&Mechanism::EcdsaSha256, self.private_key, data)
+            }
             SignMechanism::Ecdsa => {
                 guard.sign(&Mechanism::Ecdsa, self.private_key, &Sha256::digest(data))
             }

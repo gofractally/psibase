@@ -77,7 +77,9 @@ impl BillingConfig {
         if let Some(read) = READ.with_borrow(|read| read.clone()) {
             return read;
         }
-        let config = crate::db::read::<BillingConfigTable, _>().get_index_pk().get(&());
+        let config = crate::db::read::<BillingConfigTable, _>()
+            .get_index_pk()
+            .get(&());
         READ.with_borrow_mut(|read| *read = Some(config.clone()));
         config
     }

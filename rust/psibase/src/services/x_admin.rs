@@ -3,7 +3,6 @@
 mod service {
     use crate::{AccountNumber, HttpReply, HttpRequest, IPAddress};
 
-
     /// Returns true if the account or the remote end of socket is a node admin
     #[action]
     fn isAdmin(
@@ -34,7 +33,9 @@ mod service {
         unimplemented!()
     }
 
-    #[derive(Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+    )]
     pub struct AdminOptionsRow {
         p2p: bool,
         hosts: Vec<String>,

@@ -30,7 +30,10 @@ fn people(chain: &Chain) -> Result<(AccountNumber, AccountNumber), psibase::Erro
 
 /// The rows of `owner`, read straight from the table.
 fn rows(owner: AccountNumber) -> Vec<Item> {
-    ItemTable::with_service(APP).get_index_pk().range((owner, 0)..=(owner, u32::MAX)).collect()
+    ItemTable::with_service(APP)
+        .get_index_pk()
+        .range((owner, 0)..=(owner, u32::MAX))
+        .collect()
 }
 
 /// A query sent to the app's host as `user` (as nobody, for `None`): the
@@ -38,8 +41,11 @@ fn rows(owner: AccountNumber) -> Vec<Item> {
 fn ask(chain: &Chain, user: Option<AccountNumber>, owner: &str) -> serde_json::Value {
     // `login` gives what a browser has after signing in: a session for
     // `user` at the app's host.
-    let session = user.map(|user| chain.login(user, APP).unwrap()).unwrap_or_default();
-    let query = format!(r#"query {{ items(owner: "{owner}") {{ edges {{ node {{ id text done }} }} }} }}"#);
+    let session = user
+        .map(|user| chain.login(user, APP).unwrap())
+        .unwrap_or_default();
+    let query =
+        format!(r#"query {{ items(owner: "{owner}") {{ edges {{ node {{ id text done }} }} }} }}"#);
     chain.graphql_auth(APP, &query, &session).unwrap()
 }
 
@@ -52,13 +58,19 @@ fn listed(reply: &serde_json::Value) -> Vec<String> {
         .iter()
         .map(|edge| {
             let node = &edge["node"];
-            format!("{}{}", if node["done"] == true { "[x] " } else { "[ ] " }, node["text"].as_str().unwrap())
+            format!(
+                "{}{}",
+                if node["done"] == true { "[x] " } else { "[ ] " },
+                node["text"].as_str().unwrap()
+            )
         })
         .collect()
 }
 
 #[psibase::test_case(packages("Todo"))]
-fn an_owner_adds_finishes_and_removes_their_own_items(chain: psibase::Chain) -> Result<(), psibase::Error> {
+fn an_owner_adds_finishes_and_removes_their_own_items(
+    chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
     let (alice, _) = people(&chain)?;
     let as_alice = Wrapper::push_from(&chain, alice);
 
@@ -69,8 +81,18 @@ fn an_owner_adds_finishes_and_removes_their_own_items(chain: psibase::Chain) -> 
     assert_eq!(
         rows(alice),
         vec![
-            Item { owner: alice, id: 1, text: "Buy milk".to_string(), done: true },
-            Item { owner: alice, id: 2, text: "Call mum".to_string(), done: false },
+            Item {
+                owner: alice,
+                id: 1,
+                text: "Buy milk".to_string(),
+                done: true
+            },
+            Item {
+                owner: alice,
+                id: 2,
+                text: "Call mum".to_string(),
+                done: false
+            },
         ]
     );
 
@@ -89,7 +111,15 @@ fn removing_an_item_deletes_its_row(chain: psibase::Chain) -> Result<(), psibase
     as_alice.remove(1).get()?;
 
     // The row is gone, not marked: the table holds one row now.
-    assert_eq!(rows(alice), vec![Item { owner: alice, id: 2, text: "Call mum".to_string(), done: false }]);
+    assert_eq!(
+        rows(alice),
+        vec![Item {
+            owner: alice,
+            id: 2,
+            text: "Call mum".to_string(),
+            done: false
+        }]
+    );
     // What is gone cannot be finished or removed again.
     assert!(error(&as_alice.done(1).trace).contains("no such item"));
     assert!(error(&as_alice.remove(1).trace).contains("no such item"));
@@ -106,14 +136,24 @@ fn removing_an_item_deletes_its_row(chain: psibase::Chain) -> Result<(), psibase
 #[psibase::test_case(packages("Todo"))]
 fn nobody_else_can_touch_my_item(chain: psibase::Chain) -> Result<(), psibase::Error> {
     let (alice, bob) = people(&chain)?;
-    Wrapper::push_from(&chain, alice).add("Buy milk".to_string()).get()?;
+    Wrapper::push_from(&chain, alice)
+        .add("Buy milk".to_string())
+        .get()?;
 
     // Bob names the number of Alice's item. He is told what he would be
     // told about a number nobody has, and Alice's item is as it was.
     let as_bob = Wrapper::push_from(&chain, bob);
     assert!(error(&as_bob.done(1).trace).contains("no such item"));
     assert!(error(&as_bob.remove(1).trace).contains("no such item"));
-    assert_eq!(rows(alice), vec![Item { owner: alice, id: 1, text: "Buy milk".to_string(), done: false }]);
+    assert_eq!(
+        rows(alice),
+        vec![Item {
+            owner: alice,
+            id: 1,
+            text: "Buy milk".to_string(),
+            done: false
+        }]
+    );
 
     // Bob's own list is his own: his first item is his number 1.
     assert_eq!(as_bob.add("Feed the cat".to_string()).get()?, 1);
@@ -141,11 +181,16 @@ fn the_query_gives_a_list_to_its_owner_only(chain: psibase::Chain) -> Result<(),
     as_alice.add("Buy milk".to_string()).get()?;
     as_alice.add("Call mum".to_string()).get()?;
     as_alice.done(2).get()?;
-    Wrapper::push_from(&chain, bob).add("Feed the cat".to_string()).get()?;
+    Wrapper::push_from(&chain, bob)
+        .add("Feed the cat".to_string())
+        .get()?;
     chain.finish_block();
 
     // Each owner reads their own list.
-    assert_eq!(listed(&ask(&chain, Some(alice), "alice")), ["[ ] Buy milk", "[x] Call mum"]);
+    assert_eq!(
+        listed(&ask(&chain, Some(alice), "alice")),
+        ["[ ] Buy milk", "[x] Call mum"]
+    );
     assert_eq!(listed(&ask(&chain, Some(bob), "bob")), ["[ ] Feed the cat"]);
 
     // Bob, signed in, asks for Alice's list: refused, and nothing of it is
@@ -154,7 +199,10 @@ fn the_query_gives_a_list_to_its_owner_only(chain: psibase::Chain) -> Result<(),
         let reply = ask(&chain, asker, "alice");
         let text = reply.to_string();
         assert!(text.contains("this list is private"), "{who}: {text}");
-        assert!(!text.contains("Buy milk") && !text.contains("Call mum"), "{who}: {text}");
+        assert!(
+            !text.contains("Buy milk") && !text.contains("Call mum"),
+            "{who}: {text}"
+        );
     }
 
     // A removed item is no longer listed.

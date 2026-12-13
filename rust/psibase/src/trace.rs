@@ -10,7 +10,8 @@ use async_trait::async_trait;
 
 use futures::future::{FutureExt, LocalBoxFuture, Shared};
 use serde::{
-    ser::{SerializeSeq, SerializeStruct}, Serialize, Serializer,
+    ser::{SerializeSeq, SerializeStruct},
+    Serialize, Serializer,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +19,9 @@ use std::io::Write;
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionTrace {
     pub action: Action,
@@ -31,9 +34,7 @@ pub struct ActionTrace {
 impl ActionTrace {
     /// The error as text; bytes that are not UTF-8 are replaced.
     pub fn error_text(&self) -> Option<String> {
-        self.error
-            .as_ref()
-            .map(|e| e.to_string())
+        self.error.as_ref().map(|e| e.to_string())
     }
 }
 
@@ -58,23 +59,36 @@ pub struct ConsoleTrace {
     pub console: psio::pssz::RawString,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 pub enum InnerTraceEnum {
     ConsoleTrace(ConsoleTrace),
     ActionTrace(ActionTrace),
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct InnerTrace {
     pub inner: InnerTraceEnum,
 }
 
-#[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct TransactionTrace {
     pub action_traces: Vec<ActionTrace>,
+    /// What the transaction failed with: for a service's abort the bytes
+    /// the top-level action's service gave, as they are; for the node's
+    /// own failure the node's text.
     pub error: Option<psio::pssz::RawString>,
+    /// Who failed it (host-api.md, section 4, "what a pusher is handed"):
+    /// 0 a service's abort, otherwise the node's cause code (`causes` of
+    /// host-api.json); none when there is no error.
+    pub cause: Option<u8>,
 }
 
 /// How the note of a trace that is not all there ends: here, and in the
@@ -95,13 +109,14 @@ impl TransactionTrace {
                 inner_traces: vec![InnerTrace {
                     inner: InnerTraceEnum::ConsoleTrace(ConsoleTrace {
                         console: format!("The trace of this transaction {why}: {CUT_TRACE_END}")
-                        .into(),
+                            .into(),
                     }),
                 }],
                 total_time: psio::time::Duration::from_ticks(0),
                 error: None,
             }],
             error: self.error.clone(),
+            cause: self.cause,
         }
     }
 
@@ -109,9 +124,9 @@ impl TransactionTrace {
     pub fn is_cut(&self) -> bool {
         match self.action_traces.as_slice() {
             [only] => match only.inner_traces.as_slice() {
-                [InnerTrace { inner: InnerTraceEnum::ConsoleTrace(c) }] => {
-                    c.console.ends_with(CUT_TRACE_END.as_bytes())
-                }
+                [InnerTrace {
+                    inner: InnerTraceEnum::ConsoleTrace(c),
+                }] => c.console.ends_with(CUT_TRACE_END.as_bytes()),
                 _ => false,
             },
             _ => false,
@@ -130,9 +145,7 @@ impl TransactionTrace {
     /// The error as text. It is whatever the failing service passed to
     /// abort: bytes that are not UTF-8 are replaced.
     pub fn error_text(&self) -> Option<String> {
-        self.error
-            .as_ref()
-            .map(|e| e.to_string())
+        self.error.as_ref().map(|e| e.to_string())
     }
 
     #[track_caller]
@@ -225,7 +238,11 @@ pub fn pack_with_trace<T: psio::pssz::PsszPack<psio::pssz::Pssz>>(
     }
     // The error itself has no encoding: only that there was one is left.
     if cut.error.is_some() {
-        cut.error = Some("The transaction failed; its error cannot be encoded".to_string().into());
+        cut.error = Some(
+            "The transaction failed; its error cannot be encoded"
+                .to_string()
+                .into(),
+        );
     }
     psio::try_to_pssz(&make(cut)).unwrap_or_default()
 }
@@ -252,9 +269,7 @@ impl fmt::Display for TraceConsole<'_> {
 fn write_action_console(atrace: &ActionTrace, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     for inner in &atrace.inner_traces {
         match &inner.inner {
-            InnerTraceEnum::ConsoleTrace(c) => {
-                write!(f, "{}", c.console.to_string_lossy())?
-            }
+            InnerTraceEnum::ConsoleTrace(c) => write!(f, "{}", c.console.to_string_lossy())?,
             InnerTraceEnum::ActionTrace(a) => write_action_console(a, f)?,
         }
     }
@@ -396,12 +411,19 @@ fn storage_settled_in(atrace: &ActionTrace) -> Option<StorageSettled> {
             user.writeOnlyAdded += part.writeOnlyAdded;
             user.writeOnlyRemoved += part.writeOnlyRemoved;
         }
-        return Some(StorageSettled { user, actions: args.storage, system: args.system });
+        return Some(StorageSettled {
+            user,
+            actions: args.storage,
+            system: args.system,
+        });
     }
-    atrace.inner_traces.iter().find_map(|inner| match &inner.inner {
-        InnerTraceEnum::ActionTrace(c) => storage_settled_in(c),
-        _ => None,
-    })
+    atrace
+        .inner_traces
+        .iter()
+        .find_map(|inner| match &inner.inner {
+            InnerTraceEnum::ActionTrace(c) => storage_settled_in(c),
+            _ => None,
+        })
 }
 
 impl TransactionTrace {
@@ -584,7 +606,8 @@ impl<'a, F: SchemaFetcher + 'a> ActionFormatter<'a, F> {
                             .fetch_schema(service)
                             .await
                             .map_err(|e| Rc::new(Cell::new(e)))?;
-                        Arc::make_mut(&mut *storage.schemas.borrow_mut()).insert(service, Arc::new(schema));
+                        Arc::make_mut(&mut *storage.schemas.borrow_mut())
+                            .insert(service, Arc::new(schema));
                         Ok(())
                     });
                     fut.shared()
@@ -700,7 +723,6 @@ impl<'a, F: SchemaFetcher + 'a> ActionFormatter<'a, F> {
             trace: ttrace,
         }
     }
-
 }
 
 fn format_truncated_list<

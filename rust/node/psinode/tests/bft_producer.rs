@@ -21,8 +21,8 @@ mod common;
 
 use common::open;
 use psibase::{
-    AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, Checksum256, Claim, Consensus, ConsensusData,
-    Producer, SignedBlock, StatusRow,
+    AccountNumber, BftConsensus, Block, BlockHeader, BlockInfo, Checksum256, Claim, Consensus,
+    ConsensusData, Producer, SignedBlock, StatusRow,
 };
 use psinode::node::Node;
 use psinode_native::db::Database;
@@ -73,7 +73,11 @@ impl Script {
         self.node.recv(PEER, message).unwrap();
         // A peer that was disconnected for an error would hide a mistake of
         // the script.
-        assert_eq!(self.node.stats.peers_disconnected_for_error, 0, "{:?}", self.node.stats.last_peer_error);
+        assert_eq!(
+            self.node.stats.peers_disconnected_for_error, 0,
+            "{:?}",
+            self.node.stats.last_peer_error
+        );
         self.node.actions.clear();
     }
 
@@ -84,7 +88,12 @@ impl Script {
         id_of(block)
     }
 
-    fn view_change(&mut self, producer: &str, term: u32, prepared: Option<(&Checksum256, u32, &[&str])>) {
+    fn view_change(
+        &mut self,
+        producer: &str,
+        term: u32,
+        prepared: Option<(&Checksum256, u32, &[&str])>,
+    ) {
         let (best_prepared, best_prepared_term, prepares) = match prepared {
             Some((id, term, who)) => {
                 let mut prepares: Vec<ProducerConfirm> = who
@@ -115,7 +124,13 @@ impl Script {
     /// in `best_prepared_term`, whatever the two are. (The producers of
     /// this chain have no key, so the empty proof is the producer's valid
     /// signature: the message is signed by `producer` as any other here.)
-    fn bare_view_change(&mut self, producer: &str, term: u32, best_prepared: Checksum256, best_prepared_term: u32) {
+    fn bare_view_change(
+        &mut self,
+        producer: &str,
+        term: u32,
+        best_prepared: Checksum256,
+        best_prepared_term: u32,
+    ) {
         let msg = ViewChangeMessage {
             term,
             producer: account(producer),
@@ -179,13 +194,19 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
     let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
     let executor: psinode_native::fork_db::TestExecutor = if block_log {
         Box::new(move |prev, block| {
-            let db = Database::new(shared.clone(), prev.revision.clone().expect("the block before was executed"));
+            let db = Database::new(
+                shared.clone(),
+                prev.revision
+                    .clone()
+                    .expect("the block before was executed"),
+            );
             let session = db.start_write(shared.create_writer())?;
             db.put_block(&block.block)?;
             // (The store tells the states of dead forks from the others by
             // the block each builds on, which it reads here.)
             let before = db.kv_get::<StatusRow, _>(StatusRow::DB, &psibase::status_key())?;
             let status = StatusRow {
+                debug: None,
                 // (the id of the chain's first block, as `ForkDb::chain_id`
                 // has it for a chain that is not executed)
                 chainId: before.map_or_else(|| id_of(block), |row| row.chainId),
@@ -197,14 +218,20 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
             Ok(session.write_revision(&id_of(block))?)
         })
     } else {
-        Box::new(|prev, _block| Ok(prev.revision.clone().expect("the block before was executed")))
+        Box::new(|prev, _block| {
+            Ok(prev
+                .revision
+                .clone()
+                .expect("the block before was executed"))
+        })
     };
     let chain = ForkDb::new_for_test(system_context, executor).unwrap();
     // (Started as producer `b` with the operator's word that it has signed
     // nothing: the directory and the chain are new. Without it a producer
     // that learns its chain from a peer and has no consensus record waits,
     // `consensus_record.rs`.)
-    let mut node = Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
+    let mut node =
+        Node::new_as(chain, account("b"), |node| node.cft.record.skip_wait = true).unwrap();
     node.connect_peer(PEER, true).unwrap();
     let mut script = Script { _dir: dir, node };
 
@@ -229,7 +256,10 @@ fn script_with(block_log: bool) -> (Script, Checksum256) {
     });
     let root = script.block(&genesis);
     assert_eq!(*script.node.chain.get_head_state().block_id(), root);
-    assert_eq!(script.node.state, psinode::blocknet::ProducerState::Follower);
+    assert_eq!(
+        script.node.state,
+        psinode::blocknet::ProducerState::Follower
+    );
 
     // a, c and d say they are in term 2; more than a third: the node follows.
     for producer in ["a", "c", "d"] {
@@ -361,7 +391,10 @@ fn a_later_term_takes_the_producer_to_the_other_fork() {
 ///
 /// `E` is at height `3 + committed`: the first `committed` blocks above the
 /// root are made irreversible first.
-fn signs_for_a_sibling_of_its_committed_block(committed: u32, forged: impl Fn(&Script, &Checksum256) -> (Checksum256, u32)) -> (bool, bool) {
+fn signs_for_a_sibling_of_its_committed_block(
+    committed: u32,
+    forged: impl Fn(&Script, &Checksum256) -> (Checksum256, u32),
+) -> (bool, bool) {
     let (mut script, root) = script_with(committed != 0);
     // Blocks of term 2 that every producer commits: irreversible.
     let mut parent = root;
@@ -409,7 +442,10 @@ fn signs_for_a_sibling_of_its_committed_block(committed: u32, forged: impl Fn(&S
     for producer in ["a", "c", "d"] {
         script.prepare(producer, &id_b);
     }
-    let result = (prepared || script.prepared_by_me(&id_b), script.committed_by_me(&id_b));
+    let result = (
+        prepared || script.prepared_by_me(&id_b),
+        script.committed_by_me(&id_b),
+    );
     // What the node signed for E stands whatever it did for B.
     assert!(script.committed_by_me(&id_e));
     if result == (false, false) {
@@ -424,7 +460,8 @@ fn signs_for_a_sibling_of_its_committed_block(committed: u32, forged: impl Fn(&S
 /// highest term there is.
 #[test]
 fn a_leader_that_names_no_block_in_a_term_does_not_take_the_producer_off_its_committed_block() {
-    let (prepared, committed) = signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), u32::MAX));
+    let (prepared, committed) =
+        signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), u32::MAX));
     assert!(
         !prepared && !committed,
         "the node committed E in term 2 and then, for E's sibling B in term 3: signed a prepare: {prepared}, signed a commit: {committed}"
@@ -434,11 +471,15 @@ fn a_leader_that_names_no_block_in_a_term_does_not_take_the_producer_off_its_com
 /// The other branch: the leader names an irreversible block the node holds
 /// no state for, and a term.
 #[test]
-fn a_leader_that_names_a_pruned_block_in_a_term_does_not_take_the_producer_off_its_committed_block() {
+fn a_leader_that_names_a_pruned_block_in_a_term_does_not_take_the_producer_off_its_committed_block()
+{
     let (prepared, committed) = signs_for_a_sibling_of_its_committed_block(1, |script, root| {
         // The root (block 2) is behind the irreversible block 3: the node
         // knows its id and has dropped its state.
-        assert!(script.node.chain.get_state(root).is_none(), "the state of the root is still held");
+        assert!(
+            script.node.chain.get_state(root).is_none(),
+            "the state of the root is still held"
+        );
         assert_eq!(script.node.chain.get_block_id(2).unwrap(), *root);
         (*root, u32::MAX)
     });
@@ -455,32 +496,62 @@ fn a_leader_that_names_a_pruned_block_in_a_term_does_not_take_the_producer_off_i
 fn only_a_term_at_or_below_the_irreversible_blocks_goes_unproven() {
     // No block. (The irreversible block is the root, of term 0: every term
     // but 0 is refused.)
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 3)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 3)),
+        (false, false)
+    );
     // An irreversible block without state, and a term above the last
     // irreversible block's. (The root is of term 0; blocks 3 and 4 are of
     // term 2.)
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 3)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 3)),
+        (false, false)
+    );
     let block_3 = |script: &Script, _: &Checksum256| {
         let id = script.node.chain.get_block_id(3).unwrap();
-        assert!(script.node.chain.get_state(&id).is_none(), "the state of block 3 is still held");
+        assert!(
+            script.node.chain.get_state(&id).is_none(),
+            "the state of block 3 is still held"
+        );
         id
     };
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 3)), (false, false));
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), u32::MAX)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 3)),
+        (false, false)
+    );
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), u32::MAX)),
+        (false, false)
+    );
 
     // What is let through is what an honest producer sends, and it is
     // below the honest producers' view changes, which name E: they are not
     // counted, and the view is not ready.
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 0)), (false, false));
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 0)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(0, |_, _| (Checksum256::default(), 0)),
+        (false, false)
+    );
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(1, |_, root| (*root, 0)),
+        (false, false)
+    );
     // (The irreversible block's term, 2, is E's term too: E is above the
     // pair by its id, which begins with the block number.)
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 2)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 2)),
+        (false, false)
+    );
     // A term that is not the named block's, below the limit: let through,
     // and as harmless.
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 1)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(2, |s, r| (block_3(s, r), 1)),
+        (false, false)
+    );
     // No block and the irreversible block's term.
-    assert_eq!(signs_for_a_sibling_of_its_committed_block(2, |_, _| (Checksum256::default(), 2)), (false, false));
+    assert_eq!(
+        signs_for_a_sibling_of_its_committed_block(2, |_, _| (Checksum256::default(), 2)),
+        (false, false)
+    );
 }
 
 /// What honest producers send is as good as before: a leader that has seen
@@ -520,7 +591,11 @@ fn irreversible_chain(script: &mut Script, root: Checksum256, last: u32) -> Vec<
     ids.push(top);
     for (i, id) in ids.iter().enumerate() {
         let num = 2 + i as u32;
-        assert_eq!(script.node.chain.get_state(id).is_none(), num < last, "block {num}");
+        assert_eq!(
+            script.node.chain.get_state(id).is_none(),
+            num < last,
+            "block {num}"
+        );
         assert_eq!(script.node.chain.get_block_id(num).unwrap(), *id);
     }
     ids
@@ -617,8 +692,17 @@ fn offer_proof(who: &[&str]) -> (bool, u32) {
     // A block whose proof does not hold is taken without it
     // (gofractally/psibase#2504): the copy the node holds has no data.
     // (Until that rule the block was refused and its peer dropped.)
-    let held = script.node.chain.get(&id2).unwrap().map(|stored| stored.block.auxConsensusData.is_some());
-    assert_eq!(held, Some(script.node.chain.commit_index() == 3), "the data the node holds with the block");
+    let held = script
+        .node
+        .chain
+        .get(&id2)
+        .unwrap()
+        .map(|stored| stored.block.auxConsensusData.is_some());
+    assert_eq!(
+        held,
+        Some(script.node.chain.commit_index() == 3),
+        "the data the node holds with the block"
+    );
     (taken, script.node.chain.commit_index())
 }
 
@@ -660,7 +744,12 @@ fn a_block_in_memory_is_sent_with_the_consensus_data_it_has() {
     let id2 = script.block(&b2);
     assert_eq!(script.node.chain.commit_index(), 3);
     assert_eq!(*script.node.chain.get_head_state().block_id(), id2);
-    let (_row, _signature, aux) = script.node.chain.get_stored(&id2).unwrap().expect("block 4 is in the block log");
+    let (_row, _signature, aux) = script
+        .node
+        .chain
+        .get_stored(&id2)
+        .unwrap()
+        .expect("block 4 is in the block log");
     assert!(aux.is_some());
     assert_eq!(aux, b2.auxConsensusData);
 }

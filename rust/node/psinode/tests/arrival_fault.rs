@@ -24,7 +24,10 @@ fn replay(faults: &[(&str, u64)]) -> Option<(tempfile::TempDir, Harness, Vec<Che
     let corpus = match std::env::var_os("PSINODE_DIFFTEST_CORPUS") {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
         _ => {
-            assert!(std::env::var_os("PSINODE_REQUIRE").is_none(), "PSINODE_DIFFTEST_CORPUS is not set");
+            assert!(
+                std::env::var_os("PSINODE_REQUIRE").is_none(),
+                "PSINODE_DIFFTEST_CORPUS is not set"
+            );
             eprintln!("SKIPPED: PSINODE_DIFFTEST_CORPUS is not set");
             return None;
         }
@@ -43,10 +46,18 @@ fn replay(faults: &[(&str, u64)]) -> Option<(tempfile::TempDir, Harness, Vec<Che
     }
     // (The clock stands still but where this moves it: a block the node
     // could not take is tried again when its wait has passed.)
-    let _clock = psinode::clock::mock::install(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap(), 1);
+    let _clock = psinode::clock::mock::install(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap(),
+        1,
+    );
     let mut heads = Vec::new();
     let mut untaken = false;
-    for record in records.iter().filter(|r| r.is_frame() && r.dir == Dir::ToClient) {
+    for record in records
+        .iter()
+        .filter(|r| r.is_frame() && r.dir == Dir::ToClient)
+    {
         if harness.node.chain.untaken().is_some() {
             untaken = true;
             psinode::clock::mock::advance(std::time::Duration::from_secs(2));
@@ -65,7 +76,9 @@ fn replay(faults: &[(&str, u64)]) -> Option<(tempfile::TempDir, Harness, Vec<Che
 #[test]
 fn a_failure_of_the_nodes_own_under_the_signature_check_of_a_block_that_arrives() {
     record_log();
-    let Some((_dir, clean, heads, _)) = replay(&[]) else { return };
+    let Some((_dir, clean, heads, _)) = replay(&[]) else {
+        return;
+    };
     assert!(clean.disconnected.is_empty());
     assert_eq!(clean.node.chain.signature_checks_put_off, 0);
 
@@ -74,8 +87,13 @@ fn a_failure_of_the_nodes_own_under_the_signature_check_of_a_block_that_arrives(
     // before the block is executed, the peer stays, and the node ends
     // where it ends without the failure.
     for kind in ["engine", "timeout", "deferred"] {
-        let (_dir, node, with_fault, _) = replay(&[(&format!("signature-arrival!{kind}"), 5)]).unwrap();
-        assert!(node.disconnected.is_empty(), "{kind}: the peer was dropped: {:?}", node.node.stats.last_peer_error);
+        let (_dir, node, with_fault, _) =
+            replay(&[(&format!("signature-arrival!{kind}"), 5)]).unwrap();
+        assert!(
+            node.disconnected.is_empty(),
+            "{kind}: the peer was dropped: {:?}",
+            node.node.stats.last_peer_error
+        );
         assert_eq!(node.node.chain.signature_checks_put_off, 1, "{kind}");
         assert_eq!(with_fault, heads, "{kind}: the head after each frame");
         assert_eq!(node.node.chain.last_rejected, None, "{kind}");
@@ -85,16 +103,30 @@ fn a_failure_of_the_nodes_own_under_the_signature_check_of_a_block_that_arrives(
         // block stays, as a block the node could not take; nobody is
         // dropped, nothing is rejected, and the node ends at the same
         // head.
-        let (_dir, node, with_fault, untaken) =
-            replay(&[(&format!("signature-arrival!{kind}"), 5), (&format!("signature-settle!{kind}"), 1)]).unwrap();
-        assert!(node.disconnected.is_empty(), "{kind}: the peer was dropped: {:?}", node.node.stats.last_peer_error);
+        let (_dir, node, with_fault, untaken) = replay(&[
+            (&format!("signature-arrival!{kind}"), 5),
+            (&format!("signature-settle!{kind}"), 1),
+        ])
+        .unwrap();
+        assert!(
+            node.disconnected.is_empty(),
+            "{kind}: the peer was dropped: {:?}",
+            node.node.stats.last_peer_error
+        );
         assert_eq!(node.node.chain.signature_checks_put_off, 2, "{kind}");
-        assert!(untaken, "{kind}: the block was not one the node could not take");
+        assert!(
+            untaken,
+            "{kind}: the block was not one the node could not take"
+        );
         assert_eq!(node.node.chain.last_rejected, None, "{kind}");
         // (tried again a wait later, before the next frame: the head is
         // behind after the one frame, and nowhere else)
         assert_eq!(with_fault.len(), heads.len(), "{kind}");
-        let behind = with_fault.iter().zip(&heads).filter(|(a, b)| a != b).count();
+        let behind = with_fault
+            .iter()
+            .zip(&heads)
+            .filter(|(a, b)| a != b)
+            .count();
         assert_eq!(behind, 1, "{kind}: frames after which the head is another");
         assert_eq!(with_fault.last(), heads.last(), "{kind}");
         assert_eq!(node.node.chain.untaken(), None, "{kind}");
@@ -104,7 +136,12 @@ fn a_failure_of_the_nodes_own_under_the_signature_check_of_a_block_that_arrives(
     // when a block's execution finds no room); the block is not kept and
     // not rejected.
     let (_dir, full, with_full, _) = replay(&[("signature-arrival!full", 5)]).unwrap();
-    let (_, why) = full.node.chain.refused_for_space().cloned().expect("the node was not told that it has no room");
+    let (_, why) = full
+        .node
+        .chain
+        .refused_for_space()
+        .cloned()
+        .expect("the node was not told that it has no room");
     assert!(why.contains("no room"), "{why}");
     assert_eq!(full.node.chain.last_rejected, None);
     assert!(with_full.len() < heads.len());

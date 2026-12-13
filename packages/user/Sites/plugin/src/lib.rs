@@ -11,7 +11,6 @@ use psibase::compress_content;
 
 use psibase::services::sites::action_structs as Actions;
 
-
 mod errors;
 use crate::trust::*;
 use errors::ErrorType;
@@ -163,19 +162,31 @@ impl Sites for SitesPlugin {
             vec!["workshop".into(), "branding".into()],
         )?;
 
-        Transact::add_action_to_transaction("remove", &psio::to_pssz(&Actions::remove { path: path.into() }))
+        Transact::add_action_to_transaction(
+            "remove",
+            &psio::to_pssz(&Actions::remove { path: path.into() }),
+        )
     }
 
     fn enable_spa(enable: bool) -> Result<(), Error> {
         assert_authorized_with_whitelist(FunctionName::enable_spa, vec!["workshop".into()])?;
 
-        Transact::add_action_to_transaction("enableSpa", &psio::to_pssz(&Actions::enableSpa { enable }))
+        Transact::add_action_to_transaction(
+            "enableSpa",
+            &psio::to_pssz(&Actions::enableSpa { enable }),
+        )
     }
 
     fn set_csp(path: String, csp: String) -> Result<(), Error> {
         assert_authorized_with_whitelist(FunctionName::set_csp, vec!["workshop".into()])?;
 
-        Transact::add_action_to_transaction("setCsp", &psio::to_pssz(&Actions::setCsp { path: path.into(), csp }))
+        Transact::add_action_to_transaction(
+            "setCsp",
+            &psio::to_pssz(&Actions::setCsp {
+                path: path.into(),
+                csp,
+            }),
+        )
     }
 
     fn set_cache_mode(enable: bool) -> Result<(), Error> {
@@ -190,15 +201,21 @@ impl Sites for SitesPlugin {
     fn delete_csp(path: String) -> Result<(), Error> {
         assert_authorized_with_whitelist(FunctionName::delete_csp, vec!["workshop".into()])?;
 
-        Transact::add_action_to_transaction("deleteCsp", &psio::to_pssz(&Actions::deleteCsp { path: path.into() }))
+        Transact::add_action_to_transaction(
+            "deleteCsp",
+            &psio::to_pssz(&Actions::deleteCsp { path: path.into() }),
+        )
     }
 
     fn set_proxy(proxy: String) {
         assert_authorized_with_whitelist(FunctionName::set_proxy, vec!["workshop".into()]).unwrap();
 
         let proxy = proxy.parse().unwrap();
-        Transact::add_action_to_transaction("setProxy", &psio::to_pssz(&Actions::setProxy { proxy }))
-            .unwrap();
+        Transact::add_action_to_transaction(
+            "setProxy",
+            &psio::to_pssz(&Actions::setProxy { proxy }),
+        )
+        .unwrap();
     }
 
     fn clear_proxy() {

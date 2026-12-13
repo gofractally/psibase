@@ -49,11 +49,17 @@ mod service {
     ) {
         let _ = (emitter, value, gas, blockTime);
         let counts = CountTable::new();
-        let mut row = counts.get_index_pk().get(&0).unwrap_or(CountRow { id: 0, count: 0 });
+        let mut row = counts
+            .get_index_pk()
+            .get(&0)
+            .unwrap_or(CountRow { id: 0, count: 0 });
         row.count += 1;
         counts.put(&row).unwrap();
         SeenTable::new()
-            .put(&SeenRow { at: (u64::from(blockNum) << 32) | u64::from(eventNum), key })
+            .put(&SeenRow {
+                at: (u64::from(blockNum) << 32) | u64::from(eventNum),
+                key,
+            })
             .unwrap();
     }
 

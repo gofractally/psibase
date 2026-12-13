@@ -49,11 +49,20 @@ pub struct WalletAddress {
 impl WalletAddress {
     /// The user's own balance.
     pub fn own(user: &str) -> WalletAddress {
-        WalletAddress { trustee: user.to_string(), beneficiary: user.to_string(), ..WalletAddress::default() }
+        WalletAddress {
+            trustee: user.to_string(),
+            beneficiary: user.to_string(),
+            ..WalletAddress::default()
+        }
     }
     /// The user's trading balance: what `exchange` holds for them.
     pub fn trading(exchange: &str, user: &str) -> WalletAddress {
-        WalletAddress { trustee: exchange.to_string(), beneficiary: user.to_string(), kind: KIND_FUNDS, ..WalletAddress::default() }
+        WalletAddress {
+            trustee: exchange.to_string(),
+            beneficiary: user.to_string(),
+            kind: KIND_FUNDS,
+            ..WalletAddress::default()
+        }
     }
 }
 
@@ -87,8 +96,27 @@ pub const DECLINED: &str = "You declined it in your wallet. Nothing was moved.";
 /// the wallet added its transfer. Anything else ends the transaction
 /// here: a decline in the person's words, the wallet's `needs-user` (or
 /// any other failure of its own) as the wallet said it.
-async fn asked_of_the_wallet(tx: host::SharedTransaction, token: u32, amount: String, from: WalletAddress, to: WalletAddress, memo: String) -> Result<host::SharedTransaction> {
-    match wallet().request_payment(tx.handle(), token, amount, from, to, memo, None, BACK.to_string()).await {
+async fn asked_of_the_wallet(
+    tx: host::SharedTransaction,
+    token: u32,
+    amount: String,
+    from: WalletAddress,
+    to: WalletAddress,
+    memo: String,
+) -> Result<host::SharedTransaction> {
+    match wallet()
+        .request_payment(
+            tx.handle(),
+            token,
+            amount,
+            from,
+            to,
+            memo,
+            None,
+            BACK.to_string(),
+        )
+        .await
+    {
         Ok(true) => Ok(tx),
         Ok(false) => {
             tx.drop().await?;
@@ -113,7 +141,12 @@ pub struct Gate {
 /// only, and only of the tickets that put the user into a token
 /// (`ticket::asks_acceptance`). What is seen is read through the grant
 /// (`grant`), on the device.
-pub async fn gate(kind: &str, market: Option<&crate::api::Market>, token: Option<&crate::api::Token>, other: Option<&crate::api::Token>) -> Option<Gate> {
+pub async fn gate(
+    kind: &str,
+    market: Option<&crate::api::Market>,
+    token: Option<&crate::api::Token>,
+    other: Option<&crate::api::Token>,
+) -> Option<Gate> {
     use crate::grant::Seen;
     if own_view().is_err() || !crate::ticket::asks_acceptance(kind) {
         return None;
@@ -126,7 +159,12 @@ pub async fn gate(kind: &str, market: Option<&crate::api::Market>, token: Option
         match crate::grant::acceptance(token.id).await {
             Seen::Accepted => {}
             Seen::Off => return None,
-            seen => return Some(Gate { token: token.clone(), seen }),
+            seen => {
+                return Some(Gate {
+                    token: token.clone(),
+                    seen,
+                })
+            }
         }
     }
     None
@@ -144,7 +182,12 @@ fn receipt(applied: host::Applied) -> Receipt {
         let mut s = s.borrow_mut();
         s.floor = s.floor.max(block);
     });
-    Receipt { id: applied.id, block, text: logic::receipt_text("", block), note: String::new() }
+    Receipt {
+        id: applied.id,
+        block,
+        text: logic::receipt_text("", block),
+        note: String::new(),
+    }
 }
 
 /// One action of the exchange's in a market, and what follows from it.
@@ -158,18 +201,34 @@ fn receipt(applied: host::Applied) -> Receipt {
 /// and `collect` pays it. The plugin sends that `collect` right after, AS
 /// A TRANSACTION OF ITS OWN, so that a refusal by the issuer's contract
 /// fails that payment alone: the receipt's `note` says which happened.
-pub async fn in_market(market: Option<&crate::api::Market>, method: &str, args: Vec<u8>) -> Result<Receipt> {
+pub async fn in_market(
+    market: Option<&crate::api::Market>,
+    method: &str,
+    args: Vec<u8>,
+) -> Result<Receipt> {
     let mut receipt = match one(method, args.clone()).await {
+        // (The TOKEN LEDGER's words, inside an action of this service: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
         Err(refused) if refused.text().contains(logic::CANCELLED) && market.is_some() => {
             one("assess", psio::to_pssz(&(market.map_or(0, |m| m.id),))).await?;
             one(method, args).await?
         }
         other => other?,
     };
-    let Some(market) = market else { return Ok(receipt) };
-    for token in [&market.base, &market.quote].into_iter().filter(|t| t.proxied) {
+    let Some(market) = market else {
+        return Ok(receipt);
+    };
+    for token in [&market.base, &market.quote]
+        .into_iter()
+        .filter(|t| t.proxied)
+    {
         // What is kept for the user in it, as of this action's block.
-        let Some(kept) = funds(vec![token.id]).await.ok().and_then(|found| found.first().map(|f| f.owed)) else { continue };
+        let Some(kept) = funds(vec![token.id])
+            .await
+            .ok()
+            .and_then(|found| found.first().map(|f| f.owed))
+        else {
+            continue;
+        };
         if kept == 0 {
             continue;
         }
@@ -214,7 +273,15 @@ pub async fn deposit(token: u32, amount: u64, memo: String) -> Result<Receipt> {
         tx.add("offer", psio::to_pssz(&(token,))).await?;
     }
     let asked = crate::ticket::plain(amount as u128, details.precision);
-    let tx = asked_of_the_wallet(tx, token, asked, WalletAddress::default(), WalletAddress::trading(&host::service(), &user), memo).await?;
+    let tx = asked_of_the_wallet(
+        tx,
+        token,
+        asked,
+        WalletAddress::default(),
+        WalletAddress::trading(&host::service(), &user),
+        memo,
+    )
+    .await?;
     let receipt = receipt(tx.submit().await?);
     moved(token).await;
     Ok(receipt)
@@ -225,17 +292,28 @@ pub async fn withdraw(token: u32, amount: u64, memo: String) -> Result<Receipt> 
     if amount == 0 {
         return Err(Error::new("an amount to withdraw"));
     }
-    let details = crate::token_of(token).await?.ok_or_else(|| Error::new("There is no such token."))?;
+    let details = crate::token_of(token)
+        .await?
+        .ok_or_else(|| Error::new("There is no such token."))?;
     let tx = host::open_transaction().await?;
     // Out of what the exchange holds for the user, into the user's own
     // balance: the one movement an app may ask for out of its holding.
     let asked = crate::ticket::plain(amount as u128, details.precision);
-    let tx = asked_of_the_wallet(tx, token, asked, WalletAddress::trading(&host::service(), &user), WalletAddress::own(&user), memo).await?;
+    let tx = asked_of_the_wallet(
+        tx,
+        token,
+        asked,
+        WalletAddress::trading(&host::service(), &user),
+        WalletAddress::own(&user),
+        memo,
+    )
+    .await?;
     // The token ledger pays an account's own balance only a token whose
     // terms the account accepted: where it refuses for that, the user is
     // told where the terms are. Nothing was moved.
     let applied = match tx.submit().await {
         Ok(applied) => applied,
+        // (The TOKEN LEDGER's words, inside an action of this service: they are the refusal's text only while a callee's text is passed up, the open decision of doc/consensus/host-api.md 15.6.)
         Err(refused) if refused.text().contains(logic::NOT_ACCEPTED) => {
             return Err(match crate::token_of(token).await.ok().flatten() {
                 Some(details) => Error::new(logic::accept_to_withdraw(&details)),
@@ -263,7 +341,10 @@ async fn moved(token: u32) {
 pub async fn wallet_balance(token: u32) -> Result<WalletBalance> {
     own_view()?;
     let balance = wallet().balance_of_user(token).await?;
-    Ok(WalletBalance { units: balance.units, text: balance.text })
+    Ok(WalletBalance {
+        units: balance.units,
+        text: balance.text,
+    })
 }
 
 /// The user's trading balances, read and then kept.
@@ -287,13 +368,24 @@ pub async fn funds(tokens: Vec<u32>) -> Result<Vec<Funds>> {
         let token = query::token_of(details);
         let held = query::num(&row["held"]) as u64;
         let (opened, frozen) = (row["opened"] == true, row["frozen"] == true);
-        let (owed, short) = (query::num(&row["owed"]) as u64, query::num(&row["short"]) as u64);
+        let (owed, short) = (
+            query::num(&row["owed"]) as u64,
+            query::num(&row["short"]) as u64,
+        );
         let table = Table::<Balance>::new();
         // What an event already brought to a later block stands.
         let kept = match table.get(&id).await? {
             Some(known) if known.block > block => known,
             _ => {
-                let fresh = Balance { token: token.clone(), held, block, opened, frozen, owed, short };
+                let fresh = Balance {
+                    token: token.clone(),
+                    held,
+                    block,
+                    opened,
+                    frozen,
+                    owed,
+                    short,
+                };
                 table.put(&fresh).await?;
                 fresh
             }
@@ -301,7 +393,8 @@ pub async fn funds(tokens: Vec<u32>) -> Result<Vec<Funds>> {
         found.push(Funds {
             // (Said beside the figure itself, so that every view shows it.
             // What is owed is as this read found it, whatever is kept.)
-            held_text: logic::held_text(kept.held as u128, &kept.token) + &logic::held_note(&kept.token, frozen, owed, short),
+            held_text: logic::held_text(kept.held as u128, &kept.token)
+                + &logic::held_note(&kept.token, frozen, owed, short),
             owed,
             short,
             token: kept.token,
@@ -347,10 +440,25 @@ pub async fn sent(text: &str, id: &str) {
     });
     let table = Table::<SentRow>::new();
     let kept = async {
-        table.put(&SentRow { newest_first: u64::MAX - time, user, text: text.to_string(), id: id.to_string(), time: now }).await?;
-        let newest = table.range(psibase_client_plugin::Page::first(SENT_KEPT)).await?;
+        table
+            .put(&SentRow {
+                newest_first: u64::MAX - time,
+                user,
+                text: text.to_string(),
+                id: id.to_string(),
+                time: now,
+            })
+            .await?;
+        let newest = table
+            .range(psibase_client_plugin::Page::first(SENT_KEPT))
+            .await?;
         if newest.page_info.has_next_page {
-            let older = table.range(psibase_client_plugin::Page::after(SENT_KEPT, newest.page_info.end_cursor.clone())).await?;
+            let older = table
+                .range(psibase_client_plugin::Page::after(
+                    SENT_KEPT,
+                    newest.page_info.end_cursor.clone(),
+                ))
+                .await?;
             for edge in older.edges {
                 table.erase(&edge.node.newest_first).await?;
             }
@@ -363,15 +471,26 @@ pub async fn sent(text: &str, id: &str) {
 }
 
 /// What the signed-in user sent from this device, the newest first.
-pub async fn recent(page: psibase_client_plugin::Page) -> Result<psibase_client_plugin::Connection<crate::api::Sent>> {
+pub async fn recent(
+    page: psibase_client_plugin::Page,
+) -> Result<psibase_client_plugin::Connection<crate::api::Sent>> {
     let user = own_view()?;
     if page.last.is_some() || page.before.is_some() {
-        return Err(Error::new("what was sent is read from the newest: `first` and `after`"));
+        return Err(Error::new(
+            "what was sent is read from the newest: `first` and `after`",
+        ));
     }
     // The device's rows are few (`SENT_KEPT`): the user's are picked of them.
     let mut found = Table::<SentRow>::new().range(page).await?;
     found.edges.retain(|edge| edge.node.user == user);
-    found.try_map(|row| Ok(crate::api::Sent { text: row.text, id: row.id, time: row.time, when: logic::date_time(row.time / 1000) }))
+    found.try_map(|row| {
+        Ok(crate::api::Sent {
+            text: row.text,
+            id: row.id,
+            time: row.time,
+            when: logic::date_time(row.time / 1000),
+        })
+    })
 }
 
 /// A collecting that goes on over several calls of `settle_all`.
@@ -409,16 +528,26 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
         match node["action"].as_str().unwrap_or("") {
             "settle" => tx.add("settle", psio::to_pssz(&(market, side, price))),
             "claim" => tx.add("claim", psio::to_pssz(&(market, side, price))),
-            "claimstop" => tx.add("claimstop", psio::to_pssz(&(query::num(&node["generation"]) as u64,))),
+            "claimstop" => tx.add(
+                "claimstop",
+                psio::to_pssz(&(query::num(&node["generation"]) as u64,)),
+            ),
             "collect" => {
-                apart.push(psio::to_pssz(&(market, query::num(&node["generation"]) as u32)));
+                apart.push(psio::to_pssz(&(
+                    market,
+                    query::num(&node["generation"]) as u32,
+                )));
                 continue;
             }
             _ => continue,
         };
         in_one += 1;
     }
-    let mut receipt = if in_one > 0 { Some(receipt(tx.submit().await?)) } else { None };
+    let mut receipt = if in_one > 0 {
+        Some(receipt(tx.submit().await?))
+    } else {
+        None
+    };
     claimed += in_one;
     for args in apart {
         match one("collect", args).await {
@@ -426,11 +555,20 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
                 claimed += 1;
                 receipt = Some(paid);
             }
-            Err(refused) => psibase_client_plugin::log(&format!("a kept payout was not collected: {}", refused.text())),
+            Err(refused) => psibase_client_plugin::log(&format!(
+                "a kept payout was not collected: {}",
+                refused.text()
+            )),
         }
     }
     let looked_at = rows.rows.len() as u32;
-    let next = if rows.more { rows.rows.last().map_or(String::new(), |(cursor, _)| cursor.to_string()) } else { String::new() };
+    let next = if rows.more {
+        rows.rows
+            .last()
+            .map_or(String::new(), |(cursor, _)| cursor.to_string())
+    } else {
+        String::new()
+    };
     // The collecting so far: this call continues the one whose `next` it
     // was given; any other cursor starts a count of its own.
     let text = RUN.with(|run| {
@@ -445,11 +583,23 @@ pub async fn settle_all(cursor: String) -> Result<Settled> {
             run.last = receipt.block;
         }
         run.next = next.clone();
-        logic::collected_text(run.looked, run.claimed, run.sent, run.last, !next.is_empty())
+        logic::collected_text(
+            run.looked,
+            run.claimed,
+            run.sent,
+            run.last,
+            !next.is_empty(),
+        )
     });
     if let Some(receipt) = &mut receipt {
         receipt.text = logic::receipt_text(&format!("Collect proceeds ({claimed})"), receipt.block);
         sent(&receipt.text, &receipt.id).await;
     }
-    Ok(Settled { looked_at, claimed, next, receipt, text })
+    Ok(Settled {
+        looked_at,
+        claimed,
+        next,
+        receipt,
+        text,
+    })
 }

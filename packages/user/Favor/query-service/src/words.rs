@@ -41,9 +41,17 @@ pub fn figures(line: &Line, you: AccountNumber) -> Figures {
     let low = you == line.low;
     let peer = if low { line.high } else { line.low };
     // In your favor when positive.
-    let balance = if low { line.balance as i128 } else { -(line.balance as i128) };
+    let balance = if low {
+        line.balance as i128
+    } else {
+        -(line.balance as i128)
+    };
     fn pick<T>(low: bool, a: T, b: T) -> (T, T) {
-        if low { (a, b) } else { (b, a) }
+        if low {
+            (a, b)
+        } else {
+            (b, a)
+        }
     }
     let (you_extend, they_extend) = pick(low, line.low_limit, line.high_limit);
     let (your_fee_ppm, their_fee_ppm) = pick(low, line.low_fee, line.high_fee);
@@ -118,11 +126,23 @@ pub fn told(receipt: &Receipt) -> Told {
     let (peer, amount) = match kind {
         kind::SHOWN_TO_YOU | kind::INVITE_SHOWN_TO_YOU => (receipt.outgoing, receipt.sent),
         kind::PASSED_ON => (None, receipt.sent),
-        kind::OTHER => (receipt.incoming.or(receipt.outgoing), receipt.received.max(receipt.sent)),
+        kind::OTHER => (
+            receipt.incoming.or(receipt.outgoing),
+            receipt.received.max(receipt.sent),
+        ),
         _ => (receipt.incoming, receipt.received),
     };
-    let earned = if receipt.received > 0 && receipt.sent > 0 { receipt.received.saturating_sub(receipt.sent) } else { 0 };
-    Told { kind, peer, amount, earned }
+    let earned = if receipt.received > 0 && receipt.sent > 0 {
+        receipt.received.saturating_sub(receipt.sent)
+    } else {
+        0
+    };
+    Told {
+        kind,
+        peer,
+        amount,
+        earned,
+    }
 }
 
 #[cfg(test)]
@@ -161,29 +181,59 @@ mod tests {
         let invited = line(200 * UNIT, 0, 200 * UNIT as i64);
         let inviter = figures(&invited, account!("alice"));
         assert_eq!(inviter.peer, account!("bob"));
-        assert_eq!((inviter.shown_by_you, inviter.shown_to_you), (200 * UNIT, 0));
+        assert_eq!(
+            (inviter.shown_by_you, inviter.shown_to_you),
+            (200 * UNIT, 0)
+        );
         assert_eq!((inviter.you_extend, inviter.they_extend), (200 * UNIT, 0));
         // The newcomer can show her 200 in return (the favor flows back),
         // and she can show the newcomer no more until then.
-        assert_eq!((inviter.can_flow_to_you, inviter.can_flow_to_them), (200 * UNIT, 0));
+        assert_eq!(
+            (inviter.can_flow_to_you, inviter.can_flow_to_them),
+            (200 * UNIT, 0)
+        );
         assert_eq!((inviter.your_fee_ppm, inviter.their_fee_ppm), (100, 2_000));
-        assert_eq!((inviter.your_forwarding, inviter.their_forwarding), (true, false));
+        assert_eq!(
+            (inviter.your_forwarding, inviter.their_forwarding),
+            (true, false)
+        );
 
         let newcomer = figures(&invited, account!("bob"));
         assert_eq!(newcomer.peer, account!("alice"));
-        assert_eq!((newcomer.shown_to_you, newcomer.shown_by_you), (200 * UNIT, 0));
+        assert_eq!(
+            (newcomer.shown_to_you, newcomer.shown_by_you),
+            (200 * UNIT, 0)
+        );
         assert_eq!((newcomer.you_extend, newcomer.they_extend), (0, 200 * UNIT));
-        assert_eq!((newcomer.can_flow_to_you, newcomer.can_flow_to_them), (0, 200 * UNIT));
-        assert_eq!((newcomer.your_fee_ppm, newcomer.their_fee_ppm), (2_000, 100));
-        assert_eq!((newcomer.your_forwarding, newcomer.their_forwarding), (false, true));
+        assert_eq!(
+            (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
+            (0, 200 * UNIT)
+        );
+        assert_eq!(
+            (newcomer.your_fee_ppm, newcomer.their_fee_ppm),
+            (2_000, 100)
+        );
+        assert_eq!(
+            (newcomer.your_forwarding, newcomer.their_forwarding),
+            (false, true)
+        );
 
         // The newcomer extends the same good will back: twice as much can flow back.
         let both = line(200 * UNIT, 200 * UNIT, 200 * UNIT as i64);
         let newcomer = figures(&both, account!("bob"));
-        assert_eq!((newcomer.you_extend, newcomer.they_extend), (200 * UNIT, 200 * UNIT));
-        assert_eq!((newcomer.can_flow_to_you, newcomer.can_flow_to_them), (0, 400 * UNIT));
+        assert_eq!(
+            (newcomer.you_extend, newcomer.they_extend),
+            (200 * UNIT, 200 * UNIT)
+        );
+        assert_eq!(
+            (newcomer.can_flow_to_you, newcomer.can_flow_to_them),
+            (0, 400 * UNIT)
+        );
         let inviter = figures(&both, account!("alice"));
-        assert_eq!((inviter.can_flow_to_you, inviter.can_flow_to_them), (400 * UNIT, 0));
+        assert_eq!(
+            (inviter.can_flow_to_you, inviter.can_flow_to_them),
+            (400 * UNIT, 0)
+        );
     }
 
     #[test]
@@ -192,7 +242,10 @@ mod tests {
             for you in [account!("alice"), account!("bob")] {
                 let seen = figures(&line(10, 10, balance), you);
                 assert!(seen.shown_to_you == 0 || seen.shown_by_you == 0);
-                assert_eq!(seen.shown_to_you + seen.shown_by_you, balance.unsigned_abs());
+                assert_eq!(
+                    seen.shown_to_you + seen.shown_by_you,
+                    balance.unsigned_abs()
+                );
                 // What can flow either way is the two extents, moved by the balance.
                 assert_eq!(seen.can_flow_to_you + seen.can_flow_to_them, 20);
             }
@@ -214,30 +267,114 @@ mod tests {
         assert_eq!(entry_kind("repayment-recorded", ""), kind::RETURN_RECORDED);
         assert_eq!(entry_kind("repaid", ""), kind::RETURNED);
         assert_eq!(entry_kind("sent", INVITE_MEMO), kind::INVITE_SHOWN_TO_YOU);
-        assert_eq!(entry_kind("received", INVITE_MEMO), kind::INVITE_SHOWN_BY_YOU);
+        assert_eq!(
+            entry_kind("received", INVITE_MEMO),
+            kind::INVITE_SHOWN_BY_YOU
+        );
         // The note makes an invite's entry of nothing but the two kinds it is written with.
         assert_eq!(entry_kind("routed", INVITE_MEMO), kind::PASSED_ON);
         assert_eq!(entry_kind("repaid", INVITE_MEMO), kind::RETURNED);
         assert_eq!(entry_kind("something-new", ""), kind::OTHER);
     }
 
-    fn receipt(kind: &str, incoming: Option<&str>, outgoing: Option<&str>, received: u64, sent: u64, memo: &str) -> Receipt {
+    fn receipt(
+        kind: &str,
+        incoming: Option<&str>,
+        outgoing: Option<&str>,
+        received: u64,
+        sent: u64,
+        memo: &str,
+    ) -> Receipt {
         let name = |name: Option<&str>| name.map(|name| AccountNumber::from_exact(name).unwrap());
-        Receipt { owner: account!("me"), id: 1, kind: kind.into(), symbol: "USD".into(), incoming: name(incoming), outgoing: name(outgoing), received, sent, memo: memo.into(), time: 0 }
+        Receipt {
+            owner: account!("me"),
+            id: 1,
+            kind: kind.into(),
+            symbol: "USD".into(),
+            incoming: name(incoming),
+            outgoing: name(outgoing),
+            received,
+            sent,
+            memo: memo.into(),
+            time: 0,
+        }
     }
 
     #[test]
     fn an_entry_names_the_other_person_and_the_favors_size() {
         let bob = Some(account!("bob"));
         // As `pay` writes them: the one who records, the one shown to, one in between.
-        assert_eq!(told(&receipt("sent", None, Some("bob"), 0, 103, "lunch")), Told { kind: kind::SHOWN_TO_YOU, peer: bob, amount: 103, earned: 0 });
-        assert_eq!(told(&receipt("received", Some("bob"), None, 100, 0, "lunch")), Told { kind: kind::SHOWN_BY_YOU, peer: bob, amount: 100, earned: 0 });
-        assert_eq!(told(&receipt("routed", Some("alice"), Some("carol"), 103, 101, "")), Told { kind: kind::PASSED_ON, peer: None, amount: 101, earned: 2 });
+        assert_eq!(
+            told(&receipt("sent", None, Some("bob"), 0, 103, "lunch")),
+            Told {
+                kind: kind::SHOWN_TO_YOU,
+                peer: bob,
+                amount: 103,
+                earned: 0
+            }
+        );
+        assert_eq!(
+            told(&receipt("received", Some("bob"), None, 100, 0, "lunch")),
+            Told {
+                kind: kind::SHOWN_BY_YOU,
+                peer: bob,
+                amount: 100,
+                earned: 0
+            }
+        );
+        assert_eq!(
+            told(&receipt(
+                "routed",
+                Some("alice"),
+                Some("carol"),
+                103,
+                101,
+                ""
+            )),
+            Told {
+                kind: kind::PASSED_ON,
+                peer: None,
+                amount: 101,
+                earned: 2
+            }
+        );
         // As `settle` writes them: both have the other as `incoming`.
-        assert_eq!(told(&receipt("repayment-recorded", Some("bob"), None, 5, 0, "")), Told { kind: kind::RETURN_RECORDED, peer: bob, amount: 5, earned: 0 });
-        assert_eq!(told(&receipt("repaid", Some("bob"), None, 5, 0, "")), Told { kind: kind::RETURNED, peer: bob, amount: 5, earned: 0 });
+        assert_eq!(
+            told(&receipt("repayment-recorded", Some("bob"), None, 5, 0, "")),
+            Told {
+                kind: kind::RETURN_RECORDED,
+                peer: bob,
+                amount: 5,
+                earned: 0
+            }
+        );
+        assert_eq!(
+            told(&receipt("repaid", Some("bob"), None, 5, 0, "")),
+            Told {
+                kind: kind::RETURNED,
+                peer: bob,
+                amount: 5,
+                earned: 0
+            }
+        );
         // As `invite_favor` writes them.
-        assert_eq!(told(&receipt("sent", None, Some("bob"), 0, 200, INVITE_MEMO)), Told { kind: kind::INVITE_SHOWN_TO_YOU, peer: bob, amount: 200, earned: 0 });
-        assert_eq!(told(&receipt("received", Some("bob"), None, 200, 0, INVITE_MEMO)), Told { kind: kind::INVITE_SHOWN_BY_YOU, peer: bob, amount: 200, earned: 0 });
+        assert_eq!(
+            told(&receipt("sent", None, Some("bob"), 0, 200, INVITE_MEMO)),
+            Told {
+                kind: kind::INVITE_SHOWN_TO_YOU,
+                peer: bob,
+                amount: 200,
+                earned: 0
+            }
+        );
+        assert_eq!(
+            told(&receipt("received", Some("bob"), None, 200, 0, INVITE_MEMO)),
+            Told {
+                kind: kind::INVITE_SHOWN_BY_YOU,
+                peer: bob,
+                amount: 200,
+                earned: 0
+            }
+        );
     }
 }

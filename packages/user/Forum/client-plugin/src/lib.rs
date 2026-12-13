@@ -24,7 +24,10 @@ use api::{events, ApiHandler};
 use forum_core::events as wire;
 use forum_core::rows::{category_flag, policy, standing, topic_flag};
 use psibase::AccountNumber;
-use psibase_client_plugin::{self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, table, Connection, Error, Notify, Page, Remote, Result,
+    Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -44,7 +47,11 @@ pub struct ReadMark {
     pub topic: u32,
     pub post: u16,
 }
-table!(ReadMark, persistent, (String, u32, u32), |row| (row.user.clone(), row.community, row.topic));
+table!(ReadMark, persistent, (String, u32, u32), |row| (
+    row.user.clone(),
+    row.community,
+    row.topic
+));
 
 /// The last notification of a community the user has seen on this device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -53,7 +60,10 @@ pub struct Seen {
     pub community: u32,
     pub seq: u32,
 }
-table!(Seen, persistent, (String, u32), |row| (row.user.clone(), row.community));
+table!(Seen, persistent, (String, u32), |row| (
+    row.user.clone(),
+    row.community
+));
 
 /// What the user was writing: a reply to `topic`, or (topic 0) a new topic.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -66,7 +76,11 @@ pub struct Draft {
     /// When it was saved: seconds since 1970.
     pub saved: u64,
 }
-table!(Draft, persistent, (String, u32, u32), |row| (row.user.clone(), row.community, row.topic));
+table!(Draft, persistent, (String, u32, u32), |row| (
+    row.user.clone(),
+    row.community,
+    row.topic
+));
 
 // ---------------------------------------------------------------------
 // In memory
@@ -177,7 +191,10 @@ async fn with_marks(user: &str, community: u32, topics: &mut [&mut api::Topic]) 
         return Ok(());
     }
     for topic in topics.iter_mut() {
-        if let Some(mark) = Table::<ReadMark>::new().get(&(user.to_string(), community, topic.id)).await? {
+        if let Some(mark) = Table::<ReadMark>::new()
+            .get(&(user.to_string(), community, topic.id))
+            .await?
+        {
             topic.read = mark.post;
         }
     }
@@ -185,7 +202,10 @@ async fn with_marks(user: &str, community: u32, topics: &mut [&mut api::Topic]) 
 }
 
 async fn seen_to(user: &str, community: u32) -> Result<u32> {
-    Ok(Table::<Seen>::new().get(&(user.to_string(), community)).await?.map_or(0, |row| row.seq))
+    Ok(Table::<Seen>::new()
+        .get(&(user.to_string(), community))
+        .await?
+        .map_or(0, |row| row.seq))
 }
 
 /// Whether a place in a community is a member's (not an invitation, not a ban).
@@ -195,13 +215,21 @@ fn is_member(standing: u8) -> bool {
 
 /// The communities of a page of memberships the user is a member of.
 fn joined(memberships: &[api::Membership]) -> Vec<u32> {
-    memberships.iter().filter(|m| is_member(m.standing)).map(|m| m.community).collect()
+    memberships
+        .iter()
+        .filter(|m| is_member(m.standing))
+        .map(|m| m.community)
+        .collect()
 }
 
 /// `unseen` of each membership, from the newest notifications of its
 /// community (`data`: the answer to [`answers::newest_seqs`]) and what this
 /// device has seen.
-async fn with_unseen(user: &str, data: &Value, memberships: &mut [&mut api::Membership]) -> Result<()> {
+async fn with_unseen(
+    user: &str,
+    data: &Value,
+    memberships: &mut [&mut api::Membership],
+) -> Result<()> {
     for membership in memberships.iter_mut().filter(|m| is_member(m.standing)) {
         let seen = seen_to(user, membership.community).await?;
         membership.unseen = answers::unseen(&answers::seqs(data, membership.community), seen);
@@ -293,7 +321,16 @@ fn stored(text: &str) -> Result<body::Stored> {
 }
 
 fn policy_flags(members_only: bool, invite_only: bool, members_invite: bool) -> u8 {
-    (if members_only { policy::MEMBERS_ONLY } else { 0 }) | (if invite_only { policy::INVITE_ONLY } else { 0 }) | (if members_invite { policy::MEMBERS_INVITE } else { 0 })
+    (if members_only {
+        policy::MEMBERS_ONLY
+    } else {
+        0
+    }) | (if invite_only { policy::INVITE_ONLY } else { 0 })
+        | (if members_invite {
+            policy::MEMBERS_INVITE
+        } else {
+            0
+        })
 }
 
 /// 32 bytes of the host's randomness. A module built for WASI has it from
@@ -317,7 +354,9 @@ fn random_secret() -> Result<[u8; body::SECRET]> {
 fn random_secret() -> Result<[u8; body::SECRET]> {
     use std::io::Read;
     let mut bytes = [0u8; body::SECRET];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|_| Error::new("no randomness"))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|_| Error::new("no randomness"))?;
     Ok(bytes)
 }
 
@@ -355,9 +394,15 @@ pub fn told(body: &[u8], service: u64) -> Option<Told> {
             let event = psio::from_pssz::<wire::Changed>(data).ok()?;
             Told::Changed(event.community, event.topic)
         }
-        wire::index::NOTICED => Told::Noticed(psio::from_pssz::<wire::Noticed>(data).ok()?.community),
-        wire::index::MEMBERSHIP => Told::Membership(psio::from_pssz::<wire::Membership>(data).ok()?.community),
-        wire::index::SETTINGS => Told::Settings(psio::from_pssz::<wire::Settings>(data).ok()?.community),
+        wire::index::NOTICED => {
+            Told::Noticed(psio::from_pssz::<wire::Noticed>(data).ok()?.community)
+        }
+        wire::index::MEMBERSHIP => {
+            Told::Membership(psio::from_pssz::<wire::Membership>(data).ok()?.community)
+        }
+        wire::index::SETTINGS => {
+            Told::Settings(psio::from_pssz::<wire::Settings>(data).ok()?.community)
+        }
         _ => return None,
     })
 }
@@ -416,16 +461,32 @@ impl ApiHandler for Forum {
         if !pcp::card::for_this_caller() {
             return Err(Error::new("a card is for the landing page"));
         }
-        let mut card = pcp::card::Card { title: "Forum".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "Forum".to_string(),
+            ..Default::default()
+        };
         let user = host::user();
         if user.is_empty() {
             card.lines.push("Sign in to join a community".to_string());
             return Ok(card);
         }
-        let asked = answers::paged("myCommunities", &format!("user: {}", answers::quoted(&user)), &Page::first(50), answers::MEMBERSHIP);
+        let asked = answers::paged(
+            "myCommunities",
+            &format!("user: {}", answers::quoted(&user)),
+            &Page::first(50),
+            answers::MEMBERSHIP,
+        );
         let (data, block) = ask(asked, true).await?;
-        let mine = answers::page(&data, "myCommunities", block, |row: answers::MembershipRow| api::Membership::from(row))?;
-        let invited = mine.nodes().filter(|m| m.standing == standing::INVITED).count();
+        let mine = answers::page(
+            &data,
+            "myCommunities",
+            block,
+            |row: answers::MembershipRow| api::Membership::from(row),
+        )?;
+        let invited = mine
+            .nodes()
+            .filter(|m| m.standing == standing::INVITED)
+            .count();
         let joined = mine.nodes().filter(|m| is_member(m.standing)).count();
         card.lines.push(match joined {
             0 => "You are in no community yet".to_string(),
@@ -444,8 +505,15 @@ impl ApiHandler for Forum {
 
     async fn communities(&self, page: Page) -> Result<Connection<api::Community>> {
         own_view_only()?;
-        let (data, block) = ask(answers::paged("communities", "", &page, answers::COMMUNITY), true).await?;
-        let listed: Connection<api::Community> = answers::page(&data, "communities", block, |row: answers::CommunityRow| row.into())?;
+        let (data, block) = ask(
+            answers::paged("communities", "", &page, answers::COMMUNITY),
+            true,
+        )
+        .await?;
+        let listed: Connection<api::Community> =
+            answers::page(&data, "communities", block, |row: answers::CommunityRow| {
+                row.into()
+            })?;
         for edge in &listed.edges {
             remember(&edge.node.slug, edge.node.id);
         }
@@ -461,32 +529,60 @@ impl ApiHandler for Forum {
         // null and the list stands.
         let expected = STATE.with(|s| {
             let s = s.borrow();
-            if s.mine.0 == user { s.mine.1.clone() } else { Vec::new() }
+            if s.mine.0 == user {
+                s.mine.1.clone()
+            } else {
+                Vec::new()
+            }
         });
-        let mut asked = answers::paged("myCommunities", &format!("user: {}", answers::quoted(&user)), &page, answers::MEMBERSHIP);
+        let mut asked = answers::paged(
+            "myCommunities",
+            &format!("user: {}", answers::quoted(&user)),
+            &page,
+            answers::MEMBERSHIP,
+        );
         if !expected.is_empty() {
             asked.push_str(&format!(" {}", answers::newest_seqs(&user, &expected)));
         }
         let (mut data, block) = ask(asked, false).await?;
         if data.get("myCommunities").map_or(true, Value::is_null) {
             // The list itself was refused: asked alone, for the service's own words.
-            let asked = answers::paged("myCommunities", &format!("user: {}", answers::quoted(&user)), &page, answers::MEMBERSHIP);
+            let asked = answers::paged(
+                "myCommunities",
+                &format!("user: {}", answers::quoted(&user)),
+                &page,
+                answers::MEMBERSHIP,
+            );
             data = ask(asked, true).await?.0;
         }
-        let mut mine = answers::page(&data, "myCommunities", block, |row: answers::MembershipRow| api::Membership::from(row))?;
-        let now: Vec<u32> = joined(&mine.edges.iter().map(|edge| edge.node.clone()).collect::<Vec<_>>());
+        let mut mine = answers::page(
+            &data,
+            "myCommunities",
+            block,
+            |row: answers::MembershipRow| api::Membership::from(row),
+        )?;
+        let now: Vec<u32> = joined(
+            &mine
+                .edges
+                .iter()
+                .map(|edge| edge.node.clone())
+                .collect::<Vec<_>>(),
+        );
         for edge in &mine.edges {
             remember(&edge.node.slug, edge.node.community);
         }
         if now.iter().any(|community| !expected.contains(community)) {
             // Not the communities that were expected: their notifications in a second query. If it cannot be answered they stay 0.
-            data = ask(answers::newest_seqs(&user, &now), true).await.map_or(Value::Null, |(data, _)| data);
+            data = ask(answers::newest_seqs(&user, &now), true)
+                .await
+                .map_or(Value::Null, |(data, _)| data);
         }
         // (Only of a first page: a later page's communities are not "the user's communities".)
         if page.after.is_none() && page.before.is_none() {
             STATE.with(|s| s.borrow_mut().mine = (user.clone(), now));
         }
-        let mut rows: Vec<&mut api::Membership> = mine.edges.iter_mut().map(|edge| &mut edge.node).collect();
+        let mut rows: Vec<&mut api::Membership> =
+            mine.edges.iter_mut().map(|edge| &mut edge.node).collect();
         with_unseen(&user, &data, &mut rows).await?;
         Ok(mine)
     }
@@ -494,7 +590,11 @@ impl ApiHandler for Forum {
     async fn community(&self, slug: String) -> Result<Option<api::CommunityView>> {
         own_view_only()?;
         let user = host::user();
-        let by_slug = format!("community(slug: {}) {{ {} }}", answers::quoted(&slug), answers::COMMUNITY);
+        let by_slug = format!(
+            "community(slug: {}) {{ {} }}",
+            answers::quoted(&slug),
+            answers::COMMUNITY
+        );
         // What is asked about a community by its number: its staff, the
         // user's place in it, its categories and pinned topics, and (for
         // `unseen`) the user's newest notifications there. What the service
@@ -502,10 +602,23 @@ impl ApiHandler for Forum {
         // (nobody is signed in to it), the content of a members-only
         // community and the notifications (the user is not a member).
         let about = |id: u32| {
-            let mut asked = answers::paged("staff", &format!("community: {id}"), &Page::first(STAFF_ROWS), answers::MEMBER);
-            asked.push_str(&format!(" categories(community: {id}) {{ {} }} pinned(community: {id}) {{ {} }}", answers::CATEGORY, answers::TOPIC));
+            let mut asked = answers::paged(
+                "staff",
+                &format!("community: {id}"),
+                &Page::first(STAFF_ROWS),
+                answers::MEMBER,
+            );
+            asked.push_str(&format!(
+                " categories(community: {id}) {{ {} }} pinned(community: {id}) {{ {} }}",
+                answers::CATEGORY,
+                answers::TOPIC
+            ));
             if !user.is_empty() {
-                asked.push_str(&format!(" membership(community: {id}, user: {}) {{ {} }}", answers::quoted(&user), answers::MEMBERSHIP));
+                asked.push_str(&format!(
+                    " membership(community: {id}, user: {}) {{ {} }}",
+                    answers::quoted(&user),
+                    answers::MEMBERSHIP
+                ));
                 asked.push_str(&format!(" {}", answers::newest_seqs(&user, &[id])));
             }
             asked
@@ -518,7 +631,9 @@ impl ApiHandler for Forum {
         let mut read = None;
         if let Some(id) = known {
             if let Ok((data, block)) = ask(format!("{by_slug} {}", about(id)), false).await {
-                match answers::field::<Option<answers::CommunityRow>>(&data, "community")?.map(api::Community::from) {
+                match answers::field::<Option<answers::CommunityRow>>(&data, "community")?
+                    .map(api::Community::from)
+                {
                     Some(community) if community.id == id => read = Some((community, data, block)),
                     // The address is another community's now, or nobody's: read as one that is not known.
                     _ => {
@@ -531,7 +646,11 @@ impl ApiHandler for Forum {
             Some(read) => read,
             None => {
                 let (data, _) = ask(by_slug, true).await?;
-                let Some(row) = answers::field::<Option<answers::CommunityRow>>(&data, "community")? else { return Ok(None) };
+                let Some(row) =
+                    answers::field::<Option<answers::CommunityRow>>(&data, "community")?
+                else {
+                    return Ok(None);
+                };
                 let community = api::Community::from(row);
                 remember(&slug, community.id);
                 let (data, block) = ask(about(community.id), false).await?;
@@ -541,20 +660,38 @@ impl ApiHandler for Forum {
         let id = community.id;
         let open = !community.members_only;
 
-        let staff = answers::page(&data, "staff", block, |row: answers::MemberRow| api::Member::from(row))?;
-        let mut membership = answers::field::<Option<answers::MembershipRow>>(&data, "membership").ok().flatten().map(api::Membership::from);
+        let staff = answers::page(&data, "staff", block, |row: answers::MemberRow| {
+            api::Member::from(row)
+        })?;
+        let mut membership = answers::field::<Option<answers::MembershipRow>>(&data, "membership")
+            .ok()
+            .flatten()
+            .map(api::Membership::from);
         let member = membership.as_ref().is_some_and(|m| is_member(m.standing));
         if member {
             if let Some(membership) = membership.as_mut() {
-                membership.unseen = answers::unseen(&answers::seqs(&data, id), seen_to(&user, id).await?);
+                membership.unseen =
+                    answers::unseen(&answers::seqs(&data, id), seen_to(&user, id).await?);
             }
         }
         // The content was answered: the community is open, or the user is a member of it.
-        let listed = data.get("categories").is_some_and(|field| !field.is_null()) && data.get("pinned").is_some_and(|field| !field.is_null());
-        let mut view = api::CommunityView { community, readable: listed, staff: staff.edges.into_iter().map(|edge| edge.node).collect(), ..Default::default() };
+        let listed = data.get("categories").is_some_and(|field| !field.is_null())
+            && data.get("pinned").is_some_and(|field| !field.is_null());
+        let mut view = api::CommunityView {
+            community,
+            readable: listed,
+            staff: staff.edges.into_iter().map(|edge| edge.node).collect(),
+            ..Default::default()
+        };
         if listed {
-            view.categories = answers::field::<Vec<answers::CategoryRow>>(&data, "categories")?.into_iter().map(Into::into).collect();
-            view.pinned = answers::field::<Vec<answers::TopicRow>>(&data, "pinned")?.into_iter().map(Into::into).collect();
+            view.categories = answers::field::<Vec<answers::CategoryRow>>(&data, "categories")?
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            view.pinned = answers::field::<Vec<answers::TopicRow>>(&data, "pinned")?
+                .into_iter()
+                .map(Into::into)
+                .collect();
             let mut pinned: Vec<&mut api::Topic> = view.pinned.iter_mut().collect();
             with_marks(&user, id, &mut pinned).await?;
         } else if open {
@@ -565,96 +702,211 @@ impl ApiHandler for Forum {
         Ok(Some(view))
     }
 
-    async fn topics(&self, community: u32, category: u8, page: Page) -> Result<Connection<api::Topic>> {
+    async fn topics(
+        &self,
+        community: u32,
+        category: u8,
+        page: Page,
+    ) -> Result<Connection<api::Topic>> {
         own_view_only()?;
         // Category 0: every category (the argument is left out).
         let fixed = match category {
             0 => format!("community: {community}"),
             category => format!("community: {community}, category: {category}"),
         };
-        let (data, block) = ask(answers::paged("topics", &fixed, &page, answers::TOPIC), true).await?;
-        let mut topics = answers::page(&data, "topics", block, |row: answers::TopicRow| api::Topic::from(row))?;
-        let mut rows: Vec<&mut api::Topic> = topics.edges.iter_mut().map(|edge| &mut edge.node).collect();
+        let (data, block) = ask(
+            answers::paged("topics", &fixed, &page, answers::TOPIC),
+            true,
+        )
+        .await?;
+        let mut topics = answers::page(&data, "topics", block, |row: answers::TopicRow| {
+            api::Topic::from(row)
+        })?;
+        let mut rows: Vec<&mut api::Topic> =
+            topics.edges.iter_mut().map(|edge| &mut edge.node).collect();
         with_marks(&host::user(), community, &mut rows).await?;
         Ok(topics)
     }
 
     async fn topic(&self, community: u32, topic: u32) -> Result<Option<api::Topic>> {
         own_view_only()?;
-        let (data, _) = ask(format!("topic(community: {community}, id: {topic}) {{ {} }}", answers::TOPIC), true).await?;
-        let Some(mut found) = answers::field::<Option<answers::TopicRow>>(&data, "topic")?.map(api::Topic::from) else { return Ok(None) };
+        let (data, _) = ask(
+            format!(
+                "topic(community: {community}, id: {topic}) {{ {} }}",
+                answers::TOPIC
+            ),
+            true,
+        )
+        .await?;
+        let Some(mut found) =
+            answers::field::<Option<answers::TopicRow>>(&data, "topic")?.map(api::Topic::from)
+        else {
+            return Ok(None);
+        };
         with_marks(&host::user(), community, &mut [&mut found]).await?;
         Ok(Some(found))
     }
 
     async fn posts(&self, community: u32, topic: u32, page: Page) -> Result<Connection<api::Post>> {
         own_view_only()?;
-        let asked = answers::paged("posts", &format!("community: {community}, topic: {topic}"), &page, answers::POST);
+        let asked = answers::paged(
+            "posts",
+            &format!("community: {community}, topic: {topic}"),
+            &page,
+            answers::POST,
+        );
         let (data, block) = ask(asked, true).await?;
         // Each post's text is decompressed as it is read (`body::read`).
         answers::page(&data, "posts", block, |row: answers::PostRow| row.into())
     }
 
-    async fn likes(&self, community: u32, topic: u32, post: u16, page: Page) -> Result<Connection<api::MemberRef>> {
+    async fn likes(
+        &self,
+        community: u32,
+        topic: u32,
+        post: u16,
+        page: Page,
+    ) -> Result<Connection<api::MemberRef>> {
         own_view_only()?;
-        let asked = answers::paged("likes", &format!("community: {community}, topic: {topic}, post: {post}"), &page, answers::MEMBER_REF);
+        let asked = answers::paged(
+            "likes",
+            &format!("community: {community}, topic: {topic}, post: {post}"),
+            &page,
+            answers::MEMBER_REF,
+        );
         let (data, block) = ask(asked, true).await?;
         answers::page(&data, "likes", block, |row: answers::RefRow| row.into())
     }
 
     async fn members(&self, community: u32, page: Page) -> Result<Connection<api::Member>> {
         own_view_only()?;
-        let (data, block) = ask(answers::paged("members", &format!("community: {community}"), &page, answers::MEMBER), true).await?;
-        answers::page(&data, "members", block, |row: answers::MemberRow| row.into())
+        let (data, block) = ask(
+            answers::paged(
+                "members",
+                &format!("community: {community}"),
+                &page,
+                answers::MEMBER,
+            ),
+            true,
+        )
+        .await?;
+        answers::page(&data, "members", block, |row: answers::MemberRow| {
+            row.into()
+        })
     }
 
     async fn member(&self, community: u32, account: String) -> Result<Option<api::Member>> {
         own_view_only()?;
         let name = self::account(&account)?.to_string();
-        let (data, _) = ask(format!("member(community: {community}, account: {}) {{ {} }}", answers::quoted(&name), answers::MEMBER), true).await?;
+        let (data, _) = ask(
+            format!(
+                "member(community: {community}, account: {}) {{ {} }}",
+                answers::quoted(&name),
+                answers::MEMBER
+            ),
+            true,
+        )
+        .await?;
         Ok(answers::field::<Option<answers::MemberRow>>(&data, "member")?.map(Into::into))
     }
 
-    async fn member_posts(&self, community: u32, member: u32, page: Page) -> Result<Connection<api::PostRef>> {
+    async fn member_posts(
+        &self,
+        community: u32,
+        member: u32,
+        page: Page,
+    ) -> Result<Connection<api::PostRef>> {
         own_view_only()?;
-        let asked = answers::paged("memberPosts", &format!("community: {community}, member: {member}"), &page, answers::POST_REF);
+        let asked = answers::paged(
+            "memberPosts",
+            &format!("community: {community}, member: {member}"),
+            &page,
+            answers::POST_REF,
+        );
         let (data, block) = ask(asked, true).await?;
-        answers::page(&data, "memberPosts", block, |row: answers::PostRefRow| row.into())
+        answers::page(&data, "memberPosts", block, |row: answers::PostRefRow| {
+            row.into()
+        })
     }
 
-    async fn notifications(&self, community: u32, page: Page) -> Result<Connection<api::Notification>> {
+    async fn notifications(
+        &self,
+        community: u32,
+        page: Page,
+    ) -> Result<Connection<api::Notification>> {
         let user = me()?;
         // Kept oldest first: asked for from the end, and turned over.
         let fixed = format!("community: {community}, user: {}", answers::quoted(&user));
-        let asked = answers::paged("notifications", &fixed, &answers::from_the_end(&page), answers::NOTIFICATION);
+        let asked = answers::paged(
+            "notifications",
+            &fixed,
+            &answers::from_the_end(&page),
+            answers::NOTIFICATION,
+        );
         let (data, block) = ask(asked, true).await?;
         let seen = seen_to(&user, community).await?;
-        Ok(answers::newest_first(answers::page(&data, "notifications", block, |row: answers::NotificationRow| row.seen_to(community, seen))?))
+        Ok(answers::newest_first(answers::page(
+            &data,
+            "notifications",
+            block,
+            |row: answers::NotificationRow| row.seen_to(community, seen),
+        )?))
     }
 
     async fn review_queue(&self, community: u32, page: Page) -> Result<Connection<api::Flag>> {
         me()?;
-        let (data, block) = ask(answers::paged("reviewQueue", &format!("community: {community}"), &page, answers::FLAG), true).await?;
-        answers::page(&data, "reviewQueue", block, |row: answers::FlagRow| row.into())
+        let (data, block) = ask(
+            answers::paged(
+                "reviewQueue",
+                &format!("community: {community}"),
+                &page,
+                answers::FLAG,
+            ),
+            true,
+        )
+        .await?;
+        answers::page(&data, "reviewQueue", block, |row: answers::FlagRow| {
+            row.into()
+        })
     }
 
     async fn staff_log(&self, community: u32, page: Page) -> Result<Connection<api::LogEntry>> {
         me()?;
         // Kept oldest first: asked for from the end, and turned over.
-        let asked = answers::paged("staffLog", &format!("community: {community}"), &answers::from_the_end(&page), answers::LOG_ENTRY);
+        let asked = answers::paged(
+            "staffLog",
+            &format!("community: {community}"),
+            &answers::from_the_end(&page),
+            answers::LOG_ENTRY,
+        );
         let (data, block) = ask(asked, true).await?;
-        Ok(answers::newest_first(answers::page(&data, "staffLog", block, |row: answers::LogRow| api::LogEntry::from(row))?))
+        Ok(answers::newest_first(answers::page(
+            &data,
+            "staffLog",
+            block,
+            |row: answers::LogRow| api::LogEntry::from(row),
+        )?))
     }
 
     async fn person(&self, account: String) -> Result<api::Person> {
         own_view_only()?;
         let name = self::account(&account)?.to_string();
-        let only_the_account = api::Person { account: name.clone(), ..Default::default() };
+        let only_the_account = api::Person {
+            account: name.clone(),
+            ..Default::default()
+        };
         let now = pcp::now_ms();
         let (held, refused) = STATE.with(|s| {
             let s = s.borrow();
-            let held = s.people.get(&name).filter(|(_, read_at)| now.saturating_sub(*read_at) < PERSON_FRESH_MS).map(|(person, _)| person.clone());
-            (held, s.refused_at != 0 && now.saturating_sub(s.refused_at) < REFUSED_MS)
+            let held = s
+                .people
+                .get(&name)
+                .filter(|(_, read_at)| now.saturating_sub(*read_at) < PERSON_FRESH_MS)
+                .map(|(person, _)| person.clone());
+            (
+                held,
+                s.refused_at != 0 && now.saturating_sub(s.refused_at) < REFUSED_MS,
+            )
         });
         if let Some(person) = held {
             return Ok(person);
@@ -678,7 +930,9 @@ impl ApiHandler for Forum {
                 return Ok(only_the_account);
             }
         }
-        let answer = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE)).profile(name.clone()).await;
+        let answer = profiles_client_api::api::Proxy(Remote::new(profiles_client_api::SERVICE))
+            .profile(name.clone())
+            .await;
         if first {
             if answer.is_err() {
                 STATE.with(|s| s.borrow_mut().refused_at = pcp::now_ms().max(1));
@@ -692,10 +946,19 @@ impl ApiHandler for Forum {
                     // of its own site (`/avatar/<account>`). The network's
                     // root host is not something a plugin is told, so the
                     // view puts `https://profiles.<root>` before it.
-                    Some(profile) => api::Person { account: name.clone(), display_name: profile.display_name, bio: profile.bio, avatar: profile.avatar },
+                    Some(profile) => api::Person {
+                        account: name.clone(),
+                        display_name: profile.display_name,
+                        bio: profile.bio,
+                        avatar: profile.avatar,
+                    },
                     None => only_the_account,
                 };
-                STATE.with(|s| s.borrow_mut().people.insert(name, (person.clone(), pcp::now_ms())));
+                STATE.with(|s| {
+                    s.borrow_mut()
+                        .people
+                        .insert(name, (person.clone(), pcp::now_ms()))
+                });
                 Ok(person)
             }
             Err(_) => {
@@ -711,10 +974,21 @@ impl ApiHandler for Forum {
         let user = me()?;
         let table = Table::<ReadMark>::new();
         // A mark only rises.
-        if table.get(&(user.clone(), community, topic)).await?.is_some_and(|held| held.post >= post) {
+        if table
+            .get(&(user.clone(), community, topic))
+            .await?
+            .is_some_and(|held| held.post >= post)
+        {
             return Ok(());
         }
-        table.put(&ReadMark { user, community, topic, post }).await?;
+        table
+            .put(&ReadMark {
+                user,
+                community,
+                topic,
+                post,
+            })
+            .await?;
         emit().local_changed(community);
         Ok(())
     }
@@ -723,21 +997,46 @@ impl ApiHandler for Forum {
         let user = me()?;
         // Up to the newest the service has now.
         let (data, _) = ask(answers::newest_seqs(&user, &[community]), true).await?;
-        let Some(newest) = answers::seqs(&data, community).into_iter().max() else { return Ok(()) };
+        let Some(newest) = answers::seqs(&data, community).into_iter().max() else {
+            return Ok(());
+        };
         if seen_to(&user, community).await? >= newest {
             return Ok(());
         }
-        Table::<Seen>::new().put(&Seen { user, community, seq: newest }).await?;
+        Table::<Seen>::new()
+            .put(&Seen {
+                user,
+                community,
+                seq: newest,
+            })
+            .await?;
         emit().local_changed(community);
         Ok(())
     }
 
-    async fn save_draft(&self, community: u32, topic: u32, title: String, text: String) -> Result<()> {
+    async fn save_draft(
+        &self,
+        community: u32,
+        topic: u32,
+        title: String,
+        text: String,
+    ) -> Result<()> {
         let user = me()?;
         if text.is_empty() {
-            Table::<Draft>::new().erase(&(user, community, topic)).await?;
+            Table::<Draft>::new()
+                .erase(&(user, community, topic))
+                .await?;
         } else {
-            Table::<Draft>::new().put(&Draft { user, community, topic, title, text, saved: now_seconds() }).await?;
+            Table::<Draft>::new()
+                .put(&Draft {
+                    user,
+                    community,
+                    topic,
+                    title,
+                    text,
+                    saved: now_seconds(),
+                })
+                .await?;
         }
         emit().local_changed(community);
         Ok(())
@@ -745,26 +1044,61 @@ impl ApiHandler for Forum {
 
     async fn draft(&self, community: u32, topic: u32) -> Result<(String, String)> {
         let user = me()?;
-        Ok(Table::<Draft>::new().get(&(user, community, topic)).await?.map(|draft| (draft.title, draft.text)).unwrap_or_default())
+        Ok(Table::<Draft>::new()
+            .get(&(user, community, topic))
+            .await?
+            .map(|draft| (draft.title, draft.text))
+            .unwrap_or_default())
     }
 
     // ---- commands ----
 
-    async fn create_community(&self, slug: String, meta: api::Meta, members_only: bool, invite_only: bool, members_invite: bool) -> Result<String> {
+    async fn create_community(
+        &self,
+        slug: String,
+        meta: api::Meta,
+        members_only: bool,
+        invite_only: bool,
+        members_invite: bool,
+    ) -> Result<String> {
         me()?;
         // `createCommunity(slug, flags, hue, glyph, name, description)`
         let flags = policy_flags(members_only, invite_only, members_invite);
-        let id = act("createCommunity", psio::to_pssz(&(slug, flags, meta.hue, meta.glyph, meta.name, meta.description))).await?;
+        let id = act(
+            "createCommunity",
+            psio::to_pssz(&(
+                slug,
+                flags,
+                meta.hue,
+                meta.glyph,
+                meta.name,
+                meta.description,
+            )),
+        )
+        .await?;
         // The new community's number is the chain's to give and is not in
         // the transaction's id: 0 says "one of the user's communities".
         emit().membership_changed(0);
         Ok(id)
     }
 
-    async fn set_policy(&self, community: u32, members_only: bool, invite_only: bool, members_invite: bool) -> Result<String> {
+    async fn set_policy(
+        &self,
+        community: u32,
+        members_only: bool,
+        invite_only: bool,
+        members_invite: bool,
+    ) -> Result<String> {
         me()?;
         // `setPolicy(community, flags)`
-        let id = act("setPolicy", psio::to_pssz(&(community, policy_flags(members_only, invite_only, members_invite)))).await?;
+        let id = act(
+            "setPolicy",
+            psio::to_pssz(&(
+                community,
+                policy_flags(members_only, invite_only, members_invite),
+            )),
+        )
+        .await?;
         emit().settings_changed(community);
         Ok(id)
     }
@@ -772,16 +1106,36 @@ impl ApiHandler for Forum {
     async fn set_meta(&self, community: u32, meta: api::Meta) -> Result<String> {
         me()?;
         // `setMeta(community, hue, glyph, name, description)`
-        let id = act("setMeta", psio::to_pssz(&(community, meta.hue, meta.glyph, meta.name, meta.description))).await?;
+        let id = act(
+            "setMeta",
+            psio::to_pssz(&(community, meta.hue, meta.glyph, meta.name, meta.description)),
+        )
+        .await?;
         emit().settings_changed(community);
         Ok(id)
     }
 
-    async fn set_category(&self, community: u32, category: u8, name: String, description: String, hue: u16, staff_only: bool) -> Result<String> {
+    async fn set_category(
+        &self,
+        community: u32,
+        category: u8,
+        name: String,
+        description: String,
+        hue: u16,
+        staff_only: bool,
+    ) -> Result<String> {
         me()?;
         // `setCategory(community, category, hue, flags, name, description)`
-        let flags = if staff_only { category_flag::STAFF_ONLY } else { 0 };
-        let id = act("setCategory", psio::to_pssz(&(community, category, hue, flags, name, description))).await?;
+        let flags = if staff_only {
+            category_flag::STAFF_ONLY
+        } else {
+            0
+        };
+        let id = act(
+            "setCategory",
+            psio::to_pssz(&(community, category, hue, flags, name, description)),
+        )
+        .await?;
         emit().settings_changed(community);
         Ok(id)
     }
@@ -795,7 +1149,11 @@ impl ApiHandler for Forum {
 
     async fn transfer_ownership(&self, community: u32, to: String) -> Result<String> {
         me()?;
-        let id = act("transferOwnership", psio::to_pssz(&(community, account(&to)?))).await?;
+        let id = act(
+            "transferOwnership",
+            psio::to_pssz(&(community, account(&to)?)),
+        )
+        .await?;
         emit().settings_changed(community);
         emit().membership_changed(community);
         Ok(id)
@@ -819,7 +1177,11 @@ impl ApiHandler for Forum {
 
     async fn invite(&self, community: u32, account: String) -> Result<String> {
         me()?;
-        act("invite", psio::to_pssz(&(community, self::account(&account)?))).await
+        act(
+            "invite",
+            psio::to_pssz(&(community, self::account(&account)?)),
+        )
+        .await
     }
 
     async fn accept_invite(&self, community: u32) -> Result<String> {
@@ -844,7 +1206,11 @@ impl ApiHandler for Forum {
         // `createInviteLink(community, secretHash, uses, expires)`
         let secret = random_secret()?;
         let expires = body::days_from(now_seconds(), days);
-        act("createInviteLink", psio::to_pssz(&(community, body::secret_hash(&secret), uses, expires))).await?;
+        act(
+            "createInviteLink",
+            psio::to_pssz(&(community, body::secret_hash(&secret), uses, expires)),
+        )
+        .await?;
         Ok(body::secret_hex(&secret))
     }
 
@@ -860,7 +1226,11 @@ impl ApiHandler for Forum {
 
     async fn set_role(&self, community: u32, account: String, role: u8) -> Result<String> {
         me()?;
-        let id = act("setRole", psio::to_pssz(&(community, self::account(&account)?, role))).await?;
+        let id = act(
+            "setRole",
+            psio::to_pssz(&(community, self::account(&account)?, role)),
+        )
+        .await?;
         emit().changed(community, 0);
         Ok(id)
     }
@@ -872,7 +1242,11 @@ impl ApiHandler for Forum {
             0 => 0,
             days => body::days_from(now_seconds(), days),
         };
-        let id = act("silence", psio::to_pssz(&(community, self::account(&account)?, until))).await?;
+        let id = act(
+            "silence",
+            psio::to_pssz(&(community, self::account(&account)?, until)),
+        )
+        .await?;
         emit().changed(community, 0);
         Ok(id)
     }
@@ -886,47 +1260,117 @@ impl ApiHandler for Forum {
 
     async fn unban(&self, community: u32, account: String) -> Result<String> {
         me()?;
-        let id = act("unban", psio::to_pssz(&(community, self::account(&account)?))).await?;
+        let id = act(
+            "unban",
+            psio::to_pssz(&(community, self::account(&account)?)),
+        )
+        .await?;
         emit().changed(community, 0);
         Ok(id)
     }
 
-    async fn new_topic(&self, community: u32, category: u8, title: String, text: String) -> Result<String> {
+    async fn new_topic(
+        &self,
+        community: u32,
+        category: u8,
+        title: String,
+        text: String,
+    ) -> Result<String> {
         let user = me()?;
         let body = stored(&text)?;
         // `newTopic(community, category, title, brotli, textLen, body)`
-        let id = act("newTopic", psio::to_pssz(&(community, category, title, body.brotli, body.text_len, body.bytes))).await?;
+        let id = act(
+            "newTopic",
+            psio::to_pssz(&(
+                community,
+                category,
+                title,
+                body.brotli,
+                body.text_len,
+                body.bytes,
+            )),
+        )
+        .await?;
         drop_draft(&user, community, 0).await;
         emit().changed(community, 0);
         Ok(id)
     }
 
-    async fn reply(&self, community: u32, topic: u32, reply_to: u16, mentions: Vec<String>, text: String) -> Result<String> {
+    async fn reply(
+        &self,
+        community: u32,
+        topic: u32,
+        reply_to: u16,
+        mentions: Vec<String>,
+        text: String,
+    ) -> Result<String> {
         let user = me()?;
         if mentions.len() > forum_core::rows::bound::MENTIONS {
             return Err(Error::new("a post mentions at most 8 accounts"));
         }
-        let mentions = mentions.iter().map(|name| account(name)).collect::<Result<Vec<AccountNumber>>>()?;
+        let mentions = mentions
+            .iter()
+            .map(|name| account(name))
+            .collect::<Result<Vec<AccountNumber>>>()?;
         let body = stored(&text)?;
         // `reply(community, topic, replyTo, mentions, brotli, textLen, body)`
-        let id = act("reply", psio::to_pssz(&(community, topic, reply_to, mentions, body.brotli, body.text_len, body.bytes))).await?;
+        let id = act(
+            "reply",
+            psio::to_pssz(&(
+                community,
+                topic,
+                reply_to,
+                mentions,
+                body.brotli,
+                body.text_len,
+                body.bytes,
+            )),
+        )
+        .await?;
         drop_draft(&user, community, topic).await;
         emit().changed(community, topic);
         Ok(id)
     }
 
-    async fn edit_post(&self, community: u32, topic: u32, post: u16, text: String) -> Result<String> {
+    async fn edit_post(
+        &self,
+        community: u32,
+        topic: u32,
+        post: u16,
+        text: String,
+    ) -> Result<String> {
         me()?;
         let body = stored(&text)?;
         // `editPost(community, topic, post, brotli, textLen, body)`
-        let id = act("editPost", psio::to_pssz(&(community, topic, post, body.brotli, body.text_len, body.bytes))).await?;
+        let id = act(
+            "editPost",
+            psio::to_pssz(&(
+                community,
+                topic,
+                post,
+                body.brotli,
+                body.text_len,
+                body.bytes,
+            )),
+        )
+        .await?;
         emit().changed(community, topic);
         Ok(id)
     }
 
-    async fn edit_topic(&self, community: u32, topic: u32, title: String, category: u8) -> Result<String> {
+    async fn edit_topic(
+        &self,
+        community: u32,
+        topic: u32,
+        title: String,
+        category: u8,
+    ) -> Result<String> {
         me()?;
-        let id = act("editTopic", psio::to_pssz(&(community, topic, title, category))).await?;
+        let id = act(
+            "editTopic",
+            psio::to_pssz(&(community, topic, title, category)),
+        )
+        .await?;
         emit().changed(community, topic);
         Ok(id)
     }
@@ -952,16 +1396,31 @@ impl ApiHandler for Forum {
         Ok(id)
     }
 
-    async fn set_topic_flags(&self, community: u32, topic: u32, pinned: bool, closed: bool, unlisted: bool) -> Result<String> {
+    async fn set_topic_flags(
+        &self,
+        community: u32,
+        topic: u32,
+        pinned: bool,
+        closed: bool,
+        unlisted: bool,
+    ) -> Result<String> {
         me()?;
         // `setTopicFlags(community, topic, flags)`
-        let flags = (if pinned { topic_flag::PINNED } else { 0 }) | (if closed { topic_flag::CLOSED } else { 0 }) | (if unlisted { topic_flag::UNLISTED } else { 0 });
+        let flags = (if pinned { topic_flag::PINNED } else { 0 })
+            | (if closed { topic_flag::CLOSED } else { 0 })
+            | (if unlisted { topic_flag::UNLISTED } else { 0 });
         let id = act("setTopicFlags", psio::to_pssz(&(community, topic, flags))).await?;
         emit().changed(community, topic);
         Ok(id)
     }
 
-    async fn hide_post(&self, community: u32, topic: u32, post: u16, hidden: bool) -> Result<String> {
+    async fn hide_post(
+        &self,
+        community: u32,
+        topic: u32,
+        post: u16,
+        hidden: bool,
+    ) -> Result<String> {
         me()?;
         let id = act("hidePost", psio::to_pssz(&(community, topic, post, hidden))).await?;
         emit().changed(community, topic);
@@ -991,7 +1450,10 @@ mod tests {
     #[test]
     fn the_flags_of_a_policy() {
         assert_eq!(policy_flags(false, false, false), 0);
-        assert_eq!(policy_flags(true, false, true), policy::MEMBERS_ONLY | policy::MEMBERS_INVITE);
+        assert_eq!(
+            policy_flags(true, false, true),
+            policy::MEMBERS_ONLY | policy::MEMBERS_INVITE
+        );
         assert_eq!(policy_flags(true, true, true), policy::ALL);
     }
 
@@ -1001,8 +1463,17 @@ mod tests {
         // as the service's own argument record packs it.
         let mentions = vec![account("alice").unwrap(), account("bob").unwrap()];
         let body = body::pack("hello").unwrap();
-        let ours = psio::to_pssz(&(7u32, 9u32, 2u16, mentions.clone(), body.brotli, body.text_len, body.bytes.clone()));
-        let back: (u32, u32, u16, Vec<AccountNumber>, bool, u16, Vec<u8>) = psio::from_pssz(&ours).unwrap();
+        let ours = psio::to_pssz(&(
+            7u32,
+            9u32,
+            2u16,
+            mentions.clone(),
+            body.brotli,
+            body.text_len,
+            body.bytes.clone(),
+        ));
+        let back: (u32, u32, u16, Vec<AccountNumber>, bool, u16, Vec<u8>) =
+            psio::from_pssz(&ours).unwrap();
         assert_eq!(back, (7, 9, 2, mentions, false, 5, b"hello".to_vec()));
         assert!(account("Not An Account").is_err());
     }

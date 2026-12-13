@@ -9,6 +9,16 @@ description = "Library and command-line tool for interacting with psibase networ
 license.workspace = true
 include = ["src/**/*", "boot-image/**/*", "Cargo.toml"]
 
+[features]
+# Console output (`writeConsole`): a debug import, which only a chain whose
+# debug status is set admits. Without it a service writes none and does not
+# import the function (doc/consensus/host-api.md, section 6).
+debug-console = []
+# What a service does when a service it called aborts: with this, it aborts
+# with the callee's bytes; without, with none. One default for the SDK
+# until the rule is decided.
+pass-abort-on = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

@@ -64,13 +64,43 @@ impl Action {
 /// The genesis action is the first action of the first transaction of
 /// the first block. The action struct's fields are ignored, except
 /// rawData, which contains this struct.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct GenesisActionData {
     pub memo: String,
     pub services: Vec<GenesisService>,
+    /// The chain's debug status (doc/consensus/host-api.md, section 6):
+    /// set, its services may import `writeConsole`. Absent is false. It is
+    /// in the genesis block, so under the chain id, and never changes.
+    pub debug: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct GenesisService {
     pub service: AccountNumber,
     pub flags: u64,
@@ -442,7 +472,18 @@ pub struct BftConsensus {
     pub producers: Vec<Producer>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Union, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Union,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub enum ConsensusData {
     CftConsensus(CftConsensus),
     BftConsensus(BftConsensus),
@@ -527,7 +568,18 @@ impl BlockHeaderAuthAccount {
 /// default `WasmConfigRow` holds the chain's default limits. The encoding
 /// does not depend on defaults (PSSZ prunes only absent trailing optionals),
 /// so the two are the same bytes for the same values.
-#[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockHeaderWasmConfig {
     pub numExecutionMemories: u32,
     pub vmOptions: VMOptions,
@@ -542,7 +594,19 @@ impl Default for BlockHeaderWasmConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Consensus {
     pub data: ConsensusData,
     pub services: Vec<BlockHeaderAuthAccount>,
@@ -557,14 +621,38 @@ pub struct Consensus {
     pub aggregateFinality: Option<AccountNumber>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct PendingConsensus {
     pub consensus: Consensus,
     pub blockNum: BlockNum,
 }
 
 /// This commits to all the state used to verify block signatures.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct JointConsensus {
     pub current: Consensus,
     pub next: Option<PendingConsensus>,
@@ -592,7 +680,19 @@ pub struct BlockHeaderCode {
     pub code: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockHeader {
     pub previous: Checksum256,
     pub blockNum: BlockNum,
@@ -676,7 +776,19 @@ pub struct DeltaSetRef {
 /// (doc/consensus/delta-set-attestation.md, section 3). It carries no
 /// claim: the key is the producer's block-signing key as the state has
 /// it at the block that includes the commit (C1).
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct DeltaCommit {
     pub producer: AccountNumber,
     /// The checkpoint.
@@ -690,7 +802,11 @@ pub struct DeltaCommit {
 /// `commit` of a [`DeltaCommit`]: sha256(set id ++ producer ++ through),
 /// the producer as the 8 bytes of its number and the checkpoint as 4,
 /// both little-endian (44 bytes are hashed).
-pub fn delta_commit_hash(set: &Checksum256, producer: AccountNumber, through: BlockNum) -> Checksum256 {
+pub fn delta_commit_hash(
+    set: &Checksum256,
+    producer: AccountNumber,
+    through: BlockNum,
+) -> Checksum256 {
     let mut bytes = [0u8; 44];
     bytes[..32].copy_from_slice(set);
     bytes[32..40].copy_from_slice(&producer.value.to_le_bytes());
@@ -702,7 +818,11 @@ pub fn delta_commit_hash(set: &Checksum256, producer: AccountNumber, through: Bl
 /// `psibase.dcommit\0`, then producer (8 bytes), through (4 bytes), both
 /// little-endian, and commit (32 bytes): 60 bytes. The first 16 keep the
 /// signature from being one of anything else the key signs.
-pub fn delta_commit_signed(producer: AccountNumber, through: BlockNum, commit: &Checksum256) -> Vec<u8> {
+pub fn delta_commit_signed(
+    producer: AccountNumber,
+    through: BlockNum,
+    commit: &Checksum256,
+) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(60);
     bytes.extend_from_slice(b"psibase.dcommit\0");
     bytes.extend_from_slice(&producer.value.to_le_bytes());
@@ -746,7 +866,19 @@ pub struct StateDeltaRef {
 /// header's `trxHash` is over the hash of the first two sections and
 /// `proofHash`, so a block without its proofs is verified against its
 /// header as a block with them is.
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct Block {
     pub header: BlockHeader,
     /// The packed transactions (each the PSSZ of a `Transaction`).
@@ -815,7 +947,8 @@ impl Block {
     /// drops the proofs.)
     pub fn push(&mut self, trx: SignedTransaction) {
         self.transactions.push(trx.transaction);
-        self.subjectiveData.push(trx.subjectiveData.unwrap_or_default());
+        self.subjectiveData
+            .push(trx.subjectiveData.unwrap_or_default());
         if let Some(proofs) = &mut self.proofs {
             proofs.push(trx.proofs);
         }
@@ -845,7 +978,19 @@ impl Block {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct SignedBlock {
     pub block: Block,
     pub signature: Vec<u8>,
@@ -853,14 +998,39 @@ pub struct SignedBlock {
     pub auxConsensusData: Option<Vec<u8>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct BlockInfo {
     pub header: BlockHeader,
     pub blockId: Checksum256,
 }
 
 /// The key form of a [`Claim`] (C++ `psibase::ClaimKey`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::Key, psio::JsonText, psio::Serde)]
+#[derive(
+    Debug,
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    psio::PsszPack,
+    psio::PsszUnpack,
+    psio::PsszView,
+    psio::ToPsszSchema,
+    psio::Key,
+    psio::JsonText,
+    psio::Serde,
+)]
 pub struct ClaimKey {
     pub service: AccountNumber,
     pub rawData: Vec<u8>,
@@ -880,11 +1050,16 @@ mod replay_protection_tests {
         let head = TimePointSec::from_ticks(1_800_000_000);
         let tapos = Tapos::hash(head, 5, 0xdead_beef);
         assert_eq!(tapos.expiration, TimePointSec::from_ticks(1_800_000_008));
-        assert_eq!((tapos.flags, tapos.refBlockIndex, tapos.refBlockSuffix), (0, 5, 0xdead_beef));
+        assert_eq!(
+            (tapos.flags, tapos.refBlockIndex, tapos.refBlockSuffix),
+            (0, 5, 0xdead_beef)
+        );
         assert!(!tapos.is_sequenced());
         assert_eq!(
             tapos.replay_protection(),
-            ReplayProtection::Hash { expiration: TimePointSec::from_ticks(1_800_000_008) }
+            ReplayProtection::Hash {
+                expiration: TimePointSec::from_ticks(1_800_000_008)
+            }
         );
         // Inside the chain's window for the next block and the one after:
         // after the block's time, at most HASH_WINDOW_SECONDS after it.
@@ -901,7 +1076,12 @@ mod replay_protection_tests {
         assert!(tapos.is_sequenced());
         assert_eq!(tapos.flags, Tapos::SEQUENCED_FLAG);
         assert_eq!(tapos.flags & !Tapos::VALID_FLAGS, 0);
-        assert_eq!(tapos.replay_protection(), ReplayProtection::Sequenced { sequence: 1_800_000_000 });
+        assert_eq!(
+            tapos.replay_protection(),
+            ReplayProtection::Sequenced {
+                sequence: 1_800_000_000
+            }
+        );
         assert_eq!((tapos.refBlockIndex, tapos.refBlockSuffix), (127, 7));
         // The layout is the one a time has: the same 8 bytes.
         assert_eq!(
@@ -919,17 +1099,38 @@ mod replay_protection_tests {
         assert_eq!(memory.next(alice, head), 1_800_000_000);
         // A burst for one account under one head: each one above the last
         let burst: Vec<u32> = (0..5).map(|_| memory.next(alice, head)).collect();
-        assert_eq!(burst, [1_800_000_001, 1_800_000_002, 1_800_000_003, 1_800_000_004, 1_800_000_005]);
+        assert_eq!(
+            burst,
+            [
+                1_800_000_001,
+                1_800_000_002,
+                1_800_000_003,
+                1_800_000_004,
+                1_800_000_005
+            ]
+        );
         // Another account has its own
         assert_eq!(memory.next(bob, head), 1_800_000_000);
         // The head moved, but not past what was signed: still one above
-        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_800_000_003)), 1_800_000_006);
+        assert_eq!(
+            memory.next(alice, TimePointSec::from_ticks(1_800_000_003)),
+            1_800_000_006
+        );
         // The head moved past it: the head's time
-        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_800_000_100)), 1_800_000_100);
+        assert_eq!(
+            memory.next(alice, TimePointSec::from_ticks(1_800_000_100)),
+            1_800_000_100
+        );
         // A head that went back (another node, a fork) never lowers it
-        assert_eq!(memory.next(alice, TimePointSec::from_ticks(1_700_000_000)), 1_800_000_101);
+        assert_eq!(
+            memory.next(alice, TimePointSec::from_ticks(1_700_000_000)),
+            1_800_000_101
+        );
         // Never 0: the chain accepts no sequence that is not above 0
-        assert_eq!(SequenceMemory::new().next(alice, TimePointSec::from_ticks(0)), 1);
+        assert_eq!(
+            SequenceMemory::new().next(alice, TimePointSec::from_ticks(0)),
+            1
+        );
     }
 
     #[test]
@@ -937,6 +1138,9 @@ mod replay_protection_tests {
         let account = account("seqburst");
         let head = TimePointSec::from_ticks(1_800_000_000);
         let got: Vec<u32> = (0..4).map(|_| next_sequence(account, head)).collect();
-        assert_eq!(got, [1_800_000_000, 1_800_000_001, 1_800_000_002, 1_800_000_003]);
+        assert_eq!(
+            got,
+            [1_800_000_000, 1_800_000_001, 1_800_000_002, 1_800_000_003]
+        );
     }
 }

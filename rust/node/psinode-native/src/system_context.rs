@@ -36,10 +36,6 @@ pub struct SystemContext {
     /// call, the action with its arguments, what it returned, its console
     /// output and how long it took.
     pub trace: bool,
-    /// Whether a service's abort returns to the service that called it
-    /// before it ends the transaction. Off in a node (`SystemContext.hpp:46`);
-    /// `psitest` turns it on.
-    pub return_aborts: bool,
     /// Rust only: whether a block context keeps the events its transactions
     /// emit (tools that print them). Counting them is unconditional.
     pub keep_events: bool,
@@ -124,7 +120,6 @@ impl SystemContext {
             wasm_cache,
             execution_memories: psibase::WasmConfigRow::EXECUTION_MEMORY_SLOTS as usize,
             trace: true,
-            return_aborts: false,
             keep_events: false,
             verify_transaction_proofs: Cell::new(true),
             watchdog_manager: RefCell::new(None),

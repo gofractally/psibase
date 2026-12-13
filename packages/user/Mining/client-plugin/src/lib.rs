@@ -27,27 +27,39 @@ fn signed_in() -> Result<(String, AccountNumber)> {
     if user.is_empty() {
         return Err(Error::of(kind::NOT_SIGNED_IN, "sign in to mine"));
     }
-    let account = AccountNumber::from_exact(&user).map_err(|_| Error::new("the account signed in has no account name"))?;
+    let account = AccountNumber::from_exact(&user)
+        .map_err(|_| Error::new("the account signed in has no account name"))?;
     Ok((user, account))
 }
 
 /// A query of the app's own query service: its `data`.
 async fn ask(query: String) -> Result<Value> {
     let text = host::query(query).await?;
-    let mut answer: Value = serde_json::from_str(&text).map_err(|_| Error::new("the mining service did not answer a query"))?;
+    let mut answer: Value = serde_json::from_str(&text)
+        .map_err(|_| Error::new("the mining service did not answer a query"))?;
     if let Some(error) = answer["errors"].get(0) {
-        return Err(Error::new(error["message"].as_str().unwrap_or("the mining service refused a query").to_string()));
+        return Err(Error::new(
+            error["message"]
+                .as_str()
+                .unwrap_or("the mining service refused a query")
+                .to_string(),
+        ));
     }
     Ok(answer["data"].take())
 }
 
 fn hash(value: &Value, name: &str) -> Result<[u8; 32]> {
-    value[name].as_str().and_then(unhex32).ok_or_else(|| Error::new(format!("the mining service's answer has no {name}")))
+    value[name]
+        .as_str()
+        .and_then(unhex32)
+        .ok_or_else(|| Error::new(format!("the mining service's answer has no {name}")))
 }
 
 fn number(value: &Value, name: &str) -> Result<u64> {
     let v = &value[name];
-    v.as_u64().or_else(|| v.as_str().and_then(|text| text.parse().ok())).ok_or_else(|| Error::new(format!("the mining service's answer has no {name}")))
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|text| text.parse().ok()))
+        .ok_or_else(|| Error::new(format!("the mining service's answer has no {name}")))
 }
 
 /// The work, from the query's answer. THE COMMITMENT IS COMPUTED HERE
@@ -56,16 +68,26 @@ fn number(value: &Value, name: &str) -> Result<u64> {
 pub fn work_from(data: &Value, user: &str, account: AccountNumber) -> Result<Work> {
     let (rules, work) = (&data["rules"], &data["work"]);
     if rules.is_null() {
-        return Ok(Work { started: false, account: user.to_string(), ..Work::default() });
+        return Ok(Work {
+            started: false,
+            account: user.to_string(),
+            ..Work::default()
+        });
     }
     if work.is_null() {
         // Started, and no block the service has noted is fresh: nothing to hash for yet.
-        return Ok(Work { started: true, account: user.to_string(), ..Work::default() });
+        return Ok(Work {
+            started: true,
+            account: user.to_string(),
+            ..Work::default()
+        });
     }
     let block_id = hash(work, "blockId")?;
     let computed = commitment(&hash(work, "chainId")?, &block_id, account.value);
     if computed != hash(work, "commitment")? {
-        return Err(Error::new("the node's commitment is not that of its chain, its block and this account"));
+        return Err(Error::new(
+            "the node's commitment is not that of its chain, its block and this account",
+        ));
     }
     Ok(Work {
         started: true,
@@ -140,12 +162,19 @@ impl ApiHandler for Mining {
             return Ok(Vec::new());
         }
         let list: Vec<String> = headers.iter().map(|h| format!("\"{}\"", hex(h))).collect();
-        let data = ask(format!("query {{ proofs(headers: [{}]) {{ waiting payable share }} }}", list.join(","))).await?;
+        let data = ask(format!(
+            "query {{ proofs(headers: [{}]) {{ waiting payable share }} }}",
+            list.join(",")
+        ))
+        .await?;
         let mut out = Vec::new();
         let mut transaction = host::transaction();
         for (i, header) in headers.iter().enumerate() {
             let seen = &data["proofs"][i];
-            let (waiting, payable) = (seen["waiting"].as_bool().unwrap_or(false), seen["payable"].as_bool().unwrap_or(false));
+            let (waiting, payable) = (
+                seen["waiting"].as_bool().unwrap_or(false),
+                seen["payable"].as_bool().unwrap_or(false),
+            );
             let state = match (waiting, payable) {
                 (false, _) => "gone",
                 (true, false) => "waiting",
@@ -155,7 +184,15 @@ impl ApiHandler for Mining {
                     "paid"
                 }
             };
-            out.push(Proof { header: *header, state: state.to_string(), amount: if state == "paid" { number(seen, "share")? } else { 0 } });
+            out.push(Proof {
+                header: *header,
+                state: state.to_string(),
+                amount: if state == "paid" {
+                    number(seen, "share")?
+                } else {
+                    0
+                },
+            });
         }
         if out.iter().any(|p| p.state == "paid") {
             transaction.submit().await?;

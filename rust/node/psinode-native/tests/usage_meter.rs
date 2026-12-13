@@ -34,7 +34,9 @@ use psinode_native::prover::FixedProver;
 use psinode_native::system_context::SystemContext;
 use psinode_native::transaction_context::TransactionContext;
 use psinode_native::usage::{UsageField, UsageIdentity};
-use psinode_native::usage_meter::{apply_run_origin, check_socket_identity_writer, UsageMeter, UsageSettings};
+use psinode_native::usage_meter::{
+    apply_run_origin, check_socket_identity_writer, UsageMeter, UsageSettings,
+};
 use psinode_native::vm_engine::WasmCache;
 use psinode_native::Result;
 use psinode_storage::{DatabaseConfig, OpenMode};
@@ -71,13 +73,30 @@ fn run_row(run: u64) -> RunRow {
 /// write, the origin of whoever is executing (a timer callback is nobody:
 /// the node).
 fn post(meter: &UsageMeter, db: &Database, run: u64) {
-    db.kv_put(DbId::NativeSubjective, &psibase::run_key(run), &run_row(run))
-        .unwrap();
+    db.kv_put(
+        DbId::NativeSubjective,
+        &psibase::run_key(run),
+        &run_row(run),
+    )
+    .unwrap();
     meter.set_run_origin(run, meter.node().as_ref());
 }
 
-fn write(meter: &UsageMeter, db: &Database, row: &RunOriginRow, writer: AccountNumber, local: bool) -> Result<()> {
-    apply_run_origin(Some(meter), db, writer, local, &psio::to_key(&row.key()), &psio::to_pssz(row))
+fn write(
+    meter: &UsageMeter,
+    db: &Database,
+    row: &RunOriginRow,
+    writer: AccountNumber,
+    local: bool,
+) -> Result<()> {
+    apply_run_origin(
+        Some(meter),
+        db,
+        writer,
+        local,
+        &psio::to_key(&row.key()),
+        &psio::to_pssz(row),
+    )
 }
 
 /// Whom run `run` is charged to.
@@ -147,8 +166,11 @@ fn a_run_origin_is_taken_in_the_section_that_posts_the_run_and_is_not_stored() {
     assert_eq!(who(&meter, 8), "local:node");
     // Nothing was stored: the write is a message
     assert_eq!(
-        db.kv_get_raw(DbId::NativeSession, &psio::to_key(&psibase::run_origin_key(7)))
-            .unwrap(),
+        db.kv_get_raw(
+            DbId::NativeSession,
+            &psio::to_key(&psibase::run_origin_key(7))
+        )
+        .unwrap(),
         None
     );
     charge(&meter, 7);
@@ -160,7 +182,10 @@ fn a_run_origin_is_taken_in_the_section_that_posts_the_run_and_is_not_stored() {
     let changes = meter.collect();
     let row = |text: &str| {
         let identity = UsageIdentity::parse(text).unwrap();
-        changes.rows.iter().find(|row| row.kind == identity.kind as u8 && row.id == identity.id)
+        changes
+            .rows
+            .iter()
+            .find(|row| row.kind == identity.kind as u8 && row.id == identity.id)
     };
     let alice = row("account:alice").unwrap();
     assert_eq!(alice.total.trxPushed, 2);
@@ -190,16 +215,38 @@ fn only_x_runs_code_may_say_which_account_a_run_is_posted_for() {
     const REFUSED: &str = "Only x-run may say which account a run is posted for";
     // Other local services that can write nativeSession, and the one that
     // asks x-run for its runs
-    for other in ["x-http", "x-admin", "x-timer", "r-transact", "transact", "x-ru", "x-runn"] {
-        assert_eq!(message(write(&meter, &db, &row, account(other), true)), REFUSED, "{other}");
+    for other in [
+        "x-http",
+        "x-admin",
+        "x-timer",
+        "r-transact",
+        "transact",
+        "x-ru",
+        "x-runn",
+    ] {
+        assert_eq!(
+            message(write(&meter, &db, &row, account(other), true)),
+            REFUSED,
+            "{other}"
+        );
     }
-    assert_eq!(message(write(&meter, &db, &row, AccountNumber::default(), true)), REFUSED);
+    assert_eq!(
+        message(write(&meter, &db, &row, AccountNumber::default(), true)),
+        REFUSED
+    );
     // A chain service that has the name is not the node's x-run
     assert_eq!(message(write(&meter, &db, &row, x_run(), false)), REFUSED);
     // The writer is checked before the row: what is not a row at all is
     // refused for its writer
     assert_eq!(
-        message(apply_run_origin(Some(&meter), &db, account("x-http"), true, b"", b"")),
+        message(apply_run_origin(
+            Some(&meter),
+            &db,
+            account("x-http"),
+            true,
+            b"",
+            b""
+        )),
         REFUSED
     );
     assert_eq!(who(&meter, 7), "local:node");
@@ -213,7 +260,15 @@ fn only_x_https_code_may_say_whose_a_sockets_requests_are() {
     const REFUSED: &str = "Only x-http may say whose a socket's requests are";
     check_socket_identity_writer(account("x-http"), true).unwrap();
     // Other local services that can write nativeSession, and near names
-    for other in ["x-run", "x-admin", "x-timer", "r-transact", "http-server", "x-htt", "x-httpp"] {
+    for other in [
+        "x-run",
+        "x-admin",
+        "x-timer",
+        "r-transact",
+        "http-server",
+        "x-htt",
+        "x-httpp",
+    ] {
         assert_eq!(
             message(check_socket_identity_writer(account(other), true)),
             REFUSED,
@@ -239,12 +294,18 @@ fn a_run_origin_for_a_run_that_does_not_exist_is_refused() {
     let _session = db.start_write(f.writer.clone()).unwrap();
     const REFUSED: &str = "RunOriginRow names a run that does not exist";
     // Never posted
-    assert_eq!(message(write(&meter, &db, &origin(7, "alice"), x_run(), true)), REFUSED);
+    assert_eq!(
+        message(write(&meter, &db, &origin(7, "alice"), x_run(), true)),
+        REFUSED
+    );
     // Posted in a section that was given up
     db.checkout_subjective().unwrap();
     post(&meter, &db, 7);
     db.abort_subjective().unwrap();
-    assert_eq!(message(write(&meter, &db, &origin(7, "alice"), x_run(), true)), REFUSED);
+    assert_eq!(
+        message(write(&meter, &db, &origin(7, "alice"), x_run(), true)),
+        REFUSED
+    );
     // Posted, and finished (x-run::finish removes the row)
     db.checkout_subjective().unwrap();
     post(&meter, &db, 8);
@@ -255,7 +316,10 @@ fn a_run_origin_for_a_run_that_does_not_exist_is_refused() {
         .unwrap();
     assert!(db.commit_subjective().unwrap());
     meter.clear_run_origin(8);
-    assert_eq!(message(write(&meter, &db, &origin(8, "alice"), x_run(), true)), REFUSED);
+    assert_eq!(
+        message(write(&meter, &db, &origin(8, "alice"), x_run(), true)),
+        REFUSED
+    );
     // Nothing is left waiting for a run with that number: when it is
     // posted, by a timer, it is the node's; the row is taken again and
     // still nothing is stored
@@ -265,8 +329,11 @@ fn a_run_origin_for_a_run_that_does_not_exist_is_refused() {
     assert!(db.commit_subjective().unwrap());
     assert_eq!(who(&meter, 8), "local:node");
     assert_eq!(
-        db.kv_get_raw(DbId::NativeSession, &psio::to_key(&psibase::run_origin_key(8)))
-            .unwrap(),
+        db.kv_get_raw(
+            DbId::NativeSession,
+            &psio::to_key(&psibase::run_origin_key(8))
+        )
+        .unwrap(),
         None
     );
     write(&meter, &db, &origin(8, "alice"), x_run(), true).unwrap();
@@ -297,7 +364,16 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
         not_a_name
     );
     assert_eq!(
-        message(write(&meter, &db, &RunOriginRow { run: 7, account: not_a_name }, x_run(), true)),
+        message(write(
+            &meter,
+            &db,
+            &RunOriginRow {
+                run: 7,
+                account: not_a_name
+            },
+            x_run(),
+            true
+        )),
         "RunOriginRow does not name an account"
     );
     // Under another run's key
@@ -335,15 +411,28 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
 
     // With metering off, or no meter, the write is checked the same and
     // records nothing
-    let none = UsageMeter::new(UsageSettings { enabled: false, ..Default::default() });
+    let none = UsageMeter::new(UsageSettings {
+        enabled: false,
+        ..Default::default()
+    });
     let apply = |meter: Option<&UsageMeter>, row: &RunOriginRow, writer: AccountNumber| {
-        message(apply_run_origin(meter, &db, writer, true, &psio::to_key(&row.key()), &psio::to_pssz(row)))
+        message(apply_run_origin(
+            meter,
+            &db,
+            writer,
+            true,
+            &psio::to_key(&row.key()),
+            &psio::to_pssz(row),
+        ))
     };
     assert_eq!(
         apply(Some(&none), &origin(7, "alice"), account("x-http")),
         "Only x-run may say which account a run is posted for"
     );
-    assert_eq!(apply(None, &origin(9, "alice"), x_run()), "RunOriginRow names a run that does not exist");
+    assert_eq!(
+        apply(None, &origin(9, "alice"), x_run()),
+        "RunOriginRow names a run that does not exist"
+    );
     assert_eq!(apply(None, &origin(7, "alice"), x_run()), "<ok>");
     assert_eq!(apply(Some(&none), &origin(7, "alice"), x_run()), "<ok>");
     assert!(none.run_origin(7).is_none());
@@ -352,15 +441,13 @@ fn a_run_origin_names_an_account_under_its_own_key_or_is_refused() {
 
 // ── Through kvPut ───────────────────────────────────────────────────────────
 
-const CONFORMANCE_WASM: &[u8] =
-    include_bytes!("../../psinode-replay/conformance/native-conformance.wasm");
+const CONFORMANCE_WASM: &[u8] = include_bytes!("../../conformance/native-conformance.wasm");
 
 /// A `transact` that accepts every call and does nothing.
 const TRANSACT_WAT: &str = r#"
 (module
   (memory 1)
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64)))
+  (func (export "called") (param i64 i64 i64 i32 i32)))
 "#;
 
 struct Chain {
@@ -408,12 +495,17 @@ impl Chain {
             &transact,
         )];
         for name in chain {
-            services.push(service(account(name), CodeRow::IS_PRIVILEGED, CONFORMANCE_WASM));
+            services.push(service(
+                account(name),
+                CodeRow::IS_PRIVILEGED,
+                CONFORMANCE_WASM,
+            ));
         }
         let transaction = Transaction {
             tapos: Default::default(),
             actions: vec![Action {
                 rawData: psio::to_pssz(&GenesisActionData {
+                    debug: None,
                     memo: String::new(),
                     services,
                 }),
@@ -450,7 +542,11 @@ impl Chain {
                 vmVersion: 1,
             };
             bc.db
-                .kv_put(DbId::NativeSubjective, &psibase::code_key(row.codeNum), &row)
+                .kv_put(
+                    DbId::NativeSubjective,
+                    &psibase::code_key(row.codeNum),
+                    &row,
+                )
                 .unwrap();
         }
         assert!(bc.db.commit_subjective().unwrap());
@@ -499,9 +595,9 @@ enum Arg {
 }
 use Arg::*;
 
-/// A script of the conformance service (`psinode-replay/conformance`).
+/// A script of the conformance service (`rust/node/conformance`).
 fn script(ops: &[(u32, Vec<Arg>)]) -> Vec<u8> {
-    let mut data = b"PSICONF\x01".to_vec();
+    let mut data = b"PSICONF\x02".to_vec();
     for (op, args) in ops {
         data.extend_from_slice(&op.to_le_bytes());
         for arg in args {
@@ -531,7 +627,11 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
     let mut ops = vec![
         (
             KV_OPEN,
-            vec![U32(DbId::NativeSubjective as u32), Bytes(vec![]), U32(WRITE)],
+            vec![
+                U32(DbId::NativeSubjective as u32),
+                Bytes(vec![]),
+                U32(WRITE),
+            ],
         ),
         (
             KV_OPEN,
@@ -546,6 +646,7 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
                 U32(0),
                 Bytes(psio::to_key(&psibase::run_key(run))),
                 Bytes(psio::to_pssz(&run_row(run))),
+                U32(0),
             ],
         ));
     }
@@ -556,9 +657,13 @@ fn post_for(run: u64, name: &str, post_run: bool) -> Vec<u8> {
             U32(1),
             Bytes(psio::to_key(&row.key())),
             Bytes(psio::to_pssz(&row)),
+            U32(0),
         ],
     ));
-    ops.push((KV_GET, vec![U32(1), Bytes(psio::to_key(&row.key()))]));
+    ops.push((
+        KV_GET,
+        vec![U32(1), Bytes(psio::to_key(&row.key())), U32(64), U32(0)],
+    ));
     ops.push((COMMIT_SUBJECTIVE, vec![]));
     script(&ops)
 }
@@ -582,6 +687,7 @@ fn identify(fd: i32, name: &str) -> Vec<u8> {
                 U32(0),
                 Bytes(psio::to_key(&row.key())),
                 Bytes(psio::to_pssz(&row)),
+                U32(0),
             ],
         ),
     ])
@@ -599,14 +705,20 @@ fn kv_put_takes_each_message_from_its_local_service_only() {
     let aborted = |text: &str| Some(text.to_string());
 
     // x-run::postFor: taken, in rpc and in callback mode (a timer's callback)
-    assert_eq!(chain.run("x-run", DbMode::rpc(), post_for(7, "alice", true)), None);
+    assert_eq!(
+        chain.run("x-run", DbMode::rpc(), post_for(7, "alice", true)),
+        None
+    );
     assert_eq!(
         chain.run("x-run", DbMode::callback(), post_for(7, "alice", true)),
         None
     );
     // x-run, for a run that was not posted (run 7 was: its section
     // committed, and the row is taken again while the run's row is there)
-    assert_eq!(chain.run("x-run", DbMode::rpc(), post_for(7, "alice", false)), None);
+    assert_eq!(
+        chain.run("x-run", DbMode::rpc(), post_for(7, "alice", false)),
+        None
+    );
     assert_eq!(
         chain.run("x-run", DbMode::rpc(), post_for(9, "alice", false)),
         aborted("RunOriginRow names a run that does not exist")
@@ -621,7 +733,10 @@ fn kv_put_takes_each_message_from_its_local_service_only() {
     }
 
     // x-http says whose a socket's requests are; nobody else does
-    assert_eq!(chain.run("x-http", DbMode::rpc(), identify(5, "alice")), None);
+    assert_eq!(
+        chain.run("x-http", DbMode::rpc(), identify(5, "alice")),
+        None
+    );
     for other in ["x-run", "x-admin", "r-transact"] {
         assert_eq!(
             chain.run(other, DbMode::rpc(), identify(5, "alice")),

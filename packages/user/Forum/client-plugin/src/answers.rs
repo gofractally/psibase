@@ -47,7 +47,12 @@ pub const DEFAULT_ROWS: u32 = 25;
 /// newest, then older) are the service's `last`/`before`, and the other
 /// way round. The answer is then turned over with [`newest_first`].
 pub fn from_the_end(page: &Page) -> Page {
-    let mut asked = Page { first: page.last, after: page.before.clone(), last: page.first, before: page.after.clone() };
+    let mut asked = Page {
+        first: page.last,
+        after: page.before.clone(),
+        last: page.first,
+        before: page.after.clone(),
+    };
     if asked.first.is_none() && asked.last.is_none() {
         asked.last = Some(DEFAULT_ROWS);
     }
@@ -126,7 +131,11 @@ pub fn seqs(data: &Value, community: u32) -> Vec<u32> {
     struct Rows {
         edges: Vec<Row>,
     }
-    field::<Option<Rows>>(data, &format!("n{community}")).ok().flatten().map(|rows| rows.edges.into_iter().map(|row| row.node.seq).collect()).unwrap_or_default()
+    field::<Option<Rows>>(data, &format!("n{community}"))
+        .ok()
+        .flatten()
+        .map(|rows| rows.edges.into_iter().map(|row| row.node.seq).collect())
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------
@@ -138,12 +147,18 @@ pub fn seqs(data: &Value, community: u32) -> Vec<u32> {
 /// rest stands, and only an answer with no data at all is a failure (a
 /// query the service refused or does not have).
 pub fn data(answer: &[u8], whole: bool) -> Result<Value> {
-    let mut answer: Value = serde_json::from_slice(answer).map_err(|e| Error::new(format!("the forum service's answer: {e}")))?;
+    let mut answer: Value = serde_json::from_slice(answer)
+        .map_err(|e| Error::new(format!("the forum service's answer: {e}")))?;
     let refusal = answer
         .get("errors")
         .and_then(Value::as_array)
         .and_then(|errors| errors.first())
-        .map(|error| error.get("message").and_then(Value::as_str).map_or_else(|| error.to_string(), str::to_string));
+        .map(|error| {
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| error.to_string(), str::to_string)
+        });
     let data = answer.get_mut("data").map_or(Value::Null, Value::take);
     match refusal {
         Some(message) if whole || data.is_null() => Err(Error::new(message)),
@@ -155,7 +170,8 @@ pub fn data(answer: &[u8], whole: bool) -> Result<Value> {
 /// One field of the data, as `T`.
 pub fn field<T: DeserializeOwned>(data: &Value, name: &str) -> Result<T> {
     let value = data.get(name).cloned().unwrap_or(Value::Null);
-    serde_json::from_value(value).map_err(|e| Error::new(format!("the forum service's answer, {name}: {e}")))
+    serde_json::from_value(value)
+        .map_err(|e| Error::new(format!("the forum service's answer, {name}: {e}")))
 }
 
 #[derive(Deserialize)]
@@ -182,10 +198,22 @@ struct ConnectionRow<T> {
 
 /// One connection of the data: the service's rows, cursors and page info
 /// as they are, read at `block`.
-pub fn page<R: DeserializeOwned, T>(data: &Value, name: &str, block: u32, mut row: impl FnMut(R) -> T) -> Result<Connection<T>> {
+pub fn page<R: DeserializeOwned, T>(
+    data: &Value,
+    name: &str,
+    block: u32,
+    mut row: impl FnMut(R) -> T,
+) -> Result<Connection<T>> {
     let read: ConnectionRow<R> = field(data, name)?;
     Ok(Connection {
-        edges: read.edges.into_iter().map(|edge| Edge { node: row(edge.node), cursor: edge.cursor }).collect(),
+        edges: read
+            .edges
+            .into_iter()
+            .map(|edge| Edge {
+                node: row(edge.node),
+                cursor: edge.cursor,
+            })
+            .collect(),
         page_info: PageInfo {
             has_next_page: read.page_info.has_next_page,
             has_previous_page: read.page_info.has_previous_page,
@@ -207,7 +235,10 @@ pub struct RefRow {
 
 impl From<RefRow> for api::MemberRef {
     fn from(row: RefRow) -> Self {
-        api::MemberRef { no: row.no, account: row.account }
+        api::MemberRef {
+            no: row.no,
+            account: row.account,
+        }
     }
 }
 
@@ -266,7 +297,14 @@ pub struct CategoryRow {
 
 impl From<CategoryRow> for api::Category {
     fn from(row: CategoryRow) -> Self {
-        api::Category { id: row.id, name: row.name, description: row.description, hue: row.hue, staff_only: row.staff_only, topics: row.topics }
+        api::Category {
+            id: row.id,
+            name: row.name,
+            description: row.description,
+            hue: row.hue,
+            staff_only: row.staff_only,
+            topics: row.topics,
+        }
     }
 }
 
@@ -365,7 +403,12 @@ pub struct PostRow {
 /// The post with its text: decompressed here, to at most its stated length.
 impl From<PostRow> for api::Post {
     fn from(row: PostRow) -> Self {
-        let (text, unreadable, stored_len) = body::read(row.brotli, row.text_len, &row.body, row.deleted || row.hidden);
+        let (text, unreadable, stored_len) = body::read(
+            row.brotli,
+            row.text_len,
+            &row.body,
+            row.deleted || row.hidden,
+        );
         api::Post {
             number: row.number,
             author: row.author.into(),
@@ -421,7 +464,12 @@ pub struct PostRefRow {
 
 impl From<PostRefRow> for api::PostRef {
     fn from(row: PostRefRow) -> Self {
-        api::PostRef { topic: row.topic, post: row.post, time: row.time, title: row.title }
+        api::PostRef {
+            topic: row.topic,
+            post: row.post,
+            time: row.time,
+            title: row.title,
+        }
     }
 }
 
@@ -465,7 +513,14 @@ pub struct FlagRow {
 
 impl From<FlagRow> for api::Flag {
     fn from(row: FlagRow) -> Self {
-        api::Flag { topic: row.topic, post: row.post, reporter: row.reporter.into(), reason: row.reason, time: row.time, title: row.title }
+        api::Flag {
+            topic: row.topic,
+            post: row.post,
+            reporter: row.reporter.into(),
+            reason: row.reason,
+            time: row.time,
+            title: row.title,
+        }
     }
 }
 
@@ -510,12 +565,25 @@ mod tests {
     #[test]
     fn a_refusal_is_the_failure_of_a_whole_query_and_null_in_a_partial_one() {
         let partly = r#"{"data":{"membership":null,"pulse":3},"errors":[{"message":"this community is private","path":["membership"]}]}"#;
-        assert_eq!(data(partly, true).unwrap_err().to_string(), "this community is private");
+        assert_eq!(
+            data(partly, true).unwrap_err().to_string(),
+            "this community is private"
+        );
         assert_eq!(data(partly, false).unwrap()["pulse"], 3);
         // No data at all: a failure either way, in the service's words.
         for whole in [true, false] {
-            assert_eq!(data(r#"{"errors":[{"message":"no such field"}]}"#, whole).unwrap_err().to_string(), "no such field");
-            assert_eq!(data(r#"{"data":null,"errors":[{"message":"refused"}]}"#, whole).unwrap_err().to_string(), "refused");
+            assert_eq!(
+                data(r#"{"errors":[{"message":"no such field"}]}"#, whole)
+                    .unwrap_err()
+                    .to_string(),
+                "no such field"
+            );
+            assert_eq!(
+                data(r#"{"data":null,"errors":[{"message":"refused"}]}"#, whole)
+                    .unwrap_err()
+                    .to_string(),
+                "refused"
+            );
             assert!(data("not json", whole).is_err());
         }
         assert_eq!(data(r#"{"data":{"pulse":3}}"#, true).unwrap()["pulse"], 3);
@@ -524,24 +592,51 @@ mod tests {
     #[test]
     fn a_page_is_asked_for_as_it_was_given() {
         assert_eq!(page_args(&Page::first(20)), ", first: 20");
-        assert_eq!(page_args(&Page::after(20, "00ff")), ", first: 20, after: \"00ff\"");
-        assert_eq!(page_args(&Page::before(5, "a\"b")), ", last: 5, before: \"a\\\"b\"");
+        assert_eq!(
+            page_args(&Page::after(20, "00ff")),
+            ", first: 20, after: \"00ff\""
+        );
+        assert_eq!(
+            page_args(&Page::before(5, "a\"b")),
+            ", last: 5, before: \"a\\\"b\""
+        );
         assert_eq!(page_args(&Page::default()), "");
     }
 
     #[test]
     fn a_connection_field_as_text() {
-        assert_eq!(paged("communities", "", &Page::first(2), "id"), format!("communities(first: 2) {}", connection("id")));
-        assert_eq!(paged("communities", "", &Page::default(), "id"), format!("communities {}", connection("id")));
-        assert_eq!(paged("topics", "community: 3", &Page::after(2, "0a"), "id"), format!("topics(community: 3, first: 2, after: \"0a\") {}", connection("id")));
-        assert_eq!(paged("topics", "community: 3", &Page::default(), "id"), format!("topics(community: 3) {}", connection("id")));
+        assert_eq!(
+            paged("communities", "", &Page::first(2), "id"),
+            format!("communities(first: 2) {}", connection("id"))
+        );
+        assert_eq!(
+            paged("communities", "", &Page::default(), "id"),
+            format!("communities {}", connection("id"))
+        );
+        assert_eq!(
+            paged("topics", "community: 3", &Page::after(2, "0a"), "id"),
+            format!(
+                "topics(community: 3, first: 2, after: \"0a\") {}",
+                connection("id")
+            )
+        );
+        assert_eq!(
+            paged("topics", "community: 3", &Page::default(), "id"),
+            format!("topics(community: 3) {}", connection("id"))
+        );
     }
 
     #[test]
     fn the_newest_numbers_of_several_communities() {
         let asked = newest_seqs("alice", &[3, 9]);
-        assert!(asked.starts_with("n3: notifications(community: 3, user: \"alice\", last: 32)"), "{asked}");
-        assert!(asked.contains(" n9: notifications(community: 9,"), "{asked}");
+        assert!(
+            asked.starts_with("n3: notifications(community: 3, user: \"alice\", last: 32)"),
+            "{asked}"
+        );
+        assert!(
+            asked.contains(" n9: notifications(community: 9,"),
+            "{asked}"
+        );
         let data = data(r#"{"data":{"n3":{"edges":[{"node":{"seq":4}},{"node":{"seq":5}}]},"n9":{"edges":[]}}}"#, true).unwrap();
         assert_eq!(seqs(&data, 3), [4, 5]);
         assert_eq!(seqs(&data, 9), Vec::<u32>::new());
@@ -568,35 +663,77 @@ mod tests {
     #[test]
     fn a_connection_keeps_the_services_cursors_and_page_info() {
         let data = data(NOTIFICATIONS, true).unwrap();
-        let page = page(&data, "notifications", 42, |row: NotificationRow| row.seen_to(3, 6)).unwrap();
+        let page = page(&data, "notifications", 42, |row: NotificationRow| {
+            row.seen_to(3, 6)
+        })
+        .unwrap();
         assert_eq!(page.block, 42);
-        assert_eq!(page.edges.iter().map(|e| (e.cursor.as_str(), e.node.seq, e.node.seen)).collect::<Vec<_>>(), [
-            ("00000005", 5, true),
-            ("00000006", 6, true),
-            ("00000007", 7, false)
-        ]);
-        assert_eq!(page.edges[0].node, api::Notification {
-            community: 3,
-            seq: 5,
-            kind: 1,
-            actor: api::MemberRef { no: 2, account: "bob".into() },
-            topic: 7,
-            post: 3,
-            time: 100,
-            title: "Hello".into(),
-            seen: true,
-        });
-        assert_eq!(page.page_info, PageInfo { has_next_page: false, has_previous_page: true, start_cursor: "00000005".into(), end_cursor: "00000007".into() });
+        assert_eq!(
+            page.edges
+                .iter()
+                .map(|e| (e.cursor.as_str(), e.node.seq, e.node.seen))
+                .collect::<Vec<_>>(),
+            [
+                ("00000005", 5, true),
+                ("00000006", 6, true),
+                ("00000007", 7, false)
+            ]
+        );
+        assert_eq!(
+            page.edges[0].node,
+            api::Notification {
+                community: 3,
+                seq: 5,
+                kind: 1,
+                actor: api::MemberRef {
+                    no: 2,
+                    account: "bob".into()
+                },
+                topic: 7,
+                post: 3,
+                time: 100,
+                title: "Hello".into(),
+                seen: true,
+            }
+        );
+        assert_eq!(
+            page.page_info,
+            PageInfo {
+                has_next_page: false,
+                has_previous_page: true,
+                start_cursor: "00000005".into(),
+                end_cursor: "00000007".into()
+            }
+        );
     }
 
     #[test]
     fn newest_first_turns_the_page_over() {
         let data = data(NOTIFICATIONS, true).unwrap();
-        let page = newest_first(page(&data, "notifications", 42, |row: NotificationRow| row.seen_to(3, 0)).unwrap());
+        let page = newest_first(
+            page(&data, "notifications", 42, |row: NotificationRow| {
+                row.seen_to(3, 0)
+            })
+            .unwrap(),
+        );
         // The rows are reversed and each keeps its own cursor.
-        assert_eq!(page.edges.iter().map(|e| (e.cursor.as_str(), e.node.seq)).collect::<Vec<_>>(), [("00000007", 7), ("00000006", 6), ("00000005", 5)]);
+        assert_eq!(
+            page.edges
+                .iter()
+                .map(|e| (e.cursor.as_str(), e.node.seq))
+                .collect::<Vec<_>>(),
+            [("00000007", 7), ("00000006", 6), ("00000005", 5)]
+        );
         // "Next" is older: the service said there are rows before these.
-        assert_eq!(page.page_info, PageInfo { has_next_page: true, has_previous_page: false, start_cursor: "00000007".into(), end_cursor: "00000005".into() });
+        assert_eq!(
+            page.page_info,
+            PageInfo {
+                has_next_page: true,
+                has_previous_page: false,
+                start_cursor: "00000007".into(),
+                end_cursor: "00000005".into()
+            }
+        );
         // The page of older rows is asked for with the cursor the service gave the oldest.
         let older = from_the_end(&Page::after(3, page.page_info.end_cursor.clone()));
         assert_eq!(page_args(&older), ", last: 3, before: \"00000005\"");
@@ -606,7 +743,13 @@ mod tests {
     #[test]
     fn an_empty_page_has_empty_cursors() {
         let answer = r#"{"data":{"topics":{"edges":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}"#;
-        let page = page(&data(answer, true).unwrap(), "topics", 0, |row: TopicRow| api::Topic::from(row)).unwrap();
+        let page = page(
+            &data(answer, true).unwrap(),
+            "topics",
+            0,
+            |row: TopicRow| api::Topic::from(row),
+        )
+        .unwrap();
         assert_eq!(page, Connection::default());
     }
 
@@ -634,22 +777,62 @@ mod tests {
         let data = data(&answer, true).unwrap();
         let topic: Option<TopicRow> = field(&data, "topic").unwrap();
         let topic = api::Topic::from(topic.unwrap());
-        assert_eq!((topic.id, topic.category, topic.pinned, topic.replies, topic.read), (7, 2, true, 4, 0));
-        assert_eq!(topic.last_poster, api::MemberRef { no: 2, account: "bob".into() });
+        assert_eq!(
+            (
+                topic.id,
+                topic.category,
+                topic.pinned,
+                topic.replies,
+                topic.read
+            ),
+            (7, 2, true, 4, 0)
+        );
+        assert_eq!(
+            topic.last_poster,
+            api::MemberRef {
+                no: 2,
+                account: "bob".into()
+            }
+        );
         assert_eq!(topic.posters.len(), 2);
 
         let posts = page(&data, "posts", 0, |row: PostRow| api::Post::from(row)).unwrap();
         assert_eq!(posts.page_info.end_cursor, "0003");
         let first = &posts.edges[0].node;
         assert_eq!(first.text, "The same words, again and again. ".repeat(30));
-        assert_eq!((first.unreadable, first.text_len, first.stored_len as usize, first.liked), (false, stored.text_len, stored.bytes.len(), true));
-        assert_eq!(first.mentions, [api::MemberRef { no: 2, account: "bob".into() }]);
+        assert_eq!(
+            (
+                first.unreadable,
+                first.text_len,
+                first.stored_len as usize,
+                first.liked
+            ),
+            (false, stored.text_len, stored.bytes.len(), true)
+        );
+        assert_eq!(
+            first.mentions,
+            [api::MemberRef {
+                no: 2,
+                account: "bob".into()
+            }]
+        );
         // The stated length is not what the body decodes to.
         let second = &posts.edges[1].node;
-        assert_eq!((second.text.as_str(), second.unreadable, second.reply_to, second.edited), ("", true, 1, 12));
+        assert_eq!(
+            (
+                second.text.as_str(),
+                second.unreadable,
+                second.reply_to,
+                second.edited
+            ),
+            ("", true, 1, 12)
+        );
         // A deleted post has no text and is not unreadable.
         let third = &posts.edges[2].node;
-        assert_eq!((third.text.as_str(), third.unreadable, third.deleted), ("", false, true));
+        assert_eq!(
+            (third.text.as_str(), third.unreadable, third.deleted),
+            ("", false, true)
+        );
     }
 
     #[test]
@@ -658,8 +841,15 @@ mod tests {
         // the others as they are.
         let partly = r#"{"data":{"membership":null,"staff":{"edges":[],"pageInfo":{"hasNextPage":false,"hasPreviousPage":false,"startCursor":null,"endCursor":null}}}}"#;
         let data = data(partly, false).unwrap();
-        assert!(field::<Option<MembershipRow>>(&data, "membership").unwrap().is_none());
-        assert!(page(&data, "staff", 0, |row: MemberRow| api::Member::from(row)).unwrap().edges.is_empty());
+        assert!(field::<Option<MembershipRow>>(&data, "membership")
+            .unwrap()
+            .is_none());
+        assert!(
+            page(&data, "staff", 0, |row: MemberRow| api::Member::from(row))
+                .unwrap()
+                .edges
+                .is_empty()
+        );
     }
 
     #[test]

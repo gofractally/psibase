@@ -22,7 +22,18 @@ pub mod tables {
     /// locked is the token service's row at the vault's address, and the
     /// wrapped supply is the wrapped token's own totals.
     #[table(name = "WrappedTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct WrappedRow {
         /// The local token.
         #[primary_key]
@@ -41,7 +52,18 @@ pub mod tables {
     /// of it carried: its name there (empty: none) and its issuer there.
     /// The home bridge reads both itself; no sender says them.
     #[table(name = "HeardTable", index = 4)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct HeardRow {
         /// The local (wrapped) token.
         #[primary_key]
@@ -55,7 +77,18 @@ pub mod tables {
     /// to a chain, from the name it has proven here; no two chains have
     /// one group.
     #[table(name = "GroupTable", index = 5)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct GroupRow {
         #[primary_key]
         pub chain: Checksum256,
@@ -75,7 +108,18 @@ pub mod tables {
     /// the token service about: the deposits themselves are the token
     /// service's rows, not the bridge's.
     #[table(name = "OpenedTable", index = 2)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct OpenedRow {
         #[primary_key]
         pub token: u32,
@@ -87,7 +131,18 @@ pub mod tables {
     /// is locked for a chain; a second chain with the same 16 bytes is
     /// refused. One row for each foreign chain.
     #[table(name = "VaultTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct VaultRow {
         pub tagHi: u64,
         pub tagLo: u64,
@@ -106,7 +161,18 @@ pub mod tables {
     /// once and marks it. Kept: relay can send a notice again at any
     /// time, and a second must find the first.
     #[table(name = "VoidedTable", index = 3)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct VoidedRow {
         pub channel: Checksum256,
         pub seq: u64,
@@ -131,7 +197,19 @@ pub mod tables {
     /// added for a transfer. For display only: no rule reads it. An amount
     /// is 128 bits, as two halves.
     #[table(name = "TotalsTable", index = 6)]
-    #[derive(Debug, Clone, PartialEq, Eq, Default, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct TotalsRow {
         pub chain: Checksum256,
         /// The token's number here.
@@ -167,10 +245,10 @@ pub mod tables {
 pub mod service {
     use crate::chain::OnChain;
     use crate::{ChainId, ChannelId};
-    use relay::core::{CheckpointClaim, EventsClaim};
-    use relay::Record;
     use psibase::services::token_types::Quantity;
     use psibase::*;
+    use relay::core::{CheckpointClaim, EventsClaim};
+    use relay::Record;
 
     fn done<V>(result: bridge_core::Result<V>) -> V {
         match result {
@@ -189,7 +267,9 @@ pub mod service {
     fn open(token: u32) {
         done(bridge_core::open(&mut OnChain::new(), token));
         use crate::tables::{OpenedRow, OpenedTable, WrappedTable};
-        if WrappedTable::read().get_index_pk().get(&token).is_none() && OpenedTable::read().get_index_pk().get(&token).is_none() {
+        if WrappedTable::read().get_index_pk().get(&token).is_none()
+            && OpenedTable::read().get_index_pk().get(&token).is_none()
+        {
             OpenedTable::read_write().put(&OpenedRow { token }).unwrap();
         }
     }
@@ -207,8 +287,22 @@ pub mod service {
     /// The sender's two steps, a transfer into its deposit and this, go
     /// in one transaction.
     #[action]
-    fn send(token: u32, amount: Quantity, toChain: ChainId, receiver: AccountNumber, days: u16) -> u64 {
-        done(bridge_core::send(&mut OnChain::new(), get_sender().value, token, amount.value, &toChain, receiver.value, days))
+    fn send(
+        token: u32,
+        amount: Quantity,
+        toChain: ChainId,
+        receiver: AccountNumber,
+        days: u16,
+    ) -> u64 {
+        done(bridge_core::send(
+            &mut OnChain::new(),
+            get_sender().value,
+            token,
+            amount.value,
+            &toChain,
+            receiver.value,
+            days,
+        ))
     }
 
     /// RECEIVES A TRANSFER, OR THE NOTICE OF A VOID, from another chain:
@@ -229,10 +323,21 @@ pub mod service {
     /// nothing is kept, relay's mark included, and the same record can be
     /// received later with the same proof until it expires.
     #[action]
-    fn receive(channel: ChannelId, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>) -> bool {
+    fn receive(
+        channel: ChannelId,
+        checkpoint: Option<CheckpointClaim>,
+        events: EventsClaim,
+        record: Record,
+        body: Vec<u8>,
+    ) -> bool {
         let from_chain = record.fromChain;
         let mut chain = OnChain::with(checkpoint, events, record);
-        done(bridge_core::receive(&mut chain, &channel, &from_chain, &body)) != bridge_core::Outcome::Nothing
+        done(bridge_core::receive(
+            &mut chain,
+            &channel,
+            &from_chain,
+            &body,
+        )) != bridge_core::Outcome::Nothing
     }
 
     /// GIVES A VOIDED TRANSFER BACK TO ITS SENDER. ANYONE may call.
@@ -246,7 +351,12 @@ pub mod service {
     /// False: it was given back before; nothing is done.
     #[action]
     fn refund(channel: ChannelId, seq: u64, body: Vec<u8>) -> bool {
-        done(bridge_core::refund(&mut OnChain::new(), &channel, seq, &body)) != bridge_core::Outcome::Nothing
+        done(bridge_core::refund(
+            &mut OnChain::new(),
+            &channel,
+            seq,
+            &body,
+        )) != bridge_core::Outcome::Nothing
     }
 
     /// DECLARES TO RELAY THE CHANNEL THE BRIDGE LISTENS ON FOR `chain`:
@@ -274,12 +384,29 @@ pub mod service {
     /// whoever carries the message, or asks for its refund, brings these
     /// bytes.
     #[event(history)]
-    pub fn sent(seq: u64, toChain: ChainId, token: u32, amount: u64, sender: AccountNumber, receiver: AccountNumber, locked: bool, body: Vec<u8>) {}
+    pub fn sent(
+        seq: u64,
+        toChain: ChainId,
+        token: u32,
+        amount: u64,
+        sender: AccountNumber,
+        receiver: AccountNumber,
+        locked: bool,
+        body: Vec<u8>,
+    ) {
+    }
 
     /// A message from `fromChain` arrived: `minted` says whether a
     /// wrapped token was given out or a token of this chain released.
     #[event(history)]
-    pub fn arrived(fromChain: ChainId, token: u32, amount: u64, receiver: AccountNumber, minted: bool) {}
+    pub fn arrived(
+        fromChain: ChainId,
+        token: u32,
+        amount: u64,
+        receiver: AccountNumber,
+        minted: bool,
+    ) {
+    }
 
     /// The first arrival of a token of another chain made its wrapped token.
     #[event(history)]
@@ -292,5 +419,13 @@ pub mod service {
 
     /// A voided transfer went back into its sender's deposit.
     #[event(history)]
-    pub fn refunded(channel: ChannelId, seq: u64, toChain: ChainId, token: u32, amount: u64, sender: AccountNumber) {}
+    pub fn refunded(
+        channel: ChannelId,
+        seq: u64,
+        toChain: ChainId,
+        token: u32,
+        amount: u64,
+        sender: AccountNumber,
+    ) {
+    }
 }

@@ -83,13 +83,21 @@ fn the_rust_built_schema_is_equivalent_to_the_cpp_sample() {
         ours.actions.keys().collect::<Vec<_>>(),
         theirs.actions.keys().collect::<Vec<_>>()
     );
-    let contract = |what: &str, a: &psio::pssz::schema_ir::AnyType, b: &psio::pssz::schema_ir::AnyType| {
-        let result = dynamic::equivalent(&ours.types, a, &theirs.types, b, Compare::Contract);
-        assert!(result.ok, "{what}: {} at {}", result.reason, result.path);
-    };
+    let contract =
+        |what: &str, a: &psio::pssz::schema_ir::AnyType, b: &psio::pssz::schema_ir::AnyType| {
+            let result = dynamic::equivalent(&ours.types, a, &theirs.types, b, Compare::Contract);
+            assert!(result.ok, "{what}: {} at {}", result.reason, result.path);
+        };
     for name in ["credit", "init"] {
-        contract(name, &ours.actions[name].params, &theirs.actions[name].params);
-        assert_eq!(ours.actions[name].result.is_some(), theirs.actions[name].result.is_some());
+        contract(
+            name,
+            &ours.actions[name].params,
+            &theirs.actions[name].params,
+        );
+        assert_eq!(
+            ours.actions[name].result.is_some(),
+            theirs.actions[name].result.is_some()
+        );
     }
     // `getRow`: C++ leaves the parameter unnamed (positional "0"), Rust
     // names it; the bytes are the same.
@@ -117,7 +125,10 @@ fn the_rust_built_schema_is_equivalent_to_the_cpp_sample() {
     // A Rust-built schema is a value of the record in both encodings.
     let text = psio::to_ijson(&ours);
     assert_eq!(psio::from_ijson::<ServiceSchema>(&text).unwrap(), ours);
-    assert_eq!(psio::from_pssz::<ServiceSchema>(&psio::to_pssz(&ours)).unwrap(), ours);
+    assert_eq!(
+        psio::from_pssz::<ServiceSchema>(&psio::to_pssz(&ours)).unwrap(),
+        ours
+    );
 }
 
 /// The bytes of an action's arguments: the typed argument record, the
@@ -128,7 +139,11 @@ fn argument_values_have_one_encoding() {
     use psio::pssz::RawString;
     let theirs = sample();
     let bob: AccountNumber = "bob".parse().unwrap();
-    let typed = psio::to_pssz(&service::action_structs::credit { to: bob, amount: 5, memo: None });
+    let typed = psio::to_pssz(&service::action_structs::credit {
+        to: bob,
+        amount: 5,
+        memo: None,
+    });
     assert_eq!(typed, psio::to_pssz(&(bob, 5u64, None::<RawString>)));
     let handlers = psibase::schema_handlers();
     let by_cpp_schema = dynamic::json_to_pssz_with::<psio::IJson>(
@@ -152,7 +167,10 @@ fn argument_values_have_one_encoding() {
     )
     .unwrap();
     assert_eq!(text, r#"{"to":"bob","amount":5,"memo":"hi"}"#);
-    assert_eq!(psio::to_pssz(&service::action_structs::init {}), psio::to_pssz(&()));
+    assert_eq!(
+        psio::to_pssz(&service::action_structs::init {}),
+        psio::to_pssz(&())
+    );
 }
 
 /// The dispatcher reads the current action through a view: the method and
@@ -170,7 +188,10 @@ fn an_action_view_gives_the_method_and_the_argument_bytes() {
     let view = psio::PsszView::<Action>::new(&bytes).unwrap();
     assert_eq!(view.method().value().get(), action.method.value);
     assert_eq!(view.rawData().bytes(), &action.rawData[..]);
-    let empty = Action { rawData: Vec::new().into(), ..action };
+    let empty = Action {
+        rawData: Vec::new().into(),
+        ..action
+    };
     let bytes = psio::to_pssz(&empty);
     let view = psio::PsszView::<Action>::new(&bytes).unwrap();
     assert!(view.rawData().bytes().is_empty());
@@ -207,18 +228,29 @@ fn an_annotated_result_is_in_the_schema_and_is_what_a_caller_reads() {
     use psio::pssz::schema_ir::AnyValue;
 
     let schema = annotated::service::Wrapper::schema();
-    let resolve = |ty: &psio::pssz::schema_ir::AnyType| schema.types.resolve(ty).unwrap().value.clone();
+    let resolve =
+        |ty: &psio::pssz::schema_ir::AnyType| schema.types.resolve(ty).unwrap().value.clone();
     // UTF-8 of at most `max` bytes: the node C++ builds for
     // returns(utf8 | max<N>) (packages/psibase_tests/test/test_result.cpp).
     let utf8_max = |ty: &psio::pssz::schema_ir::AnyType| -> u64 {
-        let AnyValue::Custom(custom) = resolve(ty) else { panic!("a custom type") };
+        let AnyValue::Custom(custom) = resolve(ty) else {
+            panic!("a custom type")
+        };
         assert_eq!(custom.id, "utf8");
-        let AnyValue::BoundedList(bytes) = resolve(&custom.r#type) else { panic!("a bounded list") };
-        assert!(matches!(resolve(&bytes.r#type), AnyValue::Int(int) if int.bits == 8 && !int.isSigned));
+        let AnyValue::BoundedList(bytes) = resolve(&custom.r#type) else {
+            panic!("a bounded list")
+        };
+        assert!(
+            matches!(resolve(&bytes.r#type), AnyValue::Int(int) if int.bits == 8 && !int.isSigned)
+        );
         bytes.maxCount as u64
     };
-    assert_eq!(utf8_max(schema.actions["symbol"].result.as_ref().unwrap()), 8);
-    let AnyValue::BoundedList(list) = resolve(schema.actions["names"].result.as_ref().unwrap()) else {
+    assert_eq!(
+        utf8_max(schema.actions["symbol"].result.as_ref().unwrap()),
+        8
+    );
+    let AnyValue::BoundedList(list) = resolve(schema.actions["names"].result.as_ref().unwrap())
+    else {
         panic!("the result of names is a bounded list")
     };
     assert_eq!(list.maxCount, 4);
@@ -244,6 +276,9 @@ fn an_annotated_result_is_in_the_schema_and_is_what_a_caller_reads() {
     assert_eq!(symbol::result_from_pssz(b"USD").unwrap(), "USD");
     assert!(symbol::result_from_pssz(b"123456789").is_err());
     assert!(symbol::result_from_pssz(b"ab\xff").is_err());
-    assert_eq!(names::result_from_pssz(&names::result_to_pssz(&two).unwrap()).unwrap(), two);
+    assert_eq!(
+        names::result_from_pssz(&names::result_to_pssz(&two).unwrap()).unwrap(),
+        two
+    );
     assert!(names::result_from_pssz(&psio::to_pssz(&two)).is_err());
 }

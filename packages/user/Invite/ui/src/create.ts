@@ -23,6 +23,7 @@
 // Nothing here touches the page: accept.ts gives it the node (`Node`).
 
 // (This one module of the shared library, from its source, as the vault's page takes it: it imports nothing.)
+import { readRefusal, refusalWords } from "../../../CommonApi/common/packages/common-lib/src/refusal";
 import { type HeadTapos, type Tapos, hashTapos } from "../../../CommonApi/common/packages/common-lib/src/tapos";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
@@ -58,14 +59,24 @@ export const isTimeRefusal = (why: string): boolean =>
 /**
  * What a reply to a pushed transaction that is NOT a 2xx says, as `send`
  * tells it. The node refuses a transaction it will not even try (its
- * header's time among the reasons) with an error status and the reason as
- * the reply's text: "service 'transact' aborted with message: transaction
- * was submitted too early: ...". That reason is kept when it is a refusal
- * of the time, so that it is signed again; a 401 or 403 is a network that
- * takes nothing from this page ("closed"); of anything else nothing is
- * known but that no answer came ("unreachable").
+ * header's time among the reasons) with status 500 and its one answer for
+ * a refusal (common-lib refusal.ts), whose words are the service's
+ * own: "transaction was submitted too early: ...". Those words are kept
+ * when they refuse the time, so that it is signed again; a 401 or 403 is a
+ * network that takes nothing from this page ("closed"); of anything else
+ * nothing is known but that no answer came ("unreachable").
  */
-export const refusalOf = (status: number, body: string): string => (status === 401 || status === 403 ? "closed" : isTimeRefusal(body) ? body : "unreachable");
+export const refusalOf = (status: number, body: string): string => {
+    if (status === 401 || status === 403) return "closed";
+    if (status !== 500) return "unreachable";
+    let words: string;
+    try {
+        words = refusalWords(readRefusal(body));
+    } catch {
+        return "unreachable";
+    }
+    return isTimeRefusal(words) ? words : "unreachable";
+};
 
 /** How many times the creating transaction is signed at most: once, and once more after a refusal of its time. */
 export const SIGNINGS = 2;

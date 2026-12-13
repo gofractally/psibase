@@ -40,6 +40,7 @@ use adb::{
     AbortableTransaction, KvCursor, KvDatabase, KvEngine, KvReadSession, KvTransaction, KvTree,
     KvWriteSession, KvWriter, MergeableCursor,
 };
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -140,22 +141,23 @@ pub fn get<'a>(base: &'a Map, layers: &[&'a Changes], key: &[u8]) -> Option<&'a 
     base.get(key).map(Vec::as_slice)
 }
 
-/// The first entry from `from` on.
+/// The first entry from `from` on that is before `to`.
 fn forward<'a: 'k, 'k>(
     base: &'a Map,
     layers: &[&'a Changes],
     mut from: Bound<&'k [u8]>,
+    to: Bound<&'k [u8]>,
 ) -> Option<(&'a [u8], &'a [u8])> {
     loop {
         let mut best: Option<(&'a [u8], Option<&'a [u8]>)> = None;
         for layer in layers {
-            if let Some((k, v)) = layer.range::<[u8], _>((from, Bound::Unbounded)).next() {
+            if let Some((k, v)) = layer.range::<[u8], _>((from, to)).next() {
                 if best.is_none_or(|(b, _)| k.as_slice() < b) {
                     best = Some((k, v.as_deref()));
                 }
             }
         }
-        if let Some((k, v)) = base.range::<[u8], _>((from, Bound::Unbounded)).next() {
+        if let Some((k, v)) = base.range::<[u8], _>((from, to)).next() {
             if best.is_none_or(|(b, _)| k.as_slice() < b) {
                 best = Some((k, Some(v)));
             }
@@ -168,22 +170,23 @@ fn forward<'a: 'k, 'k>(
     }
 }
 
-/// The last entry up to `to`.
+/// The last entry before `to` that is at or after `from`.
 fn backward<'a: 'k, 'k>(
     base: &'a Map,
     layers: &[&'a Changes],
+    from: Bound<&'k [u8]>,
     mut to: Bound<&'k [u8]>,
 ) -> Option<(&'a [u8], &'a [u8])> {
     loop {
         let mut best: Option<(&'a [u8], Option<&'a [u8]>)> = None;
         for layer in layers {
-            if let Some((k, v)) = layer.range::<[u8], _>((Bound::Unbounded, to)).next_back() {
+            if let Some((k, v)) = layer.range::<[u8], _>((from, to)).next_back() {
                 if best.is_none_or(|(b, _)| k.as_slice() > b) {
                     best = Some((k, v.as_deref()));
                 }
             }
         }
-        if let Some((k, v)) = base.range::<[u8], _>((Bound::Unbounded, to)).next_back() {
+        if let Some((k, v)) = base.range::<[u8], _>((from, to)).next_back() {
             if best.is_none_or(|(b, _)| k.as_slice() > b) {
                 best = Some((k, Some(v)));
             }
@@ -195,15 +198,50 @@ fn backward<'a: 'k, 'k>(
     }
 }
 
-/// The three seeks of the node (`psitri_storage.rs`, `position`).
+/// The three seeks of the node (`psitri_storage.rs`, `position`). Each is
+/// the search of a range of keys, from one of its ends ([`Seek::range`]):
+/// nothing outside the range is looked at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Seek {
-    /// The first key `>= key`.
-    Lower,
-    /// The last key `< key`.
-    Less,
+    /// The first key `>= key` that agrees with `key` on this many bytes
+    /// (`kvGreaterEqual`'s `matchKeySize`; 0: the first key `>= key`).
+    Lower(usize),
+    /// The last key `< key` that agrees with `key` on this many bytes
+    /// (`kvLessThan`'s `matchKeySize`; 0: the last key `< key`).
+    Less(usize),
     /// The last key that starts with `key`.
     Max,
+}
+
+impl Seek {
+    /// From the top of its range, or from the bottom.
+    pub fn from_the_top(self) -> bool {
+        !matches!(self, Seek::Lower(_))
+    }
+    /// What a seek for `key` may find: the keys `k` with `lower <= k <
+    /// upper`, and an empty `upper` is no upper bound (the form of
+    /// `adb::MergeableCursor::first` and `last`). `None`: no key at all.
+    ///
+    /// | | lower | upper |
+    /// |---|---|---|
+    /// | `Lower(n)` | `key` | the end of the prefix `key[..n]` |
+    /// | `Less(n)` | `key[..n]` | `key` |
+    /// | `Max` | `key` | the end of the prefix `key` |
+    ///
+    /// The end of a prefix is [`crate::prefix_end`]: the least key greater
+    /// than every key that starts with it, and none (empty) for the empty
+    /// prefix and for one of 0xff bytes only. No key is less than the empty
+    /// key, and none agrees with `key` on more bytes than `key` has.
+    pub fn range(self, key: &[u8]) -> Option<(&[u8], Cow<'_, [u8]>)> {
+        match self {
+            Seek::Lower(n) => Some((key, Cow::Owned(crate::prefix_end(key.get(..n)?)))),
+            Seek::Less(n) => {
+                let lower = key.get(..n)?;
+                (lower < key).then_some((lower, Cow::Borrowed(key)))
+            }
+            Seek::Max => Some((key, Cow::Owned(crate::prefix_end(key)))),
+        }
+    }
 }
 
 /// A seek in `base` seen through `layers` (the first layer is the newest).
@@ -213,14 +251,17 @@ pub fn seek<'a>(
     key: &[u8],
     kind: Seek,
 ) -> Option<(&'a [u8], &'a [u8])> {
-    match kind {
-        Seek::Lower => forward(base, layers, Bound::Included(key)),
-        Seek::Less => backward(base, layers, Bound::Excluded(key)),
-        Seek::Max => {
-            let end = crate::prefix_end(key);
-            let to = if end.is_empty() { Bound::Unbounded } else { Bound::Excluded(end.as_slice()) };
-            backward(base, layers, to).filter(|(k, _)| k.starts_with(key))
-        }
+    let (lower, upper) = kind.range(key)?;
+    let from = Bound::Included(lower);
+    let to = if upper.is_empty() {
+        Bound::Unbounded
+    } else {
+        Bound::Excluded(&upper[..])
+    };
+    if kind.from_the_top() {
+        backward(base, layers, from, to)
+    } else {
+        forward(base, layers, from, to)
     }
 }
 
@@ -248,10 +289,14 @@ impl KvDatabase for MemDatabase {
     type WriteSession = MemWriteSession;
     type ReadSession = MemReadSession;
     fn start_write_session(&self) -> Result<MemWriteSession> {
-        Ok(MemWriteSession { inner: self.inner.clone() })
+        Ok(MemWriteSession {
+            inner: self.inner.clone(),
+        })
     }
     fn start_read_session(&self) -> Result<MemReadSession> {
-        Ok(MemReadSession { inner: self.inner.clone() })
+        Ok(MemReadSession {
+            inner: self.inner.clone(),
+        })
     }
 }
 
@@ -510,7 +555,10 @@ impl<'t> KvTree for &'t MemTransaction {
     type Error = Error;
     type Cursor = MemCursor<'t>;
     fn snapshot_cursor(&self) -> Result<MemCursor<'t>> {
-        Ok(MemCursor::new(self.root().read().clone(), Some(&self.overlay.changes)))
+        Ok(MemCursor::new(
+            self.root().read().clone(),
+            Some(&self.overlay.changes),
+        ))
     }
 }
 
@@ -531,7 +579,11 @@ pub struct MemCursor<'t> {
 
 impl<'t> MemCursor<'t> {
     fn new(base: Arc<Map>, changes: Option<&'t Changes>) -> MemCursor<'t> {
-        MemCursor { base, changes, at: At::End }
+        MemCursor {
+            base,
+            changes,
+            at: At::End,
+        }
     }
     fn go(&mut self, forwards: bool, bound: Bound<&[u8]>) -> bool {
         let layers: &[&Changes] = match &self.changes {
@@ -539,9 +591,9 @@ impl<'t> MemCursor<'t> {
             None => &[],
         };
         let found = if forwards {
-            forward(&self.base, layers, bound)
+            forward(&self.base, layers, bound, Bound::Unbounded)
         } else {
-            backward(&self.base, layers, bound)
+            backward(&self.base, layers, Bound::Unbounded, bound)
         }
         .map(|(k, _)| k.to_vec());
         match found {
@@ -665,7 +717,11 @@ mod tests {
 
     fn db_with(rows: &[(&[u8], &[u8])]) -> MemDatabase {
         let db = MemDatabase::new(2);
-        let mut tx = db.start_write_session().unwrap().start_transaction(0).unwrap();
+        let mut tx = db
+            .start_write_session()
+            .unwrap()
+            .start_transaction(0)
+            .unwrap();
         for (k, v) in rows {
             tx.upsert(k, v).unwrap();
         }
@@ -675,7 +731,13 @@ mod tests {
 
     #[test]
     fn the_cursor_keeps_the_contract_of_adb() {
-        let db = db_with(&[(b"a", b"1"), (b"c", b"3"), (b"e", b"5"), (b"", b"empty key"), (b"c\0", b"")]);
+        let db = db_with(&[
+            (b"a", b"1"),
+            (b"c", b"3"),
+            (b"e", b"5"),
+            (b"", b"empty key"),
+            (b"c\0", b""),
+        ]);
         let mut c = db.start_read_session().unwrap().create_cursor(0).unwrap();
         assert!(c.seek_begin().unwrap());
         assert_eq!(c.key(), b"");
@@ -706,8 +768,17 @@ mod tests {
         assert_eq!(c.get(b"d").unwrap(), None);
         assert!(!c.lower_bound(b"f").unwrap());
         // root 1 is another database
-        assert!(!db.start_read_session().unwrap().create_cursor(1).unwrap().seek_begin().unwrap());
-        assert_eq!(db.start_read_session().unwrap().create_cursor(2).err(), Some(Error::NoSuchRoot(2)));
+        assert!(!db
+            .start_read_session()
+            .unwrap()
+            .create_cursor(1)
+            .unwrap()
+            .seek_begin()
+            .unwrap());
+        assert_eq!(
+            db.start_read_session().unwrap().create_cursor(2).err(),
+            Some(Error::NoSuchRoot(2))
+        );
     }
 
     #[test]
@@ -738,9 +809,18 @@ mod tests {
             assert_eq!(c.key(), b"b");
             assert!(!c.prev().unwrap());
         }
-        assert_eq!(rs.view(0, |m| m.get(b"b".as_slice()).cloned()).unwrap().as_deref(), Some(b"2".as_slice()));
+        assert_eq!(
+            rs.view(0, |m| m.get(b"b".as_slice()).cloned())
+                .unwrap()
+                .as_deref(),
+            Some(b"2".as_slice())
+        );
         tx.commit().unwrap();
-        assert_eq!(rs.view(0, |m| m.keys().cloned().collect::<Vec<_>>()).unwrap(), [b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]);
+        assert_eq!(
+            rs.view(0, |m| m.keys().cloned().collect::<Vec<_>>())
+                .unwrap(),
+            [b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]
+        );
         // the snapshot taken before is as it was
         let mut c = snapshot.snapshot_cursor().unwrap();
         assert!(c.seek_begin().unwrap());
@@ -791,10 +871,16 @@ mod tests {
         tx.remove(b"b").unwrap();
         tx.upsert(b"c", b"3").unwrap();
         let applied = tx.commit_held();
-        assert_eq!(rows().get(b"a".as_slice()).map(Vec::as_slice), Some(b"one".as_slice()));
+        assert_eq!(
+            rows().get(b"a".as_slice()).map(Vec::as_slice),
+            Some(b"one".as_slice())
+        );
         assert_eq!(rows().len(), 2);
         // still the writer
-        assert_eq!(ws.start_transaction(0).err(), Some(Error::WriterIsThisThread));
+        assert_eq!(
+            ws.start_transaction(0).err(),
+            Some(Error::WriterIsThisThread)
+        );
         applied.revert();
         assert_eq!(rows(), before);
         let mut tx = ws.start_transaction(0).unwrap();
@@ -840,10 +926,18 @@ mod tests {
             tx.commit().unwrap();
             round.wait();
             round.wait();
-            assert_eq!(taken.load(std::sync::atomic::Ordering::Relaxed), i + 1, "round {i}");
+            assert_eq!(
+                taken.load(std::sync::atomic::Ordering::Relaxed),
+                i + 1,
+                "round {i}"
+            );
         }
         let each: Vec<usize> = consumers.into_iter().map(|t| t.join().unwrap()).collect();
         assert_eq!(each.iter().sum::<usize>(), ROUNDS);
-        assert!(db.start_read_session().unwrap().view(0, |m| m.is_empty()).unwrap());
+        assert!(db
+            .start_read_session()
+            .unwrap()
+            .view(0, |m| m.is_empty())
+            .unwrap());
     }
 }

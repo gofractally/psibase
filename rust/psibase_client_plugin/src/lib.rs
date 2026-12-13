@@ -168,8 +168,25 @@ pub mod kind {
     pub const OTHER_PASSKEY: &str = "other-passkey";
 
     pub const ALL: &[&str] = &[
-        DECLINED, CHAIN, UNKNOWN_OUTCOME, INSTANCE_ENDED, NOT_SIGNED_IN, HOST, NEEDS_USER, NO_PLACE, LOST, TOO_SLOW, RESET, REFUSED, KEY_REPLACED, OUT_OF_FUEL,
-        UNVOUCH_FAILED, NOT_ALLOWED, VAULT_LOCKED, VAULT_APART, OTHER_PASSKEY,
+        DECLINED,
+        CHAIN,
+        UNKNOWN_OUTCOME,
+        INSTANCE_ENDED,
+        NOT_SIGNED_IN,
+        HOST,
+        NEEDS_USER,
+        NO_PLACE,
+        LOST,
+        TOO_SLOW,
+        RESET,
+        REFUSED,
+        KEY_REPLACED,
+        OUT_OF_FUEL,
+        UNVOUCH_FAILED,
+        NOT_ALLOWED,
+        VAULT_LOCKED,
+        VAULT_APART,
+        OTHER_PASSKEY,
     ];
 }
 
@@ -301,7 +318,11 @@ impl Error {
     /// that uses neither is built to the same bytes.)
     #[inline]
     pub fn is_no_terminal(&self) -> bool {
-        self.kind() == kind::NEEDS_USER && self.text().split_once(": ").is_some_and(|(first, _)| first == NO_TERMINAL)
+        self.kind() == kind::NEEDS_USER
+            && self
+                .text()
+                .split_once(": ")
+                .is_some_and(|(first, _)| first == NO_TERMINAL)
     }
 }
 
@@ -319,21 +340,37 @@ mod tests {
         // A module's own failure has no kind: its sentence is all there is,
         // also when it has a colon in it.
         let own = Error::new("bob: not an account");
-        assert_eq!((own.kind(), own.text()), (kind::PLUGIN, "bob: not an account"));
+        assert_eq!(
+            (own.kind(), own.text()),
+            (kind::PLUGIN, "bob: not an account")
+        );
         // No reply: nothing is known of what became of it.
         assert_eq!(Error::timeout().kind(), kind::UNKNOWN_OUTCOME);
-        let chain = Error::new("chain: service 'tokens' aborted with message: insufficient balance");
-        assert_eq!((chain.kind(), chain.text()), (kind::CHAIN, "service 'tokens' aborted with message: insufficient balance"));
+        // The chain's refusal: the service's own sentence, with no service named before it.
+        let chain = Error::new("chain: insufficient balance");
+        assert_eq!(
+            (chain.kind(), chain.text()),
+            (kind::CHAIN, "insufficient balance")
+        );
     }
 
     #[test]
     fn nobody_to_ask_is_told_by_one_word_and_is_nothing_else() {
         // The form on the wire is held here, literally: built modules read it.
         assert_eq!(NO_TERMINAL, "no-terminal");
-        assert_eq!(no_terminal("nobody is here to be asked: Really?"), "needs-user: no-terminal: nobody is here to be asked: Really?");
+        assert_eq!(
+            no_terminal("nobody is here to be asked: Really?"),
+            "needs-user: no-terminal: nobody is here to be asked: Really?"
+        );
         let nobody = Error::new(no_terminal("nobody is here to be asked: Really?"));
         assert!(nobody.is_no_terminal());
-        assert_eq!((nobody.kind(), nobody.text()), (kind::NEEDS_USER, "no-terminal: nobody is here to be asked: Really?"));
+        assert_eq!(
+            (nobody.kind(), nobody.text()),
+            (
+                kind::NEEDS_USER,
+                "no-terminal: nobody is here to be asked: Really?"
+            )
+        );
         assert!(nobody.needed().is_none(), "it names no app's view");
         // The user's no, a decision that waits in an app's view, the host's
         // other failures and a module's own sentence are not it, whatever
@@ -342,7 +379,11 @@ mod tests {
             Error::of(kind::DECLINED, "you did not approve the transaction"),
             Error::of(kind::DECLINED, "no-terminal: said by nobody"),
             Error::needs_user("tokens", "tokens-17", "decide in the wallet"),
-            Error::needs_user("tokens", "tokens-17", "no-terminal: a sentence of the plugin's"),
+            Error::needs_user(
+                "tokens",
+                "tokens-17",
+                "no-terminal: a sentence of the plugin's",
+            ),
             Error::of(kind::NEEDS_USER, "no-terminal"),
             Error::of(kind::NEEDS_USER, "no-terminals: here"),
             Error::of(kind::HOST, "no-terminal: the key is locked"),
@@ -351,6 +392,10 @@ mod tests {
         ] {
             assert!(!other.is_no_terminal(), "{other}");
         }
-        assert!(Error::needs_user("tokens", "tokens-17", "decide in the wallet").needed().is_some());
+        assert!(
+            Error::needs_user("tokens", "tokens-17", "decide in the wallet")
+                .needed()
+                .is_some()
+        );
     }
 }

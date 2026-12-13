@@ -50,7 +50,9 @@ pub mod driver {
         pub fn choices(&self) -> Vec<String> {
             match &self.kind {
                 QuestionKind::Ask { choices, .. } => choices.clone(),
-                QuestionKind::Sign { .. } => vec!["Sign and send".to_string(), "Cancel".to_string()],
+                QuestionKind::Sign { .. } => {
+                    vec!["Sign and send".to_string(), "Cancel".to_string()]
+                }
                 QuestionKind::Passphrase { .. } => vec![],
             }
         }

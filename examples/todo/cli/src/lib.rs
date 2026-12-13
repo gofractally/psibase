@@ -61,7 +61,9 @@ const TYPING_HINT: &str = "Enter add it   Esc cancel";
 
 fn redraw() {
     with(|shown| {
-        let Some(mut screen) = shown.screen.take() else { return };
+        let Some(mut screen) = shown.screen.take() else {
+            return;
+        };
         screen.draw(|frame| {
             let area = frame.area();
             let head = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
@@ -72,7 +74,10 @@ fn redraw() {
 
             match &shown.items {
                 None => lines.push(Line::styled("  …", dim)),
-                Some(items) if items.is_empty() => lines.push(Line::styled("  Nothing to do. Press a to add something.", dim)),
+                Some(items) if items.is_empty() => lines.push(Line::styled(
+                    "  Nothing to do. Press a to add something.",
+                    dim,
+                )),
                 Some(items) => {
                     for (row, item) in items.iter().enumerate() {
                         let mark = if row == shown.selected { "▸" } else { " " };
@@ -82,7 +87,10 @@ fn redraw() {
                             style = style.add_modifier(Modifier::BOLD);
                         }
                         hits.push((lines.len(), format!("row:{row}")));
-                        lines.push(Line::styled(format!("{mark} [{tick}] {}", item.text), style));
+                        lines.push(Line::styled(
+                            format!("{mark} [{tick}] {}", item.text),
+                            style,
+                        ));
                     }
                     if shown.more {
                         lines.push(Line::styled("  and more", dim));
@@ -96,8 +104,15 @@ fn redraw() {
                 cursor = Some((7 + text.chars().count() as u16, lines.len() as u16));
                 lines.push(Line::from(format!("  New: {text}")));
             } else {
-                let colour = if shown.failed { Color::LightRed } else { Color::Green };
-                lines.push(Line::styled(format!("  {}", shown.message), Style::new().fg(colour)));
+                let colour = if shown.failed {
+                    Color::LightRed
+                } else {
+                    Color::Green
+                };
+                lines.push(Line::styled(
+                    format!("  {}", shown.message),
+                    Style::new().fg(colour),
+                ));
             }
 
             for (line, key) in hits {
@@ -154,7 +169,12 @@ async fn reload() {
 
 /// The item the arrow is on.
 fn selected() -> Option<Item> {
-    with(|shown| shown.items.as_ref().and_then(|items| items.get(shown.selected).cloned()))
+    with(|shown| {
+        shown
+            .items
+            .as_ref()
+            .and_then(|items| items.get(shown.selected).cloned())
+    })
 }
 
 pub struct View;
@@ -213,7 +233,16 @@ impl ViewHandler for View {
                 }),
                 _ => {}
             }
-            term::client().hint(with(|shown| if shown.typing.is_some() { TYPING_HINT } else { HINT }).to_string());
+            term::client().hint(
+                with(|shown| {
+                    if shown.typing.is_some() {
+                        TYPING_HINT
+                    } else {
+                        HINT
+                    }
+                })
+                .to_string(),
+            );
             redraw();
             return Ok(());
         }
@@ -228,7 +257,10 @@ impl ViewHandler for View {
             }
             "Up" | "k" => with(|shown| shown.selected = shown.selected.saturating_sub(1)),
             "Down" | "j" => with(|shown| {
-                let last = shown.items.as_ref().map_or(0, |items| items.len().saturating_sub(1));
+                let last = shown
+                    .items
+                    .as_ref()
+                    .map_or(0, |items| items.len().saturating_sub(1));
                 shown.selected = (shown.selected + 1).min(last);
             }),
             // A line that was pointed at: the client sends it as a key.

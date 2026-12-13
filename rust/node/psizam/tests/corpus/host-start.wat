@@ -9,5 +9,5 @@
   (func $s (call $console (i32.const 8) (i32.const 11)))
   (start $s)
   (func (export "start") (param i64) (call $console (i32.const 32) (i32.const 22)))
-  (func (export "called") (param i64 i64) (call $console (i32.const 8) (i32.const 4)))
+  (func (export "called") (param i64 i64 i64 i32 i32) (call $console (i32.const 8) (i32.const 4)))
 )

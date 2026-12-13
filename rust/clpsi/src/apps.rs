@@ -44,7 +44,12 @@ pub struct NodeArgs {
 
 impl NodeArgs {
     pub fn node(&self) -> Result<Node> {
-        let mut node = Node::new(&self.api, self.proxy.as_deref(), self.cacert.as_deref(), self.local)?;
+        let mut node = Node::new(
+            &self.api,
+            self.proxy.as_deref(),
+            self.cacert.as_deref(),
+            self.local,
+        )?;
         node.token = self.token.clone();
         Ok(node)
     }
@@ -64,14 +69,23 @@ impl Apps {
     /// The bytes of `file` of `service`, without waiting on this thread's
     /// runtime: the fetch runs on a thread of its own.
     fn bytes(&self, service: &str, file: &str) -> Result<Vec<u8>> {
-        Ok(self.fetch(service, file, None)?.expect("no tag was given: the file is answered").0)
+        Ok(self
+            .fetch(service, file, None)?
+            .expect("no tag was given: the file is answered")
+            .0)
     }
 
     /// The file, or `None` if its site says it is still what `etag` names.
-    fn fetch(&self, service: &str, file: &str, etag: Option<String>) -> Result<Option<(Vec<u8>, Option<String>)>> {
+    fn fetch(
+        &self,
+        service: &str,
+        file: &str,
+        etag: Option<String>,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>> {
         if let Some(dir) = self.dev.get(service) {
             let path = dir.join(file);
-            let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            let bytes =
+                std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             if !bytes.starts_with(b"\0asm") {
                 anyhow::bail!("{} is not a wasm module", path.display());
             }
@@ -79,18 +93,29 @@ impl Apps {
         }
         let (args, service, path) = (self.node.clone(), service.to_string(), format!("/{file}"));
         let fetched = std::thread::spawn(move || -> Result<Option<(Vec<u8>, Option<String>)>> {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-            runtime.block_on(async { args.node()?.fetch_if_changed(&service, &path, etag.as_deref()).await })
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            runtime.block_on(async {
+                args.node()?
+                    .fetch_if_changed(&service, &path, etag.as_deref())
+                    .await
+            })
         })
         .join()
         .map_err(|_| anyhow::anyhow!("the fetch failed"))??;
-        let Some((bytes, etag)) = fetched else { return Ok(None) };
+        let Some((bytes, etag)) = fetched else {
+            return Ok(None);
+        };
         // A site that is a single-page app answers a path with no file
         // with its index page and 200: what arrived must be a wasm module.
         if !bytes.starts_with(b"\0asm") {
             anyhow::bail!("the app's site has no /{file} (what it answered is not a wasm module)");
         }
-        let hash: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let hash: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let cached = self.home.path(format!("cache/{hash}.wasm"));
         if !cached.exists() {
             let _ = write_private(&cached, &bytes);
@@ -100,9 +125,17 @@ impl Apps {
 
     /// The file's bytes, to be started: what they are is remembered.
     fn started(&self, service: &str, file: &str) -> Result<Vec<u8>> {
-        let (bytes, etag) = self.fetch(service, file, None)?.expect("no tag was given: the file is answered");
-        let running = Running { hash: Sha256::digest(&bytes).into(), etag };
-        self.running.lock().unwrap().insert((service.to_string(), file.to_string()), running);
+        let (bytes, etag) = self
+            .fetch(service, file, None)?
+            .expect("no tag was given: the file is answered");
+        let running = Running {
+            hash: Sha256::digest(&bytes).into(),
+            etag,
+        };
+        self.running
+            .lock()
+            .unwrap()
+            .insert((service.to_string(), file.to_string()), running);
         Ok(bytes)
     }
 
@@ -111,7 +144,13 @@ impl Apps {
     /// the network: call it from a thread of its own. A file that cannot
     /// be read now is not reported: what runs keeps running.
     pub fn changed(&self) -> Vec<(String, String)> {
-        let running: Vec<((String, String), Running)> = self.running.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let running: Vec<((String, String), Running)> = self
+            .running
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let mut changed = Vec::new();
         for ((service, file), was) in running {
             match self.fetch(&service, &file, was.etag.clone()) {
@@ -142,7 +181,13 @@ impl Apps {
     /// list of apps with a terminal view yet: each candidate's site is
     /// asked for the file.)
     pub fn candidates(&self) -> Vec<String> {
-        let mut names: Vec<String> = ["www", "tokens", "bridge", "profiles", "symbol", "vserver", "nft", "sites", "exchange", "contacts", "ipfs", "invite"].iter().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = [
+            "www", "tokens", "bridge", "profiles", "symbol", "vserver", "nft", "sites", "exchange",
+            "contacts", "ipfs", "invite",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         for name in self.dev.keys() {
             if !names.contains(name) {
                 names.push(name.clone());
@@ -156,8 +201,15 @@ impl Apps {
         if !psibase_broker::valid_app(service) {
             anyhow::bail!("{service:?} is not an account's name");
         }
-        let bytes = self.started(service, PLUGIN_FILE).with_context(|| format!("{service} has no client plugin"))?;
-        Code::load(&self.engine, service, &bytes, Some(&self.home.path("cache")))
+        let bytes = self
+            .started(service, PLUGIN_FILE)
+            .with_context(|| format!("{service} has no client plugin"))?;
+        Code::load(
+            &self.engine,
+            service,
+            &bytes,
+            Some(&self.home.path("cache")),
+        )
     }
 
     pub fn view(&self, service: &str) -> Result<Code> {
@@ -165,7 +217,14 @@ impl Apps {
         if !psibase_broker::valid_app(service) {
             anyhow::bail!("{service:?} is not an account's name");
         }
-        let bytes = self.started(service, VIEW_FILE).with_context(|| format!("{service} has no terminal view"))?;
-        Code::load(&self.engine, &format!("{service}/view"), &bytes, Some(&self.home.path("cache")))
+        let bytes = self
+            .started(service, VIEW_FILE)
+            .with_context(|| format!("{service} has no terminal view"))?;
+        Code::load(
+            &self.engine,
+            &format!("{service}/view"),
+            &bytes,
+            Some(&self.home.path("cache")),
+        )
     }
 }

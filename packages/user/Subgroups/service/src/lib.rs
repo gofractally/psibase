@@ -1,7 +1,6 @@
 #[psibase::service(name = "subgroups")]
 pub mod service {
 
-
     /// Function that determines which subgrouping solution is preferred based on specific criteria.
     /// Returns true if the new solution is preferred over the old solution.
     type PreferenceFunction = fn(new: &[u32], old: &[u32]) -> bool;

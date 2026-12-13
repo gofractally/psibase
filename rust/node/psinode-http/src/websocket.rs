@@ -55,10 +55,11 @@
 //! the bytes are read and written; a message queued for a connection that
 //! closes before it is written is counted here and not there.)
 
-use psinode_native::usage::{UsageField, UsageIdentity};
 use crate::handle_request::{call_close, proxy_service};
 use crate::node::{Level, Node};
-use psibase::{AccountNumber, Action, MethodNumber, SocketEndpoint, SocketInfo, TLSInfo, WebSocketInfo};
+use psibase::{
+    AccountNumber, Action, MethodNumber, SocketEndpoint, SocketInfo, TLSInfo, WebSocketInfo,
+};
 use psinode_native::block_context::BlockContext;
 use psinode_native::db::Writer;
 use psinode_native::db_mode::DbMode;
@@ -66,6 +67,7 @@ use psinode_native::socket::{
     CloseCode, CloseLock, ConnectionBase, ReadHandler, Socket, SocketBase, SocketP2P, WriteHandler,
 };
 use psinode_native::transaction_context::TransactionContext;
+use psinode_native::usage::{UsageField, UsageIdentity};
 use psinode_native::{Error, Result};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -136,7 +138,9 @@ pub enum WsCommand {
     },
     /// A binary message of the node's event hub. When it has been written
     /// the connection says so ([`CommandReceiver::ui_written`]).
-    Event { data: Vec<u8> },
+    Event {
+        data: Vec<u8>,
+    },
     /// The message in hand was taken: read the next one.
     ReadNext,
     /// Records wait for a reader of the log ([`LogStream`]): the
@@ -173,7 +177,10 @@ struct Commands {
 /// Milliseconds since the process first asked.
 fn clock_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 #[derive(Default)]
@@ -226,7 +233,10 @@ pub struct CommandReceiver(Arc<Commands>);
 impl CommandReceiver {
     /// The next command; `None` when the socket is gone and nothing is
     /// left.
-    pub fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<WsCommand>> {
+    pub fn poll_recv(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<WsCommand>> {
         use std::task::Poll;
         self.0.waker.register(cx.waker());
         let mut state = self.0.state();
@@ -334,7 +344,9 @@ impl psinode_native::ui_events::UiEventSink for WsSink {
         }
         if drop_pending {
             // What the connection has not taken yet goes at once.
-            state.queue.retain(|command| !matches!(command, WsCommand::Event { .. }));
+            state
+                .queue
+                .retain(|command| !matches!(command, WsCommand::Event { .. }));
         }
         state.queue.push_back(WsCommand::CloseWith {
             code,
@@ -420,7 +432,9 @@ impl psinode_native::health::Sink for HealthSink {
             return;
         }
         // What the connection has not taken yet goes at once.
-        state.queue.retain(|command| !matches!(command, WsCommand::Event { .. }));
+        state
+            .queue
+            .retain(|command| !matches!(command, WsCommand::Event { .. }));
         state.queue.push_back(WsCommand::CloseWith {
             code: 1008,
             reason,
@@ -451,7 +465,11 @@ pub(crate) fn health_link(node: &Node, max_bytes: usize, max_ms: u64) -> (Arc<He
             max_bytes,
             max_ms,
         }),
-        WsLink { key, commands: rx, log: None },
+        WsLink {
+            key,
+            commands: rx,
+            log: None,
+        },
     )
 }
 
@@ -605,7 +623,14 @@ impl WebSocket {
             ui_sink: RefCell::new(None),
         });
         node.websockets.borrow_mut().insert(key, socket.clone());
-        (socket, WsLink { key, commands: rx, log: None })
+        (
+            socket,
+            WsLink {
+                key,
+                commands: rx,
+                log: None,
+            },
+        )
     }
 
     /// C++ `WebSocket::handleP2P`: whether the message in hand is the peer
@@ -783,8 +808,13 @@ impl Socket for WebSocket {
         // What the connection cost before this point (the HTTP request
         // that asked for the upgrade) stays where it was charged.
         // Connections this node opened get their record here too.
-        if let Some(meter) = self.node.upgrade().and_then(|node| node.system.usage_meter()) {
-            self.base.set_usage(meter.find(&UsageIdentity::peer(self.info.endpoint.as_ref())));
+        if let Some(meter) = self
+            .node
+            .upgrade()
+            .and_then(|node| node.system.usage_meter())
+        {
+            self.base
+                .set_usage(meter.find(&UsageIdentity::peer(self.info.endpoint.as_ref())));
         }
         // A read is in progress: the connection reads from the handshake
         // on, and after every message a service has taken.
@@ -896,7 +926,11 @@ impl ConnectionBase for WebSocket {
     }
 
     fn endpoint(&self) -> String {
-        self.info.endpoint.as_ref().map(|e| e.to_string()).unwrap_or_default()
+        self.info
+            .endpoint
+            .as_ref()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
     }
 
     fn socket(&self) -> i32 {
@@ -1022,7 +1056,9 @@ mod ui_sink_tests {
         assert!(!sink.ui_message(vec![0; 1]));
         assert_eq!(sink.ui_backlog(), 2 * MAX_UI_PENDING_BYTES);
         // The connection writes it: there is room again
-        assert!(matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 2 * MAX_UI_PENDING_BYTES));
+        assert!(
+            matches!(next(&mut rx), Some(WsCommand::Event { data }) if data.len() == 2 * MAX_UI_PENDING_BYTES)
+        );
         rx.ui_written(2 * MAX_UI_PENDING_BYTES);
         assert_eq!(sink.ui_backlog(), 0);
         // Up to its share while something waits, and not a byte more

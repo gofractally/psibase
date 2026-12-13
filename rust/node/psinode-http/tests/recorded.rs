@@ -30,6 +30,12 @@ const KNOWN: &[(&str, &str)] = &[
     ),
     ("native push_boot, garbage", "as above"),
     ("native push_boot, no Content-Type", "as above"),
+    (
+        "x-admin /common/tapos/head",
+        "a run of serve that failed is answered with the refusal as JSON \
+         (doc/consensus/host-api.md, section 16); the recording has the words as text",
+    ),
+    ("x-admin /common/chainid", "as above"),
 ];
 
 /// Whether a recorded exchange is a file of the build's own x-admin package:
@@ -66,7 +72,8 @@ fn is_file_of_the_build(request: &[u8], status: u64, headers: &[(String, String)
         .take_while(|line| !line.is_empty())
         .find_map(|line| {
             let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("host").then(|| value.trim().to_string())
+            name.eq_ignore_ascii_case("host")
+                .then(|| value.trim().to_string())
         })
         .unwrap_or_default();
     let content_type = headers
@@ -125,7 +132,10 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
         let expected_closed = exchange["closed"].as_bool().unwrap_or(false);
         let Some(reply) = reply else {
             if !expected_closed {
-                different.push(format!("{name}: closed without a reply; C++ answered {}", exchange["status"]));
+                different.push(format!(
+                    "{name}: closed without a reply; C++ answered {}",
+                    exchange["status"]
+                ));
             }
             continue;
         };
@@ -148,7 +158,12 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|h| (h[0].as_str().unwrap().to_string(), h[1].as_str().unwrap().to_string()))
+            .map(|h| {
+                (
+                    h[0].as_str().unwrap().to_string(),
+                    h[1].as_str().unwrap().to_string(),
+                )
+            })
             .collect();
         let file_of_the_build = is_file_of_the_build(
             &raw,
@@ -190,7 +205,13 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
                 expected_headers,
                 exchange["body"]
                     .as_str()
-                    .map(|b| format!("{:?}", String::from_utf8_lossy(&unhex(b)).chars().take(160).collect::<String>()))
+                    .map(|b| format!(
+                        "{:?}",
+                        String::from_utf8_lossy(&unhex(b))
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                    ))
                     .unwrap_or_else(|| format!("{} bytes", exchange["body_len"])),
                 reply.status,
                 headers,

@@ -194,7 +194,9 @@ pub fn read(market: u64, interval: u32, limit: u32, before: Option<u64>) -> Resu
     // token service anything.
     let tokens = psibase::services::tokens::Wrapper::call();
     let base = tokens.getToken(m.base).ok_or("Unknown candle base asset")?;
-    let quote = tokens.getToken(m.quote).ok_or("Unknown candle quote asset")?;
+    let quote = tokens
+        .getToken(m.quote)
+        .ok_or("Unknown candle quote asset")?;
     let price_precision = quote.precision + 18 - base.precision;
     let current = if before.is_none() {
         CurrentCandleTable::with_service(crate::SERVICE)
@@ -305,8 +307,14 @@ mod tests {
         assert_eq!(MAX_PAGE, 100);
         // Refused before anything is read, whatever the resolution.
         for interval in INTERVALS {
-            assert_eq!(read(1, interval, MAX_PAGE + 1, None), Err("Invalid candle market or page size".to_string()));
-            assert_eq!(read(1, interval, 200, None), Err("Invalid candle market or page size".to_string()));
+            assert_eq!(
+                read(1, interval, MAX_PAGE + 1, None),
+                Err("Invalid candle market or page size".to_string())
+            );
+            assert_eq!(
+                read(1, interval, 200, None),
+                Err("Invalid candle market or page size".to_string())
+            );
         }
     }
     #[test]

@@ -29,7 +29,9 @@ pub fn write<T: Table<R>, R: TableRecord>() -> T {
 fn status() -> Option<psibase::StatusRow> {
     use psibase::{kv_get, DbId, KvHandle, KvMode};
     let native = KvHandle::open_direct(DbId::Native, &[], KvMode::Read);
-    kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).ok().flatten()
+    kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
+        .ok()
+        .flatten()
 }
 
 /// The block being built and its time in seconds since 1970: one read.
@@ -37,7 +39,12 @@ pub fn now() -> (u32, u32) {
     status().map_or((0, 0), |status| {
         (
             status.current.blockNum,
-            status.current.time.floor::<psibase::psio::time::Seconds>().ticks().max(0) as u32,
+            status
+                .current
+                .time
+                .floor::<psibase::psio::time::Seconds>()
+                .ticks()
+                .max(0) as u32,
         )
     })
 }
@@ -49,6 +56,11 @@ pub fn current_block() -> u32 {
 /// The time of the block being built, in seconds since 1970.
 pub fn current_time_sec() -> u32 {
     status().map_or(0, |status| {
-        status.current.time.floor::<psibase::psio::time::Seconds>().ticks().max(0) as u32
+        status
+            .current
+            .time
+            .floor::<psibase::psio::time::Seconds>()
+            .ticks()
+            .max(0) as u32
     })
 }

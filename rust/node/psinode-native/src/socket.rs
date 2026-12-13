@@ -193,7 +193,10 @@ impl SocketBase {
         self.usage.borrow().clone()
     }
     /// C++ `Socket::usageUnless`: the record, unless it is `same`.
-    pub fn usage_unless(&self, same: Option<&crate::usage_meter::UsageHandle>) -> Option<crate::usage_meter::UsageHandle> {
+    pub fn usage_unless(
+        &self,
+        same: Option<&crate::usage_meter::UsageHandle>,
+    ) -> Option<crate::usage_meter::UsageHandle> {
         let usage = self.usage.borrow();
         match (&*usage, same) {
             (Some(mine), Some(same)) if std::sync::Arc::ptr_eq(mine, same) => None,
@@ -385,7 +388,8 @@ impl Drop for CloseLock {
         };
         let base = socket.base();
         debug_assert!(base.close_locks.get() != 0);
-        base.close_locks.set(base.close_locks.get().saturating_sub(1));
+        base.close_locks
+            .set(base.close_locks.get().saturating_sub(1));
         if try_close(base) {
             socket.on_close(None);
         }
@@ -432,7 +436,8 @@ impl SocketAutoCloseSet {
                 debug_assert!(socket.can_auto_close());
                 let base = socket.base();
                 debug_assert!(base.close_locks.get() != 0);
-                base.close_locks.set(base.close_locks.get().saturating_sub(1));
+                base.close_locks
+                    .set(base.close_locks.get().saturating_sub(1));
                 if try_close(base) {
                     to_close.push(socket.clone());
                 }
@@ -450,8 +455,7 @@ impl SocketAutoCloseSet {
             return false;
         }
         let inner = parent.inner.borrow();
-        sock.base().auto_closing.get()
-            && matches!(inner.at(id), Some(s) if Rc::ptr_eq(s, sock))
+        sock.base().auto_closing.get() && matches!(inner.at(id), Some(s) if Rc::ptr_eq(s, sock))
     }
 }
 
@@ -474,7 +478,8 @@ fn update_socket_flags(sock: &SocketBase, mask: u32, value: u32, owner: &SocketA
         } else {
             debug_assert!(sock.close_locks.get() != 0);
             if owner.sockets.borrow_mut().remove(&sock.id.get()) {
-                sock.close_locks.set(sock.close_locks.get().saturating_sub(1));
+                sock.close_locks
+                    .set(sock.close_locks.get().saturating_sub(1));
             }
         }
     }
@@ -586,7 +591,11 @@ impl LiveTable {
     fn word(&self, pos: usize, make: bool) -> Option<&std::sync::atomic::AtomicU32> {
         let chunk = self.chunks.get(pos / LIVE_CHUNK)?;
         let chunk = if make {
-            chunk.get_or_init(|| (0..LIVE_CHUNK).map(|_| std::sync::atomic::AtomicU32::new(0)).collect())
+            chunk.get_or_init(|| {
+                (0..LIVE_CHUNK)
+                    .map(|_| std::sync::atomic::AtomicU32::new(0))
+                    .collect()
+            })
         } else {
             chunk.get()?
         };
@@ -641,14 +650,22 @@ impl SocketRouter {
         let Some(slot) = self.slots.get(thread as usize) else {
             return Err(Error::msg("too many threads have a socket set"));
         };
-        check(slot.post.set(post).is_ok(), "a thread's sockets were registered twice")
+        check(
+            slot.post.set(post).is_ok(),
+            "a thread's sockets were registered twice",
+        )
     }
     /// The thread a socket number belongs to.
     pub fn thread_of(fd: i32) -> u32 {
         (fd >> 20) as u32
     }
     fn live(&self, thread: u32) -> Option<&LiveTable> {
-        Some(self.slots.get(thread as usize)?.live.get_or_init(|| Box::new(LiveTable::new())))
+        Some(
+            self.slots
+                .get(thread as usize)?
+                .live
+                .get_or_init(|| Box::new(LiveTable::new())),
+        )
     }
     /// What is known of socket `fd` (any thread's). `None`: there is no
     /// such socket.
@@ -667,7 +684,11 @@ impl SocketRouter {
     /// Gives `op` to the thread that owns its socket. `false`: there is
     /// no such thread (any more).
     pub fn post(&self, op: Foreign) -> bool {
-        match self.slots.get(Self::thread_of(op.fd()) as usize).and_then(|slot| slot.post.get()) {
+        match self
+            .slots
+            .get(Self::thread_of(op.fd()) as usize)
+            .and_then(|slot| slot.post.get())
+        {
             Some(post) => post(op),
             None => false,
         }
@@ -706,7 +727,9 @@ impl Socket for ForeignSocket {
         true
     }
     fn send(self: Rc<Self>, _writer: &Writer, _data: &[u8], _flags: u32) -> Result<()> {
-        Err(Error::msg("a stand-in for a socket of another thread is not sent to"))
+        Err(Error::msg(
+            "a stand-in for a socket of another thread is not sent to",
+        ))
     }
     fn info(&self) -> SocketInfo {
         unreachable!("a stand-in has no row")
@@ -716,7 +739,13 @@ impl Socket for ForeignSocket {
     }
     fn flags_applied(&self, mask: u32, value: u32) {
         if let Some(sockets) = self.sockets.upgrade() {
-            sockets.foreign_flags_applied(self.fd, self.serial, self.lock, mask & 0xff & !socket_flags::LOCK_CLOSE, value);
+            sockets.foreign_flags_applied(
+                self.fd,
+                self.serial,
+                self.lock,
+                mask & 0xff & !socket_flags::LOCK_CLOSE,
+                value,
+            );
         }
     }
 }
@@ -906,7 +935,8 @@ impl Sockets {
 
     /// Whether `fd` is a number of another thread's block.
     pub fn is_foreign(&self, fd: i32) -> bool {
-        fd >= SocketRow::UNRESERVED_START && (self.reserved_only.get() || self.inner.borrow().slot(fd).is_none())
+        fd >= SocketRow::UNRESERVED_START
+            && (self.reserved_only.get() || self.inner.borrow().slot(fd).is_none())
     }
 
     /// What is known here of a socket of another thread, or the errno a
@@ -999,7 +1029,13 @@ impl Sockets {
                 continue;
             }
             match op {
-                Foreign::Send { fd, serial, flags, head, .. } => {
+                Foreign::Send {
+                    fd,
+                    serial,
+                    flags,
+                    head,
+                    ..
+                } => {
                     if !told.contains(&(fd, serial)) {
                         told.push((fd, serial));
                         let _ = flags;
@@ -1032,7 +1068,11 @@ impl Sockets {
 
     /// A stand-in for socket `fd` of another thread in a change of flags,
     /// or the errno of the change.
-    fn foreign_socket(&self, fd: i32, lock: Option<bool>) -> std::result::Result<Rc<ForeignSocket>, i32> {
+    fn foreign_socket(
+        &self,
+        fd: i32,
+        lock: Option<bool>,
+    ) -> std::result::Result<Rc<ForeignSocket>, i32> {
         let state = self.foreign_state(fd)?;
         if !state.can_auto_close {
             return Err(WASI_ERRNO_NOTSUP);
@@ -1069,7 +1109,14 @@ impl Sockets {
 
     /// A change of flags of a socket of another thread has taken effect
     /// here. See [`Foreign::Flags`].
-    fn foreign_flags_applied(&self, fd: i32, serial: u32, lock: Option<bool>, mask: u32, value: u32) {
+    fn foreign_flags_applied(
+        &self,
+        fd: i32,
+        serial: u32,
+        lock: Option<bool>,
+        mask: u32,
+        value: u32,
+    ) {
         let value = value & mask;
         let send = {
             let mut held = self.foreign_held.borrow_mut();
@@ -1171,7 +1218,14 @@ impl Sockets {
 
     /// See [`Socket::end_wait`]: every socket of this set.
     pub fn end_waits(&self) {
-        let sockets: Vec<Rc<dyn Socket>> = self.inner.borrow().sockets.iter().flatten().cloned().collect();
+        let sockets: Vec<Rc<dyn Socket>> = self
+            .inner
+            .borrow()
+            .sockets
+            .iter()
+            .flatten()
+            .cloned()
+            .collect();
         for socket in sockets {
             socket.end_wait();
         }
@@ -1214,7 +1268,8 @@ impl Sockets {
         *dropped.base().weak_sockets.borrow_mut() = Weak::new();
         dropped.base().closed.set(true);
         dropped.abandon();
-        self.shared_db.drop_thread_row(&psio::to_key(&socket_key(id)));
+        self.shared_db
+            .drop_thread_row(&psio::to_key(&socket_key(id)));
         true
     }
 
@@ -1374,7 +1429,10 @@ impl Sockets {
             }
             if !inner.available[pos] {
                 let old = inner.sockets[pos].clone().expect("not available");
-                check(old.info() == socket.info(), "Replacing socket does not match")?;
+                check(
+                    old.info() == socket.info(),
+                    "Replacing socket does not match",
+                )?;
                 *old.base().weak_sockets.borrow_mut() = Weak::new();
                 inner.sockets[pos] = Some(socket.clone());
                 socket.base().id.set(fd);
@@ -1432,8 +1490,11 @@ impl Sockets {
             return Ok(());
         }
         let id = base.id.get();
-        self.shared_db
-            .kv_remove_subjective(writer, SocketRow::DB, &psio::to_key(&socket_key(id)))?;
+        self.shared_db.kv_remove_subjective(
+            writer,
+            SocketRow::DB,
+            &psio::to_key(&socket_key(id)),
+        )?;
         *base.weak_sockets.borrow_mut() = Weak::new();
         self.live_set(id, 0);
         let removed = {
@@ -1466,13 +1527,14 @@ impl Sockets {
             fd: socket.base().id.get(),
             info: socket.info(),
         };
-        self.shared_db.kv_put_subjective(
-            writer,
-            SocketRow::DB,
-            &psio::to_key(&row.key()),
-            &psio::to_pssz(&row),
-        )
-        .map_err(Error::from)
+        self.shared_db
+            .kv_put_subjective(
+                writer,
+                SocketRow::DB,
+                &psio::to_key(&row.key()),
+                &psio::to_pssz(&row),
+            )
+            .map_err(Error::from)
     }
 
     /// C++ `AutoCloseSocket::replace`: `other` takes the place, the number
@@ -1536,7 +1598,8 @@ impl Sockets {
             None => {
                 // The lock of a context on a socket of another thread is
                 // kept here (`foreign_flags_applied`), not in the stand-in.
-                let lock = (mask & socket_flags::LOCK_CLOSE != 0).then_some(value & socket_flags::LOCK_CLOSE != 0);
+                let lock = (mask & socket_flags::LOCK_CLOSE != 0)
+                    .then_some(value & socket_flags::LOCK_CLOSE != 0);
                 mask &= !socket_flags::LOCK_CLOSE;
                 match self.foreign_socket(fd, lock) {
                     Ok(stand_in) => stand_in as Rc<dyn Socket>,

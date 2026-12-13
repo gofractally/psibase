@@ -1,6 +1,6 @@
-use psio::interface::Method;
 use crate::services::transact::ServiceMethod;
-use crate::{get_result_bytes, native_raw, AccountNumber, Action, MethodNumber};
+use crate::{native_raw, AccountNumber, Action, MethodNumber};
+use psio::interface::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -118,7 +118,10 @@ pub trait Caller: Clone {
     /// `Ret` is the result of the method `Args`. A caller that reads the
     /// bytes that come back reads them as the method declares its result
     /// (`Args::result_from_pssz`: validated, `returns(...)` applied).
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: Method<Result = Ret>,
+    >(
         &self,
         method: MethodNumber,
         args: Args,
@@ -133,7 +136,10 @@ impl Caller for JustSchema {
     type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = ();
 
     fn call_returns_nothing<Args: Method>(&self, _method: MethodNumber, _args: Args) {}
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: Method<Result = Ret>,
+    >(
         &self,
         _method: MethodNumber,
         _args: Args,
@@ -187,17 +193,30 @@ impl Caller for ServiceCaller {
     type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = T;
 
     fn call_returns_nothing<Args: Method>(&self, method: MethodNumber, args: Args) {
-        let act = self.action(method, &args);
-        crate::call_or_abort(&act, self.flags);
+        crate::call_or_abort(
+            self.sender,
+            self.service,
+            method,
+            &psio::to_pssz(&args),
+            self.flags,
+        );
     }
 
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: Method<Result = Ret>,
+    >(
         &self,
         method: MethodNumber,
         args: Args,
     ) -> Ret {
-        let act = self.action(method, &args);
-        let ret = get_result_bytes(crate::call_or_abort(&act, self.flags));
+        let ret = crate::call_or_abort(
+            self.sender,
+            self.service,
+            method,
+            &psio::to_pssz(&args),
+            self.flags,
+        );
         // The result of another service: validated as the method declares it.
         Args::result_from_pssz(&ret).unwrap_or_else(|e| {
             crate::abort_message(&format!(
@@ -216,7 +235,8 @@ pub struct ActionPacker {
 
 impl Caller for ActionPacker {
     type ReturnsNothing = Action;
-    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> = Action;
+    type ReturnType<T: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>> =
+        Action;
 
     fn call_returns_nothing<Args: Method>(&self, method: MethodNumber, args: Args) -> Action {
         Action {
@@ -227,7 +247,10 @@ impl Caller for ActionPacker {
         }
     }
 
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: Method<Result = Ret>,
+    >(
         &self,
         method: MethodNumber,
         args: Args,
@@ -407,7 +430,10 @@ impl Caller for RunAsCaller {
         crate::services::transact::Wrapper::call().runAs(action, self.allowed_actions.clone());
     }
 
-    fn call<Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>, Args: Method<Result = Ret>>(
+    fn call<
+        Ret: psio::pssz::PsszPack<psio::Pssz> + psio::pssz::PsszUnpack<psio::Pssz>,
+        Args: Method<Result = Ret>,
+    >(
         &self,
         method: MethodNumber,
         args: Args,
@@ -448,8 +474,16 @@ mod tests {
         let service = AccountNumber::from_exact("tokens").unwrap();
         let method = MethodNumber::from("credit");
         for args in [
-            Transfer { to: AccountNumber::from_exact("bob").unwrap(), amount: 5, memo: "rent".into() },
-            Transfer { to: AccountNumber::from_exact("carol").unwrap(), amount: u64::MAX, memo: "x".repeat(70_000) },
+            Transfer {
+                to: AccountNumber::from_exact("bob").unwrap(),
+                amount: 5,
+                memo: "rent".into(),
+            },
+            Transfer {
+                to: AccountNumber::from_exact("carol").unwrap(),
+                amount: u64::MAX,
+                memo: "x".repeat(70_000),
+            },
         ] {
             let two_step = psio::to_pssz(&Action {
                 sender,
@@ -459,7 +493,12 @@ mod tests {
             });
             assert!(pack_action(sender, service, method, &args) == two_step);
         }
-        let none = psio::to_pssz(&Action { sender, service, method, rawData: psio::to_pssz(&()).into() });
+        let none = psio::to_pssz(&Action {
+            sender,
+            service,
+            method,
+            rawData: psio::to_pssz(&()).into(),
+        });
         assert!(pack_action(sender, service, method, &()) == none);
     }
 }

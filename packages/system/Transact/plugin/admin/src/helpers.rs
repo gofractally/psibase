@@ -128,7 +128,15 @@ pub fn take_open_actions() -> Result<Vec<psibase::Action>, HostTypes::Error> {
 /// account the sequence is of.
 pub fn make_transaction(
     actions: Vec<psibase::Action>,
-) -> Result<(Transaction, Vec<psibase::Claim>, Vec<Vec<u8>>, Option<(String, u32)>), HostTypes::Error> {
+) -> Result<
+    (
+        Transaction,
+        Vec<psibase::Claim>,
+        Vec<Vec<u8>>,
+        Option<(String, u32)>,
+    ),
+    HostTypes::Error,
+> {
     let extra_claims = OpenTx::take_claims();
     let evidence = OpenTx::take_evidence();
     let mut claims = Vec::new();
@@ -142,7 +150,7 @@ pub fn make_transaction(
 
     claims.extend(extra_claims.iter().cloned());
 
-    claims.extend(evidence.iter().map(|(claim,_)|claim.clone()));
+    claims.extend(evidence.iter().map(|(claim, _)| claim.clone()));
     let head = Head::read()?;
     let first_sender = actions[0].sender.to_string();
     let (tapos, sequence) = if replay::sequenced(&first_sender, signed_in.as_deref()) {
@@ -168,7 +176,12 @@ pub fn make_transaction(
         serde_json::to_string_pretty(&simple_tx).unwrap()
     );
 
-    Ok((t, extra_claims, evidence.into_iter().map(|(_,proof)|proof).collect(), sequence))
+    Ok((
+        t,
+        extra_claims,
+        evidence.into_iter().map(|(_, proof)| proof).collect(),
+        sequence,
+    ))
 }
 
 pub trait Publish {
@@ -190,6 +203,10 @@ pub struct PushReply {
     pub trace: Option<psibase::TransactionTrace>,
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial: the refusal, the same object a push answered with
+    /// status 500 has as its body (refusal.rs). Absent otherwise.
+    #[serde(default)]
+    pub refusal: Option<crate::refusal::Answer>,
 }
 
 impl PushReply {

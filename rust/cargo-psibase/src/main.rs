@@ -30,6 +30,7 @@ mod link;
 use link::{bind_env, link_module};
 mod package;
 use package::*;
+mod rustc_wrapper;
 
 /// The version of the cargo-psibase crate at compile time
 const CARGO_PSIBASE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -57,7 +58,9 @@ fn rustc_minor_version() -> Option<u32> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let output = std::process::Command::new(rustc).arg("-vV").output().ok()?;
     let text = String::from_utf8(output.stdout).ok()?;
-    let release = text.lines().find_map(|line| line.strip_prefix("release: "))?;
+    let release = text
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))?;
     let mut parts = release.split('.');
     if parts.next()? != "1" {
         return None;
@@ -82,10 +85,22 @@ fn wide_arithmetic_is_safe() -> bool {
 }
 
 /// Compiles the crate and its dependencies with SERVICE_TARGET_FEATURES, on a
-/// compiler known to generate it correctly, and with the paths of the
-/// source tree remapped (`remap_flags`). Cargo reads RUSTFLAGS in
-/// preference to the per-target variable, so the flag goes wherever the
-/// caller's own flags already are.
+/// compiler known to generate it correctly, and with this program as the
+/// rustc wrapper, which gives every crate of the build a `-C metadata`
+/// that does not depend on where it is or on the machine, and remaps the
+/// paths rustc writes into a module (`rustc_wrapper`). Cargo reads
+/// RUSTFLAGS in preference to the per-target variable, so the flags go
+/// wherever the caller's own flags already are.
+///
+/// No flag set here holds a path: cargo keeps what it built under the
+/// flags it was built with, so flags that differ between two workspaces
+/// make them build each other's crates again in a shared target directory.
+///
+/// `--cfg <KEY_VERSION>` is there for cargo, not for any code: cargo does
+/// not build a crate again because the wrapper changed, and it does when
+/// the flags did. Without it a target directory filled by an earlier
+/// cargo-psibase would keep its crates, with the values that depend on
+/// the path.
 fn service_rustflags(command: &mut tokio::process::Command) {
     const TARGET_VARIABLE: &str = "CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS";
     let variable = if std::env::var_os("RUSTFLAGS").is_some() {
@@ -100,61 +115,288 @@ fn service_rustflags(command: &mut tokio::process::Command) {
     if wide_arithmetic_is_safe() {
         flags.push_str(SERVICE_TARGET_FEATURES);
     }
-    flags.push_str(&remap_flags());
+    if !flags.is_empty() && !flags.ends_with(' ') {
+        flags.push(' ');
+    }
+    flags.push_str("--cfg=");
+    flags.push_str(rustc_wrapper::KEY_VERSION);
     command.env(variable, flags);
+    if let Err(e) = rustc_wrapper::wrap_service_build(command, package_table()) {
+        println!(
+            "{:}: cannot set cargo-psibase as the rustc wrapper: {e}",
+            style("error").bold().red()
+        );
+        exit(1);
+    }
 }
 
-/// The top of the source tree a build is made in: the nearest directory
-/// at or above the workspace that is a git checkout (a `.git` in it), or
-/// the workspace's own directory where there is none. Set once, when the
-/// workspace is known.
-static SOURCE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-fn note_source_root(workspace_root: &Path) {
-    let top = workspace_root
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(workspace_root);
-    let _ = SOURCE_ROOT.set(top.to_path_buf());
+/// What goes into the table of the build's packages for the rustc wrapper
+/// (`rustc_wrapper::write_package_table`), from `cargo metadata`. Noted
+/// once, when the workspace is known; nothing is written then.
+struct PackageTableInputs {
+    target_dir: PathBuf,
+    workspace_root: PathBuf,
+    packages: Vec<(String, PathBuf)>,
+    /// Packages that could not be identified as they should be
+    /// (`missing_checksum_notice`): said with the other notices.
+    notices: Vec<String>,
 }
 
-/// `--remap-path-prefix` for the source tree and for cargo's home, so that
-/// the paths rustc writes into a module (the file of every panic and
-/// `file!()`: a crate outside the workspace is named by its absolute path)
-/// do not say where the tree was checked out, and a service's data does
-/// not grow with the length of that path. (The module is still not the
-/// same byte for byte from two directories: cargo's hash of a crate
-/// outside the registry takes its path in, and the generated code follows
-/// that hash. The tokens service's code section differs by 4 bytes between
-/// two checkouts; its data is the same.) A path with a space in it is left
-/// as it is (the flags are separated by spaces).
-fn remap_flags() -> String {
-    let mut flags = String::new();
-    let mut add = |from: &Path, to: &str| {
-        if let Some(from) = from.to_str() {
-            if !from.is_empty() && !from.contains(char::is_whitespace) {
-                flags.push_str(&format!(" --remap-path-prefix={from}={to}"));
-            }
-        }
+impl PackageTableInputs {
+    fn write(&self) -> Result<PathBuf, Error> {
+        rustc_wrapper::write_package_table(&self.target_dir, &self.workspace_root, &self.packages)
+            .with_context(|| {
+                format!(
+                    "Failed to write the table of packages in the target directory {}",
+                    self.target_dir.display()
+                )
+            })
+    }
+}
+
+static PACKAGE_TABLE_INPUTS: std::sync::OnceLock<PackageTableInputs> = std::sync::OnceLock::new();
+
+/// The table itself: written into the target directory by the first cargo
+/// call that builds services (`package_table`), and by nothing else, so
+/// that a command or a run that builds nothing writes nothing there.
+static PACKAGE_TABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// No directory above the workspace is looked at or named: the common
+/// top of the workspace and its outside packages can be a directory a
+/// machine named (two clones side by side in `~/src`), or the home
+/// directory, or `/`. A path package outside the workspace is known by
+/// its name and version alone, a path package inside by its place in the
+/// workspace. So a checkout, an archive without a `.git`, and a service
+/// in a repository of its own beside the SDK all give the same names.
+fn package_table_inputs(metadata: &Metadata, target_dir: &Path) -> PackageTableInputs {
+    let workspace_root = metadata.workspace_root.as_std_path();
+    // A package from a source on this machine (a local registry) is known
+    // by its checksum, which only the lock file has.
+    let local_source = |package: &Package| {
+        package
+            .source
+            .as_ref()
+            .is_some_and(|source| source.repr.contains("+file:"))
     };
-    let cargo_home = env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
-    if let Some(home) = &cargo_home {
-        add(home, "/cargo");
+    let checksums = if metadata.packages.iter().any(local_source) {
+        fs::read_to_string(workspace_root.join("Cargo.lock"))
+            .map(|lock| lock_checksums(&lock))
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
+    let mut packages = Vec::new();
+    let mut notices = Vec::new();
+    for package in &metadata.packages {
+        let Some(dir) = package.manifest_path.parent().map(|dir| dir.as_std_path()) else {
+            continue;
+        };
+        let source = package.source.as_ref().map(|source| source.repr.as_str());
+        let checksum = source.and_then(|source| {
+            checksums.get(&(
+                package.name.to_string(),
+                package.version.to_string(),
+                source.to_string(),
+            ))
+        });
+        let checksum = checksum.map(|checksum| checksum.as_str());
+        notices.extend(missing_checksum_notice(
+            &package.name,
+            &package.version.to_string(),
+            source,
+            checksum,
+            &workspace_root.join("Cargo.lock"),
+        ));
+        let identity = rustc_wrapper::package_identity(workspace_root, dir, source, checksum);
+        packages.push((identity, dir.to_path_buf()));
     }
-    // After cargo's home: of two prefixes that both match, rustc takes the
-    // one given last, and a tree may hold its own cargo home.
-    if let Some(root) = SOURCE_ROOT.get() {
-        add(root, ".");
+    PackageTableInputs {
+        target_dir: target_dir.to_path_buf(),
+        workspace_root: workspace_root.to_path_buf(),
+        packages,
+        notices,
     }
-    flags
+}
+
+/// A package from a registry on this machine (`registry+file:///...`) is
+/// identified by its checksum in place of the registry's path
+/// (`rustc_wrapper::package_identity`). With no checksum to be had (no
+/// lock file, one that cannot be read, or one without the package) nothing
+/// in the crate's key says what its contents are: that is a notice like
+/// the wrapper's, an error under the strict variable, and not an empty
+/// field that nobody sees. (A repository on this machine has its commit.)
+fn missing_checksum_notice(
+    name: &str,
+    version: &str,
+    source: Option<&str>,
+    checksum: Option<&str>,
+    lock: &Path,
+) -> Option<String> {
+    let (kind, address) = source?.split_once('+')?;
+    if !address.starts_with("file:") || kind == "git" || checksum.is_some() {
+        return None;
+    }
+    Some(format!(
+        "cargo-psibase: NOT REPRODUCIBLE: `{name}` {version} comes from a registry on this \
+         machine, and {} has no checksum for it (the lock file is missing, cannot be read, or \
+         does not hold the package): its `-C metadata` says nothing of its contents",
+        lock.display()
+    ))
+}
+
+/// The checksums of a lock file, by name, version and source.
+fn lock_checksums(lock: &str) -> HashMap<(String, String, String), String> {
+    let mut checksums = HashMap::new();
+    let Ok(lock) = lock.parse::<toml::Table>() else {
+        return checksums;
+    };
+    for package in lock
+        .get("package")
+        .and_then(|packages| packages.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let field = |name: &str| package.get(name).and_then(|value| value.as_str());
+        if let (Some(name), Some(version), Some(source), Some(checksum)) = (
+            field("name"),
+            field("version"),
+            field("source"),
+            field("checksum"),
+        ) {
+            checksums.insert(
+                (name.to_string(), version.to_string(), source.to_string()),
+                checksum.to_string(),
+            );
+        }
+    }
+    checksums
+}
+
+/// The table's file, written when it is first asked for. A target
+/// directory that cannot be written to ends the run here, with the reason:
+/// the build that asked could not have written its output either.
+fn package_table() -> Option<&'static Path> {
+    let inputs = PACKAGE_TABLE_INPUTS.get()?;
+    Some(PACKAGE_TABLE.get_or_init(|| match inputs.write() {
+        Ok(table) => table,
+        Err(e) => {
+            println!("{:}: {:?}", style("error").bold().red(), e);
+            exit_with_notices(1)
+        }
+    }))
+}
+
+/// What the rustc wrapper left beside the crates this run's builds used:
+/// each is a crate that could not be given a path-free `-C metadata`
+/// (`rustc_wrapper`). Gathered from every artifact cargo reports, compiled
+/// in this run or found up to date, and printed when the run ends
+/// (`settle_notices`): cargo shows what a compiler printed only when it
+/// runs the compiler.
+static NOTICES: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn gather_notices(artifact: &cargo_metadata::Artifact) {
+    let notices =
+        rustc_wrapper::notices_beside(artifact.filenames.iter().map(|file| file.as_std_path()));
+    if !notices.is_empty() {
+        NOTICES.lock().unwrap().extend(notices);
+    }
+}
+
+/// The output directories of the build scripts cargo reported in this run
+/// (run, or found up to date): a crate that a build script's own cargo
+/// compiled is this run's when it is inside one of them
+/// (`rustc_wrapper::nested_notices`).
+static BUILD_SCRIPT_OUT_DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn note_build_script(script: &cargo_metadata::BuildScript) {
+    BUILD_SCRIPT_OUT_DIRS
+        .lock()
+        .unwrap()
+        .push(script.out_dir.clone().into_std_path_buf());
+}
+
+/// What `settle_notices` does with the notices, by whether the strict
+/// variable is set: said as warnings and the run goes on, or said as
+/// errors and the run is to fail.
+fn notices_outcome(
+    notices: &std::collections::BTreeSet<String>,
+    strict: bool,
+) -> Result<(), String> {
+    if strict && !notices.is_empty() {
+        return Err(format!(
+            "{} is set and the build uses {} that cargo-psibase could not make reproducible \
+             (above). A crate cargo found up to date counts as one that was compiled: remove \
+             the cause and build it again",
+            rustc_wrapper::STRICT,
+            if notices.len() == 1 {
+                "a crate"
+            } else {
+                "crates"
+            },
+        ));
+    }
+    Ok(())
+}
+
+/// Prints the notices gathered so far, once each, with those of the crates
+/// a build script's own cargo compiled, which are in no artifact this
+/// program is told of (kept in the target directory, and read whether or
+/// not this run wrote a table there). Called after every cargo run that
+/// passed and at the end of every run, however it ends.
+///
+/// Under the strict variable a notice is an error wherever it comes from:
+/// the wrapper refuses a crate only when it is COMPILED, the variable is
+/// not something cargo rebuilds for, and so a crate left unreproducible by
+/// an earlier build without the variable would be used by a strict build
+/// that compiles nothing. `Err` then; the caller ends the run.
+fn settle_notices() -> Result<(), ()> {
+    let mut notices = std::mem::take(&mut *NOTICES.lock().unwrap());
+    if let Some(inputs) = PACKAGE_TABLE_INPUTS.get() {
+        notices.extend(rustc_wrapper::nested_notices(
+            &inputs.target_dir,
+            &BUILD_SCRIPT_OUT_DIRS.lock().unwrap(),
+        ));
+    }
+    let outcome = notices_outcome(&notices, env::var_os(rustc_wrapper::STRICT).is_some());
+    let label = if outcome.is_ok() {
+        style("warning").bold().yellow()
+    } else {
+        style("error").bold().red()
+    };
+    for notice in &notices {
+        println!("{}: {}", label, notice);
+    }
+    outcome.map_err(|why| println!("{}: {}", style("error").bold().red(), why))
+}
+
+/// After a cargo run that passed: the run ends here if what it used is
+/// refused.
+fn refuse_notices_if_strict() {
+    if settle_notices().is_err() {
+        exit(1)
+    }
+}
+
+/// Ends the run after a failed build, with what there is to say.
+fn exit_with_notices(code: i32) -> ! {
+    let _ = settle_notices();
+    exit(code)
 }
 
 const SERVICE_POLYFILL: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/service_wasi_polyfill.wasm"));
 
-const SERVICE_EXPORTS: &[&str] = &["start", "called", "verify", "serve", "recv", "close"];
+// (the exports of doc/consensus/host-api.json)
+const SERVICE_EXPORTS: &[&str] = &[
+    "psibase_alloc",
+    "start",
+    "called",
+    "serve",
+    "processTransaction",
+    "recv",
+    "close",
+];
 const TESTER_EXPORTS: &[&str] = &["_start"];
 
 /// Build, test, and deploy psibase services
@@ -340,7 +582,41 @@ fn strip(code: &mut Module, fns: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The binaryen release whose `wasm-opt` is the version of record for Rust
+/// services: a published service is the module THIS release writes, and
+/// another release writes other bytes from the same input
+/// (gofractally/psibase#2518). 133 is the release the tree names everywhere
+/// it names one: the builder image's toolchain (.github/scripts/build.sh),
+/// flake.nix and the README.
+///
+/// cargo-psibase does not run the `wasm-opt` that is on PATH: binaryen is
+/// compiled into it (the `wasm-opt` crate), so which release optimizes a
+/// Rust service is decided when cargo-psibase is built. A cargo-psibase
+/// that was built with another release builds no service: by the decision
+/// of the owner of the published services (2026-12-12), a service's bytes
+/// must be the ones a second party gets.
+const BINARYEN_VERSION_OF_RECORD: &str = "133";
+
+/// The binaryen release this program is linked with, as the linked library
+/// itself says (build.rs asks it when cargo-psibase is built, and the
+/// build fails if it gets no answer).
+const LINKED_BINARYEN: &str = env!("CARGO_PSIBASE_LINKED_BINARYEN");
+
+/// Refuses to optimize with a binaryen that is not the version of record.
+fn check_binaryen_version(linked: &str) -> Result<(), Error> {
+    if linked == BINARYEN_VERSION_OF_RECORD {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "this cargo-psibase is linked with binaryen (wasm-opt) version {linked}; the version \
+         of record is {BINARYEN_VERSION_OF_RECORD}. A service optimized here would not be byte \
+         for byte the one a build with version {BINARYEN_VERSION_OF_RECORD} gives, so none is \
+         built. Build cargo-psibase with the `wasm-opt` crate 0.{BINARYEN_VERSION_OF_RECORD}"
+    ))
+}
+
 fn optimize(code: &mut Module) -> Result<(), Error> {
+    check_binaryen_version(LINKED_BINARYEN)?;
     let file = tempfile::NamedTempFile::new()?;
     code.emit_wasm_file(file.path())?;
 
@@ -487,7 +763,9 @@ async fn get_files(
             Message::CompilerMessage(msg) => {
                 print!("{}", msg.message.rendered.unwrap());
             }
+            Message::BuildScriptExecuted(script) => note_build_script(&script),
             Message::CompilerArtifact(artifact) => {
+                gather_notices(&artifact);
                 // The directory rustc must search for this crate. With
                 // per-package build directories every library, including a
                 // procedural macro (a dylib with no .rmeta), is in its own.
@@ -578,7 +856,9 @@ async fn get_wasm_files(
             Message::CompilerMessage(msg) => {
                 print!("{}", msg.message.rendered.unwrap());
             }
+            Message::BuildScriptExecuted(script) => note_build_script(&script),
             Message::CompilerArtifact(artifact) => {
+                gather_notices(&artifact);
                 result.extend(
                     artifact
                         .filenames
@@ -779,8 +1059,9 @@ async fn wait_for_child(
 
     let status = status.with_context(|| format!("Failed to wait for child"))?;
     if !status.success() {
-        exit(status.code().unwrap());
+        exit_with_notices(status.code().unwrap_or(1));
     }
+    refuse_notices_if_strict();
 
     files
 }
@@ -815,6 +1096,12 @@ async fn build_service_impl(
 ) -> Result<Vec<PathBuf>, Error> {
     let mut command = tokio::process::Command::new(get_cargo());
     service_rustflags(&mut command);
+    // The crate around the service is in a temporary directory: the
+    // wrapper is told which, or cargo's hash of that path stays in.
+    command.env(
+        rustc_wrapper::GENERATED_CRATE,
+        manifest.parent().expect("wrapper manifest directory"),
+    );
     command
         .arg("rustc")
         .arg("--release")
@@ -825,28 +1112,53 @@ async fn build_service_impl(
         // inherit a shared CARGO_TARGET_DIR: parallel services could overwrite
         // another wrapper after normalization and before schema execution.
         .arg("--target-dir")
-        .arg(manifest.parent().expect("wrapper manifest directory").join("target"))
+        .arg(
+            manifest
+                .parent()
+                .expect("wrapper manifest directory")
+                .join("target"),
+        )
         .arg("--message-format=json-diagnostic-rendered-ansi")
         .arg("--color=always")
         .arg(target)
         .arg("--")
         .args(rustc_args);
 
+    // What cargo says of this build is the same for every service (the
+    // generated crate's progress, the flag's warning) and is not shown;
+    // but it is kept, and shown if the build fails: a compiler that could
+    // not be started, or the rustc wrapper refusing the crate, says why
+    // there and nowhere else.
     let mut command = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
 
     let stdout = tokio::io::BufReader::new(command.stdout.take().unwrap()).lines();
+    let stderr = tokio::io::BufReader::new(command.stderr.take().unwrap()).lines();
     let status = command.wait();
-    let (status, files) = tokio::join!(status, get_wasm_files(stdout));
+    let (status, files, said) = tokio::join!(status, get_wasm_files(stdout), collect_lines(stderr));
 
     let status = status?;
     if !status.success() {
-        exit(status.code().unwrap());
+        for line in said? {
+            eprintln!("{}", line);
+        }
+        exit_with_notices(status.code().unwrap_or(1));
     }
+    refuse_notices_if_strict();
 
     files
+}
+
+async fn collect_lines(
+    mut lines: tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStderr>>,
+) -> Result<Vec<String>, Error> {
+    let mut result = Vec::new();
+    while let Some(line) = lines.next_line().await? {
+        result.push(line);
+    }
+    Ok(result)
 }
 
 async fn build_service(
@@ -902,7 +1214,7 @@ async fn build_service(
         rustc_args.push(libpath);
     }
     let files = build_service_impl(&manifest, "--lib", &rustc_args).await?;
-    assert!(files.len() == 1);
+    the_one_module(&files, "the service")?;
     let output_file_copy = output_file.to_owned();
     spawn_blocking(move || {
         process(
@@ -914,7 +1226,7 @@ async fn build_service(
     })
     .await??;
     let schema_gen = build_service_impl(&manifest, "--bins", &rustc_args).await?;
-    assert!(schema_gen.len() == 1);
+    the_one_module(&schema_gen, "its schema generator")?;
     let schema_gen_file = schema_gen[0].clone();
     spawn_blocking(move || process(&schema_gen_file, None, TESTER_EXPORTS, &schema_gen_file))
         .await??;
@@ -940,12 +1252,25 @@ async fn build_service(
         }
         Ok(status) => {
             let _ = std::fs::remove_file(&partial);
-            exit(status.code().unwrap_or(1));
+            exit_with_notices(status.code().unwrap_or(1));
         }
         Err(e) => {
             let _ = std::fs::remove_file(&partial);
             Err(e).with_context(|| format!("Failed to run {}", args.psitest.to_string_lossy()))
         }
+    }
+}
+
+/// The build of the crate generated around a service gives one module.
+/// Anything else is an error of the run (which ends as every failed run
+/// does, with the notices), not a panic (which ends with nothing).
+fn the_one_module<'a>(files: &'a [PathBuf], what: &str) -> Result<&'a Path, Error> {
+    match files {
+        [file] => Ok(file),
+        _ => Err(anyhow!(
+            "cargo reported {} modules for {what} where one was expected: {files:?}",
+            files.len()
+        )),
     }
 }
 
@@ -959,10 +1284,15 @@ fn service_made_from_path(service: &Path) -> PathBuf {
 
 fn file_sha256(path: &Path) -> Result<String, Error> {
     use sha2::Digest;
-    let mut file = File::open(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let mut file =
+        File::open(path).with_context(|| format!("Failed to read {}", path.display()))?;
     let mut hasher = sha2::Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
-    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 #[derive(Clone)]
@@ -1068,7 +1398,7 @@ async fn build_plugins(args: &Args, packages: &[&Package]) -> Result<Vec<Artifac
 
     let status = status?;
     if !status.success() {
-        exit(status.code().unwrap());
+        exit_with_notices(status.code().unwrap_or(1));
     }
 
     Ok(files?)
@@ -1396,7 +1726,17 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
 
     let metadata = get_metadata(&args)?;
     check_psibase_version(&metadata);
-    note_source_root(metadata.workspace_root.as_std_path());
+    let inputs = package_table_inputs(
+        &metadata,
+        args.target_dir
+            .as_deref()
+            .unwrap_or(metadata.target_directory.as_std_path()),
+    );
+    NOTICES
+        .lock()
+        .unwrap()
+        .extend(inputs.notices.iter().cloned());
+    let _ = PACKAGE_TABLE_INPUTS.set(inputs);
 
     match &args.command {
         Command::Build {} => {
@@ -1455,9 +1795,276 @@ async fn main2(jclient: jobserver::FromEnv) -> Result<(), Error> {
     Ok(())
 }
 
+/// The build of the polyfill, as build.rs has it.
+#[cfg(test)]
+mod polyfill_build {
+    include!("../polyfill_build.rs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_polyfill_is_the_same_bytes_from_any_directory() {
+        // The polyfill is linked into every service, and is built when
+        // cargo-psibase is: in cargo's OUT_DIR, whose path holds the
+        // directory of the build and a hash. Built again here, by the same
+        // toolchain, in two directories of other length and depth, it must
+        // be the bytes this program has embedded.
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(polyfill_build::POLYFILL_NAME);
+        let top = tempfile::tempdir().unwrap();
+        let mut built = Vec::new();
+        for work in ["a", "a-longer-directory/and/a/deeper/one"] {
+            let work = top.path().join(work);
+            fs::create_dir_all(&work).unwrap();
+            let out = work.join("polyfill.wasm");
+            polyfill_build::build_polyfill(&cargo, &source, &work, &out).unwrap();
+            built.push(read(&out).unwrap());
+        }
+        assert!(
+            built[0] == built[1],
+            "the polyfill differs between two directories"
+        );
+        assert!(
+            built[0] == SERVICE_POLYFILL,
+            "the polyfill built here ({} bytes) is not the one embedded when cargo-psibase was \
+             built ({} bytes)",
+            built[0].len(),
+            SERVICE_POLYFILL.len()
+        );
+    }
+
+    #[test]
+    fn a_cargo_configuration_file_does_not_reach_the_polyfill() {
+        // A developer's configuration, in a directory above the build (as
+        // ~/.cargo/config.toml or one in the checkout would be): another
+        // profile, per-package overrides, incremental builds, and a linker
+        // for the target that does not exist.
+        let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(polyfill_build::POLYFILL_NAME);
+        let top = tempfile::tempdir().unwrap();
+        fs::create_dir_all(top.path().join(".cargo")).unwrap();
+        fs::write(
+            top.path().join(".cargo/config.toml"),
+            r#"
+[build]
+incremental = true
+
+[profile.release]
+opt-level = 0
+lto = false
+debug = true
+codegen-units = 1
+strip = "none"
+overflow-checks = true
+
+[profile.release.package."*"]
+opt-level = 3
+debug = true
+
+[profile.release.package.wasi]
+opt-level = 1
+codegen-units = 3
+overflow-checks = true
+
+[profile.release.package.service_wasi_polyfill]
+opt-level = 2
+debug-assertions = true
+
+[target.wasm32-wasip1]
+linker = "/no/such/linker"
+rustflags = ["-C", "target-cpu=bleeding-edge"]
+"#,
+        )
+        .unwrap();
+        let work = top.path().join("build");
+        fs::create_dir_all(&work).unwrap();
+        let out = work.join("polyfill.wasm");
+        polyfill_build::build_polyfill(&cargo, &source, &work, &out).unwrap();
+        assert!(
+            read(&out).unwrap() == SERVICE_POLYFILL,
+            "a cargo configuration file changed the polyfill"
+        );
+    }
+
+    #[test]
+    fn the_table_of_packages_is_written_only_when_a_build_asks() {
+        // What every command does when it starts: read `cargo metadata`
+        // (this workspace's, here) and note what the table will hold. The
+        // target directory may be one that cannot be written to, or is
+        // not there at all.
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .manifest_path(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+            .other_options(vec!["--offline".to_string()])
+            .exec()
+            .unwrap();
+        let top = tempfile::tempdir().unwrap();
+        let target = top.path().join("no/such/target");
+        let inputs = package_table_inputs(&metadata, &target);
+        assert!(inputs.packages.len() > 1);
+        assert!(
+            !top.path().join("no").exists(),
+            "noting the packages wrote something"
+        );
+
+        // A build asks: the table is written, with this package in it.
+        let table = inputs.write().unwrap();
+        assert!(table.starts_with(target.canonicalize().unwrap()));
+        let text = fs::read_to_string(&table).unwrap();
+        assert!(text.contains(&format!(
+            "\t{}\n",
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap()
+                .display()
+        )));
+
+        // Where it cannot be written the build that asked is told why.
+        let blocked = top.path().join("a-file");
+        fs::write(&blocked, "").unwrap();
+        let inputs = package_table_inputs(&metadata, &blocked.join("target"));
+        let error = format!("{:?}", inputs.write().unwrap_err());
+        assert!(
+            error.contains("table of packages") && error.contains("a-file"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn checksums_are_read_from_a_lock_file() {
+        let checksums = lock_checksums(
+            r#"
+version = 4
+
+[[package]]
+name = "service"
+version = "0.1.0"
+dependencies = ["dep"]
+
+[[package]]
+name = "dep"
+version = "1.0.0"
+source = "registry+file:///home/alice/mirror"
+checksum = "9c8d87e7"
+
+[[package]]
+name = "dep"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "abcdef01"
+"#,
+        );
+        assert_eq!(checksums.len(), 2);
+        assert_eq!(
+            checksums[&(
+                "dep".to_string(),
+                "1.0.0".to_string(),
+                "registry+file:///home/alice/mirror".to_string()
+            )],
+            "9c8d87e7"
+        );
+        assert!(lock_checksums("not a lock file [").is_empty());
+    }
+
+    #[test]
+    fn a_local_registry_package_without_a_checksum_is_said() {
+        let lock = Path::new("/w/Cargo.lock");
+        let notice = |source: Option<&str>, checksum: Option<&str>| {
+            missing_checksum_notice("dep", "1.0.0", source, checksum, lock)
+        };
+        // The lock file is missing or cannot be read: no checksum.
+        let said = notice(Some("registry+file:///home/alice/mirror"), None).unwrap();
+        assert!(said.contains("NOT REPRODUCIBLE: `dep` 1.0.0"), "{said}");
+        assert!(said.contains("/w/Cargo.lock"), "{said}");
+        // It is a notice like any other: an error under strict.
+        let notices: std::collections::BTreeSet<String> = [said].into();
+        assert!(notices_outcome(&notices, false).is_ok());
+        assert!(notices_outcome(&notices, true).is_err());
+        // Nothing to say with a checksum, of a repository (it has its
+        // commit), of a source elsewhere, or of a path package.
+        assert!(notice(Some("registry+file:///home/alice/mirror"), Some("9c8d")).is_none());
+        assert!(notice(Some("git+file:///home/alice/dep#0123"), None).is_none());
+        assert!(notice(
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            None
+        )
+        .is_none());
+        assert!(notice(None, None).is_none());
+    }
+
+    #[test]
+    fn under_strict_a_notice_fails_the_run_whoever_compiled_the_crate() {
+        let none = std::collections::BTreeSet::new();
+        let one: std::collections::BTreeSet<String> =
+            ["cargo-psibase: NOT REPRODUCIBLE: `x` ...".to_string()].into();
+        // Without the variable they are warnings.
+        assert!(notices_outcome(&none, false).is_ok());
+        assert!(notices_outcome(&one, false).is_ok());
+        // With it, a notice found beside an artifact (which cargo may have
+        // found up to date: this function is not told, and must not care)
+        // is the end of the run, and says which variable did it.
+        assert!(notices_outcome(&none, true).is_ok());
+        let refusal = notices_outcome(&one, true).unwrap_err();
+        assert!(refusal.contains(rustc_wrapper::STRICT), "{refusal}");
+        assert!(refusal.contains("up to date"), "{refusal}");
+    }
+
+    #[test]
+    fn a_wrong_number_of_modules_is_an_error_not_a_panic() {
+        let one = [PathBuf::from("/t/service.wasm")];
+        assert_eq!(
+            the_one_module(&one, "the service").unwrap(),
+            Path::new("/t/service.wasm")
+        );
+        let none = the_one_module(&[], "the service").unwrap_err().to_string();
+        assert!(none.contains("0 modules for the service"), "{none}");
+        let two = [PathBuf::from("/t/a.wasm"), PathBuf::from("/t/b.wasm")];
+        assert!(the_one_module(&two, "its schema generator").is_err());
+    }
+
+    #[test]
+    fn the_linked_binaryen_is_the_version_of_record() {
+        // If this fails the `wasm-opt` dependency moved: decide whether
+        // the version of record moves with it.
+        assert_eq!(LINKED_BINARYEN, BINARYEN_VERSION_OF_RECORD);
+        check_binaryen_version(LINKED_BINARYEN).unwrap();
+    }
+
+    #[test]
+    fn another_binaryen_is_refused_and_both_versions_are_named() {
+        let refusal = check_binaryen_version("134").unwrap_err().to_string();
+        assert!(refusal.contains("version 134"), "{refusal}");
+        assert!(refusal.contains("version of record is 133"), "{refusal}");
+    }
+}
+
 fn main() -> ExitCode {
-    if let Err(e) = main2(unsafe { jobserver::Client::from_env_ext(false) }) {
+    // Started by cargo as its rustc wrapper (`rustc_wrapper`): there is no
+    // command line of this program to read, only the compiler's.
+    let args: Vec<OsString> = env::args_os().collect();
+    if rustc_wrapper::is_wrapper_call(&args) {
+        rustc_wrapper::run(&args[1..]);
+    }
+    // A panic anywhere below ends the run too: what there is to say of the
+    // crates it used is said after the panic's own message.
+    let panic_message = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        panic_message(info);
+        // (not while the notices are held by whoever panicked)
+        if let Ok(mut notices) = NOTICES.try_lock() {
+            for notice in std::mem::take(&mut *notices) {
+                eprintln!("warning: {notice}");
+            }
+        }
+    }));
+    let result = main2(unsafe { jobserver::Client::from_env_ext(false) });
+    let refused = settle_notices().is_err();
+    if let Err(e) = result {
         println!("{:}: {:?}", style("error").bold().red(), e);
+        ExitCode::FAILURE
+    } else if refused {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

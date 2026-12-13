@@ -53,7 +53,12 @@ fn object() -> JsonValue {
 }
 
 fn strings(values: &[String]) -> JsonValue {
-    JsonValue::from(values.iter().map(|v| JsonValue::from(v.as_str())).collect::<Vec<_>>())
+    JsonValue::from(
+        values
+            .iter()
+            .map(|v| JsonValue::from(v.as_str()))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn number(value: u64) -> JsonValue {
@@ -80,7 +85,9 @@ fn signed_integer(value: i64) -> JsonValue {
 }
 
 fn string_list(json: &JsonValue, what: &str) -> Result<Vec<String>, String> {
-    let items = json.as_array().ok_or_else(|| format!("host config: {what}: expected an array"))?;
+    let items = json
+        .as_array()
+        .ok_or_else(|| format!("host config: {what}: expected an array"))?;
     items
         .iter()
         .map(|item| {
@@ -116,7 +123,8 @@ impl any_listen_spec {
     /// C++ `from_any_listen_spec`
     fn to_listen_spec(&self) -> Result<ListenSpec, String> {
         let text = psio::json::encode::<psio::json::IJson, _>(self);
-        let value = psio::json::decode::<psio::json::IJson, JsonValue>(&text).map_err(|e| e.what.to_string())?;
+        let value = psio::json::decode::<psio::json::IJson, JsonValue>(&text)
+            .map_err(|e| e.what.to_string())?;
         ListenSpec::from_json(&value)
     }
 }
@@ -156,7 +164,10 @@ impl PsinodeConfig {
     /// file names of loggers are relative to.
     pub fn from_options(options: &Options, root: &Path) -> Result<PsinodeConfig, log::LogError> {
         let loggers = log::config::Config::from_options(
-            options.loggers.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            options
+                .loggers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str())),
             root,
         )?;
         Ok(PsinodeConfig {
@@ -183,7 +194,12 @@ impl PsinodeConfig {
         out.set("pkcs11_modules", strings(&self.pkcs11_modules));
         out.set(
             "listen",
-            JsonValue::from(self.listen.iter().map(ListenSpec::to_json).collect::<Vec<_>>()),
+            JsonValue::from(
+                self.listen
+                    .iter()
+                    .map(ListenSpec::to_json)
+                    .collect::<Vec<_>>(),
+            ),
         );
         let mut tls = object();
         tls.set("certificate", self.tls.certificate.as_str());
@@ -290,12 +306,23 @@ impl PsinodeConfig {
         let e = |e: psinode_config::config_file::ConfigFileError| e.0;
         let same = |text: &str| text.to_string();
         if self.producer != AccountNumber::new(0) {
-            file.set("", "producer", &self.producer.to_string(), "The name to use for block production")
-                .map_err(e)?;
+            file.set(
+                "",
+                "producer",
+                &self.producer.to_string(),
+                "The name to use for block production",
+            )
+            .map_err(e)?;
         }
         if !self.pkcs11_modules.is_empty() {
-            file.set_multi("", "pkcs11-module", &self.pkcs11_modules, same, "PKCS #11 modules to load")
-                .map_err(e)?;
+            file.set_multi(
+                "",
+                "pkcs11-module",
+                &self.pkcs11_modules,
+                same,
+                "PKCS #11 modules to load",
+            )
+            .map_err(e)?;
         }
         if !self.listen.is_empty() {
             let listen: Vec<String> = self.listen.iter().map(|l| l.to_string()).collect();
@@ -309,12 +336,22 @@ impl PsinodeConfig {
             .map_err(e)?;
         }
         if !self.tls.certificate.is_empty() {
-            file.set("", "tls-cert", &self.tls.certificate, "A file containing the server's certificate chain")
-                .map_err(e)?;
+            file.set(
+                "",
+                "tls-cert",
+                &self.tls.certificate,
+                "A file containing the server's certificate chain",
+            )
+            .map_err(e)?;
         }
         if !self.tls.key.is_empty() {
-            file.set("", "tls-key", &self.tls.key, "A file containing the key corresponding to tls-cert")
-                .map_err(e)?;
+            file.set(
+                "",
+                "tls-key",
+                &self.tls.key,
+                "A file containing the key corresponding to tls-cert",
+            )
+            .map_err(e)?;
         }
         if !self.tls.trustfiles.is_empty() {
             file.set_multi(
@@ -468,13 +505,18 @@ impl CombinedConfig {
             // that is where the file has it (and only there): a line is
             // edited where it stands, not written a second time at the
             // top level.
-            let in_service = PsinodeConfig::is_native(key) || (file.has("service", key) && !file.has("", key));
+            let in_service =
+                PsinodeConfig::is_native(key) || (file.has("service", key) && !file.has("", key));
             let section = if in_service { "service" } else { "" };
             match value {
                 ExtraConfigField::String(s) => file.set(section, key, s, "Service defined option"),
-                ExtraConfigField::List(list) => {
-                    file.set_multi(section, key, list, |text| text.to_string(), "Service defined option")
-                }
+                ExtraConfigField::List(list) => file.set_multi(
+                    section,
+                    key,
+                    list,
+                    |text| text.to_string(),
+                    "Service defined option",
+                ),
             }
             .map_err(|e| e.0)?;
         }
@@ -576,9 +618,15 @@ mod tests {
         let existing = b"producer = old\nhealth-span = 86400\nservice-threads = 1\n";
         let off = String::from_utf8(rewrite_health_recorder(existing, false).unwrap()).unwrap();
         assert!(off.contains("\nhealth-recorder = off\n"), "{off}");
-        assert!(off.contains("producer = old\nhealth-span = 86400\nservice-threads = 1\n"), "{off}");
+        assert!(
+            off.contains("producer = old\nhealth-span = 86400\nservice-threads = 1\n"),
+            "{off}"
+        );
         let on = String::from_utf8(rewrite_health_recorder(off.as_bytes(), true).unwrap()).unwrap();
-        assert!(on.contains("\nhealth-recorder = on\n") && !on.contains("= off"), "{on}");
+        assert!(
+            on.contains("\nhealth-recorder = on\n") && !on.contains("= off"),
+            "{on}"
+        );
         assert_eq!(on.matches("health-recorder").count(), 1, "{on}");
         // a host configuration written by x-admin leaves both lines
         let config = CombinedConfig {
@@ -593,10 +641,13 @@ mod tests {
             },
             service: ServiceConfig::default(),
         };
-        let written = String::from_utf8(config.rewrite_config_file(off.as_bytes()).unwrap()).unwrap();
+        let written =
+            String::from_utf8(config.rewrite_config_file(off.as_bytes()).unwrap()).unwrap();
         assert!(written.contains("\nhealth-span = 86400\n"), "{written}");
         assert!(written.contains("\nhealth-recorder = off\n"), "{written}");
-        assert!(PsinodeConfig::is_native("health-span") && PsinodeConfig::is_native("health-recorder"));
+        assert!(
+            PsinodeConfig::is_native("health-span") && PsinodeConfig::is_native("health-recorder")
+        );
     }
 
     /// The bounds of the wait of a producer without a consensus record are
@@ -619,8 +670,14 @@ mod tests {
         };
         let existing = b"producer = old\nconsensus-record-wait-min = 11\nconsensus-record-wait-max = 12\nservice-threads = 1\n";
         let written = String::from_utf8(config.rewrite_config_file(existing).unwrap()).unwrap();
-        assert!(written.contains("\nconsensus-record-wait-min = 11\n"), "{written}");
-        assert!(written.contains("\nconsensus-record-wait-max = 12\n"), "{written}");
+        assert!(
+            written.contains("\nconsensus-record-wait-min = 11\n"),
+            "{written}"
+        );
+        assert!(
+            written.contains("\nconsensus-record-wait-max = 12\n"),
+            "{written}"
+        );
         assert!(written.contains("producer = prod"), "{written}");
         assert!(written.contains("service-threads = 3"), "{written}");
         // (the node's own names: a service option of that name would go
@@ -631,7 +688,10 @@ mod tests {
 
     fn options_of(name: &str, file: &str) -> (Box<Options>, std::path::PathBuf) {
         use crate::options::{parse, Environment, Outcome};
-        let dir = std::env::temp_dir().join(format!("psinode-rs-config-roundtrip-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "psinode-rs-config-roundtrip-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("db")).unwrap();
         std::fs::write(dir.join("db/config"), file).unwrap();
@@ -714,13 +774,21 @@ mod tests {
         let (options, dir) = options_of("file-logger", file);
         let root = dir.join("db");
         let config = CombinedConfig::from_options(&options, &root).unwrap();
-        let written = String::from_utf8(config.rewrite_config_file(file.as_bytes()).unwrap()).unwrap();
-        assert!(written.contains("\nfilename = /") && written.contains("/db/psinode.log\n"), "{written}");
+        let written =
+            String::from_utf8(config.rewrite_config_file(file.as_bytes()).unwrap()).unwrap();
+        assert!(
+            written.contains("\nfilename = /") && written.contains("/db/psinode.log\n"),
+            "{written}"
+        );
         let _ = &root;
         assert!(written.contains("\nrotationSize = 67108864\n"), "{written}");
-        assert!(written.contains("\ntype     = file\n") && written.contains("\nmaxFiles = 10\n"), "{written}");
+        assert!(
+            written.contains("\ntype     = file\n") && written.contains("\nmaxFiles = 10\n"),
+            "{written}"
+        );
         // The second rewrite changes nothing.
-        let again = String::from_utf8(config.rewrite_config_file(written.as_bytes()).unwrap()).unwrap();
+        let again =
+            String::from_utf8(config.rewrite_config_file(written.as_bytes()).unwrap()).unwrap();
         assert_eq!(again, written);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -737,11 +805,13 @@ mod tests {
             config.service.config.keys().collect::<Vec<_>>(),
             ["another-unknown", "host", "no-such-option", "p2p", "peer"]
         );
-        let written = String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        let written =
+            String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
         assert_eq!(written, EVERYTHING);
         // And through the JSON a service reads and writes.
         let again = CombinedConfig::parse(&config.to_json_text(), &dir.join("db")).unwrap();
-        let written = String::from_utf8(again.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        let written =
+            String::from_utf8(again.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
         assert_eq!(written, EVERYTHING);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -756,7 +826,10 @@ mod tests {
         let root = dir.join("db");
         let mut config = CombinedConfig::from_options(&options, &root).unwrap();
         config.host.producer = "other".parse().unwrap();
-        config.host.listen = vec![ListenSpec::parse("/tmp/psinode.sock").unwrap(), ListenSpec::parse("127.0.0.1:9090").unwrap()];
+        config.host.listen = vec![
+            ListenSpec::parse("/tmp/psinode.sock").unwrap(),
+            ListenSpec::parse("127.0.0.1:9090").unwrap(),
+        ];
         config.host.http_timeout = Timeout(1_500_000);
         config.host.service_threads = 8;
         config.host.tls.certificate = "cert.pem".into();
@@ -765,7 +838,10 @@ mod tests {
             [
                 ("logger.stderr.type", "console"),
                 ("logger.stderr.filter", "Severity >= debug"),
-                ("logger.stderr.format", "[{TimeStamp}] [{Severity}]: {Message}"),
+                (
+                    "logger.stderr.format",
+                    "[{TimeStamp}] [{Severity}]: {Message}",
+                ),
             ],
             &root,
         )
@@ -774,12 +850,16 @@ mod tests {
             argv: None,
             config: [
                 ("p2p".to_string(), ExtraConfigField::String("off".into())),
-                ("host".to_string(), ExtraConfigField::List(vec!["second.example".into(), "third.example".into()])),
+                (
+                    "host".to_string(),
+                    ExtraConfigField::List(vec!["second.example".into(), "third.example".into()]),
+                ),
                 ("peer".to_string(), ExtraConfigField::List(vec![])),
             ]
             .into(),
         };
-        let written = String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
+        let written =
+            String::from_utf8(config.rewrite_config_file(EVERYTHING.as_bytes()).unwrap()).unwrap();
         let expected = EVERYTHING
             .replace("p2p      = on\n", "p2p = off\n")
             .replace("host     = psibase.localhost\nhost     = second.example\n", "host     = second.example\nhost = third.example\n")
@@ -804,7 +884,9 @@ mod tests {
         assert_eq!(written, expected);
         // What is written reads back as the same document.
         let (reread, dir2) = options_of("reread", &written);
-        let host = CombinedConfig::from_options(&reread, &dir2.join("db")).unwrap().host;
+        let host = CombinedConfig::from_options(&reread, &dir2.join("db"))
+            .unwrap()
+            .host;
         assert_eq!(host.to_json(), {
             // (logger file names are relative to the directory)
             let mut expected = config.host.clone();

@@ -1,0 +1,15 @@
+# ADVISORY. The toolchain of record for services is 1.100.0: a service's
+# bytes depend on the compiler that built it (gofractally/psibase#2518).
+# 1.100.0 is the first release cargo-psibase compiles wide arithmetic with
+# (WIDE_ARITHMETIC_MIN_RUSTC_MINOR) and the one the builder image uses
+# (.github/scripts/build.sh).
+#
+# This file does NOT make the package build use it. rustup reads it only for
+# a cargo that is started in this directory or below; the CMake build starts
+# cargo-psibase from the build directory, with whatever toolchain is the
+# machine's default or is named by RUSTUP_TOOLCHAIN (as the builder image
+# does). It is here so that a developer working in packages/ gets the
+# compiler of record, and as the one place that says which it is.
+[toolchain]
+channel = "1.100.0"
+targets = ["wasm32-wasip1", "wasm32-unknown-unknown"]

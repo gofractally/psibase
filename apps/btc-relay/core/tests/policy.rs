@@ -11,7 +11,9 @@ fn policy(network: &str, kind: Network) -> Policy {
     Policy {
         network: network.into(),
         xpubs: (1..=3)
-            .map(|i| Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string())
+            .map(|i| {
+                Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string()
+            })
             .collect(),
         fee_rate: 2,
         max_fee_rate: 100,
@@ -65,11 +67,20 @@ fn test_minimums_change_on_test_networks_only() {
     assert_eq!((new.min_deposit, new.min_withdrawal), (1000, 1000));
     // Nothing else moves: not the network, the custody keys, the fees, dust or batching.
     assert_eq!(
-        Policy { min_deposit: current.min_deposit, min_withdrawal: current.min_withdrawal, ..new.clone() },
+        Policy {
+            min_deposit: current.min_deposit,
+            min_withdrawal: current.min_withdrawal,
+            ..new.clone()
+        },
         current
     );
     let regtest = policy("regtest", Network::Regtest);
-    assert_eq!(with_test_minimums(&regtest, 5000, 2000).unwrap().min_withdrawal, 2000);
+    assert_eq!(
+        with_test_minimums(&regtest, 5000, 2000)
+            .unwrap()
+            .min_withdrawal,
+        2000
+    );
     // Raising is allowed too.
     with_test_minimums(&new, 50_000, 100_000).unwrap();
     // Mainnet: refused, even for the values it already has.
@@ -82,7 +93,10 @@ fn test_minimums_change_on_test_networks_only() {
         );
     }
     // A stored policy with any other network name is not a test network either.
-    let unknown = Policy { network: "Bitcoin".into(), ..current.clone() };
+    let unknown = Policy {
+        network: "Bitcoin".into(),
+        ..current.clone()
+    };
     assert!(with_test_minimums(&unknown, 1000, 1000).is_err());
     // The floor of 1,000 sat stands.
     for (deposit, withdrawal) in [(999, 1000), (1000, 999), (0, 0)] {
@@ -93,7 +107,10 @@ fn test_minimums_change_on_test_networks_only() {
     }
     // A deposit must be worth more than its custody output costs to spend (105 vB at the fee rate).
     assert_eq!((input_cost(1), input_cost(2)), (105, 210));
-    let dear = Policy { fee_rate: 20, ..current.clone() };
+    let dear = Policy {
+        fee_rate: 20,
+        ..current.clone()
+    };
     assert_eq!(
         with_test_minimums(&dear, 2099, 1000).unwrap_err(),
         "Minimum deposit does not cover the cost of spending it"
@@ -104,7 +121,8 @@ fn test_minimums_change_on_test_networks_only() {
 #[test]
 fn the_budgeted_fee_and_the_least_share() {
     let p = live();
-    let fee = |inputs: &[Input], payments: &[Payment]| quote_plan(&p, 1, inputs, payments).unwrap().fee;
+    let fee =
+        |inputs: &[Input], payments: &[Payment]| quote_plan(&p, 1, inputs, payments).unwrap().fee;
     let big = [input(1, 1_000_000)];
     // One request, one input, at 2 sat/vB: 190 vB to a P2WPKH address, 202 vB to a P2TR one.
     assert_eq!(fee(&big, &[pay(1, &p2wpkh(), 5000, 1000)]), 380);
@@ -113,14 +131,26 @@ fn the_budgeted_fee_and_the_least_share() {
     assert_eq!(budgeted_weight(1, &[34]).div_ceil(4), 202);
     // Two requests in one batch share 221 vB: 221 sat each. That is the least a request to a
     // P2WPKH address can be charged while batches hold two requests.
-    let two = quote_plan(&p, 1, &big, &[pay(1, &p2wpkh(), 5000, 1000), pay(2, &p2wpkh(), 5000, 1000)]).unwrap();
+    let two = quote_plan(
+        &p,
+        1,
+        &big,
+        &[pay(1, &p2wpkh(), 5000, 1000), pay(2, &p2wpkh(), 5000, 1000)],
+    )
+    .unwrap();
     assert_eq!((two.fee, two.fees.clone()), (442, vec![221, 221]));
     assert_eq!(least_fee_share(&p, 22), 221);
     assert_eq!(least_fee_share(&p, 34), 233);
     // The budget formula is the planner's, for more inputs and mixed destinations as well.
     let small: Vec<_> = (1..=5).map(|n| input(n, 3000)).collect();
     for (inputs, amount) in [(2u64, 3000u64), (3, 6000), (5, 11000)] {
-        let plan = quote_plan(&p, 1, &small, &[pay(1, &p2tr(), amount, 9000), pay(2, &p2wpkh(), 1000, 9000)]).unwrap();
+        let plan = quote_plan(
+            &p,
+            1,
+            &small,
+            &[pay(1, &p2tr(), amount, 9000), pay(2, &p2wpkh(), 1000, 9000)],
+        )
+        .unwrap();
         assert_eq!(plan.inputs.len() as u64, inputs);
         assert_eq!(plan.fee, budgeted_weight(inputs, &[34, 22]).div_ceil(4) * 2);
     }
@@ -133,7 +163,10 @@ fn withdrawals_at_the_live_minimum_and_of_a_faucet_deposit() {
     // 1,000 sat from a reserve with room: 1,000 paid, 380 fee, so 1,000 + 380 + 100 are spent.
     let roomy = [input(1, 100_000)];
     let plan = build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 380)]).unwrap();
-    assert_eq!((plan.fee, plan.fees.clone(), plan.change), (380, vec![380], 98_620));
+    assert_eq!(
+        (plan.fee, plan.fees.clone(), plan.change),
+        (380, vec![380], 98_620)
+    );
     // An allowance one satoshi short is a refusal of the plan (the service sets the request aside).
     assert!(build_plan(&p, 1, &roomy, &[pay(1, &p2wpkh(), 1000, 379)]).is_err());
 

@@ -84,7 +84,10 @@ impl Status {
     pub fn of(node: &Node) -> Status {
         let head = node.chain.get_head_state();
         let irreversible_num = node.chain.commit_index();
-        let irreversible_id = node.chain.get_block_id(irreversible_num).unwrap_or_default();
+        let irreversible_id = node
+            .chain
+            .get_block_id(irreversible_num)
+            .unwrap_or_default();
         let (algorithm, producers) = match &node.active_producers[0] {
             Some(p) => (
                 format!("{:?}", p.algorithm).to_lowercase(),
@@ -103,12 +106,26 @@ impl Status {
             term: node.current_term,
             term_ahead: node.bft.term_ahead,
             block_start_failure: node.production.start_failure.as_ref().map(|failure| {
-                let since = failure.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let since = failure
+                    .since
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
                 (failure.error.clone(), since, failure.attempts)
             }),
             block_not_executed: node.chain.untaken().map(|untaken| {
-                let since = untaken.since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                (untaken.block_num, untaken.id, untaken.error.clone(), since, untaken.attempts)
+                let since = untaken
+                    .since
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                (
+                    untaken.block_num,
+                    untaken.id,
+                    untaken.error.clone(),
+                    since,
+                    untaken.attempts,
+                )
             }),
             algorithm,
             producers,
@@ -138,7 +155,10 @@ impl Status {
             last_peer_error: node.stats.last_peer_error.clone(),
             log_start: node.chain.get_log_start(),
             snapshot: node.snapshot.stats.clone(),
-            block_data: [node.chain.block_data_replaced, node.chain.block_data_removed],
+            block_data: [
+                node.chain.block_data_replaced,
+                node.chain.block_data_removed,
+            ],
         }
     }
 
@@ -296,7 +316,8 @@ pub fn dump_state(
             .map_err(|e| e.to_string())?
         {
             out.write_all(&db.to_le_bytes()).map_err(io)?;
-            out.write_all(&(kv.key.len() as u32).to_le_bytes()).map_err(io)?;
+            out.write_all(&(kv.key.len() as u32).to_le_bytes())
+                .map_err(io)?;
             out.write_all(&kv.key).map_err(io)?;
             // A dump is compared with another node's: a block is written
             // as its PSSZ, not as this node stored it (two rows of one
@@ -305,18 +326,21 @@ pub fn dump_state(
             // (psinode-difftest/state-dump) writes the same, by the same
             // function.
             let value = if db_id == DbId::BlockLog {
-                let block = psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?);
+                let block =
+                    psio::to_pssz(&psibase::from_stored(&kv.value).map_err(|e| e.to_string())?);
                 let parts = psibase::stored_parts(&kv.value).map_err(|e| e.to_string())?;
                 log_rows.0 += 1;
                 log_rows.1 += u64::from(parts[..2].iter().any(|p| p.0 == psibase::PART_DEFLATE));
                 log_rows.2 += kv.value.len() as u64;
-                rows_hash = psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
+                rows_hash =
+                    psibase::sha256(&[&rows_hash[..], &psibase::sha256(&kv.value)[..]].concat());
                 log_rows.3 += block.len() as u64;
                 block
             } else {
                 kv.value
             };
-            out.write_all(&(value.len() as u32).to_le_bytes()).map_err(io)?;
+            out.write_all(&(value.len() as u32).to_le_bytes())
+                .map_err(io)?;
             out.write_all(&value).map_err(io)?;
             rows += 1;
             // The next key in order: this one with a zero byte appended.
@@ -326,8 +350,14 @@ pub fn dump_state(
         if db_id == DbId::BlockLog {
             eprintln!(
                 "block-log rows={} compressed={} row-bytes={} block-bytes={} rows-sha256={}",
-                log_rows.0, log_rows.1, log_rows.2, log_rows.3,
-                rows_hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                log_rows.0,
+                log_rows.1,
+                log_rows.2,
+                log_rows.3,
+                rows_hash
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
             );
         }
         counts.push((*db, rows));
@@ -395,7 +425,10 @@ async fn serve(listener: tokio::net::UnixListener, node: NodeHandle) {
                     }
                 }
             };
-            if !matches!(tokio::time::timeout(Duration::from_secs(5), read).await, Ok(true)) {
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), read).await,
+                Ok(true)
+            ) {
                 return;
             }
             let text = String::from_utf8_lossy(&buffer);

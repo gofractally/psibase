@@ -32,7 +32,10 @@ pub mod logic;
 
 use api::{events, ApiHandler, Batch, Deposit, EthCall, Held, Receipt, Summary, Withdrawal};
 use logic::{Event, State};
-use psibase_client_plugin::{self as pcp, envelope, host, kind, stamp, table, Connection, Error, Notify, Page, Remote, Result, Table};
+use psibase_client_plugin::{
+    self as pcp, envelope, host, kind, stamp, table, Connection, Error, Notify, Page, Remote,
+    Result, Table,
+};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 use std::cell::RefCell;
 
@@ -140,7 +143,10 @@ async fn read(query: String) -> Result<stamp::Stamped> {
     if let Ok(answer) = host::read(query.clone()).await {
         return Ok(answer);
     }
-    Ok(stamp::Stamped { body: host::query(query).await?.into_bytes(), block: None })
+    Ok(stamp::Stamped {
+        body: host::query(query).await?.into_bytes(),
+        block: None,
+    })
 }
 
 fn block_of(read: &stamp::Stamped) -> u32 {
@@ -152,10 +158,19 @@ fn summary() -> Summary {
         let m = m.borrow();
         let mut summary = match &m.state {
             Some(state) => state.summary.clone(),
-            None => Summary { user: host::user(), sync: api::sync::STARTING.to_string(), ..Summary::default() },
+            None => Summary {
+                user: host::user(),
+                sync: api::sync::STARTING.to_string(),
+                ..Summary::default()
+            },
         };
         if m.state.is_some() {
-            summary.sync = if m.live { api::sync::LIVE } else { api::sync::READ }.to_string();
+            summary.sync = if m.live {
+                api::sync::LIVE
+            } else {
+                api::sync::READ
+            }
+            .to_string();
         }
         if let Some(reason) = &m.stale {
             summary.sync = api::sync::STALE.to_string();
@@ -186,19 +201,39 @@ async fn keep(state: State, block: Option<stamp::Stamp>, fresh: bool) -> Result<
         if fresh {
             m.live = true;
             m.stamp = block.clone();
-        } else if stamp::apply_if_newer(&mut m.stamp, block.as_ref()) == stamp::Order::Older && m.state.is_some() {
+        } else if stamp::apply_if_newer(&mut m.stamp, block.as_ref()) == stamp::Order::Older
+            && m.state.is_some()
+        {
             return None;
         }
         // The same state at a later block is not a change: only its tag moves.
-        let same = |a: &Summary, b: &Summary| Summary { block: 0, now: String::new(), ..a.clone() } == Summary { block: 0, now: String::new(), ..b.clone() };
-        let changed = !m.state.as_ref().is_some_and(|held| same(&held.summary, &state.summary));
+        let same = |a: &Summary, b: &Summary| {
+            Summary {
+                block: 0,
+                now: String::new(),
+                ..a.clone()
+            } == Summary {
+                block: 0,
+                now: String::new(),
+                ..b.clone()
+            }
+        };
+        let changed = !m
+            .state
+            .as_ref()
+            .is_some_and(|held| same(&held.summary, &state.summary));
         m.state = Some(state.clone());
         Some(changed)
     });
     read_came_back();
     let Some(changed) = kept else { return Ok(()) };
     if changed {
-        Table::<HeldState>::new().put(&HeldState { key: 0, summary: state.summary.clone() }).await?;
+        Table::<HeldState>::new()
+            .put(&HeldState {
+                key: 0,
+                summary: state.summary.clone(),
+            })
+            .await?;
         emit().state_changed();
     }
     emit().synced(state.summary.block);
@@ -208,7 +243,12 @@ async fn keep(state: State, block: Option<stamp::Stamp>, fresh: bool) -> Result<
 /// Reads the bridge's state once, at a block.
 async fn read_state() -> Result<()> {
     let user = host::user();
-    match read(logic::state_query(&user)).await.and_then(|read| Ok((logic::state_from_json(&read.body, &user, block_of(&read))?, read.block))) {
+    match read(logic::state_query(&user)).await.and_then(|read| {
+        Ok((
+            logic::state_from_json(&read.body, &user, block_of(&read))?,
+            read.block,
+        ))
+    }) {
         Ok((state, block)) => keep(state, block, false).await,
         Err(error) => {
             went_stale(error.text());
@@ -224,7 +264,12 @@ async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
     let mut unknown = false;
     for body in bodies {
         match logic::event(body) {
-            Some(Event::StateChanged { reserve, escrow, active, paused }) => {
+            Some(Event::StateChanged {
+                reserve,
+                escrow,
+                active,
+                paused,
+            }) => {
                 MEMORY.with(|m| {
                     if let Some(state) = m.borrow_mut().state.as_mut() {
                         logic::apply_state(&mut state.summary, reserve, escrow, active, paused);
@@ -241,7 +286,10 @@ async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
             // An event a later version of the service emits: what it
             // changed is not known here, so the state is read again.
             None => {
-                pcp::log(&format!("an event of the bridge's this plugin does not know: {}", body.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+                pcp::log(&format!(
+                    "an event of the bridge's this plugin does not know: {}",
+                    body.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                ));
                 unknown = true;
             }
         }
@@ -249,7 +297,10 @@ async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
     let summary = MEMORY.with(|m| {
         let mut m = m.borrow_mut();
         let number = m.stamp.as_ref().map_or(0, |s| s.number).max(block);
-        m.stamp = Some(stamp::Stamp { number, id: String::new() });
+        m.stamp = Some(stamp::Stamp {
+            number,
+            id: String::new(),
+        });
         m.state.as_mut().map(|state| {
             state.summary.block = number;
             state.summary.clone()
@@ -257,7 +308,9 @@ async fn fold(block: u32, bodies: &[Vec<u8>]) -> Result<()> {
     });
     if state_changed {
         if let Some(summary) = summary {
-            Table::<HeldState>::new().put(&HeldState { key: 0, summary }).await?;
+            Table::<HeldState>::new()
+                .put(&HeldState { key: 0, summary })
+                .await?;
         }
         emit().state_changed();
     }
@@ -285,8 +338,17 @@ async fn follow() -> Result<String> {
             Some(answer) => {
                 // An answer that cannot be read is no answer: the stream
                 // is let go of, and the failure is the reason.
-                let state = logic::state_from_json(answer, &user, update.block).map_err(|e| Error::of(kind::REFUSED, e.text()))?;
-                keep(state, Some(stamp::Stamp { number: update.block, id: String::new() }), true).await?;
+                let state = logic::state_from_json(answer, &user, update.block)
+                    .map_err(|e| Error::of(kind::REFUSED, e.text()))?;
+                keep(
+                    state,
+                    Some(stamp::Stamp {
+                        number: update.block,
+                        id: String::new(),
+                    }),
+                    true,
+                )
+                .await?;
             }
             None => fold(update.block, &update.events).await?,
         }
@@ -324,11 +386,17 @@ async fn state() -> Result<State> {
         return Ok(state);
     }
     read_state().await?;
-    MEMORY.with(|m| m.borrow().state.clone()).ok_or_else(|| Error::new("the bridge's state could not be read"))
+    MEMORY
+        .with(|m| m.borrow().state.clone())
+        .ok_or_else(|| Error::new("the bridge's state could not be read"))
 }
 
 fn receipt(applied: host::Applied, text: String) -> Receipt {
-    Receipt { transaction: applied.id, block: applied.block.map_or(0, |b| b.number), text }
+    Receipt {
+        transaction: applied.id,
+        block: applied.block.map_or(0, |b| b.number),
+        text,
+    }
 }
 
 /// After a command of the user's own was applied: where the state is
@@ -375,13 +443,20 @@ impl ApiHandler for Bridge {
         }
         first_read().await;
         let s = summary();
-        let mut card = pcp::card::Card { title: "ETH Bridge".to_string(), ..Default::default() };
+        let mut card = pcp::card::Card {
+            title: "ETH Bridge".to_string(),
+            ..Default::default()
+        };
         if s.sync == api::sync::STARTING {
             card.lines.push("Reading the bridge…".to_string());
         } else if !s.initialized {
-            card.lines.push("The bridge is not set up on this network".to_string());
+            card.lines
+                .push("The bridge is not set up on this network".to_string());
         } else {
-            card.lines.push(format!("{} in the vault  ·  Ethereum chain {}", s.reserve_text, s.chain_id));
+            card.lines.push(format!(
+                "{} in the vault  ·  Ethereum chain {}",
+                s.reserve_text, s.chain_id
+            ));
             card.lines.push(match s.active_batch.is_empty() {
                 true => "No batch is outstanding".to_string(),
                 false => format!("Batch {} is outstanding", s.active_batch),
@@ -438,7 +513,11 @@ impl ApiHandler for Bridge {
         // The user's own figure: for this app's own view, nobody else.
         let user = commanding()?;
         let (units, block) = held_units(&user).await?;
-        Ok(Held { units: units.to_string(), text: logic::eth(units), block })
+        Ok(Held {
+            units: units.to_string(),
+            text: logic::eth(units),
+            block,
+        })
     }
 
     async fn deposit_request(&self, amount: String) -> Result<EthCall> {
@@ -470,13 +549,18 @@ impl ApiHandler for Bridge {
             return Err(Error::new("the bridge is not taking withdrawals now"));
         }
         let fee: u64 = state.summary.withdrawal_fee.parse().unwrap_or(0);
-        let locked = units.checked_add(fee).ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
+        let locked = units
+            .checked_add(fee)
+            .ok_or_else(|| Error::new("that is more than the bridge's token can hold"))?;
         // What the bridge already holds for the user counts: only what is
         // missing is put in. (Read now; the service TAKES the amount in the
         // action that records the lock, so a figure that moved in between
         // fails the transaction and loses nothing.)
         let (held, _) = held_units(&user).await?;
-        let text = format!("Withdrawal of {} to 0x{address} asked for", logic::eth(units));
+        let text = format!(
+            "Withdrawal of {} to 0x{address} asked for",
+            logic::eth(units)
+        );
         // The service's `withdraw(address: String, amount: u64)`.
         let args = psio::to_pssz(&(address, units));
         if held >= locked {
@@ -487,7 +571,8 @@ impl ApiHandler for Bridge {
         // service's action), then this service's withdraw.
         let transaction = host::open_transaction().await?;
         // (A decision of the user's may be awaited: no limit of this plugin's.)
-        let wallet = tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE).timeout(0));
+        let wallet =
+            tokens_client_api::api::Proxy(Remote::new(tokens_client_api::SERVICE).timeout(0));
         let missing = locked - held;
         // The wallet is ASKED to move what is missing from the user's own
         // balance into what this app holds for them. It decides on the
@@ -495,12 +580,32 @@ impl ApiHandler for Bridge {
         // plugin never builds a transfer. The bridge's token has 8 decimals.
         let amount = format!("{}.{:08}", missing / 100_000_000, missing % 100_000_000);
         let from = tokens_client_api::Address::own(user.clone());
-        let to = tokens_client_api::Address { trustee: api::SERVICE.to_string(), beneficiary: user.clone(), kind: HELD_KIND, ..Default::default() };
-        match wallet.request_payment(transaction.handle(), state.summary.token, amount, from, to, "ETH withdrawal".to_string(), None, String::new()).await {
+        let to = tokens_client_api::Address {
+            trustee: api::SERVICE.to_string(),
+            beneficiary: user.clone(),
+            kind: HELD_KIND,
+            ..Default::default()
+        };
+        match wallet
+            .request_payment(
+                transaction.handle(),
+                state.summary.token,
+                amount,
+                from,
+                to,
+                "ETH withdrawal".to_string(),
+                None,
+                String::new(),
+            )
+            .await
+        {
             Ok(true) => {}
             Ok(false) => {
                 transaction.drop().await?;
-                return Err(Error::of(kind::DECLINED, "You declined it in your wallet. Nothing was asked of the bridge."));
+                return Err(Error::of(
+                    kind::DECLINED,
+                    "You declined it in your wallet. Nothing was asked of the bridge.",
+                ));
             }
             // `needs-user` with the request's id, or any other failure of
             // the wallet's: as the wallet said it, kind and all.
@@ -519,13 +624,23 @@ impl ApiHandler for Bridge {
         commanding()?;
         let id = logic::id(&request)?;
         // The service's `cancel(request: u64)`.
-        command("cancel", psio::to_pssz(&(id,)), format!("Withdrawal {id} cancelled: what was locked is held for you again")).await
+        command(
+            "cancel",
+            psio::to_pssz(&(id,)),
+            format!("Withdrawal {id} cancelled: what was locked is held for you again"),
+        )
+        .await
     }
 
     async fn make_batch(&self) -> Result<Receipt> {
         commanding()?;
         // The service's `makeBatch()`.
-        command("makeBatch", psio::to_pssz(&()), "A batch was made of the queued withdrawals".to_string()).await
+        command(
+            "makeBatch",
+            psio::to_pssz(&()),
+            "A batch was made of the queued withdrawals".to_string(),
+        )
+        .await
     }
 
     async fn gather(&self, batch: String, signer: u32) -> Result<Receipt> {
@@ -535,7 +650,15 @@ impl ApiHandler for Bridge {
             return Err(Error::new("a signer is 1, 2 or 3"));
         }
         // The service's `gather(batch: u64, signer: u8)`.
-        command("gather", psio::to_pssz(&(nonce, signer as u8)), format!("Signer {}'s signature gathered for batch {nonce}", signer + 1)).await
+        command(
+            "gather",
+            psio::to_pssz(&(nonce, signer as u8)),
+            format!(
+                "Signer {}'s signature gathered for batch {nonce}",
+                signer + 1
+            ),
+        )
+        .await
     }
 
     async fn prove(&self, steps: String) -> Result<Vec<Receipt>> {
@@ -564,11 +687,24 @@ impl ApiHandler for Bridge {
                 }
                 Err(error) => {
                     // The same kind of failure, saying where it stopped.
-                    let said = |text: String| if error.kind() == kind::PLUGIN { Error::new(text) } else { Error::of(error.kind(), text) };
+                    let said = |text: String| {
+                        if error.kind() == kind::PLUGIN {
+                            Error::new(text)
+                        } else {
+                            Error::of(error.kind(), text)
+                        }
+                    };
                     failure = Some(match (count, n) {
                         (1, _) => error,
-                        (_, 0) => said(format!("step 1 of {count}: {}; nothing was published", error.text())),
-                        _ => said(format!("step {} of {count}: {}; the {n} before it were published", n + 1, error.text())),
+                        (_, 0) => said(format!(
+                            "step 1 of {count}: {}; nothing was published",
+                            error.text()
+                        )),
+                        _ => said(format!(
+                            "step {} of {count}: {}; the {n} before it were published",
+                            n + 1,
+                            error.text()
+                        )),
                     });
                     break;
                 }

@@ -58,7 +58,10 @@ fn file_head(file: &SnapshotFile) -> BlockInfo {
         .iter()
         .find(|r| r.db == NATIVE && r.key == key)
         .expect("status row");
-    psio::from_pssz::<StatusRow>(&row.value).unwrap().head.expect("head")
+    psio::from_pssz::<StatusRow>(&row.value)
+        .unwrap()
+        .head
+        .expect("head")
 }
 
 fn rows_of(file: &SnapshotFile, db: u32) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -103,7 +106,10 @@ thread_local! {
     static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn load_bytes(system_context: &Rc<SystemContext>, bytes: &[u8]) -> Result<psinode::load_snapshot::Loaded, Refused> {
+fn load_bytes(
+    system_context: &Rc<SystemContext>,
+    bytes: &[u8],
+) -> Result<psinode::load_snapshot::Loaded, Refused> {
     let mut notes = Vec::new();
     let result = load_snapshot(system_context, bytes, &mut notes);
     NOTES.with(|n| *n.borrow_mut() = notes);
@@ -115,12 +121,29 @@ fn notes() -> Vec<String> {
 }
 
 /// The database is as a new one: no head, no state, no snapshot row.
-fn assert_empty(dir: &Path, system_context: Rc<SystemContext>, shared: &SharedDatabase, what: &str) {
+fn assert_empty(
+    dir: &Path,
+    system_context: Rc<SystemContext>,
+    shared: &SharedDatabase,
+    what: &str,
+) {
     let rows = dump(shared, dir, &[0, 1, 2, 3, 4, 5]);
-    assert!(rows.rows.is_empty(), "{what}: {} rows were left in the database", rows.rows.len());
+    assert!(
+        rows.rows.is_empty(),
+        "{what}: {} rows were left in the database",
+        rows.rows.len()
+    );
     let chain = ForkDb::new(system_context).unwrap();
-    assert_eq!(chain.get_head().blockNum, 1, "{what}: the database has a head");
-    assert_eq!(chain.get_log_start(), 0, "{what}: a LogTruncateRow was written");
+    assert_eq!(
+        chain.get_head().blockNum,
+        1,
+        "{what}: the database has a head"
+    );
+    assert_eq!(
+        chain.get_log_start(),
+        0,
+        "{what}: a LogTruncateRow was written"
+    );
     assert!(
         subjective_rows(&chain, &[]).is_empty(),
         "{what}: node-local rows were written"
@@ -154,7 +177,8 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         let dir = tempfile::tempdir().unwrap();
         let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
         let bytes = read_input(name, std::fs::File::open(&path).unwrap()).unwrap();
-        let loaded = load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
+        let loaded =
+            load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused: {e}"));
         assert_eq!(loaded.head, head, "{name}: head");
         assert_eq!(notes(), vec!["Verified signature".to_string()], "{name}");
 
@@ -163,31 +187,62 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         let native = assert_rows_equal(name, &ours, &file, NATIVE);
 
         let chain = ForkDb::new(system_context.clone()).unwrap();
-        assert_eq!(*chain.get_head_state().block_id(), head.blockId, "{name}: fork database head");
-        assert_eq!(chain.commit_index(), head.header.blockNum, "{name}: irreversible");
+        assert_eq!(
+            *chain.get_head_state().block_id(),
+            head.blockId,
+            "{name}: fork database head"
+        );
+        assert_eq!(
+            chain.commit_index(),
+            head.header.blockNum,
+            "{name}: irreversible"
+        );
         let blocks: Vec<u32> = rows_of(&file, BLOCK_LOG)
             .iter()
             .map(|(k, _)| u32::from_be_bytes(k[..].try_into().unwrap()))
             .collect();
         if log_start_is_head {
-            assert_eq!(chain.get_log_start(), head.header.blockNum, "{name}: log start");
+            assert_eq!(
+                chain.get_log_start(),
+                head.header.blockNum,
+                "{name}: log start"
+            );
         } else {
             assert_eq!(chain.get_log_start(), blocks[0], "{name}: log start");
         }
-        assert_eq!(chain.get_last_snapshot_id().unwrap(), head.blockId, "{name}: last snapshot");
+        assert_eq!(
+            chain.get_last_snapshot_id().unwrap(),
+            head.blockId,
+            "{name}: last snapshot"
+        );
         let row = chain.get_snapshot_info(&head.blockId).unwrap();
         let footer = file.footer().unwrap();
         let state = row.state.expect("snapshot row state");
-        assert_eq!(Some(state.state), footer.hash, "{name}: snapshot row checksum");
-        assert_eq!(state.signatures, footer.signatures, "{name}: snapshot row signatures");
+        assert_eq!(
+            Some(state.state),
+            footer.hash,
+            "{name}: snapshot row checksum"
+        );
+        assert_eq!(
+            state.signatures, footer.signatures,
+            "{name}: snapshot row signatures"
+        );
         // The checksum of what was loaded is the signed one: the roots
         // of the rows, and what the store names as the state delta of
         // the head (as whoever makes a file of this database reads it).
-        let head_delta = shared.get_delta_reference(&shared.create_writer(), &head.blockId).unwrap();
-        assert!(head_delta.is_some(), "{name}: the head's entry names no state delta");
-        let checksum = psinode_native::fork_db::build_state_checksum(&system_context, &chain.get_head_revision())
-            .unwrap()
-            .with_head_delta(head_delta);
+        let head_delta = shared
+            .get_delta_reference(&shared.create_writer(), &head.blockId)
+            .unwrap();
+        assert!(
+            head_delta.is_some(),
+            "{name}: the head's entry names no state delta"
+        );
+        let checksum = psinode_native::fork_db::build_state_checksum(
+            &system_context,
+            &chain.get_head_revision(),
+        )
+        .unwrap()
+        .with_head_delta(head_delta);
         assert_eq!(Some(checksum), footer.hash, "{name}: state checksum");
         // What the C++ `load-snapshot` left in its directory for the same
         // file (the capture's node `e`, dumped after it had served `g`):
@@ -206,14 +261,25 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
                 psio::to_key(&psibase::log_truncate_key()),
             ] {
                 let table = |rows: &[(Vec<u8>, Vec<u8>)]| -> Vec<(Vec<u8>, Vec<u8>)> {
-                    rows.iter().filter(|(k, _)| k.starts_with(&prefix)).cloned().collect()
+                    rows.iter()
+                        .filter(|(k, _)| k.starts_with(&prefix))
+                        .cloned()
+                        .collect()
                 };
                 let (a, b) = (table(&ours_subjective), table(&cpp_subjective));
                 assert!(!b.is_empty(), "e has no rows with prefix {}", hex(&prefix));
-                assert!(a == b, "node-local rows with prefix {} differ from the C++ tool's", hex(&prefix));
+                assert!(
+                    a == b,
+                    "node-local rows with prefix {} differ from the C++ tool's",
+                    hex(&prefix)
+                );
                 compared += a.len();
             }
-            assert_eq!(compared, ours_subjective.len(), "{name}: rows the C++ tool does not write");
+            assert_eq!(
+                compared,
+                ours_subjective.len(),
+                "{name}: rows the C++ tool does not write"
+            );
             assert_rows_equal("e's dump", &ours, &cpp_dump, NATIVE);
             eprintln!("{name}: {compared} node-local rows equal to those the C++ load-snapshot wrote (node e)");
         }
@@ -224,13 +290,22 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         // verified the data, so finding them stored says they proved it.
         if name == "cluster/c.snapshot" {
             let data = rows_of(&file, DbId::NativeSubjective as u32);
-            assert!(!data.is_empty(), "{name}: no block data row in a file of a chain that left BFT");
+            assert!(
+                !data.is_empty(),
+                "{name}: no block data row in a file of a chain that left BFT"
+            );
             let stored = subjective_rows(&chain, &psio::to_key(&psibase::block_data_prefix()));
             for (key, value) in &data {
                 let row: psibase::BlockDataRow = psibase::exact_pssz(value).unwrap();
-                assert!(row.auxConsensusData.is_some(), "{name}: a block data row without consensus data");
+                assert!(
+                    row.auxConsensusData.is_some(),
+                    "{name}: a block data row without consensus data"
+                );
                 let number = u32::from_be_bytes(row.blockId[..4].try_into().unwrap());
-                assert!(blocks.contains(&number), "{name}: block data of block {number}, which the file's log has not");
+                assert!(
+                    blocks.contains(&number),
+                    "{name}: block data of block {number}, which the file's log has not"
+                );
                 assert!(
                     stored.contains(&(key.clone(), value.clone())),
                     "{name}: the data of block {number} was not kept"
@@ -241,7 +316,8 @@ fn cpp_snapshot_files_load_into_an_empty_database() {
         drop(chain);
 
         // Again, over itself (the path with an existing status row).
-        load_bytes(&system_context, &bytes).unwrap_or_else(|e| panic!("{name}: refused the second time: {e}"));
+        load_bytes(&system_context, &bytes)
+            .unwrap_or_else(|e| panic!("{name}: refused the second time: {e}"));
         let again = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
         assert_rows_equal(name, &again, &file, SERVICE);
         assert_rows_equal(name, &again, &file, NATIVE);
@@ -266,7 +342,11 @@ struct Corruption {
 }
 
 fn last_row(file: &mut SnapshotFile, db: u32) -> &mut Row {
-    file.rows.iter_mut().rev().find(|r| r.db == db).expect("row")
+    file.rows
+        .iter_mut()
+        .rev()
+        .find(|r| r.db == db)
+        .expect("row")
 }
 
 fn corruptions() -> Vec<Corruption> {
@@ -287,7 +367,11 @@ fn corruptions() -> Vec<Corruption> {
         Corruption {
             name: "one bit of a service row",
             apply: |file| {
-                let row = file.rows.iter_mut().find(|r| r.db == SERVICE && r.value.len() > 8).unwrap();
+                let row = file
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.db == SERVICE && r.value.len() > 8)
+                    .unwrap();
                 let at = row.value.len() - 1;
                 row.value[at] ^= 0x40;
                 None
@@ -368,7 +452,8 @@ fn corruptions() -> Vec<Corruption> {
                     .map(|r| r.key.clone())
                     .next_back()
                     .expect("a header with newConsensus");
-                file.rows.retain(|r| !(r.db == BLOCK_LOG && r.key == announcing));
+                file.rows
+                    .retain(|r| !(r.db == BLOCK_LOG && r.key == announcing));
                 None
             },
             reason: "consensus state does not match",
@@ -381,7 +466,7 @@ fn corruptions() -> Vec<Corruption> {
                 row.value[at] ^= 1;
                 None
             },
-            reason: "Signature verification failed: service 'verify-k1' aborted with message: signature invalid",
+            reason: "Signature verification failed: signature invalid",
         },
         Corruption {
             name: "every header of the block log removed",
@@ -459,7 +544,11 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
     for corruption in &corruptions() {
         let mut file = original.clone();
         let bytes = (corruption.apply)(&mut file).unwrap_or_else(|| file.to_bytes());
-        assert!(bytes != original.to_bytes(), "{}: nothing changed", corruption.name);
+        assert!(
+            bytes != original.to_bytes(),
+            "{}: nothing changed",
+            corruption.name
+        );
 
         // into a new database
         let dir = tempfile::tempdir().unwrap();
@@ -472,7 +561,7 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
         if corruption.name == "one bit of a state signature" {
             assert_eq!(
                 notes(),
-                vec!["Signature verification failed: service 'verify-k1' aborted with message: signature invalid".to_string()]
+                vec!["Signature verification failed: signature invalid".to_string()]
             );
         }
         assert_empty(dir.path(), system_context, &shared, corruption.name);
@@ -486,11 +575,23 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
         // it was.
         let in_block_log = corruption.name.contains("header");
         match load_bytes(&good_context, &bytes) {
-            Ok(_) => assert!(in_block_log, "{}: accepted over an existing database", corruption.name),
-            Err(_) => assert!(!in_block_log, "{}: refused over an existing database", corruption.name),
+            Ok(_) => assert!(
+                in_block_log,
+                "{}: accepted over an existing database",
+                corruption.name
+            ),
+            Err(_) => assert!(
+                !in_block_log,
+                "{}: refused over an existing database",
+                corruption.name
+            ),
         }
         let state = dump(&good_shared, good_dir.path(), &[0, 1, 2, 3, 4, 5]);
-        assert!(state == good_state, "{}: the existing state changed", corruption.name);
+        assert!(
+            state == good_state,
+            "{}: the existing state changed",
+            corruption.name
+        );
         let chain = ForkDb::new(good_context.clone()).unwrap();
         assert!(
             subjective_rows(&chain, &[]) == good_subjective,
@@ -498,7 +599,11 @@ fn corrupted_snapshot_files_are_refused_and_leave_the_database_as_it_was() {
             corruption.name
         );
         drop(chain);
-        eprintln!("{}: refused: {}", corruption.name, refused.0.replace('\n', " / "));
+        eprintln!(
+            "{}: refused: {}",
+            corruption.name,
+            refused.0.replace('\n', " / ")
+        );
     }
 }
 
@@ -522,15 +627,27 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
     record_log();
     let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
     let own = rows_of(&original, OWN);
-    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    assert_eq!(
+        own.len(),
+        1,
+        "the capture's file has one row of the node's own database"
+    );
     let (true_key, true_value) = own[0].clone();
     let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
-    assert_eq!(true_key, psio::to_key(&nt::block_data_key(&true_row.blockId)));
+    assert_eq!(
+        true_key,
+        psio::to_key(&nt::block_data_key(&true_row.blockId))
+    );
     let log_ids: Vec<Checksum256> = rows_of(&original, BLOCK_LOG)
         .iter()
-        .map(|(_, value)| BlockInfo::new(psibase::exact_pssz::<psibase::Block>(value).unwrap().header).blockId)
+        .map(|(_, value)| {
+            BlockInfo::new(psibase::exact_pssz::<psibase::Block>(value).unwrap().header).blockId
+        })
         .collect();
-    assert!(log_ids.contains(&true_row.blockId), "the row is of a block of the file's log");
+    assert!(
+        log_ids.contains(&true_row.blockId),
+        "the row is of a block of the file's log"
+    );
 
     // The true file is taken, with its row.
     {
@@ -550,35 +667,66 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
         id[31] ^= 1;
         id
     };
-    let another = *log_ids.iter().find(|id| **id != true_row.blockId).expect("another block of the log");
+    let another = *log_ids
+        .iter()
+        .find(|id| **id != true_row.blockId)
+        .expect("another block of the log");
     let rows: Vec<(&str, Vec<u8>, Vec<u8>)> = vec![
         (
             "a CodeRow",
             psio::to_key(&nt::code_key(service)),
-            psio::to_pssz(&nt::CodeRow { codeNum: service, flags: nt::CodeRow::IS_PRIVILEGED, codeHash: code_hash, vmType: 0, vmVersion: 0 }),
+            psio::to_pssz(&nt::CodeRow {
+                codeNum: service,
+                flags: nt::CodeRow::IS_PRIVILEGED,
+                codeHash: code_hash,
+                vmType: 0,
+                vmVersion: 0,
+            }),
         ),
         (
             "a CodeByHashRow",
             psio::to_key(&nt::code_by_hash_key(&code_hash, 0, 0)),
-            psio::to_pssz(&nt::CodeByHashRow { codeHash: code_hash, vmType: 0, vmVersion: 0, code: code.clone() }),
+            psio::to_pssz(&nt::CodeByHashRow {
+                codeHash: code_hash,
+                vmType: 0,
+                vmVersion: 0,
+                code: code.clone(),
+            }),
         ),
         ("a RunRow", psio::to_key(&nt::run_key(1)), vec![1, 2, 3, 4]),
         (
             "the BlockDataRow of a block that is not in the file's log",
             psio::to_key(&nt::block_data_key(&absent)),
-            psio::to_pssz(&nt::BlockDataRow { blockId: absent, auxConsensusData: None }),
+            psio::to_pssz(&nt::BlockDataRow {
+                blockId: absent,
+                auxConsensusData: None,
+            }),
         ),
         (
             "a BlockDataRow under the key of a block of the log whose value is of another id",
             psio::to_key(&nt::block_data_key(&another)),
-            psio::to_pssz(&nt::BlockDataRow { blockId: true_row.blockId, auxConsensusData: None }),
+            psio::to_pssz(&nt::BlockDataRow {
+                blockId: true_row.blockId,
+                auxConsensusData: None,
+            }),
         ),
         (
             "bytes after a BlockDataRow of a block of the log",
             psio::to_key(&nt::block_data_key(&another)),
-            [psio::to_pssz(&nt::BlockDataRow { blockId: another, auxConsensusData: None }), vec![0]].concat(),
+            [
+                psio::to_pssz(&nt::BlockDataRow {
+                    blockId: another,
+                    auxConsensusData: None,
+                }),
+                vec![0],
+            ]
+            .concat(),
         ),
-        ("a key that the key of a block's data begins", [true_key.clone(), vec![0]].concat(), true_value.clone()),
+        (
+            "a key that the key of a block's data begins",
+            [true_key.clone(), vec![0]].concat(),
+            true_value.clone(),
+        ),
     ];
     let mut accepted = Vec::new();
     for (name, key, value) in &rows {
@@ -589,8 +737,19 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
             if alone {
                 file.rows.retain(|row| row.db != OWN);
             }
-            let at = file.rows.iter().position(|row| row.db == FOOTER).expect("the footer");
-            file.rows.insert(at, Row { db: OWN, key: key.clone(), value: value.clone() });
+            let at = file
+                .rows
+                .iter()
+                .position(|row| row.db == FOOTER)
+                .expect("the footer");
+            file.rows.insert(
+                at,
+                Row {
+                    db: OWN,
+                    key: key.clone(),
+                    value: value.clone(),
+                },
+            );
             let dir = tempfile::tempdir().unwrap();
             let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
             let refused = match load_bytes(&system_context, &file.to_bytes()) {
@@ -604,7 +763,10 @@ fn a_file_takes_into_the_nodes_own_database_only_the_data_of_its_blocks() {
             assert_empty(dir.path(), system_context, &shared, name);
         }
     }
-    assert!(accepted.is_empty(), "files that were accepted: {accepted:#?}");
+    assert!(
+        accepted.is_empty(),
+        "files that were accepted: {accepted:#?}"
+    );
 }
 
 /// "The block that counts": the ids a row of the node's own database is
@@ -620,7 +782,11 @@ fn a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_n
     record_log();
     let original = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap();
     let own = rows_of(&original, OWN);
-    assert_eq!(own.len(), 1, "the capture's file has one row of the node's own database");
+    assert_eq!(
+        own.len(),
+        1,
+        "the capture's file has one row of the node's own database"
+    );
     let (true_key, true_value) = own[0].clone();
     let true_row: nt::BlockDataRow = psibase::exact_pssz(&true_value).unwrap();
     let (log_key, files_block) = rows_of(&original, BLOCK_LOG)
@@ -651,14 +817,29 @@ fn a_files_block_data_is_refused_where_the_directory_has_another_block_of_that_n
         let database = psinode_native::db::Database::new(shared.clone(), shared.get_head());
         let stored = {
             let _session = database.start_read().unwrap();
-            database.get_block(num).unwrap().map(|block| BlockInfo::new(block.header).blockId)
+            database
+                .get_block(num)
+                .unwrap()
+                .map(|block| BlockInfo::new(block.header).blockId)
         };
         let chain = ForkDb::new(system_context).unwrap();
         let data = subjective_rows(&chain, &[]);
         if directory_has_the_fork {
-            assert_eq!(result.err().map(|refused| refused.0), Some(not_block_data(&true_key)));
-            assert_eq!(stored, Some(forked_id), "the directory's block of number {num} (key {})", hex(&log_key));
-            assert!(data.is_empty(), "rows of the node's own database were written: {}", data.len());
+            assert_eq!(
+                result.err().map(|refused| refused.0),
+                Some(not_block_data(&true_key))
+            );
+            assert_eq!(
+                stored,
+                Some(forked_id),
+                "the directory's block of number {num} (key {})",
+                hex(&log_key)
+            );
+            assert!(
+                data.is_empty(),
+                "rows of the node's own database were written: {}",
+                data.len()
+            );
         } else {
             result.unwrap();
             assert_eq!(stored, Some(true_row.blockId));
@@ -682,14 +863,26 @@ fn a_file_with_a_block_that_does_not_link_to_the_next_is_refused() {
     record_log();
     let original = SnapshotFile::read(&corpus.join("single/a.snapshot")).unwrap();
     let head = file_head(&original);
-    let nums: Vec<u32> = rows_of(&original, BLOCK_LOG).iter().map(|(key, _)| u32::from_be_bytes(key[..].try_into().unwrap())).collect();
-    assert!(nums.windows(2).all(|pair| pair[1] == pair[0] + 1), "the file has every block");
+    let nums: Vec<u32> = rows_of(&original, BLOCK_LOG)
+        .iter()
+        .map(|(key, _)| u32::from_be_bytes(key[..].try_into().unwrap()))
+        .collect();
+    assert!(
+        nums.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "the file has every block"
+    );
     // a block in the middle that changes nothing, and the last one
     let quiet = |num: u32| {
         let (_, value) = &rows_of(&original, BLOCK_LOG)[(num - nums[0]) as usize];
-        psibase::exact_pssz::<psibase::Block>(value).unwrap().header.newConsensus.is_none()
+        psibase::exact_pssz::<psibase::Block>(value)
+            .unwrap()
+            .header
+            .newConsensus
+            .is_none()
     };
-    let middle = (70..90).find(|&num| (num - 1..=num + 1).all(quiet)).expect("a quiet block");
+    let middle = (70..90)
+        .find(|&num| (num - 1..=num + 1).all(quiet))
+        .expect("a quiet block");
     let last = *nums.last().unwrap();
     assert!(last == head.header.blockNum || last + 1 == head.header.blockNum);
     for num in [middle, last] {
@@ -718,7 +911,8 @@ fn a_file_with_a_block_that_does_not_link_to_the_next_is_refused() {
 #[test]
 fn a_file_whose_rows_do_not_match_its_checksum_is_refused() {
     record_log();
-    let path = psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
+    let path =
+        psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
     let bytes = read_input("fixture", std::fs::File::open(&path).unwrap()).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (system_context, shared) = open(dir.path(), OpenMode::CreateNew);
@@ -733,7 +927,8 @@ fn a_file_whose_rows_do_not_match_its_checksum_is_refused() {
 fn a_failed_load_leaves_the_place_of_the_database_as_it_was_found() {
     use psinode::load_snapshot::load_snapshot_file;
     record_log();
-    let path = psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
+    let path =
+        psinode_difftest::corpus::stored_fixtures().join("single/a.light.reduced.snapshot.gz");
     let file = path.to_str().unwrap();
     let scratch = tempfile::tempdir().unwrap();
 
@@ -741,20 +936,42 @@ fn a_failed_load_leaves_the_place_of_the_database_as_it_was_found() {
     let absent = scratch.path().join("absent");
     let refused = load_snapshot_file(&absent, file, None, &mut Vec::new()).unwrap_err();
     assert_eq!(refused.0, "Snapshot checksum failed");
-    assert!(!absent.exists(), "the directory the failed load made was left");
+    assert!(
+        !absent.exists(),
+        "the directory the failed load made was left"
+    );
 
     // The same with the artifacts where the program puts them.
-    let refused = load_snapshot_file(&absent, file, Some(&absent.join("native-aot-rs")), &mut Vec::new()).unwrap_err();
+    let refused = load_snapshot_file(
+        &absent,
+        file,
+        Some(&absent.join("native-aot-rs")),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
     assert_eq!(refused.0, "Snapshot checksum failed");
-    assert!(!absent.exists(), "the directory the failed load made was left");
+    assert!(
+        !absent.exists(),
+        "the directory the failed load made was left"
+    );
 
     // An empty directory before: there after, and empty.
     let empty = scratch.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
-    let refused = load_snapshot_file(&empty, file, Some(&empty.join("native-aot-rs")), &mut Vec::new()).unwrap_err();
+    let refused = load_snapshot_file(
+        &empty,
+        file,
+        Some(&empty.join("native-aot-rs")),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
     assert_eq!(refused.0, "Snapshot checksum failed");
     assert!(empty.is_dir());
-    let left: Vec<_> = std::fs::read_dir(&empty).unwrap().flatten().map(|e| e.file_name()).collect();
+    let left: Vec<_> = std::fs::read_dir(&empty)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert!(left.is_empty(), "the failed load left {left:?}");
 
     // A new database before (no head): there after, as a new one.
@@ -763,7 +980,12 @@ fn a_failed_load_leaves_the_place_of_the_database_as_it_was_found() {
     let refused = load_snapshot_file(&new, file, None, &mut Vec::new()).unwrap_err();
     assert_eq!(refused.0, "Snapshot checksum failed");
     let (system_context, shared) = open(&new, OpenMode::Resize);
-    assert_empty(&new, system_context, &shared, "a new database after a failed load");
+    assert_empty(
+        &new,
+        system_context,
+        &shared,
+        "a new database after a failed load",
+    );
 }
 
 /// The program's load of a good file makes the directory and the database
@@ -809,7 +1031,9 @@ fn recording(corpus: &Path) -> Recording {
 fn is_snapshot_frame(frame: &[u8]) -> bool {
     matches!(
         psinode_net::decode_frame(frame),
-        Ok(Frame::Native(Message::BlockHeader(_) | Message::SnapshotPart(_) | Message::SnapshotVerify(_)))
+        Ok(Frame::Native(
+            Message::BlockHeader(_) | Message::SnapshotPart(_) | Message::SnapshotVerify(_)
+        ))
     )
 }
 
@@ -857,8 +1081,14 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     assert_eq!(chain.get_log_start(), head.header.blockNum);
     assert_eq!(stats.applied.map(|x| x.id), Some(head.blockId));
     let texts: Vec<String> = logged().into_iter().map(|(_, _, text)| text).collect();
-    for phrase in ["Receiving snapshot from peer", "Verifying snapshot with producers: CFT:[a,b,c]"] {
-        assert!(texts.iter().any(|t| t.contains(phrase)), "not logged: {phrase}");
+    for phrase in [
+        "Receiving snapshot from peer",
+        "Verifying snapshot with producers: CFT:[a,b,c]",
+    ] {
+        assert!(
+            texts.iter().any(|t| t.contains(phrase)),
+            "not logged: {phrase}"
+        );
     }
 
     // The state against the dump of g's database, and against the
@@ -874,7 +1104,10 @@ fn the_recorded_transfer_replays_into_the_receiver() {
     // block log start).
     let cpp_subjective = rows_of(&cpp_dump, DbId::NativeSubjective as u32);
     let table = |rows: &[(Vec<u8>, Vec<u8>)], prefix: &[u8]| -> Vec<(Vec<u8>, Vec<u8>)> {
-        rows.iter().filter(|(k, _)| k.starts_with(prefix)).cloned().collect()
+        rows.iter()
+            .filter(|(k, _)| k.starts_with(prefix))
+            .cloned()
+            .collect()
     };
     let ours_subjective = subjective_rows(chain, &[]);
     let mut compared = 0;
@@ -884,9 +1117,18 @@ fn the_recorded_transfer_replays_into_the_receiver() {
         psio::to_key(&psibase::block_data_prefix()),
         psio::to_key(&psibase::log_truncate_key()),
     ] {
-        let (a, b) = (table(&ours_subjective, &prefix), table(&cpp_subjective, &prefix));
+        let (a, b) = (
+            table(&ours_subjective, &prefix),
+            table(&cpp_subjective, &prefix),
+        );
         assert!(!b.is_empty(), "g has no rows with prefix {}", hex(&prefix));
-        assert!(a == b, "node-local rows with prefix {} differ: {} against {}", hex(&prefix), a.len(), b.len());
+        assert!(
+            a == b,
+            "node-local rows with prefix {} differ: {} against {}",
+            hex(&prefix),
+            a.len(),
+            b.len()
+        );
         compared += a.len();
     }
 
@@ -935,27 +1177,48 @@ fn the_recorded_transfer_replays_into_the_receiver() {
 /// A node loaded from the capture's file, with one peer in `Ready`.
 fn ready_node(corpus: &Path, dir: &Path) -> (Harness, SharedDatabase) {
     let (system_context, shared) = open(dir, OpenMode::CreateNew);
-    let bytes = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot")).unwrap().to_bytes();
+    let bytes = SnapshotFile::read(&corpus.join("cluster/c.light.snapshot"))
+        .unwrap()
+        .to_bytes();
     load_bytes(&system_context, &bytes).unwrap();
     let mut harness = Harness::new(ForkDb::new(system_context).unwrap());
     harness.connect(0).unwrap();
     let head = harness.node.chain.get_head_state().info.clone();
     let hello = psinode_net::HelloRequest {
-        xid: psinode_net::ExtendedBlockId { _id: head.blockId, _num: head.header.blockNum },
+        xid: psinode_net::ExtendedBlockId {
+            _id: head.blockId,
+            _num: head.header.blockNum,
+        },
         committed: true,
     };
     harness.recv(0, Message::Hello(hello)).unwrap();
     assert!(
-        matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::Ready { .. }),
+        matches!(
+            harness.node.peers[0].state,
+            psinode::blocknet::ConnectionState::Ready { .. }
+        ),
         "the peer is not in Ready"
     );
     (harness, shared)
 }
 
-fn header_message_of(block: psibase::Block, signature: Vec<u8>, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
+fn header_message_of(
+    block: psibase::Block,
+    signature: Vec<u8>,
+    aux: Option<Vec<u8>>,
+) -> (Message, Checksum256) {
     let id = BlockInfo::new(block.header.clone()).blockId;
-    let signed = psibase::SignedBlock { block, signature, auxConsensusData: aux };
-    (Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) }), id)
+    let signed = psibase::SignedBlock {
+        block,
+        signature,
+        auxConsensusData: aux,
+    };
+    (
+        Message::BlockHeader(psinode_net::BlockHeaderMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+        }),
+        id,
+    )
 }
 
 fn header_message(header: psibase::BlockHeader, aux: Option<Vec<u8>>) -> (Message, Checksum256) {
@@ -983,12 +1246,21 @@ fn header_message(header: psibase::BlockHeader, aux: Option<Vec<u8>>) -> (Messag
 /// between two verified changes.
 #[test]
 fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
-    use psinode_native::fork_db::{HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, MAX_UNVERIFIED_HEADER_BYTES};
+    use psinode_native::fork_db::{
+        HEADERS_OVER_BUDGET, HEADER_CARRIES_BODY, MAX_UNVERIFIED_HEADER_BYTES,
+    };
     use std::time::Duration;
     let Some(corpus) = corpus() else { return };
     record_log();
     let _clock = psinode::clock::mock::install(Duration::from_secs(1_800_000_000), 1);
-    for case in ["plain", "pending", "signatures", "a section of a body", "a hash of proofs", "an empty proofs section"] {
+    for case in [
+        "plain",
+        "pending",
+        "signatures",
+        "a section of a body",
+        "a hash of proofs",
+        "an empty proofs section",
+    ] {
         let started = std::time::Instant::now();
         let dir = tempfile::tempdir().unwrap();
         let (mut harness, shared) = ready_node(&corpus, dir.path());
@@ -1011,7 +1283,10 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
             header.authCode = None;
             if case == "pending" && i == 0 {
                 let mut joint = current.clone();
-                joint.next = Some(psibase::PendingConsensus { consensus: current.current.clone(), blockNum: header.blockNum });
+                joint.next = Some(psibase::PendingConsensus {
+                    consensus: current.current.clone(),
+                    blockNum: header.blockNum,
+                });
                 state_hash = psibase::sha256(&psio::to_pssz(&joint));
                 header.newConsensus = Some(current.current.clone());
             }
@@ -1033,7 +1308,10 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
                 break;
             }
             assert!(
-                matches!(harness.node.peers[0].state, psinode::blocknet::ConnectionState::ReceiveFastForward),
+                matches!(
+                    harness.node.peers[0].state,
+                    psinode::blocknet::ConnectionState::ReceiveFastForward
+                ),
                 "{case}: header {i} did not leave the node receiving"
             );
             let validator = &harness.node.snapshot.validators[&0];
@@ -1042,36 +1320,61 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
             most_counted = most_counted.max(validator.bytes_since_verified);
             // what is held in memory is of the headers counted, and no
             // more than they are (the header, and its id)
-            assert!(held as u64 <= validator.bytes_since_verified + 36 * (u64::from(i) + 1), "{case}: header {i}: {held} bytes held");
+            assert!(
+                held as u64 <= validator.bytes_since_verified + 36 * (u64::from(i) + 1),
+                "{case}: header {i}: {held} bytes held"
+            );
             if case == "pending" {
                 assert_eq!(validator.pending_blocks.len() as u32, i + 1, "{case}");
             } else {
                 assert_eq!(held, 0, "{case}: header {i}");
             }
-            assert!(validator.records.own_rows.is_empty(), "{case}: a row of the node's own database is held for header {i}");
+            assert!(
+                validator.records.own_rows.is_empty(),
+                "{case}: a row of the node's own database is held for header {i}"
+            );
         }
-        assert!(most_counted <= MAX_UNVERIFIED_HEADER_BYTES, "{case}: {most_counted}");
+        assert!(
+            most_counted <= MAX_UNVERIFIED_HEADER_BYTES,
+            "{case}: {most_counted}"
+        );
         let expected = match case {
             "plain" | "pending" => {
                 // (10,000 headers of some 200 bytes: the megabyte of data
                 // each came with is not held and not counted)
-                assert_eq!(sent, count, "{case}: {:?}", harness.node.stats.last_peer_error);
-                assert!(most_counted < 4 << 20, "{case}: {most_counted} bytes counted");
+                assert_eq!(
+                    sent, count,
+                    "{case}: {:?}",
+                    harness.node.stats.last_peer_error
+                );
+                assert!(
+                    most_counted < 4 << 20,
+                    "{case}: {most_counted} bytes counted"
+                );
                 assert!(most_held < 4 << 20, "{case}: {most_held} bytes held");
                 // the time runs from the last header
                 psinode::clock::mock::advance(Duration::from_secs(29));
                 assert!(harness.node.next_deadline().is_some());
                 harness.node.on_deadline().unwrap();
                 harness.drain().unwrap();
-                assert!(harness.disconnected.is_empty(), "{case}: dropped after 29 s");
+                assert!(
+                    harness.disconnected.is_empty(),
+                    "{case}: dropped after 29 s"
+                );
                 psinode::clock::mock::advance(Duration::from_secs(1));
-                assert!(harness.node.next_deadline().is_some_and(|at| at <= psinode::clock::now()));
+                assert!(harness
+                    .node
+                    .next_deadline()
+                    .is_some_and(|at| at <= psinode::clock::now()));
                 harness.node.on_deadline().unwrap();
                 harness.drain().unwrap();
                 psinode::snapshot::TRANSFER_STOPPED
             }
             "signatures" => {
-                assert!((31..=33).contains(&sent), "{case}: dropped at header {sent}");
+                assert!(
+                    (31..=33).contains(&sent),
+                    "{case}: dropped at header {sent}"
+                );
                 HEADERS_OVER_BUDGET
             }
             _ => {
@@ -1079,12 +1382,35 @@ fn headers_nobody_asked_for_are_bounded_and_leave_nothing() {
                 HEADER_CARRIES_BODY
             }
         };
-        assert_eq!(harness.disconnected, vec![0], "{case}: the peer was not dropped after {sent} headers");
-        assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(expected), "{case}");
-        assert!(harness.node.snapshot.validators.is_empty() && harness.node.snapshot.receiving_since.is_empty(), "{case}");
-        assert_eq!(subjective_rows(&harness.node.chain, &[]), before_own, "{case}: the node's own database changed");
-        assert!(dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes() == before_logs, "{case}: the block log or the proofs changed");
-        assert_eq!(harness.node.chain.get_head_state().info.blockId, head.blockId, "{case}");
+        assert_eq!(
+            harness.disconnected,
+            vec![0],
+            "{case}: the peer was not dropped after {sent} headers"
+        );
+        assert_eq!(
+            harness.node.stats.last_peer_error.as_deref(),
+            Some(expected),
+            "{case}"
+        );
+        assert!(
+            harness.node.snapshot.validators.is_empty()
+                && harness.node.snapshot.receiving_since.is_empty(),
+            "{case}"
+        );
+        assert_eq!(
+            subjective_rows(&harness.node.chain, &[]),
+            before_own,
+            "{case}: the node's own database changed"
+        );
+        assert!(
+            dump(&shared, dir.path(), &[BLOCK_LOG, BLOCK_PROOF]).to_bytes() == before_logs,
+            "{case}: the block log or the proofs changed"
+        );
+        assert_eq!(
+            harness.node.chain.get_head_state().info.blockId,
+            head.blockId,
+            "{case}"
+        );
         eprintln!(
             "{case}: dropped after {sent} headers ({expected}); most held in memory {most_held} bytes, most counted {most_counted} bytes; {:.1} s",
             started.elapsed().as_secs_f64()
@@ -1115,7 +1441,11 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
         header.previous = [7; 32];
         header.consensusState = validator.state_hash;
         harness.recv(7, header_message(header, None).0).unwrap();
-        assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+        assert!(
+            harness.disconnected.is_empty(),
+            "{:?}",
+            harness.node.stats.last_peer_error
+        );
         assert!(harness.node.snapshot.validators.contains_key(&7));
     }
     let mut timed = 0;
@@ -1130,11 +1460,22 @@ fn a_true_transfer_with_pauses_under_the_limit_completes() {
         }
         harness.recv_frame(0, frame).unwrap();
     }
-    assert_eq!(harness.disconnected, vec![7], "{:?}", harness.node.stats.last_peer_error);
-    assert_eq!(harness.node.stats.last_peer_error.as_deref(), Some(psinode::snapshot::TRANSFER_STOPPED));
+    assert_eq!(
+        harness.disconnected,
+        vec![7],
+        "{:?}",
+        harness.node.stats.last_peer_error
+    );
+    assert_eq!(
+        harness.node.stats.last_peer_error.as_deref(),
+        Some(psinode::snapshot::TRANSFER_STOPPED)
+    );
     assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
     assert!(timed > 10, "the time ran before {timed} messages only");
-    assert!(harness.node.snapshot.receiving_since.is_empty(), "the time runs after the snapshot was applied");
+    assert!(
+        harness.node.snapshot.receiving_since.is_empty(),
+        "the time runs after the snapshot was applied"
+    );
     assert_eq!(harness.node.receive_idle_deadline(), None);
 }
 
@@ -1157,14 +1498,22 @@ fn the_sender_sends_the_frames_the_cpp_sender_sent() {
     for frame in &recording.from_receiver {
         harness.recv_frame(0, frame).unwrap();
     }
-    assert!(harness.disconnected.is_empty(), "{:?}", harness.node.stats.last_peer_error);
+    assert!(
+        harness.disconnected.is_empty(),
+        "{:?}",
+        harness.node.stats.last_peer_error
+    );
     let ours: Vec<&Vec<u8>> = harness
         .sent
         .iter()
         .map(|(_, frame)| frame)
         .filter(|frame| is_snapshot_frame(frame))
         .collect();
-    let theirs: Vec<&Vec<u8>> = recording.from_sender.iter().filter(|f| is_snapshot_frame(f)).collect();
+    let theirs: Vec<&Vec<u8>> = recording
+        .from_sender
+        .iter()
+        .filter(|f| is_snapshot_frame(f))
+        .collect();
     assert_eq!(ours.len(), theirs.len(), "number of snapshot frames");
     let mut bytes = 0;
     for (i, (a, b)) in ours.iter().zip(&theirs).enumerate() {
@@ -1213,9 +1562,17 @@ fn a_node_that_received_a_snapshot_serves_it() {
     a.connect(7).unwrap();
     b.connect(3).unwrap();
     for _ in 0..1000 {
-        let to_b: Vec<Vec<u8>> = a.sent[a_seen..].iter().filter(|(p, _)| *p == 7).map(|(_, f)| f.clone()).collect();
+        let to_b: Vec<Vec<u8>> = a.sent[a_seen..]
+            .iter()
+            .filter(|(p, _)| *p == 7)
+            .map(|(_, f)| f.clone())
+            .collect();
         a_seen = a.sent.len();
-        let to_a: Vec<Vec<u8>> = b.sent[b_seen..].iter().filter(|(p, _)| *p == 3).map(|(_, f)| f.clone()).collect();
+        let to_a: Vec<Vec<u8>> = b.sent[b_seen..]
+            .iter()
+            .filter(|(p, _)| *p == 3)
+            .map(|(_, f)| f.clone())
+            .collect();
         b_seen = b.sent.len();
         if to_a.is_empty() && to_b.is_empty() {
             break;
@@ -1234,8 +1591,16 @@ fn a_node_that_received_a_snapshot_serves_it() {
         a.node.chain.get_head_state().block_id()
     );
     let (state_a, state_b) = (
-        dump(&shared_a, dir_a.path(), &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF]),
-        dump(&shared_b, dir_b.path(), &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF]),
+        dump(
+            &shared_a,
+            dir_a.path(),
+            &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF],
+        ),
+        dump(
+            &shared_b,
+            dir_b.path(),
+            &[SERVICE, NATIVE, BLOCK_LOG, BLOCK_PROOF],
+        ),
     );
     assert!(state_a == state_b, "the states differ");
     assert!(subjective_rows(&a.node.chain, &[]) == subjective_rows(&b.node.chain, &[]));
@@ -1249,14 +1614,31 @@ fn a_node_that_received_a_snapshot_serves_it() {
 
 fn own_code_row() -> (Vec<u8>, Vec<u8>) {
     let service = psibase::AccountNumber::new(0x1234_5678);
-    let row = psibase::CodeRow { codeNum: service, flags: psibase::CodeRow::IS_PRIVILEGED, codeHash: psibase::sha256(b"code"), vmType: 0, vmVersion: 0 };
-    (psio::to_key(&psibase::code_key(service)), psio::to_pssz(&row))
+    let row = psibase::CodeRow {
+        codeNum: service,
+        flags: psibase::CodeRow::IS_PRIVILEGED,
+        codeHash: psibase::sha256(b"code"),
+        vmType: 0,
+        vmVersion: 0,
+    };
+    (
+        psio::to_key(&psibase::code_key(service)),
+        psio::to_pssz(&row),
+    )
 }
 
 fn own_code_by_hash_row() -> (Vec<u8>, Vec<u8>) {
     let hash = psibase::sha256(b"code");
-    let row = psibase::CodeByHashRow { codeHash: hash, vmType: 0, vmVersion: 0, code: b"code".to_vec() };
-    (psio::to_key(&psibase::code_by_hash_key(&hash, 0, 0)), psio::to_pssz(&row))
+    let row = psibase::CodeByHashRow {
+        codeHash: hash,
+        vmType: 0,
+        vmVersion: 0,
+        code: b"code".to_vec(),
+    };
+    (
+        psio::to_key(&psibase::code_by_hash_key(&hash, 0, 0)),
+        psio::to_pssz(&row),
+    )
 }
 
 fn own_run_row() -> (Vec<u8>, Vec<u8>) {
@@ -1265,8 +1647,14 @@ fn own_run_row() -> (Vec<u8>, Vec<u8>) {
 
 fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
     let id = [7u8; 32];
-    let row = psibase::BlockDataRow { blockId: id, auxConsensusData: Some(vec![1, 2, 3]) };
-    (psio::to_key(&psibase::block_data_key(&id)), psio::to_pssz(&row))
+    let row = psibase::BlockDataRow {
+        blockId: id,
+        auxConsensusData: Some(vec![1, 2, 3]),
+    };
+    (
+        psio::to_key(&psibase::block_data_key(&id)),
+        psio::to_pssz(&row),
+    )
 }
 
 /// Puts a made-up header after the first header (above block 2) that
@@ -1275,7 +1663,9 @@ fn own_block_data_row() -> (Vec<u8>, Vec<u8>) {
 /// the number of the header it follows.
 fn made_up_header(messages: &mut Vec<Message>) -> u32 {
     for at in 0..messages.len() {
-        let Message::BlockHeader(given) = &messages[at] else { continue };
+        let Message::BlockHeader(given) = &messages[at] else {
+            continue;
+        };
         let block: psibase::SignedBlock = given.block.decode().unwrap();
         let header = &block.block.header;
         if header.blockNum <= 2 || header.newConsensus.is_none() {
@@ -1287,8 +1677,14 @@ fn made_up_header(messages: &mut Vec<Message>) -> u32 {
         made_up.previous = [9; 32];
         made_up.newConsensus = None;
         made_up.authCode = None;
-        let signed = psibase::SignedBlock { block: psibase::Block::header_only(made_up), signature: Vec::new(), auxConsensusData: None };
-        let message = Message::BlockHeader(psinode_net::BlockHeaderMessage { block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)) });
+        let signed = psibase::SignedBlock {
+            block: psibase::Block::header_only(made_up),
+            signature: Vec::new(),
+            auxConsensusData: None,
+        };
+        let message = Message::BlockHeader(psinode_net::BlockHeaderMessage {
+            block: psio::pssz::Nested::unchecked(psio::to_pssz(&signed)),
+        });
         messages.insert(at + 1, message);
         return num;
     }
@@ -1298,8 +1694,13 @@ fn made_up_header(messages: &mut Vec<Message>) -> u32 {
 /// A part of the node's own database with one row, after the first part
 /// of the transfer.
 fn own_part(messages: &mut Vec<Message>, (key, value): (Vec<u8>, Vec<u8>)) {
-    let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
-    let Message::SnapshotPart(first) = &messages[at] else { unreachable!() };
+    let at = messages
+        .iter()
+        .position(|m| matches!(m, Message::SnapshotPart(_)))
+        .unwrap();
+    let Message::SnapshotPart(first) = &messages[at] else {
+        unreachable!()
+    };
     let part = psinode_net::SnapshotPartMessage {
         blockId: first.blockId,
         db: OWN,
@@ -1351,7 +1752,10 @@ fn a_changed_transfer_is_refused() {
         (
             "a part withheld",
             |messages| {
-                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                let at = messages
+                    .iter()
+                    .position(|m| matches!(m, Message::SnapshotPart(_)))
+                    .unwrap();
                 messages.remove(at + 1);
             },
             "Incomplete snapshot",
@@ -1359,7 +1763,10 @@ fn a_changed_transfer_is_refused() {
         (
             "a part sent twice",
             |messages| {
-                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                let at = messages
+                    .iter()
+                    .position(|m| matches!(m, Message::SnapshotPart(_)))
+                    .unwrap();
                 let copy = messages[at].clone();
                 messages.insert(at + 1, copy);
             },
@@ -1380,7 +1787,10 @@ fn a_changed_transfer_is_refused() {
         (
             "a part of another snapshot",
             |messages| {
-                let at = messages.iter().position(|m| matches!(m, Message::SnapshotPart(_))).unwrap();
+                let at = messages
+                    .iter()
+                    .position(|m| matches!(m, Message::SnapshotPart(_)))
+                    .unwrap();
                 if let Message::SnapshotPart(p) = &mut messages[at + 2] {
                     p.blockId[31] ^= 1;
                 }
@@ -1396,7 +1806,7 @@ fn a_changed_transfer_is_refused() {
                     }
                 }
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
         (
             "the signatures removed",
@@ -1429,12 +1839,15 @@ fn a_changed_transfer_is_refused() {
                     }
                 }
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
         (
             "the header that announces the first producers withheld",
             |messages| {
-                let at = messages.iter().position(|m| matches!(m, Message::BlockHeader(_))).unwrap();
+                let at = messages
+                    .iter()
+                    .position(|m| matches!(m, Message::BlockHeader(_)))
+                    .unwrap();
                 messages.remove(at);
             },
             // The next header changes the verify services again, and its
@@ -1448,10 +1861,11 @@ fn a_changed_transfer_is_refused() {
                 let at = messages
                     .iter()
                     .rposition(|m| match m {
-                        Message::BlockHeader(h) => h
-                            .block
-                            .decode()
-                            .is_ok_and(|b: psibase::SignedBlock| b.block.header.newConsensus.is_some()),
+                        Message::BlockHeader(h) => {
+                            h.block.decode().is_ok_and(|b: psibase::SignedBlock| {
+                                b.block.header.newConsensus.is_some()
+                            })
+                        }
                         _ => false,
                     })
                     .unwrap();
@@ -1471,7 +1885,8 @@ fn a_changed_transfer_is_refused() {
                     if let Message::BlockHeader(h) = m {
                         let mut block: psibase::SignedBlock = h.block.decode().unwrap();
                         if let Some(aux) = &block.auxConsensusData {
-                            let mut confirm: psinode_net::BlockConfirm = psio::from_pssz(aux).unwrap();
+                            let mut confirm: psinode_net::BlockConfirm =
+                                psio::from_pssz(aux).unwrap();
                             confirm.commits[0].signature[7] ^= 1;
                             block.auxConsensusData = Some(psio::to_pssz(&confirm));
                             h.block = psio::pssz::Nested::unchecked(psio::to_pssz(&block));
@@ -1481,10 +1896,13 @@ fn a_changed_transfer_is_refused() {
                 }
                 panic!("no header with a proof");
             },
-            "service 'verify-k1' aborted with message: signature invalid",
+            "signature invalid",
         ),
     ];
-    let mut cases: Vec<(&str, Change, String)> = cases.into_iter().map(|(name, change, reason)| (name, change, reason.to_string())).collect();
+    let mut cases: Vec<(&str, Change, String)> = cases
+        .into_iter()
+        .map(|(name, change, reason)| (name, change, reason.to_string()))
+        .collect();
     // A part of the node's own database (65): nothing signed covers it,
     // and no part of it is a part of a snapshot. Said with the words of
     // the loader of a snapshot file (gofractally/psibase#2284).
@@ -1514,7 +1932,11 @@ fn a_changed_transfer_is_refused() {
             })
             .collect();
         let after = made_up_header(&mut messages);
-        cases.push(("a made-up header after one that was given", |m| drop(made_up_header(m)), does_not_link(after)));
+        cases.push((
+            "a made-up header after one that was given",
+            |m| drop(made_up_header(m)),
+            does_not_link(after),
+        ));
     }
     for (name, change, reason) in cases {
         let reason = reason.as_str();
@@ -1535,29 +1957,53 @@ fn a_changed_transfer_is_refused() {
         for message in messages {
             harness.recv(0, message).unwrap();
         }
-        assert_eq!(harness.disconnected, vec![0], "{name}: the peer was not disconnected");
-        let error = harness.node.stats.last_peer_error.clone().unwrap_or_default();
+        assert_eq!(
+            harness.disconnected,
+            vec![0],
+            "{name}: the peer was not disconnected"
+        );
+        let error = harness
+            .node
+            .stats
+            .last_peer_error
+            .clone()
+            .unwrap_or_default();
         assert!(error.contains(reason), "{name}: the reason was: {error}");
         assert_eq!(harness.node.snapshot.stats.snapshots_applied, 0, "{name}");
         let chain = &harness.node.chain;
         assert_eq!(chain.get_head().blockNum, 1, "{name}: the head moved");
         assert_eq!(chain.commit_index(), 1, "{name}");
         assert_eq!(chain.get_log_start(), 0, "{name}");
-        assert!(harness.node.snapshot.loaders.is_empty() && harness.node.snapshot.validators.is_empty());
+        assert!(
+            harness.node.snapshot.loaders.is_empty() && harness.node.snapshot.validators.is_empty()
+        );
         // The store's head is still the empty state; nothing of the
         // snapshot is in it, also after a restart.
         let state = dump(&shared, dir.path(), &[SERVICE, NATIVE]);
-        assert!(state.rows.is_empty(), "{name}: {} rows reached the head state", state.rows.len());
+        assert!(
+            state.rows.is_empty(),
+            "{name}: {} rows reached the head state",
+            state.rows.len()
+        );
         drop(harness);
         drop(shared);
         let (system_context, _shared) = open(dir.path(), OpenMode::ReadWrite);
         let chain = ForkDb::new(system_context).unwrap();
         assert_eq!(chain.get_head().blockNum, 1, "{name}: after a restart");
-        assert_eq!(chain.get_last_snapshot_id().unwrap(), Checksum256::default(), "{name}");
+        assert_eq!(
+            chain.get_last_snapshot_id().unwrap(),
+            Checksum256::default(),
+            "{name}"
+        );
         // Nothing of the transfer is in the node's own database: no data
         // of a block that came with it, no change of the producers.
         let own = subjective_rows(&chain, &[]);
-        assert!(own.is_empty(), "{name}: {} rows were left in the node's own database: {:?}", own.len(), own.iter().map(|(k, _)| hex(k)).collect::<Vec<_>>());
+        assert!(
+            own.is_empty(),
+            "{name}: {} rows were left in the node's own database: {:?}",
+            own.len(),
+            own.iter().map(|(k, _)| hex(k)).collect::<Vec<_>>()
+        );
         eprintln!("{name}: refused: {error}");
     }
 }
@@ -1594,7 +2040,9 @@ fn which_header_signatures_the_light_validator_checks() {
     let mut refused = Vec::new();
     let mut accepted = Vec::new();
     for (index, message) in original.iter().enumerate() {
-        let Message::BlockHeader(header) = message else { continue };
+        let Message::BlockHeader(header) = message else {
+            continue;
+        };
         let mut block: psibase::SignedBlock = header.block.decode().unwrap();
         if block.signature.is_empty() {
             continue;
@@ -1615,7 +2063,12 @@ fn which_header_signatures_the_light_validator_checks() {
             assert_eq!(harness.node.snapshot.stats.snapshots_applied, 1);
             accepted.push(num);
         } else {
-            let error = harness.node.stats.last_peer_error.clone().unwrap_or_default();
+            let error = harness
+                .node
+                .stats
+                .last_peer_error
+                .clone()
+                .unwrap_or_default();
             assert!(error.contains("signature invalid"), "block {num}: {error}");
             assert_eq!(harness.node.chain.get_head().blockNum, 1);
             refused.push(num);

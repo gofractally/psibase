@@ -20,7 +20,9 @@ use psinode_native::health::frame::{self, Segment};
 use psinode_native::health::record::{self, flags, is_valid, Record, FIELDS, RECORD_SIZE};
 use psinode_native::health::reduce;
 use psinode_native::health::ring::{self, Ring};
-use psinode_native::health::sampler::{HttpTotals, MachineTotals, ProcessTotals, Recorder, StoreTotals};
+use psinode_native::health::sampler::{
+    HttpTotals, MachineTotals, ProcessTotals, Recorder, StoreTotals,
+};
 use psinode_native::health::Sample;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -36,7 +38,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect()
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
 }
 
 /// The node's totals after `step` seconds of a made-up run: every figure
@@ -51,7 +55,11 @@ fn sample(step: u64) -> Sample {
         node: NodeTotals {
             has_chain: step != 0,
             head_block: if step == 0 { 0 } else { 4000 + step as u32 },
-            head_block_time: if step == 0 { 0 } else { (BASE + step - 1) as u32 },
+            head_block_time: if step == 0 {
+                0
+            } else {
+                (BASE + step - 1) as u32
+            },
             irreversible_block: if step == 0 { 0 } else { 3998 + step as u32 },
             blocks_applied: 4000 + step,
             transactions_applied: 9000 + step * 5 + step % 3,
@@ -122,7 +130,8 @@ fn sample(step: u64) -> Sample {
 /// What lies in the 16 slots of the small ring: a note, and the bytes
 /// (`None`: never written).
 fn slots() -> Vec<(String, Option<[u8; RECORD_SIZE]>)> {
-    let mut slots: Vec<(String, Option<[u8; RECORD_SIZE]>)> = vec![("empty: never written".to_string(), None); 16];
+    let mut slots: Vec<(String, Option<[u8; RECORD_SIZE]>)> =
+        vec![("empty: never written".to_string(), None); 16];
     // An earlier run wrote second BASE - 2, which is slot 14; nothing has
     // overwritten it. It is a valid record, of another second than BASE + 14.
     let mut earlier = Recorder::new();
@@ -130,7 +139,11 @@ fn slots() -> Vec<(String, Option<[u8; RECORD_SIZE]>)> {
         let record = earlier.record(BASE - 4 + step, &sample(900 + step), false);
         if step == 2 {
             slots[14] = (
-                format!("valid, but of second {} (the lap before): not the record of second {}", BASE - 2, BASE + 14),
+                format!(
+                    "valid, but of second {} (the lap before): not the record of second {}",
+                    BASE - 2,
+                    BASE + 14
+                ),
                 Some(record.encode()),
             );
         }
@@ -192,7 +205,10 @@ fn records_json() -> Value {
             "isRecordOfSecond".into(),
             json!(is_valid(&bytes) && record::time_of(&bytes) == asked),
         );
-        entry.insert("checkStored".into(), json!(u16::from_le_bytes([bytes[14], bytes[15]])));
+        entry.insert(
+            "checkStored".into(),
+            json!(u16::from_le_bytes([bytes[14], bytes[15]])),
+        );
         entry.insert("checkComputed".into(), json!(record::check_of(&bytes)));
         let mut fields = Map::new();
         for (name, value) in Record::decode(&bytes).values() {
@@ -260,11 +276,31 @@ fn frames_json() -> Value {
     let slots = slots();
     let record = |slot: usize| slots[slot].1.unwrap();
     let segments = [
-        Segment { flags: 1, freed: 9_438_208, vage_ms: 5_000_000 - 69_500 },
-        Segment { flags: 4, freed: 3_373_000, vage_ms: 5_000_000 - 57_000 },
-        Segment { flags: 1 | 8, freed: 33_554_432, vage_ms: 5_000_000 - 1_999 },
-        Segment { flags: 16, freed: 0, vage_ms: 0 },
-        Segment { flags: 32, freed: 63, vage_ms: 5_000_001 },
+        Segment {
+            flags: 1,
+            freed: 9_438_208,
+            vage_ms: 5_000_000 - 69_500,
+        },
+        Segment {
+            flags: 4,
+            freed: 3_373_000,
+            vage_ms: 5_000_000 - 57_000,
+        },
+        Segment {
+            flags: 1 | 8,
+            freed: 33_554_432,
+            vage_ms: 5_000_000 - 1_999,
+        },
+        Segment {
+            flags: 16,
+            freed: 0,
+            vage_ms: 0,
+        },
+        Segment {
+            flags: 32,
+            freed: 63,
+            vage_ms: 5_000_001,
+        },
     ];
     let now_ms = 5_000_000u64;
     json!({
@@ -341,7 +377,11 @@ fn info_json() -> Value {
 #[test]
 fn the_info_body_is_json_with_the_members_in_order() {
     use psinode_native::health::info::{body, StoreSizes};
-    let sizes = StoreSizes { segment_size: 32 << 20, compact_threshold: 16 << 20, compact_threshold_pinned: 4 << 20 };
+    let sizes = StoreSizes {
+        segment_size: 32 << 20,
+        compact_threshold: 16 << 20,
+        compact_threshold_pinned: 4 << 20,
+    };
     let text = body(ring::CAPACITY, &sizes, true, ring::CAPACITY);
     assert_eq!(
         text,
@@ -356,7 +396,10 @@ fn the_info_body_is_json_with_the_members_in_order() {
     assert!(body(0, &sizes, false, 0).ends_with(r#""capacity":0,"segmentSize":33554432,"compactThreshold":16777216,"compactThresholdPinned":4194304,"enabled":false}"#));
     let off = body(0, &sizes, false, 86_400);
     assert!(off.ends_with(r#""enabled":false,"span":86400}"#), "{off}");
-    assert_eq!(serde_json::from_str::<Value>(&off).unwrap()["span"], json!(86400));
+    assert_eq!(
+        serde_json::from_str::<Value>(&off).unwrap()["span"],
+        json!(86400)
+    );
 }
 
 fn pretty(value: &Value) -> Vec<u8> {
@@ -371,13 +414,18 @@ fn the_example_files_are_what_the_code_gives() {
     let ring_file = ring_bytes();
     // The range answers come from the ring file itself, opened as a node
     // opens it (in a scratch copy: opening validates the header and length).
-    let scratch = std::env::temp_dir().join(format!("psinode-health-vectors-{}", std::process::id()));
+    let scratch =
+        std::env::temp_dir().join(format!("psinode-health-vectors-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     let scratch_ring = scratch.join("ring-small.bin");
     std::fs::write(&scratch_ring, &ring_file).unwrap();
     let (ring, opened) = Ring::open(&scratch_ring, ring::TEST_CAPACITY, 0).unwrap();
-    assert_eq!(opened, ring::Opened::Existing, "the example is a ring file as a node accepts one");
+    assert_eq!(
+        opened,
+        ring::Opened::Existing,
+        "the example is a ring file as a node accepts one"
+    );
     let mut files: Vec<(&str, Vec<u8>)> = RESIZES
         .iter()
         .map(|(capacity, name, _)| (*name, ring::resized(&ring_file, *capacity).0))
@@ -389,7 +437,13 @@ fn the_example_files_are_what_the_code_gives() {
         let (resized, opened) = Ring::open(&copy, capacity, 5).unwrap();
         drop(resized);
         let (expected, kept) = ring::resized(&ring_file, capacity);
-        assert_eq!(opened, ring::Opened::Resized { from: ring::TEST_CAPACITY, kept });
+        assert_eq!(
+            opened,
+            ring::Opened::Resized {
+                from: ring::TEST_CAPACITY,
+                kept
+            }
+        );
         assert!(std::fs::read(&copy).unwrap() == expected, "{name}");
     }
     files.extend([
@@ -409,7 +463,8 @@ fn the_example_files_are_what_the_code_gives() {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(&path, bytes).unwrap();
         } else {
-            let on_disk = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let on_disk =
+                std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert!(
                 on_disk == *bytes,
                 "{} is stale: run this test with PSIBASE_WRITE_HEALTH_VECTORS=1 and commit the result",
@@ -425,7 +480,10 @@ fn the_example_files_are_what_the_code_gives() {
 fn the_example_files_agree_with_each_other_and_with_the_decoder() {
     let dir = directory();
     let read_json = |name: &str| -> Value {
-        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))).unwrap()
+        serde_json::from_slice(
+            &std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")),
+        )
+        .unwrap()
     };
     let file = std::fs::read(dir.join("ring-small.bin")).unwrap();
     assert_eq!(file.len(), 4096 + 16 * 384);
@@ -448,10 +506,16 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
                 sum += *byte as u32;
             }
         }
-        assert_eq!(entry["checkComputed"].as_u64().unwrap(), (sum % 65536) as u64);
+        assert_eq!(
+            entry["checkComputed"].as_u64().unwrap(),
+            (sum % 65536) as u64
+        );
         let fields = entry["fields"].as_object().unwrap();
         for field in layout {
-            let (offset, size) = (field["offset"].as_u64().unwrap() as usize, field["size"].as_u64().unwrap() as usize);
+            let (offset, size) = (
+                field["offset"].as_u64().unwrap() as usize,
+                field["size"].as_u64().unwrap() as usize,
+            );
             assert_eq!(
                 fields[field["name"].as_str().unwrap()].as_u64().unwrap(),
                 record::read(bytes, offset, size),
@@ -462,14 +526,21 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
         let time = record::read(bytes, 0, 8);
         let check_ok = entry["checkStored"] == entry["checkComputed"];
         let is_record = time == BASE + slot as u64 && check_ok && time != 0;
-        assert_eq!(entry["isRecordOfSecond"].as_bool().unwrap(), is_record, "slot {slot}");
+        assert_eq!(
+            entry["isRecordOfSecond"].as_bool().unwrap(),
+            is_record,
+            "slot {slot}"
+        );
         let flags_of = record::read(bytes, 12, 2) as u16;
         seen[0] |= time == 0;
         seen[1] |= time != 0 && !check_ok;
         seen[2] |= is_record && flags_of & flags::FIRST != 0;
         seen[3] |= is_record && flags_of & flags::CLOCK_BACK != 0;
     }
-    assert_eq!(seen, [true; 4], "an empty slot, a wrong check, a first record, a clock-back record");
+    assert_eq!(
+        seen, [true; 4],
+        "an empty slot, a wrong check, a first record, a clock-back record"
+    );
 
     // range.json: each answer has the shape its header says, and each record in it a right check
     let range = read_json("range.json");
@@ -481,21 +552,27 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
         let buckets = case["buckets"].as_u64().unwrap() as usize;
         assert_eq!(answer.len(), 16 + buckets * 1160);
         assert_eq!(record::read(&answer, 0, 8), case["start"].as_u64().unwrap());
-        assert_eq!(record::read(&answer, 8, 4), case["bucketSeconds"].as_u64().unwrap());
+        assert_eq!(
+            record::read(&answer, 8, 4),
+            case["bucketSeconds"].as_u64().unwrap()
+        );
         assert_eq!(record::read(&answer, 12, 4), buckets as u64);
         for i in 0..buckets {
             let at = 16 + i * 1160;
             let count = record::read(&answer, at, 4);
             assert_eq!(count, case["recordsPerBucket"][i].as_u64().unwrap());
             for n in 0..3 {
-                let r: &[u8; RECORD_SIZE] = answer[at + 8 + n * 384..at + 8 + (n + 1) * 384].try_into().unwrap();
+                let r: &[u8; RECORD_SIZE] = answer[at + 8 + n * 384..at + 8 + (n + 1) * 384]
+                    .try_into()
+                    .unwrap();
                 if count == 0 {
                     assert!(r.iter().all(|b| *b == 0));
                 } else {
                     assert!(is_valid(r));
                     assert_eq!(
                         record::time_of(r),
-                        case["start"].as_u64().unwrap() + i as u64 * case["bucketSeconds"].as_u64().unwrap()
+                        case["start"].as_u64().unwrap()
+                            + i as u64 * case["bucketSeconds"].as_u64().unwrap()
                     );
                 }
             }
@@ -515,7 +592,11 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
         })
         .map(|(_, r)| r)
         .collect();
-    let newest = old_records.iter().map(|r| record::read(r, 0, 8)).max().unwrap();
+    let newest = old_records
+        .iter()
+        .map(|r| record::read(r, 0, 8))
+        .max()
+        .unwrap();
     assert_eq!(newest, BASE + 13);
     let cases = resize["cases"].as_array().unwrap();
     assert!(cases.len() >= 2);
@@ -524,7 +605,10 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
         let new = std::fs::read(dir.join(case["file"].as_str().unwrap())).unwrap();
         assert_eq!(new.len() as u64, 4096 + capacity * 384);
         assert_eq!(ring::header_capacity(&new[..4096]), Ok(capacity as u32));
-        assert!(new[..16] == file[..16] && new[20..4096] == file[20..4096], "the old header but for the capacity");
+        assert!(
+            new[..16] == file[..16] && new[20..4096] == file[20..4096],
+            "the old header but for the capacity"
+        );
         let mut expected = vec![0u8; new.len() - 4096];
         let mut listed = Vec::new();
         for r in &old_records {
@@ -559,8 +643,14 @@ fn the_example_files_agree_with_each_other_and_with_the_decoder() {
                 for (i, s) in listed.iter().enumerate() {
                     let flags = s["flags"].as_u64().unwrap();
                     let freed = s["freedBytes"].as_u64().unwrap();
-                    assert_eq!(record::read(&bytes, 9 + 8 * i, 4), (flags & 63) | (freed / 64) << 6);
-                    assert_eq!(record::read(&bytes, 13 + 8 * i, 4), s["ageSeconds"].as_u64().unwrap());
+                    assert_eq!(
+                        record::read(&bytes, 9 + 8 * i, 4),
+                        (flags & 63) | (freed / 64) << 6
+                    );
+                    assert_eq!(
+                        record::read(&bytes, 13 + 8 * i, 4),
+                        s["ageSeconds"].as_u64().unwrap()
+                    );
                 }
             }
             4 => assert_eq!(&bytes[1..], entry["text"].as_str().unwrap().as_bytes()),

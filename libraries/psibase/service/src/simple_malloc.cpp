@@ -1,4 +1,6 @@
 #include <errno.h>
+#include <cstdint>
+#include <limits>
 #include <memory>
 
 #ifdef EOSIO_NATIVE
@@ -39,7 +41,13 @@ namespace eosio
       dsmalloc()
       {
          next_addr = (size_t)&__heap_base;
-         next_page = CURRENT_MEMORY;
+         // Where the memory ends, in bytes: memory.size counts pages. The
+         // count was taken for the address as it was, so the first block
+         // of a module always grew the memory, by one page less than the
+         // pages the block ended within, and a module that starts with P
+         // pages was left with P - 1 pages that nothing used
+         // (gofractally/psibase#2526, the note on the constructor).
+         next_page = CURRENT_MEMORY * wasm_page_size;
       }
 
       void* operator()(size_t sz, size_t align_amt = 16)
@@ -47,7 +55,16 @@ namespace eosio
          if (sz == 0)
             return NULL;
 
-         size_t ret = align(next_addr, align_amt);
+         // Where the block starts and ends, counted in 64 bits. In size_t
+         // (32 bits in a service) a size near 4 GiB wrapped: the end came
+         // out BELOW the heap's top, nothing was refused, and this block
+         // and every later one lay over memory already handed out
+         // (gofractally/psibase#2526). The same for an alignment that
+         // carries the start past the last address.
+         uint64_t start = (uint64_t{next_addr} + align_amt - 1) & ~(uint64_t{align_amt} - 1);
+         if (start + sz > std::numeric_limits<size_t>::max())
+            psibase::raw::abortMessage("service exceeded its memory limit", 33);
+         size_t ret = static_cast<size_t>(start);
          next_addr  = ret + sz;
 
          if (next_addr > next_page)
@@ -88,9 +105,17 @@ extern "C"
    void* memset(void*, int, size_t);
    void* calloc(size_t count, size_t size)
    {
-      if (void* ptr = eosio::_dsmalloc(count * size))
+      // The product, counted in 64 bits. In size_t (32 bits in a service)
+      // it wrapped, and the caller was handed a block of the wrapped size
+      // as if it were count * size bytes, or a null pointer where it
+      // wrapped to 0 (gofractally/psibase#2526). A product that is no
+      // size is refused like any other block that does not fit.
+      uint64_t bytes = uint64_t{count} * size;
+      if (bytes > std::numeric_limits<size_t>::max())
+         psibase::raw::abortMessage("service exceeded its memory limit", 33);
+      if (void* ptr = eosio::_dsmalloc(static_cast<size_t>(bytes)))
       {
-         memset(ptr, 0, count * size);
+         memset(ptr, 0, static_cast<size_t>(bytes));
          return ptr;
       }
       return nullptr;

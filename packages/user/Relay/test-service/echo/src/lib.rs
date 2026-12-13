@@ -18,7 +18,18 @@ pub mod tables {
 
     /// A message received, in the order received.
     #[table(name = "ReceivedTable", index = 0)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Received {
         #[primary_key]
         pub number: u32,
@@ -33,7 +44,18 @@ pub mod tables {
 
     /// THE BODY OF A MESSAGE THIS SERVICE SENT: relay has only its hash.
     #[table(name = "SentTable", index = 1)]
-    #[derive(Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct Sent {
         pub toChain: Checksum256,
         pub seq: u64,
@@ -62,7 +84,9 @@ pub mod service {
     #[action]
     fn send(toChain: Checksum256, toService: AccountNumber, body: Vec<u8>, days: u16) -> u64 {
         let seq = relay::Wrapper::call().send(toChain, toService, sha256(&body), days);
-        SentTable::read_write().put(&Sent { toChain, seq, body }).unwrap();
+        SentTable::read_write()
+            .put(&Sent { toChain, seq, body })
+            .unwrap();
         seq
     }
 
@@ -94,16 +118,25 @@ pub mod service {
     /// proof. A notice of a void (a record from `relay`) is kept like
     /// any other, marked.
     #[action]
-    fn receive(channel: Checksum256, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>) -> bool {
+    fn receive(
+        channel: Checksum256,
+        checkpoint: Option<CheckpointClaim>,
+        events: EventsClaim,
+        record: Record,
+        body: Vec<u8>,
+    ) -> bool {
         // A FIRST MESSAGE FROM A CHAIN: this service declares its channel
         // here, in the action that accepts, if it has declared none: the
         // one this chain endorsed for that chain, and no other. So nobody
         // has to send a transaction first to declare it.
         let relay = relay::Wrapper::call();
-        if relay.listening(get_service(), record.fromChain).is_none() && relay.endorsed(record.fromChain) == Some(channel) {
+        if relay.listening(get_service(), record.fromChain).is_none()
+            && relay.endorsed(record.fromChain) == Some(channel)
+        {
             relay.listen(record.fromChain, channel);
         }
-        let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record) else {
+        let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record)
+        else {
             return false;
         };
         if sha256(&body) != record.bodyHash {
@@ -115,20 +148,45 @@ pub mod service {
         }
         let table = ReceivedTable::read_write();
         let number = table.get_index_pk().iter().count() as u32;
-        table.put(&Received { number, channel, fromChain: record.fromChain, fromService: record.fromService, notice, body }).unwrap();
+        table
+            .put(&Received {
+                number,
+                channel,
+                fromChain: record.fromChain,
+                fromService: record.fromService,
+                notice,
+                body,
+            })
+            .unwrap();
         true
     }
 
     /// RECEIVES WITHOUT CHECKING THE BODY: what a receiving service must
     /// not do. For the test that shows what then goes wrong.
     #[action]
-    fn receiveUnchecked(channel: Checksum256, checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record, body: Vec<u8>) -> bool {
-        let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record) else {
+    fn receiveUnchecked(
+        channel: Checksum256,
+        checkpoint: Option<CheckpointClaim>,
+        events: EventsClaim,
+        record: Record,
+        body: Vec<u8>,
+    ) -> bool {
+        let Some(record) = relay::Wrapper::call().accept(channel, checkpoint, events, record)
+        else {
             return false;
         };
         let table = ReceivedTable::read_write();
         let number = table.get_index_pk().iter().count() as u32;
-        table.put(&Received { number, channel, fromChain: record.fromChain, fromService: record.fromService, notice: false, body }).unwrap();
+        table
+            .put(&Received {
+                number,
+                channel,
+                fromChain: record.fromChain,
+                fromService: record.fromService,
+                notice: false,
+                body,
+            })
+            .unwrap();
         true
     }
 
@@ -144,7 +202,10 @@ pub mod service {
         async fn relay_body(&self, to_chain: String, seq: String) -> Option<String> {
             let chain = relay::core::unhex32(&to_chain)?;
             let seq: u64 = seq.parse().ok()?;
-            SentTable::read().get_index_pk().get(&(chain, seq)).map(|row| relay::core::hex(&row.body))
+            SentTable::read()
+                .get_index_pk()
+                .get(&(chain, seq))
+                .map(|row| relay::core::hex(&row.body))
         }
     }
 

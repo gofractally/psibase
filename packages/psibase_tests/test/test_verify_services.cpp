@@ -184,18 +184,22 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
        // An entry point with the wrong signature: (func (export "called")), no parameters.
        {wasm({1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 7, 10, 1, 6, 'c', 'a', 'l', 'l', 'e', 'd', 0, 0,
               10, 4, 1, 2, 0, 0x0b}),
-        "native WASM export called must be a function (i64, i64) -> ()"},
-       // A required entry point is missing. Types 0 (i64) -> () and 1 (i64, i64) -> ();
-       // only (func (export "called") (type 1)), then only (func (export "start") (type 0)),
-       // then a module with neither.
-       {wasm({1, 10, 2, 0x60, 1, 0x7e, 0, 0x60, 2, 0x7e, 0x7e, 0,  3,  2, 1, 1,    7,
-              10, 1, 6, 'c',  'a', 'l', 'l', 'e', 'd', 0, 0,    10, 4, 1, 2, 0, 0x0b}),
-        "native WASM must export start, a function (i64) -> ()"},
-       {wasm({1, 10, 2, 0x60, 1, 0x7e, 0, 0x60, 2, 0x7e, 0x7e, 0, 3,  2, 1, 0, 7,
-              9, 1,  5, 's',  't', 'a', 'r', 't', 0, 0,    10, 4, 1, 2, 0, 0x0b}),
-        "native WASM must export called, a function (i64, i64) -> ()"},
-       {wasm({}), "native WASM must export start, a function (i64) -> ()"},
+        "native WASM export called must be a function (i64, i64, i64, i32, i32) -> ()"},
+       // `called` is the entry point every module must export. Types 0 (i64) -> () and
+       // 1 (i64, i64, i64, i32, i32) -> (): only (func (export "start") (type 0)), then a
+       // module with no export at all.
+       {wasm({1,   13,  2,   0x60, 1,   0x7e, 0, 0x60, 5,  0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0, 3, 2, 1,
+              0,   7,   9,   1,    5,   's',  't',
+              'a', 'r', 't', 0,    0,   10,   4, 1,    2,  0,    0x0b}),
+        "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()"},
+       {wasm({}), "native WASM must export called, a function (i64, i64, i64, i32, i32) -> ()"},
    };
+   // `start` is required of no module (doc/consensus/host-api.json, `exports`): the same two
+   // types and only (func (export "called") (type 1)) is admissible.
+   const auto onlyCalled =
+       wasm({1,   13,  2,   0x60, 1,   0x7e, 0, 0x60, 5,  0x7e, 0x7e, 0x7e, 0x7f, 0x7f, 0, 3, 2, 1,
+             1,   7,   10,  1,    6,   'c',  'a',
+             'l', 'l', 'e', 'd',  0,   0,    10, 4,   1,  2,    0,    0x0b});
    auto stored = [&](const std::vector<char>& code)
    {
       // Under whichever version the chain deploys by default.
@@ -220,6 +224,12 @@ TEST_CASE("SetCode: code that is not admissible fails the transaction that store
              reason);
       CHECK(!stored(code));
    }
+
+   // A module without `start` is stored.
+   t.startBlock();
+   expect(t.pushTransaction(t.makeTransaction({setCode.setCode(account, 0, 0, onlyCalled)})));
+   CHECK(stored(onlyCalled));
+   CHECK(t.kvGet<CodeRow>(CodeRow::db, codeKey(account)).has_value());
 
    // What is admissible is stored by either route, and the account runs it.
    const auto valid = readWholeFile("AbortService.wasm");

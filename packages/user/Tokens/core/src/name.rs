@@ -131,7 +131,11 @@ mod tests {
             ("", "P.I", false),
             ("", "P I", false),
         ] {
-            assert_eq!(TokenName::parse(group, name).is_some(), ok, "{group:?} {name:?}");
+            assert_eq!(
+                TokenName::parse(group, name).is_some(),
+                ok,
+                "{group:?} {name:?}"
+            );
         }
         let n = TokenName::parse("open", "PSI").unwrap();
         assert_eq!((n.group(), n.name()), ("open", "PSI"));

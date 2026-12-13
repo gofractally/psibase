@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, SETTINGS_WAIT_MS, frameGate, deviceCopy, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
+import { HOME_SETTINGS, SETTINGS_WAIT_MS, frameGate, deviceCopy, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, leftTheList, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -495,5 +495,23 @@ describe("no app frame before the account's settings were read (frameGate)", () 
         timers[0].run();
         expect(made).toEqual(["chat", "wallet"]);
         expect(gate.open).toBe(true);
+    });
+});
+
+describe("an app that leaves the account's list", () => {
+    const installed = (list: string[]) => (app: string) => list.includes(app) || app === "appstore";
+    it("is named once, and nothing of it stays on the desk; what is still installed stays as it was", () => {
+        const desk = { open: ["forum", "evil", "appstore"], routes: { forum: "/c/x", evil: "/pay", gone: "/old" } };
+        expect(leftTheList(desk, ["forum", "evil", "appstore"], installed(["forum"]))).toEqual(["evil", "gone"]);
+        expect(desk).toEqual({ open: ["forum", "appstore"], routes: { forum: "/c/x" } });
+    });
+    it("names a loaded app the desk no longer has (its frame is still there)", () => {
+        const desk = { open: [], routes: {} };
+        expect(leftTheList(desk, ["evil"], installed([]))).toEqual(["evil"]);
+    });
+    it("names nothing while every app is in the list", () => {
+        const desk = { open: ["forum"], routes: { forum: "/" } };
+        expect(leftTheList(desk, ["forum", "appstore"], installed(["forum"]))).toEqual([]);
+        expect(desk).toEqual({ open: ["forum"], routes: { forum: "/" } });
     });
 });

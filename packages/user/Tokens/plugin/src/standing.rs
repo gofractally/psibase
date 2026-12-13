@@ -170,7 +170,11 @@ impl Permission {
                 self.by_day.sort_by_key(|d| d.day);
             }
         }
-        self.recent.push(Payment { at: now, amount, memo: memo.to_string() });
+        self.recent.push(Payment {
+            at: now,
+            amount,
+            memo: memo.to_string(),
+        });
         if self.recent.len() > KEPT_PAYMENTS {
             let extra = self.recent.len() - KEPT_PAYMENTS;
             self.recent.drain(..extra);
@@ -194,7 +198,10 @@ pub fn list_add(list: &mut Vec<Listed>, app: &str, token_id: u32) -> bool {
     if list.len() >= MAX_PERMISSIONS {
         return false;
     }
-    list.push(Listed { app: app.to_string(), token_id });
+    list.push(Listed {
+        app: app.to_string(),
+        token_id,
+    });
     true
 }
 
@@ -227,10 +234,22 @@ mod tests {
 
     #[test]
     fn limits_must_make_sense() {
-        assert_eq!(Permission::new("store", 1, 0, 100, 30, NOON), Err(Refusal::Limits));
-        assert_eq!(Permission::new("store", 1, 500, 499, 30, NOON), Err(Refusal::Limits));
-        assert_eq!(Permission::new("store", 1, 500, 500, 0, NOON), Err(Refusal::Days));
-        assert_eq!(Permission::new("store", 1, 500, 500, MAX_DAYS + 1, NOON), Err(Refusal::Days));
+        assert_eq!(
+            Permission::new("store", 1, 0, 100, 30, NOON),
+            Err(Refusal::Limits)
+        );
+        assert_eq!(
+            Permission::new("store", 1, 500, 499, 30, NOON),
+            Err(Refusal::Limits)
+        );
+        assert_eq!(
+            Permission::new("store", 1, 500, 500, 0, NOON),
+            Err(Refusal::Days)
+        );
+        assert_eq!(
+            Permission::new("store", 1, 500, 500, MAX_DAYS + 1, NOON),
+            Err(Refusal::Days)
+        );
         assert!(Permission::new("store", 1, 500, 500, MAX_DAYS, NOON).is_ok());
     }
 
@@ -266,7 +285,13 @@ mod tests {
         assert_eq!(p.check(500, after), Ok(()));
         // And recording then drops the old day.
         p.record(100, "", after);
-        assert_eq!(p.by_day, vec![DayTotal { day: 20_031, amount: 100 }]);
+        assert_eq!(
+            p.by_day,
+            vec![DayTotal {
+                day: 20_031,
+                amount: 100
+            }]
+        );
     }
 
     #[test]
@@ -313,7 +338,10 @@ mod tests {
         }
         assert_eq!(p.recent.len(), KEPT_PAYMENTS);
         assert_eq!(p.recent.first().unwrap().memo, "n5");
-        assert_eq!(p.recent.last().unwrap().memo, format!("n{}", KEPT_PAYMENTS + 4));
+        assert_eq!(
+            p.recent.last().unwrap().memo,
+            format!("n{}", KEPT_PAYMENTS + 4)
+        );
         // The count is of all of them, not of the ones kept.
         assert_eq!(p.taken(NOON + 100), KEPT_PAYMENTS as u64 + 5);
         assert_eq!(p.by_day.len(), 1);
@@ -340,8 +368,14 @@ mod tests {
         p.record(250, "coffee", NOON);
         let bytes = psio::to_pssz(&p);
         assert_eq!(psio::from_pssz::<Permission>(&bytes).unwrap(), p);
-        let list = vec![Listed { app: "store".into(), token_id: 1 }];
-        assert_eq!(psio::from_pssz::<Vec<Listed>>(&psio::to_pssz(&list)).unwrap(), list);
+        let list = vec![Listed {
+            app: "store".into(),
+            token_id: 1,
+        }];
+        assert_eq!(
+            psio::from_pssz::<Vec<Listed>>(&psio::to_pssz(&list)).unwrap(),
+            list
+        );
     }
 
     #[test]
@@ -352,7 +386,13 @@ mod tests {
         assert!(list_add(&mut list, "store", 2));
         assert_eq!(list.len(), 2);
         list_remove(&mut list, "store", 1);
-        assert_eq!(list, vec![Listed { app: "store".into(), token_id: 2 }]);
+        assert_eq!(
+            list,
+            vec![Listed {
+                app: "store".into(),
+                token_id: 2
+            }]
+        );
         for i in 0..MAX_PERMISSIONS as u32 {
             list_add(&mut list, "other", i + 10);
         }

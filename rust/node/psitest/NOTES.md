@@ -116,8 +116,7 @@ shared by all chains of a process, as in the C++.
 * **A chain** is a database (`createChain`: a temporary store under
   `$TMPDIR`; `cloneChain`: a fork of another chain's; `openChain`: a
   directory, in the mode the WASI open flags say), a system context (traces
-  on unless `PSITEST_TRACE=0`; `return_aborts` on unless
-  `PSITEST_RETURN_ABORTS=0`), a socket set with the two reserved sockets
+  on unless `PSITEST_TRACE=0`), a socket set with the two reserved sockets
   (a null producer-multicast socket and the log socket) unless the store is
   read-only, a file store, a history indexer, and the head revision.
 * **`startBlock(time, producer, term, commitNum)`** finishes the block being

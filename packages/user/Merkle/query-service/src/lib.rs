@@ -14,7 +14,12 @@ use psibase::{AccountNumber, Checksum256, DbId, KvHandle, KvMode, StatusRow, Tab
 /// block's header and nothing else of it.
 fn header_bytes_of(block: u32) -> Option<Vec<u8>> {
     use psibase::ServiceWrapper;
-    Some(psibase::services::db::Wrapper::call().blockHeader(block)?.header.into())
+    Some(
+        psibase::services::db::Wrapper::call()
+            .blockHeader(block)?
+            .header
+            .into(),
+    )
 }
 
 /// The same, decoded: to read a member. Never packed again.
@@ -56,22 +61,40 @@ fn events() -> EventTable {
 }
 
 fn count_in(block: u32) -> u32 {
-    BlockTable::with_service(merkle::SERVICE).get_index_pk().get(&block).map_or(0, |row| row.count)
+    BlockTable::with_service(merkle::SERVICE)
+        .get_index_pk()
+        .get(&block)
+        .map_or(0, |row| row.count)
 }
 
 /// The emitters and leaf hashes of a block's merkle events, in order.
 fn block_leaves(block: u32, count: u32) -> Option<Vec<(AccountNumber, Checksum256)>> {
     let table = HashTable::with_service(merkle::SERVICE);
     let index = table.get_index_pk();
-    (0..count).map(|event| index.get(&(block, event)).map(|row| (row.emitter, row.hash))).collect()
+    (0..count)
+        .map(|event| {
+            index
+                .get(&(block, event))
+                .map(|row| (row.emitter, row.hash))
+        })
+        .collect()
 }
 
 fn block_hashes(block: u32, count: u32) -> Option<Vec<Checksum256>> {
-    Some(block_leaves(block, count)?.into_iter().map(|(_, hash)| hash).collect())
+    Some(
+        block_leaves(block, count)?
+            .into_iter()
+            .map(|(_, hash)| hash)
+            .collect(),
+    )
 }
 
 fn as_leaf(row: &EventRow) -> Leaf {
-    Leaf { emitter: row.emitter, key: row.key.clone(), value: row.value.clone() }
+    Leaf {
+        emitter: row.emitter,
+        key: row.key.clone(),
+        value: row.value.clone(),
+    }
 }
 
 pub fn block_events(number: u32) -> BlockEvents {
@@ -83,7 +106,13 @@ pub fn block_events(number: u32) -> BlockEvents {
         number,
         count,
         root: merkle_core::hex(&root),
-        leaves: leaves.into_iter().map(|(emitter, hash)| LeafSeen { emitter, hash: merkle_core::hex(&hash) }).collect(),
+        leaves: leaves
+            .into_iter()
+            .map(|(emitter, hash)| LeafSeen {
+                emitter,
+                hash: merkle_core::hex(&hash),
+            })
+            .collect(),
     }
 }
 
@@ -125,7 +154,10 @@ pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
         .range((emitter, key.to_vec(), 0, 0)..=(emitter, key.to_vec(), u32::MAX, u32::MAX))
         .rev()
         .take(MAX_LIST)
-        .map(|row| EventName { block: row.block, event: row.event })
+        .map(|row| EventName {
+            block: row.block,
+            event: row.event,
+        })
         .collect();
     names.reverse();
     names
@@ -135,7 +167,12 @@ pub fn events_under(emitter: AccountNumber, key: &[u8]) -> Vec<EventName> {
 /// (`block`, `event`) if it is under (emitter, key). `Err` says why not,
 /// in words for a person. A query reads the head, so the block is
 /// published.
-pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> Result<String, String> {
+pub fn proof_at(
+    emitter: AccountNumber,
+    key: &[u8],
+    block: u32,
+    event: u32,
+) -> Result<String, String> {
     const KEPT: &str = "the block's events are not kept on this node";
     let Some(row) = events().get_index_pk().get(&(block, event)) else {
         return Err("there is no such event under this emitter and key".into());
@@ -143,25 +180,42 @@ pub fn proof_at(emitter: AccountNumber, key: &[u8], block: u32, event: u32) -> R
     if row.emitter != emitter || row.key != key {
         return Err("there is no such event under this emitter and key".into());
     }
-    if leaf_hash(&as_leaf(&row)) != HashTable::with_service(merkle::SERVICE).get_index_pk().get(&(block, event)).map_or([0u8; 32], |hash| hash.hash) {
+    if leaf_hash(&as_leaf(&row))
+        != HashTable::with_service(merkle::SERVICE)
+            .get_index_pk()
+            .get(&(block, event))
+            .map_or([0u8; 32], |hash| hash.hash)
+    {
         return Err(KEPT.into());
     }
     let count = count_in(block);
     let hashes = block_hashes(block, count).ok_or(KEPT)?;
     let packed = header_bytes_of(block).ok_or("this node does not have the block's header")?;
-    let header = psio::from_pssz::<psibase::BlockHeader>(&packed).map_err(|_| "the block's header does not unpack")?;
-    if merkle_core::partition_root(count as u64, merkle_core::root(&hashes)) != header.eventMerkleRoot {
+    let header = psio::from_pssz::<psibase::BlockHeader>(&packed)
+        .map_err(|_| "the block's header does not unpack")?;
+    if merkle_core::partition_root(count as u64, merkle_core::root(&hashes))
+        != header.eventMerkleRoot
+    {
         return Err("the block's header does not carry the root of the events kept for it".into());
     }
     let path = merkle_core::path(&hashes, event as usize).ok_or(KEPT)?;
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    let chain = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().chainId;
-    Ok(Receipt::new(&chain, &packed, &as_leaf(&row), event, count, &path).map_err(|why| why.to_string())?.to_json())
+    let chain = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key())
+        .unwrap()
+        .unwrap()
+        .chainId;
+    Ok(
+        Receipt::new(&chain, &packed, &as_leaf(&row), event, count, &path)
+            .map_err(|why| why.to_string())?
+            .to_json(),
+    )
 }
 
 /// The proof of the latest event under (emitter, key).
 pub fn proof(emitter: AccountNumber, key: &[u8]) -> Result<String, String> {
-    let latest = events_under(emitter, key).pop().ok_or("there is no event under this emitter and key")?;
+    let latest = events_under(emitter, key)
+        .pop()
+        .ok_or("there is no event under this emitter and key")?;
     proof_at(emitter, key, latest.block, latest.event)
 }
 
@@ -272,13 +326,18 @@ pub struct Identity {
 
 fn status() -> Result<StatusRow, String> {
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).ok().flatten().ok_or_else(|| "the chain has no status yet".to_string())
+    psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key())
+        .ok()
+        .flatten()
+        .ok_or_else(|| "the chain has no status yet".to_string())
 }
 
 /// A header packed as its block id is the hash of: without `authCode`
 /// (`psibase::header_without_auth_code`, from the bytes as they are).
 fn packed_header(block: u32) -> Option<Vec<u8>> {
-    psibase::header_without_auth_code(&header_bytes_of(block)?).ok().map(std::borrow::Cow::into_owned)
+    psibase::header_without_auth_code(&header_bytes_of(block)?)
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 pub fn identity() -> Result<Identity, String> {
@@ -287,14 +346,19 @@ pub fn identity() -> Result<Identity, String> {
     let head = status.head.map(|head| head.header);
     Ok(Identity {
         chain: merkle_core::hex(&status.chainId),
-        first: first_block().or_else(|| packed_header(2)).map_or(String::new(), |bytes| merkle_core::hex(&bytes)),
+        first: first_block()
+            .or_else(|| packed_header(2))
+            .map_or(String::new(), |bytes| merkle_core::hex(&bytes)),
         consensus_state: merkle_core::hex(&psibase::sha256(&consensus)),
         consensus: merkle_core::hex(&consensus),
         head: head.as_ref().map_or(0, |head| head.blockNum),
         irreversible: head.as_ref().map_or(0, |head| head.commitNum),
         range: range_length_now(),
         change_pending: status.consensus.next.is_some(),
-        bft: matches!(status.consensus.current.data, psibase::ConsensusData::BftConsensus(_)),
+        bft: matches!(
+            status.consensus.current.data,
+            psibase::ConsensusData::BftConsensus(_)
+        ),
     })
 }
 
@@ -310,12 +374,16 @@ pub fn identity() -> Result<Identity, String> {
 /// asked fails: such a node cannot prove a checkpoint or a registration.
 fn records(db: DbId) -> KvHandle {
     use psibase::ServiceWrapper;
-    unsafe { KvHandle::from_raw(KvHandle::import_raw(psibase::services::db::Wrapper::call().open(db, Vec::new(), KvMode::Read as u8))) }
+    unsafe {
+        KvHandle::from_raw(KvHandle::import_raw(
+            psibase::services::db::Wrapper::call().open(db, Vec::new(), KvMode::Read as u8),
+        ))
+    }
 }
 
 /// The first row of a record database at or after `block`.
 fn record_from(db: DbId, block: u32) -> Option<Vec<u8>> {
-    psibase::kv_greater_equal_bytes(&records(db), &block.to_be_bytes(), 0)
+    psibase::kv_first(&records(db), &block.to_be_bytes(), &[]).map(|(_, record)| record)
 }
 
 /// Every change of the producers this node has a record of from block
@@ -324,7 +392,9 @@ pub fn producer_changes(from: u32) -> Vec<psibase::ProducerChangeRecord> {
     let mut out = Vec::new();
     let mut next = from;
     while let Some(bytes) = record_from(DbId::ProducerChange, next) {
-        let Ok(record) = psio::from_pssz::<psibase::ProducerChangeRecord>(&bytes) else { break };
+        let Ok(record) = psio::from_pssz::<psibase::ProducerChangeRecord>(&bytes) else {
+            break;
+        };
         if record.start < next || out.len() >= 4096 {
             break;
         }
@@ -353,12 +423,18 @@ struct Line {
 impl Line {
     fn read() -> Result<Line, String> {
         let first = first_block().ok_or("this node has no record of the chain's first block")?;
-        let header: psibase::BlockHeader = psio::from_pssz(&first).map_err(|_| "the first block's header does not unpack")?;
-        let first = header.newConsensus.ok_or("the first block names no producers")?;
+        let header: psibase::BlockHeader =
+            psio::from_pssz(&first).map_err(|_| "the first block's header does not unpack")?;
+        let first = header
+            .newConsensus
+            .ok_or("the first block names no producers")?;
         let mut changes = Vec::new();
         for record in producer_changes(3) {
-            let header: psibase::BlockHeader = psio::from_pssz(&record.startHeader).map_err(|_| "a producer change's header does not unpack")?;
-            let to = header.newConsensus.ok_or("a producer change's header names no new producers")?;
+            let header: psibase::BlockHeader = psio::from_pssz(&record.startHeader)
+                .map_err(|_| "a producer change's header does not unpack")?;
+            let to = header
+                .newConsensus
+                .ok_or("a producer change's header names no new producers")?;
             changes.push((record, to));
         }
         Ok(Line { first, changes })
@@ -382,10 +458,25 @@ impl Line {
                 ended = index + 1;
             } else if block >= record.start {
                 let from = self.after(index).cloned().unwrap_or_default();
-                return (psibase::JointConsensus { current: from, next: Some(psibase::PendingConsensus { consensus: to.clone(), blockNum: record.start }) }, ended);
+                return (
+                    psibase::JointConsensus {
+                        current: from,
+                        next: Some(psibase::PendingConsensus {
+                            consensus: to.clone(),
+                            blockNum: record.start,
+                        }),
+                    },
+                    ended,
+                );
             }
         }
-        (psibase::JointConsensus { current: self.after(ended).cloned().unwrap_or_default(), next: None }, ended)
+        (
+            psibase::JointConsensus {
+                current: self.after(ended).cloned().unwrap_or_default(),
+                next: None,
+            },
+            ended,
+        )
     }
 
     /// A record as the proof of its change, with the proof that its last
@@ -396,16 +487,27 @@ impl Line {
             Some(part) => Some(relay_core::ChangeFinality {
                 blockNum: part.blockNum,
                 headers: part.headers.clone(),
-                confirm: psio::from_pssz(&part.confirm).map_err(|_| "the confirm kept with a producer change does not unpack")?,
+                confirm: psio::from_pssz(&part.confirm)
+                    .map_err(|_| "the confirm kept with a producer change does not unpack")?,
             }),
         };
         match record.proofKind {
-            0 => Ok(relay_core::ProducerChange { started: record.startHeader.clone(), committed: Vec::new(), ended: record.endHeader.clone(), confirm: None, signature: Some(record.proof.clone()), finality }),
+            0 => Ok(relay_core::ProducerChange {
+                started: record.startHeader.clone(),
+                committed: Vec::new(),
+                ended: record.endHeader.clone(),
+                confirm: None,
+                signature: Some(record.proof.clone()),
+                finality,
+            }),
             1 => Ok(relay_core::ProducerChange {
                 started: record.startHeader.clone(),
                 committed: record.commitHeader.clone(),
                 ended: record.endHeader.clone(),
-                confirm: Some(psio::from_pssz(&record.proof).map_err(|_| "a producer change's confirm does not unpack")?),
+                confirm: Some(
+                    psio::from_pssz(&record.proof)
+                        .map_err(|_| "a producer change's confirm does not unpack")?,
+                ),
                 signature: None,
                 finality,
             }),
@@ -444,7 +546,10 @@ pub fn descent() -> Result<Proven, String> {
     let line = Line::read()?;
     let status = status()?;
     let last = line.after(line.changes.len()).cloned().unwrap_or_default();
-    let verifiers = relay_core::key_services(&last)?.into_iter().map(|(service, codeHash)| relay_core::Verifier { service, codeHash }).collect();
+    let verifiers = relay_core::key_services(&last)?
+        .into_iter()
+        .map(|(service, codeHash)| relay_core::Verifier { service, codeHash })
+        .collect();
     let claim = relay_core::DescentClaim {
         chain: status.chainId,
         consensus: relay_core::settled(&last),
@@ -454,9 +559,16 @@ pub fn descent() -> Result<Proven, String> {
     };
     let proof = relay_core::DescentProof {
         first: first_block().ok_or("this node has no record of the chain's first block")?,
-        changes: line.changes.iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?,
+        changes: line
+            .changes
+            .iter()
+            .map(|(record, _)| Line::proof(record))
+            .collect::<Result<_, _>>()?,
     };
-    Ok(Proven { claim: merkle_core::hex(&psio::to_pssz(&relay_core::RelayClaim::Descent(claim))), proof: merkle_core::hex(&psio::to_pssz(&relay_core::RelayProof::Descent(proof))) })
+    Ok(Proven {
+        claim: merkle_core::hex(&psio::to_pssz(&relay_core::RelayClaim::Descent(claim))),
+        proof: merkle_core::hex(&psio::to_pssz(&relay_core::RelayProof::Descent(proof))),
+    })
 }
 
 /// THE CLAIM AND PROOF OF ONE CHECKPOINT (relay.md "A proof"), for a
@@ -470,38 +582,71 @@ pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointPr
     let status = status()?;
     // The range-root leaf: emitter merkle, key the checkpoint's number.
     let key = merkle_core::range::range_root_key(number);
-    let row = events().get_index_pk().get(&(number, 0)).filter(|row| row.emitter == merkle::SERVICE && row.key == key).ok_or("that block is not a checkpoint with a range root")?;
-    let range_root: Checksum256 = row.value.clone().try_into().map_err(|_| "the range root kept is not a hash")?;
+    let row = events()
+        .get_index_pk()
+        .get(&(number, 0))
+        .filter(|row| row.emitter == merkle::SERVICE && row.key == key)
+        .ok_or("that block is not a checkpoint with a range root")?;
+    let range_root: Checksum256 = row
+        .value
+        .clone()
+        .try_into()
+        .map_err(|_| "the range root kept is not a hash")?;
     let count = count_in(number);
-    let hashes = block_hashes(number, count).ok_or("the checkpoint block's events are not kept on this node")?;
-    let siblings = merkle_core::path(&hashes, 0).ok_or("the checkpoint block's events are not kept on this node")?;
+    let hashes = block_hashes(number, count)
+        .ok_or("the checkpoint block's events are not kept on this node")?;
+    let siblings = merkle_core::path(&hashes, 0)
+        .ok_or("the checkpoint block's events are not kept on this node")?;
 
     // The first block at or after the checkpoint with a confirm.
-    let confirm_bytes = record_from(DbId::BlockConfirm, number).ok_or("this node holds no proof yet that the checkpoint block is irreversible")?;
-    let confirm: relay_core::BlockConfirm = psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
+    let confirm_bytes = record_from(DbId::BlockConfirm, number)
+        .ok_or("this node holds no proof yet that the checkpoint block is irreversible")?;
+    let confirm: relay_core::BlockConfirm =
+        psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
     if confirm.blockNum < number || confirm.blockNum - number >= 255 {
-        return Err("this node holds no proof yet that the checkpoint block is irreversible".into());
+        return Err(
+            "this node holds no proof yet that the checkpoint block is irreversible".into(),
+        );
     }
     let mut headers = Vec::new();
     for block in number..=confirm.blockNum {
-        headers.push(packed_header(block).ok_or("this node does not have the headers from the checkpoint block to its finality point")?);
+        headers.push(packed_header(block).ok_or(
+            "this node does not have the headers from the checkpoint block to its finality point",
+        )?);
     }
-    if relay_core::read_header(&headers[0]).map(|header| header.eventMerkleRoot) != Some(merkle_core::partition_root(count as u64, merkle_core::root(&hashes))) {
-        return Err("the checkpoint block's header does not carry the root of the events kept for it".into());
+    if relay_core::read_header(&headers[0]).map(|header| header.eventMerkleRoot)
+        != Some(merkle_core::partition_root(
+            count as u64,
+            merkle_core::root(&hashes),
+        ))
+    {
+        return Err(
+            "the checkpoint block's header does not carry the root of the events kept for it"
+                .into(),
+        );
     }
 
     let line = Line::read()?;
     let (joint, ended) = line.at(confirm.blockNum);
     let consensus = psio::to_pssz(&joint);
-    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState) != Some(psibase::sha256(&consensus)) {
+    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState)
+        != Some(psibase::sha256(&consensus))
+    {
         return Err("this node's records of the producers' changes do not give the consensus that block names".into());
     }
     let known = changes_known as usize;
     if known > ended {
-        return Err("that checkpoint is before a change of producers the asker has already followed".into());
+        return Err(
+            "that checkpoint is before a change of producers the asker has already followed".into(),
+        );
     }
-    let from = line.after(known).ok_or("this chain has not had that many changes of producers")?;
-    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended].iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?;
+    let from = line
+        .after(known)
+        .ok_or("this chain has not had that many changes of producers")?;
+    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended]
+        .iter()
+        .map(|(record, _)| Line::proof(record))
+        .collect::<Result<_, _>>()?;
     let claim = CheckpointClaim {
         chain: status.chainId,
         fromConsensus: relay_core::settled(from),
@@ -511,15 +656,34 @@ pub fn checkpoint_proven(number: u32, changes_known: u32) -> Result<CheckpointPr
         rangeRoot: range_root,
     };
     let proof = CheckpointProof {
-        from: if changes.is_empty() { None } else { Some(psio::to_pssz(&psibase::JointConsensus { current: from.clone(), next: None })) },
+        from: if changes.is_empty() {
+            None
+        } else {
+            Some(psio::to_pssz(&psibase::JointConsensus {
+                current: from.clone(),
+                next: None,
+            }))
+        },
         changes,
         consensus,
-        partitionRoots: vec![merkle_core::partition_root(count as u64, merkle_core::root(&hashes))],
+        partitionRoots: vec![merkle_core::partition_root(
+            count as u64,
+            merkle_core::root(&hashes),
+        )],
         headers,
         confirm,
-        path: EventPath { event: 0, partition: 0, count, siblings },
+        path: EventPath {
+            event: 0,
+            partition: 0,
+            count,
+            siblings,
+        },
     };
-    Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Checkpoint(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Checkpoint(proof))) })
+    Ok(CheckpointProven {
+        number,
+        claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Checkpoint(claim))),
+        proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Checkpoint(proof))),
+    })
 }
 
 /// THE CLAIM AND PROOF THAT ONE BLOCK IS FINAL AND WHAT EVENT ROOT ITS
@@ -532,18 +696,26 @@ pub fn block_proven(number: u32, changes_known: u32) -> Result<CheckpointProven,
     use relay_core::{BlockProof, CheckpointClaim, RelayClaim, RelayProof};
     let status = status()?;
     let count = count_in(number);
-    let hashes = block_hashes(number, count).filter(|hashes| !hashes.is_empty()).ok_or("that block's events are not kept on this node")?;
+    let hashes = block_hashes(number, count)
+        .filter(|hashes| !hashes.is_empty())
+        .ok_or("that block's events are not kept on this node")?;
     let root = merkle_core::partition_root(count as u64, merkle_core::root(&hashes));
 
     // The first block at or after it with a confirm.
-    let confirm_bytes = record_from(DbId::BlockConfirm, number).ok_or("this node holds no proof yet that the block is irreversible")?;
-    let confirm: relay_core::BlockConfirm = psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
+    let confirm_bytes = record_from(DbId::BlockConfirm, number)
+        .ok_or("this node holds no proof yet that the block is irreversible")?;
+    let confirm: relay_core::BlockConfirm =
+        psio::from_pssz(&confirm_bytes).map_err(|_| "the confirm kept does not unpack")?;
     if confirm.blockNum < number || confirm.blockNum - number >= 255 {
         return Err("this node holds no proof yet that the block is irreversible".into());
     }
     let mut headers = Vec::new();
     for block in number..=confirm.blockNum {
-        headers.push(packed_header(block).ok_or("this node does not have the headers from the block to its finality point")?);
+        headers.push(
+            packed_header(block).ok_or(
+                "this node does not have the headers from the block to its finality point",
+            )?,
+        );
     }
     if relay_core::read_header(&headers[0]).map(|header| header.eventMerkleRoot) != Some(root) {
         return Err("the block's header does not carry the root of the events kept for it".into());
@@ -551,15 +723,24 @@ pub fn block_proven(number: u32, changes_known: u32) -> Result<CheckpointProven,
     let line = Line::read()?;
     let (joint, ended) = line.at(confirm.blockNum);
     let consensus = psio::to_pssz(&joint);
-    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState) != Some(psibase::sha256(&consensus)) {
+    if relay_core::read_header(headers.last().unwrap()).map(|header| header.consensusState)
+        != Some(psibase::sha256(&consensus))
+    {
         return Err("this node's records of the producers' changes do not give the consensus that block names".into());
     }
     let known = changes_known as usize;
     if known > ended {
-        return Err("that block is before a change of producers the asker has already followed".into());
+        return Err(
+            "that block is before a change of producers the asker has already followed".into(),
+        );
     }
-    let from = line.after(known).ok_or("this chain has not had that many changes of producers")?;
-    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended].iter().map(|(record, _)| Line::proof(record)).collect::<Result<_, _>>()?;
+    let from = line
+        .after(known)
+        .ok_or("this chain has not had that many changes of producers")?;
+    let changes: Vec<relay_core::ProducerChange> = line.changes[known..ended]
+        .iter()
+        .map(|(record, _)| Line::proof(record))
+        .collect::<Result<_, _>>()?;
     let claim = CheckpointClaim {
         chain: status.chainId,
         fromConsensus: relay_core::settled(from),
@@ -569,13 +750,24 @@ pub fn block_proven(number: u32, changes_known: u32) -> Result<CheckpointProven,
         rangeRoot: root,
     };
     let proof = BlockProof {
-        from: if changes.is_empty() { None } else { Some(psio::to_pssz(&psibase::JointConsensus { current: from.clone(), next: None })) },
+        from: if changes.is_empty() {
+            None
+        } else {
+            Some(psio::to_pssz(&psibase::JointConsensus {
+                current: from.clone(),
+                next: None,
+            }))
+        },
         changes,
         consensus,
         headers,
         confirm,
     };
-    Ok(CheckpointProven { number, claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Block(claim))), proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Block(proof))) })
+    Ok(CheckpointProven {
+        number,
+        claim: merkle_core::hex(&psio::to_pssz(&RelayClaim::Block(claim))),
+        proof: merkle_core::hex(&psio::to_pssz(&RelayProof::Block(proof))),
+    })
 }
 
 /// THE EVENTS UNDER THESE KEYS OF ONE EMITTER, PROVEN TO THEIR OWN
@@ -587,37 +779,76 @@ pub fn block_events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAn
     use relay_core::{EventPath, EventsClaim, EventsProof, RelayClaim, RelayProof};
     let mut answer = EventsAnswer::default();
     let Ok(status) = status() else { return answer };
-    let mut by_block: std::collections::BTreeMap<u32, Vec<(Vec<u8>, EventRow)>> = Default::default();
+    let mut by_block: std::collections::BTreeMap<u32, Vec<(Vec<u8>, EventRow)>> =
+        Default::default();
     for key in keys.iter().take(MAX_LIST) {
-        let waiting = |why: &str| EventWaiting { key: merkle_core::hex(key), why: why.into(), checkpoint: 0 };
+        let waiting = |why: &str| EventWaiting {
+            key: merkle_core::hex(key),
+            why: why.into(),
+            checkpoint: 0,
+        };
         let Some(name) = events_under(emitter, key).pop() else {
-            answer.waiting.push(waiting("there is no event under this emitter and key yet"));
+            answer
+                .waiting
+                .push(waiting("there is no event under this emitter and key yet"));
             continue;
         };
         let Some(row) = events().get_index_pk().get(&(name.block, name.event)) else {
-            answer.waiting.push(waiting("the event is not kept on this node"));
+            answer
+                .waiting
+                .push(waiting("the event is not kept on this node"));
             continue;
         };
-        by_block.entry(name.block).or_default().push((key.clone(), row));
+        by_block
+            .entry(name.block)
+            .or_default()
+            .push((key.clone(), row));
     }
     for (block, rows) in by_block {
         let count = count_in(block);
         let Some(hashes) = block_hashes(block, count).filter(|hashes| !hashes.is_empty()) else {
             for (key, _) in &rows {
-                answer.waiting.push(EventWaiting { key: merkle_core::hex(key), why: "the block's events are not kept on this node".into(), checkpoint: block });
+                answer.waiting.push(EventWaiting {
+                    key: merkle_core::hex(key),
+                    why: "the block's events are not kept on this node".into(),
+                    checkpoint: block,
+                });
             }
             continue;
         };
         let root = merkle_core::partition_root(count as u64, merkle_core::root(&hashes));
-        let mut claim = EventsClaim { chain: status.chainId, checkpoint: block, rangeRoot: root, leaves: Vec::new() };
-        let mut proof = EventsProof { block, siblings: Vec::new(), partitionRoots: vec![root], paths: Vec::new() };
+        let mut claim = EventsClaim {
+            chain: status.chainId,
+            checkpoint: block,
+            rangeRoot: root,
+            leaves: Vec::new(),
+        };
+        let mut proof = EventsProof {
+            block,
+            siblings: Vec::new(),
+            partitionRoots: vec![root],
+            paths: Vec::new(),
+        };
         let mut keys_proven = Vec::new();
         for (key, row) in &rows {
-            let Some(siblings) = merkle_core::path(&hashes, row.event as usize) else { continue };
+            let Some(siblings) = merkle_core::path(&hashes, row.event as usize) else {
+                continue;
+            };
             claim.leaves.push(leaf_hash(&as_leaf(row)));
-            proof.paths.push(EventPath { event: row.event as u16, partition: 0, count, siblings });
+            proof.paths.push(EventPath {
+                event: row.event as u16,
+                partition: 0,
+                count,
+                siblings,
+            });
             keys_proven.push(merkle_core::hex(key));
-            answer.found.push(EventFound { key: merkle_core::hex(key), block, event: row.event, value: merkle_core::hex(&row.value), checkpoint: block });
+            answer.found.push(EventFound {
+                key: merkle_core::hex(key),
+                block,
+                event: row.event,
+                value: merkle_core::hex(&row.value),
+                checkpoint: block,
+            });
         }
         answer.proven.push(EventsProven {
             block,
@@ -634,31 +865,65 @@ pub fn block_events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAn
 /// carrier posts for a message whose checkpoint is not final yet. The
 /// answer has the same members, with a block where `proofs` has a
 /// checkpoint.
-pub fn block_proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, blocks_held: &[u32]) -> ProofsAnswer {
+pub fn block_proofs(
+    emitter: AccountNumber,
+    keys: &[Vec<u8>],
+    changes_known: u32,
+    blocks_held: &[u32],
+) -> ProofsAnswer {
     let events = block_events_proven(emitter, keys);
-    let mut answer = ProofsAnswer { found: events.found, proven: events.proven, waiting: events.waiting, ..Default::default() };
-    let mut needed: Vec<u32> = answer.proven.iter().map(|proven| proven.block).filter(|number| !blocks_held.contains(number)).collect();
+    let mut answer = ProofsAnswer {
+        found: events.found,
+        proven: events.proven,
+        waiting: events.waiting,
+        ..Default::default()
+    };
+    let mut needed: Vec<u32> = answer
+        .proven
+        .iter()
+        .map(|proven| proven.block)
+        .filter(|number| !blocks_held.contains(number))
+        .collect();
     needed.sort();
     needed.dedup();
     for number in needed {
         match block_proven(number, changes_known) {
             Ok(proven) => answer.checkpoints.push(proven),
-            Err(why) => answer.checkpoints_waiting.push(CheckpointWaiting { number, why }),
+            Err(why) => answer
+                .checkpoints_waiting
+                .push(CheckpointWaiting { number, why }),
         }
     }
     answer
 }
 
-pub fn proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, checkpoints_held: &[u32]) -> ProofsAnswer {
+pub fn proofs(
+    emitter: AccountNumber,
+    keys: &[Vec<u8>],
+    changes_known: u32,
+    checkpoints_held: &[u32],
+) -> ProofsAnswer {
     let events = events_proven(emitter, keys);
-    let mut answer = ProofsAnswer { found: events.found, proven: events.proven, waiting: events.waiting, ..Default::default() };
-    let mut needed: Vec<u32> = answer.proven.iter().map(|proven| proven.checkpoint).filter(|number| !checkpoints_held.contains(number)).collect();
+    let mut answer = ProofsAnswer {
+        found: events.found,
+        proven: events.proven,
+        waiting: events.waiting,
+        ..Default::default()
+    };
+    let mut needed: Vec<u32> = answer
+        .proven
+        .iter()
+        .map(|proven| proven.checkpoint)
+        .filter(|number| !checkpoints_held.contains(number))
+        .collect();
     needed.sort();
     needed.dedup();
     for number in needed {
         match checkpoint_proven(number, changes_known) {
             Ok(proven) => answer.checkpoints.push(proven),
-            Err(why) => answer.checkpoints_waiting.push(CheckpointWaiting { number, why }),
+            Err(why) => answer
+                .checkpoints_waiting
+                .push(CheckpointWaiting { number, why }),
         }
     }
     answer
@@ -666,7 +931,10 @@ pub fn proofs(emitter: AccountNumber, keys: &[Vec<u8>], changes_known: u32, chec
 
 fn range_length_now() -> u32 {
     use merkle::tables::RangeLengthTable;
-    match RangeLengthTable::with_service(merkle::SERVICE).get_index_pk().get(&()) {
+    match RangeLengthTable::with_service(merkle::SERVICE)
+        .get_index_pk()
+        .get(&())
+    {
         Some(row) if merkle_core::range::is_range_length(row.length) => row.length,
         _ => merkle_core::range::DEFAULT_RANGE,
     }
@@ -685,31 +953,51 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
 
     let mut answer = EventsAnswer::default();
     let native = KvHandle::new(DbId::Native, &[], KvMode::Read);
-    let Some(status) = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key()).ok().flatten() else {
+    let Some(status) = psibase::kv_get::<StatusRow, _>(&native, &psibase::status_key())
+        .ok()
+        .flatten()
+    else {
         return answer;
     };
     let head = status.head.map_or(0, |head| head.header.blockNum);
     let length = range_length_now();
 
     // The events found, by block.
-    let mut by_block: std::collections::BTreeMap<u32, Vec<(Vec<u8>, EventRow)>> = Default::default();
+    let mut by_block: std::collections::BTreeMap<u32, Vec<(Vec<u8>, EventRow)>> =
+        Default::default();
     for key in keys.iter().take(MAX_LIST) {
-        let waiting = |why: &str, checkpoint: u32| EventWaiting { key: merkle_core::hex(key), why: why.into(), checkpoint };
+        let waiting = |why: &str, checkpoint: u32| EventWaiting {
+            key: merkle_core::hex(key),
+            why: why.into(),
+            checkpoint,
+        };
         let Some(name) = events_under(emitter, key).pop() else {
-            answer.waiting.push(waiting("there is no event under this emitter and key yet", 0));
+            answer.waiting.push(waiting(
+                "there is no event under this emitter and key yet",
+                0,
+            ));
             continue;
         };
         let Some(row) = events().get_index_pk().get(&(name.block, name.event)) else {
-            answer.waiting.push(waiting("the event is not kept on this node", 0));
+            answer
+                .waiting
+                .push(waiting("the event is not kept on this node", 0));
             continue;
         };
-        by_block.entry(name.block).or_default().push((key.clone(), row));
+        by_block
+            .entry(name.block)
+            .or_default()
+            .push((key.clone(), row));
     }
 
     for (block, rows) in by_block {
         let wait = |answer: &mut EventsAnswer, why: &str, checkpoint: u32| {
             for (key, _) in &rows {
-                answer.waiting.push(EventWaiting { key: merkle_core::hex(key), why: why.into(), checkpoint });
+                answer.waiting.push(EventWaiting {
+                    key: merkle_core::hex(key),
+                    why: why.into(),
+                    checkpoint,
+                });
             }
         };
         let checkpoint = checkpoint_after(block, length);
@@ -718,38 +1006,89 @@ pub fn events_proven(emitter: AccountNumber, keys: &[Vec<u8>]) -> EventsAnswer {
         }
         let checkpoint = checkpoint as u32;
         if head < checkpoint {
-            wait(&mut answer, "the checkpoint after the event's block has not been produced yet", checkpoint);
+            wait(
+                &mut answer,
+                "the checkpoint after the event's block has not been produced yet",
+                checkpoint,
+            );
             continue;
         }
-        let Some(root) = RangeRootTable::with_service(merkle::SERVICE).get_index_pk().get(&checkpoint) else {
-            wait(&mut answer, "this node keeps no range root for the event's checkpoint", checkpoint);
+        let Some(root) = RangeRootTable::with_service(merkle::SERVICE)
+            .get_index_pk()
+            .get(&checkpoint)
+        else {
+            wait(
+                &mut answer,
+                "this node keeps no range root for the event's checkpoint",
+                checkpoint,
+            );
             continue;
         };
         if root.length != length || checkpoint < length {
-            wait(&mut answer, "the range length changed during the event's range", checkpoint);
+            wait(
+                &mut answer,
+                "the range length changed during the event's range",
+                checkpoint,
+            );
             continue;
         }
         // The range's leaves: each block's event root; zero where none is kept.
         let first = checkpoint - length;
         let leaf_table = RangeLeafTable::with_service(merkle::SERVICE);
-        let leaves: Vec<Checksum256> = (first..checkpoint).map(|number| leaf_table.get_index_pk().get(&number).map_or([0u8; 32], |row| row.root)).collect();
+        let leaves: Vec<Checksum256> = (first..checkpoint)
+            .map(|number| {
+                leaf_table
+                    .get_index_pk()
+                    .get(&number)
+                    .map_or([0u8; 32], |row| row.root)
+            })
+            .collect();
         let count = count_in(block);
         let hashes = block_hashes(block, count);
         let place = (block - first) as usize;
-        let sound = hashes.as_ref().is_some_and(|hashes| merkle_core::partition_root(count as u64, merkle_core::root(hashes)) == leaves[place]) && range_root(&leaves) == root.root;
+        let sound = hashes.as_ref().is_some_and(|hashes| {
+            merkle_core::partition_root(count as u64, merkle_core::root(hashes)) == leaves[place]
+        }) && range_root(&leaves) == root.root;
         let (Some(hashes), true) = (hashes, sound) else {
-            wait(&mut answer, "the block's events are not kept on this node", checkpoint);
+            wait(
+                &mut answer,
+                "the block's events are not kept on this node",
+                checkpoint,
+            );
             continue;
         };
-        let mut claim = EventsClaim { chain: status.chainId, checkpoint, rangeRoot: root.root, leaves: Vec::new() };
-        let mut proof = EventsProof { block, siblings: range_path(&leaves, place).unwrap_or_default(), partitionRoots: vec![leaves[place]], paths: Vec::new() };
+        let mut claim = EventsClaim {
+            chain: status.chainId,
+            checkpoint,
+            rangeRoot: root.root,
+            leaves: Vec::new(),
+        };
+        let mut proof = EventsProof {
+            block,
+            siblings: range_path(&leaves, place).unwrap_or_default(),
+            partitionRoots: vec![leaves[place]],
+            paths: Vec::new(),
+        };
         let mut keys_proven = Vec::new();
         for (key, row) in &rows {
-            let Some(siblings) = merkle_core::path(&hashes, row.event as usize) else { continue };
+            let Some(siblings) = merkle_core::path(&hashes, row.event as usize) else {
+                continue;
+            };
             claim.leaves.push(leaf_hash(&as_leaf(row)));
-            proof.paths.push(EventPath { event: row.event as u16, partition: 0, count, siblings });
+            proof.paths.push(EventPath {
+                event: row.event as u16,
+                partition: 0,
+                count,
+                siblings,
+            });
             keys_proven.push(merkle_core::hex(key));
-            answer.found.push(EventFound { key: merkle_core::hex(key), block, event: row.event, value: merkle_core::hex(&row.value), checkpoint });
+            answer.found.push(EventFound {
+                key: merkle_core::hex(key),
+                block,
+                event: row.event,
+                value: merkle_core::hex(&row.value),
+                checkpoint,
+            });
         }
         answer.proven.push(EventsProven {
             block,
@@ -772,7 +1111,9 @@ mod service {
     struct Query;
 
     fn key_of(hex: &str) -> async_graphql::Result<Vec<u8>> {
-        merkle_core::unhex(hex).filter(|key| key.len() <= merkle_core::MAX_KEY).ok_or_else(|| async_graphql::Error::new("a key is hex, at most 64 bytes"))
+        merkle_core::unhex(hex)
+            .filter(|key| key.len() <= merkle_core::MAX_KEY)
+            .ok_or_else(|| async_graphql::Error::new("a key is hex, at most 64 bytes"))
     }
 
     #[Object]
@@ -791,12 +1132,22 @@ mod service {
 
         /// The proof of the latest event under (emitter, key): the text
         /// of a receipt. `key` is hex.
-        async fn proof(&self, emitter: AccountNumber, key: String) -> async_graphql::Result<String> {
+        async fn proof(
+            &self,
+            emitter: AccountNumber,
+            key: String,
+        ) -> async_graphql::Result<String> {
             proof(emitter, &key_of(&key)?).map_err(async_graphql::Error::new)
         }
 
         /// The same for one exact event.
-        async fn proof_at(&self, emitter: AccountNumber, key: String, block: u32, event: u32) -> async_graphql::Result<String> {
+        async fn proof_at(
+            &self,
+            emitter: AccountNumber,
+            key: String,
+            block: u32,
+            event: u32,
+        ) -> async_graphql::Result<String> {
             proof_at(emitter, &key_of(&key)?, block, event).map_err(async_graphql::Error::new)
         }
 
@@ -807,8 +1158,17 @@ mod service {
         /// checkpoint not among `checkpointsHeld`, its claim and proof,
         /// following the producer changes after the first
         /// `changesKnown`. At most 100 keys.
-        async fn proofs(&self, relay: AccountNumber, keys: Vec<String>, changes_known: u32, checkpoints_held: Vec<u32>) -> async_graphql::Result<ProofsAnswer> {
-            let keys: Vec<Vec<u8>> = keys.iter().map(|key| key_of(key)).collect::<async_graphql::Result<_>>()?;
+        async fn proofs(
+            &self,
+            relay: AccountNumber,
+            keys: Vec<String>,
+            changes_known: u32,
+            checkpoints_held: Vec<u32>,
+        ) -> async_graphql::Result<ProofsAnswer> {
+            let keys: Vec<Vec<u8>> = keys
+                .iter()
+                .map(|key| key_of(key))
+                .collect::<async_graphql::Result<_>>()?;
             Ok(proofs(relay, &keys, changes_known, &checkpoints_held))
         }
 
@@ -820,15 +1180,28 @@ mod service {
         /// the producers' commits for the block or a later one, without
         /// waiting for the checkpoint; this node keeps those commits a
         /// limited time. `checkpoint` in the answer is the block.
-        async fn block_proofs(&self, relay: AccountNumber, keys: Vec<String>, changes_known: u32, blocks_held: Vec<u32>) -> async_graphql::Result<ProofsAnswer> {
-            let keys: Vec<Vec<u8>> = keys.iter().map(|key| key_of(key)).collect::<async_graphql::Result<_>>()?;
+        async fn block_proofs(
+            &self,
+            relay: AccountNumber,
+            keys: Vec<String>,
+            changes_known: u32,
+            blocks_held: Vec<u32>,
+        ) -> async_graphql::Result<ProofsAnswer> {
+            let keys: Vec<Vec<u8>> = keys
+                .iter()
+                .map(|key| key_of(key))
+                .collect::<async_graphql::Result<_>>()?;
             Ok(block_proofs(relay, &keys, changes_known, &blocks_held))
         }
 
         /// The claim and proof of one checkpoint (relay.md): that the
         /// range root under checkpoint block `number` is final, following
         /// the producer changes after the first `changesKnown`.
-        async fn checkpoint(&self, number: u32, changes_known: u32) -> async_graphql::Result<CheckpointProven> {
+        async fn checkpoint(
+            &self,
+            number: u32,
+            changes_known: u32,
+        ) -> async_graphql::Result<CheckpointProven> {
             checkpoint_proven(number, changes_known).map_err(async_graphql::Error::new)
         }
 
@@ -866,7 +1239,11 @@ mod service {
 
         /// The block and event numbers kept under a key, oldest first
         /// (the last 100).
-        async fn events(&self, emitter: AccountNumber, key: String) -> async_graphql::Result<Vec<EventName>> {
+        async fn events(
+            &self,
+            emitter: AccountNumber,
+            key: String,
+        ) -> async_graphql::Result<Vec<EventName>> {
             Ok(events_under(emitter, &key_of(&key)?))
         }
     }

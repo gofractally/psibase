@@ -42,7 +42,9 @@ fn dir(variable: &str) -> Option<PathBuf> {
         Some(path) if path.is_dir() => Some(path),
         other => {
             if psinode_difftest::corpus::required() {
-                panic!("PSINODE_REQUIRE=1: {variable} must name a capture directory (it is {other:?})");
+                panic!(
+                    "PSINODE_REQUIRE=1: {variable} must name a capture directory (it is {other:?})"
+                );
             }
             println!("SKIPPED: {variable} does not name a capture");
             None
@@ -118,13 +120,25 @@ fn summary(name: &str, chain: &Chain, report: &Report) {
 fn not_comparable(dir: &Path, head: &psibase::Checksum256) -> Result<String, String> {
     let id = psinode_replay::hex(head).to_uppercase();
     let path = dir.join("block-ids.txt");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("{}: {e}: nothing says where block {id} was seen", path.display()))?;
-    let Some(line) = text.lines().find(|line| line.split(' ').nth(1) == Some(id.as_str())) else {
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "{}: {e}: nothing says where block {id} was seen",
+            path.display()
+        )
+    })?;
+    let Some(line) = text
+        .lines()
+        .find(|line| line.split(' ').nth(1) == Some(id.as_str()))
+    else {
         return Err(format!("{} does not list block {id}", path.display()));
     };
     // "<number> <id> <node>:<what>,<node>:<what>": `what` has spaces.
-    let entries: Vec<&str> = line.splitn(3, ' ').nth(2).unwrap_or("").split(',').collect();
+    let entries: Vec<&str> = line
+        .splitn(3, ' ')
+        .nth(2)
+        .unwrap_or("")
+        .split(',')
+        .collect();
     let mut nodes: Vec<&str> = entries
         .iter()
         .filter_map(|entry| entry.split(':').next())
@@ -158,7 +172,10 @@ fn assert_equal(name: &str, dir: &Path, chain: &Chain, report: &Report) {
         .values()
         .map(|b| psibase::block_id(&b.block.header))
         .collect();
-    let on_chain = ids.iter().filter(|id| chain.checksums.contains_key(*id)).count();
+    let on_chain = ids
+        .iter()
+        .filter(|id| chain.checksums.contains_key(*id))
+        .count();
     assert_eq!(report.checksums_equal as usize, on_chain);
     assert!(report.checksums_equal > 0);
     // Every state at a block of the chain was compared. A state at any
@@ -193,10 +210,11 @@ fn a_state_off_the_chain_needs_the_captures_proof() {
         bytes[..4].copy_from_slice(&u32::from(n).to_be_bytes());
         psibase::Checksum256::from(bytes)
     };
-    let line = |n: u8, who: &str| {
-        format!("{n} {} {who}\n", psinode_replay::hex(&id(n)).to_uppercase())
-    };
-    assert!(not_comparable(&scratch.0, &id(7)).unwrap_err().contains("block-ids.txt"));
+    let line =
+        |n: u8, who: &str| format!("{n} {} {who}\n", psinode_replay::hex(&id(n)).to_uppercase());
+    assert!(not_comparable(&scratch.0, &id(7))
+        .unwrap_err()
+        .contains("block-ids.txt"));
     std::fs::write(
         scratch.0.join("block-ids.txt"),
         format!(
@@ -207,9 +225,16 @@ fn a_state_off_the_chain_needs_the_captures_proof() {
     )
     .unwrap();
     let why = not_comparable(&scratch.0, &id(7)).unwrap();
-    assert!(why.contains("block 7 ") && why.contains("node a alone"), "{why}");
-    assert!(not_comparable(&scratch.0, &id(8)).unwrap_err().contains("2 nodes"));
-    assert!(not_comparable(&scratch.0, &id(9)).unwrap_err().contains("does not list"));
+    assert!(
+        why.contains("block 7 ") && why.contains("node a alone"),
+        "{why}"
+    );
+    assert!(not_comparable(&scratch.0, &id(8))
+        .unwrap_err()
+        .contains("2 nodes"));
+    assert!(not_comparable(&scratch.0, &id(9))
+        .unwrap_err()
+        .contains("does not list"));
 }
 
 /// Acceptance 1: the `single` chain (boot, accounts, a signed transaction, a
@@ -300,7 +325,10 @@ fn single_chain_with_traces() {
             println!("  TRACE DIFFERS: {difference}");
         }
     }
-    assert!(t.applied > 50 && t.failed > 50, "the capture has few traces");
+    assert!(
+        t.applied > 50 && t.failed > 50,
+        "the capture has few traces"
+    );
     assert_eq!(t.applied, t.applied_equal);
     assert_eq!(t.failed, t.failed_equal);
     assert!(t.skipped.is_empty());
@@ -342,18 +370,31 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
 
     let (_, as_recorded) = run("heads-recorded", &paths, read(&|_| {}));
     let base = &as_recorded.trace_report;
-    assert!(base.failed > 50, "the capture has few traces of failed transactions");
+    assert!(
+        base.failed > 50,
+        "the capture has few traces of failed transactions"
+    );
 
     // The head read a block early: equal, on the later head.
     let early = read(&|r| r.head = r.head.map(|h| h - 1));
     let (_, report) = run("heads-early", &paths, early);
     let t = &report.trace_report;
     assert_eq!((t.failed, t.refused), (base.failed, base.refused));
-    assert_eq!(t.failed_equal, base.failed_equal, "{}", t.differences.join("\n"));
+    assert_eq!(
+        t.failed_equal,
+        base.failed_equal,
+        "{}",
+        t.differences.join("\n")
+    );
     assert_eq!(t.refused_equal, base.refused_equal);
     // (Not all: a refusal whose text does not depend on the block is equal
     // on the first head already.)
-    assert!(t.later_head * 10 > t.failed_equal * 9, "{} of {}", t.later_head, t.failed_equal);
+    assert!(
+        t.later_head * 10 > t.failed_equal * 9,
+        "{} of {}",
+        t.later_head,
+        t.failed_equal
+    );
     assert!(t.later_head <= t.failed_equal + t.refused_equal);
     assert_eq!(t.differences.len(), base.differences.len());
     assert!(t.skipped.is_empty());
@@ -368,7 +409,12 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
     let (_, report) = run("heads-wrong", &paths, wrong);
     let t = &report.trace_report;
     assert_eq!((t.failed, t.refused), (base.failed, base.refused));
-    assert!(t.failed_equal * 10 < t.failed, "{} of {} equal on a head the node did not run on", t.failed_equal, t.failed);
+    assert!(
+        t.failed_equal * 10 < t.failed,
+        "{} of {} equal on a head the node did not run on",
+        t.failed_equal,
+        t.failed
+    );
     assert_eq!(t.later_head, 0);
     assert_eq!(
         t.differences.len() as u64,
@@ -381,29 +427,36 @@ fn a_failed_push_is_compared_on_the_heads_the_node_had() {
 #[test]
 fn the_trace_comparison_sees_differences() {
     use psibase::{Action, ActionTrace, InnerTrace, InnerTraceEnum, TransactionTrace};
-    let action = |service: &str, retval: &[u8], error: Option<&str>, inner: Vec<ActionTrace>| ActionTrace {
-        action: Action {
-            sender: "alice".parse().unwrap(),
-            service: service.parse().unwrap(),
-            method: "run".parse().unwrap(),
-            rawData: vec![1, 2, 3],
-        },
-        raw_retval: retval.to_vec(),
-        inner_traces: inner
-            .into_iter()
-            .map(|t| InnerTrace {
-                inner: InnerTraceEnum::ActionTrace(t),
-            })
-            .collect(),
-        total_time: psio::time::Duration::from_ticks(5),
-        error: error.map(Into::into),
-    };
+    let action =
+        |service: &str, retval: &[u8], error: Option<&str>, inner: Vec<ActionTrace>| ActionTrace {
+            action: Action {
+                sender: "alice".parse().unwrap(),
+                service: service.parse().unwrap(),
+                method: "run".parse().unwrap(),
+                rawData: vec![1, 2, 3],
+            },
+            raw_retval: retval.to_vec(),
+            inner_traces: inner
+                .into_iter()
+                .map(|t| InnerTrace {
+                    inner: InnerTraceEnum::ActionTrace(t),
+                })
+                .collect(),
+            total_time: psio::time::Duration::from_ticks(5),
+            error: error.map(Into::into),
+        };
     let trace = |root: ActionTrace, error: Option<&str>| TransactionTrace {
         action_traces: vec![root],
         error: error.map(Into::into),
+        cause: error.map(|_| 12),
     };
     let base = trace(
-        action("transact", b"", None, vec![action("tokens", b"\x07", None, vec![])]),
+        action(
+            "transact",
+            b"",
+            None,
+            vec![action("tokens", b"\x07", None, vec![])],
+        ),
         None,
     );
     let cpp = traces::to_json(&base);
@@ -415,20 +468,40 @@ fn the_trace_comparison_sees_differences() {
     assert!(traces::compare(&cpp, &timed).is_ok());
     let changed = [
         trace(
-            action("transact", b"", None, vec![action("tokens", b"\x08", None, vec![])]),
+            action(
+                "transact",
+                b"",
+                None,
+                vec![action("tokens", b"\x08", None, vec![])],
+            ),
             None,
         ),
         trace(
-            action("transact", b"", None, vec![action("symbol", b"\x07", None, vec![])]),
+            action(
+                "transact",
+                b"",
+                None,
+                vec![action("symbol", b"\x07", None, vec![])],
+            ),
             None,
         ),
         trace(
-            action("transact", b"", None, vec![action("tokens", b"\x07", Some("x"), vec![])]),
+            action(
+                "transact",
+                b"",
+                None,
+                vec![action("tokens", b"\x07", Some("x"), vec![])],
+            ),
             None,
         ),
         trace(action("transact", b"", None, vec![]), None),
         trace(
-            action("transact", b"", None, vec![action("tokens", b"\x07", None, vec![])]),
+            action(
+                "transact",
+                b"",
+                None,
+                vec![action("tokens", b"\x07", None, vec![])],
+            ),
             Some("failed"),
         ),
         trace(
@@ -450,12 +523,14 @@ fn the_trace_comparison_sees_differences() {
     // A run-mode call as a node that applies the block has it: no action,
     // the same return value.
     let mut applied = base.clone();
-    if let InnerTraceEnum::ActionTrace(inner) = &mut applied.action_traces[0].inner_traces[0].inner {
+    if let InnerTraceEnum::ActionTrace(inner) = &mut applied.action_traces[0].inner_traces[0].inner
+    {
         inner.action = Action::default();
     }
     let compared = traces::compare(&cpp, &applied).unwrap();
     assert_eq!((compared.actions, compared.subjective_calls), (1, 1));
-    if let InnerTraceEnum::ActionTrace(inner) = &mut applied.action_traces[0].inner_traces[0].inner {
+    if let InnerTraceEnum::ActionTrace(inner) = &mut applied.action_traces[0].inner_traces[0].inner
+    {
         inner.raw_retval = vec![9];
     }
     assert!(traces::compare(&cpp, &applied).is_err());
@@ -495,7 +570,12 @@ fn mutated_blocks_are_rejected() {
     chain
         .add_files(&files(
             &cluster,
-            &["a.snapshot", "relay-b-a.p2pcap", "relay-c-b.p2pcap", "relay-d-c.p2pcap"],
+            &[
+                "a.snapshot",
+                "relay-b-a.p2pcap",
+                "relay-c-b.p2pcap",
+                "relay-d-c.p2pcap",
+            ],
         ))
         .unwrap();
     // The last signed block whose producer set has more than one member:
@@ -517,7 +597,10 @@ fn mutated_blocks_are_rejected() {
         let mut block = good.clone();
         block.signature[byte] ^= 1 << bit;
         let error = rejected(&replayer, &block, "flipped signature bit");
-        assert!(error.contains("verify"), "signature bit {byte}.{bit}: {error}");
+        assert!(
+            error.contains("verify"),
+            "signature bit {byte}.{bit}: {error}"
+        );
         checks += 1;
     }
     {
@@ -528,7 +611,11 @@ fn mutated_blocks_are_rejected() {
         checks += 1;
     }
     // The signature of the block before, on this block.
-    if let Some(other) = chain.blocks.get(&(target - 1)).filter(|b| !b.signature.is_empty()) {
+    if let Some(other) = chain
+        .blocks
+        .get(&(target - 1))
+        .filter(|b| !b.signature.is_empty())
+    {
         let mut block = good.clone();
         block.signature = other.signature.clone();
         let error = rejected(&replayer, &block, "another block's signature");
@@ -542,9 +629,7 @@ fn mutated_blocks_are_rejected() {
             0 => block.block.header.term += 1,
             1 => block.block.header.commitNum = block.block.header.commitNum.wrapping_sub(1),
             2 => block.block.header.trxHash[5] ^= 1,
-            _ => {
-                block.block.header.time += psibase::MicroSeconds::from_ticks(1)
-            }
+            _ => block.block.header.time += psibase::MicroSeconds::from_ticks(1),
         }
         let error = rejected(&replayer, &block, "changed header");
         assert!(error.contains("verify"), "header change {change}: {error}");
@@ -592,7 +677,9 @@ fn mutated_blocks_are_rejected() {
         checks += 1;
     }
     // The block itself is still accepted.
-    replayer.execute(good).unwrap_or_else(|f| panic!("the block as it was: {}", f.error));
+    replayer
+        .execute(good)
+        .unwrap_or_else(|f| panic!("the block as it was: {}", f.error));
     println!(
         "cluster block {target} (producers {}, {} others): {checks} mutations rejected",
         replayer.prev.producers,
@@ -637,6 +724,8 @@ fn mutated_blocks_are_rejected() {
         assert_eq!(error, "proofs and claims must have same size");
         proof_checks += 1;
     }
-    replayer.execute(good).unwrap_or_else(|f| panic!("the block as it was: {}", f.error));
+    replayer
+        .execute(good)
+        .unwrap_or_else(|f| panic!("the block as it was: {}", f.error));
     println!("single block {target}, transaction {index}: {proof_checks} mutated proofs rejected");
 }

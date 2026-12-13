@@ -25,7 +25,15 @@ target_link_directories(psitest PUBLIC ${ICU_LIBRARY_DIR} )
 
 set_target_properties(psitest PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${ROOT_BINARY_DIR})
 
-install(TARGETS psitest RUNTIME COMPONENT Tester)
+# The C++ tester is the build's tester only with -DPSIBASE_TESTER=cpp (the top
+# CMakeLists.txt). With rust it is not part of `all` and is not installed
+# (`ninja psitest` still builds it), and its own tests, below, are not
+# registered.
+if(PSIBASE_TESTER STREQUAL "cpp")
+    install(TARGETS psitest RUNTIME COMPONENT Tester)
+else()
+    set_target_properties(psitest PROPERTIES EXCLUDE_FROM_ALL ON)
+endif()
 
 configure_file(psitest-gdb.py ${ROOT_BINARY_DIR}/psitest-gdb.py COPYONLY)
 configure_file(psibase.py ${ROOT_BINARY_DIR}/share/psibase/python/psibase.py COPYONLY)
@@ -38,6 +46,10 @@ install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/psibase.py DESTINATION ${CMAKE_INSTALL
 # "longjmp causes uninitialized stack frame"
 # when the --subst option is used.
 # target_compile_options(psitest PRIVATE -D_FORTIFY_SOURCE=0)
+
+if(NOT PSIBASE_TESTER STREQUAL "cpp")
+    return()
+endif()
 
 # psitest itself. The modules are WebAssembly text, which the engine reads.
 set(psitest_modules "${CMAKE_CURRENT_SOURCE_DIR}/tests")

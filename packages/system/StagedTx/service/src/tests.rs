@@ -43,7 +43,11 @@ mod tests {
         chain.start_block();
 
         let last = |who: AccountNumber| -> Result<u32, psibase::Error> {
-            Ok(Accounts::push(&chain).getAccount(who).get()?.unwrap().txSequence)
+            Ok(Accounts::push(&chain)
+                .getAccount(who)
+                .get()?
+                .unwrap()
+                .txSequence)
         };
         let push = |sender: AccountNumber, sequence: u32| {
             let propose = Wrapper::pack_from(sender).propose(
@@ -55,7 +59,10 @@ mod tests {
                 }],
                 false,
             );
-            let mut trx = Transaction { actions: vec![propose], ..Default::default() };
+            let mut trx = Transaction {
+                actions: vec![propose],
+                ..Default::default()
+            };
             chain.fill_tapos_sequenced(&mut trx, sequence);
             ChainEmptyResult {
                 trace: chain.push(&SignedTransaction {

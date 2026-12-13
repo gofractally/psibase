@@ -235,7 +235,12 @@ impl psinode_native::socket::Socket for ProducerForwardSocket {
     fn base(&self) -> &psinode_native::socket::SocketBase {
         &self.base
     }
-    fn send(self: Rc<Self>, _writer: &psinode_native::db::Writer, data: &[u8], _flags: u32) -> psinode_native::Result<()> {
+    fn send(
+        self: Rc<Self>,
+        _writer: &psinode_native::db::Writer,
+        data: &[u8],
+        _flags: u32,
+    ) -> psinode_native::Result<()> {
         let _ = self.events.send(HubEvent::ProducerMessage(data.to_vec()));
         Ok(())
     }
@@ -260,6 +265,10 @@ struct HubArgs {
     host_config: psibase::HostConfigRow,
     listen: Vec<ListenSpec>,
     tls: Option<Arc<dyn psinode_http::server::TlsAcceptor>>,
+    /// `tls-trustfile` and, when there is one, the connecting side of TLS
+    /// made from them at the start.
+    tls_trustfiles: Vec<std::path::PathBuf>,
+    tls_connector: Option<Arc<psinode_http::tls::Connector>>,
     threads: psinode_http::threads::ThreadsConfig,
     chain_thread: u64,
     prover: Arc<psinode_prover::CompoundProver>,
@@ -359,9 +368,17 @@ fn log(level: Level, message: &str) {
 
 /// The native endpoints and status targets of this node, made on the HTTP
 /// thread (the closures are that thread's).
-fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::UnboundedSender<HubEvent>) -> HttpConfig {
+fn hub_config(
+    args: &HubArgs,
+    system: &Rc<SystemContext>,
+    events: &mpsc::UnboundedSender<HubEvent>,
+) -> HttpConfig {
     let mut http = HttpConfig::new(args.http_timeout, system.shared_database.is_slow())
         .with_native_defaults_for(args.chain_thread);
+    http.tls_trustfiles = args.tls_trustfiles.clone();
+    if let Some(connector) = &args.tls_connector {
+        let _ = http.tls_connector.set(Ok(connector.clone()));
+    }
     // T23: push_boot and the key endpoints of a node that produces.
     crate::producer::install_native_endpoints(
         &mut http,
@@ -402,7 +419,13 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
     http.log_stream = Some(crate::logging::http_log_stream());
     http.extra_get.push((STATUS_TARGET, {
         let status = args.status.clone();
-        Box::new(move |_| status.lock().unwrap_or_else(|e| e.into_inner()).clone().into_bytes())
+        Box::new(move |_| {
+            status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .into_bytes()
+        })
     }));
     http.extra_get.push((STATE_CHECKSUM_TARGET, {
         Box::new(move |node: &HttpNode| {
@@ -428,12 +451,18 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
             psinode_native::state_deltas::directory_of(&system.shared_database.directory()),
         ),
     ));
-    http.extra_get_under.push((STATE_DELTA_TARGET, Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest))));
+    http.extra_get_under.push((
+        STATE_DELTA_TARGET,
+        Box::new(|node: &HttpNode, rest: &[u8]| serve_state_delta(node, rest)),
+    ));
     http.extra_get.push((
         crate::delta_stream::STATE_DELTA_STREAMS_TARGET,
         Box::new(|_: &HttpNode| crate::delta_stream::streams_status()),
     ));
-    http.extra_get.push((DELTA_SET_ATTESTED_TARGET, Box::new(|node: &HttpNode| delta_set_attested_status(node))));
+    http.extra_get.push((
+        DELTA_SET_ATTESTED_TARGET,
+        Box::new(|node: &HttpNode| delta_set_attested_status(node)),
+    ));
     http.extra_get_under.push((
         DELTA_SET_PROOF_TARGET,
         Box::new(|node: &HttpNode, rest: &[u8]| {
@@ -456,13 +485,15 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         }),
     ));
     http.extra_get.push((STATE_DELTA_SET_TARGET, {
-        let directory = psinode_native::state_deltas::directory_of(&system.shared_database.directory());
+        let directory =
+            psinode_native::state_deltas::directory_of(&system.shared_database.directory());
         Box::new(move |_: &HttpNode| state_delta_set_status(&directory))
     }));
     http.extra_get.push((SOCKETS_TARGET, {
         Box::new(move |node: &HttpNode| {
             let (sockets, websockets, clients) = node.socket_counts();
-            format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}").into_bytes()
+            format!("{{\"sockets\":{sockets},\"webSockets\":{websockets},\"clients\":{clients}}}")
+                .into_bytes()
         })
     }));
     // The health sampler's own account of itself: records written,
@@ -484,7 +515,10 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
     }));
     http.extra_get.push((SECTIONS_TARGET, {
         Box::new(move |_| {
-            psinode_native::section_stats::json(&|service| psibase::AccountNumber::new(service).to_string()).into_bytes()
+            psinode_native::section_stats::json(&|service| {
+                psibase::AccountNumber::new(service).to_string()
+            })
+            .into_bytes()
         })
     }));
     http.extra_get.push((THREADS_TARGET, {
@@ -530,7 +564,8 @@ fn hub_config(args: &HubArgs, system: &Rc<SystemContext>, events: &mpsc::Unbound
         Box::new(move |enabled| {
             let existing = std::fs::read(&config_path).unwrap_or_default();
             let text = psinode_options::config::rewrite_health_recorder(&existing, enabled)?;
-            std::fs::write(&config_path, text).map_err(|e| format!("{}: {e}", config_path.display()))
+            std::fs::write(&config_path, text)
+                .map_err(|e| format!("{}: {e}", config_path.display()))
         })
     };
     http.health = match psinode_http::health::Health::start(
@@ -587,17 +622,27 @@ fn hub_main(
         let database = args.database.attach().map_err(|e| e.to_string())?;
         // The sockets that outlive a run live on this thread.
         database.set_socket_owner();
-        let artifacts = args.artifacts.as_ref().map(psizam::engine::ArtifactCache::in_directory);
-        let cache = psinode_native::vm_engine::WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
+        let artifacts = args
+            .artifacts
+            .as_ref()
+            .map(psizam::engine::ArtifactCache::in_directory);
+        let cache =
+            psinode_native::vm_engine::WasmCache::new(128, artifacts).map_err(|e| e.to_string())?;
         let system = Rc::new(SystemContext::new(database, cache));
         *system.usage.borrow_mut() = args.usage.clone();
         *system.ui_events.borrow_mut() = args.ui_events.clone();
         *system.watchdog_manager.borrow_mut() = args.watchdog.clone();
         // (trial runs of index requests, and the node's record of its
         // index threads for `/native/admin/perf`)
-        if let Some(node) = args.threads.local.as_ref().and_then(|local| local.trial_indexing.clone()) {
-            *system.index_threads.borrow_mut() =
-                Some(Rc::new(psinode_native::index_threads::IndexThreads::for_trials(node)));
+        if let Some(node) = args
+            .threads
+            .local
+            .as_ref()
+            .and_then(|local| local.trial_indexing.clone())
+        {
+            *system.index_threads.borrow_mut() = Some(Rc::new(
+                psinode_native::index_threads::IndexThreads::for_trials(node),
+            ));
         }
         let http = hub_config(&args, &system, &events);
         let writer: WriterPtr = system.shared_database.create_writer();
@@ -654,7 +699,11 @@ fn hub_main(
     *args.thread_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.status.clone());
     let _ = started.send(Ok(Started {
         status: server.status.clone(),
-        bound: server.bound.iter().map(|bound| format!("{bound:?}")).collect(),
+        bound: server
+            .bound
+            .iter()
+            .map(|bound| format!("{bound:?}"))
+            .collect(),
         run_workers: node.run_pool_counts().map(|(workers, _)| workers),
     }));
     node.run_on(&queue);
@@ -665,7 +714,9 @@ fn hub_main(
     node.closing.set(true);
     server.close_listeners();
     let open = server.stats.clone();
-    node.finish(&queue, args.stop_limit, &|| open.open.load(std::sync::atomic::Ordering::Relaxed));
+    node.finish(&queue, args.stop_limit, &|| {
+        open.open.load(std::sync::atomic::Ordering::Relaxed)
+    });
     // Nothing is taken from the queue any more: a thread that waits for
     // this one's answer (`socketOpen`) is told so now, before the threads
     // are joined.
@@ -675,7 +726,9 @@ fn hub_main(
     if open.open.load(std::sync::atomic::Ordering::Relaxed) != 0 {
         server.end_waits();
         node.end_waits();
-        node.finish(&queue, END_WAITS_LIMIT, &|| open.open.load(std::sync::atomic::Ordering::Relaxed));
+        node.finish(&queue, END_WAITS_LIMIT, &|| {
+            open.open.load(std::sync::atomic::Ordering::Relaxed)
+        });
     }
     drop(queue);
     server.stop();
@@ -707,10 +760,18 @@ impl Http {
         // that cannot be used ends the start.
         let tls = match &settings.tls {
             Some(files) => {
-                let acceptor = psinode_http::tls::Acceptor::from_pem_files(&files.certificate, &files.key)?;
+                let acceptor =
+                    psinode_http::tls::Acceptor::from_pem_files(&files.certificate, &files.key)?;
                 Some(acceptor as Arc<dyn psinode_http::server::TlsAcceptor>)
             }
             None => None,
+        };
+        // C++ `sslContext.load_verify_file(ca)` for each `tls-trustfile`:
+        // a file that cannot be used ends the start. With none the
+        // system's store is read when a service first connects with TLS.
+        let tls_connector = match settings.tls_trustfiles.is_empty() {
+            true => None,
+            false => Some(psinode_http::tls::Connector::new(&settings.tls_trustfiles)?),
         };
         // Configuration changes, restart and shutdown through x-admin
         // (`admin_config.rs`). Made here, where the options are; its hooks
@@ -745,7 +806,11 @@ impl Http {
                 cache_size: 128,
                 logger: Arc::new(log),
                 validate_host_config: Some(admin.validator()),
-                trial_indexing: system.index_threads.borrow().as_ref().and_then(|threads| threads.trial_indexing()),
+                trial_indexing: system
+                    .index_threads
+                    .borrow()
+                    .as_ref()
+                    .and_then(|threads| threads.trial_indexing()),
             }),
             router: psinode_native::socket::SocketRouter::new(),
             usage: system.usage.borrow().clone(),
@@ -792,6 +857,8 @@ impl Http {
             },
             listen: settings.http_listen.clone(),
             tls,
+            tls_trustfiles: settings.tls_trustfiles.clone(),
+            tls_connector,
             threads: threads.clone(),
             chain_thread: psinode_http::perf::current_thread_id(),
             prover: hooks.prover.clone(),
@@ -818,7 +885,15 @@ impl Http {
                     // of the thread's state is unknown. The loop is told
                     // and stops the node with it.
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                        hub_main(args, queue, executor, events, prepared_tx, start_rx, started_tx)
+                        hub_main(
+                            args,
+                            queue,
+                            executor,
+                            events,
+                            prepared_tx,
+                            start_rx,
+                            started_tx,
+                        )
                     }));
                     if let Err(payload) = ran {
                         let what = payload
@@ -868,14 +943,22 @@ impl Http {
 
     /// Every HTTP thread's counters, once the server has started.
     pub fn thread_status(&self) -> Option<Arc<psinode_http::threads::ThreadsStatus>> {
-        self.thread_status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.thread_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// `x-http::startSession`, then the listeners (`main.cpp:2356-2393`),
     /// on the HTTP thread; this waits for them.
     pub fn start(&mut self) -> Result<(), String> {
-        let start = self.start.take().ok_or("the HTTP server was started before")?;
-        start.send(()).map_err(|_| "the HTTP thread has ended".to_string())?;
+        let start = self
+            .start
+            .take()
+            .ok_or("the HTTP server was started before")?;
+        start
+            .send(())
+            .map_err(|_| "the HTTP thread has ended".to_string())?;
         let started = self
             .started
             .recv()
@@ -908,7 +991,12 @@ impl Http {
     /// Does what the HTTP thread told the loop.
     pub fn handle(&mut self, chain: &mut crate::node::Node, event: HubEvent) {
         match event {
-            HubEvent::P2pAdd { pid, socket, endpoint, usage } => {
+            HubEvent::P2pAdd {
+                pid,
+                socket,
+                endpoint,
+                usage,
+            } => {
                 let connection = Rc::new(RemoteConnection {
                     pid,
                     socket,
@@ -923,7 +1011,10 @@ impl Http {
             }
             HubEvent::P2pRead { pid, message } => {
                 let ended = message.is_none();
-                let callback = self.remote.get(&pid).and_then(|c| c.read.borrow_mut().take());
+                let callback = self
+                    .remote
+                    .get(&pid)
+                    .and_then(|c| c.read.borrow_mut().take());
                 if ended {
                     self.remote.remove(&pid);
                 }
@@ -934,8 +1025,15 @@ impl Http {
             HubEvent::TransactionsAvailable => chain.production.transactions_available.set(true),
             HubEvent::KeyUpdate => chain.production.key_update.set(true),
             HubEvent::ShutdownRequested => self.shutdown_requested = true,
-            HubEvent::ProducerMessage(data) => chain.production.producer_outbox.borrow_mut().push_back(data),
-            HubEvent::PushBoot { transactions, reply } => {
+            HubEvent::ProducerMessage(data) => chain
+                .production
+                .producer_outbox
+                .borrow_mut()
+                .push_back(data),
+            HubEvent::PushBoot {
+                transactions,
+                reply,
+            } => {
                 use psinode_http::node::{block_thread_work, BlockThreadWork};
                 BlockThreadWork::bump(&block_thread_work().chain_calls, 1);
                 let _ = reply.send(chain.push_boot(transactions));
@@ -1050,11 +1148,25 @@ mod tests {
         assert_eq!(severity(200), Level::Debug);
         assert_eq!(severity(503), Level::Info);
         let record = request_record(&request(200));
-        assert!(matches!(record.get("Message"), Some(Value::Str(text)) if &text[..] == b"Handled HTTP request"));
-        assert!(matches!(record.get("ResponseStatus"), Some(Value::Unsigned(200))));
+        assert!(
+            matches!(record.get("Message"), Some(Value::Str(text)) if &text[..] == b"Handled HTTP request")
+        );
+        assert!(matches!(
+            record.get("ResponseStatus"),
+            Some(Value::Unsigned(200))
+        ));
         assert!(matches!(record.get("ResponseBytes"), Some(Value::U64(12))));
-        assert!(matches!(record.get("ResponseTime"), Some(Value::Micros(435))));
-        for name in ["Channel", "RemoteEndpoint", "RequestMethod", "RequestTarget", "RequestHost"] {
+        assert!(matches!(
+            record.get("ResponseTime"),
+            Some(Value::Micros(435))
+        ));
+        for name in [
+            "Channel",
+            "RemoteEndpoint",
+            "RequestMethod",
+            "RequestTarget",
+            "RequestHost",
+        ] {
             assert!(record.get(name).is_some(), "{name}");
         }
     }
@@ -1089,7 +1201,12 @@ fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
         };
         let commits: Vec<String> = commits
             .iter()
-            .map(|c| format!("{{\"through\":{},\"producer\":\"{}\"}}", c.through, c.producer))
+            .map(|c| {
+                format!(
+                    "{{\"through\":{},\"producer\":\"{}\"}}",
+                    c.through, c.producer
+                )
+            })
             .collect();
         let files = {
             let deltas = psinode_native::state_deltas::directory_of(&shared.directory());
@@ -1114,16 +1231,19 @@ fn delta_set_attested_status(node: &HttpNode) -> Vec<u8> {
             commits.join(",")
         ))
     };
-    read().unwrap_or_else(|| "{\"attested\":null,\"revealed\":null,\"commits\":[]}".to_string()).into_bytes()
+    read()
+        .unwrap_or_else(|| "{\"attested\":null,\"revealed\":null,\"commits\":[]}".to_string())
+        .into_bytes()
 }
 
 /// [`STATE_DELTA_SET_TARGET`]: a read of one file. Nothing waits for the
 /// merge thread.
 fn state_delta_set_status(directory: &std::path::Path) -> Vec<u8> {
     use psinode_native::state_delta_set::{set_directory, set_id, Kind, Schedule};
-    let schedule = std::fs::read_to_string(psinode_native::state_delta_merger::state_file(directory))
-        .ok()
-        .and_then(|text| Schedule::from_text(&text, |_| Some(())).ok());
+    let schedule =
+        std::fs::read_to_string(psinode_native::state_delta_merger::state_file(directory))
+            .ok()
+            .and_then(|text| Schedule::from_text(&text, |_| Some(())).ok());
     let Some((schedule, checkpoint)) = schedule.and_then(|s| s.checkpoint.map(|c| (s, c))) else {
         return b"{\"checkpoint\":null}".to_vec();
     };
@@ -1149,7 +1269,16 @@ fn state_delta_set_status(directory: &std::path::Path) -> Vec<u8> {
     let decided: Vec<String> = schedule
         .decided
         .iter()
-        .map(|d| format!("{{\"first\":{},\"last\":{},\"kind\":{},\"place\":{},\"bytes\":{}}}", d.first, d.last, kind(d.kind), d.place, d.bytes))
+        .map(|d| {
+            format!(
+                "{{\"first\":{},\"last\":{},\"kind\":{},\"place\":{},\"bytes\":{}}}",
+                d.first,
+                d.last,
+                kind(d.kind),
+                d.place,
+                d.bytes
+            )
+        })
         .collect();
     format!(
         "{{\"checkpoint\":{checkpoint},\"id\":\"{}\",\"fanOut\":{},\"lowestLevel\":{},\"rate\":{},\"deltas\":[{}],\"decided\":[{}]}}",
@@ -1187,9 +1316,13 @@ fn serve_state_delta(node: &HttpNode, rest: &[u8]) -> Option<Vec<u8>> {
     let next = block_of(number.checked_add(1)?)?.header;
     if header {
         // (the bytes the next block's id is the hash of: header-v2.md, L1)
-        return psibase::header_without_auth_code(&psio::to_pssz(&next)).ok().map(|bytes| bytes.into_owned());
+        return psibase::header_without_auth_code(&psio::to_pssz(&next))
+            .ok()
+            .map(|bytes| bytes.into_owned());
     }
     // (the id of block N is what the next header builds on)
     let directory = psinode_native::state_deltas::directory_of(&shared.directory());
-    psinode_native::state_deltas::read_stored(&directory, &next.previous).ok().flatten()
+    psinode_native::state_deltas::read_stored(&directory, &next.previous)
+        .ok()
+        .flatten()
 }

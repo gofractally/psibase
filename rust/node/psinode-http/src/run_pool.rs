@@ -56,8 +56,8 @@
 
 use crate::handle_request::Limits;
 use crate::node::Executor;
-use crate::ring::{ring, Consumer, Producer};
 use crate::node::Level;
+use crate::ring::{ring, Consumer, Producer};
 use crate::threads::{bump, LocalConfig, LocalExec, SharedLogger, ThreadStats};
 use psibase::{AccountNumber, RunRow};
 use psinode_native::block_context::BlockContext;
@@ -346,11 +346,16 @@ impl RunPool {
             match started_rx.recv() {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => failure = failure.or(Some(e)),
-                Err(_) => failure = failure.or(Some("a worker of the run queue ended as it started".into())),
+                Err(_) => {
+                    failure =
+                        failure.or(Some("a worker of the run queue ended as it started".into()))
+                }
             }
         }
         if let Some(status) = &config.status {
-            let _ = status.run.set(runners.iter().map(|r| r.shared.clone()).collect());
+            let _ = status
+                .run
+                .set(runners.iter().map(|r| r.shared.clone()).collect());
         }
         let pool = RunPool {
             logger: config.local.logger.clone(),
@@ -366,7 +371,9 @@ impl RunPool {
         match failure {
             Some(e) => {
                 pool.stop();
-                Err(format!("the run queue's workers (service-threads = {n}) could not start: {e}"))
+                Err(format!(
+                    "the run queue's workers (service-threads = {n}) could not start: {e}"
+                ))
             }
             None => Ok(pool),
         }
@@ -482,9 +489,7 @@ impl RunPool {
         let runners = self.runners.borrow();
         let threads: Vec<String> = runners
             .iter()
-            .map(|r| {
-                r.shared.stats.json("run", r.shared.index, r.shared.cut())
-            })
+            .map(|r| r.shared.stats.json("run", r.shared.index, r.shared.cut()))
             .collect();
         format!(
             "{{\"threads\":{},\"inFlight\":{},\"maxInFlight\":{},\"dispatched\":{},\"headMoved\":{},\"workers\":[{}]}}",
@@ -526,7 +531,9 @@ fn runner(args: RunnerArgs) {
             exec
         }
         Err(e) => {
-            let _ = args.started.send(Err(format!("run-{}: {e}", args.shared.index)));
+            let _ = args
+                .started
+                .send(Err(format!("run-{}: {e}", args.shared.index)));
             return;
         }
     };
@@ -537,10 +544,15 @@ fn runner(args: RunnerArgs) {
     let mut idle_rounds = 0u8;
     while !args.stop.load(Ordering::SeqCst) {
         let Some(item) = args.from.pop() else {
-            let timeout = if idle_rounds < 2 { Duration::from_millis(250) } else { PARK };
-            args.shared
-                .parking
-                .park_unless(|| !args.from.is_empty() || args.stop.load(Ordering::SeqCst), timeout);
+            let timeout = if idle_rounds < 2 {
+                Duration::from_millis(250)
+            } else {
+                PARK
+            };
+            args.shared.parking.park_unless(
+                || !args.from.is_empty() || args.stop.load(Ordering::SeqCst),
+                timeout,
+            );
             if idle_rounds < 2 && args.from.is_empty() {
                 idle_rounds += 1;
                 exec.idle();
@@ -548,7 +560,11 @@ fn runner(args: RunnerArgs) {
             continue;
         };
         idle_rounds = 0;
-        let RunItem { row, usage, proof_timeout } = item;
+        let RunItem {
+            row,
+            usage,
+            proof_timeout,
+        } = item;
         let started = Instant::now();
         // A panic in a run is not survived: what the run left of this
         // thread's state is unknown, and a worker that ended quietly would
@@ -596,7 +612,10 @@ fn runner(args: RunnerArgs) {
             result: result.map(|_| ()),
             flags: exec.node.take_thread_flags(),
         };
-        if !args.executor.post(Box::new(move |node| node.run_done(done))) {
+        if !args
+            .executor
+            .post(Box::new(move |node| node.run_done(done)))
+        {
             // The node has stopped.
             break;
         }
@@ -619,7 +638,11 @@ fn run_here(
     let result = (|| -> psinode_native::Result<(Option<String>, bool)> {
         #[cfg(feature = "test-faults")]
         match fault::take() {
-            fault::CONTEXT => return Err(psinode_native::Error::msg("test fault: no context for this run")),
+            fault::CONTEXT => {
+                return Err(psinode_native::Error::msg(
+                    "test fault: no context for this run",
+                ))
+            }
             fault::PANIC => panic!("test fault: a panic in a run"),
             _ => {}
         }

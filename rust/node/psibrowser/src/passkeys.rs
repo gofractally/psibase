@@ -39,7 +39,10 @@ pub struct Refusal {
 }
 
 fn refuse(name: &'static str, message: impl Into<String>) -> Refusal {
-    Refusal { name, message: message.into() }
+    Refusal {
+        name,
+        message: message.into(),
+    }
 }
 
 /// What a page is told when the user says no, or there is nothing to use:
@@ -114,7 +117,10 @@ pub struct Origin {
 }
 
 fn is_or_is_under(name: &str, parent: &str) -> bool {
-    name == parent || name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
+    name == parent
+        || name
+            .strip_suffix(parent)
+            .is_some_and(|rest| rest.ends_with('.') && rest.len() > 1)
 }
 
 impl Origin {
@@ -143,8 +149,8 @@ const FLAG_ATTESTED_DATA: u8 = 0x40;
 
 /// `SubjectPublicKeyInfo` of a P-256 key, up to the point.
 const SPKI_PREFIX: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce,
-    0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
 ];
 
 fn b64(bytes: &[u8]) -> String {
@@ -159,8 +165,12 @@ fn bytes_at(value: &Value, path: &[&str]) -> Result<Option<Vec<u8>>, Refusal> {
             _ => return Ok(None),
         }
     }
-    let text = at.as_str().ok_or_else(|| refuse("TypeError", format!("{} is not bytes", path.join("."))))?;
-    B64.decode(text).map(Some).map_err(|_| refuse("TypeError", format!("{} is not bytes", path.join("."))))
+    let text = at
+        .as_str()
+        .ok_or_else(|| refuse("TypeError", format!("{} is not bytes", path.join("."))))?;
+    B64.decode(text)
+        .map(Some)
+        .map_err(|_| refuse("TypeError", format!("{} is not bytes", path.join("."))))
 }
 
 fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -172,12 +182,16 @@ fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
 }
 
 fn signing_key(credential: &Credential) -> Result<SigningKey, Refusal> {
-    SigningKey::from_slice(&credential.key).map_err(|_| refuse("UnknownError", "a stored passkey is damaged"))
+    SigningKey::from_slice(&credential.key)
+        .map_err(|_| refuse("UnknownError", "a stored passkey is damaged"))
 }
 
 /// The key's point, uncompressed: `04 ‖ x ‖ y`.
 fn public_point(key: &SigningKey) -> Vec<u8> {
-    key.verifying_key().to_encoded_point(false).as_bytes().to_vec()
+    key.verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec()
 }
 
 /// The PRF secret of WebAuthn's `prf` extension for `input`, as a CTAP
@@ -205,7 +219,14 @@ fn client_data(kind: &str, challenge: &[u8], origin: &Origin) -> Vec<u8> {
 
 fn authenticator_data(rp_id: &str, flags: u8, attested: Option<(&[u8], &[u8])>) -> Vec<u8> {
     let mut data = Sha256::digest(rp_id.as_bytes()).to_vec();
-    data.push(flags | if attested.is_some() { FLAG_ATTESTED_DATA } else { 0 });
+    data.push(
+        flags
+            | if attested.is_some() {
+                FLAG_ATTESTED_DATA
+            } else {
+                0
+            },
+    );
     // The signature counter: 0, always (a passkey that may be copied has none).
     data.extend_from_slice(&[0; 4]);
     if let Some((id, point)) = attested {
@@ -247,7 +268,11 @@ fn random(n: usize) -> Vec<u8> {
 /// The extension results both ceremonies give.
 fn extension_results(credential: &Credential, public_key: &Value) -> Result<Value, Refusal> {
     let mut results = serde_json::Map::new();
-    if public_key.get("extensions").and_then(|e| e.get("prf")).is_some_and(|p| !p.is_null()) {
+    if public_key
+        .get("extensions")
+        .and_then(|e| e.get("prf"))
+        .is_some_and(|p| !p.is_null())
+    {
         let mut prf_out = json!({ "enabled": true });
         if let Some(input) = bytes_at(public_key, &["extensions", "prf", "eval", "first"])? {
             prf_out["results"] = json!({ "first": b64(&prf(credential, &input)) });
@@ -278,33 +303,56 @@ impl Authenticator {
     }
 
     fn load(&self, rp_id: &str) -> Result<Vec<Credential>, Refusal> {
-        self.store.load(rp_id).map_err(|e| refuse("UnknownError", format!("the passkeys could not be read: {e}")))
+        self.store.load(rp_id).map_err(|e| {
+            refuse(
+                "UnknownError",
+                format!("the passkeys could not be read: {e}"),
+            )
+        })
     }
 
     fn save(&self, rp_id: &str, credentials: &[Credential]) -> Result<(), Refusal> {
-        self.store
-            .save(rp_id, credentials)
-            .map_err(|e| refuse("UnknownError", format!("the passkey could not be kept: {e}")))
+        self.store.save(rp_id, credentials).map_err(|e| {
+            refuse(
+                "UnknownError",
+                format!("the passkey could not be kept: {e}"),
+            )
+        })
     }
 
     /// `navigator.credentials.create({publicKey})`
     fn create(&self, origin: &Origin, public_key: &Value) -> Result<Value, Refusal> {
         let rp_id = origin.rp_id(text_at(public_key, &["rp", "id"]))?;
-        let challenge = bytes_at(public_key, &["challenge"])?.ok_or_else(|| refuse("TypeError", "challenge is required"))?;
-        let user_id = bytes_at(public_key, &["user", "id"])?.ok_or_else(|| refuse("TypeError", "user.id is required"))?;
+        let challenge = bytes_at(public_key, &["challenge"])?
+            .ok_or_else(|| refuse("TypeError", "challenge is required"))?;
+        let user_id = bytes_at(public_key, &["user", "id"])?
+            .ok_or_else(|| refuse("TypeError", "user.id is required"))?;
         if user_id.is_empty() || user_id.len() > 64 {
             return Err(refuse("TypeError", "user.id is 1 to 64 bytes"));
         }
-        let user_name = text_at(public_key, &["user", "name"]).unwrap_or("").to_string();
-        let display_name = text_at(public_key, &["user", "displayName"]).unwrap_or("").to_string();
+        let user_name = text_at(public_key, &["user", "name"])
+            .unwrap_or("")
+            .to_string();
+        let display_name = text_at(public_key, &["user", "displayName"])
+            .unwrap_or("")
+            .to_string();
         let es256 = public_key
             .get("pubKeyCredParams")
             .and_then(Value::as_array)
-            .is_some_and(|params| params.iter().any(|p| p.get("alg").and_then(Value::as_i64) == Some(-7)));
+            .is_some_and(|params| {
+                params
+                    .iter()
+                    .any(|p| p.get("alg").and_then(Value::as_i64) == Some(-7))
+            });
         if !es256 {
-            return Err(refuse("NotSupportedError", "This authenticator makes ES256 keys only."));
+            return Err(refuse(
+                "NotSupportedError",
+                "This authenticator makes ES256 keys only.",
+            ));
         }
-        if !self.asker.confirm(&format!("create a passkey for \u{201c}{user_name}\u{201d} on {rp_id}")) {
+        if !self.asker.confirm(&format!(
+            "create a passkey for \u{201c}{user_name}\u{201d} on {rp_id}"
+        )) {
             return Err(not_allowed());
         }
         let key = SigningKey::random(&mut OsRng);
@@ -324,9 +372,17 @@ impl Authenticator {
         self.save(&rp_id, &all)?;
 
         let point = public_point(&key);
-        let data = authenticator_data(&rp_id, FLAG_USER_PRESENT | FLAG_USER_VERIFIED, Some((&credential.id, &point)));
+        let data = authenticator_data(
+            &rp_id,
+            FLAG_USER_PRESENT | FLAG_USER_VERIFIED,
+            Some((&credential.id, &point)),
+        );
         let mut results = extension_results(&credential, public_key)?;
-        if public_key.get("extensions").and_then(|e| e.get("largeBlob")).is_some_and(|b| !b.is_null()) {
+        if public_key
+            .get("extensions")
+            .and_then(|e| e.get("largeBlob"))
+            .is_some_and(|b| !b.is_null())
+        {
             results["largeBlob"] = json!({ "supported": true });
         }
         let mut spki = SPKI_PREFIX.to_vec();
@@ -344,41 +400,63 @@ impl Authenticator {
     /// `navigator.credentials.get({publicKey})`
     fn get(&self, origin: &Origin, public_key: &Value) -> Result<Value, Refusal> {
         let rp_id = origin.rp_id(text_at(public_key, &["rpId"]))?;
-        let challenge = bytes_at(public_key, &["challenge"])?.ok_or_else(|| refuse("TypeError", "challenge is required"))?;
+        let challenge = bytes_at(public_key, &["challenge"])?
+            .ok_or_else(|| refuse("TypeError", "challenge is required"))?;
         let mut all = self.load(&rp_id)?;
-        let allowed: Vec<Vec<u8>> = match public_key.get("allowCredentials").and_then(Value::as_array) {
-            Some(list) => list
-                .iter()
-                .map(|entry| bytes_at(entry, &["id"]).map(Option::unwrap_or_default))
-                .collect::<Result<_, _>>()?,
-            None => Vec::new(),
+        let allowed: Vec<Vec<u8>> =
+            match public_key.get("allowCredentials").and_then(Value::as_array) {
+                Some(list) => list
+                    .iter()
+                    .map(|entry| bytes_at(entry, &["id"]).map(Option::unwrap_or_default))
+                    .collect::<Result<_, _>>()?,
+                None => Vec::new(),
+            };
+        let candidates: Vec<usize> = (0..all.len())
+            .filter(|&i| allowed.is_empty() || allowed.contains(&all[i].id))
+            .collect();
+        let label = |c: &Credential| {
+            if c.user_name.is_empty() {
+                "a passkey".to_string()
+            } else {
+                c.user_name.clone()
+            }
         };
-        let candidates: Vec<usize> =
-            (0..all.len()).filter(|&i| allowed.is_empty() || allowed.contains(&all[i].id)).collect();
-        let label = |c: &Credential| if c.user_name.is_empty() { "a passkey".to_string() } else { c.user_name.clone() };
         let index = match candidates.as_slice() {
             // Nothing to use: as when the user says no, and with no question.
             [] => return Err(not_allowed()),
             [one] => {
-                if !self.asker.confirm(&format!("use the passkey of \u{201c}{}\u{201d} on {rp_id}", label(&all[*one]))) {
+                if !self.asker.confirm(&format!(
+                    "use the passkey of \u{201c}{}\u{201d} on {rp_id}",
+                    label(&all[*one])
+                )) {
                     return Err(not_allowed());
                 }
                 *one
             }
             several => {
                 let names: Vec<String> = several.iter().map(|&i| label(&all[i])).collect();
-                let Some(chosen) = self.asker.choose(&format!("Which passkey for {rp_id}?"), &names) else {
+                let Some(chosen) = self
+                    .asker
+                    .choose(&format!("Which passkey for {rp_id}?"), &names)
+                else {
                     return Err(not_allowed());
                 };
                 let index = *several.get(chosen).ok_or_else(not_allowed)?;
-                if !self.asker.confirm(&format!("use the passkey of \u{201c}{}\u{201d} on {rp_id}", label(&all[index]))) {
+                if !self.asker.confirm(&format!(
+                    "use the passkey of \u{201c}{}\u{201d} on {rp_id}",
+                    label(&all[index])
+                )) {
                     return Err(not_allowed());
                 }
                 index
             }
         };
         let mut results = extension_results(&all[index], public_key)?;
-        if let Some(blob) = public_key.get("extensions").and_then(|e| e.get("largeBlob")).filter(|b| !b.is_null()) {
+        if let Some(blob) = public_key
+            .get("extensions")
+            .and_then(|e| e.get("largeBlob"))
+            .filter(|b| !b.is_null())
+        {
             if let Some(write) = bytes_at(blob, &["write"])? {
                 // Written only to a passkey the page named, as WebAuthn says.
                 let written = allowed.len() == 1;
@@ -466,7 +544,8 @@ pub mod macos {
     impl Store for Keychain {
         fn load(&self, rp_id: &str) -> Result<Vec<Credential>, String> {
             match security_framework::passwords::get_generic_password(SERVICE, rp_id) {
-                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("the keychain item for {rp_id}: {e}")),
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("the keychain item for {rp_id}: {e}")),
                 Err(e) if e.code() == NOT_FOUND => Ok(Vec::new()),
                 Err(e) => Err(e.to_string()),
             }
@@ -474,7 +553,8 @@ pub mod macos {
 
         fn save(&self, rp_id: &str, credentials: &[Credential]) -> Result<(), String> {
             let bytes = serde_json::to_vec(credentials).map_err(|e| e.to_string())?;
-            security_framework::passwords::set_generic_password(SERVICE, rp_id, &bytes).map_err(|e| e.to_string())
+            security_framework::passwords::set_generic_password(SERVICE, rp_id, &bytes)
+                .map_err(|e| e.to_string())
         }
     }
 
@@ -493,8 +573,15 @@ pub mod macos {
     pub struct System;
 
     fn dialog(script: &str) -> Option<String> {
-        let output = std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).output().ok()?;
-        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        let output = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
     fn quoted(text: &str) -> String {
@@ -518,16 +605,26 @@ pub mod macos {
                     .is_some_and(|answer| answer.contains("Allow"));
                 }
                 let (tx, rx) = std::sync::mpsc::channel();
-                let reply = block2::RcBlock::new(move |ok: objc2::runtime::Bool, _error: *mut objc2_foundation::NSError| {
-                    let _ = tx.send(ok.as_bool());
-                });
-                context.evaluatePolicy_localizedReason_reply(policy, &NSString::from_str(reason), &reply);
+                let reply = block2::RcBlock::new(
+                    move |ok: objc2::runtime::Bool, _error: *mut objc2_foundation::NSError| {
+                        let _ = tx.send(ok.as_bool());
+                    },
+                );
+                context.evaluatePolicy_localizedReason_reply(
+                    policy,
+                    &NSString::from_str(reason),
+                    &reply,
+                );
                 rx.recv().unwrap_or(false)
             }
         }
 
         fn choose(&self, prompt: &str, names: &[String]) -> Option<usize> {
-            let list = names.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", ");
+            let list = names
+                .iter()
+                .map(|n| quoted(n))
+                .collect::<Vec<_>>()
+                .join(", ");
             let answer = dialog(&format!(
                 "choose from list {{{list}}} with title \"psibrowser\" with prompt {}",
                 quoted(prompt)
@@ -543,10 +640,19 @@ pub struct Memory(std::sync::Mutex<std::collections::BTreeMap<String, Vec<Creden
 
 impl Store for Memory {
     fn load(&self, rp_id: &str) -> Result<Vec<Credential>, String> {
-        Ok(self.0.lock().map_err(|e| e.to_string())?.get(rp_id).cloned().unwrap_or_default())
+        Ok(self
+            .0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(rp_id)
+            .cloned()
+            .unwrap_or_default())
     }
     fn save(&self, rp_id: &str, credentials: &[Credential]) -> Result<(), String> {
-        self.0.lock().map_err(|e| e.to_string())?.insert(rp_id.to_string(), credentials.to_vec());
+        self.0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(rp_id.to_string(), credentials.to_vec());
         Ok(())
     }
 }
@@ -567,14 +673,20 @@ impl Asker for Unattended {
 /// used without a question and forgotten when the program ends. It reaches
 /// no passkey the user has: the keychain is not opened.
 pub fn unattended() -> Authenticator {
-    Authenticator { store: Box::<Memory>::default(), asker: Box::new(Unattended) }
+    Authenticator {
+        store: Box::<Memory>::default(),
+        asker: Box::new(Unattended),
+    }
 }
 
 /// The authenticator of this platform, if it has one.
 pub fn platform() -> Option<Authenticator> {
     #[cfg(target_os = "macos")]
     {
-        Some(Authenticator { store: Box::new(macos::Keychain), asker: Box::new(macos::System) })
+        Some(Authenticator {
+            store: Box::new(macos::Keychain),
+            asker: Box::new(macos::System),
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -601,7 +713,10 @@ mod tests {
     }
 
     fn authenticator(yes: bool, pick: Option<usize>) -> Authenticator {
-        Authenticator { store: Box::<Memory>::default(), asker: Box::new(Says(yes, pick)) }
+        Authenticator {
+            store: Box::<Memory>::default(),
+            asker: Box::new(Says(yes, pick)),
+        }
     }
 
     fn origin() -> Origin {
@@ -633,13 +748,16 @@ mod tests {
     }
 
     fn un64(value: &Value) -> Vec<u8> {
-        B64.decode(value.as_str().expect("text")).expect("base64url")
+        B64.decode(value.as_str().expect("text"))
+            .expect("base64url")
     }
 
     #[test]
     fn a_passkey_is_made_and_used_and_both_give_the_same_secret() {
         let a = authenticator(true, None);
-        let made = a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        let made = a
+            .handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         let id = made["id"].as_str().unwrap().to_string();
         assert_eq!(un64(&made["id"]).len(), 32);
         assert_eq!(made["extensions"]["prf"]["enabled"], true);
@@ -650,8 +768,14 @@ mod tests {
         // The attested data: the relying party is the page's host, the user
         // was present and verified, the key is the one `publicKey` gives.
         let data = un64(&made["authenticatorData"]);
-        assert_eq!(&data[..32], Sha256::digest(b"supervisor.psibase.localhost").as_slice());
-        assert_eq!(data[32], FLAG_USER_PRESENT | FLAG_USER_VERIFIED | FLAG_ATTESTED_DATA);
+        assert_eq!(
+            &data[..32],
+            Sha256::digest(b"supervisor.psibase.localhost").as_slice()
+        );
+        assert_eq!(
+            data[32],
+            FLAG_USER_PRESENT | FLAG_USER_VERIFIED | FLAG_ATTESTED_DATA
+        );
         assert_eq!(&data[55..87], un64(&made["id"]).as_slice());
         let spki = un64(&made["publicKey"]);
         assert_eq!(&spki[..26], &SPKI_PREFIX);
@@ -664,7 +788,9 @@ mod tests {
         assert_eq!(un64(&client["challenge"]), vec![7; 32]);
 
         // Used: the signature verifies under that key, the secret is the same.
-        let used = a.handle(&origin(), "get", &request(&[&id], json!({ "read": true }))).unwrap();
+        let used = a
+            .handle(&origin(), "get", &request(&[&id], json!({ "read": true })))
+            .unwrap();
         assert_eq!(used["id"], id);
         assert_eq!(un64(&used["userHandle"]), b"alice@00");
         assert_eq!(un64(&used["extensions"]["prf"]["results"]["first"]), secret);
@@ -673,10 +799,13 @@ mod tests {
         assert_eq!(signed[32], FLAG_USER_PRESENT | FLAG_USER_VERIFIED);
         signed.extend_from_slice(&Sha256::digest(un64(&used["clientDataJSON"])));
         let signature = Signature::from_der(&un64(&used["signature"])).unwrap();
-        key.verify(&signed, &signature).expect("the assertion verifies");
+        key.verify(&signed, &signature)
+            .expect("the assertion verifies");
 
         // Found without being named, too (one passkey: no choice to make).
-        let found = a.handle(&origin(), "get", &request(&[], json!({ "read": true }))).unwrap();
+        let found = a
+            .handle(&origin(), "get", &request(&[], json!({ "read": true })))
+            .unwrap();
         assert_eq!(found["id"], id);
     }
 
@@ -693,23 +822,50 @@ mod tests {
             cred_random: vec![1; 32],
             large_blob: vec![],
         };
-        let hex: String = prf(&credential, PRF_INPUT).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "8f155db3f16861698015711f509a481e916f7b98b483379d0ae6b574c1787daf");
+        let hex: String = prf(&credential, PRF_INPUT)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "8f155db3f16861698015711f509a481e916f7b98b483379d0ae6b574c1787daf"
+        );
     }
 
     #[test]
     fn nothing_without_the_users_yes() {
         let no = authenticator(false, None);
-        assert_eq!(no.handle(&origin(), "create", &creation("alice@00")).unwrap_err().name, "NotAllowedError");
-        assert!(no.store.load("supervisor.psibase.localhost").unwrap().is_empty(), "nothing was kept");
+        assert_eq!(
+            no.handle(&origin(), "create", &creation("alice@00"))
+                .unwrap_err()
+                .name,
+            "NotAllowedError"
+        );
+        assert!(
+            no.store
+                .load("supervisor.psibase.localhost")
+                .unwrap()
+                .is_empty(),
+            "nothing was kept"
+        );
 
         // A passkey exists; its use is refused the same way.
         let store = Memory::default();
-        let yes = Authenticator { store: Box::new(store), asker: Box::new(Says(true, None)) };
-        yes.handle(&origin(), "create", &creation("alice@00")).unwrap();
-        let refusing = Authenticator { store: yes.store, asker: Box::new(Says(false, None)) };
+        let yes = Authenticator {
+            store: Box::new(store),
+            asker: Box::new(Says(true, None)),
+        };
+        yes.handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
+        let refusing = Authenticator {
+            store: yes.store,
+            asker: Box::new(Says(false, None)),
+        };
         assert_eq!(
-            refusing.handle(&origin(), "get", &request(&[], Value::Null)).unwrap_err().name,
+            refusing
+                .handle(&origin(), "get", &request(&[], Value::Null))
+                .unwrap_err()
+                .name,
             "NotAllowedError"
         );
     }
@@ -717,39 +873,84 @@ mod tests {
     #[test]
     fn no_passkey_is_the_same_answer_as_no() {
         let a = authenticator(true, None);
-        assert_eq!(a.handle(&origin(), "get", &request(&[], Value::Null)).unwrap_err(), not_allowed());
-        a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        assert_eq!(
+            a.handle(&origin(), "get", &request(&[], Value::Null))
+                .unwrap_err(),
+            not_allowed()
+        );
+        a.handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         let other = b64(&[1; 32]);
-        assert_eq!(a.handle(&origin(), "get", &request(&[&other], Value::Null)).unwrap_err(), not_allowed());
+        assert_eq!(
+            a.handle(&origin(), "get", &request(&[&other], Value::Null))
+                .unwrap_err(),
+            not_allowed()
+        );
     }
 
     #[test]
     fn one_passkey_per_user_and_a_choice_between_users() {
         let a = authenticator(true, Some(1));
-        let first = a.handle(&origin(), "create", &creation("alice@00")).unwrap();
-        let again = a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        let first = a
+            .handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
+        let again = a
+            .handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         assert_ne!(first["id"], again["id"]);
-        assert_eq!(a.store.load("supervisor.psibase.localhost").unwrap().len(), 1, "replaced");
+        assert_eq!(
+            a.store.load("supervisor.psibase.localhost").unwrap().len(),
+            1,
+            "replaced"
+        );
         let bob = a.handle(&origin(), "create", &creation("bob@00")).unwrap();
-        let used = a.handle(&origin(), "get", &request(&[], Value::Null)).unwrap();
+        let used = a
+            .handle(&origin(), "get", &request(&[], Value::Null))
+            .unwrap();
         assert_eq!(used["id"], bob["id"], "the one that was chosen");
         // No choice made: no.
-        let undecided = Authenticator { store: a.store, asker: Box::new(Says(true, None)) };
-        assert_eq!(undecided.handle(&origin(), "get", &request(&[], Value::Null)).unwrap_err(), not_allowed());
+        let undecided = Authenticator {
+            store: a.store,
+            asker: Box::new(Says(true, None)),
+        };
+        assert_eq!(
+            undecided
+                .handle(&origin(), "get", &request(&[], Value::Null))
+                .unwrap_err(),
+            not_allowed()
+        );
     }
 
     #[test]
     fn the_large_blob_is_written_to_a_named_passkey_and_read_back() {
         let a = authenticator(true, None);
-        let made = a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        let made = a
+            .handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         let id = made["id"].as_str().unwrap().to_string();
-        let empty = a.handle(&origin(), "get", &request(&[&id], json!({ "read": true }))).unwrap();
+        let empty = a
+            .handle(&origin(), "get", &request(&[&id], json!({ "read": true })))
+            .unwrap();
         assert!(empty["extensions"]["largeBlob"].get("blob").is_none());
-        let unnamed = a.handle(&origin(), "get", &request(&[], json!({ "write": b64(b"notes") }))).unwrap();
+        let unnamed = a
+            .handle(
+                &origin(),
+                "get",
+                &request(&[], json!({ "write": b64(b"notes") })),
+            )
+            .unwrap();
         assert_eq!(unnamed["extensions"]["largeBlob"]["written"], false);
-        let wrote = a.handle(&origin(), "get", &request(&[&id], json!({ "write": b64(b"notes") }))).unwrap();
+        let wrote = a
+            .handle(
+                &origin(),
+                "get",
+                &request(&[&id], json!({ "write": b64(b"notes") })),
+            )
+            .unwrap();
         assert_eq!(wrote["extensions"]["largeBlob"]["written"], true);
-        let read = a.handle(&origin(), "get", &request(&[&id], json!({ "read": true }))).unwrap();
+        let read = a
+            .handle(&origin(), "get", &request(&[&id], json!({ "read": true })))
+            .unwrap();
         assert_eq!(un64(&read["extensions"]["largeBlob"]["blob"]), b"notes");
     }
 
@@ -757,10 +958,27 @@ mod tests {
     fn a_relying_party_is_the_pages_host_or_a_parent_inside_the_network() {
         let o = origin();
         assert_eq!(o.rp_id(None).unwrap(), "supervisor.psibase.localhost");
-        assert_eq!(o.rp_id(Some("supervisor.psibase.localhost")).unwrap(), "supervisor.psibase.localhost");
-        assert_eq!(o.rp_id(Some("psibase.localhost")).unwrap(), "psibase.localhost");
-        for other in ["localhost", "tokens.psibase.localhost", "example.com", "base.localhost", "", "."] {
-            assert_eq!(o.rp_id(Some(other)).unwrap_err().name, "SecurityError", "{other}");
+        assert_eq!(
+            o.rp_id(Some("supervisor.psibase.localhost")).unwrap(),
+            "supervisor.psibase.localhost"
+        );
+        assert_eq!(
+            o.rp_id(Some("psibase.localhost")).unwrap(),
+            "psibase.localhost"
+        );
+        for other in [
+            "localhost",
+            "tokens.psibase.localhost",
+            "example.com",
+            "base.localhost",
+            "",
+            ".",
+        ] {
+            assert_eq!(
+                o.rp_id(Some(other)).unwrap_err().name,
+                "SecurityError",
+                "{other}"
+            );
         }
         // Passkeys of one relying party are not another's.
         let a = authenticator(true, None);
@@ -770,21 +988,38 @@ mod tests {
             host: "tokens.psibase.localhost".to_string(),
             network: "psibase.localhost".to_string(),
         };
-        assert_eq!(a.handle(&tokens, "get", &request(&[], Value::Null)).unwrap_err(), not_allowed());
+        assert_eq!(
+            a.handle(&tokens, "get", &request(&[], Value::Null))
+                .unwrap_err(),
+            not_allowed()
+        );
     }
 
     #[test]
     fn a_passkey_the_site_disowns_is_forgotten_and_one_it_renames_is_renamed() {
         let a = authenticator(true, None);
-        let made = a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        let made = a
+            .handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         let rp = "supervisor.psibase.localhost";
         a.handle(&origin(), "relabel", &json!({ "rpId": rp, "userId": b64(b"alice@00"), "name": "alice", "displayName": "Alice" }))
             .unwrap();
         assert_eq!(a.store.load(rp).unwrap()[0].user_name, "alice");
-        a.handle(&origin(), "forget", &json!({ "rpId": rp, "credentialId": made["id"] })).unwrap();
+        a.handle(
+            &origin(),
+            "forget",
+            &json!({ "rpId": rp, "credentialId": made["id"] }),
+        )
+        .unwrap();
         assert!(a.store.load(rp).unwrap().is_empty());
         assert_eq!(
-            a.handle(&origin(), "forget", &json!({ "rpId": "example.com", "credentialId": made["id"] })).unwrap_err().name,
+            a.handle(
+                &origin(),
+                "forget",
+                &json!({ "rpId": "example.com", "credentialId": made["id"] })
+            )
+            .unwrap_err()
+            .name,
             "SecurityError"
         );
     }
@@ -792,7 +1027,8 @@ mod tests {
     #[test]
     fn a_stored_passkey_reads_back() {
         let a = authenticator(true, None);
-        a.handle(&origin(), "create", &creation("alice@00")).unwrap();
+        a.handle(&origin(), "create", &creation("alice@00"))
+            .unwrap();
         let all = a.store.load("supervisor.psibase.localhost").unwrap();
         let text = serde_json::to_vec(&all).unwrap();
         assert!(serde_json::from_slice::<Vec<Credential>>(&text).unwrap() == all);
@@ -807,12 +1043,22 @@ mod tests {
         let rp = format!("test-{}.psibrowser.invalid", std::process::id());
         let keychain = macos::Keychain;
         assert!(keychain.load(&rp).unwrap().is_empty());
-        let a = Authenticator { store: Box::new(macos::Keychain), asker: Box::new(Says(true, None)) };
-        let o = Origin { origin: format!("http://{rp}:1"), host: rp.clone(), network: rp.clone() };
+        let a = Authenticator {
+            store: Box::new(macos::Keychain),
+            asker: Box::new(Says(true, None)),
+        };
+        let o = Origin {
+            origin: format!("http://{rp}:1"),
+            host: rp.clone(),
+            network: rp.clone(),
+        };
         let made = a.handle(&o, "create", &creation("alice@00")).unwrap();
         let used = a.handle(&o, "get", &request(&[], Value::Null)).unwrap();
         assert_eq!(made["id"], used["id"]);
-        assert_eq!(made["extensions"]["prf"]["results"]["first"], used["extensions"]["prf"]["results"]["first"]);
+        assert_eq!(
+            made["extensions"]["prf"]["results"]["first"],
+            used["extensions"]["prf"]["results"]["first"]
+        );
         assert_eq!(keychain.load(&rp).unwrap().len(), 1);
         macos::forget_relying_party(&rp).unwrap();
         assert!(keychain.load(&rp).unwrap().is_empty());

@@ -38,7 +38,9 @@ mod service {
         /// read from the site's rows.
         fn avatar(&self, account: AccountNumber) -> String {
             let path = format!("/avatar/{account}");
-            match psibase::services::sites::Wrapper::call().getProps(profiles::SERVICE, path.clone().into()) {
+            match psibase::services::sites::Wrapper::call()
+                .getProps(profiles::SERVICE, path.clone().into())
+            {
                 Some(_) => path,
                 None => String::new(),
             }

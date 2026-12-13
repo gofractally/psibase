@@ -125,12 +125,9 @@ You need:
    against the psibase source, not against released packages
    ([why](#what-a-project-outside-the-repository-needs)). The build of
    psibase also gives you the tools used below: the node, `psibase`,
-   `cargo-psibase`, `psitest`. Build psibase as its own README says. Then
-   build the node that step 1 starts, in the build tree:
-
-   ```sh
-   ctest -R 'rust-node-build-node$'
-   ```
+   `cargo-psibase`, `psitest`. Build psibase as its own README says: with
+   the default tester (`-DPSIBASE_TESTER=rust`) `ninja` also builds the
+   node that step 1 starts, and no other step is needed.
 
    Tell the app where they are. Inside the psibase repository
    `PSIBASE_SRC` is found by itself:

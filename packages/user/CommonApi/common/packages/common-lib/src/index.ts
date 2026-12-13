@@ -1,5 +1,7 @@
 export * from "./key-conversions";
 export * from "./rpc";
+// A refusal (a refused push, a query whose run failed): who refused, which action, the bytes, the words.
+export * from "./refusal";
 // A transaction's header: the head block's time and the two modes of replay protection.
 export * from "./tapos";
 export * from "./verifier";

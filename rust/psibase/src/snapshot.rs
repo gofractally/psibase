@@ -130,7 +130,14 @@ mod tests {
         assert_eq!(psio::from_pssz::<StateChecksum>(&old).unwrap(), none);
         // A row in one database: all three roots, the empty ones too
         let some = StateChecksum::with_events([1; 32], [2; 32], [empty, [7; 32], empty], [0, 5, 0]);
-        assert_eq!(some.eventsRoots, Some(EventsRoots { events1: empty, events2: [7; 32], events3: empty }));
+        assert_eq!(
+            some.eventsRoots,
+            Some(EventsRoots {
+                events1: empty,
+                events2: [7; 32],
+                events3: empty
+            })
+        );
         assert!(some.is_canonical());
         // 162 bytes: the size of the fixed part (65: the two roots and an
         // offset of one byte), the two roots, the offset (65, from the
@@ -145,11 +152,18 @@ mod tests {
         assert_eq!(packed.len(), 162);
         assert_eq!(psio::to_pssz(&some), packed);
         assert_eq!(psio::from_pssz::<StateChecksum>(&packed).unwrap(), some);
-        assert_ne!(StateSignatureInfo::new(&some).data, StateSignatureInfo::new(&none).data);
+        assert_ne!(
+            StateSignatureInfo::new(&some).data,
+            StateSignatureInfo::new(&none).data
+        );
         // Three empty roots written out: the same state said another
         // way, and not a checksum anyone takes
         let twice = StateChecksum {
-            eventsRoots: Some(EventsRoots { events1: empty, events2: empty, events3: empty }),
+            eventsRoots: Some(EventsRoots {
+                events1: empty,
+                events2: empty,
+                events3: empty,
+            }),
             headDelta: None,
             ..none.clone()
         };
@@ -163,7 +177,10 @@ mod tests {
     fn the_head_delta_is_signed() {
         use crate::{KvMerkle, StateDeltaRef};
         let empty = KvMerkle::new().root();
-        let named = StateDeltaRef { id: [3; 32], size: 0x0102_0304 };
+        let named = StateDeltaRef {
+            id: [3; 32],
+            size: 0x0102_0304,
+        };
         let without = StateChecksum::without_events([1; 32], [2; 32]);
         let with = without.clone().with_head_delta(Some(named));
         assert!(with.is_canonical());
@@ -201,7 +218,10 @@ mod tests {
         let mut other = named;
         other.size += 1;
         assert_ne!(signed(&with), signed(&without));
-        assert_ne!(signed(&with), signed(&without.clone().with_head_delta(Some(other))));
+        assert_ne!(
+            signed(&with),
+            signed(&without.clone().with_head_delta(Some(other)))
+        );
         other = named;
         other.id[31] ^= 1;
         assert_ne!(signed(&with), signed(&without.with_head_delta(Some(other))));

@@ -31,7 +31,9 @@ const HINT: &str = "p ask for a standing permission   b read the balances   y bu
 fn redraw() {
     SHOP.with(|s| {
         let mut s = s.borrow_mut();
-        let Some(mut screen) = s.screen.take() else { return };
+        let Some(mut screen) = s.screen.take() else {
+            return;
+        };
         let mut lines = vec![Line::from("The shop"), Line::from("")];
         lines.extend(s.lines.iter().map(|line| Line::from(format!("  {line}"))));
         screen.draw(|frame| frame.render_widget(Paragraph::new(lines), frame.area()));
@@ -127,13 +129,15 @@ impl ViewHandler for View {
             }
             "b" => {
                 say("asking the wallet for the balances…".to_string());
-                say(match plugin().call_raw("shop_balances", psio::to_pssz(&())).await {
-                    Ok(bytes) => match psio::from_pssz::<Vec<String>>(&bytes) {
-                        Ok(lines) => format!("BALANCES: {}", lines.join(", ")),
-                        Err(error) => format!("balances: {error}"),
+                say(
+                    match plugin().call_raw("shop_balances", psio::to_pssz(&())).await {
+                        Ok(bytes) => match psio::from_pssz::<Vec<String>>(&bytes) {
+                            Ok(lines) => format!("BALANCES: {}", lines.join(", ")),
+                            Err(error) => format!("balances: {error}"),
+                        },
+                        Err(error) => format!("BALANCES: {}", failed(&error)),
                     },
-                    Err(error) => format!("BALANCES: {}", failed(&error)),
-                });
+                );
             }
             _ => {}
         }

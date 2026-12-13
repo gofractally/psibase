@@ -70,14 +70,15 @@ RemovedRows::Timed RemovedRows::timed(std::uint8_t table, std::uint8_t how, std:
    auto above = prefix;
    above.insert(above.end(), 5, static_cast<char>(0xff));
 
-   auto once = [&]
+   // One search, the row's value read with its key as the old calls did
+   auto once = [&]() -> std::optional<KvRowView>
    {
       if (how == greaterEqual)
-         return raw::kvGreaterEqual(db, prefix.data(), prefix.size(), prefix.size());
+         return kvGreaterEqualRow(db, prefix, prefix.size());
       else if (how == max)
-         return raw::kvMax(db, prefix.data(), prefix.size());
+         return kvMaxRow(db, prefix);
       else
-         return raw::kvLessThan(db, above.data(), above.size(), prefix.size());
+         return kvLessThanRow(db, above, prefix.size());
    };
    const auto start = std::chrono::steady_clock::now();
    for (std::uint32_t i = 0; i != times; ++i)
@@ -86,11 +87,10 @@ RemovedRows::Timed RemovedRows::timed(std::uint8_t table, std::uint8_t how, std:
 
    Timed result{.ns = static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count())};
-   // Once more for what it finds: reading the clock clears the result of
-   // the call before it
-   if (once() != ~std::uint32_t{0})
+   // Once more for what it finds: the timed calls keep nothing
+   if (auto found = once())
    {
-      const auto key = getKey();
+      const auto key = found->key;
       check(key.size() >= 5, "a found key is a row's");
       const auto* row = reinterpret_cast<const unsigned char*>(key.data() + key.size() - 4);
       result.found    = std::uint32_t{row[0]} << 24 | std::uint32_t{row[1]} << 16 |
@@ -112,11 +112,10 @@ RemovedRows::Timed RemovedRows::take(std::uint8_t  table,
    const auto start = clock();
    for (std::uint32_t i = 0; i != times; ++i)
    {
-      const auto size = how == greaterEqual
-                            ? raw::kvGreaterEqual(db, prefix.data(), prefix.size(), prefix.size())
-                            : raw::kvMax(db, prefix.data(), prefix.size());
-      check(size != ~std::uint32_t{0}, "there is a row to take");
-      const auto key = getKey();
+      const auto found = how == greaterEqual ? kvGreaterEqualRow(db, prefix, prefix.size())
+                                             : kvMaxRow(db, prefix);
+      check(found.has_value(), "there is a row to take");
+      const std::vector<char> key(found->key.begin(), found->key.end());
       check(key.size() >= 5, "a found key is a row's");
       kvRemoveRaw(db, key);
       const auto* row = reinterpret_cast<const unsigned char*>(key.data() + key.size() - 4);

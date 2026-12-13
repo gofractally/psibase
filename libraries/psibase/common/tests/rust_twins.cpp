@@ -301,7 +301,12 @@ namespace
          status.chainId[0] = 0xc1;
          status.current    = withDelta;
          status.head       = BlockInfo{plain};
-         f.add<StatusRow>("StatusRow", {StatusRow{}, status});
+         // The chain's debug status: absent, set, and present but not set
+         StatusRow debugStatus = status;
+         debugStatus.debug     = true;
+         StatusRow notDebug    = status;
+         notDebug.debug        = false;
+         f.add<StatusRow>("StatusRow", {StatusRow{}, status, debugStatus, notDebug});
          // The block: no transactions; two, with and without the proofs
          // section (doc/consensus/block-sections.md, section 1)
          Block empty{};
@@ -451,7 +456,9 @@ namespace
       f.add<Action>("Action", {Action{}, action});
       f.add<GenesisService>("GenesisService", {GenesisService{}, genesisService});
       f.add<GenesisActionData>("GenesisActionData",
-                               {GenesisActionData{}, GenesisActionData{"boot", {genesisService}}});
+                               {GenesisActionData{}, GenesisActionData{"boot", {genesisService}},
+                                GenesisActionData{"boot", {genesisService}, true},
+                                GenesisActionData{"", {}, false}});
       f.add<Claim>("Claim", {Claim{}, claim});
       // A producer whose finality key is another than its block key, and a
       // consensus that proves finality by one aggregated signature
@@ -704,8 +711,8 @@ namespace
       // and the Rust view mirrors it); the second is implemented in Rust and
       // mirrored by a C++ header (the Rust view is checked against the
       // header, which was renamed to the Rust service's names). Not here:
-      // brotli-svc, chainmail and subgroups, whose C++ headers are not on
-      // this target's include path.
+      // brotli-svc and subgroups, whose C++ headers are not on this target's
+      // include path.
       f.interfaceNames<SystemService::Accounts>("accounts");
       f.interfaceNames<SystemService::AuthAny>("auth-any");
       f.interfaceNames<SystemService::AuthDelegate>("auth-delg");

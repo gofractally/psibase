@@ -34,40 +34,47 @@ const fn env(name: &'static str, params: &'static [u8], results: &'static [u8]) 
 /// `PSIBASE_NATIVE_HOST_FUNCTIONS`: what a service on chain may import. A
 /// consensus rule: a change here changes which code every node accepts.
 pub const HOST_FUNCTIONS: &[HostFunction] = &[
-    env("getResult", &[I32, I32, I32], &[I32]),
-    env("getKey", &[I32, I32], &[I32]),
+    env("getResult", &[I32, I32, I32], &[I64]),
     env("writeConsole", &[I32, I32], &[]),
     env("abortMessage", &[I32, I32], &[]),
     env("clockTimeGet", &[I32, I32], &[I32]),
     env("getRandom", &[I32, I32], &[]),
     env("setMaxCpuTime", &[I64], &[]),
-    env("getCurrentAction", &[], &[I32]),
-    env("call", &[I32, I32, I64], &[I32]),
+    env("call", &[I64, I64, I64, I32, I32, I64, I32, I32], &[I64]),
     env("setRetval", &[I32, I32], &[]),
     env("kvOpen", &[I32, I32, I32, I32], &[I32]),
     env("kvOpenAt", &[I32, I32, I32, I32], &[I32]),
     env("kvClose", &[I32], &[]),
     env("exportHandles", &[I32, I32], &[]),
-    env("importHandles", &[], &[I32]),
-    env("kvPut", &[I32, I32, I32, I32, I32], &[]),
+    env("importHandles", &[I32, I32], &[I64]),
+    env("kvPut", &[I32, I32, I32, I32, I32, I32], &[I64]),
     env("kvRemove", &[I32, I32, I32], &[]),
-    env("kvGet", &[I32, I32, I32], &[I32]),
-    env("kvGreaterEqual", &[I32, I32, I32, I32], &[I32]),
-    env("kvLessThan", &[I32, I32, I32, I32], &[I32]),
-    env("kvMax", &[I32, I32, I32], &[I32]),
-    env("kvGetStorageUsage", &[], &[I32]),
+    env(
+        "kvRemoveRange",
+        &[I32, I32, I32, I32, I32, I32, I32],
+        &[I64],
+    ),
+    env("kvGet", &[I32, I32, I32, I32, I32, I32], &[I64]),
+    env(
+        "kvScan",
+        &[I32, I32, I32, I32, I32, I32, I32, I32, I32, I32],
+        &[I64],
+    ),
+    env("kvGetStorageUsage", &[I32, I32], &[I64]),
     env("checkoutSubjective", &[], &[]),
     env("commitSubjective", &[], &[I32]),
     env("abortSubjective", &[], &[]),
     env("socketOpen", &[I32, I32], &[I32]),
     env("socketSend", &[I32, I32, I32, I32], &[I32]),
     env("socketSetFlags", &[I32, I32, I32], &[I32]),
-    env("readFile", &[I32, I32], &[I32]),
+    env("readFile", &[I32, I32, I32, I32], &[I64]),
     env("emitEvent", &[I32, I32, I32], &[]),
-    // Every service, in every kind of run.
     env("sha256", &[I32, I32, I32], &[]),
-    // Index threads (`psinode-native/INDEX-THREADS.md`).
-    env("indexEvent", &[I64, I32, I64, I32, I32, I32, I32, I32], &[I32]),
+    env(
+        "indexEvent",
+        &[I64, I32, I64, I32, I32, I32, I32, I32],
+        &[I32],
+    ),
     env("indexSetRoot", &[I32, I32], &[]),
     env("indexGasStated", &[], &[I64]),
 ];
@@ -78,25 +85,36 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("fileAppend", &[I32, I32, I32, I32], &[I32]),
     env("fileCommit", &[I32, I32, I32, I32], &[I32]),
     env("fileRemove", &[I32, I32, I32], &[I32]),
-    env("fileSize", &[I32, I32, I32], &[I32]),
-    env("fileRead", &[I32, I32, I64, I32], &[I32]),
+    env("fileSize", &[I32, I32, I32], &[I64]),
+    env("fileRead", &[I32, I32, I64, I32, I32], &[I64]),
     env("socketSubscribe", &[I32, I32, I32], &[I32]),
     env("eventsRegion", &[I32, I32], &[I32]),
     env("eventsWait", &[I32, I32, I32], &[I32]),
 ];
 
+/// The one function of [`HOST_FUNCTIONS`] that a service on a chain may
+/// import only when the chain's debug status is set (a node-local service
+/// always may): `doc/consensus/host-api.md`, section 6.
+pub const DEBUG_HOST_FUNCTION: &str = "writeConsole";
+
 /// The functions the node calls a service through, as the module exports
 /// them: each is the index, in the function index space (imported functions
 /// count), of the export of that name.
 ///
-/// `start` `(i64) -> ()` and `called` `(i64, i64) -> ()` are required;
-/// `serve` and `processTransaction`, both `() -> ()`, are optional.
+/// `called` `(i64, i64, i64, i32, i32) -> ()` is required. Optional:
+/// `start` `(i64) -> ()` (a module without it is initialised);
+/// `psibase_alloc` `(i32) -> i32`, needed to take arguments or an answer
+/// in the alloc form; `serve`, `processTransaction`, `recv` and `close`,
+/// each `(i32, i32) -> ()` (`doc/consensus/host-api.json`, `exports`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EntryPoints {
     pub start: Option<u32>,
     pub called: Option<u32>,
     pub serve: Option<u32>,
     pub process_transaction: Option<u32>,
+    pub recv: Option<u32>,
+    pub close: Option<u32>,
+    pub alloc: Option<u32>,
 }
 
 /// Names are bytes that the parser found to be UTF-8.
@@ -105,7 +123,11 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// `checkImports(module, allowLocal)`
-pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<(), String> {
+pub(crate) fn check_imports(
+    module: &Module<'_>,
+    allow_local: bool,
+    allow_debug: bool,
+) -> Result<(), String> {
     for import in &module.imports {
         let name = format!("{}.{}", text(import.module), text(import.field));
         if import.kind != ExternalKind::Function {
@@ -124,6 +146,11 @@ pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<()
                 "native WASM imports {name}, which is not a host function"
             ));
         };
+        if !allow_debug && found.name == DEBUG_HOST_FUNCTION {
+            return Err(format!(
+                "native WASM imports {name}, which only a service of a debug chain may"
+            ));
+        }
         // `module.types.at(import.type.func_t)`: the parser checked the index.
         let Some(ty) = module.types.get(import.func_type as usize) else {
             return Err("vector".into());
@@ -140,6 +167,7 @@ pub(crate) fn check_imports(module: &Module<'_>, allow_local: bool) -> Result<()
 struct EntryPoint {
     name: &'static str,
     params: &'static [u8],
+    results: &'static [u8],
     set: fn(&mut EntryPoints, u32),
     get: fn(&EntryPoints) -> Option<u32>,
     signature: &'static str,
@@ -149,35 +177,66 @@ struct EntryPoint {
 
 const KNOWN: &[EntryPoint] = &[
     EntryPoint {
+        name: "called",
+        params: &[I64, I64, I64, I32, I32],
+        results: &[],
+        set: |e, i| e.called = Some(i),
+        get: |e| e.called,
+        signature: "(i64, i64, i64, i32, i32) -> ()",
+        required: true,
+    },
+    EntryPoint {
+        name: "psibase_alloc",
+        params: &[I32],
+        results: &[I32],
+        set: |e, i| e.alloc = Some(i),
+        get: |e| e.alloc,
+        signature: "(i32) -> i32",
+        required: false,
+    },
+    EntryPoint {
         name: "start",
         params: &[I64],
+        results: &[],
         set: |e, i| e.start = Some(i),
         get: |e| e.start,
         signature: "(i64) -> ()",
-        required: true,
-    },
-    EntryPoint {
-        name: "called",
-        params: &[I64, I64],
-        set: |e, i| e.called = Some(i),
-        get: |e| e.called,
-        signature: "(i64, i64) -> ()",
-        required: true,
+        required: false,
     },
     EntryPoint {
         name: "serve",
-        params: &[],
+        params: &[I32, I32],
+        results: &[],
         set: |e, i| e.serve = Some(i),
         get: |e| e.serve,
-        signature: "() -> ()",
+        signature: "(i32, i32) -> ()",
         required: false,
     },
     EntryPoint {
         name: "processTransaction",
-        params: &[],
+        params: &[I32, I32],
+        results: &[],
         set: |e, i| e.process_transaction = Some(i),
         get: |e| e.process_transaction,
-        signature: "() -> ()",
+        signature: "(i32, i32) -> ()",
+        required: false,
+    },
+    EntryPoint {
+        name: "recv",
+        params: &[I32, I32],
+        results: &[],
+        set: |e, i| e.recv = Some(i),
+        get: |e| e.recv,
+        signature: "(i32, i32) -> ()",
+        required: false,
+    },
+    EntryPoint {
+        name: "close",
+        params: &[I32, I32],
+        results: &[],
+        set: |e, i| e.close = Some(i),
+        get: |e| e.close,
+        signature: "(i32, i32) -> ()",
         required: false,
     },
 ];
@@ -202,7 +261,7 @@ pub(crate) fn entry_points(module: &Module<'_>) -> Result<EntryPoints, String> {
             // `module.get_function_type(exported.index)`: the parser checked
             // the index.
             let ty = module.function_type(exported.index).map_err(|_| refuse())?;
-            if entry.params != ty.params.as_slice() || !ty.results.is_empty() {
+            if entry.params != ty.params.as_slice() || entry.results != ty.results.as_slice() {
                 return Err(refuse());
             }
             (entry.set)(&mut result, exported.index);

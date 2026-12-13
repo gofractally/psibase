@@ -15,8 +15,8 @@
 #![allow(non_snake_case)]
 
 use psibase::{
-    block_id, sha256, AccountNumber, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode, BlockInfo, BlockTime,
-    CftConsensus, Claim, Consensus, ConsensusData, Producer, StateDeltaRef,
+    block_id, sha256, AccountNumber, BlockHeader, BlockHeaderAuthAccount, BlockHeaderCode,
+    BlockInfo, BlockTime, CftConsensus, Claim, Consensus, ConsensusData, Producer, StateDeltaRef,
 };
 use serde_json::{json, Value};
 
@@ -154,10 +154,15 @@ fn with_places(packed: &[u8], extra: &[&[u8]]) -> Vec<u8> {
 fn refused_forms() -> Vec<(&'static str, &'static str, Vec<u8>, Vec<u8>)> {
     let three = psio::to_pssz(&header_of("previousDelta", false, false, true));
     let mut with_set = header_of("previousDelta", false, false, true);
-    with_set.deltaSet = Some(psibase::DeltaSetRef { through: 255, id: sha256(b"psibase header v2 vector delta set") });
+    with_set.deltaSet = Some(psibase::DeltaSetRef {
+        through: 255,
+        id: sha256(b"psibase header v2 vector delta set"),
+    });
     let four = psio::to_pssz(&with_set);
     let none = psio::to_pssz(&header_of("neither", false, false, false));
-    let form = |name, what, base: &Vec<u8>, extra: &[&[u8]]| (name, what, base.clone(), with_places(base, extra));
+    let form = |name, what, base: &Vec<u8>, extra: &[&[u8]]| {
+        (name, what, base.clone(), with_places(base, extra))
+    };
     vec![
         form("fivePlacesFourthAndFifthEmpty",
              "the header `previousDelta` with five places: the fourth (deltaSet) and the fifth (a member no node knows) hold nothing",
@@ -257,7 +262,11 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
         std::fs::write(path(), text).unwrap();
     }
     let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
-    assert_eq!(file, made(), "run with PSIBASE_WRITE_BLOCK_HEADER_V2_VECTORS=1");
+    assert_eq!(
+        file,
+        made(),
+        "run with PSIBASE_WRITE_BLOCK_HEADER_V2_VECTORS=1"
+    );
 
     let cases = file["cases"].as_array().unwrap();
     assert_eq!(cases.len(), CASES.len());
@@ -278,9 +287,21 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
         let header: BlockHeader = psio::from_pssz(&header_bytes).unwrap();
         assert_eq!(psio::to_pssz(&header), header_bytes, "{name}");
         assert_eq!(header.blockNum, block_num, "{name}");
-        assert_eq!(header.newConsensus.is_some(), case["hasNewConsensus"].as_bool().unwrap(), "{name}");
-        assert_eq!(header.authCode.is_some(), case["hasAuthCode"].as_bool().unwrap(), "{name}");
-        assert_eq!(header.previousDelta.is_some(), case["hasPreviousDelta"].as_bool().unwrap(), "{name}");
+        assert_eq!(
+            header.newConsensus.is_some(),
+            case["hasNewConsensus"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            header.authCode.is_some(),
+            case["hasAuthCode"].as_bool().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            header.previousDelta.is_some(),
+            case["hasPreviousDelta"].as_bool().unwrap(),
+            "{name}"
+        );
 
         // What is hashed is the header without authCode and nothing else
         // changed: previousDelta stays.
@@ -298,18 +319,34 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
 
         // The node's functions.
         assert_eq!(block_id(&header).to_vec(), id, "{name}");
-        assert_eq!(BlockInfo::new(header.clone()).blockId.to_vec(), id, "{name}");
+        assert_eq!(
+            BlockInfo::new(header.clone()).blockId.to_vec(),
+            id,
+            "{name}"
+        );
         assert_eq!(block_id(&without_code).to_vec(), id, "{name}");
     }
 
     let by_name = |name: &str| cases.iter().find(|c| c["name"] == name).unwrap();
     // authCode is not in the id; previousDelta and newConsensus are.
     assert_eq!(by_name("both")["id"], by_name("previousDelta")["id"]);
-    assert_eq!(by_name("both")["hashed"], by_name("previousDelta")["header"]);
-    assert_eq!(by_name("all")["id"], by_name("newConsensusAndPreviousDelta")["id"]);
+    assert_eq!(
+        by_name("both")["hashed"],
+        by_name("previousDelta")["header"]
+    );
+    assert_eq!(
+        by_name("all")["id"],
+        by_name("newConsensusAndPreviousDelta")["id"]
+    );
     assert_ne!(by_name("authCode")["id"], by_name("both")["id"]);
-    assert_ne!(by_name("previousDelta")["id"], by_name("newConsensusAndPreviousDelta")["id"]);
-    assert_ne!(by_name("newConsensus")["id"], by_name("newConsensusAndPreviousDelta")["id"]);
+    assert_ne!(
+        by_name("previousDelta")["id"],
+        by_name("newConsensusAndPreviousDelta")["id"]
+    );
+    assert_ne!(
+        by_name("newConsensus")["id"],
+        by_name("newConsensusAndPreviousDelta")["id"]
+    );
 
     // A header with neither trailing optional has the bytes of a header
     // from before previousDelta existed: nothing of the members is there.
@@ -321,7 +358,10 @@ fn headers_and_their_ids_are_as_the_vectors_say() {
     assert_eq!(fixed, 156);
     // trxHash is where trxMerkleRoot was: 32 bytes from byte 96 of the
     // fixed part.
-    assert_eq!(neither[4 + 92..4 + 124], unhex(by_name("neither")["members"]["trxHash"].as_str().unwrap())[..]);
+    assert_eq!(
+        neither[4 + 92..4 + 124],
+        unhex(by_name("neither")["members"]["trxHash"].as_str().unwrap())[..]
+    );
     // previousDelta present: three offsets more in the fixed part, and the
     // 40 bytes of the reference (id, then size least significant first)
     // are the header's last.
@@ -353,10 +393,19 @@ fn bytes_that_are_not_exactly_a_packed_header_are_refused() {
         let header: BlockHeader = psibase::exact_pssz(&of).unwrap();
         assert!(psibase::header_without_auth_code(&of).is_ok(), "{name}");
         // The form is not: no bytes to hash, no id, no header.
-        let why = form["why"].as_str().unwrap_or_else(|| panic!("{name}: the file says no refusal"));
-        assert_eq!(psibase::header_without_auth_code(&bytes).err().map(|e| e.0), Some(why), "{name}");
+        let why = form["why"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: the file says no refusal"));
+        assert_eq!(
+            psibase::header_without_auth_code(&bytes).err().map(|e| e.0),
+            Some(why),
+            "{name}"
+        );
         assert!(psibase::packed_header_block_id(&bytes).is_err(), "{name}");
-        assert!(psibase::exact_pssz::<BlockHeader>(&bytes).is_err(), "{name}");
+        assert!(
+            psibase::exact_pssz::<BlockHeader>(&bytes).is_err(),
+            "{name}"
+        );
         // What makes it dangerous: a reader that skips reads the same
         // header from other bytes, whose hash is another.
         if form["aReaderThatSkipsReadsIt"].as_bool().unwrap() {
@@ -387,18 +436,27 @@ fn the_cost_of_exactness_on_a_block_of_a_thousand_transactions() {
             method: MethodNumber::from("credit"),
             rawData: vec![7; 48],
         }],
-        claims: vec![psibase::Claim { service: account("verify-sig"), rawData: vec![3; 91] }],
+        claims: vec![psibase::Claim {
+            service: account("verify-sig"),
+            rawData: vec![3; 91],
+        }],
     };
     let mut block = Block {
         header: header_of("previousDelta", false, false, true),
-        transactions: (0..1000).map(|_| psio::pssz::Nested::new(&transaction).unwrap()).collect(),
+        transactions: (0..1000)
+            .map(|_| psio::pssz::Nested::new(&transaction).unwrap())
+            .collect(),
         subjectiveData: vec![Vec::new(); 1000],
         proofs: Some(vec![vec![vec![5u8; 64]]; 1000]),
         ..Default::default()
     };
     block.proofHash = psibase::proof_hash(block.proofs.as_ref().unwrap());
     block.header.trxHash = psibase::trx_hash(&block).unwrap();
-    let packed = psio::to_pssz(&SignedBlock { block, signature: vec![1; 64], auxConsensusData: None });
+    let packed = psio::to_pssz(&SignedBlock {
+        block,
+        signature: vec![1; 64],
+        auxConsensusData: None,
+    });
     let rounds = 200;
     let time = |f: &dyn Fn()| {
         let start = std::time::Instant::now();
@@ -407,8 +465,16 @@ fn the_cost_of_exactness_on_a_block_of_a_thousand_transactions() {
         }
         start.elapsed().as_secs_f64() / rounds as f64 * 1e6
     };
-    let read = time(&|| drop(std::hint::black_box(psio::from_pssz::<SignedBlock>(&packed).unwrap())));
-    let exact = time(&|| drop(std::hint::black_box(psibase::exact_pssz::<SignedBlock>(&packed).unwrap())));
+    let read = time(&|| {
+        drop(std::hint::black_box(
+            psio::from_pssz::<SignedBlock>(&packed).unwrap(),
+        ))
+    });
+    let exact = time(&|| {
+        drop(std::hint::black_box(
+            psibase::exact_pssz::<SignedBlock>(&packed).unwrap(),
+        ))
+    });
     let hash = time(&|| drop(std::hint::black_box(sha256(&packed))));
     println!(
         "a block of 1,000 transactions, {} bytes: read {read:.0} us, read and held to its packing {exact:.0} us (+{:.0} us); sha256 of its bytes for scale {hash:.0} us",
@@ -444,7 +510,11 @@ fn with_a_place(packed: &[u8], offsets: &[usize], tail: &[u8]) -> Vec<u8> {
 fn a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused() {
     use psibase::{Block, SignedBlock};
     use psinode_net::{BlockMessage, Message, PrepareMessage};
-    let tails: [(&str, &[u8]); 3] = [("a number", &[7, 0, 0, 0]), ("bytes", &[1, 1, 2, 3, 4]), ("nothing", &[])];
+    let tails: [(&str, &[u8]); 3] = [
+        ("a number", &[7, 0, 0, 0]),
+        ("bytes", &[1, 1, 2, 3, 4]),
+        ("nothing", &[]),
+    ];
     let header = header_of("previousDelta", false, false, true);
     // (every member the node knows is there, so that the place added is
     // one it does not know)
@@ -460,13 +530,20 @@ fn a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused() 
         }]),
         ..Default::default()
     };
-    let signed = SignedBlock { block: block.clone(), signature: vec![1, 2, 3], auxConsensusData: Some(vec![9]) };
+    let signed = SignedBlock {
+        block: block.clone(),
+        signature: vec![1, 2, 3],
+        auxConsensusData: Some(vec![9]),
+    };
     let packed_block = psio::to_pssz(&block);
     let packed_signed = psio::to_pssz(&signed);
     // the offsets of a Block: header, transactions, subjectiveData, then
     // proofHash (32 bytes), then the places there are
     let fixed = |packed: &[u8]| u32::from_le_bytes(packed[..4].try_into().unwrap()) as usize;
-    let block_offsets: Vec<usize> = [0, 4, 8].into_iter().chain((44..fixed(&packed_block)).step_by(4)).collect();
+    let block_offsets: Vec<usize> = [0, 4, 8]
+        .into_iter()
+        .chain((44..fixed(&packed_block)).step_by(4))
+        .collect();
     // of a SignedBlock: block, signature, auxConsensusData
     let signed_offsets: Vec<usize> = (0..fixed(&packed_signed)).step_by(4).collect();
     let frame = |type_: u8, body: &[u8]| {
@@ -475,48 +552,89 @@ fn a_block_a_signed_block_and_a_message_with_a_place_nobody_knows_are_refused() 
         out
     };
     let refused_frame = |f: &[u8], what: &str| {
-        assert!(matches!(psinode_net::decode_frame(f), Err(psinode_net::DecodeError::Malformed { .. })), "{what}");
+        assert!(
+            matches!(
+                psinode_net::decode_frame(f),
+                Err(psinode_net::DecodeError::Malformed { .. })
+            ),
+            "{what}"
+        );
     };
-    let block_message = Message::Block(BlockMessage { block: psio::pssz::Nested::new(&signed).unwrap() }).encode();
+    let block_message = Message::Block(BlockMessage {
+        block: psio::pssz::Nested::new(&signed).unwrap(),
+    })
+    .encode();
     assert_eq!(block_message[0], 34);
     let prepare = PrepareMessage {
         block_id: sha256(b"a block"),
         producer: account("prod"),
-        signer: psibase::Claim { service: account("verify-sig"), rawData: vec![0xa1, 0xa2] },
+        signer: psibase::Claim {
+            service: account("verify-sig"),
+            rawData: vec![0xa1, 0xa2],
+        },
     };
     let prepare_body = psio::to_pssz(&prepare);
     let mut count = 0;
     for (name, tail) in tails {
         // a Block
         let bytes = with_a_place(&packed_block, &block_offsets, tail);
-        assert_eq!(psio::from_pssz::<Block>(&bytes).unwrap(), block, "a block, {name}");
-        assert!(psibase::exact_pssz::<Block>(&bytes).is_err(), "a block, {name}");
+        assert_eq!(
+            psio::from_pssz::<Block>(&bytes).unwrap(),
+            block,
+            "a block, {name}"
+        );
+        assert!(
+            psibase::exact_pssz::<Block>(&bytes).is_err(),
+            "a block, {name}"
+        );
         // a SignedBlock, and one whose Block has the place
         let outer = with_a_place(&packed_signed, &signed_offsets, tail);
-        let inner = psio::to_pssz(&SignedBlock { block: block.clone(), ..signed.clone() });
+        let inner = psio::to_pssz(&SignedBlock {
+            block: block.clone(),
+            ..signed.clone()
+        });
         assert_eq!(inner, packed_signed);
         for (what, bytes) in [("a signed block", &outer)] {
-            assert_eq!(psio::from_pssz::<SignedBlock>(bytes).unwrap(), signed, "{what}, {name}");
-            assert!(psibase::exact_pssz::<SignedBlock>(bytes).is_err(), "{what}, {name}");
+            assert_eq!(
+                psio::from_pssz::<SignedBlock>(bytes).unwrap(),
+                signed,
+                "{what}, {name}"
+            );
+            assert!(
+                psibase::exact_pssz::<SignedBlock>(bytes).is_err(),
+                "{what}, {name}"
+            );
             // (Message 34 carries the signed block as bytes, so that its
             // id is of them: the message is read, and `ForkDb::insert`
             // holds those bytes to their packing, with this function.)
             count += 1;
         }
         // message 34 itself with the place
-        refused_frame(&frame(34, &with_a_place(&block_message[1..], &[0], tail)), &format!("message 34, {name}"));
+        refused_frame(
+            &frame(34, &with_a_place(&block_message[1..], &[0], tail)),
+            &format!("message 34, {name}"),
+        );
         // a prepare (38), which travels as bytes with a signature over
         // them: block_id 32, producer 8, then the offset of signer. The
         // frame is read; the message inside is not taken.
         let bytes = with_a_place(&prepare_body, &[40], tail);
-        assert_eq!(psio::from_pssz::<PrepareMessage>(&bytes).unwrap(), prepare, "a prepare, {name}");
+        assert_eq!(
+            psio::from_pssz::<PrepareMessage>(&bytes).unwrap(),
+            prepare,
+            "a prepare, {name}"
+        );
         let signed_message = psinode_net::SignedMessage::<PrepareMessage> {
             data: psio::pssz::Nested::unchecked(bytes),
             signature: vec![5; 64],
         };
         assert!(signed_message.unpack().is_err(), "message 38, {name}");
         // (and as it is packed it is the message)
-        assert_eq!(psinode_net::SignedMessage::new(&prepare, vec![5; 64]).unpack().unwrap(), prepare);
+        assert_eq!(
+            psinode_net::SignedMessage::new(&prepare, vec![5; 64])
+                .unpack()
+                .unwrap(),
+            prepare
+        );
         count += 3;
     }
     assert!(psinode_net::decode_frame(&block_message).is_ok());

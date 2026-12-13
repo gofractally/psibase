@@ -28,21 +28,38 @@ pub fn remaining(shares: u64, level_outgoing: u64, level_shares: u64) -> u64 {
 
 /// An order's remainder as both tokens: (base, quote). A bid offers quote
 /// and an ask offers base; the other is what it converts to at the price.
-pub fn remaining_both(bid: bool, remaining: u64, price: u64, base_lot: u64, quote_tick: u64) -> (u128, u128) {
+pub fn remaining_both(
+    bid: bool,
+    remaining: u64,
+    price: u64,
+    base_lot: u64,
+    quote_tick: u64,
+) -> (u128, u128) {
     let per_lot = price as u128 * quote_tick as u128;
     if per_lot == 0 || base_lot == 0 {
         return (0, 0);
     }
     if bid {
-        (remaining as u128 * base_lot as u128 / per_lot, remaining as u128)
+        (
+            remaining as u128 * base_lot as u128 / per_lot,
+            remaining as u128,
+        )
     } else {
-        (remaining as u128, remaining as u128 * per_lot / base_lot as u128)
+        (
+            remaining as u128,
+            remaining as u128 * per_lot / base_lot as u128,
+        )
     }
 }
 
 /// What a stop position gets of a batch that executed: (refund of its
 /// input, output). Zero where the batch has no input.
-pub fn stop_claim(shares: u64, refund_total: u64, output_total: u64, input_total: u64) -> (u64, u64) {
+pub fn stop_claim(
+    shares: u64,
+    refund_total: u64,
+    output_total: u64,
+    input_total: u64,
+) -> (u64, u64) {
     if input_total == 0 {
         return (0, 0);
     }
@@ -89,7 +106,10 @@ mod tests {
     fn a_makers_remainder_and_proceeds_round_down_and_never_exceed_the_level() {
         // Three makers of 1000 shares in all, the level half filled.
         let (outgoing, shares) = (45_007_u64, 1000_u64);
-        let parts: Vec<u64> = [100, 333, 567].iter().map(|s| remaining(*s, outgoing, shares)).collect();
+        let parts: Vec<u64> = [100, 333, 567]
+            .iter()
+            .map(|s| remaining(*s, outgoing, shares))
+            .collect();
         assert_eq!(parts, [4500, 14987, 25518]);
         assert!(parts.iter().sum::<u64>() <= outgoing);
         // 3000 came in for 1000 shares: the index is 3 * Q a share.
@@ -171,7 +191,14 @@ mod recourse_tests {
     fn the_part_does_not_depend_on_the_order_of_the_claims() {
         // Three claims of a book that owes 1,000 and holds 400, in every order.
         let claims = [500u64, 300, 200];
-        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
             let (mut actual, mut owed, mut short) = (400u64, 1_000u64, 0u64);
             let mut paid = [0u64; 3];
             for i in order {
@@ -191,7 +218,11 @@ mod recourse_tests {
             let (mut actual, mut owed, mut short) = (100u64, 1_000u64, 0u64);
             for i in order {
                 let (now, down) = part(claims[i], actual, owed, short);
-                assert!(now * 10 <= claims[i] + 10 && now <= actual, "{now} of {}", claims[i]);
+                assert!(
+                    now * 10 <= claims[i] + 10 && now <= actual,
+                    "{now} of {}",
+                    claims[i]
+                );
                 actual -= now;
                 owed -= now;
                 short += down;

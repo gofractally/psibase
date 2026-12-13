@@ -142,7 +142,7 @@ instantiate ok
 call:spin -> timeout	trap:interrupt	wasm trap: interrupt
 state console= retval= calls=0
 ### timeout | --mode service | host.wat | enter:called:1 interrupt=50 enter:called:27 enter:called:1
-admit accept functions=9 costs=c6a2747e46430e25
+admit accept functions=9 costs=ec0253369324fe65
 compile ok
 entries start=1 called=1 serve=1 processTransaction=1
 instantiate ok
@@ -150,16 +150,16 @@ enter:called:1 -> ok
 enter:called:27 -> timeout	trap:interrupt	wasm trap: interrupt
 state console=68656c6c6f retval= calls=0
 ### timeout | --mode service --pool 4 | host.wat | interrupt=40 enter:called:27
-admit accept functions=9 costs=c6a2747e46430e25
+admit accept functions=9 costs=ec0253369324fe65
 compile ok
 entries start=1 called=1 serve=1 processTransaction=1
 instantiate ok
 enter:called:27 -> timeout	trap:interrupt	wasm trap: interrupt
 state console= retval= calls=0
 ### timeout | --mode service | host.wat | interrupt=40 enter:called:11
-admit accept functions=9 costs=c6a2747e46430e25
+admit accept functions=9 costs=ec0253369324fe65
 compile ok
 entries start=1 called=1 serve=1 processTransaction=1
 instantiate ok
 enter:called:11 -> host	stack overflow
-state console= retval= calls=252
+state console= retval= calls=248

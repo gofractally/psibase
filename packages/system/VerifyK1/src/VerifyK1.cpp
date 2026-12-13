@@ -56,11 +56,15 @@ namespace
    }
 }  // namespace
 
-extern "C" void called(AccountNumber thisService, AccountNumber sender)
+extern "C" void called(AccountNumber sender,
+                       AccountNumber thisService,
+                       MethodNumber  method,
+                       const char*   args,
+                       std::uint32_t argsLen)
 {
-   auto act = getCurrentAction();
-   check(act.method == MethodNumber{"verifySys"}, "Unknown action");
-   auto data = psio::from_pssz<VerifyArgs>(act.rawData);
+   psibase::EntryArguments given{args, argsLen};
+   check(method == MethodNumber{"verifySys"}, "Unknown action");
+   auto data = psio::from_pssz<VerifyArgs>(given.bytes());
 
    Bytes key{reinterpret_cast<const unsigned char*>(data.claim.rawData.data()),
              data.claim.rawData.size()};

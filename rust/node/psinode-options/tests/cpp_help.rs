@@ -8,7 +8,9 @@ use std::path::Path;
 
 #[test]
 fn help_is_the_text_of_the_cpp_node() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("psinode-help.txt");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join("psinode-help.txt");
     let cpp = std::fs::read_to_string(path).unwrap();
     assert_eq!(options::help_text(), cpp);
     // Every option of the help, with its default where the help shows one
@@ -19,5 +21,8 @@ fn help_is_the_text_of_the_cpp_node() {
 #[test]
 fn version() {
     // The number itself is held to the C++ sources by tests/version.rs.
-    assert_eq!(options::version_text(), format!("psinode {}\n", options::VERSION));
+    assert_eq!(
+        options::version_text(),
+        format!("psinode {}\n", options::VERSION)
+    );
 }

@@ -74,7 +74,10 @@ namespace
                       .service = AccountNumber{"bar"},  // ignored
                       .method  = {},
                       .rawData = psio::to_pssz(
-                          GenesisActionData{.services = std::move(services)})}}),
+                          // A debug chain, until the packages have release
+                          // builds (services that do not import
+                          // writeConsole): host-api.md, section 6.
+                          GenesisActionData{.services = std::move(services), .debug = true})}}),
           {});
 
       check(psibase::show(false, trace) == "", "Failed to deploy genesis services");

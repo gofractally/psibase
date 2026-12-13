@@ -1,3 +1,5 @@
+import { readRefusal, refusalOfReply, refusalWords } from "@psibase/common-lib";
+
 /**
  * Reads the node's answer to a push that waits for its block
  * (`wait_for=block`; packages/system/Transact/PUSH-LEVELS.md) and throws,
@@ -5,7 +7,18 @@
  */
 export const requireInBlock = async (res: Response): Promise<void> => {
     const text = await res.text();
-    let reply: { level?: string; outcome?: string; error?: string | null } | undefined;
+    // The node refused the transaction (status 500): the service's own
+    // words, or the node's (`refusalWords`).
+    if (res.status === 500) {
+        let words: string;
+        try {
+            words = refusalWords(readRefusal(text));
+        } catch (e) {
+            words = `The node refused the transaction, and its answer could not be read: ${(e as Error).message}`;
+        }
+        throw new Error(words);
+    }
+    let reply: { level?: string; outcome?: string; error?: string | null; refusal?: unknown } | undefined;
     try {
         reply = JSON.parse(text);
     } catch {
@@ -19,6 +32,16 @@ export const requireInBlock = async (res: Response): Promise<void> => {
                 : "The node stopped waiting before the transaction was in a block. It is not known whether it was applied. Check, then try again.",
         );
     if (!res.ok || !reply?.outcome) throw new Error(text || `The node answered ${res.status}.`);
-    if (reply.outcome !== "ok") throw new Error(reply.error || "The transaction was not applied.");
+    if (reply.outcome !== "ok") {
+        // A failed trial (status 200): the reply holds the same object as
+        // a 500's body, read by the same reader.
+        let refusal;
+        try {
+            refusal = refusalOfReply(reply);
+        } catch {
+            refusal = undefined;
+        }
+        throw new Error(refusal ? refusalWords(refusal) : reply.error || "The transaction was not applied.");
+    }
     if (reply.level !== "block" && reply.level !== "final") throw new Error("The node did not say the transaction is in a block.");
 };

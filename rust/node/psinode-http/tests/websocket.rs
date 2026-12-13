@@ -43,16 +43,29 @@ impl Ws {
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
         while !head.ends_with(b"\r\n\r\n") {
-            assert_eq!(stream.read(&mut byte).unwrap(), 1, "the handshake reply ended early");
+            assert_eq!(
+                stream.read(&mut byte).unwrap(),
+                1,
+                "the handshake reply ended early"
+            );
             head.push(byte[0]);
         }
         let head = String::from_utf8(head).unwrap();
-        assert!(head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{head}");
+        assert!(
+            head.starts_with("HTTP/1.1 101 Switching Protocols\r\n"),
+            "{head}"
+        );
         let lower = head.to_ascii_lowercase();
         assert!(lower.contains("upgrade: websocket\r\n"), "{head}");
         assert!(lower.contains("connection: upgrade\r\n"), "{head}");
-        assert!(head.contains(&format!("Sec-WebSocket-Accept: {ACCEPT}\r\n")), "{head}");
-        assert!(!lower.contains("psibase-block"), "an upgrade carries no block: {head}");
+        assert!(
+            head.contains(&format!("Sec-WebSocket-Accept: {ACCEPT}\r\n")),
+            "{head}"
+        );
+        assert!(
+            !lower.contains("psibase-block"),
+            "an upgrade carries no block: {head}"
+        );
         assert!(!lower.contains("content-length"), "{head}");
         Ws {
             stream,
@@ -182,7 +195,10 @@ fn messages_are_echoed() {
     assert_eq!(ws.recv(), None);
     node.eventually("the socket is removed", || node.sockets() == (1, 1));
     // The node still serves.
-    assert_eq!(node.get("x-admin", "/native/admin/status").unwrap().status, 200);
+    assert_eq!(
+        node.get("x-admin", "/native/admin/status").unwrap().status,
+        200
+    );
 }
 
 #[test]
@@ -209,7 +225,9 @@ fn websockets_that_vanish_are_removed() {
         }
     }
     drop(all);
-    node.eventually("every WebSocket's socket is removed", || node.sockets() == (1, 1));
+    node.eventually("every WebSocket's socket is removed", || {
+        node.sockets() == (1, 1)
+    });
     // An upgrade request where no service takes it is an ordinary reply.
     let mut stream = node.connect();
     stream
@@ -226,7 +244,9 @@ fn websockets_that_vanish_are_removed() {
     // A WebSocket that sends garbage instead of frames is dropped.
     let mut ws = Ws::connect(&node);
     ws.stream.write_all(&[0xff; 64]).unwrap();
-    ws.stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    ws.stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     let mut rest = Vec::new();
     let _ = ws.stream.read_to_end(&mut rest);
     node.eventually("the socket is removed", || node.sockets() == (1, 1));

@@ -91,7 +91,11 @@ const MAX_AUDIENCE: usize = 64;
 ///
 /// (psibase's own tests check this against what the node's encoder writes:
 /// an event that is not exactly this is delivered and stored nowhere.)
-pub fn pack_history_event(readers: Option<&[AccountNumber]>, type_bit: u64, data: &[u8]) -> Vec<u8> {
+pub fn pack_history_event(
+    readers: Option<&[AccountNumber]>,
+    type_bit: u64,
+    data: &[u8],
+) -> Vec<u8> {
     let audience_size = match readers {
         Some(accounts) => 1 + 2 + 2 + 8 * accounts.len(),
         None => 1 + 32,
@@ -126,7 +130,12 @@ pub fn pack_history_event(readers: Option<&[AccountNumber]>, type_bit: u64, data
 /// Emits the history event `name` of the calling service, which is its
 /// `index`th history event, with its packed argument list. Used by the
 /// emitters the service macro generates.
-pub fn emit_history_event(index: usize, name: MethodNumber, audience: Option<&Audience>, args: &[u8]) {
+pub fn emit_history_event(
+    index: usize,
+    name: MethodNumber,
+    audience: Option<&Audience>,
+    args: &[u8],
+) {
     // The event's data: its name, then its arguments
     let mut data = Vec::with_capacity(8 + args.len());
     data.extend_from_slice(&name.value.to_le_bytes());

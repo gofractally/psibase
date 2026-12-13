@@ -46,7 +46,10 @@ pub struct RealFiles;
 
 impl Files for RealFiles {
     fn open_append(&self, path: &Path) -> std::io::Result<(Box<dyn Write + Send>, u64)> {
-        let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         let size = file.metadata()?.len();
         Ok((Box::new(file), size))
     }
@@ -62,9 +65,20 @@ impl Files for RealFiles {
 /// * `R/YYYY-MM-DDThh:mm:ssZ/<duration>`: every such duration from a start
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Schedule {
-    At { month: Option<i64>, day: Option<i64>, micros: i64 },
-    Every { months: i64, micros: i64 },
-    Repeating { base: TimeStamp, months: i64, micros: i64 },
+    At {
+        month: Option<i64>,
+        day: Option<i64>,
+        micros: i64,
+    },
+    Every {
+        months: i64,
+        micros: i64,
+    },
+    Repeating {
+        base: TimeStamp,
+        months: i64,
+        micros: i64,
+    },
 }
 
 fn two_digits(text: &[u8]) -> i64 {
@@ -73,7 +87,8 @@ fn two_digits(text: &[u8]) -> i64 {
 
 /// `hh:mm:ssZ`, already checked
 fn time_of_day(text: &[u8]) -> i64 {
-    (two_digits(&text[0..2]) * 3600 + two_digits(&text[3..5]) * 60 + two_digits(&text[6..8])) * SECOND
+    (two_digits(&text[0..2]) * 3600 + two_digits(&text[3..5]) * 60 + two_digits(&text[6..8]))
+        * SECOND
 }
 
 /// `PnYnMnDTnHnMnS` or `PnW`, already checked: calendar months and the rest
@@ -88,7 +103,10 @@ fn duration(text: &[u8]) -> (i64, i64) {
             continue;
         }
         let digits = d.iter().take_while(|c| c.is_ascii_digit()).count();
-        let value: i64 = std::str::from_utf8(&d[..digits]).ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let value: i64 = std::str::from_utf8(&d[..digits])
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         let seconds = |per: i64| value.saturating_mul(per).saturating_mul(SECOND);
         match (d[digits], in_time) {
             (b'Y', _) => months = months.saturating_add(value.saturating_mul(12)),
@@ -125,7 +143,11 @@ impl Schedule {
             b'R' => {
                 let (base, rest) = TimeStamp::parse(&s[2..]).expect("validated");
                 let (months, micros) = duration(&rest[1..]);
-                Schedule::Repeating { base, months, micros }
+                Schedule::Repeating {
+                    base,
+                    months,
+                    micros,
+                }
             }
             b'P' => {
                 let (months, micros) = duration(s);
@@ -145,7 +167,11 @@ impl Schedule {
                 if time.len() == 10 {
                     time = &time[1..];
                 }
-                Schedule::At { month, day, micros: time_of_day(time) }
+                Schedule::At {
+                    month,
+                    day,
+                    micros: time_of_day(time),
+                }
             }
         })
     }
@@ -160,7 +186,9 @@ impl Schedule {
                 let d = day.unwrap_or(d);
                 // The first time point that matches. A day the month does
                 // not have is its last day.
-                let at = |y: i64, m: i64| TimeStamp(days_from_civil(y, m, d.min(days_in_month(y, m))) * DAY + micros);
+                let at = |y: i64, m: i64| {
+                    TimeStamp(days_from_civil(y, m, d.min(days_in_month(y, m))) * DAY + micros)
+                };
                 // (Strictly after: the C++ answers `now` itself for a record
                 // written at the very time, and rotates twice.)
                 if at(y, m) <= now {
@@ -178,8 +206,14 @@ impl Schedule {
                 }
                 at(y, m)
             }
-            Schedule::Every { months, micros } => TimeStamp(add_months(now, months).0.saturating_add(micros)),
-            Schedule::Repeating { base, months, micros } => {
+            Schedule::Every { months, micros } => {
+                TimeStamp(add_months(now, months).0.saturating_add(micros))
+            }
+            Schedule::Repeating {
+                base,
+                months,
+                micros,
+            } => {
                 if now < base {
                     base
                 } else if months == 0 {
@@ -218,7 +252,11 @@ pub struct TimeRotation {
 
 impl TimeRotation {
     pub fn new(schedule: Schedule) -> TimeRotation {
-        TimeRotation { schedule, start: None, next: None }
+        TimeRotation {
+            schedule,
+            start: None,
+            next: None,
+        }
     }
 
     /// A schedule that replaces another while the logger runs (C++
@@ -226,7 +264,10 @@ impl TimeRotation {
     /// interval counts from when the file's period began, not from now.
     pub fn replacing(schedule: Schedule, previous_start: Option<TimeStamp>) -> TimeRotation {
         let mut result = TimeRotation::new(schedule);
-        if let (Some(start), false) = (previous_start, matches!(result.schedule, Schedule::At { .. })) {
+        if let (Some(start), false) = (
+            previous_start,
+            matches!(result.schedule, Schedule::At { .. }),
+        ) {
             result.start = Some(start);
             result.next = Some(result.schedule.next(start));
         }
@@ -444,14 +485,22 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// The file's own description (a symbolic link is not followed), if it is
 /// a regular file
 fn regular_file(path: &Path) -> Option<std::fs::Metadata> {
-    std::fs::symlink_metadata(path).ok().filter(|meta| meta.file_type().is_file())
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.file_type().is_file())
 }
 
 impl Collector {
     /// `pattern_name` is the pattern as it is written (it names the
     /// manifest); `pattern` is what a rotated file of this logger is
     /// called.
-    pub fn new(dir: &Path, pattern_name: &str, pattern: Pattern, max_size: u64, max_files: u64) -> Collector {
+    pub fn new(
+        dir: &Path,
+        pattern_name: &str,
+        pattern: Pattern,
+        max_size: u64,
+        max_files: u64,
+    ) -> Collector {
         let _ = std::fs::create_dir_all(dir);
         let mut collector = Collector {
             dir: dir.to_path_buf(),
@@ -494,13 +543,17 @@ impl Collector {
     /// Reads the manifest: the files rotated by the runs before, those
     /// that are still there.
     fn load(&mut self) {
-        let Ok(text) = std::fs::read_to_string(&self.manifest) else { return };
+        let Ok(text) = std::fs::read_to_string(&self.manifest) else {
+            return;
+        };
         for name in text.lines() {
             let path = self.dir.join(name);
             if !self.own_name(name) || self.files.iter().any(|f| f.path == path) {
                 continue;
             }
-            let Some(meta) = regular_file(&path) else { continue };
+            let Some(meta) = regular_file(&path) else {
+                continue;
+            };
             self.total += meta.len();
             self.files.push(Stored {
                 path,
@@ -508,7 +561,8 @@ impl Collector {
                 modified: meta.modified().unwrap_or(std::time::UNIX_EPOCH),
             });
         }
-        self.files.sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
+        self.files
+            .sort_by(|a, b| (a.modified, &a.path).cmp(&(b.modified, &b.path)));
     }
 
     /// Writes the manifest (a new file, renamed into place). A manifest
@@ -516,7 +570,11 @@ impl Collector {
     /// later run, never a file.
     fn save(&self) {
         let mut text = String::new();
-        for name in self.files.iter().filter_map(|f| f.path.file_name().and_then(|n| n.to_str())) {
+        for name in self
+            .files
+            .iter()
+            .filter_map(|f| f.path.file_name().and_then(|n| n.to_str()))
+        {
             text.push_str(name);
             text.push('\n');
         }
@@ -534,7 +592,10 @@ impl Collector {
     pub fn newest_counter(dir: &Path, pattern: &Pattern) -> Option<u32> {
         let mut last = None;
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
-            let counter = entry.file_name().to_str().and_then(|name| pattern.matches(name));
+            let counter = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| pattern.matches(name));
             // Allowing for the counter's wrap (as the C++ does)
             if let Some(Some(n)) = counter {
                 if last.map_or(true, |l: u32| n.wrapping_sub(l) < 0x8000_0000) {
@@ -559,7 +620,9 @@ impl Collector {
     /// the oldest files this logger rotated, and moves it into the
     /// directory if it is not there.
     pub fn store(&mut self, path: &Path) {
-        let Some(meta) = regular_file(path) else { return };
+        let Some(meta) = regular_file(path) else {
+            return;
+        };
         let Some(name) = path.file_name() else { return };
         let inside = path.parent().is_some_and(|dir| same_dir(dir, &self.dir));
         let mut kept = self.dir.join(name);
@@ -581,7 +644,8 @@ impl Collector {
         }
         let mut i = 0;
         while i < self.files.len()
-            && (self.total.saturating_add(meta.len()) > self.max_size || self.max_files <= self.files.len() as u64)
+            && (self.total.saturating_add(meta.len()) > self.max_size
+                || self.max_files <= self.files.len() as u64)
         {
             let old = &self.files[i];
             let own = old
@@ -592,7 +656,8 @@ impl Collector {
             // Deleted: a regular file, by its own recorded name, in this
             // directory. Anything else (gone, replaced by a link or a
             // directory) is forgotten and not touched.
-            if own && regular_file(&old.path).is_some() && std::fs::remove_file(&old.path).is_err() {
+            if own && regular_file(&old.path).is_some() && std::fs::remove_file(&old.path).is_err()
+            {
                 // It cannot be deleted now; the next one, then.
                 i += 1;
                 continue;
@@ -656,11 +721,17 @@ pub struct FileSink {
 }
 
 fn split(path: &Path, what: &str) -> Result<(PathBuf, Pattern), LogError> {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
     if name.is_empty() {
         return Err(LogError(format!("file logger: no {what}")));
     }
-    Ok((path.parent().map(PathBuf::from).unwrap_or_default(), Pattern::parse(name)?))
+    Ok((
+        path.parent().map(PathBuf::from).unwrap_or_default(),
+        Pattern::parse(name)?,
+    ))
 }
 
 impl FileSink {
@@ -681,7 +752,11 @@ impl FileSink {
     /// file's own when there is no target.
     fn collector_dir(config: &FileSinkConfig) -> PathBuf {
         if config.target.as_os_str().is_empty() {
-            config.filename.parent().map(PathBuf::from).unwrap_or_default()
+            config
+                .filename
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_default()
         } else {
             config.target_directory.clone()
         }
@@ -690,7 +765,11 @@ impl FileSink {
     /// Reads the manifest of the files this logger rotated before (they
     /// count toward the limits) and takes the counter on from the newest
     /// name there is. The file itself is opened by the first record.
-    pub fn new(config: &FileSinkConfig, clock: Arc<dyn Clock>, files: Arc<dyn Files>) -> Result<FileSink, LogError> {
+    pub fn new(
+        config: &FileSinkConfig,
+        clock: Arc<dyn Clock>,
+        files: Arc<dyn Files>,
+    ) -> Result<FileSink, LogError> {
         Self::check(config)?;
         let (dir, name) = split(&config.filename, "filename")?;
         let target = match config.target.as_os_str().is_empty() {
@@ -702,9 +781,17 @@ impl FileSink {
             Some((target_dir, pattern)) => (target_dir.clone(), pattern.clone(), &config.target),
             None => (dir.clone(), name.clone(), &config.filename),
         };
-        let pattern_name = written.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        let collector =
-            Collector::new(&Self::collector_dir(config), pattern_name, pattern.clone(), config.max_size, config.max_files);
+        let pattern_name = written
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let collector = Collector::new(
+            &Self::collector_dir(config),
+            pattern_name,
+            pattern.clone(),
+            config.max_size,
+            config.max_files,
+        );
         let scanned = Collector::newest_counter(&scan_dir, &pattern);
         let rotation = match config.rotation_time.is_empty() {
             true => None,
@@ -812,7 +899,9 @@ impl FileSink {
                 // rotated files are kept; else a new name.
                 let resume = self.first_file
                     && self.name.has_counter()
-                    && self.collector.holds(&self.dir.join(self.name.generate(counter, now)));
+                    && self
+                        .collector
+                        .holds(&self.dir.join(self.name.generate(counter, now)));
                 if !resume {
                     counter = counter.wrapping_add(1);
                 }
@@ -833,7 +922,11 @@ impl FileSink {
             self.written = size;
             // A file from before that is full already: the next one, unless
             // the names do not count (there is no next one then).
-            if size > 0 && self.size_due(len) && self.name.has_counter() && self.counter != last_counter {
+            if size > 0
+                && self.size_due(len)
+                && self.name.has_counter()
+                && self.counter != last_counter
+            {
                 self.rotate(now);
                 continue;
             }
@@ -845,7 +938,9 @@ impl FileSink {
     /// With no target and a file name without a pattern the same file is
     /// opened again and goes on growing, as in the C++.
     fn rotate(&mut self, now: TimeStamp) {
-        let Some(mut open) = self.open.take() else { return };
+        let Some(mut open) = self.open.take() else {
+            return;
+        };
         let _ = open.out.flush();
         drop(open.out);
         self.written = 0;
@@ -860,9 +955,13 @@ impl FileSink {
                 // rotate is not written over: a number goes after it. (Its
                 // own file of the same name is replaced, as in the C++: a
                 // target pattern should make names that differ.)
-                let name = renamed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = renamed
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let mut n = 0u32;
-                while std::fs::symlink_metadata(&renamed).is_ok() && !self.collector.owns(&renamed) {
+                while std::fs::symlink_metadata(&renamed).is_ok() && !self.collector.owns(&renamed)
+                {
                     renamed = target_dir.join(format!("{name}{n:05}"));
                     n += 1;
                 }
@@ -964,7 +1063,8 @@ pub(crate) mod tests {
     }
 
     pub fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("psinode-rs-logs-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("psinode-rs-logs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(&dir).unwrap()
@@ -977,7 +1077,11 @@ pub(crate) mod tests {
                 false => dir.join(target).parent().unwrap().to_path_buf(),
             },
             filename: dir.join(filename),
-            target: if target.is_empty() { PathBuf::new() } else { dir.join(target) },
+            target: if target.is_empty() {
+                PathBuf::new()
+            } else {
+                dir.join(target)
+            },
             max_files: u64::MAX,
             max_size: u64::MAX,
             rotation_size: u64::MAX,
@@ -1003,36 +1107,113 @@ pub(crate) mod tests {
 
     #[test]
     fn schedules() {
-        let next = |schedule: &str, now: &str| text(Schedule::parse(schedule).unwrap().next(ts(now)));
+        let next =
+            |schedule: &str, now: &str| text(Schedule::parse(schedule).unwrap().next(ts(now)));
         // Every day, month, year at a time
-        assert_eq!(next("00:00:00Z", "2026-12-06T10:00:00Z"), "2026-12-07T00:00:00.000Z");
-        assert_eq!(next("12:30:00Z", "2026-12-06T10:00:00Z"), "2026-12-06T12:30:00.000Z");
-        assert_eq!(next("T12:30:00Z", "2026-12-06T12:30:00Z"), "2026-12-07T12:30:00.000Z");
-        assert_eq!(next("12:30:00Z", "2026-12-31T12:30:01Z"), "2027-01-01T12:30:00.000Z");
-        assert_eq!(next("15T06:00:00Z", "2026-12-06T10:00:00Z"), "2026-12-15T06:00:00.000Z");
-        assert_eq!(next("05T06:00:00Z", "2026-12-06T10:00:00Z"), "2027-01-05T06:00:00.000Z");
-        assert_eq!(next("06-15T12:00:00Z", "2026-12-06T10:00:00Z"), "2027-06-15T12:00:00.000Z");
-        assert_eq!(next("12-25T00:00:00Z", "2026-12-06T10:00:00Z"), "2026-12-25T00:00:00.000Z");
+        assert_eq!(
+            next("00:00:00Z", "2026-12-06T10:00:00Z"),
+            "2026-12-07T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("12:30:00Z", "2026-12-06T10:00:00Z"),
+            "2026-12-06T12:30:00.000Z"
+        );
+        assert_eq!(
+            next("T12:30:00Z", "2026-12-06T12:30:00Z"),
+            "2026-12-07T12:30:00.000Z"
+        );
+        assert_eq!(
+            next("12:30:00Z", "2026-12-31T12:30:01Z"),
+            "2027-01-01T12:30:00.000Z"
+        );
+        assert_eq!(
+            next("15T06:00:00Z", "2026-12-06T10:00:00Z"),
+            "2026-12-15T06:00:00.000Z"
+        );
+        assert_eq!(
+            next("05T06:00:00Z", "2026-12-06T10:00:00Z"),
+            "2027-01-05T06:00:00.000Z"
+        );
+        assert_eq!(
+            next("06-15T12:00:00Z", "2026-12-06T10:00:00Z"),
+            "2027-06-15T12:00:00.000Z"
+        );
+        assert_eq!(
+            next("12-25T00:00:00Z", "2026-12-06T10:00:00Z"),
+            "2026-12-25T00:00:00.000Z"
+        );
         // A day the month does not have is its last day
-        assert_eq!(next("31T00:00:00Z", "2026-04-02T00:00:00Z"), "2026-04-30T00:00:00.000Z");
-        assert_eq!(next("31T00:00:00Z", "2026-01-31T00:00:01Z"), "2026-02-28T00:00:00.000Z");
-        assert_eq!(next("02-29T00:00:00Z", "2026-03-01T00:00:00Z"), "2027-02-28T00:00:00.000Z");
+        assert_eq!(
+            next("31T00:00:00Z", "2026-04-02T00:00:00Z"),
+            "2026-04-30T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("31T00:00:00Z", "2026-01-31T00:00:01Z"),
+            "2026-02-28T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("02-29T00:00:00Z", "2026-03-01T00:00:00Z"),
+            "2027-02-28T00:00:00.000Z"
+        );
         // So long after
-        assert_eq!(next("PT8H", "2026-12-06T10:00:00Z"), "2026-12-06T18:00:00.000Z");
-        assert_eq!(next("P1W", "2026-12-06T10:00:00Z"), "2026-12-13T10:00:00.000Z");
-        assert_eq!(next("P1M", "2026-01-31T10:00:00Z"), "2026-02-28T10:00:00.000Z");
-        assert_eq!(next("P1Y2M3DT4H5M6S", "2026-12-06T10:00:00Z"), "2028-02-09T14:05:06.000Z");
+        assert_eq!(
+            next("PT8H", "2026-12-06T10:00:00Z"),
+            "2026-12-06T18:00:00.000Z"
+        );
+        assert_eq!(
+            next("P1W", "2026-12-06T10:00:00Z"),
+            "2026-12-13T10:00:00.000Z"
+        );
+        assert_eq!(
+            next("P1M", "2026-01-31T10:00:00Z"),
+            "2026-02-28T10:00:00.000Z"
+        );
+        assert_eq!(
+            next("P1Y2M3DT4H5M6S", "2026-12-06T10:00:00Z"),
+            "2028-02-09T14:05:06.000Z"
+        );
         // From a start
-        assert_eq!(next("R/2027-01-01T00:00:00Z/P1D", "2026-12-06T10:00:00Z"), "2027-01-01T00:00:00.000Z");
-        assert_eq!(next("R/2020-01-01T00:00:00Z/P1W", "2026-12-06T10:00:00Z"), "2026-12-09T00:00:00.000Z");
-        assert_eq!(next("R/2026-12-06T00:00:00Z/PT6H", "2026-12-06T12:00:00Z"), "2026-12-06T18:00:00.000Z");
-        assert_eq!(next("R/2020-01-31T06:00:00Z/P1M", "2026-02-28T06:00:00Z"), "2026-03-31T06:00:00.000Z");
-        assert_eq!(next("R/2020-01-31T06:00:00Z/P1M", "2026-02-28T05:59:59Z"), "2026-02-28T06:00:00.000Z");
-        assert_eq!(next("R/2020-01-15T00:00:00Z/P3M", "2026-12-06T00:00:00Z"), "2027-01-15T00:00:00.000Z");
-        assert_eq!(next("R/2026-01-01T00:00:00Z/P1MT12H", "2026-03-10T00:00:00Z"), "2026-04-02T12:00:00.000Z");
+        assert_eq!(
+            next("R/2027-01-01T00:00:00Z/P1D", "2026-12-06T10:00:00Z"),
+            "2027-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2020-01-01T00:00:00Z/P1W", "2026-12-06T10:00:00Z"),
+            "2026-12-09T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2026-12-06T00:00:00Z/PT6H", "2026-12-06T12:00:00Z"),
+            "2026-12-06T18:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2020-01-31T06:00:00Z/P1M", "2026-02-28T06:00:00Z"),
+            "2026-03-31T06:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2020-01-31T06:00:00Z/P1M", "2026-02-28T05:59:59Z"),
+            "2026-02-28T06:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2020-01-15T00:00:00Z/P3M", "2026-12-06T00:00:00Z"),
+            "2027-01-15T00:00:00.000Z"
+        );
+        assert_eq!(
+            next("R/2026-01-01T00:00:00Z/P1MT12H", "2026-03-10T00:00:00Z"),
+            "2026-04-02T12:00:00.000Z"
+        );
         // Refused: a duration of nothing (the C++ divides by it)
-        for zero in ["P0D", "PT0S", "P0Y0M", "R/2026-01-01T00:00:00Z/P0D", "R/2026-01-01T00:00:00Z/PT0S"] {
-            assert_eq!(Schedule::parse(zero), Err(LogError("Invalid duration".into())), "{zero}");
+        for zero in [
+            "P0D",
+            "PT0S",
+            "P0Y0M",
+            "R/2026-01-01T00:00:00Z/P0D",
+            "R/2026-01-01T00:00:00Z/PT0S",
+        ] {
+            assert_eq!(
+                Schedule::parse(zero),
+                Err(LogError("Invalid duration".into())),
+                "{zero}"
+            );
         }
     }
 
@@ -1069,14 +1250,26 @@ pub(crate) mod tests {
         let p = Pattern::parse("psinode-%Y%m%d-%H%M%S.%f-%3N.log").unwrap();
         assert!(p.has_counter());
         assert_eq!(p.generate(7, now), "psinode-20261206-070809.123456-007.log");
-        assert_eq!(p.generate(12345, now), "psinode-20261206-070809.123456-12345.log");
-        assert_eq!(p.matches("psinode-20261206-070809.123456-007.log"), Some(Some(7)));
-        assert_eq!(p.matches("psinode-20250101-000000.000000-12345.log"), Some(Some(12345)));
+        assert_eq!(
+            p.generate(12345, now),
+            "psinode-20261206-070809.123456-12345.log"
+        );
+        assert_eq!(
+            p.matches("psinode-20261206-070809.123456-007.log"),
+            Some(Some(7))
+        );
+        assert_eq!(
+            p.matches("psinode-20250101-000000.000000-12345.log"),
+            Some(Some(12345))
+        );
         assert_eq!(p.matches("psinode-20261206-070809.123456-07.log"), None);
         assert_eq!(p.matches("psinode-2026126-070809.123456-007.log"), None);
         assert_eq!(p.matches("psinode-20261206-070809.123456-007.log.gz"), None);
         // Digits after the pattern (the collector's suffix)
-        assert_eq!(p.matches("psinode-20261206-070809.123456-007.log00001"), Some(Some(7)));
+        assert_eq!(
+            p.matches("psinode-20261206-070809.123456-007.log00001"),
+            Some(Some(7))
+        );
 
         let p = Pattern::parse("a%y%%b%N").unwrap();
         assert_eq!(p.generate(0, now), "a26%b0");
@@ -1113,7 +1306,10 @@ pub(crate) mod tests {
             sink.consume(record.as_bytes()).unwrap();
         }
         assert_eq!(names(&dir), ["node.log", "old"]);
-        assert_eq!(names(&dir.join("old")), ["node-20261206-00.log", "node-20261206-01.log"]);
+        assert_eq!(
+            names(&dir.join("old")),
+            ["node-20261206-00.log", "node-20261206-01.log"]
+        );
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!(read("old/node-20261206-00.log"), "one 111\ntwo 222\n");
         assert_eq!(read("old/node-20261206-01.log"), "three 3\nfour 44\n");
@@ -1121,10 +1317,14 @@ pub(crate) mod tests {
         assert_eq!(sink.rotations, 2);
         // A record longer than any file is written, alone; no empty file
         // is rotated for it
-        sink.consume(b"a record that is longer than twenty bytes").unwrap();
+        sink.consume(b"a record that is longer than twenty bytes")
+            .unwrap();
         sink.consume(b"x").unwrap();
         assert_eq!(read("old/node-20261206-02.log"), "five 55\n");
-        assert_eq!(read("old/node-20261206-03.log"), "a record that is longer than twenty bytes\n");
+        assert_eq!(
+            read("old/node-20261206-03.log"),
+            "a record that is longer than twenty bytes\n"
+        );
         assert_eq!(read("node.log"), "x\n");
         // The end of the logger rotates what was written
         drop(sink);
@@ -1159,13 +1359,23 @@ pub(crate) mod tests {
         sink.consume(b"after midnight").unwrap();
         assert_eq!(names(&dir), ["node-20261207T000007.log", "node.log"]);
         let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
-        assert_eq!(read("node-20261207T000007.log"), "before midnight\nstill before\n");
+        assert_eq!(
+            read("node-20261207T000007.log"),
+            "before midnight\nstill before\n"
+        );
         clock.set("2026-12-07T23:00:00Z");
         sink.consume(b"same day").unwrap();
         assert_eq!(read("node.log"), "after midnight\nsame day\n");
         clock.set("2026-12-09T03:00:00Z");
         sink.consume(b"two days on").unwrap();
-        assert_eq!(names(&dir), ["node-20261207T000007.log", "node-20261209T030000.log", "node.log"]);
+        assert_eq!(
+            names(&dir),
+            [
+                "node-20261207T000007.log",
+                "node-20261209T030000.log",
+                "node.log"
+            ]
+        );
 
         // A new schedule on the running logger: from the period's start
         let mut hourly = config.clone();
@@ -1178,7 +1388,10 @@ pub(crate) mod tests {
         clock.set("2026-12-09T04:00:00Z");
         sink.consume(b"an hour on").unwrap();
         assert_eq!(sink.rotations, 3);
-        assert_eq!(read("node-20261209T040000.log"), "two days on\nwithin the hour\n");
+        assert_eq!(
+            read("node-20261209T040000.log"),
+            "two days on\nwithin the hour\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1191,17 +1404,40 @@ pub(crate) mod tests {
         // whose names its pattern could have made, two that only resemble
         // it, and a symbolic link named like a log file, to a file
         // elsewhere.
-        for (name, body) in [("node-1.log", "foreign one\n"), ("node-2.log", "foreign two\n"), ("other.log", "x"), ("node-x.log", "y")] {
+        for (name, body) in [
+            ("node-1.log", "foreign one\n"),
+            ("node-2.log", "foreign two\n"),
+            ("other.log", "x"),
+            ("node-x.log", "y"),
+        ] {
             std::fs::write(dir.join(name), body).unwrap();
         }
         std::fs::write(outside.join("victim.txt"), "not a log\n").unwrap();
         std::os::unix::fs::symlink(outside.join("victim.txt"), dir.join("node-9.log")).unwrap();
-        let foreign = ["node-1.log", "node-2.log", "node-9.log", "node-x.log", "other.log"];
+        let foreign = [
+            "node-1.log",
+            "node-2.log",
+            "node-9.log",
+            "node-x.log",
+            "other.log",
+        ];
         let untouched = |dir: &Path| {
-            assert_eq!(std::fs::read_to_string(dir.join("node-1.log")).unwrap(), "foreign one\n");
-            assert_eq!(std::fs::read_to_string(dir.join("node-2.log")).unwrap(), "foreign two\n");
-            assert!(std::fs::symlink_metadata(dir.join("node-9.log")).unwrap().file_type().is_symlink());
-            assert_eq!(std::fs::read_to_string(outside.join("victim.txt")).unwrap(), "not a log\n");
+            assert_eq!(
+                std::fs::read_to_string(dir.join("node-1.log")).unwrap(),
+                "foreign one\n"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("node-2.log")).unwrap(),
+                "foreign two\n"
+            );
+            assert!(std::fs::symlink_metadata(dir.join("node-9.log"))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(
+                std::fs::read_to_string(outside.join("victim.txt")).unwrap(),
+                "not a log\n"
+            );
         };
         let with = |own: &[&str]| {
             let mut all: Vec<String> = foreign.iter().chain(own).map(|n| n.to_string()).collect();
@@ -1215,7 +1451,14 @@ pub(crate) mod tests {
         let mut sink = sink(&config, &clock);
         // None of them is the logger's: it rotated nothing yet
         assert!(sink.kept().is_empty());
-        for record in ["first 111", "second 22", "third 333", "fourth 44", "fifth 555", "sixth 666"] {
+        for record in [
+            "first 111",
+            "second 22",
+            "third 333",
+            "fourth 44",
+            "fifth 555",
+            "sixth 666",
+        ] {
             sink.consume(record.as_bytes()).unwrap();
             // (distinct modification times, in order)
             std::thread::sleep(std::time::Duration::from_millis(15));
@@ -1224,9 +1467,15 @@ pub(crate) mod tests {
         // (9, the link's), so nothing is written over; at most three of
         // the logger's own files are kept, the oldest deleted; every file
         // that was there before is as it was.
-        assert_eq!(names(&dir), with(&["node-12.log", "node-13.log", "node-14.log", "node.log"]));
+        assert_eq!(
+            names(&dir),
+            with(&["node-12.log", "node-13.log", "node-14.log", "node.log"])
+        );
         untouched(&dir);
-        assert_eq!(std::fs::read_to_string(dir.join(".node-%N.log.rotated")).unwrap(), "node-12.log\nnode-13.log\nnode-14.log\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".node-%N.log.rotated")).unwrap(),
+            "node-12.log\nnode-13.log\nnode-14.log\n"
+        );
 
         // By size: 30 bytes of rotated files are 10 too many for 25
         let mut smaller = config.clone();
@@ -1234,7 +1483,10 @@ pub(crate) mod tests {
         smaller.max_size = 25;
         sink.reconfigure(&smaller);
         sink.consume(b"seventh 7").unwrap();
-        assert_eq!(names(&dir), with(&["node-14.log", "node-15.log", "node.log"]));
+        assert_eq!(
+            names(&dir),
+            with(&["node-14.log", "node-15.log", "node.log"])
+        );
         untouched(&dir);
         // (the end of the run rotates the open file: 16)
         drop(sink);
@@ -1243,12 +1495,18 @@ pub(crate) mod tests {
         // The next run of the same logger knows the files of the run
         // before from the manifest, and collects them
         let mut sink = FileSink::new(&config, clock.clone(), Arc::new(RealFiles)).unwrap();
-        assert_eq!(sink.kept(), [dir.join("node-15.log"), dir.join("node-16.log")]);
+        assert_eq!(
+            sink.kept(),
+            [dir.join("node-15.log"), dir.join("node-16.log")]
+        );
         for record in ["eighth 88", "ninth 999", "tenth 000", "eleventh "] {
             sink.consume(record.as_bytes()).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
-        assert_eq!(names(&dir), with(&["node-17.log", "node-18.log", "node-19.log", "node.log"]));
+        assert_eq!(
+            names(&dir),
+            with(&["node-17.log", "node-18.log", "node-19.log", "node.log"])
+        );
         untouched(&dir);
 
         // A manifest that names what is not the logger's to delete: paths
@@ -1261,23 +1519,43 @@ pub(crate) mod tests {
         let manifest = dir.join(".node-%N.log.rotated");
         let recorded = std::fs::read_to_string(&manifest).unwrap();
         let outside_path = outside.join("node-3.log");
-        std::fs::write(&manifest, format!("../{}/node-3.log\n{}\nother.log\nnode-x.log\n..\n{recorded}", outside.file_name().unwrap().to_str().unwrap(), outside_path.display())).unwrap();
+        std::fs::write(
+            &manifest,
+            format!(
+                "../{}/node-3.log\n{}\nother.log\nnode-x.log\n..\n{recorded}",
+                outside.file_name().unwrap().to_str().unwrap(),
+                outside_path.display()
+            ),
+        )
+        .unwrap();
         let mut none = config.clone();
         none.max_files = 0;
         let mut sink = FileSink::new(&none, clock.clone(), Arc::new(RealFiles)).unwrap();
         // (the link is not a file of the logger's any more)
         assert!(!sink.kept().contains(&dir.join("node-18.log")));
-        assert!(sink.kept().iter().all(|path| path.parent() == Some(dir.as_path())));
+        assert!(sink
+            .kept()
+            .iter()
+            .all(|path| path.parent() == Some(dir.as_path())));
         sink.consume(b"twelfth 2").unwrap();
         sink.consume(b"thirteen ").unwrap();
         drop(sink);
         // Everything of the logger's but the last is deleted (maxFiles =
         // 0 keeps the one just rotated, as the C++); nothing else is
         assert_eq!(std::fs::read_to_string(&outside_path).unwrap(), "outside\n");
-        assert!(std::fs::symlink_metadata(dir.join("node-18.log")).unwrap().file_type().is_symlink());
+        assert!(std::fs::symlink_metadata(dir.join("node-18.log"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
         untouched(&dir);
         let left = names(&dir);
-        assert_eq!(left.iter().filter(|n| !foreign.contains(&n.as_str()) && *n != "node-18.log").count(), 1, "{left:?}");
+        assert_eq!(
+            left.iter()
+                .filter(|n| !foreign.contains(&n.as_str()) && *n != "node-18.log")
+                .count(),
+            1,
+            "{left:?}"
+        );
         assert!(dir.join("other.log").exists() && dir.join("node-x.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
@@ -1294,8 +1572,14 @@ pub(crate) mod tests {
         let mut sink = sink(&config, &clock);
         sink.consume(b"first 111").unwrap();
         sink.consume(b"second 22").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("node-20261206.log")).unwrap(), "foreign\n");
-        assert_eq!(std::fs::read_to_string(dir.join("node-20261206.log00000")).unwrap(), "first 111\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("node-20261206.log")).unwrap(),
+            "foreign\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("node-20261206.log00000")).unwrap(),
+            "first 111\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1319,7 +1603,10 @@ pub(crate) mod tests {
         sink.consume(b"four 44").unwrap();
         assert_eq!(read("node-001.log"), "three 3\nfour 44\n");
         sink.consume(b"five 55").unwrap();
-        assert_eq!(names(&dir), ["node-000.log", "node-001.log", "node-002.log"]);
+        assert_eq!(
+            names(&dir),
+            ["node-000.log", "node-001.log", "node-002.log"]
+        );
         drop(sink);
         // ... and in a new one when the last is full
         std::fs::write(dir.join("node-002.log"), "five 55\nsix 6666\n").unwrap();
@@ -1342,7 +1629,10 @@ pub(crate) mod tests {
         drop(sink);
         // The file stays in its own directory and holds everything
         assert_eq!(names(&dir), ["logs"]);
-        assert_eq!(std::fs::read_to_string(dir.join("logs/node.log")).unwrap(), "first 111\nsecond 22\nthird 333\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("logs/node.log")).unwrap(),
+            "first 111\nsecond 22\nthird 333\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1353,7 +1643,8 @@ pub(crate) mod tests {
         let full = Arc::new(AtomicBool::new(false));
         let mut config = file_config(&dir, "node.log", "node-%N.log");
         config.rotation_size = 16;
-        let mut sink = FileSink::new(&config, clock.clone(), Arc::new(FullDisk(full.clone()))).unwrap();
+        let mut sink =
+            FileSink::new(&config, clock.clone(), Arc::new(FullDisk(full.clone()))).unwrap();
         sink.consume(b"one 111").unwrap();
         full.store(true, Ordering::SeqCst);
         // A write that fails is an error and nothing else: no panic, the
@@ -1370,8 +1661,14 @@ pub(crate) mod tests {
         sink.consume(b"lost 01").unwrap_err();
         full.store(false, Ordering::SeqCst);
         sink.consume(b"two 222").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("node-0.log")).unwrap(), "one 111\n");
-        assert_eq!(std::fs::read_to_string(dir.join("node.log")).unwrap(), "two 222\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("node-0.log")).unwrap(),
+            "one 111\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("node.log")).unwrap(),
+            "two 222\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

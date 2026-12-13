@@ -198,8 +198,11 @@ mod tx_cache;
 /// the producers' service writes the status row too, with the pending
 /// producers, through the counted write, so what the row grows by in that
 /// write is in "consumed" though the row is one of these.
-pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 3] =
-    [psibase::STATUS_TABLE, psibase::DELTA_COMMIT_TABLE, psibase::DELTA_ATTEST_TABLE];
+pub const NODE_OWN_NATIVE_TABLES: [psibase::NativeTable; 3] = [
+    psibase::STATUS_TABLE,
+    psibase::DELTA_COMMIT_TABLE,
+    psibase::DELTA_ATTEST_TABLE,
+];
 
 /// The native table of a key of the native database (its first two bytes,
 /// big-endian as keys are), if it has one.
@@ -231,7 +234,8 @@ mod service {
         tokens::Wrapper as Tokens,
         transact::Wrapper as Transact,
         virtual_server::{
-            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost, Summary, BILLING_HISTORY, BILLING_QUIET,
+            Candle, DiskAccount, DiskIndex, DiskParams, DiskRecord, Fuel, StorageCost, Summary,
+            BILLING_HISTORY, BILLING_QUIET,
         },
     };
     use psibase::{abort_message, *};
@@ -246,13 +250,13 @@ mod service {
     fn db_used_bytes(db: DbId, counted: impl Fn(&[u8]) -> bool) -> u64 {
         let handle = KvHandle::open_direct(db, &[], KvMode::Read);
         let mut total: u64 = 0;
-        let mut key: Vec<u8> = Vec::new();
-        while let Some(value_size) = kv_greater_equal_value_size(&handle, &key, 0) {
-            key = get_key_bytes();
+        let mut from: Vec<u8> = Vec::new();
+        while let Some((key, value_size)) = kv_first_size(&handle, &from, &[]) {
             if counted(&key) {
                 total += storage_cost(key.len() as u64, value_size as u64);
             }
-            key.push(0); // advance the cursor past the matched key
+            from = key;
+            from.push(0); // the next search starts past this row
         }
         total
     }
@@ -272,7 +276,10 @@ mod service {
     fn row_size<R: TableRecord, T: Table<R>>(table: &T, sample: &R) -> u64 {
         let prefix = psio::to_key(&(T::SERVICE, T::TABLE_INDEX));
         let key = table.serialize_key(0, &sample.get_primary_key());
-        storage_cost((prefix.len() + key.data.len()) as u64, psio::to_pssz(&sample).len() as u64)
+        storage_cost(
+            (prefix.len() + key.data.len()) as u64,
+            psio::to_pssz(&sample).len() as u64,
+        )
     }
 
     #[action]
@@ -297,8 +304,14 @@ mod service {
         // not its key and value (gofractally/psibase#2509).
         let prealloc = get_prealloc()
             + row_size(&crate::db::write::<InitTable, _>(), &InitRow::default())
-            + row_size(&crate::db::write::<NetworkSpecsTable, _>(), &NetworkSpecs::default())
-            + row_size(&crate::db::write::<CapacityPricingTable, _>(), &CapacityPricing::default());
+            + row_size(
+                &crate::db::write::<NetworkSpecsTable, _>(),
+                &NetworkSpecs::default(),
+            )
+            + row_size(
+                &crate::db::write::<CapacityPricingTable, _>(),
+                &CapacityPricing::default(),
+            );
 
         InitRow::init(prealloc);
 
@@ -362,7 +375,9 @@ mod service {
     fn init_billing(fee_receiver: AccountNumber, token: u32) {
         assert_eq!(get_sender(), get_service(), "Unauthorized");
         assert!(Accounts::call().exists(fee_receiver), "Fee_receiver DNE");
-        let billing_token = Tokens::call().getToken(token).expect("Billing token not found");
+        let billing_token = Tokens::call()
+            .getToken(token)
+            .expect("Billing token not found");
         // THE BILLING TOKEN'S ISSUER MUST BE UNABLE TO STOP A SETTLEMENT,
         // for good. Four things, each irreversible in the token service,
         // so each holds from here on:
@@ -374,11 +389,25 @@ mod service {
         //   transaction that would unfreeze it among them);
         // - uncancellable: the issuer cannot cancel the issuance, after
         //   which nothing of the token moves.
-        use psibase::services::tokens::{TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE};
-        assert!(billing_token.may_proxy == 0, "the billing token must not be proxied (may_proxy 0)");
-        assert!(billing_token.flags & TOKEN_UNRECALLABLE != 0, "the billing token must be unrecallable");
-        assert!(billing_token.flags & TOKEN_UNFREEZABLE != 0, "the billing token must be unfreezable");
-        assert!(billing_token.flags & TOKEN_UNCANCELLABLE != 0, "the billing token must be uncancellable");
+        use psibase::services::tokens::{
+            TOKEN_UNCANCELLABLE, TOKEN_UNFREEZABLE, TOKEN_UNRECALLABLE,
+        };
+        assert!(
+            billing_token.may_proxy == 0,
+            "the billing token must not be proxied (may_proxy 0)"
+        );
+        assert!(
+            billing_token.flags & TOKEN_UNRECALLABLE != 0,
+            "the billing token must be unrecallable"
+        );
+        assert!(
+            billing_token.flags & TOKEN_UNFREEZABLE != 0,
+            "the billing token must be unfreezable"
+        );
+        assert!(
+            billing_token.flags & TOKEN_UNCANCELLABLE != 0,
+            "the billing token must be uncancellable"
+        );
         let max_supply = billing_token.max_issued;
 
         BillingConfig::initialize(fee_receiver, token);
@@ -434,7 +463,11 @@ mod service {
     /// Told to `receiver` alone: what an account is owed is its own.
     #[action]
     fn get_fees_owed(receiver: AccountNumber) -> Quantity {
-        assert_eq!(get_sender(), receiver, "Unauthorized: an account's fees owed are told to that account");
+        assert_eq!(
+            get_sender(),
+            receiver,
+            "Unauthorized: an account's fees owed are told to that account"
+        );
         Quantity::new(FeesOwed::owed(receiver))
     }
 
@@ -585,9 +618,6 @@ mod service {
         if sender == billable_account {
             CpuLimit::rpc().setCpuLimit(get_cpu_limit(sender, Some(sub_account.clone())));
         }
-
-        let cpu_time = CpuLimit::rpc().getCpuTime();
-        psibase::write_console(&format!("CPU time at limit change: {} ns\n", cpu_time.ticks()));
     }
 
     /// Allows the sender to manage the behavior of client-side tooling with respect to the
@@ -773,7 +803,11 @@ mod service {
         let Some(pricing) = CapacityPricing::get(Disk) else {
             return Quantity::new(0);
         };
-        Quantity::new(DiskRows::open(pricing, false).price(get_sender(), bytes).total())
+        Quantity::new(
+            DiskRows::open(pricing, false)
+                .price(get_sender(), bytes)
+                .total(),
+        )
     }
 
     /// What giving back `bytes` of the SENDER's reserved disk
@@ -785,7 +819,11 @@ mod service {
         let Some(pricing) = CapacityPricing::get(Disk) else {
             return Quantity::new(0);
         };
-        Quantity::new(DiskRows::open(pricing, false).give_back_quote(get_sender(), bytes).1)
+        Quantity::new(
+            DiskRows::open(pricing, false)
+                .give_back_quote(get_sender(), bytes)
+                .1,
+        )
     }
 
     /// The three numbers of the curve a stored row is counted by, to
@@ -815,7 +853,8 @@ mod service {
     /// of what the curve releases is the fee receiver's.
     #[action]
     fn sell_disk(bytes: u64) {
-        BillingConfig::get_enabled().unwrap_or_else(|| abort_message("sell_disk: billing is not enabled"));
+        BillingConfig::get_enabled()
+            .unwrap_or_else(|| abort_message("sell_disk: billing is not enabled"));
         disk::sell(get_sender(), bytes);
     }
 
@@ -823,8 +862,14 @@ mod service {
     /// own average of bytes taken from the market. Told to `user` alone.
     #[action]
     fn get_disk_account(user: AccountNumber) -> DiskAccount {
-        assert_eq!(get_sender(), user, "Unauthorized: an account's disk is told to that account");
-        DiskAccountRow::get(user).map(|row| row.told(&DiskPool::get())).unwrap_or_default()
+        assert_eq!(
+            get_sender(),
+            user,
+            "Unauthorized: an account's disk is told to that account"
+        );
+        DiskAccountRow::get(user)
+            .map(|row| row.told(&DiskPool::get()))
+            .unwrap_or_default()
     }
 
     /// The disk price index: the spot price of disk averaged over a
@@ -932,8 +977,15 @@ mod service {
     /// account's: billing reads the table inside this service.
     #[action]
     fn get_resources(user: AccountNumber) -> Fuel {
-        assert_eq!(get_sender(), user, "Unauthorized: an account's fuel is told to that account");
-        Fuel { fuel: UserSettings::get_credit(user, &None), escrow: UserSettings::get_escrow(user, &None) }
+        assert_eq!(
+            get_sender(),
+            user,
+            "Unauthorized: an account's fuel is told to that account"
+        );
+        Fuel {
+            fuel: UserSettings::get_credit(user, &None),
+            escrow: UserSettings::get_escrow(user, &None),
+        }
     }
 
     /// Whether the current block can hold another transaction
@@ -1035,7 +1087,11 @@ mod service {
     /// balance the running transaction is billed to.
     ///
     /// `config` is the billing configuration, already read by the caller.
-    fn refresh_cpu_limit(config: &BillingConfig, account: AccountNumber, sub_account: Option<String>) {
+    fn refresh_cpu_limit(
+        config: &BillingConfig,
+        account: AccountNumber,
+        sub_account: Option<String>,
+    ) {
         if !tx_cache::billable::is_billed(account, &sub_account) {
             return;
         }
@@ -1070,7 +1126,11 @@ mod service {
     /// affords. A payer whose fuel affords less CPU than a block holds is
     /// refilled from its escrow first (the start-of-transaction refill).
     /// `config` is the billing configuration, already read by the caller.
-    fn cpu_limit(config: &BillingConfig, account: AccountNumber, sub_account: Option<String>) -> u64 {
+    fn cpu_limit(
+        config: &BillingConfig,
+        account: AccountNumber,
+        sub_account: Option<String>,
+    ) -> u64 {
         let payer = (account, sub_account);
         let cpu_pricing = RateLimitPricing::get_assert(Cpu);
         let price_per_unit = cpu_pricing.price();
@@ -1078,7 +1138,11 @@ mod service {
 
         let block_cpu_ns = NetworkSpecs::get_assert().cpu_ns;
         let full_block_units = block_cpu_ns / ns_per_unit; // rounded down
-        balance_cache::prepare(config, &payer, full_block_units.saturating_mul(price_per_unit));
+        balance_cache::prepare(
+            config,
+            &payer,
+            full_block_units.saturating_mul(price_per_unit),
+        );
         let res_balance = balance_cache::get_available(&payer);
         let affordable_units = res_balance / price_per_unit;
         let limit_units = min(full_block_units, affordable_units);
@@ -1168,7 +1232,11 @@ mod service {
     /// fuel and half as tokens.
     #[action]
     fn set_inviter(account: AccountNumber, inviter: AccountNumber) {
-        assert_eq!(get_sender(), psibase::services::invite::SERVICE, "Unauthorized");
+        assert_eq!(
+            get_sender(),
+            psibase::services::invite::SERVICE,
+            "Unauthorized"
+        );
         // (A payment to the inviter must never fail: it is an account
         // that exists, and not this service, whose balance pays.)
         assert!(

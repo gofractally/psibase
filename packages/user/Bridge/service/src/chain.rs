@@ -6,12 +6,15 @@
 //! the rules' READS (`bridge_core::judge`) over this same binding.
 
 use crate::tables::*;
-use bridge_core::{Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Heard, Look, Received, Result, Tally, Tid, TokenInfo, Totals, Wrapped};
-use relay::core::{CheckpointClaim, EventsClaim};
-use relay::Record;
+use bridge_core::{
+    Account, Addr, Amount, Chain, ChainId, ChannelId, Event, Heard, Look, Received, Result, Tally,
+    Tid, TokenInfo, Totals, Wrapped,
+};
 use psibase::services::token_types::Precision;
 use psibase::services::tokens::{Address, Wrapper as Tokens};
 use psibase::{AccountNumber, ServiceWrapper, Table};
+use relay::core::{CheckpointClaim, EventsClaim};
+use relay::Record;
 
 /// The chain, and THE RECORD THE RUNNING ACTION WAS CALLED WITH, with
 /// its claims: what `relay.accept` is asked about, once. No other action
@@ -26,7 +29,9 @@ impl OnChain {
         Self::default()
     }
     pub fn with(checkpoint: Option<CheckpointClaim>, events: EventsClaim, record: Record) -> Self {
-        Self { offered: Some((checkpoint, events, record)) }
+        Self {
+            offered: Some((checkpoint, events, record)),
+        }
     }
 }
 
@@ -35,7 +40,16 @@ fn n(a: Account) -> AccountNumber {
 }
 
 pub fn address(a: &Addr) -> Address {
-    Address { trustee: n(a.trustee), beneficiary: n(a.beneficiary), kind: a.kind, tag: if a.tag == 0 { String::new() } else { format!("{:032x}", a.tag) } }
+    Address {
+        trustee: n(a.trustee),
+        beneficiary: n(a.beneficiary),
+        kind: a.kind,
+        tag: if a.tag == 0 {
+            String::new()
+        } else {
+            format!("{:032x}", a.tag)
+        },
+    }
 }
 
 fn memo(text: &str) -> psibase::Memo {
@@ -53,40 +67,98 @@ impl Chain for OnChain {
         psibase::sha256(bytes)
     }
     fn wrapped(&self, home_chain: &ChainId, home_token: Tid) -> Option<Tid> {
-        WrappedTable::with_service(crate::SERVICE).get_index_by_home().get(&(*home_chain, home_token)).map(|row| row.token)
+        WrappedTable::with_service(crate::SERVICE)
+            .get_index_by_home()
+            .get(&(*home_chain, home_token))
+            .map(|row| row.token)
     }
     fn home(&self, local: Tid) -> Option<Wrapped> {
-        WrappedTable::with_service(crate::SERVICE).get_index_pk().get(&local).map(|row| Wrapped { home_chain: row.homeChain, home_token: row.homeToken, local })
+        WrappedTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(&local)
+            .map(|row| Wrapped {
+                home_chain: row.homeChain,
+                home_token: row.homeToken,
+                local,
+            })
     }
     fn put_wrapped(&mut self, w: &Wrapped) {
-        WrappedTable::read_write().put(&WrappedRow { token: w.local, homeChain: w.home_chain, homeToken: w.home_token }).unwrap();
+        WrappedTable::read_write()
+            .put(&WrappedRow {
+                token: w.local,
+                homeChain: w.home_chain,
+                homeToken: w.home_token,
+            })
+            .unwrap();
     }
     fn heard(&self, local: Tid) -> Option<Heard> {
-        HeardTable::with_service(crate::SERVICE).get_index_pk().get(&local).map(|row| Heard { name: bridge_core::payload::name_bytes(&row.homeName), issuer: row.homeIssuer.value })
+        HeardTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(&local)
+            .map(|row| Heard {
+                name: bridge_core::payload::name_bytes(&row.homeName),
+                issuer: row.homeIssuer.value,
+            })
     }
     fn put_heard(&mut self, local: Tid, heard: &Heard) {
-        HeardTable::read_write().put(&HeardRow { token: local, homeName: bridge_core::payload::name_text(&heard.name).unwrap_or_default(), homeIssuer: n(heard.issuer) }).unwrap();
+        HeardTable::read_write()
+            .put(&HeardRow {
+                token: local,
+                homeName: bridge_core::payload::name_text(&heard.name).unwrap_or_default(),
+                homeIssuer: n(heard.issuer),
+            })
+            .unwrap();
     }
     fn group_of(&self, chain: &ChainId) -> Option<String> {
-        GroupTable::with_service(crate::SERVICE).get_index_pk().get(chain).map(|row| row.group)
+        GroupTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(chain)
+            .map(|row| row.group)
     }
     fn chain_of_group(&self, group: &str) -> Option<ChainId> {
-        GroupTable::with_service(crate::SERVICE).get_index_by_group().get(&group.to_string()).map(|row| row.chain)
+        GroupTable::with_service(crate::SERVICE)
+            .get_index_by_group()
+            .get(&group.to_string())
+            .map(|row| row.chain)
     }
     fn put_group(&mut self, chain: &ChainId, group: &str) {
-        GroupTable::read_write().put(&GroupRow { chain: *chain, group: group.to_string() }).unwrap();
+        GroupTable::read_write()
+            .put(&GroupRow {
+                chain: *chain,
+                group: group.to_string(),
+            })
+            .unwrap();
     }
     fn vault_chain(&self, tag: u128) -> Option<ChainId> {
-        VaultTable::with_service(crate::SERVICE).get_index_pk().get(&((tag >> 64) as u64, tag as u64)).map(|row| row.chain)
+        VaultTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(&((tag >> 64) as u64, tag as u64))
+            .map(|row| row.chain)
     }
     fn set_vault_chain(&mut self, tag: u128, chain: &ChainId) {
-        VaultTable::read_write().put(&VaultRow { tagHi: (tag >> 64) as u64, tagLo: tag as u64, chain: *chain }).unwrap();
+        VaultTable::read_write()
+            .put(&VaultRow {
+                tagHi: (tag >> 64) as u64,
+                tagLo: tag as u64,
+                chain: *chain,
+            })
+            .unwrap();
     }
     fn totals(&self, chain: &ChainId, token: Tid) -> Totals {
-        TotalsTable::with_service(crate::SERVICE).get_index_pk().get(&(*chain, token)).map(|row| totals_of(&row)).unwrap_or_default()
+        TotalsTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(&(*chain, token))
+            .map(|row| totals_of(&row))
+            .unwrap_or_default()
     }
     fn put_totals(&mut self, chain: &ChainId, token: Tid, totals: &Totals) {
-        let (sent, received, returned, sent_day, received_day) = (hi_lo(totals.sent.units), hi_lo(totals.received.units), hi_lo(totals.returned.units), hi_lo(totals.sent_that_day.units), hi_lo(totals.received_that_day.units));
+        let (sent, received, returned, sent_day, received_day) = (
+            hi_lo(totals.sent.units),
+            hi_lo(totals.received.units),
+            hi_lo(totals.returned.units),
+            hi_lo(totals.sent_that_day.units),
+            hi_lo(totals.received_that_day.units),
+        );
         TotalsTable::read_write()
             .put(&TotalsRow {
                 chain: *chain,
@@ -113,31 +185,87 @@ impl Chain for OnChain {
     fn day(&mut self) -> u32 {
         // This chain's block time, as relay reads it: the one clock.
         let native = psibase::KvHandle::new(psibase::DbId::Native, &[], psibase::KvMode::Read);
-        let seconds = psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key()).unwrap().unwrap().current.time.floor::<psio::time::Seconds>().ticks();
+        let seconds = psibase::kv_get::<psibase::StatusRow, _>(&native, &psibase::status_key())
+            .unwrap()
+            .unwrap()
+            .current
+            .time
+            .floor::<psio::time::Seconds>()
+            .ticks();
         (seconds / 86_400).max(0) as u32
     }
     fn voided(&self, channel: &ChannelId, seq: u64) -> Option<bridge_core::VoidedRow> {
-        VoidedTable::with_service(crate::SERVICE).get_index_pk().get(&(*channel, seq)).map(|row| bridge_core::VoidedRow { chain: row.chain, hash: row.bodyHash, paid: row.paid })
+        VoidedTable::with_service(crate::SERVICE)
+            .get_index_pk()
+            .get(&(*channel, seq))
+            .map(|row| bridge_core::VoidedRow {
+                chain: row.chain,
+                hash: row.bodyHash,
+                paid: row.paid,
+            })
     }
     fn put_voided(&mut self, channel: &ChannelId, seq: u64, row: &bridge_core::VoidedRow) {
-        VoidedTable::read_write().put(&VoidedRow { channel: *channel, seq, chain: row.chain, bodyHash: row.hash, paid: row.paid }).unwrap();
+        VoidedTable::read_write()
+            .put(&VoidedRow {
+                channel: *channel,
+                seq,
+                chain: row.chain,
+                bodyHash: row.hash,
+                paid: row.paid,
+            })
+            .unwrap();
     }
     fn emit(&mut self, event: Event) {
         let history = crate::Wrapper::emit().history();
         match event {
-            Event::Sent { seq, to_chain, token, amount, sender, receiver, locked, body } => {
-                history.sent(seq, to_chain, token, amount, n(sender), n(receiver), locked, body);
+            Event::Sent {
+                seq,
+                to_chain,
+                token,
+                amount,
+                sender,
+                receiver,
+                locked,
+                body,
+            } => {
+                history.sent(
+                    seq,
+                    to_chain,
+                    token,
+                    amount,
+                    n(sender),
+                    n(receiver),
+                    locked,
+                    body,
+                );
             }
-            Event::Arrived { from_chain, token, amount, receiver, minted } => {
+            Event::Arrived {
+                from_chain,
+                token,
+                amount,
+                receiver,
+                minted,
+            } => {
                 history.arrived(from_chain, token, amount, n(receiver), minted);
             }
             Event::WrappedCreated { wrapped } => {
                 history.wrappedCreated(wrapped.home_chain, wrapped.home_token, wrapped.local);
             }
-            Event::Voided { channel, seq, to_chain } => {
+            Event::Voided {
+                channel,
+                seq,
+                to_chain,
+            } => {
                 history.voided(channel, seq, to_chain);
             }
-            Event::Refunded { channel, seq, to_chain, token, amount, sender } => {
+            Event::Refunded {
+                channel,
+                seq,
+                to_chain,
+                token,
+                amount,
+                sender,
+            } => {
                 history.refunded(channel, seq, to_chain, token, amount, n(sender));
             }
         }
@@ -158,14 +286,26 @@ impl Chain for OnChain {
         // (Relay requires that its caller, the bridge, is the service the
         // record is for; and refuses, failing the transaction, what is
         // not proven on `channel` or has expired.)
-        let (checkpoint, events, record) = self.offered.take().expect("only `receive` accepts, and once");
-        relay::Wrapper::call().accept(*channel, checkpoint, events, record).map(|r| Received { from_chain: r.fromChain, from_service: r.fromService.value, body_hash: r.bodyHash })
+        let (checkpoint, events, record) = self
+            .offered
+            .take()
+            .expect("only `receive` accepts, and once");
+        relay::Wrapper::call()
+            .accept(*channel, checkpoint, events, record)
+            .map(|r| Received {
+                from_chain: r.fromChain,
+                from_service: r.fromService.value,
+                body_hash: r.bodyHash,
+            })
     }
     fn relay_send(&mut self, to_chain: &ChainId, body_hash: &[u8; 32], days: u16) -> Result<u64> {
         Ok(relay::Wrapper::call().send(*to_chain, crate::SERVICE, *body_hash, days))
     }
     fn network_name(&mut self, channel: &ChannelId) -> String {
-        relay::Wrapper::call().channel(*channel).map(|row| row.name).unwrap_or_default()
+        relay::Wrapper::call()
+            .channel(*channel)
+            .map(|row| row.name)
+            .unwrap_or_default()
     }
 
     fn account_exists(&mut self, account: Account) -> bool {
@@ -175,7 +315,14 @@ impl Chain for OnChain {
     // The token service, as the bridge. A refusal there aborts the
     // transaction with the token service's own message.
     fn token(&mut self, token: Tid) -> Option<TokenInfo> {
-        Tokens::call().getToken(token).map(|t| TokenInfo { issuer: t.issuer.value, precision: t.precision, flags: t.flags, max_issued: t.max_issued, issued: t.issued, cancelled: t.cancelled != 0 })
+        Tokens::call().getToken(token).map(|t| TokenInfo {
+            issuer: t.issuer.value,
+            precision: t.precision,
+            flags: t.flags,
+            max_issued: t.max_issued,
+            issued: t.issued,
+            cancelled: t.cancelled != 0,
+        })
     }
     fn home_name(&mut self, token: Tid) -> Option<String> {
         home_name(token)
@@ -186,7 +333,9 @@ impl Chain for OnChain {
         Tokens::call().getName(token).is_some()
     }
     fn name_taken(&mut self, group: &str, name: &str) -> bool {
-        Tokens::call().getNamed(psibase::get_service(), group.to_string(), name.to_string()).is_some()
+        Tokens::call()
+            .getNamed(psibase::get_service(), group.to_string(), name.to_string())
+            .is_some()
     }
     fn set_name(&mut self, token: Tid, group: &str, name: &str) -> Result<()> {
         Tokens::call().setName(token, group.to_string(), name.to_string());
@@ -202,7 +351,12 @@ impl Chain for OnChain {
     }
     fn create(&mut self, precision: u8, max_issued: Amount, flags: u8) -> Result<Tid> {
         // (The rules have checked the precision.)
-        Ok(Tokens::call().createWith(Precision::new(precision).unwrap(), max_issued.into(), flags, 0))
+        Ok(Tokens::call().createWith(
+            Precision::new(precision).unwrap(),
+            max_issued.into(),
+            flags,
+            0,
+        ))
     }
     fn mint(&mut self, token: Tid, amount: Amount, text: &str) -> Result<()> {
         Tokens::call().mint(token, amount.into(), memo(text));
@@ -210,10 +364,30 @@ impl Chain for OnChain {
     }
     fn look(&mut self, token: Tid, addr: &Addr) -> Result<Look> {
         let row = Tokens::call().getEscrow(token, address(addr));
-        Ok(Look { amount: row.amount.value, frozen: row.orders & psibase::services::tokens::FROZEN != 0 })
+        Ok(Look {
+            amount: row.amount.value,
+            frozen: row.orders & psibase::services::tokens::FROZEN != 0,
+        })
     }
-    fn transfer(&mut self, token: Tid, from: &Addr, to: &Addr, amount: Amount, text: &str, terms: u8) -> Result<()> {
-        Tokens::call().transfer(token, address(from), address(to), amount.into(), memo(text), vec![], 0, terms);
+    fn transfer(
+        &mut self,
+        token: Tid,
+        from: &Addr,
+        to: &Addr,
+        amount: Amount,
+        text: &str,
+        terms: u8,
+    ) -> Result<()> {
+        Tokens::call().transfer(
+            token,
+            address(from),
+            address(to),
+            amount.into(),
+            memo(text),
+            vec![],
+            0,
+            terms,
+        );
         Ok(())
     }
 }
@@ -224,8 +398,15 @@ impl Chain for OnChain {
 /// own name for it in the ledger (`getName`). None: it has neither.
 pub fn home_name(token: Tid) -> Option<String> {
     let record = Tokens::call().getToken(token)?;
-    let symbol = (record.symbol.value != 0).then(|| record.symbol.to_string().to_uppercase()).filter(|symbol| bridge_core::payload::is_name(symbol));
-    symbol.or_else(|| Tokens::call().getName(token).map(|named| named.name).filter(|name| bridge_core::payload::is_name(name)))
+    let symbol = (record.symbol.value != 0)
+        .then(|| record.symbol.to_string().to_uppercase())
+        .filter(|symbol| bridge_core::payload::is_name(symbol));
+    symbol.or_else(|| {
+        Tokens::call()
+            .getName(token)
+            .map(|named| named.name)
+            .filter(|name| bridge_core::payload::is_name(name))
+    })
 }
 
 fn hi_lo(units: u128) -> (u64, u64) {
@@ -234,7 +415,10 @@ fn hi_lo(units: u128) -> (u64, u64) {
 
 /// A totals row, as the rules count it.
 pub fn totals_of(row: &TotalsRow) -> Totals {
-    let tally = |transfers: u64, hi: u64, lo: u64| Tally { transfers, units: ((hi as u128) << 64) | lo as u128 };
+    let tally = |transfers: u64, hi: u64, lo: u64| Tally {
+        transfers,
+        units: ((hi as u128) << 64) | lo as u128,
+    };
     Totals {
         sent: tally(row.sent, row.sentHi, row.sentLo),
         received: tally(row.received, row.receivedHi, row.receivedLo),

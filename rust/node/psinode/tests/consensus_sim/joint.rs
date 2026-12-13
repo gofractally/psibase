@@ -3,8 +3,8 @@
 
 use crate::harness::*;
 use psibase::{BlockHeader, BlockInfo, Checksum256, ConsensusData, DbId, ProducerChangeRecord};
-use psinode_native::fork_db::ProducerSet;
 use psinode_native::fork_db::confirm_block_num;
+use psinode_native::fork_db::ProducerSet;
 use std::collections::BTreeSet;
 
 type Set = (bool, &'static [&'static str]);
@@ -57,7 +57,10 @@ const TRANSITIONS: &[(Set, Set)] = &[
     (c(&["a", "b", "c", "d", "e"]), b(&["a", "b", "f", "g"])),
     (c(&["a", "b", "c", "d", "e"]), b(&["a", "f", "g", "h"])),
     (c(&["a", "b", "c", "d", "e"]), b(&["f", "g", "h", "i"])),
-    (c(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "d", "e", "f", "g"])),
+    (
+        c(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+    ),
     (b(&["a"]), c(&["a"])),
     (b(&["a"]), c(&["b"])),
     (b(&["a"]), c(&["a", "b", "c"])),
@@ -82,17 +85,50 @@ const TRANSITIONS: &[(Set, Set)] = &[
     (b(&["a", "b", "c", "d"]), b(&["a", "b", "e", "f"])),
     (b(&["a", "b", "c", "d"]), b(&["a", "e", "f", "g"])),
     (b(&["a", "b", "c", "d"]), b(&["e", "f", "g", "h"])),
-    (b(&["a", "b", "c", "d"]), b(&["a", "b", "c", "d", "e", "f", "g"])),
-    (b(&["a", "b", "c", "d"]), b(&["a", "b", "c", "e", "f", "g", "h"])),
-    (b(&["a", "b", "c", "d"]), b(&["a", "b", "e", "f", "g", "h", "i"])),
-    (b(&["a", "b", "c", "d"]), b(&["a", "e", "f", "g", "h", "i", "j"])),
-    (b(&["a", "b", "c", "d"]), b(&["e", "f", "g", "h", "i", "j", "k"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), c(&["a", "b", "c", "d", "e", "f", "g"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "d"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "c", "h"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "b", "h", "i"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["a", "h", "i", "j"])),
-    (b(&["a", "b", "c", "d", "e", "f", "g"]), b(&["h", "i", "j", "k"])),
+    (
+        b(&["a", "b", "c", "d"]),
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+    ),
+    (
+        b(&["a", "b", "c", "d"]),
+        b(&["a", "b", "c", "e", "f", "g", "h"]),
+    ),
+    (
+        b(&["a", "b", "c", "d"]),
+        b(&["a", "b", "e", "f", "g", "h", "i"]),
+    ),
+    (
+        b(&["a", "b", "c", "d"]),
+        b(&["a", "e", "f", "g", "h", "i", "j"]),
+    ),
+    (
+        b(&["a", "b", "c", "d"]),
+        b(&["e", "f", "g", "h", "i", "j", "k"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        c(&["a", "b", "c", "d", "e", "f", "g"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["a", "b", "c", "d"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["a", "b", "c", "h"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["a", "b", "h", "i"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["a", "h", "i", "j"]),
+    ),
+    (
+        b(&["a", "b", "c", "d", "e", "f", "g"]),
+        b(&["h", "i", "j", "k"]),
+    ),
 ];
 
 /// The rows to run: all of them, or `SIM_ROW=<n>` alone.
@@ -106,7 +142,11 @@ fn rows() -> Vec<usize> {
 fn describe_row(index: usize) -> String {
     let (start, change) = TRANSITIONS[index];
     let text = |set: Set| format!("{}: {}", if set.0 { "BFT" } else { "CFT" }, set.1.join(" "));
-    format!("row {index} (SIM_ROW={index}): {} -> {}", text(start), text(change))
+    format!(
+        "row {index} (SIM_ROW={index}): {} -> {}",
+        text(start),
+        text(change)
+    )
 }
 
 /// The same producers and algorithm (C++ `removeServices(...) == ProducerSet(change)`).
@@ -125,7 +165,11 @@ fn assert_final(sim: &Sim, row: &str) {
     sim.assert_head_is_current(0, secs(0));
     let state = sim.node(0).chain.get_head_state();
     let head = &state.info.header;
-    assert!(head.commitNum >= head.blockNum - 2, "{row}\n{}", sim.describe());
+    assert!(
+        head.commitNum >= head.blockNum - 2,
+        "{row}\n{}",
+        sim.describe()
+    );
     assert!(state.next_producers.is_none(), "{row}\n{}", sim.describe());
 }
 
@@ -140,7 +184,10 @@ fn joint_consensus() {
 fn joint_consensus_row(index: usize) {
     let row = describe_row(index);
     note(&row);
-    let (start, change) = (consensus(TRANSITIONS[index].0), consensus(TRANSITIONS[index].1));
+    let (start, change) = (
+        consensus(TRANSITIONS[index].0),
+        consensus(TRANSITIONS[index].1),
+    );
     let mut sim = Sim::new(seed_or(31));
     sim.add_producers(&start);
     sim.connect_all();
@@ -148,56 +195,119 @@ fn joint_consensus_row(index: usize) {
     sim.run_for(secs(15));
 
     sim.add_producers(&change);
-    let producing = sim.producing().unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
+    let producing = sim
+        .producing()
+        .unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
     sim.set_producers(producing, &change);
     sim.connect_all();
     sim.run_for(secs(15));
 
     assert_final(&sim, &row);
     let state = sim.node(0).chain.get_head_state();
-    assert!(same_set(&state.producers, &change), "{row}: the producers are {}\n{}", state.producers, sim.describe());
+    assert!(
+        same_set(&state.producers, &change),
+        "{row}: the producers are {}\n{}",
+        state.producers,
+        sim.describe()
+    );
 
     // The node's records for a light client (LIGHT-RECORDS.md): the first
     // block, and one record for each change of the producers, the first
     // block's and this one, with this chain's own headers and a proof of
     // the kind the outgoing set gives.
     let chain = &sim.node(0).chain;
-    let first = chain.light_record(DbId::FirstBlock, 2).unwrap().expect("the record of the first block");
-    assert_eq!(id_of_header(&first), chain.get_block_id(2).unwrap(), "{row}");
-    assert_eq!(chain.light_records(DbId::FirstBlock).unwrap().len(), 1, "{row}");
-    assert_eq!(chain.light_record_errors, 0, "{row}: {:?}", chain.last_light_record_error);
+    let first = chain
+        .light_record(DbId::FirstBlock, 2)
+        .unwrap()
+        .expect("the record of the first block");
+    assert_eq!(
+        id_of_header(&first),
+        chain.get_block_id(2).unwrap(),
+        "{row}"
+    );
+    assert_eq!(
+        chain.light_records(DbId::FirstBlock).unwrap().len(),
+        1,
+        "{row}"
+    );
+    assert_eq!(
+        chain.light_record_errors, 0,
+        "{row}: {:?}",
+        chain.last_light_record_error
+    );
 
     let changes = chain.light_records(DbId::ProducerChange).unwrap();
     assert_eq!(changes.len(), 2, "{row}");
     {
         let record: ProducerChangeRecord = psio::from_pssz(&changes[0].1).unwrap();
         assert_eq!(changes[0].0, 2, "{row}");
-        assert_eq!((record.start, record.commit, record.end), (2, 2, 2), "{row}");
+        assert_eq!(
+            (record.start, record.commit, record.end),
+            (2, 2, 2),
+            "{row}"
+        );
         assert_eq!(record.startHeader, first, "{row}");
         assert_eq!(record.commitHeader, first, "{row}");
         assert_eq!(record.endHeader, first, "{row}");
-        assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE, "{row}");
+        assert_eq!(
+            record.proofKind,
+            ProducerChangeRecord::END_SIGNATURE,
+            "{row}"
+        );
     }
     {
         let record: ProducerChangeRecord = psio::from_pssz(&changes[1].1).unwrap();
         assert_eq!(changes[1].0, record.start, "{row}");
         assert!(record.start > 2, "{row}");
-        assert!(record.start <= record.commit && record.commit <= record.end, "{row}");
-        assert_eq!(id_of_header(&record.startHeader), chain.get_block_id(record.start).unwrap(), "{row}");
-        assert_eq!(id_of_header(&record.commitHeader), chain.get_block_id(record.commit).unwrap(), "{row}");
-        assert_eq!(id_of_header(&record.endHeader), chain.get_block_id(record.end).unwrap(), "{row}");
+        assert!(
+            record.start <= record.commit && record.commit <= record.end,
+            "{row}"
+        );
+        assert_eq!(
+            id_of_header(&record.startHeader),
+            chain.get_block_id(record.start).unwrap(),
+            "{row}"
+        );
+        assert_eq!(
+            id_of_header(&record.commitHeader),
+            chain.get_block_id(record.commit).unwrap(),
+            "{row}"
+        );
+        assert_eq!(
+            id_of_header(&record.endHeader),
+            chain.get_block_id(record.end).unwrap(),
+            "{row}"
+        );
         let start_header: BlockHeader = psio::from_pssz(&record.startHeader).unwrap();
         let end_header: BlockHeader = psio::from_pssz(&record.endHeader).unwrap();
         assert!(start_header.newConsensus.is_some(), "{row}");
         assert!(start_header.authCode.is_none(), "{row}");
         assert!(end_header.commitNum >= record.start, "{row}");
         if is_bft(&start) {
-            assert_eq!(record.proofKind, ProducerChangeRecord::BLOCK_CONFIRM, "{row}");
-            assert_eq!(confirm_block_num(&record.proof), Some(record.commit), "{row}");
+            assert_eq!(
+                record.proofKind,
+                ProducerChangeRecord::BLOCK_CONFIRM,
+                "{row}"
+            );
+            assert_eq!(
+                confirm_block_num(&record.proof),
+                Some(record.commit),
+                "{row}"
+            );
             // the same bytes are the row of blockConfirm
-            assert_eq!(chain.light_record(DbId::BlockConfirm, record.commit).unwrap(), Some(record.proof.clone()), "{row}");
+            assert_eq!(
+                chain
+                    .light_record(DbId::BlockConfirm, record.commit)
+                    .unwrap(),
+                Some(record.proof.clone()),
+                "{row}"
+            );
         } else {
-            assert_eq!(record.proofKind, ProducerChangeRecord::END_SIGNATURE, "{row}");
+            assert_eq!(
+                record.proofKind,
+                ProducerChangeRecord::END_SIGNATURE,
+                "{row}"
+            );
         }
         // The finality part: there if the new set is BFT (this node then
         // holds a confirm of a block at or after the end).
@@ -206,17 +316,36 @@ fn joint_consensus_row(index: usize) {
         }
         if let Some(finality) = &record.finality {
             assert!(finality.blockNum >= record.end, "{row}");
-            assert_eq!(finality.headers.len() as u32, finality.blockNum - record.end, "{row}");
+            assert_eq!(
+                finality.headers.len() as u32,
+                finality.blockNum - record.end,
+                "{row}"
+            );
             let mut previous = id_of_header(&record.endHeader);
             for header in &finality.headers {
-                assert_eq!(psio::from_pssz::<BlockHeader>(header).unwrap().previous, previous, "{row}");
+                assert_eq!(
+                    psio::from_pssz::<BlockHeader>(header).unwrap().previous,
+                    previous,
+                    "{row}"
+                );
                 previous = id_of_header(header);
             }
-            assert_eq!(previous, chain.get_block_id(finality.blockNum).unwrap(), "{row}");
-            assert_eq!(confirm_block_num(&finality.confirm), Some(finality.blockNum), "{row}");
+            assert_eq!(
+                previous,
+                chain.get_block_id(finality.blockNum).unwrap(),
+                "{row}"
+            );
+            assert_eq!(
+                confirm_block_num(&finality.confirm),
+                Some(finality.blockNum),
+                "{row}"
+            );
             // The row of that block is kept. (Its bytes may be a later
             // confirm of the same block with more signatures.)
-            let kept = chain.light_record(DbId::BlockConfirm, finality.blockNum).unwrap().expect("the confirm");
+            let kept = chain
+                .light_record(DbId::BlockConfirm, finality.blockNum)
+                .unwrap()
+                .expect("the confirm");
             assert_eq!(confirm_block_num(&kept), Some(finality.blockNum), "{row}");
         }
     }
@@ -238,14 +367,19 @@ fn joint_consensus_crash() {
 fn joint_consensus_crash_row(index: usize) {
     let row = describe_row(index);
     note(&row);
-    let (start, change) = (consensus(TRANSITIONS[index].0), consensus(TRANSITIONS[index].1));
+    let (start, change) = (
+        consensus(TRANSITIONS[index].0),
+        consensus(TRANSITIONS[index].1),
+    );
     let mut sim = Sim::new(seed_or(32));
     sim.add_producers(&start);
     sim.connect_all();
     sim.boot(0, &start);
     sim.run_for(secs(15));
 
-    let producing = sim.producing().unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
+    let producing = sim
+        .producing()
+        .unwrap_or_else(|| panic!("{row}: nobody is producing\n{}", sim.describe()));
     sim.set_producers(producing, &change);
     sim.add_producers(&change);
     sim.partition_subset(0.5);
@@ -308,7 +442,10 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
     sim.connect_all();
     sim.boot(0, &start);
     let retention = secs(5);
-    sim.nodes[0].node_mut().chain.set_confirm_retention(Some(retention));
+    sim.nodes[0]
+        .node_mut()
+        .chain
+        .set_confirm_retention(Some(retention));
     sim.nodes[1].node_mut().chain.set_confirm_retention(None);
     sim.run_for(secs(15));
     sim.add_producers(&change);
@@ -320,7 +457,15 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
     let pruned = &sim.node(0).chain;
     let whole = &sim.node(1).chain;
     let time_of = |chain: &psinode_native::fork_db::ForkDb, num: u32| {
-        chain.get_block_by_num(num).unwrap().expect("the block").block.block.header.time.ticks()
+        chain
+            .get_block_by_num(num)
+            .unwrap()
+            .expect("the block")
+            .block
+            .block
+            .header
+            .time
+            .ticks()
     };
 
     let changes = pruned.light_records(DbId::ProducerChange).unwrap();
@@ -346,7 +491,10 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
     // the change is older than the retention, so sparing its confirm matters
     assert!(time_of(pruned, record.commit) < limit);
     for num in &kept {
-        let row = pruned.light_record(DbId::BlockConfirm, *num).unwrap().unwrap_or_else(|| panic!("kept: {num}"));
+        let row = pruned
+            .light_record(DbId::BlockConfirm, *num)
+            .unwrap()
+            .unwrap_or_else(|| panic!("kept: {num}"));
         assert_eq!(confirm_block_num(&row), Some(*num));
     }
     let rows = pruned.light_records(DbId::BlockConfirm).unwrap();
@@ -371,19 +519,10 @@ fn confirms_are_dropped_after_the_retention_except_those_a_change_rests_on() {
 /// each `tag`. (The C++ case installs VerifyK1.wasm and VerifyR1.wasm;
 /// what the code does is not what is tested.)
 fn verify_code(tag: u8) -> Vec<u8> {
-    // (module (memory 1)
-    //   (func (export "start") (param i64))
-    //   (func (export "called") (param i64 i64))
-    //   (func (export "tag") (result i32) (i32.const tag)))
-    let mut code = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-    // types: (i64), (i64 i64), () -> i32
-    code.extend_from_slice(&[0x01, 0x0e, 0x03, 0x60, 0x01, 0x7e, 0x00, 0x60, 0x02, 0x7e, 0x7e, 0x00, 0x60, 0x00, 0x01, 0x7f]);
-    code.extend_from_slice(&[0x03, 0x04, 0x03, 0x00, 0x01, 0x02]);
-    code.extend_from_slice(&[0x05, 0x03, 0x01, 0x00, 0x01]);
-    code.extend_from_slice(&[0x07, 0x18, 0x03]);
-    code.extend_from_slice(b"\x05start\x00\x00\x06called\x00\x01\x03tag\x00\x02");
-    code.extend_from_slice(&[0x0a, 0x0c, 0x03, 0x02, 0x00, 0x0b, 0x02, 0x00, 0x0b, 0x04, 0x00, 0x41, tag & 0x3f, 0x0b]);
-    code
+    wat::parse_str(format!(
+        r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)) (func (export "tag") (result i32) (i32.const {tag})))"#
+    ))
+    .unwrap()
 }
 
 /// The verify services change again while a change of them is pending:
@@ -413,30 +552,64 @@ fn a_change_of_the_verify_services_while_one_is_pending_waits() {
         sim.run_for(secs(6));
         // each change has its own header; the second is not in the block
         // that installed its service where the first was pending then
-        let announced: Vec<(u32, Vec<psibase::AccountNumber>)> = (2..=sim.nodes[0].head().header.blockNum)
-            .filter(|num| *num >= first)
-            .filter_map(|num| Some((num, header_of(&sim, 0, num).newConsensus?.services.iter().map(|service| service.codeNum).collect())))
-            .collect();
+        let announced: Vec<(u32, Vec<psibase::AccountNumber>)> =
+            (2..=sim.nodes[0].head().header.blockNum)
+                .filter(|num| *num >= first)
+                .filter_map(|num| {
+                    Some((
+                        num,
+                        header_of(&sim, 0, num)
+                            .newConsensus?
+                            .services
+                            .iter()
+                            .map(|service| service.codeNum)
+                            .collect(),
+                    ))
+                })
+                .collect();
         assert_eq!(announced.len(), 2, "replaced={replaced}: {announced:?}");
-        assert_eq!(announced[0], (first, vec![account("verify-x")]), "replaced={replaced}");
-        assert_eq!(announced[1].1, vec![account("verify-x"), account("verify-y")], "replaced={replaced}");
+        assert_eq!(
+            announced[0],
+            (first, vec![account("verify-x")]),
+            "replaced={replaced}"
+        );
+        assert_eq!(
+            announced[1].1,
+            vec![account("verify-x"), account("verify-y")],
+            "replaced={replaced}"
+        );
         if replaced {
-            assert!(announced[1].0 > second, "replaced={replaced}: {announced:?}");
+            assert!(
+                announced[1].0 > second,
+                "replaced={replaced}: {announced:?}"
+            );
         } else {
             assert_eq!(announced[1].0, second);
         }
 
         let state = sim.node(0).chain.get_head_state();
         // the producer went on from its own block
-        assert!(state.block_num() >= second + 3, "replaced={replaced}\n{}", sim.describe());
+        assert!(
+            state.block_num() >= second + 3,
+            "replaced={replaced}\n{}",
+            sim.describe()
+        );
         // and the node that follows it has the same chain
         sim.assert_one_head();
         assert!(state.next_producers.is_none(), "replaced={replaced}");
         // both services are the chain's verify services
         let auth = state.producers.auth_state.borrow();
         let auth = auth.as_ref().expect("the auth state");
-        let names: Vec<_> = auth.services.iter().map(|service| service.codeNum).collect();
-        assert_eq!(names, vec![account("verify-x"), account("verify-y")], "replaced={replaced}");
+        let names: Vec<_> = auth
+            .services
+            .iter()
+            .map(|service| service.codeNum)
+            .collect();
+        assert_eq!(
+            names,
+            vec![account("verify-x"), account("verify-y")],
+            "replaced={replaced}"
+        );
     }
 }
 
@@ -446,8 +619,16 @@ fn a_change_of_the_verify_services_while_one_is_pending_waits() {
 struct KeysOfVerifyX;
 
 impl psinode_prover::Prover for KeysOfVerifyX {
-    fn prove(&self, _data: &[u8], claim: &psibase::Claim) -> Result<Vec<u8>, psinode_prover::Error> {
-        Ok(if claim.service == account("verify-x") { b"signed".to_vec() } else { Vec::new() })
+    fn prove(
+        &self,
+        _data: &[u8],
+        claim: &psibase::Claim,
+    ) -> Result<Vec<u8>, psinode_prover::Error> {
+        Ok(if claim.service == account("verify-x") {
+            b"signed".to_vec()
+        } else {
+            Vec::new()
+        })
     }
     fn remove(&self, _claim: &psibase::Claim) -> bool {
         false
@@ -461,7 +642,10 @@ fn keyed(names: &[&str], bft: bool) -> ConsensusData {
         .iter()
         .map(|name| psibase::Producer {
             name: account(name),
-            auth: psibase::Claim { service: account("verify-x"), rawData: format!("the key of {name}").into_bytes().into() },
+            auth: psibase::Claim {
+                service: account("verify-x"),
+                rawData: format!("the key of {name}").into_bytes().into(),
+            },
             finality: None,
         })
         .collect();
@@ -473,7 +657,10 @@ fn keyed(names: &[&str], bft: bool) -> ConsensusData {
 }
 
 fn has_service(set: &ProducerSet, service: &str) -> bool {
-    set.consensus.services.iter().any(|s| s.codeNum == account(service))
+    set.consensus
+        .services
+        .iter()
+        .any(|s| s.codeNum == account(service))
 }
 
 /// Installs the verify service `verify-x` and waits until it is one of
@@ -488,7 +675,11 @@ fn install_verify_x(sim: &mut Sim, nodes: usize) {
             state.next_producers.is_none() && has_service(&state.producers, "verify-x")
         })
     });
-    assert!(there, "the verify service did not become one of the consensus:\n{}", sim.describe());
+    assert!(
+        there,
+        "the verify service did not become one of the consensus:\n{}",
+        sim.describe()
+    );
 }
 
 /// A chain takes a verify service, and when that change has ended moves
@@ -496,7 +687,12 @@ fn install_verify_x(sim: &mut Sim, nodes: usize) {
 /// L5). While the second is pending, the producers sign under their next
 /// claims what names no block (view changes, confirmations, votes), and
 /// the chain goes on.
-fn a_change_to_claims_under_a_verify_service(before: ConsensusData, after: ConsensusData, names: &[&str], seed: u64) {
+fn a_change_to_claims_under_a_verify_service(
+    before: ConsensusData,
+    after: ConsensusData,
+    names: &[&str],
+    seed: u64,
+) {
     let mut sim = Sim::new(seed_or(seed));
     // (every node of `names`, whether `before` has it as a producer or not)
     sim.add_all(names);
@@ -521,10 +717,17 @@ fn a_change_to_claims_under_a_verify_service(before: ConsensusData, after: Conse
             let state = sim.node(index).chain.get_head_state();
             state.block_num() > changed_at + 3
                 && state.next_producers.is_none()
-                && state.producers.get_claim(account(names[0])).is_some_and(|claim| claim.service == account("verify-x"))
+                && state
+                    .producers
+                    .get_claim(account(names[0]))
+                    .is_some_and(|claim| claim.service == account("verify-x"))
         })
     });
-    assert!(ended, "the change begun at block {changed_at} did not end:\n{}", sim.describe());
+    assert!(
+        ended,
+        "the change begun at block {changed_at} did not end:\n{}",
+        sim.describe()
+    );
     sim.assert_progress(secs(20), 3);
     sim.assert_one_head();
 }
@@ -572,20 +775,32 @@ fn producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_in
     sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
     let leader = sim.producing().expect("a block is being built");
     sim.set_verify(leader, "verify-x", verify_code(1));
-    let refused = sim.try_set_producers(leader, &keyed(&names, false)).expect_err("the two in one block");
-    assert!(refused.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE), "{refused}");
+    let refused = sim
+        .try_set_producers(leader, &keyed(&names, false))
+        .expect_err("the two in one block");
+    assert!(
+        refused.contains(psinode_native::header_validation::CLAIM_WITHOUT_SERVICE),
+        "{refused}"
+    );
     let changed_at = sim.nodes[leader].head().header.blockNum + 1;
     let ended = sim.run_until(secs(60), millis(100), |sim| {
         (0..names.len()).all(|index| {
             let state = sim.node(index).chain.get_head_state();
-            state.block_num() > changed_at && state.next_producers.is_none() && has_service(&state.producers, "verify-x")
+            state.block_num() > changed_at
+                && state.next_producers.is_none()
+                && has_service(&state.producers, "verify-x")
         })
     });
     assert!(ended, "{}", sim.describe());
     let state = sim.node(0).chain.get_head_state();
-    assert_eq!(state.producers.get_claim(account("a")), Some(psibase::Claim::default()));
+    assert_eq!(
+        state.producers.get_claim(account("a")),
+        Some(psibase::Claim::default())
+    );
     let header = header_of(&sim, 0, changed_at);
-    let announced = header.newConsensus.expect("the block announces the service");
+    let announced = header
+        .newConsensus
+        .expect("the block announces the service");
     assert_eq!(announced.data, cft(&names));
     // asked for again, it is taken
     sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
@@ -594,7 +809,11 @@ fn producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_in
     let ended = sim.run_until(secs(60), millis(100), |sim| {
         (0..names.len()).all(|index| {
             let state = sim.node(index).chain.get_head_state();
-            state.next_producers.is_none() && state.producers.get_claim(account("a")).is_some_and(|claim| claim.service == account("verify-x"))
+            state.next_producers.is_none()
+                && state
+                    .producers
+                    .get_claim(account("a"))
+                    .is_some_and(|claim| claim.service == account("verify-x"))
         })
     });
     assert!(ended, "{}", sim.describe());
@@ -603,7 +822,12 @@ fn producers_are_not_moved_to_claims_under_a_verify_service_in_the_block_that_in
 }
 
 fn header_of(sim: &Sim, index: usize, num: u32) -> BlockHeader {
-    let block = sim.node(index).chain.get_block_by_num(num).expect("the block log").expect("the block");
+    let block = sim
+        .node(index)
+        .chain
+        .get_block_by_num(num)
+        .expect("the block log")
+        .expect("the block");
     block.block.block.header.clone()
 }
 
@@ -627,29 +851,48 @@ fn a_verify_service_installed_in_the_block_that_changes_the_producers_waits() {
     // the block that announces the service is being built: it takes no
     // change of the producers
     let due = sim.run_until(secs(60), millis(20), |sim| {
-        sim.producing().is_some_and(|index| sim.node(index).chain.get_block_context().is_some_and(|bc| bc.services_change_due.get()))
+        sim.producing().is_some_and(|index| {
+            sim.node(index)
+                .chain
+                .get_block_context()
+                .is_some_and(|bc| bc.services_change_due.get())
+        })
     });
     assert!(due, "{}", sim.describe());
     let leader = sim.producing().expect("a block is being built");
     let announced_at = sim.nodes[leader].head().header.blockNum + 1;
-    let refused = sim.try_set_producers(leader, &cft(&names)).expect_err("the block announces the services");
-    assert!(refused.contains(psinode_native::header_validation::CHANGES_BOTH), "{refused}");
+    let refused = sim
+        .try_set_producers(leader, &cft(&names))
+        .expect_err("the block announces the services");
+    assert!(
+        refused.contains(psinode_native::header_validation::CHANGES_BOTH),
+        "{refused}"
+    );
     let ended = sim.run_until(secs(60), millis(100), |sim| {
         (0..names.len()).all(|index| {
             let state = sim.node(index).chain.get_head_state();
-            state.block_num() > announced_at && state.next_producers.is_none() && has_service(&state.producers, "verify-x")
+            state.block_num() > announced_at
+                && state.next_producers.is_none()
+                && has_service(&state.producers, "verify-x")
         })
     });
     assert!(ended, "{}", sim.describe());
-    let first = header_of(&sim, 0, changed_at).newConsensus.expect("the block announces the producers");
+    let first = header_of(&sim, 0, changed_at)
+        .newConsensus
+        .expect("the block announces the producers");
     assert_eq!(first.data, cft(&["a", "b"]));
     assert!(first.services.is_empty());
     assert!(announced_at > changed_at);
-    let second = header_of(&sim, 0, announced_at).newConsensus.expect("the block announces the service");
+    let second = header_of(&sim, 0, announced_at)
+        .newConsensus
+        .expect("the block announces the service");
     assert_eq!(second.data, cft(&["a", "b"]));
     assert_eq!(second.services.len(), 1);
     for num in changed_at + 1..announced_at {
-        assert!(header_of(&sim, 0, num).newConsensus.is_none(), "block {num}");
+        assert!(
+            header_of(&sim, 0, num).newConsensus.is_none(),
+            "block {num}"
+        );
     }
     sim.assert_progress(secs(20), 3);
     sim.assert_one_head();
@@ -668,7 +911,10 @@ fn with_keys_of_verify_x(sim: &mut Sim, nodes: usize) {
 fn claim_under(service: &str, name: &str, key: &str) -> psibase::Producer {
     psibase::Producer {
         name: account(name),
-        auth: psibase::Claim { service: account(service), rawData: format!("the {key} of {name}").into_bytes().into() },
+        auth: psibase::Claim {
+            service: account(service),
+            rawData: format!("the {key} of {name}").into_bytes().into(),
+        },
         finality: None,
     }
 }
@@ -700,7 +946,11 @@ fn a_change_to_claims_whose_keys_no_node_holds(seed: u64) -> (Sim, u32) {
     let leader = sim.producing().expect("a block is being built");
     let next = ConsensusData::CftConsensus(psibase::CftConsensus {
         producers: vec![
-            psibase::Producer { name: account("a"), auth: psibase::Claim::default(), finality: None },
+            psibase::Producer {
+                name: account("a"),
+                auth: psibase::Claim::default(),
+                finality: None,
+            },
             claim_under("verify-y", "b", "key"),
             claim_under("verify-y", "c", "key"),
         ],
@@ -728,15 +978,30 @@ fn a_cft_change_to_claims_whose_keys_no_node_holds_does_not_end() {
                 names[index],
                 state.block_num(),
                 sim.nodes[index].commit_index(),
-                if state.next_producers.is_some() { "pending" } else { "ended" }
+                if state.next_producers.is_some() {
+                    "pending"
+                } else {
+                    "ended"
+                }
             )
         })
         .collect();
-    eprintln!("the change was announced by block {changed_at}; 40 s later: {}", rows.join("; "));
+    eprintln!(
+        "the change was announced by block {changed_at}; 40 s later: {}",
+        rows.join("; ")
+    );
     for index in 0..names.len() {
         let state = sim.node(index).chain.get_head_state();
-        assert!(state.next_producers.is_some(), "the change ended:\n{}", rows.join("\n"));
-        assert!(sim.nodes[index].commit_index() < changed_at, "{}", rows.join("\n"));
+        assert!(
+            state.next_producers.is_some(),
+            "the change ended:\n{}",
+            rows.join("\n")
+        );
+        assert!(
+            sim.nodes[index].commit_index() < changed_at,
+            "{}",
+            rows.join("\n")
+        );
     }
 }
 
@@ -751,22 +1016,45 @@ fn nobody_is_elected_under_claims_whose_keys_no_node_holds() {
     let (mut sim, changed_at) = a_change_to_claims_whose_keys_no_node_holds(509);
     sim.run_for(secs(40));
     eprintln!("after 40 s:\n{}", sim.describe());
-    let terms = |sim: &Sim| -> Vec<u32> { (0..names.len()).map(|index| sim.node(index).current_term).collect() };
+    let terms = |sim: &Sim| -> Vec<u32> {
+        (0..names.len())
+            .map(|index| sim.node(index).current_term)
+            .collect()
+    };
     let before = terms(&sim);
-    let heads: Vec<u32> = (0..names.len()).map(|index| sim.nodes[index].head().header.blockNum).collect();
+    let heads: Vec<u32> = (0..names.len())
+        .map(|index| sim.nodes[index].head().header.blockNum)
+        .collect();
     let mut leaders = 0;
     for _ in 0..240 {
         sim.run_for(millis(500));
-        leaders += (0..names.len()).filter(|&index| sim.is_leader(index)).count();
+        leaders += (0..names.len())
+            .filter(|&index| sim.is_leader(index))
+            .count();
     }
     let after = terms(&sim);
-    eprintln!("after 120 s more: terms {before:?} -> {after:?}, a leader was seen {leaders} times\n{}", sim.describe());
+    eprintln!(
+        "after 120 s more: terms {before:?} -> {after:?}, a leader was seen {leaders} times\n{}",
+        sim.describe()
+    );
     let elections = after.iter().max().unwrap() - before.iter().max().unwrap();
-    assert!(elections >= 3, "{elections} elections: terms {before:?} -> {after:?}");
+    assert!(
+        elections >= 3,
+        "{elections} elections: terms {before:?} -> {after:?}"
+    );
     assert_eq!(leaders, 0, "a producer was elected");
     for index in 0..names.len() {
-        assert_eq!(sim.nodes[index].head().header.blockNum, heads[index], "a block was made");
-        assert!(sim.node(index).chain.get_head_state().next_producers.is_some());
+        assert_eq!(
+            sim.nodes[index].head().header.blockNum,
+            heads[index],
+            "a block was made"
+        );
+        assert!(sim
+            .node(index)
+            .chain
+            .get_head_state()
+            .next_producers
+            .is_some());
         assert!(sim.nodes[index].commit_index() < changed_at);
     }
 }
@@ -788,17 +1076,25 @@ fn cft_producers_that_hold_their_new_keys_change_keys() {
         sim.run_until(secs(10), millis(50), |sim| sim.producing().is_some());
         let leader = sim.producing().expect("a block is being built");
         let next = ConsensusData::CftConsensus(psibase::CftConsensus {
-            producers: names.iter().map(|name| claim_under("verify-x", name, key)).collect(),
+            producers: names
+                .iter()
+                .map(|name| claim_under("verify-x", name, key))
+                .collect(),
         });
         sim.set_producers(leader, &next);
         let expected = claim_under("verify-x", "a", key).auth;
         let ended = sim.run_until(secs(120), millis(500), |sim| {
             (0..names.len()).all(|index| {
                 let state = sim.node(index).chain.get_head_state();
-                state.next_producers.is_none() && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
+                state.next_producers.is_none()
+                    && state.producers.get_claim(account("a")).as_ref() == Some(&expected)
             })
         });
-        assert!(ended, "the change to the {key} did not end:\n{}", sim.describe());
+        assert!(
+            ended,
+            "the change to the {key} did not end:\n{}",
+            sim.describe()
+        );
         sim.assert_progress(secs(20), 3);
     }
     sim.assert_one_head();
@@ -815,7 +1111,15 @@ fn cft_producers_that_hold_their_new_keys_change_keys() {
 #[test]
 fn a_line_through_a_relay_goes_on() {
     for (away, change) in [(false, false), (false, true), (true, false), (true, true)] {
-        let what = format!("the relay was {}, {}", if away { "away" } else { "there" }, if change { "a change of claims" } else { "no change" });
+        let what = format!(
+            "the relay was {}, {}",
+            if away { "away" } else { "there" },
+            if change {
+                "a change of claims"
+            } else {
+                "no change"
+            }
+        );
         let names = ["a", "b"];
         let mut sim = Sim::new(seed_or(504));
         sim.add_all(&["a", "b", "r"]);
@@ -842,7 +1146,10 @@ fn a_line_through_a_relay_goes_on() {
                 (0..2).all(|index| {
                     let state = sim.node(index).chain.get_head_state();
                     state.next_producers.is_none()
-                        && state.producers.get_claim(account("a")).is_some_and(|claim| claim.service == account("verify-x"))
+                        && state
+                            .producers
+                            .get_claim(account("a"))
+                            .is_some_and(|claim| claim.service == account("verify-x"))
                 })
             });
             assert!(ended, "{what}: the change did not end:\n{}", sim.describe());
@@ -858,15 +1165,24 @@ fn a_line_through_a_relay_goes_on() {
         }
         let behind = sim.node(2).chain.get_head_state().block_num();
         let (from, started) = (sim.max_commit(), sim.now());
-        let went_on = sim.run_until(secs(60), millis(100), |sim| sim.nodes[0].commit_index() >= from + 3 && sim.nodes[1].commit_index() >= from + 3);
+        let went_on = sim.run_until(secs(60), millis(100), |sim| {
+            sim.nodes[0].commit_index() >= from + 3 && sim.nodes[1].commit_index() >= from + 3
+        });
         eprintln!(
             "{what}: the relay was at block {behind}, the others had block {from} irreversible; three more were irreversible {:?} later; the relay dropped {} signed messages and carried {} envelopes on",
             sim.now() - started,
             sim.node(2).stats.signed_dropped,
             sim.node(2).stats.envelopes_forwarded
         );
-        assert!(went_on, "{what}: the chain did not go on through the relay:\n{}", sim.describe());
-        assert!(sim.node(0).is_reachable(account("b")) && sim.node(1).is_reachable(account("a")), "{what}");
+        assert!(
+            went_on,
+            "{what}: the chain did not go on through the relay:\n{}",
+            sim.describe()
+        );
+        assert!(
+            sim.node(0).is_reachable(account("b")) && sim.node(1).is_reachable(account("a")),
+            "{what}"
+        );
         sim.assert_one_head();
     }
 }

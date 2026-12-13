@@ -169,7 +169,9 @@ impl Prover for CheckedProver {
     fn prove(&self, data: &[u8], claim: &Claim) -> Result<Vec<u8>, Error> {
         let result = self.next.prove(data, claim)?;
         if result.is_empty() && claim.service != AccountNumber::new(0) {
-            return Err(Error::NoKey(psio::json::encode::<psio::json::IJson, _>(claim)));
+            return Err(Error::NoKey(psio::json::encode::<psio::json::IJson, _>(
+                claim,
+            )));
         }
         Ok(result)
     }

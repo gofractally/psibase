@@ -19,7 +19,10 @@ fn text(frame: &Frame) -> String {
             }
         }
     }
-    rows.into_iter().map(|r| r.into_iter().collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
+    rows.into_iter()
+        .map(|r| r.into_iter().collect::<String>().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The last frame among what was sent, and the requests to the plugin.
@@ -31,41 +34,76 @@ fn sent() -> (Option<String>, Vec<Envelope>) {
         .find(|e| e.to == HOST && e.method == "frame")
         .map(|e| text(&psio::from_pssz::<(Frame,)>(&e.body).unwrap().0));
     // A view sends to its own app's plugin and to the screen, nothing else.
-    assert!(sent.iter().all(|e| e.to == HOST || e.to == PLUGIN), "{sent:?}");
+    assert!(
+        sent.iter().all(|e| e.to == HOST || e.to == PLUGIN),
+        "{sent:?}"
+    );
     (frame, sent.into_iter().filter(|e| e.to == PLUGIN).collect())
 }
 
 fn key(code: &str) -> (Option<String>, Vec<Envelope>) {
-    let key = Key { code: code.to_string(), ctrl: false, alt: false };
+    let key = Key {
+        code: code.to_string(),
+        ctrl: false,
+        alt: false,
+    };
     client::request(view, HOST, 0, "key", psio::to_pssz(&(key,)));
     sent()
 }
 
-fn reply<T: psio::pssz::PsszPack<psio::Pssz>>(request: &Envelope, value: &T) -> (Option<String>, Vec<Envelope>) {
+fn reply<T: psio::pssz::PsszPack<psio::Pssz>>(
+    request: &Envelope,
+    value: &T,
+) -> (Option<String>, Vec<Envelope>) {
     client::reply(view, request.request, OK, psio::to_pssz(value));
     sent()
 }
 
 fn token(id: u32, symbol: &str) -> api::TokenInfo {
-    api::TokenInfo { id, precision: 4, symbol: symbol.to_string(), ..api::TokenInfo::default() }
+    api::TokenInfo {
+        id,
+        precision: 4,
+        symbol: symbol.to_string(),
+        ..api::TokenInfo::default()
+    }
 }
 
 /// A token's row in the list, as the plugin answers one (its figures are
 /// made up here: the plugin's own are the cases', further down).
 fn balance(id: u32, symbol: &str, amount: &str) -> api::TokenFigures {
-    let name = if symbol.is_empty() { format!("Token #{id}") } else { symbol.to_uppercase() };
-    let figure = |id: &str, label: &str, figure: &str| api::Figure { id: id.into(), label: label.into(), figure: figure.into(), zero: figure == "0.0000" };
+    let name = if symbol.is_empty() {
+        format!("Token #{id}")
+    } else {
+        symbol.to_uppercase()
+    };
+    let figure = |id: &str, label: &str, figure: &str| api::Figure {
+        id: id.into(),
+        label: label.into(),
+        figure: figure.into(),
+        zero: figure == "0.0000",
+    };
     api::TokenFigures {
         token: token(id, symbol),
         token_name: name,
         route: format!("/token/{id}"),
-        figures: vec![figure(api::group::YOURS, "Yours", amount), figure(api::group::HELD_FOR_YOU, "Held for you", "0.0000"), figure(api::group::HELD_BY_YOU, "Held by you", "0.0000")],
+        figures: vec![
+            figure(api::group::YOURS, "Yours", amount),
+            figure(api::group::HELD_FOR_YOU, "Held for you", "0.0000"),
+            figure(api::group::HELD_BY_YOU, "Held by you", "0.0000"),
+        ],
         ..api::TokenFigures::default()
     }
 }
 
 fn page<T>(rows: Vec<T>, more: bool) -> Connection<T> {
-    let edges: Vec<Edge<T>> = rows.into_iter().enumerate().map(|(i, node)| Edge { cursor: format!("c{}", i + 1), node }).collect();
+    let edges: Vec<Edge<T>> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, node)| Edge {
+            cursor: format!("c{}", i + 1),
+            node,
+        })
+        .collect();
     Connection {
         page_info: PageInfo {
             has_next_page: more,
@@ -79,7 +117,13 @@ fn page<T>(rows: Vec<T>, more: bool) -> Connection<T> {
 }
 
 fn summary() -> api::Summary {
-    api::Summary { user: "alice".into(), block: 40, status: api::sync::LIVE.into(), balances: 2, ..api::Summary::default() }
+    api::Summary {
+        user: "alice".into(),
+        block: 40,
+        status: api::sync::LIVE.into(),
+        balances: 2,
+        ..api::Summary::default()
+    }
 }
 
 fn home() -> api::Home {
@@ -87,17 +131,32 @@ fn home() -> api::Home {
         user: "alice".into(),
         title: "2 tokens".into(),
         waiting: "Nothing is waiting for you".into(),
-        liveness: api::Liveness { state: api::live::LIVE.into(), label: "Live".into(), text: "Live · head block 40 · heard 10:00:01 UTC".into(), head: 40, block: 40, ..api::Liveness::default() },
+        liveness: api::Liveness {
+            state: api::live::LIVE.into(),
+            label: "Live".into(),
+            text: "Live · head block 40 · heard 10:00:01 UTC".into(),
+            head: 40,
+            block: 40,
+            ..api::Liveness::default()
+        },
         ..api::Home::default()
     }
 }
 
 /// Opens the view and answers its first reads: the summary, the head of
 /// the screen, the first page of accounts, what waits to be decided.
-fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::TokenFigures>, more: bool) -> String {
+fn open_with(
+    size: (u16, u16),
+    home: &api::Home,
+    rows: Vec<api::TokenFigures>,
+    more: bool,
+) -> String {
     client::reset();
     client::login(view, "alice", PLUGIN, "c0ffee");
-    assert!(client::sent().is_empty(), "a view does nothing until it has a screen");
+    assert!(
+        client::sent().is_empty(),
+        "a view does nothing until it has a screen"
+    );
     client::request(view, HOST, 0, "resize", psio::to_pssz(&size));
     let (_, asked) = sent();
     assert_eq!(asked.len(), 1);
@@ -109,7 +168,10 @@ fn open_with(size: (u16, u16), home: &api::Home, rows: Vec<api::TokenFigures>, m
     // A page is asked for by size: the rows there is room for. (A
     // terminal was told nothing by the billing service: no word of fuel.)
     let asked_for = psio::from_pssz::<args::figures>(&asked[0].body).unwrap();
-    assert_eq!((asked_for.fuel, asked_for.page), (None, Page::first((size.1 as u32 - 8).clamp(5, 100))));
+    assert_eq!(
+        (asked_for.fuel, asked_for.page),
+        (None, Page::first((size.1 as u32 - 8).clamp(5, 100)))
+    );
     let (frame, asked) = reply(&asked[0], &page(rows, more));
     // And what other apps asked that waits for the user: nothing.
     assert_eq!(asked.len(), 1);
@@ -124,7 +186,13 @@ fn open(rows: Vec<api::TokenFigures>, more: bool) -> String {
 }
 
 fn receipt(text: &str) -> api::Receipt {
-    api::Receipt { request: 1, transaction: "ab".repeat(32), block: Some(41), text: Some(text.to_string()), names: Some(vec!["bob".to_string()]) }
+    api::Receipt {
+        request: 1,
+        transaction: "ab".repeat(32),
+        block: Some(41),
+        text: Some(text.to_string()),
+        names: Some(vec!["bob".to_string()]),
+    }
 }
 
 fn draft_of(request: &Envelope) -> api::Draft {
@@ -133,11 +201,25 @@ fn draft_of(request: &Envelope) -> api::Draft {
 
 /// A form as the plugin would answer it for a send (made up here).
 fn send_form(draft: &api::Draft, ready: bool) -> api::Form {
-    let field = |name: &str, label: &str| api::Field { name: name.into(), label: label.into(), value: if name == "token" && draft.token != 0 && draft.token_text.is_empty() { draft.token.to_string() } else { draft.get(name).to_string() }, ..api::Field::default() };
+    let field = |name: &str, label: &str| api::Field {
+        name: name.into(),
+        label: label.into(),
+        value: if name == "token" && draft.token != 0 && draft.token_text.is_empty() {
+            draft.token.to_string()
+        } else {
+            draft.get(name).to_string()
+        },
+        ..api::Field::default()
+    };
     api::Form {
         kind: api::draft::SEND.into(),
         title: "Send".into(),
-        fields: vec![field("account", "To"), field("amount", "Amount"), field("token", "Token"), field("memo", "Memo (optional)")],
+        fields: vec![
+            field("account", "To"),
+            field("amount", "Amount"),
+            field("token", "Token"),
+            field("memo", "Memo (optional)"),
+        ],
         action: "Send".into(),
         ready,
         draft: draft.clone(),
@@ -147,31 +229,82 @@ fn send_form(draft: &api::Draft, ready: bool) -> api::Form {
 
 #[test]
 fn the_tokens_are_listed_with_their_three_figures_and_an_event_reads_them_again() {
-    let screen = open(vec![balance(1, "psi", "100.0000"), balance(7, "", "3.0000")], false);
+    let screen = open(
+        vec![balance(1, "psi", "100.0000"), balance(7, "", "3.0000")],
+        false,
+    );
     assert!(screen.contains("@alice  ·  2 tokens  ·  Nothing is waiting for you  ·  Live · head block 40 · heard 10:00:01 UTC"), "{screen}");
     // The three figures stand under the plugin's own labels.
-    assert!(screen.lines().any(|l| l.contains("Token") && l.contains("Yours") && l.contains("Held for you") && l.contains("Held by you")), "{screen}");
-    assert!(screen.lines().any(|l| l.contains("PSI") && l.contains("100.0000") && l.matches("0.0000").count() >= 3), "{screen}");
-    assert!(screen.lines().any(|l| l.contains("Token #7") && l.contains("3.0000")), "{screen}");
+    assert!(
+        screen.lines().any(|l| l.contains("Token")
+            && l.contains("Yours")
+            && l.contains("Held for you")
+            && l.contains("Held by you")),
+        "{screen}"
+    );
+    assert!(
+        screen.lines().any(|l| l.contains("PSI")
+            && l.contains("100.0000")
+            && l.matches("0.0000").count() >= 3),
+        "{screen}"
+    );
+    assert!(
+        screen
+            .lines()
+            .any(|l| l.contains("Token #7") && l.contains("3.0000")),
+        "{screen}"
+    );
 
     // The plugin says a balance changed: the view folds nothing itself, it
     // reads the page it shows again (the same size), and shows that.
-    client::request(view, PLUGIN, 0, "balance_changed", psio::to_pssz(&(api::BalanceLine::default(),)));
+    client::request(
+        view,
+        PLUGIN,
+        0,
+        "balance_changed",
+        psio::to_pssz(&(api::BalanceLine::default(),)),
+    );
     let (_, asked) = sent();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].method, "figures");
-    assert_eq!(psio::from_pssz::<args::figures>(&asked[0].body).unwrap().page, Page::first(6));
-    let (frame, asked) = reply(&asked[0], &page(vec![balance(1, "psi", "125.0000"), balance(7, "", "3.0000")], false));
+    assert_eq!(
+        psio::from_pssz::<args::figures>(&asked[0].body)
+            .unwrap()
+            .page,
+        Page::first(6)
+    );
+    let (frame, asked) = reply(
+        &asked[0],
+        &page(
+            vec![balance(1, "psi", "125.0000"), balance(7, "", "3.0000")],
+            false,
+        ),
+    );
     assert!(asked.is_empty());
     let screen = frame.unwrap();
-    assert!(screen.contains("125.0000") && !screen.contains("100.0000"), "{screen}");
+    assert!(
+        screen.contains("125.0000") && !screen.contains("100.0000"),
+        "{screen}"
+    );
 
     // The liveness changed its state: the plugin's new line is shown as it is.
-    let stalled = api::Liveness { state: api::live::SILENT.into(), text: "Stalled · no news since 10:00:01 UTC".into(), ..api::Liveness::default() };
-    client::request(view, PLUGIN, 0, "liveness_changed", psio::to_pssz(&(stalled,)));
+    let stalled = api::Liveness {
+        state: api::live::SILENT.into(),
+        text: "Stalled · no news since 10:00:01 UTC".into(),
+        ..api::Liveness::default()
+    };
+    client::request(
+        view,
+        PLUGIN,
+        0,
+        "liveness_changed",
+        psio::to_pssz(&(stalled,)),
+    );
     let (frame, asked) = sent();
     assert!(asked.is_empty(), "nothing is asked for it");
-    assert!(frame.unwrap().contains("Stalled · no news since 10:00:01 UTC"));
+    assert!(frame
+        .unwrap()
+        .contains("Stalled · no news since 10:00:01 UTC"));
 }
 
 #[test]
@@ -186,8 +319,14 @@ fn scrolling_to_the_end_of_a_page_asks_for_the_next() {
             break;
         }
     }
-    assert_eq!(asked.len(), 1, "moving near the end of what is loaded asks for more");
-    let next = psio::from_pssz::<args::figures>(&asked[0].body).unwrap().page;
+    assert_eq!(
+        asked.len(),
+        1,
+        "moving near the end of what is loaded asks for more"
+    );
+    let next = psio::from_pssz::<args::figures>(&asked[0].body)
+        .unwrap()
+        .page;
     assert_eq!(next, Page::after(6, "c9"));
     let (frame, _) = reply(&asked[0], &page(vec![balance(10, "", "2.0000")], false));
     assert!(!frame.unwrap().contains("more below"));
@@ -204,7 +343,10 @@ fn a_form_is_the_plugins_and_what_is_typed_goes_into_its_draft() {
     assert_eq!((draft.kind.as_str(), draft.token), (api::draft::SEND, 1));
     let (frame, _) = reply(&asked[0], &send_form(&draft, false));
     let screen = frame.unwrap();
-    assert!(screen.contains("Send") && screen.contains("To") && screen.contains("Memo (optional)"), "{screen}");
+    assert!(
+        screen.contains("Send") && screen.contains("To") && screen.contains("Memo (optional)"),
+        "{screen}"
+    );
     for ch in "bob".chars() {
         key(&ch.to_string());
     }
@@ -224,9 +366,15 @@ fn a_form_is_the_plugins_and_what_is_typed_goes_into_its_draft() {
     let typed = draft_of(&asked[0]);
     assert_eq!(typed.amount, "2,5");
     answer = send_form(&typed, false);
-    answer.fields[1].problem = "A comma only groups thousands here: write 1,000.5 or 1000.5.".into();
+    answer.fields[1].problem =
+        "A comma only groups thousands here: write 1,000.5 or 1000.5.".into();
     let (frame, _) = reply(&asked[0], &answer);
-    assert!(frame.unwrap().contains("A comma only groups thousands here"), "the plugin's refusal, under the field");
+    assert!(
+        frame
+            .unwrap()
+            .contains("A comma only groups thousands here"),
+        "the plugin's refusal, under the field"
+    );
     // Mended; Enter on the last field: asked once more, and placed when ready.
     key("BackTab");
     let (_, asked) = sent();
@@ -246,14 +394,35 @@ fn a_form_is_the_plugins_and_what_is_typed_goes_into_its_draft() {
     assert!(frame.unwrap().contains("Working"));
     let asked: Vec<Envelope> = asked.into_iter().filter(|e| e.method == "form").collect();
     let typed = draft_of(&asked[0]);
-    assert_eq!((typed.account.as_str(), typed.amount.as_str(), typed.token_text.as_str()), ("bob", "2.5", "1"));
-    let completed = api::Draft { token: 1, amount: "2.5000".into(), ..typed.clone() };
+    assert_eq!(
+        (
+            typed.account.as_str(),
+            typed.amount.as_str(),
+            typed.token_text.as_str()
+        ),
+        ("bob", "2.5", "1")
+    );
+    let completed = api::Draft {
+        token: 1,
+        amount: "2.5000".into(),
+        ..typed.clone()
+    };
     let (_, asked) = reply(&asked[0], &send_form(&completed, true));
     assert_eq!(asked[0].method, "place");
-    assert_eq!(draft_of(&asked[0]), completed, "the draft as the plugin completed it");
-    let (frame, _) = reply(&asked[0], &receipt("Sent 2.5000 PSI to @bob: applied in block 41"));
+    assert_eq!(
+        draft_of(&asked[0]),
+        completed,
+        "the draft as the plugin completed it"
+    );
+    let (frame, _) = reply(
+        &asked[0],
+        &receipt("Sent 2.5000 PSI to @bob: applied in block 41"),
+    );
     let screen = frame.unwrap();
-    assert!(screen.contains("Sent 2.5000 PSI to @bob: applied in block 41"), "the plugin's words for it:\n{screen}");
+    assert!(
+        screen.contains("Sent 2.5000 PSI to @bob: applied in block 41"),
+        "the plugin's words for it:\n{screen}"
+    );
 }
 
 #[test]
@@ -274,12 +443,27 @@ fn a_command_line_is_a_forms_fields_in_order_and_a_failure_is_said() {
     let (_, asked) = reply(&asked[0], &send_form(&empty, false));
     assert_eq!(asked[0].method, "form");
     let filled = draft_of(&asked[0]);
-    assert_eq!((filled.account.as_str(), filled.amount.as_str(), filled.token_text.as_str(), filled.memo.as_str()), ("bob", "5", "psi", "for lunch"));
+    assert_eq!(
+        (
+            filled.account.as_str(),
+            filled.amount.as_str(),
+            filled.token_text.as_str(),
+            filled.memo.as_str()
+        ),
+        ("bob", "5", "psi", "for lunch")
+    );
     let (_, asked) = reply(&asked[0], &send_form(&filled, true));
     assert_eq!(asked[0].method, "place");
-    client::reply(view, asked[0].request, "error", psio::to_pssz(&"you did not approve the transaction".to_string()));
+    client::reply(
+        view,
+        asked[0].request,
+        "error",
+        psio::to_pssz(&"you did not approve the transaction".to_string()),
+    );
     let (frame, _) = sent();
-    assert!(frame.unwrap().contains("you did not approve the transaction"));
+    assert!(frame
+        .unwrap()
+        .contains("you did not approve the transaction"));
 
     // A word that is missing: how the command is written, from the form.
     key(":");
@@ -290,7 +474,9 @@ fn a_command_line_is_a_forms_fields_in_order_and_a_failure_is_said() {
     let (_, asked) = reply(&asked[0], &send_form(&draft_of(&asked[0]), false));
     let (frame, asked) = reply(&asked[0], &send_form(&draft_of(&asked[0]), false));
     assert!(asked.is_empty(), "nothing is placed");
-    assert!(frame.unwrap().contains("send <to> <amount> <token> <memo (optional)>"));
+    assert!(frame
+        .unwrap()
+        .contains("send <to> <amount> <token> <memo (optional)>"));
     // What is no command at all: the list of them.
     key(":");
     for ch in "teleport me".chars() {
@@ -311,8 +497,15 @@ const NAME_COLOUR: u32 = 14;
 /// The last frame's runs.
 fn runs() -> (Vec<psibase_client_plugin::term::Run>, Vec<Envelope>) {
     let sent = client::sent();
-    let frame = sent.iter().rev().find(|e| e.to == HOST && e.method == "frame").map(|e| psio::from_pssz::<(Frame,)>(&e.body).unwrap().0);
-    (frame.map(|f| f.runs).unwrap_or_default(), sent.into_iter().filter(|e| e.to == PLUGIN).collect())
+    let frame = sent
+        .iter()
+        .rev()
+        .find(|e| e.to == HOST && e.method == "frame")
+        .map(|e| psio::from_pssz::<(Frame,)>(&e.body).unwrap().0);
+    (
+        frame.map(|f| f.runs).unwrap_or_default(),
+        sent.into_iter().filter(|e| e.to == PLUGIN).collect(),
+    )
 }
 
 fn payment(first: Option<u64>, memo: &str) -> api::Requested {
@@ -342,11 +535,24 @@ fn payment(first: Option<u64>, memo: &str) -> api::Requested {
 /// its plugin, answered; the screen it then shows.
 fn presented(request: &api::Requested) -> String {
     open(vec![balance(1, "psi", "100.0000")], false);
-    client::request(view, HOST, 0, "present", psio::to_pssz(&("request".to_string(), request.id.clone())));
+    client::request(
+        view,
+        HOST,
+        0,
+        "present",
+        psio::to_pssz(&("request".to_string(), request.id.clone())),
+    );
     let (_, asked) = sent();
-    assert_eq!(asked.len(), 1, "the id is all it has: everything shown is asked of the plugin");
+    assert_eq!(
+        asked.len(),
+        1,
+        "the id is all it has: everything shown is asked of the plugin"
+    );
     assert_eq!(asked[0].method, "request");
-    assert_eq!(psio::from_pssz::<args::request>(&asked[0].body).unwrap().id, request.id);
+    assert_eq!(
+        psio::from_pssz::<args::request>(&asked[0].body).unwrap().id,
+        request.id
+    );
     let (frame, asked) = reply(&asked[0], request);
     if request.token != 0 {
         assert_eq!(asked[0].method, "token");
@@ -359,10 +565,14 @@ fn presented(request: &api::Requested) -> String {
 }
 
 #[test]
-fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the_request_as_recorded() {
+fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the_request_as_recorded(
+) {
     let screen = presented(&payment(None, "tea"));
     let rows: Vec<&str> = screen.lines().collect();
-    assert!(rows[1].contains("@shop") && rows[0].contains('┌') && rows[2].contains('└'), "the asking app, in a box of its own, first:\n{screen}");
+    assert!(
+        rows[1].contains("@shop") && rows[0].contains('┌') && rows[2].contains('└'),
+        "the asking app, in a box of its own, first:\n{screen}"
+    );
     for said in [
         "@shop asks the wallet to move your tokens",
         "Pay     1.5000 PSI",
@@ -376,24 +586,39 @@ fn the_approval_screen_names_who_asks_first_and_on_the_approve_key_and_shows_the
     ] {
         assert!(screen.contains(said), "{said}:\n{screen}");
     }
-    assert!(!screen.contains("Anyone can make an account"), "the caution is off for a request on record");
-    assert!(!screen.contains("0123456789abcdef"), "an id is not something a person reads");
+    assert!(
+        !screen.contains("Anyone can make an account"),
+        "the caution is off for a request on record"
+    );
+    assert!(
+        !screen.contains("0123456789abcdef"),
+        "an id is not something a person reads"
+    );
     // Approve once: one key, one call with the id and nothing else.
     let (_, asked) = key("a");
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].method, "decide");
     let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
-    assert_eq!((a.id.as_str(), a.allow), ("0123456789abcdef0123456789abcdef", true));
+    assert_eq!(
+        (a.id.as_str(), a.allow),
+        ("0123456789abcdef0123456789abcdef", true)
+    );
     let (frame, _) = reply(&asked[0], &api::Back::default());
     let frame = frame.unwrap();
-    assert!(frame.contains("Approved for @shop: 1.5000 PSI") && !frame.contains("asks the wallet"), "decided: the screen is left\n{frame}");
+    assert!(
+        frame.contains("Approved for @shop: 1.5000 PSI") && !frame.contains("asks the wallet"),
+        "decided: the screen is left\n{frame}"
+    );
 }
 
 #[test]
 fn a_later_approval_says_when_the_first_was_and_a_decline_is_one_key() {
     // 1 800 000 000 s is 2027-01-15.
     let screen = presented(&payment(Some(1_800_000_000), "tea"));
-    assert!(screen.contains("You first approved @shop here on 2027-01-15."), "{screen}");
+    assert!(
+        screen.contains("You first approved @shop here on 2027-01-15."),
+        "{screen}"
+    );
     assert!(!screen.contains("You have not approved"));
     let (_, asked) = key("d");
     let a = psio::from_pssz::<args::decide>(&asked[0].body).unwrap();
@@ -407,29 +632,67 @@ fn an_account_name_is_marked_and_what_somebody_wrote_is_not() {
     presented(&payment(None, "for @bank and @alice"));
     client::request(view, HOST, 0, "resize", psio::to_pssz(&(100u16, 24u16)));
     let (runs, _) = runs();
-    let named: Vec<&str> = runs.iter().filter(|r| r.fg == NAME_COLOUR && r.text.contains('@')).map(|r| r.text.trim()).collect();
-    assert!(named.iter().filter(|text| **text == "@shop").count() >= 4, "every mention of the asking app: {named:?}");
-    assert_eq!(named.iter().filter(|text| **text == "@alice").count(), 2, "the user, where the program says it (not in the memo): {named:?}");
-    assert!(named.iter().all(|text| *text == "@shop" || *text == "@alice"), "a name is whole, exact, and alone in its run: {named:?}");
+    let named: Vec<&str> = runs
+        .iter()
+        .filter(|r| r.fg == NAME_COLOUR && r.text.contains('@'))
+        .map(|r| r.text.trim())
+        .collect();
+    assert!(
+        named.iter().filter(|text| **text == "@shop").count() >= 4,
+        "every mention of the asking app: {named:?}"
+    );
+    assert_eq!(
+        named.iter().filter(|text| **text == "@alice").count(),
+        2,
+        "the user, where the program says it (not in the memo): {named:?}"
+    );
+    assert!(
+        named
+            .iter()
+            .all(|text| *text == "@shop" || *text == "@alice"),
+        "a name is whole, exact, and alone in its run: {named:?}"
+    );
     // The memo is shown as it was written, in no name's colour.
     // (A frame's runs end at a blank: the memo's words are runs of their own.)
-    let row = runs.iter().find(|r| r.text.contains("Memo")).expect("the memo's row").y;
+    let row = runs
+        .iter()
+        .find(|r| r.text.contains("Memo"))
+        .expect("the memo's row")
+        .y;
     let memo: Vec<_> = runs.iter().filter(|r| r.y == row).collect();
-    assert!(memo.iter().any(|r| r.text.contains("@bank")) && memo.iter().any(|r| r.text.contains("@alice")), "{memo:?}");
-    assert!(memo.iter().all(|r| r.fg != NAME_COLOUR && r.style == 0), "{memo:?}");
+    assert!(
+        memo.iter().any(|r| r.text.contains("@bank"))
+            && memo.iter().any(|r| r.text.contains("@alice")),
+        "{memo:?}"
+    );
+    assert!(
+        memo.iter().all(|r| r.fg != NAME_COLOUR && r.style == 0),
+        "{memo:?}"
+    );
 }
 
 #[test]
 fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
     let mut request = payment(None, "tea");
-    request.standing = Some(api::Limits { each: "2".into(), total: "5".into(), days: 30 });
+    request.standing = Some(api::Limits {
+        each: "2".into(),
+        total: "5".into(),
+        days: 30,
+    });
     let screen = presented(&request);
     assert!(screen.contains("@shop also asks to do the like in future without asking: 2 PSI a payment, 5 PSI in any 30 days."), "{screen}");
     let (frame, asked) = key("f");
     assert!(asked.is_empty(), "nothing is decided by opening the limits");
     let frame = frame.unwrap();
-    assert!(frame.contains("What @shop may pay there without asking, from now on:"), "{frame}");
-    assert!(frame.contains("At most, a payment (PSI)") && frame.contains("Enter   Approve 1.5000 PSI and these limits for @shop"), "{frame}");
+    assert!(
+        frame.contains("What @shop may pay there without asking, from now on:"),
+        "{frame}"
+    );
+    assert!(
+        frame.contains("At most, a payment (PSI)")
+            && frame.contains("Enter   Approve 1.5000 PSI and these limits for @shop"),
+        "{frame}"
+    );
     // What was proposed is filled in; the user changes the first field to 1.
     key("Backspace");
     key("1");
@@ -438,13 +701,23 @@ fn in_future_asks_the_user_for_the_limits_and_sends_them_with_the_id() {
     let (_, asked) = key("Enter");
     assert_eq!(asked[0].method, "decide_standing");
     let a = psio::from_pssz::<args::decide_standing>(&asked[0].body).unwrap();
-    assert_eq!((a.id.as_str(), a.each.as_str(), a.total.as_str(), a.days), ("0123456789abcdef0123456789abcdef", "1", "5", 30));
+    assert_eq!(
+        (a.id.as_str(), a.each.as_str(), a.total.as_str(), a.days),
+        ("0123456789abcdef0123456789abcdef", "1", "5", 30)
+    );
     // Decided: what the screen says of the permission is what the USER set
     // (1 a payment), and what the asker proposed (2) is nowhere on it.
     let (frame, _) = reply(&asked[0], &api::Back::default());
     let frame = frame.unwrap();
-    assert!(frame.contains("Approved for @shop: 1.5000 PSI") && frame.contains("; in future up to 1 PSI a payment, 5 PSI in any 30 days"), "{frame}");
-    assert!(!frame.contains("2 PSI a payment") && !frame.contains("also asks"), "the proposal is not shown as what was given\n{frame}");
+    assert!(
+        frame.contains("Approved for @shop: 1.5000 PSI")
+            && frame.contains("; in future up to 1 PSI a payment, 5 PSI in any 30 days"),
+        "{frame}"
+    );
+    assert!(
+        !frame.contains("2 PSI a payment") && !frame.contains("also asks"),
+        "the proposal is not shown as what was given\n{frame}"
+    );
 }
 
 #[test]
@@ -453,7 +726,12 @@ fn a_request_of_a_kind_the_wallet_does_not_know_is_never_shown_as_a_payment() {
     request.what = "read".into();
     request.token = 0;
     let screen = presented(&request);
-    assert!(screen.contains("@shop asks for something this wallet cannot show") && !screen.contains("Pay ") && !screen.contains("Approve"), "{screen}");
+    assert!(
+        screen.contains("@shop asks for something this wallet cannot show")
+            && !screen.contains("Pay ")
+            && !screen.contains("Approve"),
+        "{screen}"
+    );
     let (_, asked) = key("a");
     assert!(asked.is_empty(), "it cannot be approved");
     let (_, asked) = key("f");
@@ -463,12 +741,31 @@ fn a_request_of_a_kind_the_wallet_does_not_know_is_never_shown_as_a_payment() {
 #[test]
 fn an_id_nothing_is_under_shows_nothing_of_a_request() {
     open(vec![balance(1, "psi", "100.0000")], false);
-    client::request(view, HOST, 0, "present", psio::to_pssz(&("request".to_string(), "ffffffffffffffffffffffffffffffff".to_string())));
+    client::request(
+        view,
+        HOST,
+        0,
+        "present",
+        psio::to_pssz(&(
+            "request".to_string(),
+            "ffffffffffffffffffffffffffffffff".to_string(),
+        )),
+    );
     let (_, asked) = sent();
-    client::reply(view, asked[0].request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&"no-request: there is no such request to decide here".to_string()));
+    client::reply(
+        view,
+        asked[0].request,
+        psibase_client_plugin::envelope::ERROR,
+        psio::to_pssz(&"no-request: there is no such request to decide here".to_string()),
+    );
     let (frame, _) = sent();
     let frame = frame.unwrap();
-    assert!(frame.contains("No such request waits here") && frame.contains("PSI") && !frame.contains("Approve"), "{frame}");
+    assert!(
+        frame.contains("No such request waits here")
+            && frame.contains("PSI")
+            && !frame.contains("Approve"),
+        "{frame}"
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -493,21 +790,32 @@ fn of<T: psio::json::JsonText>(value: &serde_json::Value) -> T {
 /// stretch of space (a line's end too) as one space, so that a sentence
 /// that is wrapped in a box is still that sentence.
 fn words(text: &str) -> String {
-    text.replace(['│', '┌', '┐', '└', '┘', '─'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
+    text.replace(['│', '┌', '┐', '└', '┘', '─'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn shows(screen: &str, case: &serde_json::Value) {
     let screen = words(screen);
-    let among = case["says_among_tokens"].as_array().cloned().unwrap_or_default();
+    let among = case["says_among_tokens"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     for text in case["says"].as_array().unwrap().iter().chain(&among) {
         let text = words(text.as_str().unwrap());
-        assert!(screen.contains(&text), "{}: the screen does not say {text:?}\n{screen}", case);
+        assert!(
+            screen.contains(&text),
+            "{}: the screen does not say {text:?}\n{screen}",
+            case
+        );
     }
 }
 
 /// A view of its own for one case: what a view holds is its thread's.
 fn fresh<R: Send>(case: impl FnOnce() -> R + Send) -> R {
-    std::thread::scope(|scope| scope.spawn(case).join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    std::thread::scope(|scope| scope.spawn(case).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// A screen wide and tall enough that no sentence is cut.
@@ -533,7 +841,10 @@ fn open_token(info: &api::TokenInfo, groups: &api::Groups) -> String {
     let (_, asked) = reply(&asked[0], &Some(info.clone()));
     assert_eq!(asked[0].method, "groups");
     let asked_for = psio::from_pssz::<args::groups>(&asked[0].body).unwrap();
-    assert_eq!((asked_for.token, asked_for.fuel, asked_for.rows), (info.id, None, 0));
+    assert_eq!(
+        (asked_for.token, asked_for.fuel, asked_for.rows),
+        (info.id, None, 0)
+    );
     let (frame, asked) = reply(&asked[0], groups);
     assert!(asked.is_empty(), "{asked:?}");
     frame.unwrap()
@@ -541,8 +852,15 @@ fn open_token(info: &api::TokenInfo, groups: &api::Groups) -> String {
 
 /// The rows of a token's groups in the order the view steps through them.
 fn stepped(groups: &api::Groups) -> Vec<&api::GroupRow> {
-    let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() { vec![&groups.balance] } else { groups.yours.rows.iter().collect() };
-    own.into_iter().chain(&groups.held_for_you.rows).chain(&groups.held_by_you.rows).collect()
+    let own: Vec<&api::GroupRow> = if groups.yours.rows.is_empty() {
+        vec![&groups.balance]
+    } else {
+        groups.yours.rows.iter().collect()
+    };
+    own.into_iter()
+        .chain(&groups.held_for_you.rows)
+        .chain(&groups.held_by_you.rows)
+        .collect()
 }
 
 #[test]
@@ -564,24 +882,44 @@ fn every_tokens_three_groups_of_the_cases_are_drawn_with_all_their_words() {
     for case in cases["groups"].as_array().unwrap() {
         fresh(|| {
             let groups: api::Groups = of(&case["groups"]);
-            open_with(WIDE, &home(), vec![balance(groups.token.id, &groups.token.symbol, "1.0000")], false);
+            open_with(
+                WIDE,
+                &home(),
+                vec![balance(groups.token.id, &groups.token.symbol, "1.0000")],
+                false,
+            );
             let screen = open_token(&groups.token, &groups);
             shows(&screen, case);
             // Each row, once the selection is on it: its memo as written,
             // its terms as marks, and what is a step away, with the rest.
             let open = case["says_when_open"].as_object().unwrap();
             for (at, row) in stepped(&groups).into_iter().enumerate() {
-                let screen = if at == 0 { screen.clone() } else { key("Down").0.unwrap() };
+                let screen = if at == 0 {
+                    screen.clone()
+                } else {
+                    key("Down").0.unwrap()
+                };
                 let said = words(&screen);
                 for text in open[&row.key].as_array().unwrap() {
                     let text = words(text.as_str().unwrap());
-                    assert!(said.contains(&text), "{}: with the selection on {}, the screen does not say {text:?}\n{screen}", case["name"], row.key);
+                    assert!(
+                        said.contains(&text),
+                        "{}: with the selection on {}, the screen does not say {text:?}\n{screen}",
+                        case["name"],
+                        row.key
+                    );
                 }
                 // Every action of the row has its key on the line of keys.
-                let actions: Vec<api::RowAction> = row.actions.iter().chain(&row.more).cloned().collect();
+                let actions: Vec<api::RowAction> =
+                    row.actions.iter().chain(&row.more).cloned().collect();
                 let keys = tokens_cli_view::action_keys(&actions, tokens_cli_view::TOKEN_RESERVED);
                 for (action, key) in actions.iter().zip(keys) {
-                    assert!(said.contains(&words(&format!("{key} {}", action.label))), "{}: no key for {:?}\n{screen}", case["name"], action.label);
+                    assert!(
+                        said.contains(&words(&format!("{key} {}", action.label))),
+                        "{}: no key for {:?}\n{screen}",
+                        case["name"],
+                        action.label
+                    );
                 }
             }
         });
@@ -594,36 +932,85 @@ fn the_approved_layout_is_three_groups_in_the_tokens_screen() {
     let cases = cases();
     let case = &cases["groups"][0];
     let groups: api::Groups = of(&case["groups"]);
-    let list = open_with((120, 30), &home(), vec![of(&cases["figures"][0]["row"])], false);
+    let list = open_with(
+        (120, 30),
+        &home(),
+        vec![of(&cases["figures"][0]["row"])],
+        false,
+    );
     let screen = open_token(&groups.token, &groups);
     // (TOKENS_SHOW_SCREENS=1 with --nocapture prints the two screens as drawn.)
     if std::env::var("TOKENS_SHOW_SCREENS").is_ok() {
-        println!("{list}\n{}\n{screen}\n{}\n{}", "=".repeat(120), "=".repeat(120), key("Down").0.unwrap());
+        println!(
+            "{list}\n{}\n{screen}\n{}\n{}",
+            "=".repeat(120),
+            "=".repeat(120),
+            key("Down").0.unwrap()
+        );
         key("Up");
     }
-    let line = |needle: &str| screen.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}")).to_string();
+    let line = |needle: &str| {
+        screen
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle:?}:\n{screen}"))
+            .to_string()
+    };
     assert!(screen.contains("PSI · genesis.PSI"), "{screen}");
     assert!(line("YOURS").trim_end().ends_with("0.0000"), "{screen}");
-    assert!(line("HELD FOR YOU").contains("(yours, kept by someone else)") && line("HELD FOR YOU").contains("222.4500"), "{screen}");
+    assert!(
+        line("HELD FOR YOU").contains("(yours, kept by someone else)")
+            && line("HELD FOR YOU").contains("222.4500"),
+        "{screen}"
+    );
     let headings = line("Kept by");
-    assert!(headings.contains("Name") && headings.contains("Amount"), "{screen}");
+    assert!(
+        headings.contains("Name") && headings.contains("Amount"),
+        "{screen}"
+    );
     let welcome = line("Welcome · waiting");
-    assert!(welcome.contains("@genesis") && welcome.contains("100.0000") && welcome.contains("Accept PSI's terms to claim"), "{screen}");
+    assert!(
+        welcome.contains("@genesis")
+            && welcome.contains("100.0000")
+            && welcome.contains("Accept PSI's terms to claim"),
+        "{screen}"
+    );
     let fuel = line("Fuel ");
-    assert!(fuel.contains("@vserver") && fuel.contains("122.4500") && fuel.contains("only @vserver moves it"), "{screen}");
-    assert!(line("HELD BY YOU FOR OTHERS").contains("(theirs, kept by you)") && line("HELD BY YOU FOR OTHERS").contains("25.0000"), "{screen}");
+    assert!(
+        fuel.contains("@vserver")
+            && fuel.contains("122.4500")
+            && fuel.contains("only @vserver moves it"),
+        "{screen}"
+    );
+    assert!(
+        line("HELD BY YOU FOR OTHERS").contains("(theirs, kept by you)")
+            && line("HELD BY YOU FOR OTHERS").contains("25.0000"),
+        "{screen}"
+    );
     assert!(line("Belongs to").contains("Name"), "{screen}");
     let sent = line("Payment · waiting");
-    assert!(sent.contains("@bob") && sent.contains("25.0000") && sent.contains("Take back"), "{screen}");
+    assert!(
+        sent.contains("@bob") && sent.contains("25.0000") && sent.contains("Take back"),
+        "{screen}"
+    );
     // The three groups in their order, each group's rows under its heading.
     let at = |needle: &str| screen.find(needle).unwrap();
-    assert!(at("YOURS") < at("HELD FOR YOU") && at("HELD FOR YOU") < at("Welcome · waiting") && at("Fuel ") < at("HELD BY YOU FOR OTHERS") && at("HELD BY YOU FOR OTHERS") < at("Payment · waiting"), "{screen}");
+    assert!(
+        at("YOURS") < at("HELD FOR YOU")
+            && at("HELD FOR YOU") < at("Welcome · waiting")
+            && at("Fuel ") < at("HELD BY YOU FOR OTHERS")
+            && at("HELD BY YOU FOR OTHERS") < at("Payment · waiting"),
+        "{screen}"
+    );
     // A token's facts are a key away, over its balances.
     let (frame, asked) = key("i");
     assert!(asked.is_empty());
     assert!(frame.unwrap().contains("decimals      4"));
     let (frame, _) = key("Esc");
-    assert!(frame.unwrap().contains("HELD FOR YOU"), "Esc puts the facts away, not the token");
+    assert!(
+        frame.unwrap().contains("HELD FOR YOU"),
+        "Esc puts the facts away, not the token"
+    );
 }
 
 #[test]
@@ -635,16 +1022,33 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
     // The welcome's row: the first under HELD FOR YOU.
     let (frame, _) = key("Down");
     let screen = frame.unwrap();
-    assert!(words(&screen).contains("c Accept PSI's terms to claim e Send back"), "{screen}");
+    assert!(
+        words(&screen).contains("c Accept PSI's terms to claim e Send back"),
+        "{screen}"
+    );
     let welcome = &groups.held_for_you.rows[0];
     // It asks first (the terms, a memo): its form, as the plugin says it.
     let (_, asked) = key("c");
     assert_eq!(asked[0].method, "form");
     assert_eq!(draft_of(&asked[0]), welcome.actions[0].draft);
-    let form: api::Form = of(&cases["forms"].as_array().unwrap().iter().find(|f| f["name"].as_str().unwrap().starts_with("a row's action: Accept PSI's terms to claim")).unwrap()["form"]);
+    let form: api::Form = of(&cases["forms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            f["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("a row's action: Accept PSI's terms to claim")
+        })
+        .unwrap()["form"]);
     let (frame, _) = reply(&asked[0], &form);
     let screen = frame.unwrap();
-    assert!(words(&screen).contains("Accept PSI and claim 100.0000") && words(&screen).contains("agreeing to the terms of its issuer, @genesis"), "{screen}");
+    assert!(
+        words(&screen).contains("Accept PSI and claim 100.0000")
+            && words(&screen).contains("agreeing to the terms of its issuer, @genesis"),
+        "{screen}"
+    );
     // Enter on its one field (the memo, which may be empty) does it.
     let (_, asked) = key("Enter");
     assert_eq!(asked[0].method, "form");
@@ -652,11 +1056,21 @@ fn a_rows_actions_are_done_by_the_keys_the_screen_says_and_the_tokens_screen_com
     assert_eq!(asked[0].method, "place");
     assert_eq!(draft_of(&asked[0]).kind, api::draft::ACCEPT);
     // Done: the receipt's words, and the token's screen again, read anew.
-    let (_, asked) = reply(&asked[0], &receipt("Accepted 100.0000 PSI from @genesis: applied in block 41"));
-    let again = asked.iter().find(|e| e.method == "groups").expect("the token's groups are read again");
+    let (_, asked) = reply(
+        &asked[0],
+        &receipt("Accepted 100.0000 PSI from @genesis: applied in block 41"),
+    );
+    let again = asked
+        .iter()
+        .find(|e| e.method == "groups")
+        .expect("the token's groups are read again");
     let (frame, _) = reply(again, &groups);
     let screen = frame.unwrap();
-    assert!(screen.contains("HELD FOR YOU") && screen.contains("Accepted 100.0000 PSI from @genesis: applied in block 41"), "{screen}");
+    assert!(
+        screen.contains("HELD FOR YOU")
+            && screen.contains("Accepted 100.0000 PSI from @genesis: applied in block 41"),
+        "{screen}"
+    );
 
     // The plugin says an escrow of the token changed: the groups are read again.
     client::request(view, PLUGIN, 0, "escrow_changed", psio::to_pssz(&(1u32,)));
@@ -697,8 +1111,14 @@ fn every_waiting_transfer_of_the_cases_is_drawn_with_all_its_words() {
             let (_, asked) = key("2");
             assert_eq!(asked[0].method, "waiting_rows");
             let asked_for = psio::from_pssz::<args::waiting_rows>(&asked[0].body).unwrap();
-            assert!(!asked_for.from_now_on, "this view asks for no remembered choice to be offered");
-            let (frame, asked) = reply(&asked[0], &page(vec![of::<api::WaitingRow>(&case["row"])], false));
+            assert!(
+                !asked_for.from_now_on,
+                "this view asks for no remembered choice to be offered"
+            );
+            let (frame, asked) = reply(
+                &asked[0],
+                &page(vec![of::<api::WaitingRow>(&case["row"])], false),
+            );
             let screen = no_names(asked).or(frame).unwrap();
             shows(&screen, case);
         });
@@ -708,15 +1128,26 @@ fn every_waiting_transfer_of_the_cases_is_drawn_with_all_its_words() {
 #[test]
 fn every_movement_of_the_cases_is_drawn_as_its_sentence() {
     let cases = cases();
-    let rows: Vec<api::ActivityRow> = cases["activity"].as_array().unwrap().iter().map(|case| of(&case["row"])).collect();
+    let rows: Vec<api::ActivityRow> = cases["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| of(&case["row"]))
+        .collect();
     // A screenful at a time.
-    for (chunk, group) in rows.chunks(40).zip(cases["activity"].as_array().unwrap().chunks(40)) {
+    for (chunk, group) in rows
+        .chunks(40)
+        .zip(cases["activity"].as_array().unwrap().chunks(40))
+    {
         fresh(|| {
             open_with(WIDE, &home(), vec![], false);
             let (_, asked) = key("3");
             assert_eq!(asked[0].method, "activity");
             let asked_for = psio::from_pssz::<args::activity>(&asked[0].body).unwrap();
-            assert_eq!((asked_for.token, asked_for.address, asked_for.fuel_use), (0, None, false));
+            assert_eq!(
+                (asked_for.token, asked_for.address, asked_for.fuel_use),
+                (0, None, false)
+            );
             let (frame, asked) = reply(&asked[0], &page(chunk.to_vec(), false));
             let screen = no_names(asked).or(frame).unwrap();
             for case in group {
@@ -730,19 +1161,35 @@ fn every_movement_of_the_cases_is_drawn_as_its_sentence() {
 #[test]
 fn a_name_in_a_sentence_is_marked_and_a_memo_is_not() {
     let cases = cases();
-    let case = cases["activity"].as_array().unwrap().iter().find(|c| c["name"] == "a memo that looks like names").unwrap();
+    let case = cases["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "a memo that looks like names")
+        .unwrap();
     open_with(WIDE, &home(), vec![], false);
     let (_, asked) = key("3");
-    let (_, asked) = reply(&asked[0], &page(vec![of::<api::ActivityRow>(&case["row"])], false));
+    let (_, asked) = reply(
+        &asked[0],
+        &page(vec![of::<api::ActivityRow>(&case["row"])], false),
+    );
     no_names(asked);
     client::request(view, HOST, 0, "resize", psio::to_pssz(&WIDE));
     let (runs, _) = runs();
-    let marked: Vec<&str> = runs.iter().filter(|r| r.fg == NAME_COLOUR).map(|r| r.text.trim()).collect();
+    let marked: Vec<&str> = runs
+        .iter()
+        .filter(|r| r.fg == NAME_COLOUR)
+        .map(|r| r.text.trim())
+        .collect();
     // The signed-in account (the status line) and the sentence's @bob; not
     // the @alice and @mallory somebody wrote in the memo.
     assert!(marked.contains(&"@bob"), "{marked:?}");
     assert!(!marked.contains(&"@mallory"), "{marked:?}");
-    assert_eq!(marked.iter().filter(|m| **m == "@alice").count(), 1, "only the status line's: {marked:?}");
+    assert_eq!(
+        marked.iter().filter(|m| **m == "@alice").count(),
+        1,
+        "only the status line's: {marked:?}"
+    );
 }
 
 #[test]
@@ -767,7 +1214,11 @@ fn one_form(case: &serde_json::Value) {
         if !form.confirm.is_empty() {
             let mut asked = Vec::new();
             for _ in 0..=form.fields.len() {
-                asked = key("Enter").1.into_iter().filter(|e| e.method == "form").collect();
+                asked = key("Enter")
+                    .1
+                    .into_iter()
+                    .filter(|e| e.method == "form")
+                    .collect();
                 if let Some(request) = asked.first() {
                     let (frame, more) = reply(request, &form);
                     if more.is_empty() && frame.as_ref().is_some_and(|f| f.contains("Esc: no")) {
@@ -776,7 +1227,10 @@ fn one_form(case: &serde_json::Value) {
                     }
                 }
             }
-            assert!(screen.contains("Esc: no"), "the confirmation was shown: {asked:?}\n{screen}");
+            assert!(
+                screen.contains("Esc: no"),
+                "the confirmation was shown: {asked:?}\n{screen}"
+            );
         }
         shows(&screen, case);
     }
@@ -794,14 +1248,29 @@ fn one_link(case: &serde_json::Value) {
         let linked: api::Linked = of(&case["linked"]);
         open_with(WIDE, &home(), vec![], false);
         key(":");
-        let address = format!("{}?{}", case["route"].as_str().unwrap(), case["query"].as_str().unwrap());
+        let address = format!(
+            "{}?{}",
+            case["route"].as_str().unwrap(),
+            case["query"].as_str().unwrap()
+        );
         for ch in format!("open {address}").chars() {
             key(&ch.to_string());
         }
         let (_, asked) = key("Enter");
         assert_eq!(asked[0].method, "link", "{case}");
         let asked_for = psio::from_pssz::<args::link>(&asked[0].body).unwrap();
-        assert_eq!((asked_for.route.as_str(), asked_for.query.as_str(), asked_for.root.as_str()), (case["route"].as_str().unwrap(), case["query"].as_str().unwrap(), ""));
+        assert_eq!(
+            (
+                asked_for.route.as_str(),
+                asked_for.query.as_str(),
+                asked_for.root.as_str()
+            ),
+            (
+                case["route"].as_str().unwrap(),
+                case["query"].as_str().unwrap(),
+                ""
+            )
+        );
         let (frame, asked) = reply(&asked[0], &linked);
         let screen = if linked.problem.is_empty() && linked.draft.kind.is_empty() {
             // A page that is no form: no form is asked for. A token's
@@ -809,14 +1278,19 @@ fn one_link(case: &serde_json::Value) {
             assert!(asked.iter().all(|e| e.method != "form"), "{case}");
             if linked.what == api::link::TOKEN {
                 assert_eq!(asked[0].method, "token", "{case}");
-                assert_eq!(psio::from_pssz::<args::token>(&asked[0].body).unwrap().id, linked.draft.token);
+                assert_eq!(
+                    psio::from_pssz::<args::token>(&asked[0].body).unwrap().id,
+                    linked.draft.token
+                );
             }
             frame.unwrap_or_default()
         } else if linked.problem.is_empty() {
             // What it asks for is a form: the link's draft, as it was read.
             assert_eq!(asked[0].method, "form", "{case}");
             assert_eq!(draft_of(&asked[0]), linked.draft);
-            reply(&asked[0], &send_form(&linked.draft, false)).0.unwrap()
+            reply(&asked[0], &send_form(&linked.draft, false))
+                .0
+                .unwrap()
         } else {
             assert!(asked.is_empty(), "nothing of it is opened: {case}");
             frame.unwrap()
@@ -831,7 +1305,15 @@ fn what_the_plugin_says_of_the_wallet_the_liveness_and_a_command_is_shown_as_it_
     for case in cases["said"].as_array().unwrap() {
         fresh(|| match case["what"].as_str().unwrap() {
             "liveness" => {
-                let screen = open_with(WIDE, &api::Home { liveness: of(&case["record"]), ..home() }, vec![], false);
+                let screen = open_with(
+                    WIDE,
+                    &api::Home {
+                        liveness: of(&case["record"]),
+                        ..home()
+                    },
+                    vec![],
+                    false,
+                );
                 shows(&screen, case);
             }
             "home" => {
@@ -843,7 +1325,10 @@ fn what_the_plugin_says_of_the_wallet_the_liveness_and_a_command_is_shown_as_it_
                 let waits = cases["waiting"][0].clone();
                 open_with(WIDE, &home(), vec![], false);
                 let (_, asked) = key("2");
-                let (_, asked) = reply(&asked[0], &page(vec![of::<api::WaitingRow>(&waits["row"])], false));
+                let (_, asked) = reply(
+                    &asked[0],
+                    &page(vec![of::<api::WaitingRow>(&waits["row"])], false),
+                );
                 no_names(asked);
                 let (_, asked) = key("a");
                 assert_eq!(asked[0].method, "place");
@@ -858,16 +1343,31 @@ fn what_the_plugin_says_of_the_wallet_the_liveness_and_a_command_is_shown_as_it_
                 let waits = cases["waiting"][0].clone();
                 open_with(WIDE, &home(), vec![], false);
                 let (_, asked) = key("2");
-                let (_, asked) = reply(&asked[0], &page(vec![of::<api::WaitingRow>(&waits["row"])], false));
+                let (_, asked) = reply(
+                    &asked[0],
+                    &page(vec![of::<api::WaitingRow>(&waits["row"])], false),
+                );
                 no_names(asked);
                 let (_, asked) = key("a");
                 assert_eq!(asked[0].method, "place");
-                let failure = format!("{}: {}", case["record"]["kind"].as_str().unwrap(), case["record"]["error"].as_str().unwrap());
-                client::reply(view, asked[0].request, psibase_client_plugin::envelope::ERROR, psio::to_pssz(&failure));
+                let failure = format!(
+                    "{}: {}",
+                    case["record"]["kind"].as_str().unwrap(),
+                    case["record"]["error"].as_str().unwrap()
+                );
+                client::reply(
+                    view,
+                    asked[0].request,
+                    psibase_client_plugin::envelope::ERROR,
+                    psio::to_pssz(&failure),
+                );
                 let screen = sent().0.unwrap();
                 shows(&screen, case);
                 let said = words(&screen);
-                assert!(!said.contains("No word came back") && !said.contains(": applied"), "{screen}");
+                assert!(
+                    !said.contains("No word came back") && !said.contains(": applied"),
+                    "{screen}"
+                );
             }
             other => panic!("a case this view does not draw: {other}"),
         });
@@ -902,8 +1402,20 @@ fn open_address(address: &str, linked: &api::Linked) -> (Option<String>, Vec<Env
 
 #[test]
 fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
-    let fixed = Some(["account", "amount", "token", "memo"].map(String::from).to_vec());
-    let draft = api::Draft { account: "storeapp".into(), amount: "12.50".into(), token: 1, token_text: "1".into(), memo: "order 17".into(), fixed, ..api::Draft::of(api::draft::SEND) };
+    let fixed = Some(
+        ["account", "amount", "token", "memo"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let draft = api::Draft {
+        account: "storeapp".into(),
+        amount: "12.50".into(),
+        token: 1,
+        token_text: "1".into(),
+        memo: "order 17".into(),
+        fixed,
+        ..api::Draft::of(api::draft::SEND)
+    };
     let linked = api::Linked {
         what: api::link::INVOICE.into(),
         draft: draft.clone(),
@@ -911,12 +1423,27 @@ fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
         names: vec!["storeapp".into()],
         ..api::Linked::default()
     };
-    let (_, asked) = open_address("/invoice?to=storeapp&token=1&amount=12.50&memo=order+17", &linked);
+    let (_, asked) = open_address(
+        "/invoice?to=storeapp&token=1&amount=12.50&memo=order+17",
+        &linked,
+    );
     assert_eq!(asked[0].method, "form");
-    assert_eq!(draft_of(&asked[0]), draft, "the link's draft as it was read, with what it fixes");
+    assert_eq!(
+        draft_of(&asked[0]),
+        draft,
+        "the link's draft as it was read, with what it fixes"
+    );
     let (frame, _) = reply(&asked[0], &asked_form(&draft));
     let screen = words(&frame.unwrap());
-    for text in ["Payment request", "@storeapp asks you to pay. Nothing is sent until you press Pay.", "To storeapp", "Amount 12.50", "Memo (optional) order 17", "Enter Pay 12.5000 PSI Esc Decline", "Afterwards you stay in your wallet."] {
+    for text in [
+        "Payment request",
+        "@storeapp asks you to pay. Nothing is sent until you press Pay.",
+        "To storeapp",
+        "Amount 12.50",
+        "Memo (optional) order 17",
+        "Enter Pay 12.5000 PSI Esc Decline",
+        "Afterwards you stay in your wallet.",
+    ] {
         assert!(screen.contains(text), "{text:?}\n{screen}");
     }
     // Keys change nothing of it: no field takes them, and none is asked again.
@@ -943,19 +1470,46 @@ fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
 
     // A keeper's link: the amount is the user's, and only that is typed.
     fresh(|| {
-        let fixed = Some(["token", "account", "type", "memo"].map(String::from).to_vec());
-        let draft = api::Draft { account: "exchange".into(), type_text: "16".into(), token: 1, token_text: "1".into(), fixed, ..api::Draft::of(api::draft::DEPOSIT) };
-        let field = |name: &str, label: &str| api::Field { name: name.into(), label: label.into(), value: draft.get(name).to_string(), fixed: draft.is_fixed(name).then_some(true), ..api::Field::default() };
+        let fixed = Some(
+            ["token", "account", "type", "memo"]
+                .map(String::from)
+                .to_vec(),
+        );
+        let draft = api::Draft {
+            account: "exchange".into(),
+            type_text: "16".into(),
+            token: 1,
+            token_text: "1".into(),
+            fixed,
+            ..api::Draft::of(api::draft::DEPOSIT)
+        };
+        let field = |name: &str, label: &str| api::Field {
+            name: name.into(),
+            label: label.into(),
+            value: draft.get(name).to_string(),
+            fixed: draft.is_fixed(name).then_some(true),
+            ..api::Field::default()
+        };
         let form = api::Form {
             kind: api::draft::DEPOSIT.into(),
             title: "Deposit".into(),
-            fields: vec![field("amount", "Amount"), field("token", "Token"), field("account", "With"), field("type", "Type"), field("memo", "Memo (optional)")],
+            fields: vec![
+                field("amount", "Amount"),
+                field("token", "Token"),
+                field("account", "With"),
+                field("type", "Type"),
+                field("memo", "Memo (optional)"),
+            ],
             action: "Deposit".into(),
             decline: Some("Cancel".into()),
             draft: draft.clone(),
             ..api::Form::default()
         };
-        let linked = api::Linked { what: api::link::DEPOSIT.into(), draft: draft.clone(), ..api::Linked::default() };
+        let linked = api::Linked {
+            what: api::link::DEPOSIT.into(),
+            draft: draft.clone(),
+            ..api::Linked::default()
+        };
         let (_, asked) = open_address("/deposit?custodian=exchange&kind=16&token=1", &linked);
         let (frame, _) = reply(&asked[0], &form);
         assert!(words(&frame.unwrap()).contains("Enter Deposit Esc Cancel"));
@@ -966,7 +1520,14 @@ fn what_a_link_asks_for_is_shown_and_is_not_typed_over() {
         }
         let (_, asked) = key("Enter");
         let typed = draft_of(asked.iter().find(|e| e.method == "form").unwrap());
-        assert_eq!(typed, api::Draft { amount: "27x".into(), ..draft.clone() }, "the keys went to the amount, the one field that is the user's");
+        assert_eq!(
+            typed,
+            api::Draft {
+                amount: "27x".into(),
+                ..draft.clone()
+            },
+            "the keys went to the amount, the one field that is the user's"
+        );
     });
 }
 
@@ -975,7 +1536,10 @@ fn a_permission_asked_about_another_account_opens_no_form() {
     let note = "@storeapp asked as @bob, and this wallet is @alice. A permission given here would be @alice's, which is not who @storeapp would take payments from.";
     let linked = api::Linked {
         what: api::link::PERMISSION.into(),
-        draft: api::Draft { account: "storeapp".into(), ..api::Draft::of(api::draft::ALLOW) },
+        draft: api::Draft {
+            account: "storeapp".into(),
+            ..api::Draft::of(api::draft::ALLOW)
+        },
         user: "bob".into(),
         user_note: note.into(),
         names: vec!["storeapp".into(), "bob".into(), "alice".into()],

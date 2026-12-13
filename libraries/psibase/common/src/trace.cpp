@@ -343,6 +343,7 @@ namespace psibase
           {ConsoleTrace{"The trace of this transaction " + std::string{why} + ": " +
                         std::string{cutTraceEnd}}});
       result.error = trace.error;
+      result.cause = trace.cause;
       return result;
    }
 

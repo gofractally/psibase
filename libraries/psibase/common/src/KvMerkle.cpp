@@ -78,17 +78,21 @@ namespace psibase
    {
       from(key, value);
    }
-#ifdef __wasm32__
-   void KvMerkle::Item::fromResult(std::uint32_t valueSize)
+   void KvMerkle::Item::resize(std::uint32_t keySize, std::uint32_t valueSize)
    {
-      std::uint32_t keySize = psibase::raw::getKey(nullptr, 0);
       data.resize(9 + keySize + valueSize);
       putSize(data.data() + 1, keySize);
-      psibase::raw::getKey(data.data() + 5, keySize);
       putSize(data.data() + 5 + keySize, valueSize);
-      psibase::raw::getResult(data.data() + 9 + keySize, valueSize, 0);
    }
-#endif
+   std::span<char> KvMerkle::Item::keyBytes()
+   {
+      return {data.data() + 5, getSize(data.data() + 1)};
+   }
+   std::span<char> KvMerkle::Item::valueBytes()
+   {
+      auto keySize = getSize(data.data() + 1);
+      return {data.data() + 9 + keySize, getSize(data.data() + 5 + keySize)};
+   }
    void KvMerkle::Item::from(std::span<const char> key, std::span<const char> value)
    {
       std::uint32_t keySize   = key.size();

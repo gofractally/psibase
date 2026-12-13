@@ -299,7 +299,10 @@ pub fn name_refusal(name: &str) -> Option<String> {
             name.len()
         ));
     }
-    if name.chars().any(|c| c.is_control() || (c.is_whitespace() && c != ' ')) {
+    if name
+        .chars()
+        .any(|c| c.is_control() || (c.is_whitespace() && c != ' '))
+    {
         return Some("a name has printable characters only".to_string());
     }
     if name.starts_with(' ') || name.ends_with(' ') {
@@ -324,8 +327,13 @@ pub fn name_of_tag(tag: &str) -> Option<String> {
     if tag.len() != 2 * MAX_NAME || !tag.is_ascii() {
         return None;
     }
-    let bytes = (0..MAX_NAME).map(|i| u8::from_str_radix(&tag[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?;
-    let end = bytes.iter().rposition(|b| *b != 0).map_or(0, |last| last + 1);
+    let bytes = (0..MAX_NAME)
+        .map(|i| u8::from_str_radix(&tag[2 * i..2 * i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    let end = bytes
+        .iter()
+        .rposition(|b| *b != 0)
+        .map_or(0, |last| last + 1);
     let name = std::str::from_utf8(&bytes[..end]).ok()?;
     (name_refusal(name).is_none() && !name.contains('\0')).then(|| name.to_string())
 }
@@ -349,11 +357,20 @@ impl Address {
     /// An account's own balance.
     pub fn own(account: impl Into<String>) -> Address {
         let account = account.into();
-        Address { trustee: account.clone(), beneficiary: account, ..Address::default() }
+        Address {
+            trustee: account.clone(),
+            beneficiary: account,
+            ..Address::default()
+        }
     }
     /// What `trustee` holds for `beneficiary` under its type `kind`, no tag.
     pub fn held(trustee: impl Into<String>, beneficiary: impl Into<String>, kind: u8) -> Address {
-        Address { trustee: trustee.into(), beneficiary: beneficiary.into(), kind, ..Address::default() }
+        Address {
+            trustee: trustee.into(),
+            beneficiary: beneficiary.into(),
+            kind,
+            ..Address::default()
+        }
     }
     pub fn is_own(&self) -> bool {
         self.trustee == self.beneficiary && self.kind == 0 && self.tag.is_empty()
@@ -370,7 +387,10 @@ impl Address {
         } else if self.trustee == self.beneficiary {
             format!("{}'s own holding of type {}{tag}", self.trustee, self.kind)
         } else {
-            format!("what {} holds for {} (type {}{tag})", self.trustee, self.beneficiary, self.kind)
+            format!(
+                "what {} holds for {} (type {}{tag})",
+                self.trustee, self.beneficiary, self.kind
+            )
         }
     }
 }
@@ -455,7 +475,10 @@ pub const NO_REQUEST: &str = "no-request";
 /// runtime's `Error::kind()` knows the kinds of the runtime only, so a
 /// view asks this, and a page tests that beginning.
 pub fn is_no_request(error: &psibase_client_plugin::Error) -> bool {
-    error.message().strip_prefix(NO_REQUEST).is_some_and(|rest| rest.starts_with(": "))
+    error
+        .message()
+        .strip_prefix(NO_REQUEST)
+        .is_some_and(|rest| rest.starts_with(": "))
 }
 /// How long a PAYMENT request waits for the user, and an approval for its
 /// asker, in seconds.
@@ -908,7 +931,8 @@ pub mod proxy {
 
 /// What the wallet says of every token whose issuer may route any of its
 /// actions to its own service.
-pub const RUN_BY_ISSUER: &str = "this token is run by its issuer's contract; the network guarantees only its interface";
+pub const RUN_BY_ISSUER: &str =
+    "this token is run by its issuer's contract; the network guarantees only its interface";
 
 // ---------------------------------------------------------------------
 // DISPLAY-READY ANSWERS. Everything below is said by the plugin so that
@@ -980,7 +1004,10 @@ pub struct Draft {
 
 impl Draft {
     pub fn of(kind: &str) -> Draft {
-        Draft { kind: kind.to_string(), ..Draft::default() }
+        Draft {
+            kind: kind.to_string(),
+            ..Draft::default()
+        }
     }
     /// The typed member a field is for ([`Field::name`]).
     pub fn get(&self, name: &str) -> &str {
@@ -1004,7 +1031,9 @@ impl Draft {
     }
     /// Whether a link fixed this member ([`Draft::fixed`]).
     pub fn is_fixed(&self, name: &str) -> bool {
-        self.fixed.as_ref().is_some_and(|fixed| fixed.iter().any(|f| f == name))
+        self.fixed
+            .as_ref()
+            .is_some_and(|fixed| fixed.iter().any(|f| f == name))
     }
     pub fn set(&mut self, name: &str, value: impl Into<String>) {
         let value = value.into();

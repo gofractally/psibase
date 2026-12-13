@@ -80,6 +80,44 @@ namespace psibase
          return std::weak_ordering::equivalent;
    }
 
+   namespace detail
+   {
+      /// Reads the row that `key` of an index names into `row`: the row
+      /// itself in a primary index; in a secondary index the row under
+      /// `key` is the key of the primary row, which is then read. Returns
+      /// false if the index has no such key.
+      template <typename C>
+      bool readIndexed(KvHandle db, std::span<const char> key, bool isSecondary, C& row)
+      {
+         if (!isSecondary)
+            return kvGetInto(db, key, row);
+         // No longer than a key may be
+         char primary[128];
+         auto size = raw::kvGet(db, key.data(), key.size(), primary, sizeof(primary), 0);
+         if (size < 0)
+            return false;
+         check(static_cast<std::uint64_t>(size) <= sizeof(primary) &&
+                   kvGetInto(db, std::span<const char>{primary, static_cast<std::size_t>(size)},
+                             row),
+               "primary key not found");
+         return true;
+      }
+   }  // namespace detail
+
+   // THE BUFFER RULE OF THE ITERATORS. `free` does nothing in a service
+   // linked the default way, so an iterator allocates nothing for a step
+   // and asks the node to allocate nothing: every step is one scan of one
+   // row, keys only, written into the ONE answer buffer the instance
+   // reuses for all its reads (`internal::answerBuffer` in api.hpp, which
+   // grows only when a scan's `need` says so; a step never makes it grow:
+   // the answer of a one-row scan of keys is at most 151 bytes). The key
+   // found is copied from there into the iterator's own key, whose storage
+   // is reused from step to step.
+   //
+   // Nothing of a row is kept: dereferencing reads the row by a point read
+   // through the same buffer, and each step is a fresh search from the
+   // key the iterator stands at. So an iterator sees every write made
+   // since it last moved, as it always has.
    class kv_raw_iterator
    {
      public:
@@ -98,9 +136,9 @@ namespace psibase
       }
       kv_raw_iterator& operator++()
       {
-         if (!is_end)
-            key.push_back(0);
-         set(raw::kvGreaterEqual(db, key.data(), key.size(), prefix_size));
+         // From a row: the first row after it. From the end, or from a
+         // key it was moved to: the first row at or after the key.
+         set(kvGreaterEqualRow(db, key, prefix_size, 0, !is_end));
          return *this;
       }
       kv_raw_iterator operator++(int)
@@ -111,8 +149,7 @@ namespace psibase
       }
       kv_raw_iterator& operator--()
       {
-         set(is_end ? raw::kvMax(db, key.data(), key.size())
-                    : raw::kvLessThan(db, key.data(), key.size(), prefix_size));
+         set(is_end ? kvMaxRow(db, key, 0) : kvLessThanRow(db, key, prefix_size, 0));
          return *this;
       }
       kv_raw_iterator operator--(int)
@@ -125,17 +162,7 @@ namespace psibase
       void read(C& c) const
       {
          //static_assert(C::value_type is char, unsigned char, or std::byte);
-         int sz = raw::kvGet(db, key.data(), key.size());
-         check(sz >= 0, "no such key");
-         c.resize(sz);
-         raw::getResult(c.data(), c.size(), 0);
-         if (is_secondary)
-         {
-            int sz = raw::kvGet(db, c.data(), c.size());
-            check(sz >= 0, "primary key not found");
-            c.resize(sz);
-            raw::getResult(c.data(), c.size(), 0);
-         }
+         check(detail::readIndexed(db, key, is_secondary, c), "no such key");
       }
       template <typename T>
       void read(psio::shared_pssz<T>& p) const
@@ -147,16 +174,20 @@ namespace psibase
       }
       std::uint32_t value_size() const
       {
-         std::uint32_t sz = raw::kvGet(db, key.data(), key.size());
-         check(sz != std::uint32_t(-1), "no such key");
          if (is_secondary)
          {
-            std::vector<char> buf(sz);
-            raw::getResult(buf.data(), buf.size(), 0);
-            sz = raw::kvGet(db, buf.data(), buf.size());
-            check(sz != std::uint32_t(-1), "primary key not found");
+            char primary[128];
+            auto size = raw::kvGet(db, key.data(), key.size(), primary, sizeof(primary), 0);
+            check(size >= 0, "no such key");
+            check(static_cast<std::uint64_t>(size) <= sizeof(primary), "primary key not found");
+            auto row =
+                kvGetSizeRaw(db, std::span<const char>{primary, static_cast<std::size_t>(size)});
+            check(row.has_value(), "primary key not found");
+            return *row;
          }
-         return sz;
+         auto row = kvGetSizeRaw(db, key);
+         check(row.has_value(), "no such key");
+         return *row;
       }
       std::vector<char> operator*() const
       {
@@ -177,7 +208,7 @@ namespace psibase
       {
          return (lhs <=> rhs) == std::weak_ordering::equivalent;
       }
-      void move_to(int res) { set(res); }
+      void move_to(const std::optional<KvRowView>& found) { set(found); }
       void move_to(std::span<const char> keyWithoutPrefix)
       {
          key.resize(prefix_size);
@@ -190,13 +221,12 @@ namespace psibase
       }
 
      private:
-      void set(int sz)
+      // `found` is in the answer buffer; `key` is not
+      void set(const std::optional<KvRowView>& found)
       {
-         if (sz >= 0)
+         if (found)
          {
-            sz = raw::getKey(nullptr, 0);
-            key.resize(sz);
-            raw::getKey(key.data(), key.size());
+            key.assign(found->key.begin(), found->key.end());
             is_end = false;
          }
          else
@@ -297,15 +327,14 @@ namespace psibase
 
       /// Move iterator
       ///
-      /// This moves the iterator to the most-recent location found by
-      /// [raw::kvGreaterEqual], [raw::kvLessThan], or [raw::kvMax].
-      ///
-      /// `result` is the return value of the raw call.
+      /// This moves the iterator to the row a search found ([kvGreaterEqualRow],
+      /// [kvLessThanRow], [kvMaxRow], made through the iterator's handle), or to the
+      /// end if it found none. The key is copied: `found` need not outlive the call.
       ///
       /// You don't need this function in most cases; use [TableIndex::begin], [TableIndex::end],
       /// [TableIndex::lower_bound], [TableIndex::upper_bound], or the iterator's increment or
       /// decrement operators instead.
-      void moveTo(int result) { base.move_to(result); }
+      void moveTo(const std::optional<KvRowView>& found) { base.move_to(found); }
 
       /// Move iterator
       ///
@@ -569,7 +598,7 @@ namespace psibase
       KvIterator<T> lower_bound(K2&& k) const
       {
          auto          key = makeKey(k);
-         auto          res = raw::kvGreaterEqual(db, key.data(), key.size(), prefix.size());
+         auto          res = kvGreaterEqualRow(db, key, prefix.size(), 0);
          KvIterator<T> result(db, std::move(key), prefix.size(), is_secondary, true);
          result.moveTo(res);
          return result;
@@ -591,7 +620,7 @@ namespace psibase
             return end();
          key.resize(prefix.size());
          key.insert(key.end(), bound->begin(), bound->end());
-         auto          res = raw::kvGreaterEqual(db, key.data(), key.size(), prefix.size());
+         auto          res = kvGreaterEqualRow(db, key, prefix.size(), 0);
          KvIterator<T> result(db, std::move(key), prefix.size(), is_secondary, true);
          result.moveTo(res);
          return result;
@@ -673,22 +702,13 @@ namespace psibase
       template <typename R, bool View, typename K2>
       R getImpl(K2&& k) const
       {
-         auto buffer = makeKey(k);
-         int  res    = raw::kvGet(db, buffer.data(), buffer.size());
-         if (res < 0)
+         auto              key = makeKey(k);
+         std::vector<char> buffer;
+         if (!detail::readIndexed(db, key, is_secondary, buffer))
          {
             return R{};
          }
-         if (is_secondary)
-         {
-            buffer.resize(res);
-            raw::getResult(buffer.data(), buffer.size(), 0);
-            res = raw::kvGet(db, buffer.data(), buffer.size());
-            check(res >= 0, "primary key not found");
-         }
          // A row is stored as it was packed by this table
-         buffer.resize(res);
-         raw::getResult(buffer.data(), buffer.size(), 0);
          if constexpr (View)
             return psio::shared_pssz<T>::unchecked(std::move(buffer));
          else
@@ -711,11 +731,11 @@ namespace psibase
                               const char* value,
                               std::size_t value_len)
    {
-      if (raw::kvGet(db, key, key_len) != -1)
+      // One call: where a row is, nothing is written and its size is the answer
+      if (raw::kvPut(db, key, key_len, value, value_len, putInsertOnly) >= 0)
       {
          check(false, "key already exists");
       }
-      raw::kvPut(db, key, key_len, value, value_len);
    }
 
    /// A key function that builds a key from multiple subkeys
@@ -1066,13 +1086,11 @@ namespace psibase
          auto pk = serialize_key(0, detail::invoke(Primary, value));
          if constexpr (sizeof...(Secondary) > 0)
          {
-            int               sz         = raw::kvGet(db, pk.data(), pk.size());
+            std::vector<char> buffer;
             std::vector<char> key_buffer = prefix;
             key_buffer.push_back(0);
-            if (sz != -1)
+            if (kvGetInto(db, pk, buffer))
             {
-               std::vector<char> buffer(sz);
-               raw::getResult(buffer.data(), buffer.size(), 0);
                auto data              = psio::from_pssz<T>(psio::trusted{buffer});
                auto replace_secondary = [&](uint8_t& idx, auto wrapped)
                {
@@ -1108,7 +1126,7 @@ namespace psibase
                (write_secondary(idx, wrap<Secondary>()), ...);
             }
          }
-         raw::kvPut(db, pk.data(), pk.size(), serialized.data(), serialized.size());
+         raw::kvPut(db, pk.data(), pk.size(), serialized.data(), serialized.size(), 0);
       }
 
       void removeImpl(const auto& oldValue)

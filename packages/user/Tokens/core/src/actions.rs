@@ -15,12 +15,12 @@
 //! first (its issuer and settings), then the rows of its addresses.
 
 use crate::events::{Audience, Event};
+use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::name::TokenName;
 use crate::stats::{self, Stats};
-use crate::ledger::{claimable, Addr, Ask, IconType, Ledger, Reply, Row, Token, Totals};
 use crate::{
-    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result, State, Tid,
-    MAX_CANCEL_DAYS, MAX_DATA, MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
+    flag, kind, orders, proxy, terms, token_flag, Account, Amount, Error, Hash, Holder, Result,
+    State, Tid, MAX_CANCEL_DAYS, MAX_DATA, MAX_ICON_SIZE, MAX_MEMO, MAX_PRECISION, MAX_SWEEP,
 };
 
 /// One thing a `Sweep` removes of a cancelled token.
@@ -59,13 +59,26 @@ pub enum Action {
     /// (`ISSUER_SEES_ALL`) is given here or never.
     /// `may_proxy`: the `proxy` groups of actions the issuer may come to
     /// route to its own service; given here or never.
-    Create { precision: u8, max_issued: Amount, flags: u8, may_proxy: u8 },
+    Create {
+        precision: u8,
+        max_issued: Amount,
+        flags: u8,
+        may_proxy: u8,
+    },
     /// ALIAS: a transfer from `{sender, sender, UNISSUED}` to the
     /// sender's own balance. Only the issuer is that address's trustee.
-    Mint { token: Tid, amount: Amount, memo: String },
+    Mint {
+        token: Tid,
+        amount: Amount,
+        memo: String,
+    },
     /// ALIAS: a transfer from the sender's own balance to `{issuer,
     /// issuer, RETIRED}`.
-    Burn { token: Tid, amount: Amount, memo: String },
+    Burn {
+        token: Tid,
+        amount: Amount,
+        memo: String,
+    },
     /// THE RULE. Moves `amount` of `token` from one address to another;
     /// `flags` are `flag` bits.
     ///
@@ -83,28 +96,50 @@ pub enum Action {
     ///   OPENS WITH THESE TERMS (with none stated: either party takes
     ///   from it). One transfer sets an escrow up on chosen terms.
     /// To an own balance or to retired it is not looked at.
-    Transfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
+    Transfer {
+        token: Tid,
+        from: Addr,
+        to: Addr,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    },
     /// ACCEPTING A TOKEN: the sender agrees to the token's issuer's
     /// terms. It is what lets an account hold the token as a trustee at
     /// all, its own balance and anything it holds for others; it opens
     /// the sender's own balance row, which is never removed and is the
     /// record of it. Where the token's issuer chooses its holders, the
     /// issuer must have approved the sender in advance or approve now.
-    Accept { token: Tid },
+    Accept {
+        token: Tid,
+    },
     /// THE ISSUER'S SAY OVER WHO HOLDS ITS TOKEN, IN ADVANCE: the issuer
     /// records that `account` is approved or rejected, or (`None`) takes
     /// the record away. It binds an account that has not yet accepted
     /// the token and does nothing to what an account already holds.
-    SetHolder { token: Tid, account: Account, holder: Option<Holder> },
+    SetHolder {
+        token: Tid,
+        account: Account,
+        holder: Option<Holder>,
+    },
     /// Not a transfer. What happens to strangers' deposits of this token
     /// into the sender's balance from now on (held under their sender,
     /// landing, refused): the arrival bits of its own address. For an
     /// account that has accepted the token.
-    SetState { token: Tid, state: State },
+    SetState {
+        token: Tid,
+        state: State,
+    },
     /// Not a transfer. The sender, as a trustee, offers escrows of a
     /// kind in this token to anyone, on these terms; `None` withdraws the
     /// offer. Escrows already opened keep the terms they opened with.
-    SetOffer { token: Tid, kind: u8, terms: Option<u8> },
+    SetOffer {
+        token: Tid,
+        kind: u8,
+        terms: Option<u8>,
+    },
     /// Not a transfer. Sets or clears the sender's own standing order
     /// for merkle events on the row at `addr`: the trustee the
     /// trustee's, the beneficiary the beneficiary's. Where there is no
@@ -112,96 +147,271 @@ pub enum Action {
     /// OPENS the row, empty: this is how an escrow is set up before it
     /// is funded. `terms`: the terms it opens with, if the trustee
     /// gives them.
-    SetOrder { token: Tid, addr: Addr, on: bool, terms: Option<u8> },
+    SetOrder {
+        token: Tid,
+        addr: Addr,
+        on: bool,
+        terms: Option<u8>,
+    },
     /// Not a transfer. The issuer sets or clears the freeze bit of the
     /// row at `addr`.
-    Freeze { token: Tid, addr: Addr, frozen: bool },
+    Freeze {
+        token: Tid,
+        addr: Addr,
+        frozen: bool,
+    },
     /// One of a token's `token_flag` settings, by bit number. Issuer only.
-    SetTokenConf { token: Tid, index: u8, enabled: bool },
+    SetTokenConf {
+        token: Tid,
+        index: u8,
+        enabled: bool,
+    },
     /// The token's icon: a file already stored, by its hash. Issuer only.
-    SetIcon { token: Tid, hash: Hash, kind: IconType },
-    RemoveIcon { token: Tid },
+    SetIcon {
+        token: Tid,
+        hash: Hash,
+        kind: IconType,
+    },
+    RemoveIcon {
+        token: Tid,
+    },
     /// The symbol on a token; 0 for none. The symbol service only: it
     /// owns symbols and says which token each is on.
-    SetSymbol { token: Tid, symbol: Account },
+    SetSymbol {
+        token: Tid,
+        symbol: Account,
+    },
     /// THE ISSUER'S NAME OF ITS TOKEN (`crate::name`): given once, by
     /// the issuer, at any time after the token is created; unique for
     /// the issuer; never changed. Never proxied.
-    SetName { token: Tid, name: TokenName },
+    SetName {
+        token: Tid,
+        name: TokenName,
+    },
     /// `Create` and `SetName` as one act: a token that has its name from
     /// the start. All of it or none.
-    CreateNamed { precision: u8, max_issued: Amount, flags: u8, may_proxy: u8, name: TokenName },
+    CreateNamed {
+        precision: u8,
+        max_issued: Amount,
+        flags: u8,
+        may_proxy: u8,
+        name: TokenName,
+    },
     /// ISSUER OVERRIDES. The groups of actions (`proxy` bits) routed to
     /// the issuer's service from now on; within what the token may proxy.
     /// Issuer only.
-    SetProxies { token: Tid, proxies: u8 },
+    SetProxies {
+        token: Tid,
+        proxies: u8,
+    },
     /// The issuer gives up, for good, the right to proxy these groups.
-    GiveUpProxy { token: Tid, bits: u8 },
+    GiveUpProxy {
+        token: Tid,
+        bits: u8,
+    },
     /// THE BASE ACTIONS: the built-in rule, never proxied, run as the
     /// token's issuer. Authenticated only as sender == the token's
     /// issuer, and refused unless the token proxies the action's group.
-    BaseTransfer { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8>, flags: u8, terms: u8 },
-    BaseSetOrder { token: Tid, addr: Addr, on: bool, terms: Option<u8> },
-    BaseSetOffer { token: Tid, kind: u8, terms: Option<u8> },
+    BaseTransfer {
+        token: Tid,
+        from: Addr,
+        to: Addr,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+        flags: u8,
+        terms: u8,
+    },
+    BaseSetOrder {
+        token: Tid,
+        addr: Addr,
+        on: bool,
+        terms: Option<u8>,
+    },
+    BaseSetOffer {
+        token: Tid,
+        kind: u8,
+        terms: Option<u8>,
+    },
     /// The issuer's own account of a movement of a token whose transfers
     /// it runs: emitted as this service's transfer event for that token,
     /// marked `flag::BY_ISSUER`. It changes no row and is never proven.
-    IssuerEvent { token: Tid, from: Addr, to: Addr, amount: Amount, memo: String, data: Vec<u8> },
+    IssuerEvent {
+        token: Tid,
+        from: Addr,
+        to: Addr,
+        amount: Amount,
+        memo: String,
+        data: Vec<u8>,
+    },
     /// CANCELLING THE ISSUANCE, for good: from now on every action of
     /// the token is refused, for everybody, and what is stored of it is
     /// swept: by the issuer at once, by anyone after `days` (0 to 30).
-    Cancel { token: Tid, days: u8 },
+    Cancel {
+        token: Tid,
+        days: u8,
+    },
     /// Removes what is stored of a cancelled token, the items named.
-    Sweep { token: Tid, items: Vec<SweepItem> },
+    Sweep {
+        token: Tid,
+        items: Vec<SweepItem>,
+    },
 }
 
 /// Runs one action as `sender`. (`_service`, the token service's own
 /// account, is no longer looked at: no rule names it.) On `Err` the caller must discard everything the ledger was
 /// told to do: on chain the transaction aborts.
-pub fn execute<L: Ledger>(l: &mut L, _service: Account, sender: Account, action: &Action) -> Result<Option<Tid>> {
+pub fn execute<L: Ledger>(
+    l: &mut L,
+    _service: Account,
+    sender: Account,
+    action: &Action,
+) -> Result<Option<Tid>> {
     let m = Mode::Ask;
     match action {
-        Action::Create { precision, max_issued, flags, may_proxy } => {
-            create(l, sender, *precision, *max_issued, *flags, *may_proxy).map(Some)
-        }
+        Action::Create {
+            precision,
+            max_issued,
+            flags,
+            may_proxy,
+        } => create(l, sender, *precision, *max_issued, *flags, *may_proxy).map(Some),
         // (A mint is the issuer's own act: never proxied.)
-        Action::Mint { token, amount, memo } => {
+        Action::Mint {
+            token,
+            amount,
+            memo,
+        } => {
             let (from, to) = (Addr::unissued(sender), Addr::own(sender));
-            transfer(l, sender, *token, Some(&from), Some(&to), *amount, memo, &[], 0, 0, Mode::Plain)
+            transfer(
+                l,
+                sender,
+                *token,
+                Some(&from),
+                Some(&to),
+                *amount,
+                memo,
+                &[],
+                0,
+                0,
+                Mode::Plain,
+            )
         }
-        Action::Burn { token, amount, memo } => transfer(l, sender, *token, None, None, *amount, memo, &[], 0, 0, m),
-        Action::Transfer { token, from, to, amount, memo, data, flags, terms } => {
-            transfer(l, sender, *token, Some(from), Some(to), *amount, memo, data, *flags, *terms, m)
-        }
-        Action::BaseTransfer { token, from, to, amount, memo, data, flags, terms } => {
-            transfer(l, sender, *token, Some(from), Some(to), *amount, memo, data, *flags, *terms, Mode::Base)
-        }
-        Action::SetHolder { token, account, holder } => set_holder(l, sender, *token, *account, *holder),
+        Action::Burn {
+            token,
+            amount,
+            memo,
+        } => transfer(l, sender, *token, None, None, *amount, memo, &[], 0, 0, m),
+        Action::Transfer {
+            token,
+            from,
+            to,
+            amount,
+            memo,
+            data,
+            flags,
+            terms,
+        } => transfer(
+            l,
+            sender,
+            *token,
+            Some(from),
+            Some(to),
+            *amount,
+            memo,
+            data,
+            *flags,
+            *terms,
+            m,
+        ),
+        Action::BaseTransfer {
+            token,
+            from,
+            to,
+            amount,
+            memo,
+            data,
+            flags,
+            terms,
+        } => transfer(
+            l,
+            sender,
+            *token,
+            Some(from),
+            Some(to),
+            *amount,
+            memo,
+            data,
+            *flags,
+            *terms,
+            Mode::Base,
+        ),
+        Action::SetHolder {
+            token,
+            account,
+            holder,
+        } => set_holder(l, sender, *token, *account, *holder),
         Action::Accept { token } => accept(l, sender, *token, m),
         Action::SetState { token, state } => set_state(l, sender, *token, *state),
         Action::SetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms, m),
-        Action::SetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms, m),
-        Action::BaseSetOffer { token, kind, terms } => set_offer(l, sender, *token, *kind, *terms, Mode::Base),
-        Action::BaseSetOrder { token, addr, on, terms } => set_order(l, sender, *token, addr, *on, *terms, Mode::Base),
-        Action::Freeze { token, addr, frozen } => freeze(l, sender, *token, addr, *frozen),
-        Action::SetTokenConf { token, index, enabled } => set_token_conf(l, sender, *token, *index, *enabled),
+        Action::SetOrder {
+            token,
+            addr,
+            on,
+            terms,
+        } => set_order(l, sender, *token, addr, *on, *terms, m),
+        Action::BaseSetOffer { token, kind, terms } => {
+            set_offer(l, sender, *token, *kind, *terms, Mode::Base)
+        }
+        Action::BaseSetOrder {
+            token,
+            addr,
+            on,
+            terms,
+        } => set_order(l, sender, *token, addr, *on, *terms, Mode::Base),
+        Action::Freeze {
+            token,
+            addr,
+            frozen,
+        } => freeze(l, sender, *token, addr, *frozen),
+        Action::SetTokenConf {
+            token,
+            index,
+            enabled,
+        } => set_token_conf(l, sender, *token, *index, *enabled),
         Action::SetIcon { token, hash, kind } => set_icon(l, sender, *token, hash, *kind),
         Action::RemoveIcon { token } => remove_icon(l, sender, *token),
         Action::SetSymbol { token, symbol } => set_symbol(l, sender, *token, *symbol),
         Action::SetName { token, name } => set_name(l, sender, *token, name),
-        Action::CreateNamed { precision, max_issued, flags, may_proxy, name } => {
+        Action::CreateNamed {
+            precision,
+            max_issued,
+            flags,
+            may_proxy,
+            name,
+        } => {
             // (Before anything is written: the name must be free.)
             require(l.named(sender, name).is_none(), Error::NameTaken)?;
             let id = create(l, sender, *precision, *max_issued, *flags, *may_proxy)?;
             l.set_name(id, sender, Some(name));
-            l.emit(Audience::Public, Event::NameSet { token: id, name: *name });
+            l.emit(
+                Audience::Public,
+                Event::NameSet {
+                    token: id,
+                    name: *name,
+                },
+            );
             Ok(Some(id))
         }
         Action::SetProxies { token, proxies } => set_proxies(l, sender, *token, *proxies, 0),
         Action::GiveUpProxy { token, bits } => set_proxies(l, sender, *token, 0, *bits),
-        Action::IssuerEvent { token, from, to, amount, memo, data } => {
-            issuer_event(l, sender, *token, from, to, *amount, memo, data)
-        }
+        Action::IssuerEvent {
+            token,
+            from,
+            to,
+            amount,
+            memo,
+            data,
+        } => issuer_event(l, sender, *token, from, to, *amount, memo, data),
         Action::Cancel { token, days } => cancel(l, sender, *token, *days),
         Action::Sweep { token, items } => sweep(l, sender, *token, items),
     }
@@ -269,8 +479,14 @@ pub(crate) fn check_addr(a: &Addr) -> Result<()> {
     require(a.trustee != 0 && a.beneficiary != 0, Error::BadAddress)?;
     require(a.tag == 0 || a.kind != kind::NONE, Error::BadAddress)?;
     // (Kinds between the rule's own and the trustees' are reserved.)
-    require(a.kind <= kind::RETIRED || a.kind >= kind::FIRST_FREE, Error::BadAddress)?;
-    require(!a.is_of_token() || (a.trustee == a.beneficiary && a.tag == 0), Error::BadAddress)
+    require(
+        a.kind <= kind::RETIRED || a.kind >= kind::FIRST_FREE,
+        Error::BadAddress,
+    )?;
+    require(
+        !a.is_of_token() || (a.trustee == a.beneficiary && a.tag == 0),
+        Error::BadAddress,
+    )
 }
 
 /// One row as an action has it: as it was stored, and as it is by now.
@@ -308,7 +524,14 @@ struct Work<'a, L: Ledger> {
 
 impl<'a, L: Ledger> Work<'a, L> {
     fn new(l: &'a mut L, token: Tid, t: Option<Token>) -> Self {
-        Work { l, token, t: t.map(Some), totals: None, totals_changed: false, rows: Vec::new() }
+        Work {
+            l,
+            token,
+            t: t.map(Some),
+            totals: None,
+            totals_changed: false,
+            rows: Vec::new(),
+        }
     }
     /// The slot of the row at `addr`, read if this action has not yet.
     fn slot(&mut self, addr: &Addr) -> usize {
@@ -316,7 +539,11 @@ impl<'a, L: Ledger> Work<'a, L> {
             Some(i) => i,
             None => {
                 let row = self.l.row(self.token, addr);
-                self.rows.push(Slot { addr: *addr, was: row, now: row });
+                self.rows.push(Slot {
+                    addr: *addr,
+                    was: row,
+                    now: row,
+                });
                 self.rows.len() - 1
             }
         }
@@ -371,10 +598,14 @@ impl<'a, L: Ledger> Work<'a, L> {
         for slot in &self.rows {
             let now = slot.now.filter(|row| !row.is_empty(&slot.addr));
             if now != slot.was {
-                self.l.set_row(self.token, &slot.addr, now.as_ref(), slot.was.is_some());
+                self.l
+                    .set_row(self.token, &slot.addr, now.as_ref(), slot.was.is_some());
             }
             if slot.addr.is_own() {
-                let (had, has) = (slot.was.is_some_and(|r| r.amount > 0), now.is_some_and(|r| r.amount > 0));
+                let (had, has) = (
+                    slot.was.is_some_and(|r| r.amount > 0),
+                    now.is_some_and(|r| r.amount > 0),
+                );
                 holders += has as i32 - had as i32;
             }
         }
@@ -391,7 +622,14 @@ impl<'a, L: Ledger> Work<'a, L> {
 /// written once, where the movement counts or the number of holders
 /// changed, and at the first counted movement of a new day the totals of
 /// the day that closed are put into one event.
-fn count<L: Ledger>(l: &mut L, record: &Token, from: &Addr, to: &Addr, amount: Amount, holders: i32) {
+fn count<L: Ledger>(
+    l: &mut L,
+    record: &Token,
+    from: &Addr,
+    to: &Addr,
+    amount: Amount,
+    holders: i32,
+) {
     let what = stats::counted(from, to);
     // (Issued or retired by this movement: the supply's two totals are
     // in the day's event too.)
@@ -429,7 +667,14 @@ fn count<L: Ledger>(l: &mut L, record: &Token, from: &Addr, to: &Addr, amount: A
 }
 
 pub(crate) fn emit_supply<L: Ledger>(l: &mut L, token: Tid, totals: &Totals) {
-    l.emit(Audience::Public, Event::Supply { token, issued: totals.issued, retired: totals.retired });
+    l.emit(
+        Audience::Public,
+        Event::Supply {
+            token,
+            issued: totals.issued,
+            retired: totals.retired,
+        },
+    );
 }
 
 /// The accounts an event about these addresses is for.
@@ -464,7 +709,10 @@ fn create<L: Ledger>(
     require(may_proxy & !proxy::ALL == 0, Error::BadProxy)?;
     proxied_keeps_rights(flags, may_proxy)?;
     let mut config = l.config();
-    let id = config.last_token.checked_add(1).ok_or(Error::TooManyTokens)?;
+    let id = config
+        .last_token
+        .checked_add(1)
+        .ok_or(Error::TooManyTokens)?;
     config.last_token = id;
     l.set_config(&config);
     l.set_token(&Token {
@@ -481,9 +729,25 @@ fn create<L: Ledger>(
     });
     l.set_totals(id, Some(&Totals::default()));
     l.list_issued(sender, id);
-    l.emit(Audience::Public, Event::TokenCreated { token: id, precision, max_issued, issuer: sender, flags });
+    l.emit(
+        Audience::Public,
+        Event::TokenCreated {
+            token: id,
+            precision,
+            max_issued,
+            issuer: sender,
+            flags,
+        },
+    );
     if may_proxy != 0 {
-        l.emit(Audience::Public, Event::ProxiesSet { token: id, proxies: 0, may_proxy });
+        l.emit(
+            Audience::Public,
+            Event::ProxiesSet {
+                token: id,
+                proxies: 0,
+                may_proxy,
+            },
+        );
     }
     open_balance(l, id, sender, sender, flags);
     Ok(id)
@@ -497,7 +761,8 @@ fn create<L: Ledger>(
 fn proxied_keeps_rights(flags: u8, may_proxy: u8) -> Result<()> {
     require(
         may_proxy == 0
-            || (flags & token_flag::DENIED_TO_PROXIED == 0 && flags & token_flag::ISSUER_SEES_ALL != 0),
+            || (flags & token_flag::DENIED_TO_PROXIED == 0
+                && flags & token_flag::ISSUER_SEES_ALL != 0),
         Error::ProxyNeedsRights,
     )
 }
@@ -534,12 +799,23 @@ enum Dest {
 /// - Or the sender has the issuer's right (`Work::right`), which none of
 ///   those three binds. A stranger without it is refused before the row
 ///   is read.
-fn leave<L: Ledger>(w: &mut Work<L>, sender: Account, from: &Addr, amount: Amount) -> Result<Source> {
+fn leave<L: Ledger>(
+    w: &mut Work<L>,
+    sender: Account,
+    from: &Addr,
+    amount: Amount,
+) -> Result<Source> {
     if from.is_of_token() {
         let t = w.tok()?;
         require(from.kind == kind::UNISSUED, Error::MayNotWithdraw)?;
-        require(t.issuer == sender && from.trustee == sender, Error::NotOwner)?;
-        require(t.max_issued.saturating_sub(w.totals().issued) >= amount, Error::SupplyExceeded)?;
+        require(
+            t.issuer == sender && from.trustee == sender,
+            Error::NotOwner,
+        )?;
+        require(
+            t.max_issued.saturating_sub(w.totals().issued) >= amount,
+            Error::SupplyExceeded,
+        )?;
         return Ok(Source::Unissued);
     }
     let party = from.has(sender);
@@ -603,7 +879,10 @@ fn arrive<L: Ledger>(
     let waiting = Addr::tagged(sender, account, kind::PENDING, tag);
     let j = w.slot(&waiting);
     // (One alike in everything in this transaction, frozen since.)
-    if slot_at(&mut w.rows, j).now.is_some_and(|r| r.orders & orders::FROZEN != 0) {
+    if slot_at(&mut w.rows, j)
+        .now
+        .is_some_and(|r| r.orders & orders::FROZEN != 0)
+    {
         require(!w.freeze_binds(sender), Error::Frozen)?;
     }
     Ok(Dest::Row(j, waiting, terms::WAITING))
@@ -675,7 +954,10 @@ fn arrive_at<L: Ledger>(
             require(row.is_some(), Error::NotAccepted)?;
             return Ok(Some(Dest::Row(i, *to, terms::OWN)));
         }
-        require(row.is_some() || w.l.account_exists(account), Error::NoSuchAccount)?;
+        require(
+            row.is_some() || w.l.account_exists(account),
+            Error::NoSuchAccount,
+        )?;
         let arrival = row.map_or(0, |r| r.terms);
         require(arrival & terms::REFUSES == 0, Error::Rejected)?;
         if arrival & terms::ANYONE_DEPOSITS != 0 && !wait {
@@ -736,7 +1018,10 @@ fn arrive_at<L: Ledger>(
             // refused.
             if claimable(opens_with) {
                 let theirs = w.row(&Addr::own(to.beneficiary));
-                require(theirs.map_or(0, |r| r.terms) & terms::REFUSES == 0, Error::Rejected)?;
+                require(
+                    theirs.map_or(0, |r| r.terms) & terms::REFUSES == 0,
+                    Error::Rejected,
+                )?;
             }
         } else {
             require(w.right(sender), Error::NoDeposits)?;
@@ -790,7 +1075,10 @@ fn transfer<L: Ledger>(
         require(from != to, Error::SameAddress)?;
         // A transfer that waits is made by a transfer; nobody deposits
         // into one. And nothing is put back into unissued.
-        require(!to.is_pending() && to.kind != kind::UNISSUED, Error::ReservedType)?;
+        require(
+            !to.is_pending() && to.kind != kind::UNISSUED,
+            Error::ReservedType,
+        )?;
     }
 
     // EVERY TRANSFER READS THE TOKEN'S RECORD, once, first (owner): its
@@ -799,22 +1087,36 @@ fn transfer<L: Ledger>(
     let record = get_token(l, token)?;
     let retired = Addr::retired(record.issuer);
     let to = to.unwrap_or(&retired);
-    let asked = gate(l, &record, sender, proxy::TRANSFER, mode, || Ask::Transfer {
-        sender,
-        from: *from,
-        to: *to,
-        amount,
-        memo: memo.into(),
-        data: data.into(),
-        flags,
-        terms: expect,
+    let asked = gate(l, &record, sender, proxy::TRANSFER, mode, || {
+        Ask::Transfer {
+            sender,
+            from: *from,
+            to: *to,
+            amount,
+            memo: memo.into(),
+            data: data.into(),
+            flags,
+            terms: expect,
+        }
     })?;
     match asked {
         Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         // FROM THE FIRST READ: the issuer may have changed anything.
         // (The addresses are carried: an issuer is for good.)
         Some(Reply::Continue) => {
-            return transfer(l, sender, token, Some(from), Some(to), amount, memo, data, flags, expect, Mode::Plain)
+            return transfer(
+                l,
+                sender,
+                token,
+                Some(from),
+                Some(to),
+                amount,
+                memo,
+                data,
+                flags,
+                expect,
+                Mode::Plain,
+            )
         }
         None => {}
     }
@@ -831,7 +1133,10 @@ fn transfer<L: Ledger>(
             (0, 0)
         }
         Source::Row(i) => {
-            let row = slot_at(&mut w.rows, i).now.as_mut().ok_or(Error::Insufficient)?;
+            let row = slot_at(&mut w.rows, i)
+                .now
+                .as_mut()
+                .ok_or(Error::Insufficient)?;
             row.amount -= amount; // (`leave` checked it)
             (if from.is_own() { 0 } else { row.terms }, row.orders)
         }
@@ -844,7 +1149,11 @@ fn transfer<L: Ledger>(
             (*to, 0)
         }
         Dest::Row(i, at, opens_with) => {
-            let row = slot_at(&mut w.rows, i).now.get_or_insert(Row { amount: 0, terms: opens_with, orders: 0 });
+            let row = slot_at(&mut w.rows, i).now.get_or_insert(Row {
+                amount: 0,
+                terms: opens_with,
+                orders: 0,
+            });
             row.amount = row.amount.checked_add(amount).ok_or(Error::Overflow)?;
             (at, if at.is_own() { 0 } else { row.terms })
         }
@@ -910,7 +1219,9 @@ fn accept<L: Ledger>(l: &mut L, sender: Account, token: Tid, mode: Mode) -> Resu
         match l.holder(token, sender) {
             Some(Holder::Rejected) => return Err(Error::HolderRejected),
             Some(Holder::Approved) => {}
-            None => match gate(l, &t, sender, proxy::ACCEPT, mode, || Ask::Accept { account: sender })? {
+            None => match gate(l, &t, sender, proxy::ACCEPT, mode, || Ask::Accept {
+                account: sender,
+            })? {
                 // (The issuer keeps its own record of who holds.)
                 Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
                 // From the first read: the issuer may have recorded
@@ -935,8 +1246,19 @@ fn open_balance<L: Ledger>(l: &mut L, token: Tid, account: Account, issuer: Acco
         l.list_holder(token, account);
     }
     let told = if seen || account == issuer { issuer } else { 0 };
-    let readers = if told != 0 && told != account { vec![account, told] } else { vec![account] };
-    l.emit(Audience::of(&dedup(readers)), Event::Accepted { token, account, issuer: told });
+    let readers = if told != 0 && told != account {
+        vec![account, told]
+    } else {
+        vec![account]
+    };
+    l.emit(
+        Audience::of(&dedup(readers)),
+        Event::Accepted {
+            token,
+            account,
+            issuer: told,
+        },
+    );
 }
 
 fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
@@ -952,7 +1274,13 @@ fn dedup(mut accounts: Vec<Account>) -> Vec<Account> {
 /// nothing to what an account already holds: a rejected account that
 /// accepted before keeps its balance and goes on using it (the issuer's
 /// tool there is the freeze, where it kept it).
-fn set_holder<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Account, holder: Option<Holder>) -> Result<Option<Tid>> {
+fn set_holder<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    account: Account,
+    holder: Option<Holder>,
+) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     if holder.is_some() {
@@ -966,13 +1294,23 @@ fn set_holder<L: Ledger>(l: &mut L, sender: Account, token: Tid, account: Accoun
         l.set_holder(token, account, holder);
         l.emit(
             Audience::of(&dedup(vec![account, sender])),
-            Event::HolderSet { token, account, issuer: sender, holder: Holder::to_u8(holder) },
+            Event::HolderSet {
+                token,
+                account,
+                issuer: sender,
+                holder: Holder::to_u8(holder),
+            },
         );
     }
     Ok(None)
 }
 
-fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) -> Result<Option<Tid>> {
+fn set_state<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    state: State,
+) -> Result<Option<Tid>> {
     let own = Addr::own(sender);
     // (Read for one thing: a cancelled token takes no action.)
     let t = get_token(l, token)?;
@@ -985,7 +1323,14 @@ fn set_state<L: Ledger>(l: &mut L, sender: Account, token: Tid, state: State) ->
         let i = w.slot(&own);
         slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
-        l.emit(Audience::of(&[sender]), Event::StateSet { account: sender, token, state });
+        l.emit(
+            Audience::of(&[sender]),
+            Event::StateSet {
+                account: sender,
+                token,
+                state,
+            },
+        );
     }
     Ok(None)
 }
@@ -999,20 +1344,38 @@ fn set_offer<L: Ledger>(
     mode: Mode,
 ) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
-    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOffer { sender, kind: kind_, terms: offered })? {
+    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOffer {
+        sender,
+        kind: kind_,
+        terms: offered,
+    })? {
         Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         Some(Reply::Continue) => return set_offer(l, sender, token, kind_, offered, Mode::Plain),
         None => {}
     }
-    require(kind_ == kind::NONE || kind_ >= kind::FIRST_FREE, Error::ReservedType)?;
+    require(
+        kind_ == kind::NONE || kind_ >= kind::FIRST_FREE,
+        Error::ReservedType,
+    )?;
     if let Some(offered) = offered {
         check_terms(offered)?;
         // A trustee holds only a token it has accepted.
-        require(l.row(token, &Addr::own(sender)).is_some(), Error::NotAccepted)?;
+        require(
+            l.row(token, &Addr::own(sender)).is_some(),
+            Error::NotAccepted,
+        )?;
     }
     if l.offer(sender, token, kind_) != offered {
         l.set_offer(sender, token, kind_, offered);
-        l.emit(Audience::Public, Event::OfferSet { trustee: sender, token, kind: kind_, terms: offered });
+        l.emit(
+            Audience::Public,
+            Event::OfferSet {
+                trustee: sender,
+                token,
+                kind: kind_,
+                terms: offered,
+            },
+        );
     }
     Ok(None)
 }
@@ -1058,19 +1421,34 @@ fn set_order<L: Ledger>(
     check_addr(addr)?;
     require(!addr.is_of_token(), Error::BadAddress)?;
     let t = get_token(l, token)?;
-    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOrder { sender, addr: *addr, on, terms: given })? {
+    match gate(l, &t, sender, proxy::SET_UP, mode, || Ask::SetOrder {
+        sender,
+        addr: *addr,
+        on,
+        terms: given,
+    })? {
         Some(Reply::Handled(_) | Reply::Answered(_)) => return Ok(None),
         Some(Reply::Continue) => return set_order(l, sender, token, addr, on, given, Mode::Plain),
         None => {}
     }
     require(addr.has(sender), Error::Unauthorized)?;
-    let mine = if addr.trustee == sender { orders::TRUSTEE_PROVES } else { 0 }
-        | if addr.beneficiary == sender { orders::BENEFICIARY_PROVES } else { 0 };
+    let mine = if addr.trustee == sender {
+        orders::TRUSTEE_PROVES
+    } else {
+        0
+    } | if addr.beneficiary == sender {
+        orders::BENEFICIARY_PROVES
+    } else {
+        0
+    };
     let mut w = Work::new(l, token, Some(t));
     let i = w.slot(addr);
     let mut row = match slot_at(&mut w.rows, i).now {
         Some(row) => {
-            require(given.is_none_or(|given| given == row.terms), Error::BadSettings)?;
+            require(
+                given.is_none_or(|given| given == row.terms),
+                Error::BadSettings,
+            )?;
             row
         }
         // Clearing where there is no row is nothing.
@@ -1092,7 +1470,10 @@ fn set_order<L: Ledger>(
                 // changes its public offer first.
                 match (w.l.offer(addr.trustee, token, addr.kind), given) {
                     (Some(offered), given) => {
-                        require(given.is_none_or(|given| given == offered), Error::BadSettings)?;
+                        require(
+                            given.is_none_or(|given| given == offered),
+                            Error::BadSettings,
+                        )?;
                         offered
                     }
                     (None, Some(given)) => {
@@ -1102,17 +1483,30 @@ fn set_order<L: Ledger>(
                     (None, None) => terms::DEFAULT,
                 }
             };
-            Row { amount: 0, terms: opens_with, orders: 0 }
+            Row {
+                amount: 0,
+                terms: opens_with,
+                orders: 0,
+            }
         }
     };
-    let orders = if on { row.orders | mine } else { row.orders & !mine };
+    let orders = if on {
+        row.orders | mine
+    } else {
+        row.orders & !mine
+    };
     if orders != row.orders {
         row.orders = orders;
         slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
         l.emit(
             readers(&[addr]),
-            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders },
+            Event::OrdersSet {
+                token,
+                addr: *addr,
+                terms: if addr.is_own() { 0 } else { row.terms },
+                orders,
+            },
         );
     }
     Ok(None)
@@ -1123,12 +1517,21 @@ fn set_order<L: Ledger>(
 /// clearing never is. Only a row that exists is frozen: an escrow that
 /// is not open has no terms, and an account that has not accepted the
 /// token has no balance and can be paid nothing.
-fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen: bool) -> Result<Option<Tid>> {
+fn freeze<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    addr: &Addr,
+    frozen: bool,
+) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     check_addr(addr)?;
     require(!addr.is_of_token(), Error::BadAddress)?;
-    require(!frozen || t.flags & token_flag::UNFREEZABLE == 0, Error::Unfreezable)?;
+    require(
+        !frozen || t.flags & token_flag::UNFREEZABLE == 0,
+        Error::Unfreezable,
+    )?;
     let mut w = Work::new(l, token, Some(t));
     let i = w.slot(addr);
     let mut row = match slot_at(&mut w.rows, i).now {
@@ -1138,15 +1541,30 @@ fn freeze<L: Ledger>(l: &mut L, sender: Account, token: Tid, addr: &Addr, frozen
         // open has no terms, and a balance that is not there is that of
         // an account that has not accepted the token, where nothing can
         // land.
-        None => return Err(if addr.is_own() { Error::NotAccepted } else { Error::NotOpen }),
+        None => {
+            return Err(if addr.is_own() {
+                Error::NotAccepted
+            } else {
+                Error::NotOpen
+            })
+        }
     };
     if (row.orders & orders::FROZEN != 0) != frozen {
-        row.orders = if frozen { row.orders | orders::FROZEN } else { row.orders & !orders::FROZEN };
+        row.orders = if frozen {
+            row.orders | orders::FROZEN
+        } else {
+            row.orders & !orders::FROZEN
+        };
         slot_at(&mut w.rows, i).now = Some(row);
         w.finish();
         l.emit(
             readers(&[addr]),
-            Event::OrdersSet { token, addr: *addr, terms: if addr.is_own() { 0 } else { row.terms }, orders: row.orders },
+            Event::OrdersSet {
+                token,
+                addr: *addr,
+                terms: if addr.is_own() { 0 } else { row.terms },
+                orders: row.orders,
+            },
         );
     }
     Ok(None)
@@ -1163,15 +1581,28 @@ fn set_token_conf<L: Ledger>(
 ) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
-    require(index < 8 && (1u8 << index) & token_flag::ALL != 0, Error::BadFlag)?;
+    require(
+        index < 8 && (1u8 << index) & token_flag::ALL != 0,
+        Error::BadFlag,
+    )?;
     let bit = 1u8 << index;
     // Given when the token was created, or never; and never taken off.
     require(bit & token_flag::AT_CREATION == 0, Error::FixedAtCreation)?;
-    let flags = if enabled { t.flags | bit } else { t.flags & !bit };
-    require(t.flags & !flags & token_flag::ONE_WAY == 0, Error::OneWayFlag)?;
+    let flags = if enabled {
+        t.flags | bit
+    } else {
+        t.flags & !bit
+    };
+    require(
+        t.flags & !flags & token_flag::ONE_WAY == 0,
+        Error::OneWayFlag,
+    )?;
     // A token that may still be proxied keeps its issuer's rights: the
     // issuer first gives up every proxy right, then these.
-    require(t.may_proxy == 0 || flags & token_flag::DENIED_TO_PROXIED == 0, Error::GiveUpProxyFirst)?;
+    require(
+        t.may_proxy == 0 || flags & token_flag::DENIED_TO_PROXIED == 0,
+        Error::GiveUpProxyFirst,
+    )?;
     if flags != t.flags {
         t.flags = flags;
         l.set_token(&t);
@@ -1180,7 +1611,13 @@ fn set_token_conf<L: Ledger>(
     Ok(None)
 }
 
-fn set_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid, hash: &Hash, kind: IconType) -> Result<Option<Tid>> {
+fn set_icon<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    hash: &Hash,
+    kind: IconType,
+) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     let size = l.file_size(hash).ok_or(Error::IconMissing)?;
@@ -1201,7 +1638,12 @@ fn remove_icon<L: Ledger>(l: &mut L, sender: Account, token: Tid) -> Result<Opti
     Ok(None)
 }
 
-fn set_symbol<L: Ledger>(l: &mut L, sender: Account, token: Tid, symbol: Account) -> Result<Option<Tid>> {
+fn set_symbol<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    symbol: Account,
+) -> Result<Option<Tid>> {
     require(sender == l.symbol_service(), Error::Unauthorized)?;
     // (A cancelled token takes no symbol; the one it has may be taken off.)
     let mut t = l.token(token).ok_or(Error::TokenNotFound)?;
@@ -1214,7 +1656,12 @@ fn set_symbol<L: Ledger>(l: &mut L, sender: Account, token: Tid, symbol: Account
     Ok(None)
 }
 
-fn set_name<L: Ledger>(l: &mut L, sender: Account, token: Tid, name: &TokenName) -> Result<Option<Tid>> {
+fn set_name<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    name: &TokenName,
+) -> Result<Option<Tid>> {
     let t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require(l.name(token).is_none(), Error::Named)?;
@@ -1230,7 +1677,13 @@ fn set_name<L: Ledger>(l: &mut L, sender: Account, token: Tid, name: &TokenName)
 /// within `may_proxy`; `give_up` takes bits out of `may_proxy` for good
 /// (and out of `proxies` with them). Never proxied itself: a handler
 /// could otherwise make itself permanent.
-fn set_proxies<L: Ledger>(l: &mut L, sender: Account, token: Tid, proxies: u8, give_up: u8) -> Result<Option<Tid>> {
+fn set_proxies<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    proxies: u8,
+    give_up: u8,
+) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
     require((proxies | give_up) & !proxy::ALL == 0, Error::BadProxy)?;
@@ -1244,7 +1697,14 @@ fn set_proxies<L: Ledger>(l: &mut L, sender: Account, token: Tid, proxies: u8, g
     }
     if was != (t.proxies, t.may_proxy) {
         l.set_token(&t);
-        l.emit(Audience::Public, Event::ProxiesSet { token, proxies: t.proxies, may_proxy: t.may_proxy });
+        l.emit(
+            Audience::Public,
+            Event::ProxiesSet {
+                token,
+                proxies: t.proxies,
+                may_proxy: t.may_proxy,
+            },
+        );
     }
     Ok(None)
 }
@@ -1303,18 +1763,45 @@ fn issuer_event<L: Ledger>(
 /// contract can check, in the transaction, what it set up; `None` where
 /// nothing is stored at the address (which is not the same as a row kept
 /// at zero). The row is what was read anyway: no read more.
-pub fn read<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, base: bool) -> Result<Option<Row>> {
-    read_as(l, asker, token, addr, if base { Mode::Base } else { Mode::Ask })
+pub fn read<L: Ledger>(
+    l: &mut L,
+    asker: Account,
+    token: Tid,
+    addr: &Addr,
+    base: bool,
+) -> Result<Option<Row>> {
+    read_as(
+        l,
+        asker,
+        token,
+        addr,
+        if base { Mode::Base } else { Mode::Ask },
+    )
 }
 
-fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: Mode) -> Result<Option<Row>> {
+fn read_as<L: Ledger>(
+    l: &mut L,
+    asker: Account,
+    token: Tid,
+    addr: &Addr,
+    mode: Mode,
+) -> Result<Option<Row>> {
     check_addr(addr)?;
     // (A cancelled token is still read. One that does not exist holds
     // nothing, and a party of the address is told so.)
     let t = l.token(token);
     if let Some(t) = &t {
-        match gate(l, t, asker, proxy::READ, mode, || Ask::Read { asker, addr: *addr })? {
-            Some(Reply::Handled(amount)) => return Ok(Some(Row { amount, terms: 0, orders: 0 })),
+        match gate(l, t, asker, proxy::READ, mode, || Ask::Read {
+            asker,
+            addr: *addr,
+        })? {
+            Some(Reply::Handled(amount)) => {
+                return Ok(Some(Row {
+                    amount,
+                    terms: 0,
+                    orders: 0,
+                }))
+            }
             Some(Reply::Answered(row)) => return Ok(row),
             Some(Reply::Continue) => return read_as(l, asker, token, addr, Mode::Plain),
             None => {}
@@ -1322,11 +1809,16 @@ fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: 
     } else {
         require(mode != Mode::Base, Error::TokenNotFound)?;
     }
-    let sees_all = t.is_some_and(|t| t.issuer == asker && (mode == Mode::Base || t.flags & token_flag::ISSUER_SEES_ALL != 0));
+    let sees_all = t.is_some_and(|t| {
+        t.issuer == asker && (mode == Mode::Base || t.flags & token_flag::ISSUER_SEES_ALL != 0)
+    });
     // A TRUSTEE'S OWN SUB-ACCOUNT ASKS AS THE TRUSTEE (its query service,
     // `trustee+1`: only an account makes its own sub-accounts). The
     // trustee's, as the owner said; a beneficiary's sub-account is nobody.
-    require(addr.has(asker) || addr.trustee == crate::parent(asker) || sees_all, Error::Unauthorized)?;
+    require(
+        addr.has(asker) || addr.trustee == crate::parent(asker) || sees_all,
+        Error::Unauthorized,
+    )?;
     Ok(crate::ledger::at(l, token, addr))
 }
 
@@ -1338,11 +1830,20 @@ fn read_as<L: Ledger>(l: &mut L, asker: Account, token: Tid, addr: &Addr, mode: 
 fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result<Option<Tid>> {
     let mut t = get_token(l, token)?;
     require_owner(&t, sender)?;
-    require(t.flags & token_flag::UNCANCELLABLE == 0, Error::Uncancellable)?;
+    require(
+        t.flags & token_flag::UNCANCELLABLE == 0,
+        Error::Uncancellable,
+    )?;
     require(days <= MAX_CANCEL_DAYS, Error::BadDays)?;
     t.cancelled = l.now().saturating_add(u32::from(days) * 86_400).max(1);
     l.set_token(&t);
-    l.emit(Audience::Public, Event::Cancelled { token, deadline: t.cancelled });
+    l.emit(
+        Audience::Public,
+        Event::Cancelled {
+            token,
+            deadline: t.cancelled,
+        },
+    );
     Ok(None)
 }
 
@@ -1360,7 +1861,12 @@ fn cancel<L: Ledger>(l: &mut L, sender: Account, token: Tid, days: u8) -> Result
 /// under it (rows that hold nothing, offers, holder records) is swept by
 /// anyone. Numbers come from a counter that only grows, so none is ever
 /// a token again.
-fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem]) -> Result<Option<Tid>> {
+fn sweep<L: Ledger>(
+    l: &mut L,
+    sender: Account,
+    token: Tid,
+    items: &[SweepItem],
+) -> Result<Option<Tid>> {
     require(items.len() <= MAX_SWEEP, Error::TooManyRows)?;
     let mut record = l.token(token);
     match &record {
@@ -1368,7 +1874,10 @@ fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem])
             require(!t.live(), Error::NotCancelled)?;
             require(sender == t.issuer || l.now() >= t.cancelled, Error::NotYet)?;
         }
-        None => require(token != 0 && token <= l.config().last_token, Error::TokenNotFound)?,
+        None => require(
+            token != 0 && token <= l.config().last_token,
+            Error::TokenNotFound,
+        )?,
     }
     let mut totals = record.map(|_| l.totals(token));
     let mut lowered = false;
@@ -1392,15 +1901,35 @@ fn sweep<L: Ledger>(l: &mut L, sender: Account, token: Tid, items: &[SweepItem])
             SweepItem::Offer { trustee, kind } => {
                 if l.offer(trustee, token, kind).is_some() {
                     l.set_offer(trustee, token, kind, None);
-                    l.emit(Audience::Public, Event::OfferSet { trustee, token, kind, terms: None });
+                    l.emit(
+                        Audience::Public,
+                        Event::OfferSet {
+                            trustee,
+                            token,
+                            kind,
+                            terms: None,
+                        },
+                    );
                 }
             }
             SweepItem::Holder(account) => {
                 if l.holder(token, account).is_some() {
                     l.set_holder(token, account, None);
                     let issuer = record.map_or(0, |t| t.issuer);
-                    let told = if issuer != 0 { dedup(vec![account, issuer]) } else { vec![account] };
-                    l.emit(Audience::of(&told), Event::HolderSet { token, account, issuer, holder: 0 });
+                    let told = if issuer != 0 {
+                        dedup(vec![account, issuer])
+                    } else {
+                        vec![account]
+                    };
+                    l.emit(
+                        Audience::of(&told),
+                        Event::HolderSet {
+                            token,
+                            account,
+                            issuer,
+                            holder: 0,
+                        },
+                    );
                 }
             }
             SweepItem::Record => {

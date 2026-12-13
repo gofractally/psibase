@@ -89,7 +89,10 @@ fn shown(found: &Option<KvResult>) -> String {
 fn env_number(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
-        .map(|s| s.parse().unwrap_or_else(|_| panic!("{name} is not a number")))
+        .map(|s| {
+            s.parse()
+                .unwrap_or_else(|_| panic!("{name} is not a number"))
+        })
         .unwrap_or(default)
 }
 
@@ -103,8 +106,16 @@ struct Pass {
     fold_bytes: Option<u64>,
 }
 const PASSES: [Pass; 4] = [
-    Pass { name: "as the node has it", remembered: None, fold_bytes: None },
-    Pass { name: "every search remembered", remembered: Some((0, 16)), fold_bytes: None },
+    Pass {
+        name: "as the node has it",
+        remembered: None,
+        fold_bytes: None,
+    },
+    Pass {
+        name: "every search remembered",
+        remembered: Some((0, 16)),
+        fold_bytes: None,
+    },
     Pass {
         name: "every search remembered, two stretches a tree",
         remembered: Some((0, 2)),
@@ -202,9 +213,19 @@ impl Stream {
         key: &[u8],
         match_size: usize,
     ) -> Option<Vec<u8>> {
-        let found = db.kv_greater_equal_raw(IDS[which], key, match_size).unwrap();
+        let found = db
+            .kv_greater_equal_raw(IDS[which], key, match_size)
+            .unwrap();
         let expected = model_ge(model, key, match_size);
-        self.agree("kvGreaterEqual", which, key, match_size, found, expected, model.len())
+        self.agree(
+            "kvGreaterEqual",
+            which,
+            key,
+            match_size,
+            found,
+            expected,
+            model.len(),
+        )
     }
     fn less_than(
         &mut self,
@@ -216,12 +237,28 @@ impl Stream {
     ) -> Option<Vec<u8>> {
         let found = db.kv_less_than_raw(IDS[which], key, match_size).unwrap();
         let expected = model_lt(model, key, match_size);
-        self.agree("kvLessThan", which, key, match_size, found, expected, model.len())
+        self.agree(
+            "kvLessThan",
+            which,
+            key,
+            match_size,
+            found,
+            expected,
+            model.len(),
+        )
     }
     fn max(&mut self, db: &Database, which: usize, model: &Map, prefix: &[u8]) -> Option<Vec<u8>> {
         let found = db.kv_max_raw(IDS[which], prefix).unwrap();
         let expected = model_max(model, prefix);
-        self.agree("kvMax", which, prefix, prefix.len(), found, expected, model.len())
+        self.agree(
+            "kvMax",
+            which,
+            prefix,
+            prefix.len(),
+            found,
+            expected,
+            model.len(),
+        )
     }
     fn search(&mut self, db: &Database, which: usize, model: &Map) {
         let key = self.search_key(which);
@@ -506,12 +543,14 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             put(&db, id, "old", b"z");
         }
         let status = psibase::StatusRow {
+            debug: None,
             chainId: [0; 32],
             current: Default::default(),
             head: Some(Default::default()),
             consensus: Default::default(),
         };
-        db.kv_put(psibase::StatusRow::DB, &psibase::status_key(), &status).unwrap();
+        db.kv_put(psibase::StatusRow::DB, &psibase::status_key(), &status)
+            .unwrap();
         session.write_revision(&block_id(1)).unwrap()
     };
     // The state after it: a row before them all in both, and a row of
@@ -609,13 +648,16 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
             assert_eq!(first(&db, service, b"r"), "r050");
             assert_eq!(first(&db, service, b"r051"), "s");
             // Rows that were never in the tree, put and removed after every
-            // other row of the database: remembered too, up to the next
-            // database's rows
+            // other row of the database: remembered too, up to the end of
+            // the database. (The tree has no row left in that range, and
+            // its cursor is not turned to once: it is the removals stepped
+            // over in the changes that make this search one that went far.)
             for key in &many {
                 put(&db, service, "new", format!("u{key}").as_bytes());
             }
             for key in &many {
-                db.kv_remove_raw(service, format!("u{key}").as_bytes()).unwrap();
+                db.kv_remove_raw(service, format!("u{key}").as_bytes())
+                    .unwrap();
             }
             let was = remembered();
             assert_eq!(first(&db, service, b"u"), "<none>");
@@ -682,8 +724,16 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
         // The rows of `next`'s native database become the set: k1 among
         // them
         db.set_prev_auth_services(Some(&next)).unwrap();
-        assert_eq!(first(&db, light, b"a"), "k1", "after set_prev_auth_services");
-        assert_eq!(before(&db, light, b"z"), "k1", "after set_prev_auth_services");
+        assert_eq!(
+            first(&db, light, b"a"),
+            "k1",
+            "after set_prev_auth_services"
+        );
+        assert_eq!(
+            before(&db, light, b"z"),
+            "k1",
+            "after set_prev_auth_services"
+        );
         // and once more with the changes made the tree in between
         // (the set has the other rows of `next`'s native database too, all
         // before "a")
@@ -692,9 +742,98 @@ fn a_tree_replaced_or_edited_in_place_takes_what_its_searches_remembered_with_it
         assert_ne!(before(&db, light, b"z"), "k1");
         db.get_modified_revision().unwrap();
         db.set_prev_auth_services(Some(&next)).unwrap();
-        assert_eq!(first(&db, light, b"a"), "k1", "after a fold and set_prev_auth_services");
-        assert_eq!(before(&db, light, b"z"), "k1", "after a fold and set_prev_auth_services");
+        assert_eq!(
+            first(&db, light, b"a"),
+            "k1",
+            "after a fold and set_prev_auth_services"
+        );
+        assert_eq!(
+            before(&db, light, b"z"),
+            "k1",
+            "after a fold and set_prev_auth_services"
+        );
     }
+}
+
+// ---- the rows a search has no business with --------------------------------
+
+/// The host's searches are searches of a range of keys, and the range goes
+/// down to the tree's cursor with them: kvGreaterEqual from its key to the
+/// end of the prefix it is to match, kvLessThan from that prefix up to its
+/// key, kvMax a prefix from end to end (`psinode_storage::memory::Seek`).
+/// Three tables of a service, one after another, in the tree; a block
+/// removes every row of all three. A search of the table between the others
+/// then finds nothing, and looks at nothing outside that table: with the
+/// node's own limits it does not go far enough to be remembered (32 turns to
+/// the tree's cursor), where the tables around it lost 300 rows each. A
+/// search without such an end has those removals in its way, and is
+/// remembered.
+///
+/// (`storage_contract.rs` of `psinode-storage` has the same on a tree and
+/// its changes alone. Here it is the databases of one tree, whose byte in
+/// front of the key is one more that has to agree.)
+#[test]
+fn a_search_of_a_table_looks_at_no_removed_row_of_the_tables_around_it() {
+    let scratch = Scratch::new("search-around");
+    let shared =
+        SharedDatabase::open(&scratch.join("node"), &config(), OpenMode::CreateNew).unwrap();
+    let writer = shared.create_writer();
+    let service = DbId::Service;
+    let tables: [(u8, u32); 3] = [(b'a', 300), (b'b', 5), (b'c', 300)];
+    let base = {
+        let db = Database::new(shared.clone(), shared.empty_revision());
+        let session = db.start_write(writer.clone()).unwrap();
+        for (table, rows) in tables {
+            for n in 0..rows {
+                db.kv_put_raw(service, &row(table, n), b"value").unwrap();
+            }
+        }
+        // (and rows of the database that follows in the same tree)
+        for n in 0..300 {
+            db.kv_put_raw(DbId::Native, &row(b'k', n), b"value")
+                .unwrap();
+        }
+        session.write_revision(&block_id(1)).unwrap()
+    };
+    let db = Database::new(shared.clone(), base);
+    let _session = db.start_write(writer.clone()).unwrap();
+    for (table, rows) in tables {
+        for n in 0..rows {
+            db.kv_remove_raw(service, &row(table, n)).unwrap();
+        }
+    }
+    for n in 0..300 {
+        db.kv_remove_raw(DbId::Native, &row(b'k', n)).unwrap();
+    }
+    let remembered = || db.testing_remembered_count(service);
+    let end_of_b = [b'b', 0xff, 0xff, 0xff, 0xff, 0xff];
+    assert_eq!(db.kv_greater_equal_raw(service, b"b", 1).unwrap(), None);
+    assert_eq!(
+        db.kv_greater_equal_raw(service, &row(b'b', 2), 1).unwrap(),
+        None
+    );
+    assert_eq!(db.kv_max_raw(service, b"b").unwrap(), None);
+    assert_eq!(db.kv_less_than_raw(service, &end_of_b, 1).unwrap(), None);
+    assert_eq!(
+        db.kv_less_than_raw(service, &row(b'b', 2), 1).unwrap(),
+        None
+    );
+    assert_eq!(
+        remembered(),
+        0,
+        "a search of the table between went as far as the tables around it"
+    );
+    // Those that are asked for no such end: over the removals of the table
+    // after, to the end of the database; and of the table before, to its
+    // start. Neither goes on into the next database's removals.
+    assert_eq!(db.kv_greater_equal_raw(service, b"b", 0).unwrap(), None);
+    assert_eq!(remembered(), 1);
+    assert_eq!(db.kv_less_than_raw(service, b"c", 0).unwrap(), None);
+    assert_eq!(
+        remembered(),
+        1,
+        "nothing from the start of the database to its end: one stretch"
+    );
 }
 
 // ---- what the removals cost -------------------------------------------------
@@ -735,25 +874,42 @@ fn timed<R>(rounds: u32, mut f: impl FnMut() -> R) -> f64 {
 #[ignore = "a measurement: prints, asserts no time"]
 fn what_removed_rows_cost_a_search() {
     let scratch = Scratch::new("search-cost");
-    let shared =
-        SharedDatabase::open(&scratch.join("node"), &DatabaseConfig::with_sizes(1 << 28), OpenMode::CreateNew).unwrap();
+    let shared = SharedDatabase::open(
+        &scratch.join("node"),
+        &DatabaseConfig::with_sizes(1 << 28),
+        OpenMode::CreateNew,
+    )
+    .unwrap();
     let writer = shared.create_writer();
     let base = {
         let db = Database::new(shared.clone(), shared.empty_revision());
         let session = db.start_write(writer.clone()).unwrap();
         for table in [b'a', b'b'] {
             for n in 0..ROWS {
-                db.kv_put_raw(DbId::Service, &row(table, n), b"value").unwrap();
+                db.kv_put_raw(DbId::Service, &row(table, n), b"value")
+                    .unwrap();
             }
         }
         session.write_revision(&block_id(1)).unwrap()
     };
     let service = DbId::Service;
-    let first_a = |db: &Database| db.kv_greater_equal_raw(service, b"a", 1).unwrap().map(|r| r.key);
+    let first_a = |db: &Database| {
+        db.kv_greater_equal_raw(service, b"a", 1)
+            .unwrap()
+            .map(|r| r.key)
+    };
     let last_a = |db: &Database| db.kv_max_raw(service, b"a").unwrap().map(|r| r.key);
-    let below_b = |db: &Database| db.kv_less_than_raw(service, b"b", 0).unwrap().map(|r| r.key);
+    let below_b = |db: &Database| {
+        db.kv_less_than_raw(service, b"b", 0)
+            .unwrap()
+            .map(|r| r.key)
+    };
     let block = || Database::new(shared.clone(), base.clone());
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     eprintln!("removed rows and a search ({profile}); microseconds for one search");
     eprintln!(
         "{:>8} | {:>10} {:>10} | {:>14} {:>10} {:>10}",

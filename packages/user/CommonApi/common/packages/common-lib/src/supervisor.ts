@@ -381,6 +381,7 @@ export class Supervisor {
             const resultAsError = new PluginError(
                 result.pluginId,
                 result.message,
+                result.refusal,
             );
             pendingRequest.reject(resultAsError);
             return;

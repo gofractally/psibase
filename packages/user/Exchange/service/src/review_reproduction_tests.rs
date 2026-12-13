@@ -69,7 +69,11 @@ fn pagination_native_funded_101st_market_is_accessible(chain: Chain) -> Result<(
     assert_eq!(native_market_balance(&chain, last, f.base), 2);
     // The list of markets is a connection: a hundred rows a page, and the
     // 101st on the next.
-    let first = asked(&chain, Some(lp), "{markets(first:100){edges{node{id}} pageInfo{hasNextPage endCursor}}}");
+    let first = asked(
+        &chain,
+        Some(lp),
+        "{markets(first:100){edges{node{id}} pageInfo{hasNextPage endCursor}}}",
+    );
     assert!(!was_refused(&first), "{first}");
     let page = &first["data"]["markets"];
     assert_eq!(page["edges"].as_array().unwrap().len(), 100);
@@ -82,8 +86,15 @@ fn pagination_native_funded_101st_market_is_accessible(chain: Chain) -> Result<(
     assert_eq!(rest["data"]["markets"]["pageInfo"]["hasNextPage"], false);
     // Asking for more than a page gives no more than a page.
     let greedy = asked(&chain, Some(lp), "{markets(first:101){edges{node{id}}}}");
-    assert!(was_refused(&greedy) || greedy["data"]["markets"]["edges"].as_array().unwrap().len() <= 100, "{greedy}");
-    let point = asked(&chain, Some(lp), &format!("{{market(id:{last}){{id baseFunded}}}}"));
+    assert!(
+        was_refused(&greedy) || greedy["data"]["markets"]["edges"].as_array().unwrap().len() <= 100,
+        "{greedy}"
+    );
+    let point = asked(
+        &chain,
+        Some(lp),
+        &format!("{{market(id:{last}){{id baseFunded}}}}"),
+    );
     assert_eq!(digits(&point["data"]["market"]["id"]), last.to_string());
     audit(&chain);
     Ok(())
@@ -119,7 +130,12 @@ fn review_reproduction_recalled_quote_still_cancels_base_order(chain: Chain) -> 
     // stayed open. By the recourse rule it leaves: all the quote was taken,
     // so nothing is paid and his 9,000 are written down for him, a claim
     // against the issuer.)
-    assert_eq!(Wrapper::push_from(&chain, account!("bob")).cancel(f.market, true, 90).get()?, (9_000, 0));
+    assert_eq!(
+        Wrapper::push_from(&chain, account!("bob"))
+            .cancel(f.market, true, 90)
+            .get()?,
+        (9_000, 0)
+    );
     assert_eq!(owed(&chain, account!("bob"), f.market, f.quote), (0, 9_000));
     assert_eq!(native_market_balance(&chain, f.market, f.quote), 0);
     let before = state(&chain);

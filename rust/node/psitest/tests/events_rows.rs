@@ -7,7 +7,8 @@
 //! databases.
 
 use psibase::{
-    Action, CodeRow, DbId, EventsRoots, GenesisActionData, GenesisService, KvMerkle, SignedTransaction, Transaction,
+    Action, CodeRow, DbId, EventsRoots, GenesisActionData, GenesisService, KvMerkle,
+    SignedTransaction, Transaction,
 };
 use psinode_native::db::{Database, SharedDatabase};
 use psinode_native::fork_db::{build_state_checksum, events_rows, SNAPSHOT_EVENTS_DBS};
@@ -31,7 +32,12 @@ struct Module {
 
 impl Module {
     fn new(directory: Option<&std::path::Path>) -> Module {
-        let mut module = Module { data: String::new(), body: String::new(), next: 1024, step: 10 };
+        let mut module = Module {
+            data: String::new(),
+            body: String::new(),
+            next: 1024,
+            step: 10,
+        };
         module.body = match directory {
             None => "    (local.set $c (call $createChain (i64.const 134217728) (i64.const 134217728) (i64.const 134217728) (i64.const 134217728)))\n".into(),
             Some(directory) => {
@@ -56,8 +62,9 @@ impl Module {
     /// The chain's first block: a `transact` that does nothing. (A state
     /// is committed on a chain that has a block.)
     fn boot(&mut self) {
-        const TRANSACT: &str = r#"(module (memory 1) (func (export "start") (param i64)) (func (export "called") (param i64 i64)))"#;
+        const TRANSACT: &str = r#"(module (memory 1) (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024)) (func (export "called") (param i64 i64 i64 i32 i32)))"#;
         let data = GenesisActionData {
+            debug: None,
             memo: String::new(),
             services: vec![GenesisService {
                 service: psibase::TRANSACTION_SERVICE,
@@ -69,7 +76,10 @@ impl Module {
         };
         let transaction = Transaction {
             tapos: Default::default(),
-            actions: vec![Action { rawData: psio::to_pssz(&data), ..Default::default() }],
+            actions: vec![Action {
+                rawData: psio::to_pssz(&data),
+                ..Default::default()
+            }],
             claims: Vec::new(),
         };
         let signed = SignedTransaction {
@@ -177,7 +187,10 @@ impl Module {
     /// Runs the module in the tester: its exit status and what it wrote to
     /// the standard error.
     fn run(&self, name: &str) -> (i32, String) {
-        let path = std::env::temp_dir().join(format!("psitest-events-rows-{}-{name}.wat", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "psitest-events-rows-{}-{name}.wat",
+            std::process::id()
+        ));
         std::fs::write(&path, self.text()).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_psitest-rs"))
             .arg(&path)
@@ -189,7 +202,12 @@ impl Module {
             .spawn()
             .expect("psitest-rs starts");
         let mut stderr = String::new();
-        child.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
         let status = child.wait().unwrap().code().unwrap_or(-1);
         let _ = std::fs::remove_file(&path);
         (status, stderr)
@@ -197,7 +215,8 @@ impl Module {
 }
 
 fn directory(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("psitest-events-rows-{}-{name}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("psitest-events-rows-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -206,9 +225,17 @@ fn directory(name: &str) -> std::path::PathBuf {
 /// The rows of the three databases in the head of the chain a module left
 /// in `chain`, and the head's state checksum's `eventsRoots`.
 fn left_in(chain: &std::path::Path) -> ([Rows; 3], Option<EventsRoots>) {
-    let shared = SharedDatabase::open(chain, &DatabaseConfig::with_sizes(1 << 27), OpenMode::ReadWrite).unwrap();
+    let shared = SharedDatabase::open(
+        chain,
+        &DatabaseConfig::with_sizes(1 << 27),
+        OpenMode::ReadWrite,
+    )
+    .unwrap();
     let head = shared.get_head();
-    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
     let checksum = build_state_checksum(&system_context, &head).unwrap();
     let database = Database::new(shared.clone(), head);
     let _session = database.start_read().unwrap();
@@ -236,7 +263,10 @@ fn root_of(rows: &Rows) -> psibase::Checksum256 {
 /// its keys is thread 1's too), none of thread 3.
 fn written() -> [Rows; 3] {
     [
-        vec![(b"a key".to_vec(), b"a value".to_vec()), (vec![0, 1, 2], Vec::new())],
+        vec![
+            (b"a key".to_vec(), b"a value".to_vec()),
+            (vec![0, 1, 2], Vec::new()),
+        ],
         vec![(b"a key".to_vec(), b"another value".to_vec())],
         Vec::new(),
     ]
@@ -280,7 +310,14 @@ fn rows_written_with_put_events_row_are_read_back_and_are_in_the_state_checksum(
     expected[0].sort();
     assert_eq!(rows, expected);
     let [events1, events2, events3] = expected.each_ref().map(root_of);
-    assert_eq!(roots, Some(EventsRoots { events1, events2, events3 }));
+    assert_eq!(
+        roots,
+        Some(EventsRoots {
+            events1,
+            events2,
+            events3
+        })
+    );
     assert_ne!(events1, events3);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -306,7 +343,10 @@ fn clear_events_leaves_the_three_databases_without_a_row() {
     }
     module.commit();
     assert_eq!(module.run("clear"), (0, String::new()));
-    assert_eq!(left_in(&chain), ([Rows::new(), Rows::new(), Rows::new()], None));
+    assert_eq!(
+        left_in(&chain),
+        ([Rows::new(), Rows::new(), Rows::new()], None)
+    );
 
     // And a chain that is cleared and then given rows has those rows.
     let chain = dir.join("again");
@@ -322,7 +362,14 @@ fn clear_events_leaves_the_three_databases_without_a_row() {
     let (rows, roots) = left_in(&chain);
     assert_eq!(rows, [Rows::new(), Rows::new(), only.clone()]);
     let empty = root_of(&Rows::new());
-    assert_eq!(roots, Some(EventsRoots { events1: empty, events2: empty, events3: root_of(&only) }));
+    assert_eq!(
+        roots,
+        Some(EventsRoots {
+            events1: empty,
+            events2: empty,
+            events3: root_of(&only)
+        })
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -365,7 +412,10 @@ fn put_events_row_writes_no_other_database() {
         let mut module = Module::new(None);
         module.put_row(db, b"k", b"v");
         let stderr = refused(&format!("put-{db}"), module);
-        assert!(stderr.contains("not the events database of an index thread"), "{db}: {stderr}");
+        assert!(
+            stderr.contains("not the events database of an index thread"),
+            "{db}: {stderr}"
+        );
     }
 }
 

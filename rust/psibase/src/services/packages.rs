@@ -1,6 +1,3 @@
-
-
-
 #[derive(
     Debug,
     Clone,
@@ -32,7 +29,6 @@ mod service {
     use crate as psibase;
     use crate::package::Meta;
     use crate::{AccountNumber, Checksum256, PackageExport, PackageRef, ServiceSchema};
-
 
     #[table(name = "InstalledPackageTable", index = 0)]
     #[derive(
@@ -67,7 +63,16 @@ mod service {
     }
 
     #[table(name = "PackageManifestTable", index = 1)]
-    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     struct PackageManifest {
         name: String,
         owner: AccountNumber,
@@ -81,7 +86,16 @@ mod service {
     }
 
     #[table(name = "TransactionOrderTable", index = 2)]
-    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     struct TransactionOrder {
         owner: AccountNumber,
         id: u64,
@@ -95,7 +109,15 @@ mod service {
     }
 
     #[table(name = "InstalledSchemaTable", index = 3)]
-    #[derive(Debug, Clone, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    #[derive(
+        Debug,
+        Clone,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
     pub struct InstalledSchema {
         #[primary_key]
         pub account: AccountNumber,

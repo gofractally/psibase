@@ -49,14 +49,22 @@ impl ApiHandler for Home {
     async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
         own_view()?;
         if bytes.len() > api::MAX_SETTINGS {
-            return Err(Error::new(format!("the dock's settings are at most {} bytes", api::MAX_SETTINGS)));
+            return Err(Error::new(format!(
+                "the dock's settings are at most {} bytes",
+                api::MAX_SETTINGS
+            )));
         }
         // (Asked first, so that Files never puts its question to the user for the dock: `app_write` would.)
         let usage = files().app_usage(files::tier::FILES).await?;
         if !usage.granted {
-            return Err(Error::of(api::NO_FOLDER, "the dock keeps no files for this account: its settings stay on this device"));
+            return Err(Error::of(
+                api::NO_FOLDER,
+                "the dock keeps no files for this account: its settings stay on this device",
+            ));
         }
-        files().app_write(api::SETTINGS_FILE.to_string(), bytes).await
+        files()
+            .app_write(api::SETTINGS_FILE.to_string(), bytes)
+            .await
     }
 }
 

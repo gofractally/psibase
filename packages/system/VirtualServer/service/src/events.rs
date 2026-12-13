@@ -67,7 +67,8 @@ pub fn billed(closed: &Closed) {
     let b = record(closed);
     if !quiet {
         // The record `emitEvent` takes is the same for both kinds.
-        let packed = psibase::pack_history_event(Some(&[closed.account]), UI_EVENT_BILLED, &b.pack());
+        let packed =
+            psibase::pack_history_event(Some(&[closed.account]), UI_EVENT_BILLED, &b.pack());
         unsafe { psibase::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
     }
     if kept {
@@ -127,6 +128,10 @@ pub const EMIT_BLOCK_SUMMARY: bool = false;
 /// THE NETWORK'S RESOURCES NOW, to everybody, once a block: a UI event,
 /// stored nowhere. Nothing on chain depends on its having been emitted.
 pub fn summary(summary: &psibase::services::virtual_server::Summary) {
-    let packed = psibase::pack_history_event(None, psibase::services::virtual_server::UI_EVENT_SUMMARY, &summary.pack());
+    let packed = psibase::pack_history_event(
+        None,
+        psibase::services::virtual_server::UI_EVENT_SUMMARY,
+        &summary.pack(),
+    );
     unsafe { psibase::native_raw::emitEvent(KIND_UI, packed.as_ptr(), packed.len() as u32) }
 }

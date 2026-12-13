@@ -27,7 +27,11 @@ where
 {
     assert_eq!(psio::to_ijson(value), text, "to_ijson");
     assert_eq!(serde_json::to_string(value).unwrap(), text, "serde");
-    assert_eq!(psio::to_ijson(&psio::from_ijson::<T>(text).unwrap()), text, "from_ijson");
+    assert_eq!(
+        psio::to_ijson(&psio::from_ijson::<T>(text).unwrap()),
+        text,
+        "from_ijson"
+    );
     assert_eq!(
         psio::to_ijson(&serde_json::from_str::<T>(text).unwrap()),
         text,
@@ -88,7 +92,9 @@ fn action_arguments_with_64_bit_and_byte_members() {
     // A reader takes either form of a 64-bit integer in range, either case
     // of hex, the members in any order, and skips an unknown member.
     assert_eq!(
-        reread::<Args>(r#"{"code":"0061736dff","id":"7","x":[1,{}],"vmVersion":0,"vmType":0,"service":"alice"}"#),
+        reread::<Args>(
+            r#"{"code":"0061736dff","id":"7","x":[1,{}],"vmVersion":0,"vmType":0,"service":"alice"}"#
+        ),
         r#"{"service":"alice","id":7,"vmType":0,"vmVersion":0,"code":"0061736DFF"}"#
     );
     // The positional array is accepted as well.
@@ -118,7 +124,13 @@ fn action_arguments_with_64_bit_and_byte_members() {
     // The bytes that are sent are the PSSZ of the tuple of the parameters.
     assert_eq!(
         psio::to_pssz(&args(7)),
-        psio::to_pssz(&(account("alice"), 7u64, 0u8, 0u8, vec![0x00u8, 0x61, 0x73, 0x6d, 0xff]))
+        psio::to_pssz(&(
+            account("alice"),
+            7u64,
+            0u8,
+            0u8,
+            vec![0x00u8, 0x61, 0x73, 0x6d, 0xff]
+        ))
     );
 }
 
@@ -190,8 +202,10 @@ fn an_action_and_a_transaction() {
         )),
         signed
     );
-    assert!(reread::<psibase::SignedTransaction>(r#"{"transaction":"0102","proofs":[]}"#)
-        .starts_with("error: "));
+    assert!(
+        reread::<psibase::SignedTransaction>(r#"{"transaction":"0102","proofs":[]}"#)
+            .starts_with("error: ")
+    );
     // Packed, the member is the canonical PSSZ of that object, which is
     // what is hashed and signed.
     let read: psibase::SignedTransaction = psio::from_ijson(&signed).unwrap();
@@ -207,7 +221,10 @@ fn a_variant_is_an_object_of_one_member() {
     let consensus = ConsensusData::CftConsensus(CftConsensus {
         producers: vec![Producer {
             name: account("prod"),
-            auth: psibase::Claim { service: account("verify-k1"), rawData: vec![0x30] },
+            auth: psibase::Claim {
+                service: account("verify-k1"),
+                rawData: vec![0x30],
+            },
             finality: None,
         }],
     });
@@ -219,7 +236,10 @@ fn a_variant_is_an_object_of_one_member() {
         r#"{"producers":[]}"#,
         r#"[0,{"producers":[]}]"#,
     ] {
-        assert!(reread::<ConsensusData>(wrong).starts_with("error: "), "{wrong}");
+        assert!(
+            reread::<ConsensusData>(wrong).starts_with("error: "),
+            "{wrong}"
+        );
     }
 }
 
@@ -248,7 +268,13 @@ fn a_reflected_enum_is_its_cpp_name() {
         assert_eq!(psio::to_pssz(&db), number.to_le_bytes());
         assert_eq!(reread::<DbId>(&number.to_string()), format!("\"{name}\""));
     }
-    for wrong in [r#""numChainDatabases""#, r#""endPersistent""#, r#""Service""#, "6", "69"] {
+    for wrong in [
+        r#""numChainDatabases""#,
+        r#""endPersistent""#,
+        r#""Service""#,
+        "6",
+        "69",
+    ] {
         assert!(reread::<DbId>(wrong).starts_with("error: "), "{wrong}");
     }
 
@@ -269,9 +295,10 @@ fn a_transaction_trace() {
     // What a node answers a pushed transaction with. `totalTime` is in
     // nanoseconds and bare (it was a string); `error` and `console` are raw
     // strings; an inner trace is a variant.
-    let text = r#"{"actionTraces":[{"action":{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"},"rawRetval":"","innerTraces":[{"inner":{"ConsoleTrace":{"console":"hello"}}},{"inner":{"ActionTrace":{"action":{"sender":"tokens","service":"nft","method":"debit","rawData":""},"rawRetval":"01","innerTraces":[],"totalTime":1500,"error":null}}}],"totalTime":123456789,"error":null}],"error":"insufficient balance"}"#;
+    let text = r#"{"actionTraces":[{"action":{"sender":"alice","service":"tokens","method":"credit","rawData":"0102AB"},"rawRetval":"","innerTraces":[{"inner":{"ConsoleTrace":{"console":"hello"}}},{"inner":{"ActionTrace":{"action":{"sender":"tokens","service":"nft","method":"debit","rawData":""},"rawRetval":"01","innerTraces":[],"totalTime":1500,"error":null}}}],"totalTime":123456789,"error":null}],"error":"insufficient balance","cause":0}"#;
     let trace: TransactionTrace = serde_json::from_str(text).unwrap();
     pinned(&trace, text);
+    assert_eq!(trace.cause, Some(0));
     assert_eq!(trace.error_text().as_deref(), Some("insufficient balance"));
     assert_eq!(trace.action_traces[0].total_time.ticks(), 123456789);
 
@@ -286,7 +313,7 @@ fn a_transaction_trace() {
     // A missing optional member is absent.
     assert_eq!(
         reread::<TransactionTrace>(r#"{"actionTraces":[]}"#),
-        r#"{"actionTraces":[],"error":null}"#
+        r#"{"actionTraces":[],"error":null,"cause":null}"#
     );
 }
 
@@ -296,7 +323,10 @@ fn a_transaction_trace() {
 fn time_values() {
     // A time point is RFC 3339 in UTC with exactly the unit's fraction
     // digits; a duration is its tick count.
-    pinned(&TimePointSec::from_ticks(1795342530), r#""2026-11-22T10:15:30Z""#);
+    pinned(
+        &TimePointSec::from_ticks(1795342530),
+        r#""2026-11-22T10:15:30Z""#,
+    );
     pinned(
         &TimePointUSec::from_ticks(1795342530123456),
         r#""2026-11-22T10:15:30.123456Z""#,
@@ -306,7 +336,10 @@ fn time_values() {
         r#""2026-11-22T10:15:30.000000Z""#,
     );
     pinned(&psibase::Seconds::from_ticks(5), "5");
-    pinned(&psibase::MicroSeconds::from_ticks(1 << 60), r#""1152921504606846976""#);
+    pinned(
+        &psibase::MicroSeconds::from_ticks(1 << 60),
+        r#""1152921504606846976""#,
+    );
     // An offset is converted; zero fraction digits beyond the unit are
     // accepted; a finer fraction, a missing offset and a number are not.
     assert_eq!(
@@ -322,7 +355,10 @@ fn time_values() {
         r#""2026-11-22T10:15:30""#,
         "1795342530",
     ] {
-        assert!(reread::<TimePointSec>(wrong).starts_with("error: "), "{wrong}");
+        assert!(
+            reread::<TimePointSec>(wrong).starts_with("error: "),
+            "{wrong}"
+        );
     }
 }
 
@@ -393,13 +429,21 @@ fn a_public_key_is_its_pem_text() {
     assert!(rejected(r#""""#));
     assert!(rejected(r#""garbage""#));
     assert!(rejected(r#""-----BEGIN PUBLIC KEY-----""#));
-    assert!(rejected(r#""-----BEGIN PRIVATE KEY-----\nMFkw\n-----END PRIVATE KEY-----\n""#));
-    assert!(rejected(r#""-----BEGIN PUBLIC KEY-----\n!!!!\n-----END PUBLIC KEY-----\n""#));
-    assert!(rejected(r#""-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\ntrailing""#));
+    assert!(rejected(
+        r#""-----BEGIN PRIVATE KEY-----\nMFkw\n-----END PRIVATE KEY-----\n""#
+    ));
+    assert!(rejected(
+        r#""-----BEGIN PUBLIC KEY-----\n!!!!\n-----END PUBLIC KEY-----\n""#
+    ));
+    assert!(rejected(
+        r#""-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\ntrailing""#
+    ));
     // The hex of the DER bytes (the JSON of the wire type) is not the text.
     assert!(rejected(r#""3059""#));
     // Valid armor around bytes that are not SEQUENCE { SEQUENCE { OID … }, BIT STRING }.
-    assert!(rejected(r#""-----BEGIN PUBLIC KEY-----\nAQID\n-----END PUBLIC KEY-----\n""#));
+    assert!(rejected(
+        r#""-----BEGIN PUBLIC KEY-----\nAQID\n-----END PUBLIC KEY-----\n""#
+    ));
     let reencode = |bytes: Vec<u8>| psio::to_ijson(&SubjectPublicKeyInfo(bytes).to_string());
     let mut truncated = key.0.clone();
     truncated.pop();
@@ -438,29 +482,42 @@ fn package_files() {
     );
     assert_eq!(reread::<psibase::PackageInfo>(&info), info);
     // The digest is read in either case.
-    assert_eq!(reread::<psibase::PackageInfo>(&info.replace("0F", "0f")), info);
+    assert_eq!(
+        reread::<psibase::PackageInfo>(&info.replace("0F", "0f")),
+        info
+    );
     // `script/postinstall.json`: `data` is any JSON, kept as written;
     // `rawData` is hex.
     let action = r#"{"sender":"tokens","service":"tokens","method":"init","rawData":null,"data":{"big":18446744073709551616,"n":1.50}}"#;
     assert_eq!(reread::<psibase::PrettyAction>(action), action);
     assert_eq!(
-        reread::<psibase::PrettyAction>(r#"{"sender":"tokens","service":"tokens","method":"init","data":{}}"#),
+        reread::<psibase::PrettyAction>(
+            r#"{"sender":"tokens","service":"tokens","method":"init","data":{}}"#
+        ),
         r#"{"sender":"tokens","service":"tokens","method":"init","rawData":null,"data":{}}"#
     );
     assert_eq!(
-        reread::<psibase::PrettyAction>(r#"{"sender":"tokens","service":"tokens","method":"init","rawData":"00"}"#),
+        reread::<psibase::PrettyAction>(
+            r#"{"sender":"tokens","service":"tokens","method":"init","rawData":"00"}"#
+        ),
         r#"{"sender":"tokens","service":"tokens","method":"init","rawData":"00","data":null}"#
     );
-    assert!(reread::<psibase::PrettyAction>(r#"{"sender":"Tokens","service":"tokens","method":"init"}"#)
-        .starts_with("error: "));
+    assert!(reread::<psibase::PrettyAction>(
+        r#"{"sender":"Tokens","service":"tokens","method":"init"}"#
+    )
+    .starts_with("error: "));
     // The install manifest: services by account, an object.
     // `files` (what the package put in Files) is optional: absent it is
     // written `null`, as every absent optional is (`schema`, above), and a
     // manifest written before the field was there is read as having none.
     let manifest = r#"{"services":{"tokens":{"flags":[],"server":"r-tokens","schema":null}},"data":[{"account":"tokens","filename":"/index.html"}],"files":null}"#;
     assert_eq!(reread::<psibase::PackageManifest>(manifest), manifest);
-    assert_eq!(reread::<psibase::PackageManifest>(&manifest.replace(r#","files":null"#, "")), manifest);
-    let in_files = r#"{"services":{},"data":[],"files":[{"account":"tokens","filename":"/index.html"}]}"#;
+    assert_eq!(
+        reread::<psibase::PackageManifest>(&manifest.replace(r#","files":null"#, "")),
+        manifest
+    );
+    let in_files =
+        r#"{"services":{},"data":[],"files":[{"account":"tokens","filename":"/index.html"}]}"#;
     assert_eq!(reread::<psibase::PackageManifest>(in_files), in_files);
 }
 
@@ -470,10 +527,15 @@ fn package_files() {
 fn an_ip_address_is_one_string() {
     use psibase::{IPAddress, IPV4Address, IPV6Address};
     // The cases of the C++ test "json: an IP address is one string".
-    let v4 = IPAddress::IPV4Address(IPV4Address { bytes: [127, 0, 0, 1] });
+    let v4 = IPAddress::IPV4Address(IPV4Address {
+        bytes: [127, 0, 0, 1],
+    });
     let mut one = [0u8; 16];
     one[15] = 1;
-    let v6 = IPAddress::IPV6Address(IPV6Address { bytes: one, zone: 0 });
+    let v6 = IPAddress::IPV6Address(IPV6Address {
+        bytes: one,
+        zone: 0,
+    });
     pinned(&v4, r#""127.0.0.1""#);
     pinned(&v6, r#""::1""#);
     assert_eq!(psio::from_ijson::<IPAddress>(r#""127.0.0.1""#).unwrap(), v4);
@@ -492,7 +554,10 @@ fn an_ip_address_is_one_string() {
     }
     // On the wire it stays the variant.
     assert_eq!(psio::to_pssz(&v4)[0], 0);
-    assert_eq!(psio::from_pssz::<IPAddress>(&psio::to_pssz(&v6)).unwrap(), v6);
+    assert_eq!(
+        psio::from_pssz::<IPAddress>(&psio::to_pssz(&v6)).unwrap(),
+        v6
+    );
 
     // The printer and the parser of C++ `SocketInfo.cpp`.
     let v6 = |text: &str| -> IPAddress { text.parse().unwrap_or_else(|e| panic!("{text}: {e}")) };
@@ -523,14 +588,32 @@ fn an_ip_address_is_one_string() {
     assert_eq!(bytes(&v6("1::2"))[..2], [0, 1]);
     assert_eq!(bytes(&v6("1::2"))[14..], [0, 2]);
     for wrong in [
-        ":", ":::", "1:2", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "g::",
-        "1:2:3:4:5:6:7:8%", "::1%x", "1.2.3", "1.2.3.4.5", "1.2.3.256", " 1.2.3.4", "1.2.3.4 ",
-        "+1.2.3.4", "::1]", "[::1]",
+        ":",
+        ":::",
+        "1:2",
+        "1:2:3:4:5:6:7",
+        "1:2:3:4:5:6:7:8:9",
+        "1::2::3",
+        "12345::",
+        "g::",
+        "1:2:3:4:5:6:7:8%",
+        "::1%x",
+        "1.2.3",
+        "1.2.3.4.5",
+        "1.2.3.256",
+        " 1.2.3.4",
+        "1.2.3.4 ",
+        "+1.2.3.4",
+        "::1]",
+        "[::1]",
     ] {
         assert!(wrong.parse::<IPAddress>().is_err(), "{wrong}");
     }
     // Digits as `std::from_chars` reads them: leading zeros are digits.
-    assert_eq!("001.2.3.4".parse::<IPAddress>().unwrap().to_string(), "1.2.3.4");
+    assert_eq!(
+        "001.2.3.4".parse::<IPAddress>().unwrap().to_string(),
+        "1.2.3.4"
+    );
 }
 
 #[test]
@@ -538,31 +621,50 @@ fn a_socket_endpoint_is_one_string() {
     use psibase::{IPV4Address, IPV4Endpoint, LocalEndpoint, SocketEndpoint};
     // The cases of the C++ test "json: a socket endpoint is one string".
     let v4 = SocketEndpoint::IPV4Endpoint(IPV4Endpoint {
-        address: IPV4Address { bytes: [127, 0, 0, 1] },
+        address: IPV4Address {
+            bytes: [127, 0, 0, 1],
+        },
         port: 8080,
     });
     let v6: SocketEndpoint = "[::1]:8080".parse().unwrap();
-    assert!(matches!(&v6, SocketEndpoint::IPV6Endpoint(e) if e.port == 8080 && e.address.bytes[15] == 1));
+    assert!(
+        matches!(&v6, SocketEndpoint::IPV6Endpoint(e) if e.port == 8080 && e.address.bytes[15] == 1)
+    );
     let local = |path: &str| SocketEndpoint::LocalEndpoint(LocalEndpoint { path: path.into() });
     pinned(&v4, r#""127.0.0.1:8080""#);
     pinned(&v6, r#""[::1]:8080""#);
     pinned(&local("/run/psinode.sock"), r#""/run/psinode.sock""#);
-    assert_eq!(psio::from_ijson::<SocketEndpoint>(r#""127.0.0.1:8080""#).unwrap(), v4);
+    assert_eq!(
+        psio::from_ijson::<SocketEndpoint>(r#""127.0.0.1:8080""#).unwrap(),
+        v4
+    );
     // Text that is not an IP endpoint is the path of a local socket: no
     // string is refused.
-    assert_eq!(psio::from_ijson::<SocketEndpoint>(r#""127.0.0.1""#).unwrap(), local("127.0.0.1"));
+    assert_eq!(
+        psio::from_ijson::<SocketEndpoint>(r#""127.0.0.1""#).unwrap(),
+        local("127.0.0.1")
+    );
     assert_eq!(
         psio::from_ijson::<SocketEndpoint>(r#""127.0.0.1:99999""#).unwrap(),
         local("127.0.0.1:99999")
     );
-    assert_eq!(psio::from_ijson::<SocketEndpoint>(r#""[::1]""#).unwrap(), local("[::1]"));
+    assert_eq!(
+        psio::from_ijson::<SocketEndpoint>(r#""[::1]""#).unwrap(),
+        local("[::1]")
+    );
     // Anything but a string is.
     assert!(reread::<SocketEndpoint>("8080").starts_with("error: "));
     assert!(reread::<SocketEndpoint>(r#"{"LocalEndpoint":{"path":"x"}}"#).starts_with("error: "));
     // A path without a '/' is written so that it is not read as an address.
     assert_eq!(psio::to_ijson(&local("sock")), r#""./sock""#);
     assert_eq!(psio::to_ijson(&local("")), r#""""#);
-    assert_eq!("[fe80::1%2]:443".parse::<SocketEndpoint>().unwrap().to_string(), "[fe80::1%2]:443");
+    assert_eq!(
+        "[fe80::1%2]:443"
+            .parse::<SocketEndpoint>()
+            .unwrap()
+            .to_string(),
+        "[fe80::1%2]:443"
+    );
     // As a member, the optional one null or left out: `x-http::sendRequest`.
     type Args = psibase::services::x_http::action_structs::sendRequest;
     let text = r#"{"request":{"host":"h","method":"GET","target":"/","contentType":"","headers":[],"body":""},"tls":null,"endpoint":"127.0.0.1:8080"}"#;

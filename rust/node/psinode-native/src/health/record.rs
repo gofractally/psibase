@@ -304,11 +304,22 @@ mod tests {
         for field in FIELDS {
             assert_eq!(field.offset, at, "{}", field.name);
             assert!(matches!(field.size, 1 | 2 | 4 | 8));
-            assert_eq!(field.offset % field.size, 0, "{} is not aligned", field.name);
+            assert_eq!(
+                field.offset % field.size,
+                0,
+                "{} is not aligned",
+                field.name
+            );
             at += field.size;
         }
         assert_eq!(at, 356);
-        assert_eq!(FIELDS.iter().filter(|f| f.offset >= OPERATIONS_OFFSET).count(), OPERATIONS);
+        assert_eq!(
+            FIELDS
+                .iter()
+                .filter(|f| f.offset >= OPERATIONS_OFFSET)
+                .count(),
+            OPERATIONS
+        );
     }
 
     #[test]
@@ -316,25 +327,35 @@ mod tests {
         let mut record = Record::default();
         for (i, field) in FIELDS.iter().enumerate() {
             // a value with a different byte in every position of the field
-            let value = 0x0807_0605_0403_0201u64.wrapping_mul(i as u64 + 1) & (u64::MAX >> (64 - 8 * field.size));
+            let value = 0x0807_0605_0403_0201u64.wrapping_mul(i as u64 + 1)
+                & (u64::MAX >> (64 - 8 * field.size));
             assert!(record.set(field.name, value));
         }
         let bytes = record.encode();
         for (i, field) in FIELDS.iter().enumerate() {
-            let value = 0x0807_0605_0403_0201u64.wrapping_mul(i as u64 + 1) & (u64::MAX >> (64 - 8 * field.size));
+            let value = 0x0807_0605_0403_0201u64.wrapping_mul(i as u64 + 1)
+                & (u64::MAX >> (64 - 8 * field.size));
             let expected = match field.rule {
                 Rule::Zero => 0,
                 Rule::Check => check_of(&bytes) as u64,
                 _ => value,
             };
-            assert_eq!(read(&bytes, field.offset, field.size), expected, "{}", field.name);
+            assert_eq!(
+                read(&bytes, field.offset, field.size),
+                expected,
+                "{}",
+                field.name
+            );
         }
         assert!(bytes[356..].iter().all(|b| *b == 0));
         assert!(is_valid(&bytes));
         let back = Record::decode(&bytes);
         assert_eq!(back.encode(), bytes);
         assert_eq!(back.time, record.time);
-        assert_eq!(back.op_tree_remove_range_counted, record.op_tree_remove_range_counted);
+        assert_eq!(
+            back.op_tree_remove_range_counted,
+            record.op_tree_remove_range_counted
+        );
         for kind in 0..OPERATIONS {
             assert_eq!(back.operation(kind), read(&bytes, 256 + 4 * kind, 4) as u32);
         }

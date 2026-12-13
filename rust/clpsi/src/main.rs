@@ -31,6 +31,7 @@ mod node;
 mod outside;
 mod pql;
 mod reflect;
+mod refusal;
 mod screen;
 mod signin;
 mod tui;
@@ -51,14 +52,22 @@ use vaultd::VaultClient;
 pub fn dev_log(line: &str) {
     use std::io::Write;
     if let Some(path) = std::env::var_os("CLPSI_LOG") {
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
             let _ = writeln!(file, "{line}");
         }
     }
 }
 
 #[derive(Parser)]
-#[command(name = "clpsi", version, about = "The interactive terminal client for psibase")]
+#[command(
+    name = "clpsi",
+    version,
+    about = "The interactive terminal client for psibase"
+)]
 struct Cli {
     #[command(flatten)]
     node: NodeOptions,
@@ -419,7 +428,10 @@ fn context(options: &NodeOptions) -> Result<Context_> {
     let mut session = Session::load(&home);
     // Another node than the one signed in to: nobody is signed in there.
     if options.api.is_some() && options.api != session.api {
-        session = Session { api: options.api.clone(), ..Session::default() };
+        session = Session {
+            api: options.api.clone(),
+            ..Session::default()
+        };
     }
     if options.proxy.is_some() {
         session.proxy = options.proxy.clone();
@@ -440,7 +452,9 @@ fn context(options: &NodeOptions) -> Result<Context_> {
     }
     let mut dev = HashMap::new();
     for entry in &options.dev {
-        let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
+        let (service, dir) = entry
+            .split_once('=')
+            .ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
         dev.insert(service.to_string(), PathBuf::from(dir));
     }
     let args = apps::NodeArgs {
@@ -450,7 +464,14 @@ fn context(options: &NodeOptions) -> Result<Context_> {
         local: options.local,
         token: session.token.clone(),
     };
-    Ok(Context_ { home, session, args, dev, at_least: options.at_least_block.unwrap_or(0), floor_file: None })
+    Ok(Context_ {
+        home,
+        session,
+        args,
+        dev,
+        at_least: options.at_least_block.unwrap_or(0),
+        floor_file: None,
+    })
 }
 
 async fn driver(context: &mut Context_) -> Result<Driver> {
@@ -466,7 +487,10 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
     let node = context.args.node()?;
     let chain = match &context.session.chain {
         Some(chain) => chain.clone(),
-        None => node.chain_id().await.context("asking the node which network it is")?,
+        None => node
+            .chain_id()
+            .await
+            .context("asking the node which network it is")?,
     };
     let apps = apps::Apps {
         engine: wasm::engine()?,
@@ -476,12 +500,21 @@ async fn driver(context: &mut Context_) -> Result<Driver> {
         running: Default::default(),
     };
     let user = context.session.user.clone().unwrap_or_default();
-    let mut driver = Driver::new(apps, node, context.home.clone(), &user, &chain, context.session.key.clone());
+    let mut driver = Driver::new(
+        apps,
+        node,
+        context.home.clone(),
+        &user,
+        &chain,
+        context.session.key.clone(),
+    );
     // A signed-in user's command starts at the block the command before
     // it was applied in, where that was a moment ago (`floor_record`).
     if !user.is_empty() {
         let file = floor_record::file(&context.home.user_dir(&chain, &user));
-        context.at_least = context.at_least.max(floor_record::stated(&file, driver::now_ms()));
+        context.at_least = context
+            .at_least
+            .max(floor_record::stated(&file, driver::now_ms()));
         context.floor_file = Some(file);
     }
     driver.terminal(0).at_least = context.at_least;
@@ -501,7 +534,14 @@ fn said_applied(context: &Context_, driver: &Driver) {
 
 async fn run(cli: Cli) -> Result<()> {
     let Some(command) = cli.command else {
-        let args = OpenArgs { app: None, headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
+        let args = OpenArgs {
+            app: None,
+            headless: false,
+            keys: String::new(),
+            size: "100x30".into(),
+            yes: false,
+            private: false,
+        };
         return open(&cli.node, args).await;
     };
     match command {
@@ -510,28 +550,53 @@ async fn run(cli: Cli) -> Result<()> {
             let vault = VaultClient::new(&home);
             match command {
                 KeyCommand::Generate { name } => {
-                    println!("{}", vault.generate(&name, &passphrase("A passphrase for the new key: ")?)?.trim_end());
+                    println!(
+                        "{}",
+                        vault
+                            .generate(&name, &passphrase("A passphrase for the new key: ")?)?
+                            .trim_end()
+                    );
                 }
                 KeyCommand::Import { file, name } => {
-                    let text = std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+                    let text = std::fs::read_to_string(&file)
+                        .with_context(|| format!("reading {}", file.display()))?;
                     let name = match name {
                         Some(name) => name,
-                        None => file.file_stem().and_then(|s| s.to_str()).unwrap_or("key").to_string(),
+                        None => file
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("key")
+                            .to_string(),
                     };
-                    let public = vault.import(&name, &text, &passphrase("A passphrase to keep the key under: ")?)?;
+                    let public = vault.import(
+                        &name,
+                        &text,
+                        &passphrase("A passphrase to keep the key under: ")?,
+                    )?;
                     eprintln!("the key `{name}` is in the vault; its public key:");
                     println!("{}", public.trim_end());
                 }
                 KeyCommand::Export { name, pem, wif } => {
-                    let form = if pem { "pem" } else if wif { "wif" } else { "" };
+                    let form = if pem {
+                        "pem"
+                    } else if wif {
+                        "wif"
+                    } else {
+                        ""
+                    };
                     // The passphrase clpsi keeps for the key opens it, where nothing was given.
                     let kept = match std::env::var_os("CLPSI_PASSPHRASE") {
                         Some(_) => Vec::new(),
                         None => keep::Keep::locate(&home).kept(&name),
                     };
-                    let text = match kept.iter().find_map(|kept| vault.export(&name, kept, form).ok()) {
+                    let text = match kept
+                        .iter()
+                        .find_map(|kept| vault.export(&name, kept, form).ok())
+                    {
                         Some(text) => text,
-                        None => vault.export(&name, &passphrase("The key's passphrase: ")?, form)?,
+                        None => {
+                            vault.export(&name, &passphrase("The key's passphrase: ")?, form)?
+                        }
                     };
                     println!("{}", text.trim_end());
                 }
@@ -540,7 +605,10 @@ async fn run(cli: Cli) -> Result<()> {
                     vault.public_key(&name)?;
                     let kept = keep.kept(&name);
                     let new = new_passphrase()?;
-                    if !kept.iter().any(|old| vault.rewrap(&name, old, &new).is_ok()) {
+                    if !kept
+                        .iter()
+                        .any(|old| vault.rewrap(&name, old, &new).is_ok())
+                    {
                         vault.rewrap(&name, &passphrase("The key's passphrase now: ")?, &new)?;
                     }
                     if let Err(error) = keep.forget(&name) {
@@ -557,14 +625,28 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::SignIn { test_key, port, nonce, chain, root, json: _ } => test_sign_in(&test_key, port, nonce, &chain, &root),
-        Command::Login { account, key, network: Some(network) } => {
+        Command::SignIn {
+            test_key,
+            port,
+            nonce,
+            chain,
+            root,
+            json: _,
+        } => test_sign_in(&test_key, port, nonce, &chain, &root),
+        Command::Login {
+            account,
+            key,
+            network: Some(network),
+        } => {
             let home = Home::locate()?;
             let key = key.unwrap_or_else(|| account.clone());
             let own = Session::load(&home);
             // The home's own network, named: the ordinary sign-in, as without `--network`.
             if own.api.as_deref().map(networks::address_of).as_deref() != Some(network.as_str()) {
-                println!("{}", sign_in_beside(&cli.node, &home, &own, &account, &key, &network).await?);
+                println!(
+                    "{}",
+                    sign_in_beside(&cli.node, &home, &own, &account, &key, &network).await?
+                );
                 return Ok(());
             }
             let mut context = context(&cli.node)?;
@@ -572,32 +654,71 @@ async fn run(cli: Cli) -> Result<()> {
             println!("signed in as {account} on {network}");
             Ok(())
         }
-        Command::Send { amount, token, to, days, from, yes, details } => {
+        Command::Send {
+            amount,
+            token,
+            to,
+            days,
+            from,
+            yes,
+            details,
+        } => {
             let home = Home::locate()?;
             let mut dev = HashMap::new();
             for entry in &cli.node.dev {
-                let (service, dir) = entry.split_once('=').ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
+                let (service, dir) = entry
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("--dev takes SERVICE=DIR, not {entry}"))?;
                 dev.insert(service.to_string(), PathBuf::from(dir));
             }
-            let setup = across::Setup { home, dev, local: cli.node.local };
-            if !across::send(&setup, across::SendArgs { amount, token, to, days, from, yes, details }).await? {
+            let setup = across::Setup {
+                home,
+                dev,
+                local: cli.node.local,
+            };
+            if !across::send(
+                &setup,
+                across::SendArgs {
+                    amount,
+                    token,
+                    to,
+                    days,
+                    from,
+                    yes,
+                    details,
+                },
+            )
+            .await?
+            {
                 std::process::exit(1);
             }
             Ok(())
         }
-        Command::Login { account, key, network: None } => {
+        Command::Login {
+            account,
+            key,
+            network: None,
+        } => {
             let mut context = context(&cli.node)?;
             let key = key.unwrap_or_else(|| account.clone());
             let chain = sign_in(&mut context, &account, &key).await?;
-            println!("signed in as {account} on {} (network {}…)", context.args.api, &chain[..chain.len().min(16)]);
+            println!(
+                "signed in as {account} on {} (network {}…)",
+                context.args.api,
+                &chain[..chain.len().min(16)]
+            );
             Ok(())
         }
         Command::Outside { command } => {
             let home = Home::locate()?;
             let session = Session::load(&home);
-            let (Some(chain), Some(user)) = (&session.chain, &session.user) else { bail!("sign in first: the list is an account's on a network") };
+            let (Some(chain), Some(user)) = (&session.chain, &session.user) else {
+                bail!("sign in first: the list is an account's on a network")
+            };
             let list = outside::List::of(&home, chain, user);
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
             match command.unwrap_or(OutsideCommand::List) {
                 OutsideCommand::List => {
                     let rows = list.list();
@@ -605,28 +726,49 @@ async fn run(cli: Cli) -> Result<()> {
                         println!("no app may contact a host outside the network");
                     }
                     for row in rows {
-                        println!("{}", outside::allowance_text(&row.app, &row.via, &row.host, "may contact"));
+                        println!(
+                            "{}",
+                            outside::allowance_text(&row.app, &row.via, &row.host, "may contact")
+                        );
                     }
                 }
                 OutsideCommand::Allow { app, host, via } => {
                     let via = via.unwrap_or_else(|| app.clone());
                     list.set(&app, &via, &host, true, now)?;
-                    println!("{}. {}", outside::allowance_text(&app, &via, &host, "may contact"), outside::ALLOWING_MEANS);
+                    println!(
+                        "{}. {}",
+                        outside::allowance_text(&app, &via, &host, "may contact"),
+                        outside::ALLOWING_MEANS
+                    );
                 }
                 OutsideCommand::Remove { app, host, via } => {
                     let via = via.unwrap_or_else(|| app.clone());
                     list.set(&app, &via, &host, false, now)?;
-                    println!("{}", outside::allowance_text(&app, &via, &host, "may no longer contact"));
+                    println!(
+                        "{}",
+                        outside::allowance_text(&app, &via, &host, "may no longer contact")
+                    );
                 }
             }
             Ok(())
         }
-        Command::Logout { network: Some(network) } if Session::load(&Home::locate()?).api.as_deref().map(networks::address_of).as_deref() != Some(network.as_str()) => {
+        Command::Logout {
+            network: Some(network),
+        } if Session::load(&Home::locate()?)
+            .api
+            .as_deref()
+            .map(networks::address_of)
+            .as_deref()
+            != Some(network.as_str()) =>
+        {
             let home = Home::locate()?;
             match networks::remove_side(&home, &network) {
                 // (The key stays in the vault: the person imported it, and
                 // another network's session may name it.)
-                Some(session) => println!("signed out of {network} (was {})", session.user.unwrap_or_default()),
+                Some(session) => println!(
+                    "signed out of {network} (was {})",
+                    session.user.unwrap_or_default()
+                ),
                 None => println!("nobody was signed in on {network}"),
             }
             Ok(())
@@ -647,7 +789,11 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Describe { service, json, typescript } => {
+        Command::Describe {
+            service,
+            json,
+            typescript,
+        } => {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
@@ -660,13 +806,25 @@ async fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Call { service, method, json, yes } => {
+        Command::Call {
+            service,
+            method,
+            json,
+            yes,
+        } => {
             let mut context = context(&cli.node)?;
             let mut driver = driver(&mut context).await?;
             driver.terminal(0).unattended = Some(Unattended { approve: yes });
             driver.terminal(0).kept = own_kept(&context.home);
             let plugin = reflect::Plugin::start(&mut driver, &service)?;
-            let result = plugin.call(&mut driver, &method, json.as_deref().unwrap_or(""), &mut VecDeque::new()).await?;
+            let result = plugin
+                .call(
+                    &mut driver,
+                    &method,
+                    json.as_deref().unwrap_or(""),
+                    &mut VecDeque::new(),
+                )
+                .await?;
             // A transaction of this call was applied: in which block (on
             // the error stream, so that the result alone is on the output).
             // A later call reads its write with `--at-least-block <number>`.
@@ -685,7 +843,9 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Broker { command } => {
             let mut context = context(&cli.node)?;
             let chain = chain_of(&context).await?;
-            let dir = context.home.user_dir(&chain, context.session.user.as_deref().unwrap_or_default());
+            let dir = context
+                .home
+                .user_dir(&chain, context.session.user.as_deref().unwrap_or_default());
             match command {
                 BrokerCommand::Serve => {
                     if context.session.user.is_none() {
@@ -704,11 +864,25 @@ async fn run(cli: Cli) -> Result<()> {
                     brokerd::serve(driver, dir, settings, network).await
                 }
                 BrokerCommand::Stop => {
-                    println!("{}", if brokerd::stop(&dir).await { "the broker process ended" } else { "no broker process runs" });
+                    println!(
+                        "{}",
+                        if brokerd::stop(&dir).await {
+                            "the broker process ended"
+                        } else {
+                            "no broker process runs"
+                        }
+                    );
                     Ok(())
                 }
                 BrokerCommand::Status => {
-                    println!("{}", if brokerd::is_running(&dir).await { "the broker process runs" } else { "no broker process runs" });
+                    println!(
+                        "{}",
+                        if brokerd::is_running(&dir).await {
+                            "the broker process runs"
+                        } else {
+                            "no broker process runs"
+                        }
+                    );
                     Ok(())
                 }
             }
@@ -718,7 +892,14 @@ async fn run(cli: Cli) -> Result<()> {
             match command {
                 VaultCommand::Serve => vaultd::serve(home).await,
                 VaultCommand::Stop => {
-                    println!("{}", if VaultClient::new(&home).stop() { "the vault process ended: its keys are locked" } else { "no vault process runs" });
+                    println!(
+                        "{}",
+                        if VaultClient::new(&home).stop() {
+                            "the vault process ended: its keys are locked"
+                        } else {
+                            "no vault process runs"
+                        }
+                    );
                     Ok(())
                 }
                 VaultCommand::Status => {
@@ -738,14 +919,24 @@ async fn run(cli: Cli) -> Result<()> {
             for app in driver.apps.candidates() {
                 let (plugin, view) = (driver.apps.has_plugin(&app), driver.apps.has_view(&app));
                 if plugin || view {
-                    println!("{app:<14} {:<14} {}", if plugin { "yes" } else { "-" }, if view { "yes: clpsi " .to_string() + &app } else { "-".to_string() });
+                    println!(
+                        "{app:<14} {:<14} {}",
+                        if plugin { "yes" } else { "-" },
+                        if view {
+                            "yes: clpsi ".to_string() + &app
+                        } else {
+                            "-".to_string()
+                        }
+                    );
                 }
             }
             Ok(())
         }
         Command::Open(args) => open(&cli.node, args).await,
         Command::App(words) => {
-            let Some(app) = words.first() else { bail!("which app?") };
+            let Some(app) = words.first() else {
+                bail!("which app?")
+            };
             // `clpsi <app> <command> …`: one of the app's own commands
             // (methods `cmd_<command>` of its client plugin), with the
             // files named on the line taken as chosen by the user.
@@ -760,7 +951,14 @@ async fn run(cli: Cli) -> Result<()> {
                 said_applied(&context, &driver);
                 return result;
             }
-            let args = OpenArgs { app: Some(app.clone()), headless: false, keys: String::new(), size: "100x30".into(), yes: false, private: false };
+            let args = OpenArgs {
+                app: Some(app.clone()),
+                headless: false,
+                keys: String::new(),
+                size: "100x30".into(),
+                yes: false,
+                private: false,
+            };
             open(&cli.node, args).await
         }
     }
@@ -778,16 +976,27 @@ async fn sign_in(context: &mut Context_, account: &str, key: &str) -> Result<Str
 /// afterwards, and is returned; it is saved nowhere.
 async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<Session> {
     let vault = VaultClient::new(&context.home);
-    vault.public_key(key).with_context(|| format!("`clpsi key import <file> {}` first", option("name", key)))?;
+    vault
+        .public_key(key)
+        .with_context(|| format!("`clpsi key import <file> {}` first", option("name", key)))?;
     // The vault process keeps a key unlocked for the clpsi that come
     // after: the passphrase is asked for when it is locked.
     if !vault.is_unlocked(key) {
-        unlock(&vault, &context.home, key, &format!("The passphrase of the key `{key}`: "))?;
+        unlock(
+            &vault,
+            &context.home,
+            key,
+            &format!("The passphrase of the key `{key}`: "),
+        )?;
     }
-    let user = psibase::AccountNumber::from_exact(account).map_err(|_| anyhow!("not an account name: {account}"))?;
+    let user = psibase::AccountNumber::from_exact(account)
+        .map_err(|_| anyhow!("not an account name: {account}"))?;
     context.args.token = None;
     let node = context.args.node()?;
-    let chain = node.chain_id().await.context("asking the node which network it is")?;
+    let chain = node
+        .chain_id()
+        .await
+        .context("asking the node which network it is")?;
     // No plugin and no view is part of signing in, but its signature is
     // released like every other: by the broker (of the user who signs in),
     // which is the only thing the vault is reached through.
@@ -821,7 +1030,14 @@ async fn sign_in_to(context: &mut Context_, account: &str, key: &str) -> Result<
 /// ([`networks`]). The home's own session is not touched. The node there
 /// is `https://<address>`, reached as the home's own is (its certificate
 /// authority, unless `--cacert` names one). What was done, in a line.
-async fn sign_in_beside(options: &NodeOptions, home: &Home, own: &Session, account: &str, key: &str, network: &str) -> Result<String> {
+async fn sign_in_beside(
+    options: &NodeOptions,
+    home: &Home,
+    own: &Session,
+    account: &str,
+    key: &str,
+    network: &str,
+) -> Result<String> {
     if let Some(why) = networks::fault(network) {
         bail!("`{network}`: {why}");
     }
@@ -831,10 +1047,23 @@ async fn sign_in_beside(options: &NodeOptions, home: &Home, own: &Session, accou
         cacert: options.cacert.clone().or_else(|| own.cacert.clone()),
         ..Session::default()
     };
-    let args = apps::NodeArgs { api: networks::api_of(network), proxy: None, cacert: session.cacert.clone(), local: options.local, token: None };
+    let args = apps::NodeArgs {
+        api: networks::api_of(network),
+        proxy: None,
+        cacert: session.cacert.clone(),
+        local: options.local,
+        token: None,
+    };
     // (A context of its own: `sign_in` saves the HOME's session, so what
     // it did is taken from it and saved beside, and the home's own put back.)
-    let mut context = Context_ { home: home.clone(), session, args, dev: HashMap::new(), at_least: 0, floor_file: None };
+    let mut context = Context_ {
+        home: home.clone(),
+        session,
+        args,
+        dev: HashMap::new(),
+        at_least: 0,
+        floor_file: None,
+    };
     // An account made in the browser signs in with a passkey, which no
     // terminal holds: said plainly, with the two commands.
     if VaultClient::new(home).public_key(key).is_err() {
@@ -842,7 +1071,9 @@ async fn sign_in_beside(options: &NodeOptions, home: &Home, own: &Session, accou
     }
     let signed = match sign_in_to(&mut context, account, key).await {
         Ok(signed) => signed,
-        Err(error) if format!("{error:#}").contains("does not take the key") => bail!("{}", networks::key_not_the_accounts(account, key, network)),
+        Err(error) if format!("{error:#}").contains("does not take the key") => {
+            bail!("{}", networks::key_not_the_accounts(account, key, network))
+        }
         Err(error) => return Err(error.context(format!("signing in on {network}"))),
     };
     networks::save_side(home, network, &signed)?;
@@ -863,7 +1094,12 @@ fn own_kept(home: &Home) -> keep::Kept {
 async fn chain_of(context: &Context_) -> Result<String> {
     match &context.session.chain {
         Some(chain) => Ok(chain.clone()),
-        None => context.args.node()?.chain_id().await.context("asking the node which network it is"),
+        None => context
+            .args
+            .node()?
+            .chain_id()
+            .await
+            .context("asking the node which network it is"),
     }
 }
 
@@ -872,14 +1108,28 @@ async fn chain_of(context: &Context_) -> Result<String> {
 /// is named by a digest of it, never itself.
 fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> {
     let mut list = Vec::new();
-    let mut put = |name: &str, value: String| list.push(brokerd::Setting { name: name.to_string(), value });
+    let mut put = |name: &str, value: String| {
+        list.push(brokerd::Setting {
+            name: name.to_string(),
+            value,
+        })
+    };
     put("node (-a)", context.args.api.clone());
     put("--proxy", context.args.proxy.clone().unwrap_or_default());
     put("--cacert", context.args.cacert.clone().unwrap_or_default());
     put("--local", options.local.to_string());
-    put("signed-in user", context.session.user.clone().unwrap_or_default());
-    put("signed-in key", context.session.key.clone().unwrap_or_default());
-    put("sign-in (the session's token)", brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()));
+    put(
+        "signed-in user",
+        context.session.user.clone().unwrap_or_default(),
+    );
+    put(
+        "signed-in key",
+        context.session.key.clone().unwrap_or_default(),
+    );
+    put(
+        "sign-in (the session's token)",
+        brokerd::token_digest(context.session.token.as_deref().unwrap_or_default()),
+    );
     for (service, dir) in &context.dev {
         put(&format!("--dev {service}"), dir.display().to_string());
     }
@@ -887,7 +1137,9 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
     // the socket is), not the passphrase (a terminal's, given with its
     // hello), not what is said per terminal.
     for (name, value) in std::env::vars() {
-        if name.starts_with("CLPSI_") && !["CLPSI_HOME", "CLPSI_PASSPHRASE", "CLPSI_NO_BROWSER"].contains(&name.as_str()) {
+        if name.starts_with("CLPSI_")
+            && !["CLPSI_HOME", "CLPSI_PASSPHRASE", "CLPSI_NO_BROWSER"].contains(&name.as_str())
+        {
             put(&format!("${name}"), value);
         }
     }
@@ -898,7 +1150,11 @@ fn settings(options: &NodeOptions, context: &Context_) -> Vec<brokerd::Setting> 
 /// Starts the user's broker process: this program again, with the same
 /// node options, detached from this terminal. The passphrase is not in
 /// its environment: each terminal gives its own.
-fn start_broker(options: &NodeOptions, context: &Context_, dir: &std::path::Path) -> Result<std::process::Child> {
+fn start_broker(
+    options: &NodeOptions,
+    context: &Context_,
+    dir: &std::path::Path,
+) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.args(["-a", &context.args.api]);
     if let Some(proxy) = &context.args.proxy {
@@ -937,7 +1193,10 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         let first = then.take().or_else(|| args.app.clone());
         let network = context.args.node()?.root_host().to_string();
         let size = if args.headless {
-            let (cols, rows) = args.size.split_once('x').ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
+            let (cols, rows) = args
+                .size
+                .split_once('x')
+                .ok_or_else(|| anyhow!("--size is COLSxROWS"))?;
             (cols.parse()?, rows.parse()?)
         } else {
             tui::terminal_size()?
@@ -953,9 +1212,15 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
         // (`$CLPSI_PRIVATE`: `--private` for every clpsi of a script or a test run.)
         let private = args.private || std::env::var_os("CLPSI_PRIVATE").is_some();
         if !private && context.session.user.is_some() {
-            let dir = context.home.user_dir(&chain_of(&context).await?, context.session.user.as_deref().unwrap_or_default());
+            let dir = context.home.user_dir(
+                &chain_of(&context).await?,
+                context.session.user.as_deref().unwrap_or_default(),
+            );
             // (The block a command was applied in a moment ago: this terminal's floor, as a command's is.)
-            let at_least = context.at_least.max(floor_record::stated(&floor_record::file(&dir), driver::now_ms()));
+            let at_least = context.at_least.max(floor_record::stated(
+                &floor_record::file(&dir),
+                driver::now_ms(),
+            ));
             // What this terminal keeps for THE SESSION'S KEY (and for no
             // other key of the vault) is lent to the broker process for
             // this connection, as a passphrase given beforehand is, with
@@ -974,26 +1239,42 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 yes: args.yes,
                 // (This terminal's own word; `$CLPSI_NO_BROWSER` of its
                 // process says the same as `--no-browser`.)
-                headless: args.headless || options.no_browser || std::env::var_os("CLPSI_NO_BROWSER").is_some(),
+                headless: args.headless
+                    || options.no_browser
+                    || std::env::var_os("CLPSI_NO_BROWSER").is_some(),
                 at_least,
                 settings: settings(options, &context),
                 passphrase: given,
-                cwd: std::env::current_dir().ok().and_then(|dir| dir.to_str().map(str::to_string)),
+                cwd: std::env::current_dir()
+                    .ok()
+                    .and_then(|dir| dir.to_str().map(str::to_string)),
                 ..brokerd::Hello::default()
             };
             let hello = match &keep {
-                Some(keep) => hello.lending(context.session.key.as_deref(), keep::lend(keep, context.session.key.as_deref())),
+                Some(keep) => hello.lending(
+                    context.session.key.as_deref(),
+                    keep::lend(keep, context.session.key.as_deref()),
+                ),
                 None => hello,
             };
             lent = hello.fresh.clone();
             let start = || start_broker(options, &context, &dir);
-            if let brokerd::Attach::Attached(mut remote) = brokerd::attach(&dir, hello, &start).await? {
+            if let brokerd::Attach::Attached(mut remote) =
+                brokerd::attach(&dir, hello, &start).await?
+            {
                 if let Some(keep) = keep {
                     // Only a key of this home's vault is answered for.
                     let vault = VaultClient::new(&context.home);
-                    remote.lends(Box::new(move |name| match vault.names().unwrap_or_default().iter().any(|key| key == name) {
-                        true => keep.kept(name),
-                        false => Vec::new(),
+                    remote.lends(Box::new(move |name| {
+                        match vault
+                            .names()
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|key| key == name)
+                        {
+                            true => keep.kept(name),
+                            false => Vec::new(),
+                        }
                     }));
                 }
                 seat = Some(tui::Seat::Remote(remote));
@@ -1011,9 +1292,15 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 // The apps the home screen lists: those with a terminal view.
                 let available: Vec<String> = match &args.app {
                     Some(_) => Vec::new(),
-                    None => driver.apps.candidates().into_iter().filter(|app| driver.apps.has_view(app)).collect(),
+                    None => driver
+                        .apps
+                        .candidates()
+                        .into_iter()
+                        .filter(|app| driver.apps.has_view(app))
+                        .collect(),
                 };
-                let mut seat = tui::Seat::local(driver, first.as_deref(), available, &network, size)?;
+                let mut seat =
+                    tui::Seat::local(driver, first.as_deref(), available, &network, size)?;
                 if let (true, tui::Seat::Local(app, _)) = (args.headless, &mut seat) {
                     // Nobody is at this screen: no browser is opened for a
                     // sign-in. The terminal's own, as in a broker process.
@@ -1022,7 +1309,11 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 seat
             }
         };
-        let outcome = if args.headless { tui::headless(seat, &args.keys).await? } else { tui::interactive(seat).await? };
+        let outcome = if args.headless {
+            tui::headless(seat, &args.keys).await?
+        } else {
+            tui::interactive(seat).await?
+        };
         match outcome {
             tui::Outcome::Quit => return Ok(()),
             tui::Outcome::Lost(why) => {
@@ -1048,7 +1339,9 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
                 // process, under the passphrase this terminal lent: it is
                 // kept here, now.
                 if crate::signin::take_lent_used() {
-                    let kept = lent.as_deref().map(|lent| keep::Keep::locate(&context.home).keep(&account, lent));
+                    let kept = lent
+                        .as_deref()
+                        .map(|lent| keep::Keep::locate(&context.home).keep(&account, lent));
                     if matches!(kept, Some(Ok(_))) {
                         dev_log(&format!("the passphrase lent to the broker process is kept now, for the key `{account}`"));
                     }
@@ -1089,32 +1382,62 @@ async fn open(options: &NodeOptions, args: OpenArgs) -> Result<()> {
 /// as the sign-in page's own tests need it. Two JSON lines: the link and
 /// code; then the record that arrived (its private key as its public key),
 /// or why it was refused.
-fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: &str, root: &str) -> Result<()> {
+fn test_sign_in(
+    key: &std::path::Path,
+    port: u16,
+    nonce: Option<String>,
+    chain: &str,
+    root: &str,
+) -> Result<()> {
     use p256::pkcs8::DecodePrivateKey;
     if std::env::var("CLPSI_TEST_SIGN_IN").as_deref() != Ok("1") {
         bail!("`clpsi sign-in --test-key` is for tests of the sign-in page: it signs nothing in. Set CLPSI_TEST_SIGN_IN=1 to run it.");
     }
-    let text = std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
+    let text =
+        std::fs::read_to_string(key).with_context(|| format!("reading {}", key.display()))?;
     let text = text.trim();
     let secret = if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let bytes: Vec<u8> = (0..32)
+            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
         p256::SecretKey::from_slice(&bytes).map_err(|_| anyhow!("not a P-256 private key"))?
     } else {
-        p256::SecretKey::from_pkcs8_pem(text).map_err(|_| anyhow!("the test key is a P-256 private key: PKCS #8 PEM, or 64 hex digits"))?
+        p256::SecretKey::from_pkcs8_pem(text).map_err(|_| {
+            anyhow!("the test key is a P-256 private key: PKCS #8 PEM, or 64 hex digits")
+        })?
     };
     let nonce = match nonce {
         Some(nonce) => handoff::unb64(&nonce)?,
         None => handoff::random(16)?,
     };
-    let offer = handoff::Offer { secret, nonce, port };
+    let offer = handoff::Offer {
+        secret,
+        nonce,
+        port,
+    };
     let listener = handoff::Listener::start(port, &offer.nonce)?;
-    println!("{}", serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) }));
-    let wait = std::env::var("CLPSI_SIGNIN_TIMEOUT_S").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
-    let Ok(delivery) = listener.deliveries.recv_timeout(std::time::Duration::from_secs(wait)) else {
-        println!("{}", serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" }));
+    println!(
+        "{}",
+        serde_json::json!({ "link": offer.link(root), "code": offer.code(), "port": listener.port, "nonce": handoff::b64(&offer.nonce) })
+    );
+    let wait = std::env::var("CLPSI_SIGNIN_TIMEOUT_S")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(300);
+    let Ok(delivery) = listener
+        .deliveries
+        .recv_timeout(std::time::Duration::from_secs(wait))
+    else {
+        println!(
+            "{}",
+            serde_json::json!({ "ok": false, "error": "no browser reached this terminal in time" })
+        );
         std::process::exit(2);
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let opened = offer.open(&delivery.sealed).and_then(|record| {
         handoff::check(&record, chain, now)?;
         // The key as the vault's own module reads it: its public key.
@@ -1143,8 +1466,16 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
                             ..Default::default()
                         });
                         match taken.error {
-                            Some(error) => bail!("the record's key roots are not ones the vault takes: {error}"),
-                            None => Some(taken.bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                            Some(error) => bail!(
+                                "the record's key roots are not ones the vault takes: {error}"
+                            ),
+                            None => Some(
+                                taken
+                                    .bytes
+                                    .iter()
+                                    .map(|b| format!("{b:02x}"))
+                                    .collect::<String>(),
+                            ),
                         }
                     }
                 };
@@ -1154,7 +1485,9 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
     });
     match opened {
         Ok((record, public, roots)) => {
-            let _ = delivery.verdict.send(Ok((record.account.clone(), root.to_string())));
+            let _ = delivery
+                .verdict
+                .send(Ok((record.account.clone(), root.to_string())));
             println!(
                 "{}",
                 serde_json::json!({ "ok": true, "v": record.v, "chain": record.chain, "account": record.account,
@@ -1163,7 +1496,10 @@ fn test_sign_in(key: &std::path::Path, port: u16, nonce: Option<String>, chain: 
         }
         Err(error) => {
             let _ = delivery.verdict.send(Err(format!("{error:#}")));
-            println!("{}", serde_json::json!({ "ok": false, "error": format!("{error:#}") }));
+            println!(
+                "{}",
+                serde_json::json!({ "ok": false, "error": format!("{error:#}") })
+            );
         }
     }
     // The tab is answered before the listener goes.
@@ -1183,8 +1519,14 @@ mod tests {
 
     #[test]
     fn a_call_names_the_block_of_its_transaction() {
-        let block = psibase_client_plugin::stamp::Stamp { number: 58, id: "ab".repeat(32) };
-        assert_eq!(applied_line(&driver::LastApplied { block }), "clpsi: applied in block 58");
+        let block = psibase_client_plugin::stamp::Stamp {
+            number: 58,
+            id: "ab".repeat(32),
+        };
+        assert_eq!(
+            applied_line(&driver::LastApplied { block }),
+            "clpsi: applied in block 58"
+        );
     }
 
     /// Every option whose value a program makes (or that may otherwise
@@ -1192,59 +1534,167 @@ mod tests {
     /// forms: `--option value` and `--option=value`.
     #[test]
     fn a_value_that_begins_with_a_dash_is_a_value() {
-        let parsed = |words: &[&str]| Cli::try_parse_from(words).unwrap_or_else(|error| panic!("{words:?}: {error}")).command.expect("a command");
+        let parsed = |words: &[&str]| {
+            Cli::try_parse_from(words)
+                .unwrap_or_else(|error| panic!("{words:?}: {error}"))
+                .command
+                .expect("a command")
+        };
         // A nonce: base64url of 16 bytes (the one that was refused).
         const NONCE: &str = "-NcEW7lKfxP_P3ckI_3E0A";
         for words in [
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--nonce", NONCE].as_slice(),
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", &option("nonce", NONCE)].as_slice(),
+            [
+                "clpsi",
+                "sign-in",
+                "--test-key",
+                "k.pem",
+                "--port",
+                "4000",
+                "--nonce",
+                NONCE,
+            ]
+            .as_slice(),
+            [
+                "clpsi",
+                "sign-in",
+                "--test-key",
+                "k.pem",
+                "--port",
+                "4000",
+                &option("nonce", NONCE),
+            ]
+            .as_slice(),
             // (An option after it is still an option.)
-            ["clpsi", "sign-in", "--nonce", NONCE, "--test-key", "k.pem", "--port", "4000", "--json"].as_slice(),
+            [
+                "clpsi",
+                "sign-in",
+                "--nonce",
+                NONCE,
+                "--test-key",
+                "k.pem",
+                "--port",
+                "4000",
+                "--json",
+            ]
+            .as_slice(),
         ] {
-            let Command::SignIn { nonce, port, json, .. } = parsed(words) else { panic!("{words:?}") };
+            let Command::SignIn {
+                nonce, port, json, ..
+            } = parsed(words)
+            else {
+                panic!("{words:?}")
+            };
             assert_eq!((nonce.as_deref(), port), (Some(NONCE), 4000), "{words:?}");
             assert_eq!(json, words.contains(&"--json"), "{words:?}");
         }
         for words in [
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain", "-c0ffee"].as_slice(),
-            ["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "--chain=-c0ffee"].as_slice(),
+            [
+                "clpsi",
+                "sign-in",
+                "--test-key",
+                "k.pem",
+                "--port",
+                "4000",
+                "--chain",
+                "-c0ffee",
+            ]
+            .as_slice(),
+            [
+                "clpsi",
+                "sign-in",
+                "--test-key",
+                "k.pem",
+                "--port",
+                "4000",
+                "--chain=-c0ffee",
+            ]
+            .as_slice(),
         ] {
-            let Command::SignIn { chain, .. } = parsed(words) else { panic!("{words:?}") };
+            let Command::SignIn { chain, .. } = parsed(words) else {
+                panic!("{words:?}")
+            };
             assert_eq!(chain, "-c0ffee", "{words:?}");
         }
         // A key's name: letters, digits, - and _ (`vaultd::key_name`).
-        for words in [["clpsi", "login", "alice", "--key", "-k_1"].as_slice(), ["clpsi", "login", "alice", "--key=-k_1"].as_slice()] {
-            let Command::Login { account, key, .. } = parsed(words) else { panic!("{words:?}") };
-            assert_eq!((account.as_str(), key.as_deref()), ("alice", Some("-k_1")), "{words:?}");
+        for words in [
+            ["clpsi", "login", "alice", "--key", "-k_1"].as_slice(),
+            ["clpsi", "login", "alice", "--key=-k_1"].as_slice(),
+        ] {
+            let Command::Login { account, key, .. } = parsed(words) else {
+                panic!("{words:?}")
+            };
+            assert_eq!(
+                (account.as_str(), key.as_deref()),
+                ("alice", Some("-k_1")),
+                "{words:?}"
+            );
         }
         for words in [
             ["clpsi", "key", "import", "a.pem", "--name", "-k_1"].as_slice(),
             ["clpsi", "key", "import", "a.pem", "--name=-k_1"].as_slice(),
             ["clpsi", "key", "import", "--name", "-k_1", "a.pem"].as_slice(),
         ] {
-            let Command::Key { command: KeyCommand::Import { file, name } } = parsed(words) else { panic!("{words:?}") };
-            assert_eq!((file, name.as_deref()), (PathBuf::from("a.pem"), Some("-k_1")), "{words:?}");
+            let Command::Key {
+                command: KeyCommand::Import { file, name },
+            } = parsed(words)
+            else {
+                panic!("{words:?}")
+            };
+            assert_eq!(
+                (file, name.as_deref()),
+                (PathBuf::from("a.pem"), Some("-k_1")),
+                "{words:?}"
+            );
         }
         // The keys of a headless run: the first may be the key "-".
         for words in [
             ["clpsi", "open", "tokens", "--headless", "--keys", "- dump"].as_slice(),
             ["clpsi", "open", "tokens", "--headless", "--keys=- dump"].as_slice(),
         ] {
-            let Command::Open(args) = parsed(words) else { panic!("{words:?}") };
-            assert_eq!((args.keys.as_str(), args.headless, args.app.as_deref()), ("- dump", true, Some("tokens")), "{words:?}");
+            let Command::Open(args) = parsed(words) else {
+                panic!("{words:?}")
+            };
+            assert_eq!(
+                (args.keys.as_str(), args.headless, args.app.as_deref()),
+                ("- dump", true, Some("tokens")),
+                "{words:?}"
+            );
         }
         // What is not a value is still refused: an option nobody defined.
-        assert!(Cli::try_parse_from(["clpsi", "sign-in", "--test-key", "k.pem", "--port", "4000", "-N"]).is_err());
+        assert!(Cli::try_parse_from([
+            "clpsi",
+            "sign-in",
+            "--test-key",
+            "k.pem",
+            "--port",
+            "4000",
+            "-N"
+        ])
+        .is_err());
     }
 
     /// A command clpsi shows a person carries such a value as ONE word.
     #[test]
     fn a_command_clpsi_shows_carries_an_option_and_its_value_as_one_word() {
         assert_eq!(option("name", "-k_1"), "--name=-k_1");
-        assert_eq!(option("nonce", "-NcEW7lKfxP_P3ckI_3E0A"), "--nonce=-NcEW7lKfxP_P3ckI_3E0A");
+        assert_eq!(
+            option("nonce", "-NcEW7lKfxP_P3ckI_3E0A"),
+            "--nonce=-NcEW7lKfxP_P3ckI_3E0A"
+        );
         // And that word is read back as the option's value.
-        let shown = ["clpsi".to_string(), "key".into(), "import".into(), "a.pem".into(), option("name", "-k_1")];
-        let Some(Command::Key { command: KeyCommand::Import { name, .. } }) = Cli::try_parse_from(shown).unwrap().command else { panic!() };
+        let shown = [
+            "clpsi".to_string(),
+            "key".into(),
+            "import".into(),
+            "a.pem".into(),
+            option("name", "-k_1"),
+        ];
+        let Some(Command::Key {
+            command: KeyCommand::Import { name, .. },
+        }) = Cli::try_parse_from(shown).unwrap().command
+        else {
+            panic!()
+        };
         assert_eq!(name.as_deref(), Some("-k_1"));
     }
 }
@@ -1254,7 +1704,10 @@ fn main() {
     if cli.node.no_browser {
         std::env::set_var("CLPSI_NO_BROWSER", "1");
     }
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
     if let Err(error) = runtime.block_on(run(cli)) {
         eprintln!("clpsi: {error:#}");
         std::process::exit(1);

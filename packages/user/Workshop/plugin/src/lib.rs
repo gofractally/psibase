@@ -7,7 +7,6 @@ use bindings::host::accounts::api::get_current_user;
 use exports::workshop::plugin::{
     app::{File, Guest as App},
     development::Guest as Development,
-    mail::Guest as Mail,
     registry::{AppMetadata, Guest as Registry},
 };
 use host::types::types::Error;
@@ -33,7 +32,7 @@ psibase::define_trust! {
         Low => [],
         Medium => [create_app, set_cache_mode],
         High => [set_app_metadata, publish_app, unpublish_app, upload, upload_tree, enable_spa, set_csp, delete_csp, remove, set_service_code],
-        Max => [send, archive, save, get_msgs],
+        Max => [],
     }
 }
 
@@ -89,31 +88,6 @@ impl App for WorkshopPlugin {
         assert_authorized(FunctionName::remove)?;
         set_propose_latch(Some(&app)).unwrap();
         sites::plugin::api::remove(&path)
-    }
-}
-
-impl Mail for WorkshopPlugin {
-    fn send(app: String, receiver: String, subject: String, body: String) -> Result<(), Error> {
-        assert_authorized(FunctionName::send)?;
-        set_propose_latch(Some(&app)).unwrap();
-        chainmail::plugin::api::send(&receiver, &subject, &body)
-    }
-
-    fn archive(app: String, msg_id: u64) -> Result<(), Error> {
-        assert_authorized(FunctionName::archive)?;
-        set_propose_latch(Some(&app)).unwrap();
-        chainmail::plugin::api::archive(msg_id)
-    }
-
-    fn save(app: String, msg_id: u64) -> Result<(), Error> {
-        assert_authorized(FunctionName::save)?;
-        set_propose_latch(Some(&app)).unwrap();
-        chainmail::plugin::api::save(msg_id)
-    }
-
-    fn get_msgs(app: String) -> Result<Vec<chainmail::plugin::types::Message>, Error> {
-        assert_authorized(FunctionName::get_msgs)?;
-        chainmail::plugin::queries::get_msgs(None, Some(&app))
     }
 }
 

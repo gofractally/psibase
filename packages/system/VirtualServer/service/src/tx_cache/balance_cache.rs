@@ -50,9 +50,9 @@ use crate::tables::credit::{BILLING_HISTORY, BILLING_QUIET};
 use crate::tables::tables::{BillingConfig, Credit, UserSettings};
 use crate::tx_cache::account::{self, Moved};
 use crate::tx_cache::{drain_cache, with_cache};
-use psibase::services::virtual_server::res_sub_tag;
 use psibase::services::token_types::TID;
 use psibase::services::transact::Wrapper as Transact;
+use psibase::services::virtual_server::res_sub_tag;
 use psibase::{abort_message, AccountNumber, ServiceWrapper, StorageUsage};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -177,7 +177,11 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
     // (The account's row is the one the transaction has read already; a
     // reserve has its account's inviter.)
     let due = account::get(payer.0);
-    let due = (due.commission > 0 && due.inviter.value != 0).then_some((due.inviter, due.inviter2, due.commission));
+    let due = (due.commission > 0 && due.inviter.value != 0).then_some((
+        due.inviter,
+        due.inviter2,
+        due.commission,
+    ));
     // A new row, a reserve's escrow row that the transfer frees, and the
     // rows a payment to the inviter and to its own inviter may make (two
     // escrows each, the first time) are the system's own. (Inside `setBillableAcc`, and at
@@ -196,7 +200,12 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
             account::write(payer.0, false);
         }
         Some(sub) => {
-            Credit { account: payer.0, reserve: res_sub_tag(sub), credit }.put();
+            Credit {
+                account: payer.0,
+                reserve: res_sub_tag(sub),
+                credit,
+            }
+            .put();
             if due.is_some() {
                 account::write(payer.0, false);
             }
@@ -208,7 +217,11 @@ pub fn take_escrow(token: TID, payer: &Payer) -> u64 {
         // rounded down, is for the inviter's own inviter, where it has
         // one, and the rest for the inviter. It goes no further.
         let rate = BillingConfig::get().map_or(0, |config| config.commission_ppm);
-        let second = if inviter2.value != 0 { (commission as u128 * rate as u128 / 1_000_000) as u64 } else { 0 };
+        let second = if inviter2.value != 0 {
+            (commission as u128 * rate as u128 / 1_000_000) as u64
+        } else {
+            0
+        };
         fuel::pay_commission(token, inviter, commission - second);
         fuel::pay_commission(token, inviter2, second);
     }
@@ -251,7 +264,13 @@ pub fn charge(account: AccountNumber, sub: Option<String>, cost: u64) {
 /// the fuel on record does not cover it and the escrow was not read at
 /// this transaction's start, the escrow is read here, once (a refill).
 /// The CPU charge is not asked for here: settlement asks for everything.
-pub fn charge_rate(token: TID, resource: ResourceType, account: AccountNumber, sub: Option<String>, cost: u64) {
+pub fn charge_rate(
+    token: TID,
+    resource: ResourceType,
+    account: AccountNumber,
+    sub: Option<String>,
+    cost: u64,
+) {
     let payer = (account, sub);
     with(|m| {
         let bal = m.entry(payer.clone()).or_default();
@@ -436,8 +455,12 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
         return Settled::default();
     };
     let mut settled = Settled::default();
-    let payers: Vec<Payer> =
-        with(|m| m.iter().filter(|(_, b)| b.touched()).map(|(p, _)| p.clone()).collect());
+    let payers: Vec<Payer> = with(|m| {
+        m.iter()
+            .filter(|(_, b)| b.touched())
+            .map(|(p, _)| p.clone())
+            .collect()
+    });
 
     // 1. What depends on the account's choice of billing events: the
     //    price of a record in the history, and the discount for none.
@@ -496,7 +519,9 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
         // a figure in the account's own row, the row this transaction
         // read at its start and writes below: no row more, no token.
         if config.commission_ppm > 0 && account::get(payer.0).inviter.value != 0 {
-            let fees = bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128 + record as u128 + moved.surge as u128;
+            let fees = bal.net_cost as u128 + bal.cpu_cost as u128 - off as u128
+                + record as u128
+                + moved.surge as u128;
             let commission = (fees * config.commission_ppm as u128 / 1_000_000) as u64;
             if commission > 0 {
                 account::update(payer.0, |row| {
@@ -513,7 +538,11 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             // with whatever else of it changed.
             None => account::update(payer.0, |row| row.fuel = credit),
             Some(sub) => {
-                let row = Credit { account: payer.0, reserve: res_sub_tag(sub), credit };
+                let row = Credit {
+                    account: payer.0,
+                    reserve: res_sub_tag(sub),
+                    credit,
+                };
                 if credit == 0 {
                     // A named reserve is not kept when it is empty.
                     if bal.row {
@@ -535,8 +564,10 @@ pub fn settle(config: Option<&BillingConfig>) -> Settled {
             write_only_bytes: bal.write_only_bytes,
             net_cost: bal.net_cost,
             cpu_cost: bal.cpu_cost,
-            disk_cost: i64::try_from(bal.disk_cost).unwrap_or_else(|_| abort_message("billed cost overflow")),
-            cost: i64::try_from(-bal.delta).unwrap_or_else(|_| abort_message("billed cost overflow")),
+            disk_cost: i64::try_from(bal.disk_cost)
+                .unwrap_or_else(|_| abort_message("billed cost overflow")),
+            cost: i64::try_from(-bal.delta)
+                .unwrap_or_else(|_| abort_message("billed cost overflow")),
             credit,
             events,
             moved,

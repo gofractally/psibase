@@ -235,23 +235,21 @@ namespace
 
 #ifndef PSIBASE_GENERATE_SCHEMA
 
-extern "C" [[clang::export_name("recv")]] void recv()
+// The entries the node calls by name take their arguments as `called`
+// does: placed through psibase_alloc, given back when the entry returns.
+extern "C" [[clang::export_name("recv")]] void recv(const char* argsPtr, std::uint32_t argsLen)
 {
+   psibase::EntryArguments given{argsPtr, argsLen};
    psibase::internal::receiver = XHttp::service;
-   auto act                    = getCurrentActionPacked();
 
    using Args = std::tuple<std::int32_t, std::vector<char>, std::uint32_t>;
-   std::span<const char> args = act->rawData();
+   std::span<const char> args = given.bytes();
    check(psio::validate_pssz<Args>(args).ok(), "invalid arguments of recv");
    auto [socket, data, flags] = psio::pssz_view<Args>(args);
-   // Forwards the action as it is, to another service
-   auto forward = [&act](AccountNumber service, MethodNumber method)
+   // Forwards the arguments as they are, to another service
+   auto forward = [args](AccountNumber service, MethodNumber method)
    {
-      auto action      = psio::as_mutable_view(act);
-      action.sender()  = XHttp::service;
-      action.service() = service;
-      action.method()  = method;
-      psibase::call(act.data(), act.size());
+      psibase::callIgnoringResult(XHttp::service, service, method, args);
    };
    // if this is a response to an HTTP request, send it to the owner
    auto                              requests = XHttp{}.open<ResponseHandlerTable>();
@@ -330,12 +328,13 @@ extern "C" [[clang::export_name("recv")]] void recv()
    forward(HttpServer::service, MethodNumber{"recv"});
 }
 
-extern "C" [[clang::export_name("close")]] void closeSocket()
+extern "C" [[clang::export_name("close")]] void closeSocket(const char*   argsPtr,
+                                                            std::uint32_t argsLen)
 {
+   psibase::EntryArguments given{argsPtr, argsLen};
    psibase::internal::receiver = XHttp::service;
-   auto act                    = getCurrentActionPacked();
 
-   std::span<const char> args = act->rawData();
+   std::span<const char> args = given.bytes();
    check(psio::validate_pssz<std::tuple<std::int32_t>>(args).ok(), "invalid arguments of close");
    auto [socket] = psio::pssz_view<std::tuple<std::int32_t>>(args);
    // if this is a response to an HTTP request, send it to the owner
@@ -364,11 +363,7 @@ extern "C" [[clang::export_name("close")]] void closeSocket()
       return;
    }
 
-   auto action      = psio::as_mutable_view(act);
-   action.sender()  = XHttp::service;
-   action.service() = HttpServer::service;
-   action.method()  = MethodNumber{"close"};
-   psibase::call(act.data(), act.size());
+   psibase::callIgnoringResult(XHttp::service, HttpServer::service, MethodNumber{"close"}, args);
 }
 
 #endif
@@ -960,12 +955,12 @@ namespace
    }
 }  // namespace
 
-extern "C" [[clang::export_name("serve")]] void serve()
+extern "C" [[clang::export_name("serve")]] void serve(const char* argsPtr, std::uint32_t argsLen)
 {
-   auto act                    = getCurrentActionView();
-   psibase::internal::receiver = act->service();
+   psibase::EntryArguments given{argsPtr, argsLen};
+   psibase::internal::receiver = XHttp::service;
 
-   auto [sock, req] = psio::from_pssz<std::tuple<std::int32_t, HttpRequestRef>>(act->rawData());
+   auto [sock, req] = psio::from_pssz<std::tuple<std::int32_t, HttpRequestRef>>(given.bytes());
 
    auto owned    = Temporary{getReceiver(), KvMode::readWrite}.open<TempPendingRequestTable>();
    auto rootHost = getRootHost(req.host);

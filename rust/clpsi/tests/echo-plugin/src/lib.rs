@@ -2,8 +2,8 @@
 //! `wasm32-unknown-unknown` it imports only `psi.send`, `psi.log` and
 //! `psi.now_ms`: the four-function interface with nothing else.
 
-use psibase_client_plugin as pcp;
 use pcp::{host, interface, table, Notify, Remote, Result, Table};
+use psibase_client_plugin as pcp;
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
@@ -177,7 +177,10 @@ impl ApiHandler for Echo {
         let table = Table::<Counter>::new();
         loop {
             let old = table.get(&name).await?;
-            let new = Counter { name: name.clone(), count: old.as_ref().map_or(0, |c| c.count) + 1 };
+            let new = Counter {
+                name: name.clone(),
+                count: old.as_ref().map_or(0, |c| c.count) + 1,
+            };
             // Another call may have counted while this one waited for the host.
             if table.put_if(&new, old.as_ref()).await? {
                 return Ok(new.count);
@@ -195,7 +198,9 @@ impl ApiHandler for Echo {
     async fn act_with(&self, with: String, method: String, their_method: String) -> Result<String> {
         let tx = host::open_transaction().await?;
         tx.add(method, vec![]).await?;
-        api::Proxy(Remote::to(with)).join(tx.handle(), their_method).await?;
+        api::Proxy(Remote::to(with))
+            .join(tx.handle(), their_method)
+            .await?;
         Ok(tx.submit().await?.id)
     }
     async fn join(&self, handle: u64, method: String) -> Result<()> {
@@ -215,10 +220,16 @@ impl ApiHandler for Echo {
         wallet().request_permission(token, each, total, days).await
     }
     async fn shop_permission(&self, token: u32) -> Result<Option<String>> {
-        Ok(wallet().my_permission(token).await?.map(|p| format!("{} / {} / {}", p.each, p.total, p.left)))
+        Ok(wallet()
+            .my_permission(token)
+            .await?
+            .map(|p| format!("{} / {} / {}", p.each, p.total, p.left)))
     }
     async fn shop_charge(&self, token: u32, amount: String, memo: String) -> Result<String> {
-        Ok(wallet().pay(token, amount, memo, host::user()).await?.transaction)
+        Ok(wallet()
+            .pay(token, amount, memo, host::user())
+            .await?
+            .transaction)
     }
     async fn shop_give_up(&self, token: u32) -> Result<()> {
         wallet().give_up(token).await
@@ -227,25 +238,76 @@ impl ApiHandler for Echo {
         // The read grant is asked for first (the user decides in the
         // wallet's own view); the read itself asks nobody.
         if wallet().request_read().await? != tokens_client_api::read::GRANTED {
-            return Err(pcp::Error::of(pcp::kind::DECLINED, "you did not let shop see your balances"));
+            return Err(pcp::Error::of(
+                pcp::kind::DECLINED,
+                "you did not let shop see your balances",
+            ));
         }
         let page = wallet().balances_of_user(pcp::Page::first(20)).await?;
-        Ok(page.nodes().map(|b| format!("{} {}", b.balance, if b.symbol.is_empty() { format!("#{}", b.token_id) } else { b.symbol.to_uppercase() })).collect())
+        Ok(page
+            .nodes()
+            .map(|b| {
+                format!(
+                    "{} {}",
+                    b.balance,
+                    if b.symbol.is_empty() {
+                        format!("#{}", b.token_id)
+                    } else {
+                        b.symbol.to_uppercase()
+                    }
+                )
+            })
+            .collect())
     }
-    async fn shop_buy(&self, token: u32, amount: String, to: String, memo: String, method: String, data: Vec<u8>, standing: bool, back: String) -> Result<String> {
+    async fn shop_buy(
+        &self,
+        token: u32,
+        amount: String,
+        to: String,
+        memo: String,
+        method: String,
+        data: Vec<u8>,
+        standing: bool,
+        back: String,
+    ) -> Result<String> {
         use tokens_client_api::{Address, Limits};
         let to = match to.split('.').collect::<Vec<_>>().as_slice() {
             [account] => Address::own(*account),
-            [trustee, beneficiary, kind] => Address::held(*trustee, *beneficiary, kind.parse().map_err(|_| pcp::Error::new("a type is a number"))?),
-            _ => return Err(pcp::Error::new("to: an account, or trustee.beneficiary.type")),
+            [trustee, beneficiary, kind] => Address::held(
+                *trustee,
+                *beneficiary,
+                kind.parse()
+                    .map_err(|_| pcp::Error::new("a type is a number"))?,
+            ),
+            _ => {
+                return Err(pcp::Error::new(
+                    "to: an account, or trustee.beneficiary.type",
+                ))
+            }
         };
-        let standing = standing.then(|| Limits { each: "2".to_string(), total: "5".to_string(), days: 30 });
+        let standing = standing.then(|| Limits {
+            each: "2".to_string(),
+            total: "5".to_string(),
+            days: 30,
+        });
         let tx = host::open_transaction().await?;
         // The wallet's answer: it added its action (true), the user said no
         // (false), or the user has to decide first (`needs-user`: where a
         // view can be shown the client holds this call meanwhile and the
         // answer that comes is the one after the decision).
-        match wallet().request_payment(tx.handle(), token, amount, Address::default(), to, memo, standing, back).await {
+        match wallet()
+            .request_payment(
+                tx.handle(),
+                token,
+                amount,
+                Address::default(),
+                to,
+                memo,
+                standing,
+                back,
+            )
+            .await
+        {
             Ok(true) => {}
             Ok(false) => {
                 tx.drop().await?;
@@ -274,7 +336,14 @@ impl ApiHandler for Echo {
     async fn vouch_through(&self, to: String, app: String) -> Result<(bool, String)> {
         api::Proxy(Remote::to(&to)).vouch_as(app).await
     }
-    async fn prove(&self, method: String, arguments: Vec<String>, verify: String, claim: String, proof: String) -> Result<String> {
+    async fn prove(
+        &self,
+        method: String,
+        arguments: Vec<String>,
+        verify: String,
+        claim: String,
+        proof: String,
+    ) -> Result<String> {
         let data = match arguments.as_slice() {
             [] => psio::to_pssz(&()),
             [a] => psio::to_pssz(&(a.clone(),)),
@@ -296,7 +365,13 @@ impl ApiHandler for Echo {
         }
         Ok(tx.submit().await?.id)
     }
-    async fn attach(&self, handle: u64, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
+    async fn attach(
+        &self,
+        handle: u64,
+        verify: String,
+        claim: String,
+        proof: String,
+    ) -> Result<(bool, String)> {
         let digit = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
         let claim = claim
             .as_bytes()
@@ -304,24 +379,41 @@ impl ApiHandler for Echo {
             .map(|pair| Some(digit(pair[0])? << 4 | digit(*pair.get(1)?)?))
             .collect::<Option<Vec<u8>>>()
             .ok_or_else(|| pcp::Error::new("the claim is hex"))?;
-        match host::join_transaction(handle).evidence(verify, claim, proof.into_bytes()).await {
+        match host::join_transaction(handle)
+            .evidence(verify, claim, proof.into_bytes())
+            .await
+        {
             Ok(()) => Ok((true, String::new())),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }
-    async fn prove_with(&self, with: String, method: String, their_method: String, verify: String, claim: String, proof: String) -> Result<(bool, String)> {
+    async fn prove_with(
+        &self,
+        with: String,
+        method: String,
+        their_method: String,
+        verify: String,
+        claim: String,
+        proof: String,
+    ) -> Result<(bool, String)> {
         let tx = host::open_transaction().await?;
         tx.add(method, psio::to_pssz(&())).await?;
         let attached = match with.is_empty() {
             true => self.attach(tx.handle(), verify, claim, proof).await?,
-            false => api::Proxy(Remote::to(&with)).attach(tx.handle(), verify, claim, proof).await?,
+            false => {
+                api::Proxy(Remote::to(&with))
+                    .attach(tx.handle(), verify, claim, proof)
+                    .await?
+            }
         };
         if !attached.0 {
             tx.drop().await?;
             return Ok((false, format!("not attached: {}", attached.1)));
         }
         if !their_method.is_empty() {
-            api::Proxy(Remote::to(&with)).join(tx.handle(), their_method).await?;
+            api::Proxy(Remote::to(&with))
+                .join(tx.handle(), their_method)
+                .await?;
         }
         match tx.submit().await {
             Ok(applied) => Ok((true, applied.id)),
@@ -329,24 +421,36 @@ impl ApiHandler for Echo {
         }
     }
     async fn ask_newer_host(&self) -> Result<(bool, String)> {
-        match Remote::to("host").call_raw("a_service_of_a_newer_host", Vec::new()).await {
+        match Remote::to("host")
+            .call_raw("a_service_of_a_newer_host", Vec::new())
+            .await
+        {
             Ok(_) => Ok((false, "the host answered".to_string())),
             Err(error) => Ok((error.is_unknown_method(), error.message().to_string())),
         }
     }
     async fn peek(&self, to: String, method: String) -> Result<(bool, String)> {
-        match Remote::to(&to).call_raw(&method, psio::to_pssz(&(pcp::Page::first(10),))).await {
+        match Remote::to(&to)
+            .call_raw(&method, psio::to_pssz(&(pcp::Page::first(10),)))
+            .await
+        {
             Ok(bytes) => Ok((true, format!("answered {} bytes", bytes.len()))),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }
     async fn contact_from(&self, to: String, text: String) -> Result<(bool, String)> {
         let asked = match text.is_empty() {
-            true => Remote::to(&to).call_raw("pick", psio::to_pssz(&())).await.and_then(|bytes| Ok(psio::from_pssz::<String>(&bytes)?)),
+            true => Remote::to(&to)
+                .call_raw("pick", psio::to_pssz(&()))
+                .await
+                .and_then(|bytes| Ok(psio::from_pssz::<String>(&bytes)?)),
             false => Remote::to(&to)
                 .call_raw("resolve", psio::to_pssz(&(text,)))
                 .await
-                .and_then(|bytes| Ok(psio::from_pssz::<Option<String>>(&bytes)?.unwrap_or_else(|| "(nobody)".to_string()))),
+                .and_then(|bytes| {
+                    Ok(psio::from_pssz::<Option<String>>(&bytes)?
+                        .unwrap_or_else(|| "(nobody)".to_string()))
+                }),
         };
         match asked {
             Ok(account) => Ok((true, account)),
@@ -354,7 +458,10 @@ impl ApiHandler for Echo {
         }
     }
     async fn peek_assign(&self, to: String, token: u32, name: String) -> Result<(bool, String)> {
-        match Remote::to(&to).call_raw("assign", psio::to_pssz(&(0u64, token, name))).await {
+        match Remote::to(&to)
+            .call_raw("assign", psio::to_pssz(&(0u64, token, name)))
+            .await
+        {
             Ok(_) => Ok((true, "it went on".to_string())),
             Err(error) => Ok((false, error.message().to_string())),
         }
@@ -363,17 +470,54 @@ impl ApiHandler for Echo {
         events::api::Proxy(Notify::views()).echoed(text, times);
         Ok(())
     }
-    async fn outside(&self, host: String, method: String, path: String, content_type: String, body: String) -> Result<(bool, String)> {
-        match host::outside(host, host::OutsideRequest { method, path, content_type, body: body.into_bytes() }).await {
-            Ok(answer) => Ok((true, format!("{} {} {}", answer.status, answer.content_type, String::from_utf8_lossy(&answer.body)))),
+    async fn outside(
+        &self,
+        host: String,
+        method: String,
+        path: String,
+        content_type: String,
+        body: String,
+    ) -> Result<(bool, String)> {
+        match host::outside(
+            host,
+            host::OutsideRequest {
+                method,
+                path,
+                content_type,
+                body: body.into_bytes(),
+            },
+        )
+        .await
+        {
+            Ok(answer) => Ok((
+                true,
+                format!(
+                    "{} {} {}",
+                    answer.status,
+                    answer.content_type,
+                    String::from_utf8_lossy(&answer.body)
+                ),
+            )),
             Err(error) => Ok((false, error.message().to_string())),
         }
     }
-    async fn outside_through(&self, to: String, host: String, path: String) -> Result<(bool, String)> {
-        api::Proxy(Remote::to(&to)).outside(host, "GET".to_string(), path, String::new(), String::new()).await
+    async fn outside_through(
+        &self,
+        to: String,
+        host: String,
+        path: String,
+    ) -> Result<(bool, String)> {
+        api::Proxy(Remote::to(&to))
+            .outside(host, "GET".to_string(), path, String::new(), String::new())
+            .await
     }
     async fn ask(&self, title: String, choices: Vec<String>) -> Result<String> {
-        let index = host::ask(host::Question { title, text: String::new(), choices: choices.clone() }).await?;
+        let index = host::ask(host::Question {
+            title,
+            text: String::new(),
+            choices: choices.clone(),
+        })
+        .await?;
         Ok(choices.get(index as usize).cloned().unwrap_or_default())
     }
 }

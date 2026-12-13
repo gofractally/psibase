@@ -36,12 +36,16 @@ pub fn ticket(text: &str) -> Result<String, ErrorType> {
 
 pub fn account(name: &str) -> Result<AccountNumber, ErrorType> {
     let name = name.trim();
-    AccountNumber::from_exact(name).ok().filter(|a| a.value != 0).ok_or_else(|| ErrorType::InvalidAccount(name.to_string()))
+    AccountNumber::from_exact(name)
+        .ok()
+        .filter(|a| a.value != 0)
+        .ok_or_else(|| ErrorType::InvalidAccount(name.to_string()))
 }
 
 /// An amount a person typed, in the token's smallest unit. May be zero.
 pub fn amount(text: &str, precision: u8) -> Result<u64, ErrorType> {
-    tokens_core::decimal::parse(text, precision).ok_or_else(|| ErrorType::InvalidAmount(text.trim().to_string()))
+    tokens_core::decimal::parse(text, precision)
+        .ok_or_else(|| ErrorType::InvalidAmount(text.trim().to_string()))
 }
 
 /// The same, and not zero.
@@ -91,12 +95,23 @@ pub fn funding_tag(text: &str) -> Result<String, ErrorType> {
 
 /// Whether a row the user holds for somebody is one it set aside for the
 /// escrow: `{user, escrow, FUNDING, a tag}`.
-pub fn is_set_aside(me: &str, escrow: &str, trustee: &str, beneficiary: &str, kind: u8, tag: &str) -> bool {
+pub fn is_set_aside(
+    me: &str,
+    escrow: &str,
+    trustee: &str,
+    beneficiary: &str,
+    kind: u8,
+    tag: &str,
+) -> bool {
     trustee == me && beneficiary == escrow && kind == escrow_core::KIND_FUNDING && !tag.is_empty()
 }
 
 /// The three accounts of a deal: all different.
-pub fn parties(buyer: AccountNumber, seller: AccountNumber, agent: AccountNumber) -> Result<(), ErrorType> {
+pub fn parties(
+    buyer: AccountNumber,
+    seller: AccountNumber,
+    agent: AccountNumber,
+) -> Result<(), ErrorType> {
     if buyer == seller || buyer == agent || seller == agent {
         return Err(ErrorType::SameParty);
     }
@@ -120,7 +135,8 @@ struct Reply<T> {
 }
 
 fn data<T: for<'a> Deserialize<'a>>(json: &str) -> Result<T, ErrorType> {
-    let reply: Reply<T> = serde_json::from_str(json).map_err(|e| ErrorType::Query(e.to_string()))?;
+    let reply: Reply<T> =
+        serde_json::from_str(json).map_err(|e| ErrorType::Query(e.to_string()))?;
     if let Some(errors) = reply.errors {
         return Err(ErrorType::Query(errors.to_string()));
     }
@@ -138,7 +154,10 @@ struct TokenData {
 }
 
 pub fn precision_from_json(id: u32, json: &str) -> Result<u8, ErrorType> {
-    data::<TokenData>(json)?.token.map(|t| t.precision).ok_or(ErrorType::TokenNotFound(id))
+    data::<TokenData>(json)?
+        .token
+        .map(|t| t.precision)
+        .ok_or(ErrorType::TokenNotFound(id))
 }
 
 /// A ticket as the plugin reads it (as the signed-in user).
@@ -157,7 +176,10 @@ pub struct Ticket {
 
 impl Ticket {
     pub fn precision(&self) -> Result<u8, ErrorType> {
-        self.token.as_ref().map(|t| t.precision).ok_or(ErrorType::TokenNotFound(self.token_id))
+        self.token
+            .as_ref()
+            .map(|t| t.precision)
+            .ok_or(ErrorType::TokenNotFound(self.token_id))
     }
 }
 
@@ -184,7 +206,9 @@ pub struct Collecting {
 }
 
 fn units(text: &Option<String>) -> Result<u64, ErrorType> {
-    text.as_deref().and_then(|t| t.parse().ok()).ok_or(ErrorType::NoTicket)
+    text.as_deref()
+        .and_then(|t| t.parse().ok())
+        .ok_or(ErrorType::NoTicket)
 }
 
 pub fn collecting(me: &str, ticket: &Ticket) -> Result<Collecting, ErrorType> {
@@ -221,13 +245,27 @@ mod tests {
         let funding = escrow_core::funding(1, 2, 0xdeadbeef);
         assert_eq!(format!("{:032x}", funding.tag), seed_tag(0xdeadbeef));
         // The ticket's id the escrow makes ends in the seed.
-        let id = escrow::id_text(escrow_core::ticket_id(1_700_000_000, psibase::account!("alice").value, 0xdeadbeef));
+        let id = escrow::id_text(escrow_core::ticket_id(
+            1_700_000_000,
+            psibase::account!("alice").value,
+            0xdeadbeef,
+        ));
         assert!(id.ends_with(&seed_text(0xdeadbeef)), "{id}");
         assert_eq!(seed_text(1), "00000001");
         // A page's id, in the one form.
         assert_eq!(ticket(&format!(" {} ", id.to_uppercase())), Ok(id));
-        for bad in ["", "xyz", &"0".repeat(32), &"g".repeat(32), &"1".repeat(31), &"1".repeat(33)] {
-            assert!(matches!(ticket(bad), Err(ErrorType::InvalidTicket(_))), "{bad}");
+        for bad in [
+            "",
+            "xyz",
+            &"0".repeat(32),
+            &"g".repeat(32),
+            &"1".repeat(31),
+            &"1".repeat(33),
+        ] {
+            assert!(
+                matches!(ticket(bad), Err(ErrorType::InvalidTicket(_))),
+                "{bad}"
+            );
         }
     }
 
@@ -235,10 +273,22 @@ mod tests {
     fn a_row_set_aside_for_the_escrow_is_the_users_own_under_a_tag() {
         let tag = seed_tag(7);
         assert!(is_set_aside("alice", "escrow", "alice", "escrow", 16, &tag));
-        assert!(!is_set_aside("alice", "escrow", "alice", "escrow", 17, &tag), "another kind");
-        assert!(!is_set_aside("alice", "escrow", "alice", "exchange", 16, &tag), "for another app");
-        assert!(!is_set_aside("alice", "escrow", "escrow", "alice", 16, &tag), "a row the escrow holds for the user");
-        assert!(!is_set_aside("alice", "escrow", "alice", "escrow", 16, ""), "no tag");
+        assert!(
+            !is_set_aside("alice", "escrow", "alice", "escrow", 17, &tag),
+            "another kind"
+        );
+        assert!(
+            !is_set_aside("alice", "escrow", "alice", "exchange", 16, &tag),
+            "for another app"
+        );
+        assert!(
+            !is_set_aside("alice", "escrow", "escrow", "alice", 16, &tag),
+            "a row the escrow holds for the user"
+        );
+        assert!(
+            !is_set_aside("alice", "escrow", "alice", "escrow", 16, ""),
+            "no tag"
+        );
         assert_eq!(funding_tag(&tag), Ok(tag));
         assert!(funding_tag("7").is_err());
     }
@@ -250,10 +300,25 @@ mod tests {
         assert_eq!(amount("0.01", 2), Ok(1));
         assert_eq!(amount("7", 0), Ok(7));
         assert_eq!(amount("0", 2), Ok(0));
-        for bad in ["12.345", "-1", "1e3", "1,000", "", "abc", "1.2.3", "99999999999999999999999"] {
-            assert!(matches!(amount(bad, 2), Err(ErrorType::InvalidAmount(_))), "{bad}");
+        for bad in [
+            "12.345",
+            "-1",
+            "1e3",
+            "1,000",
+            "",
+            "abc",
+            "1.2.3",
+            "99999999999999999999999",
+        ] {
+            assert!(
+                matches!(amount(bad, 2), Err(ErrorType::InvalidAmount(_))),
+                "{bad}"
+            );
         }
-        assert_eq!(amount("0.5", 0), Err(ErrorType::InvalidAmount("0.5".into())));
+        assert_eq!(
+            amount("0.5", 0),
+            Err(ErrorType::InvalidAmount("0.5".into()))
+        );
         assert_eq!(nonzero("0.00", 2), Err(ErrorType::AmountIsZero));
         assert_eq!(nonzero("0.01", 2), Ok(1));
         // A release or a refund: nothing typed is all; a typed zero is not.
@@ -267,17 +332,31 @@ mod tests {
     fn what_a_person_typed_is_bounded_before_it_is_sent() {
         assert!(memo(&"m".repeat(80)).is_ok());
         assert_eq!(memo(&"m".repeat(81)).unwrap_err(), ErrorType::MemoTooLong);
-        assert_eq!(memo(&"é".repeat(41)).unwrap_err(), ErrorType::MemoTooLong, "bytes, not letters");
+        assert_eq!(
+            memo(&"é".repeat(41)).unwrap_err(),
+            ErrorType::MemoTooLong,
+            "bytes, not letters"
+        );
         assert!(description(&"d".repeat(80)).is_ok());
-        assert_eq!(description(&"d".repeat(81)), Err(ErrorType::DescriptionTooLong));
+        assert_eq!(
+            description(&"d".repeat(81)),
+            Err(ErrorType::DescriptionTooLong)
+        );
         assert_eq!(term(0), Ok(0));
         assert_eq!(term(365 * 24 * 3600), Ok(365 * 24 * 3600));
         assert_eq!(term(365 * 24 * 3600 + 1), Err(ErrorType::TermTooLong));
         assert_eq!(account(" alice "), Ok(psibase::account!("alice")));
         for bad in ["", "Alice", "a b", "@alice"] {
-            assert!(matches!(account(bad), Err(ErrorType::InvalidAccount(_))), "{bad}");
+            assert!(
+                matches!(account(bad), Err(ErrorType::InvalidAccount(_))),
+                "{bad}"
+            );
         }
-        let (a, b, c) = (psibase::account!("alice"), psibase::account!("bob"), psibase::account!("carol"));
+        let (a, b, c) = (
+            psibase::account!("alice"),
+            psibase::account!("bob"),
+            psibase::account!("carol"),
+        );
         assert_eq!(parties(a, b, c), Ok(()));
         for same in [(a, a, c), (a, b, a), (a, b, b)] {
             assert_eq!(parties(same.0, same.1, same.2), Err(ErrorType::SameParty));
@@ -293,30 +372,83 @@ mod tests {
     #[test]
     fn collecting_takes_all_that_waits_and_the_seller_finishes_an_emptied_ticket() {
         let t = ticket_from_json(&reply(true, "0", "1000", "250")).unwrap();
-        assert_eq!(collecting("bob", &t), Ok(Collecting { token: 7, amount: "10.00".into(), finish: true }));
-        assert_eq!(collecting("alice", &t), Ok(Collecting { token: 7, amount: "2.50".into(), finish: false }), "the buyer never finishes");
+        assert_eq!(
+            collecting("bob", &t),
+            Ok(Collecting {
+                token: 7,
+                amount: "10.00".into(),
+                finish: true
+            })
+        );
+        assert_eq!(
+            collecting("alice", &t),
+            Ok(Collecting {
+                token: 7,
+                amount: "2.50".into(),
+                finish: false
+            }),
+            "the buyer never finishes"
+        );
         assert_eq!(collecting("carol", &t), Err(ErrorType::NothingToCollect));
         // Something is still held: the ticket goes on.
         let t = ticket_from_json(&reply(true, "700", "300", "0")).unwrap();
-        assert_eq!(collecting("bob", &t), Ok(Collecting { token: 7, amount: "3.00".into(), finish: false }));
+        assert_eq!(
+            collecting("bob", &t),
+            Ok(Collecting {
+                token: 7,
+                amount: "3.00".into(),
+                finish: false
+            })
+        );
         assert_eq!(collecting("alice", &t), Err(ErrorType::NothingToCollect));
         // The ticket is over already (a refund closed it): nothing to finish.
         let t = ticket_from_json(&reply(false, "0", "0", "1000")).unwrap();
-        assert_eq!(collecting("alice", &t), Ok(Collecting { token: 7, amount: "10.00".into(), finish: false }));
+        assert_eq!(
+            collecting("alice", &t),
+            Ok(Collecting {
+                token: 7,
+                amount: "10.00".into(),
+                finish: false
+            })
+        );
         let t = ticket_from_json(&reply(false, "0", "5", "0")).unwrap();
-        assert_eq!(collecting("bob", &t), Ok(Collecting { token: 7, amount: "0.05".into(), finish: false }));
+        assert_eq!(
+            collecting("bob", &t),
+            Ok(Collecting {
+                token: 7,
+                amount: "0.05".into(),
+                finish: false
+            })
+        );
     }
 
     #[test]
     fn a_reply_that_is_a_refusal_or_no_ticket_says_so() {
-        assert_eq!(ticket_from_json(r#"{"data":{"ticket":null}}"#), Err(ErrorType::NoTicket));
-        assert!(matches!(ticket_from_json(r#"{"data":null,"errors":[{"message":"permission denied"}]}"#), Err(ErrorType::Query(m)) if m.contains("permission denied")));
-        assert!(matches!(ticket_from_json("not json"), Err(ErrorType::Query(_))));
+        assert_eq!(
+            ticket_from_json(r#"{"data":{"ticket":null}}"#),
+            Err(ErrorType::NoTicket)
+        );
+        assert!(
+            matches!(ticket_from_json(r#"{"data":null,"errors":[{"message":"permission denied"}]}"#), Err(ErrorType::Query(m)) if m.contains("permission denied"))
+        );
+        assert!(matches!(
+            ticket_from_json("not json"),
+            Err(ErrorType::Query(_))
+        ));
         // The agent before a dispute is told no amounts: nothing to collect from.
         let brief = r#"{"data":{"ticket":{"open":true,"tokenId":7,"buyer":"alice","seller":"bob","held":null,"releasedToSeller":null,"releasedToBuyer":null,"token":{"precision":2}}}}"#;
-        assert_eq!(collecting("bob", &ticket_from_json(brief).unwrap()), Err(ErrorType::NoTicket));
-        assert_eq!(precision_from_json(7, r#"{"data":{"token":{"precision":4}}}"#), Ok(4));
-        assert_eq!(precision_from_json(7, r#"{"data":{"token":null}}"#), Err(ErrorType::TokenNotFound(7)));
+        assert_eq!(
+            collecting("bob", &ticket_from_json(brief).unwrap()),
+            Err(ErrorType::NoTicket)
+        );
+        assert_eq!(
+            precision_from_json(7, r#"{"data":{"token":{"precision":4}}}"#),
+            Ok(4)
+        );
+        assert_eq!(
+            precision_from_json(7, r#"{"data":{"token":null}}"#),
+            Err(ErrorType::TokenNotFound(7))
+        );
         assert!(ticket_query("ab").contains("ticket(id: \"ab\")"));
         assert!(token_query(7).contains("token(id: 7)"));
     }

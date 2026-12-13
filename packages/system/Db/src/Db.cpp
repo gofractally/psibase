@@ -1,6 +1,7 @@
 #include <services/system/Db.hpp>
 
 #include <psibase/dispatch.hpp>
+#include <psibase/indexRequests.hpp>
 
 #include <array>
 #include <limits>
@@ -151,6 +152,27 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
          dbError(sender, db, "open");
       }
    }
+   else if (eventsThread(db))
+   {
+      // AN INDEX THREAD'S DATABASE, FROM OUTSIDE THE THREAD
+      // (gofractally/psibase#2405): what an app's index service keeps for
+      // its queries. Read only, and by the read rule of `service`: a
+      // caller reads the rows under its own account and under the other
+      // sub-accounts of the same primary account (an app's query service,
+      // `app+1`, reads what its index service, `app+2`, wrote), and
+      // nothing of another app. The node gives the database as the block
+      // before left it and lets only the index thread itself write.
+      if (isWrite(mode))
+      {
+         dbError(sender, db, "write");
+      }
+      auto expected = psio::encode(psio::key{}, sender);
+      expected.pop_back();
+      if (!std::ranges::starts_with(prefix, expected))
+      {
+         prefixError(sender, prefix, "read from");
+      }
+   }
    else
    {
       dbError(sender, db, "open");
@@ -163,10 +185,10 @@ UniqueKvHandle Db::open(DbId db, psio::pssz_view<std::vector<char>> prefixView, 
 //
 // A row of the block log is megabytes for a large block, and this service
 // has the allocator that never gives memory back. So a row is never taken
-// into memory: the node is asked for it (kvGet answers with its size and
-// keeps it), and then only the bytes wanted are copied out of it
-// (getResult with an offset): the few that say where the header is, and the
-// header.
+// into memory: only the bytes wanted are copied out of it (kvGet with an
+// offset, into a buffer of that size; it answers with the row's size): the
+// few that say where the header is, and the header. Each is a lookup of its
+// own: the node keeps nothing of a row between calls.
 namespace
 {
    constexpr std::uint32_t missing = 0xffff'ffffu;
@@ -190,36 +212,52 @@ namespace
    {
       UniqueKvHandle handle{psibase::kvOpen(DbId::blockLog, {}, KvMode::read)};
 
-      // Asks the node for the row of `blockNum`: its size, or `missing`.
-      // The row stays with the node.
-      std::uint32_t seek(BlockNum blockNum) const
+      // Copies the bytes of the row of `blockNum` from `offset` into `dest`,
+      // as many as the row has there and `dest` holds. The size of the row,
+      // or `missing`.
+      std::uint32_t copy(BlockNum blockNum, std::span<char> dest, std::uint32_t offset) const
       {
-         auto key = blockKey(blockNum);
-         return raw::kvGet(handle, key.data(), key.size());
+         auto key  = blockKey(blockNum);
+         auto size = raw::kvGet(handle, key.data(), key.size(), dest.data(), dest.size(), offset);
+         return size < 0 ? missing : static_cast<std::uint32_t>(size);
       }
 
-      // Where the header is in the row last asked for
-      RowSlice headerSlice(std::uint32_t rowSize) const
+      struct Found
+      {
+         std::uint32_t size;    // of the row
+         RowSlice      header;  // where the header is in it
+      };
+
+      // The size of the row of `blockNum` and where its header is
+      std::optional<Found> find(BlockNum blockNum) const
       {
          std::array<char, blockLogHeaderPrefix> prefix;
+         auto                                   rowSize = copy(blockNum, prefix, 0);
+         if (rowSize == missing)
+            return std::nullopt;
          auto have  = std::min<std::uint32_t>(rowSize, prefix.size());
-         raw::getResult(prefix.data(), have, 0);
          auto slice = blockLogHeaderSlice(std::span<const char>{prefix.data(), have}, rowSize);
-         check(slice.has_value(), "block log row is not a block");
-         return *slice;
+         check(slice.has_value() && slice->size > 0, "block log row is not a block");
+         return Found{rowSize, *slice};
+      }
+
+      // The header of `blockNum`, which `found` is the place of
+      std::vector<char> header(BlockNum blockNum, const Found& found) const
+      {
+         std::vector<char> result(found.header.size);
+         copy(blockNum, result, found.header.offset);
+         return result;
       }
 
       // The header of `blockNum` and the size of its row, without its id
       std::optional<BlockHeaderRead> read(BlockNum blockNum) const
       {
-         auto size = seek(blockNum);
-         if (size == missing)
+         auto found = find(blockNum);
+         if (!found)
             return std::nullopt;
-         auto            slice = headerSlice(size);
          BlockHeaderRead result;
-         result.size = size;
-         result.header.resize(slice.size);
-         raw::getResult(result.header.data(), slice.size, slice.offset);
+         result.size   = found->size;
+         result.header = header(blockNum, *found);
          return result;
       }
 
@@ -229,13 +267,11 @@ namespace
       // row has it.
       Checksum256 idOf(BlockNum blockNum, const BlockHeaderRead& block) const
       {
-         auto size = seek(blockNum + 1);
-         if (size != missing)
+         if (auto next = find(blockNum + 1))
          {
-            auto                                      slice = headerSlice(size);
             std::array<char, packedHeaderPreviousEnd> start;
-            check(slice.size >= start.size(), "block log row is not a block");
-            raw::getResult(start.data(), start.size(), slice.offset);
+            check(next->header.size >= start.size(), "block log row is not a block");
+            copy(blockNum + 1, start, next->header.offset);
             return packedHeaderPrevious(start);
          }
          auto status = Native::tablesDirect(KvMode::read).open<StatusTable>().get({});
@@ -263,17 +299,15 @@ std::vector<BlockHeaderRead> Db::blockHeaders(BlockNum first, std::uint32_t coun
    std::uint64_t bytes = 0;
    for (BlockNum blockNum = first; result.size() < count; ++blockNum)
    {
-      auto size = log.seek(blockNum);
-      if (size == missing)
+      auto found = log.find(blockNum);
+      if (!found)
          break;
-      auto slice = log.headerSlice(size);
-      if (!result.empty() && bytes + slice.size > maxBlockHeaderBytes)
+      if (!result.empty() && bytes + found->header.size > maxBlockHeaderBytes)
          break;
       BlockHeaderRead read;
-      read.size = size;
-      read.header.resize(slice.size);
-      raw::getResult(read.header.data(), slice.size, slice.offset);
-      bytes += slice.size;
+      read.size   = found->size;
+      read.header = log.header(blockNum, *found);
+      bytes += found->header.size;
       // Each block names the one before it
       if (!result.empty())
          result.back().id = packedHeaderPrevious(read.header);

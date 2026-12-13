@@ -6,13 +6,20 @@
 //! an ordinary transaction emits one UI event to its payer and nothing
 //! else). The timing runs only when `VSERVER_MEASURE` is set: it is long.
 //!
-//! With the temporary instrumentation of `kvtrace` (not in the tree) the
-//! rows the service read and wrote in each of its calls are printed too.
+//! The calls are read from the trace. (The rows the service read and wrote
+//! in each call were once printed here from console lines of a temporary
+//! instrumentation; a service's console output is compiled to nothing in
+//! release, the instrumentation is not in the tree, and the count it gave
+//! was always 0 without it. It is gone, not replaced: nothing here says
+//! how many rows billing reads or writes.)
 
 use super::helpers::{buy_fuel, enable_billing, initial_setup, send};
 use crate::Wrapper;
 use psibase::services::token_types::TID;
-use psibase::{account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, InnerTraceEnum, TransactionTrace};
+use psibase::{
+    account, tester::PRODUCER_ACCOUNT, AccountNumber, ActionTrace, Chain, InnerTraceEnum,
+    TransactionTrace,
+};
 
 fn name(i: usize) -> AccountNumber {
     let letters = |mut n: usize| {
@@ -26,41 +33,17 @@ fn name(i: usize) -> AccountNumber {
     format!("rcp{}", letters(i)).parse().unwrap()
 }
 
-/// The rows this service read and wrote, by its call, as the temporary
-/// instrumentation wrote them to the console. Nothing without it.
-fn rows(trace: &TransactionTrace) -> Vec<(String, Vec<String>)> {
-    fn walk(atrace: &ActionTrace, out: &mut Vec<(String, Vec<String>)>) {
-        let own = atrace.action.service == Wrapper::SERVICE;
-        let mut lines = Vec::new();
-        for inner in &atrace.inner_traces {
-            match &inner.inner {
-                InnerTraceEnum::ConsoleTrace(console) if own => {
-                    lines.extend(console.console.to_string().lines().filter(|l| l.starts_with("KV ")).map(str::to_string))
-                }
-                _ => {}
-            }
-        }
-        if own {
-            out.push((atrace.action.method.to_string(), lines));
-        }
-        for inner in &atrace.inner_traces {
-            if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
-                walk(child, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for atrace in &trace.action_traces {
-        walk(atrace, &mut out);
-    }
-    out
-}
-
 /// Every call any service made of another, in order: `sender => service::method`.
 fn calls(trace: &TransactionTrace) -> Vec<String> {
     fn walk(atrace: &ActionTrace, depth: usize, out: &mut Vec<String>) {
         let a = &atrace.action;
-        out.push(format!("{}{} => {}::{}", "  ".repeat(depth), a.sender, a.service, a.method));
+        out.push(format!(
+            "{}{} => {}::{}",
+            "  ".repeat(depth),
+            a.sender,
+            a.service,
+            a.method
+        ));
         for inner in &atrace.inner_traces {
             if let InnerTraceEnum::ActionTrace(child) = &inner.inner {
                 walk(child, depth + 1, out);
@@ -82,17 +65,26 @@ fn calls(trace: &TransactionTrace) -> Vec<String> {
 fn of_the_block(event: &psibase::EmittedEvent) -> bool {
     let bytes = &event.event;
     let body = 2 + u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
-    let bit = u64::from_le_bytes(bytes[body + 10..body + 18].try_into().unwrap()) & ((1u64 << 56) - 1);
+    let bit =
+        u64::from_le_bytes(bytes[body + 10..body + 18].try_into().unwrap()) & ((1u64 << 56) - 1);
     let method = u64::from_le_bytes(bytes[body + 20..body + 28].try_into().unwrap());
-    !(event.kind == 0 && bit == 1) && !(event.kind != 0 && method == psibase::MethodNumber::from("billed").value)
+    !(event.kind == 0 && bit == 1)
+        && !(event.kind != 0 && method == psibase::MethodNumber::from("billed").value)
 }
 
 /// (events of this service in a transaction, their bytes, events of any
 /// service, their bytes, the kind and size of each of this service's).
 fn events(chain: &Chain) -> (usize, usize, usize, usize, Vec<(u32, usize)>) {
     chain.finish_block();
-    let all: Vec<_> = chain.take_events().into_iter().filter(|e| !(e.service == Wrapper::SERVICE && of_the_block(e))).collect();
-    let own: Vec<_> = all.iter().filter(|e| e.service == Wrapper::SERVICE).collect();
+    let all: Vec<_> = chain
+        .take_events()
+        .into_iter()
+        .filter(|e| !(e.service == Wrapper::SERVICE && of_the_block(e)))
+        .collect();
+    let own: Vec<_> = all
+        .iter()
+        .filter(|e| e.service == Wrapper::SERVICE)
+        .collect();
     (
         own.len(),
         own.iter().map(|e| e.event.len()).sum(),
@@ -109,19 +101,24 @@ fn describe(label: &str, chain: &Chain, trace: &TransactionTrace) -> (usize, usi
     if let Some(settled) = trace.storage_settled() {
         println!("MEASURE {label}: stored {settled:?}");
     }
-    let by_call = rows(trace);
-    let (mut gets, mut puts) = (0, 0);
-    for (method, lines) in &by_call {
-        gets += lines.iter().filter(|l| l.starts_with("KV get") || l.starts_with("KV greater")).count();
-        puts += lines.iter().filter(|l| l.starts_with("KV put") || l.starts_with("KV remove")).count();
-        println!("MEASURE {label}: vserver::{method}: {}", if lines.is_empty() { "-".to_string() } else { lines.join("; ") });
-    }
-    println!("MEASURE {label}: the billing service read {gets} rows and wrote {puts} in {} calls", by_call.len());
-    for call in calls(trace) {
+    let calls = calls(trace);
+    let to_billing = format!(" => {}::", Wrapper::SERVICE);
+    println!(
+        "MEASURE {label}: the billing service was called {} times",
+        calls
+            .iter()
+            .filter(|call| call.contains(&to_billing))
+            .count()
+    );
+    for call in calls {
         println!("MEASURE {label}: call {call}");
     }
     // BILLING IS PASSIVE: one event, to the payer, stored nowhere.
-    assert_eq!(kinds.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(), vec![0], "{label}: one UI event and nothing else");
+    assert_eq!(
+        kinds.iter().map(|(kind, _)| *kind).collect::<Vec<_>>(),
+        vec![0],
+        "{label}: one UI event and nothing else"
+    );
     (own, own_bytes)
 }
 
@@ -144,8 +141,12 @@ fn setup(chain: &Chain) -> (TID, AccountNumber, AccountNumber) {
         }
     }
     enable_billing(chain, token).unwrap();
-    buy_fuel(chain, token, PRODUCER_ACCOUNT, alice, 20_000_0000).get().unwrap();
-    buy_fuel(chain, token, PRODUCER_ACCOUNT, bob, 20_000_0000).get().unwrap();
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, alice, 20_000_0000)
+        .get()
+        .unwrap();
+    buy_fuel(chain, token, PRODUCER_ACCOUNT, bob, 20_000_0000)
+        .get()
+        .unwrap();
     // Past the first settlements, which take escrows and make rows.
     send(chain, token, alice, bob, 1).get().unwrap();
     send(chain, token, alice, bob, 1).get().unwrap();
@@ -160,7 +161,11 @@ fn what_billing_adds_to_a_plain_transfer(chain: Chain) -> Result<(), psibase::Er
 
     chain.start_block();
     let in_place = send(&chain, token, alice, bob, 1);
-    describe("a transfer that changes rows in place", &chain, &in_place.trace);
+    describe(
+        "a transfer that changes rows in place",
+        &chain,
+        &in_place.trace,
+    );
 
     let fresh = name(0);
     chain.start_block();
@@ -168,7 +173,11 @@ fn what_billing_adds_to_a_plain_transfer(chain: Chain) -> Result<(), psibase::Er
     describe("a transfer that makes a new row", &chain, &creates.trace);
     chain.start_block();
     let again = send(&chain, token, alice, name(0), 1);
-    describe("a second transfer to the same new holder", &chain, &again.trace);
+    describe(
+        "a second transfer to the same new holder",
+        &chain,
+        &again.trace,
+    );
 
     if !timed() {
         return Ok(());

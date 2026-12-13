@@ -44,12 +44,18 @@ impl Admin for EvaluationsPlugin {
             num_options,
             use_hooks,
         });
-        add_action_to_transaction(<Actions::create as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::create as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn start(evaluation_id: u32) -> Result<(), Error> {
         let packed_args = psio::to_pssz(&Actions::start { evaluation_id });
-        add_action_to_transaction(<Actions::start as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::start as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn close(evaluation_owner: String, evaluation_id: u32) -> Result<(), Error> {
@@ -59,7 +65,10 @@ impl Admin for EvaluationsPlugin {
             evaluation_id,
             owner: evaluation_owner,
         });
-        add_action_to_transaction(<Actions::close as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::close as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn delete(evaluation_id: u32, force: bool) -> Result<(), Error> {
@@ -68,7 +77,10 @@ impl Admin for EvaluationsPlugin {
             force,
         });
 
-        add_action_to_transaction(<Actions::delete as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::delete as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn register_other(evaluation_id: u32, registrant: String) -> Result<(), Error> {
@@ -79,7 +91,10 @@ impl Admin for EvaluationsPlugin {
             evaluation_id,
             registrant,
         });
-        add_action_to_transaction(<Actions::register as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::register as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn unregister_other(evaluation_id: u32, registrant: String) -> Result<(), Error> {
@@ -90,7 +105,10 @@ impl Admin for EvaluationsPlugin {
             evaluation_id,
             registrant,
         });
-        add_action_to_transaction(<Actions::unregister as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::unregister as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 }
 
@@ -106,8 +124,11 @@ impl User for EvaluationsPlugin {
         let packed_args = psio::to_pssz(&Actions::set_key {
             key: public_key_vectored,
         });
-        add_action_to_transaction(<Actions::set_key as psio::interface::Method>::NAME, &packed_args)
-            .map_err(|e| ErrorType::TransactionFailed(e.to_string()))?;
+        add_action_to_transaction(
+            <Actions::set_key as psio::interface::Method>::NAME,
+            &packed_args,
+        )
+        .map_err(|e| ErrorType::TransactionFailed(e.to_string()))?;
         key.save()?;
 
         let registrant = current_user().expect("not authenticated");
@@ -117,7 +138,10 @@ impl User for EvaluationsPlugin {
             evaluation_id,
             registrant,
         });
-        add_action_to_transaction(<Actions::register as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::register as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn unregister(evaluation_owner: String, evaluation_id: u32) -> Result<(), Error> {
@@ -131,7 +155,10 @@ impl User for EvaluationsPlugin {
             evaluation_id,
             registrant,
         });
-        add_action_to_transaction(<Actions::unregister as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::unregister as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn propose(
@@ -168,7 +195,10 @@ impl User for EvaluationsPlugin {
             proposal: encrypted_proposal,
         });
 
-        add_action_to_transaction(<Actions::propose as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::propose as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn attest(
@@ -219,7 +249,10 @@ impl User for EvaluationsPlugin {
             evaluation_id,
             attestation: consensus,
         });
-        add_action_to_transaction(<Actions::attest as psio::interface::Method>::NAME, &packed_args)
+        add_action_to_transaction(
+            <Actions::attest as psio::interface::Method>::NAME,
+            &packed_args,
+        )
     }
 
     fn get_proposal(

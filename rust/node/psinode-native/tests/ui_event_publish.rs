@@ -86,9 +86,9 @@ fn emitting_transact() -> Vec<u8> {
   (import "env" "emitEvent" (func $emitEvent (param i32 i32 i32)))
   (memory (export "memory") 1)
   (data (i32.const 16) "{data}")
-  (func (export "start") (param i64))
-  (func (export "called") (param i64 i64))
-  (func (export "processTransaction")
+  (func (export "psibase_alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "called") (param i64 i64 i64 i32 i32))
+  (func (export "processTransaction") (param i32 i32)
     (call $emitEvent (i32.const 0) (i32.const 16) (i32.const {len}))))
 "#,
         len = event.len()
@@ -98,6 +98,7 @@ fn emitting_transact() -> Vec<u8> {
 
 fn genesis() -> SignedTransaction {
     let data = GenesisActionData {
+        debug: None,
         memo: String::new(),
         services: vec![GenesisService {
             service: psibase::TRANSACTION_SERVICE,
@@ -145,7 +146,10 @@ fn system(scratch: &Scratch) -> (Rc<SystemContext>, SharedDatabase) {
         OpenMode::CreateNew,
     )
     .unwrap();
-    let system_context = Rc::new(SystemContext::new(shared.clone(), WasmCache::new(16, None).unwrap()));
+    let system_context = Rc::new(SystemContext::new(
+        shared.clone(),
+        WasmCache::new(16, None).unwrap(),
+    ));
     (system_context, shared)
 }
 
@@ -189,13 +193,15 @@ fn sent(hub: &UiEventHub, sink: &Capture) -> Vec<String> {
     hub.drain();
     std::mem::take(&mut *sink.messages.lock().unwrap())
         .iter()
-        .map(|m| match psio::from_pssz::<EventSocketMessage>(m).unwrap() {
-            EventSocketMessage::EventsOfBlock(e) => format!("{}:{}", e.block, e.events.len()),
-            EventSocketMessage::EventsReset(r) => format!("reset {}", r.block),
-            EventSocketMessage::EventsSubscribed(s) => format!("subscribed {}", s.block),
-            EventSocketMessage::EventsGap(g) => format!("gap {}", g.oldest),
-            EventSocketMessage::QueryResult(_) => "result".to_string(),
-        })
+        .map(
+            |m| match psio::from_pssz::<EventSocketMessage>(m).unwrap() {
+                EventSocketMessage::EventsOfBlock(e) => format!("{}:{}", e.block, e.events.len()),
+                EventSocketMessage::EventsReset(r) => format!("reset {}", r.block),
+                EventSocketMessage::EventsSubscribed(s) => format!("subscribed {}", s.block),
+                EventSocketMessage::EventsGap(g) => format!("gap {}", g.oldest),
+                EventSocketMessage::QueryResult(_) => "result".to_string(),
+            },
+        )
         .collect()
 }
 
@@ -256,7 +262,13 @@ impl Chain {
     /// The next block, being built; `streamed`: as the fork database makes
     /// the block a producer builds.
     fn block(&self, streamed: bool) -> Rc<BlockContext> {
-        let bc = BlockContext::new(&self.system_context, self.revision.clone(), self.writer.clone(), true).unwrap();
+        let bc = BlockContext::new(
+            &self.system_context,
+            self.revision.clone(),
+            self.writer.clone(),
+            true,
+        )
+        .unwrap();
         bc.keep_ui_events.set(streamed);
         bc.stream_ui_events.set(streamed);
         bc.start(None, AccountNumber::default(), 0, 0).unwrap();
@@ -292,7 +304,10 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
     applied(&bc, transaction(2));
     assert_eq!(bc.events.borrow().len(), 1);
     assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 1);
-    assert_eq!(stream.sent.transaction_bytes.load(Ordering::Relaxed), the_event().len() as u64);
+    assert_eq!(
+        stream.sent.transaction_bytes.load(Ordering::Relaxed),
+        the_event().len() as u64
+    );
     assert_eq!(sent(&hub, &sink), [format!("{block_num}:1")]);
 
     // Again between two committed ones, and one that fails (a transaction
@@ -305,7 +320,10 @@ fn an_execution_that_is_not_committed_publishes_nothing_ever() {
     applied(&bc, transaction(5));
     assert_eq!(bc.events.borrow().len(), 2);
     assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 2);
-    assert_eq!(stream.sent.transaction_bytes.load(Ordering::Relaxed), 2 * the_event().len() as u64);
+    assert_eq!(
+        stream.sent.transaction_bytes.load(Ordering::Relaxed),
+        2 * the_event().len() as u64
+    );
     assert_eq!(sent(&hub, &sink), [format!("{block_num}:1")]);
 
     // The context goes and the block was never the head: what was sent of
@@ -362,7 +380,10 @@ fn with_nobody_subscribed_a_transaction_costs_one_check_and_no_allocation() {
     assert!(stream.wanted());
     applied(&bc, transaction(3));
     assert_eq!(stream.sent.transactions.load(Ordering::Relaxed), 1);
-    assert_eq!(sent(&hub, &sink), [format!("subscribed {}", 0), format!("{block_num}:3")]);
+    assert_eq!(
+        sent(&hub, &sink),
+        [format!("subscribed {}", 0), format!("{block_num}:3")]
+    );
     let with_subscriber = allocations();
     assert!(hub.publish_transaction(block_num, 9, id, &events));
     assert!(allocations() > with_subscriber);
@@ -459,10 +480,23 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
         None,
     )
     .unwrap();
-    let failure = execute_block_state(&system_context, db.writer(), &genesis_state, state, &block, false, false, true)
-        .err()
-        .expect("the block fails");
-    assert!(failure.error.to_string().contains("do_not_broadcast"), "{}", failure.error);
+    let failure = execute_block_state(
+        &system_context,
+        db.writer(),
+        &genesis_state,
+        state,
+        &block,
+        false,
+        false,
+        true,
+    )
+    .err()
+    .expect("the block fails");
+    assert!(
+        failure.error.to_string().contains("do_not_broadcast"),
+        "{}",
+        failure.error
+    );
     // Its two good transactions were sent as they were applied (after
     // everyone was told that the chain goes another way from block 2: a
     // block 3 was delivered before), and then it was taken back
@@ -481,12 +515,24 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
             None,
         )
         .unwrap();
-        execute_block_state(&system_context, db.writer(), &genesis_state, state, &block, false, false, true)
-            .unwrap_or_else(|failure| panic!("{}", failure.error))
+        execute_block_state(
+            &system_context,
+            db.writer(),
+            &genesis_state,
+            state,
+            &block,
+            false,
+            false,
+            true,
+        )
+        .unwrap_or_else(|failure| panic!("{}", failure.error))
     };
     let executed = execute();
     assert_eq!(executed.events.len(), 2);
-    executed.ui_stream.expect("its events were sent in part").published();
+    executed
+        .ui_stream
+        .expect("its events were sent in part")
+        .published();
     assert_eq!(abandoned(), 2);
     let executed = execute();
     assert!(executed.ui_stream.is_some());
@@ -501,8 +547,17 @@ fn a_block_that_does_not_become_the_head_is_abandoned_by_every_way_it_ends() {
         None,
     )
     .unwrap();
-    let executed = execute_block_state(&system_context, db.writer(), &genesis_state, state, &block, false, false, false)
-        .unwrap_or_else(|failure| panic!("{}", failure.error));
+    let executed = execute_block_state(
+        &system_context,
+        db.writer(),
+        &genesis_state,
+        state,
+        &block,
+        false,
+        false,
+        false,
+    )
+    .unwrap_or_else(|failure| panic!("{}", failure.error));
     assert!(executed.ui_stream.is_none());
     drop(executed);
     assert_eq!(abandoned(), 3);

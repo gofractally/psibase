@@ -11,7 +11,9 @@ fn policy(network: &str, kind: Network) -> Policy {
     Policy {
         network: network.into(),
         xpubs: (1..=3)
-            .map(|i| Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string())
+            .map(|i| {
+                Xpub::from_priv(&secp, &Xpriv::new_master(kind, &[i; 32]).unwrap()).to_string()
+            })
             .collect(),
         fee_rate: 2,
         max_fee_rate: 100,
@@ -59,7 +61,11 @@ fn p2tr() -> ScriptBuf {
 }
 
 fn paid(choice: &BatchChoice) -> Vec<u64> {
-    choice.plan.iter().flat_map(|p| p.payments.iter().map(|r| r.id)).collect()
+    choice
+        .plan
+        .iter()
+        .flat_map(|p| p.payments.iter().map(|r| r.id))
+        .collect()
 }
 fn choose(p: &Policy, reserve: &[Input], requests: &[Payment]) -> BatchChoice {
     choose_batch(p, 1, reserve, requests).unwrap()
@@ -77,23 +83,49 @@ fn the_owners_case_a_request_the_reserve_cannot_pay_waits_and_the_rest_are_paid(
     assert!(fundable_alone(&p, 1, &reserve, &payable).unwrap());
 
     let alone = choose(&p, &reserve, &[too_much.clone()]);
-    assert_eq!((alone.plan.clone(), alone.unfunded.clone(), alone.over_fee_cap.clone()), (None, vec![1], vec![]));
+    assert_eq!(
+        (
+            alone.plan.clone(),
+            alone.unfunded.clone(),
+            alone.over_fee_cap.clone()
+        ),
+        (None, vec![1], vec![])
+    );
 
     let one = choose(&p, &reserve, &[payable.clone()]);
-    assert_eq!((paid(&one), one.unfunded.clone(), one.over_fee_cap.clone()), (vec![2], vec![], vec![]));
-    assert_eq!(one.plan.as_ref().map(|plan| (plan.fee, plan.change)), Some((380, 1000)));
+    assert_eq!(
+        (paid(&one), one.unfunded.clone(), one.over_fee_cap.clone()),
+        (vec![2], vec![], vec![])
+    );
+    assert_eq!(
+        one.plan.as_ref().map(|plan| (plan.fee, plan.change)),
+        Some((380, 1000))
+    );
 
     // Both queued, the unpayable one first: it waits, the other is paid. Offered order is irrelevant.
-    for requests in [[too_much.clone(), payable.clone()], [payable.clone(), too_much.clone()]] {
+    for requests in [
+        [too_much.clone(), payable.clone()],
+        [payable.clone(), too_much.clone()],
+    ] {
         let both = choose(&p, &reserve, &requests);
-        assert_eq!((paid(&both), both.unfunded.clone(), both.over_fee_cap.clone()), (vec![2], vec![1], vec![]));
+        assert_eq!(
+            (
+                paid(&both),
+                both.unfunded.clone(),
+                both.over_fee_cap.clone()
+            ),
+            (vec![2], vec![1], vec![])
+        );
         check_plan(&p, both.plan.as_ref().unwrap()).unwrap();
     }
 }
 
 #[test]
 fn the_oldest_payable_run_is_taken_and_later_requests_stay_queued() {
-    let p = Policy { batch_size: 8, ..live() };
+    let p = Policy {
+        batch_size: 8,
+        ..live()
+    };
     let reserve = [input(1, 10_000)];
     let requests = [
         pay(1, &p2wpkh(), 9510, 1000), // cannot be paid at all
@@ -126,7 +158,10 @@ fn when_the_reserve_grows_the_waiting_request_is_paid() {
     assert!(fundable_alone(&p, 1, &after, &request).unwrap());
     let choice = choose(&p, &after, &[request]);
     let plan = choice.plan.unwrap();
-    assert_eq!((plan.inputs.len(), plan.fee, plan.change), (2, 590, 20_000 - 9510 - 590));
+    assert_eq!(
+        (plan.inputs.len(), plan.fee, plan.change),
+        (2, 590, 20_000 - 9510 - 590)
+    );
     assert!(choice.unfunded.is_empty());
 }
 
@@ -145,35 +180,64 @@ fn there_is_no_changeless_batch_the_bridge_keeps_at_least_dust() {
     }
     // With another output available, a remainder below dust draws a further input instead.
     let two = [input(1, 10_000), input(2, 5_000)];
-    let plan = choose(&p, &two, &[pay(1, &p2wpkh(), 9000, 1000)]).plan.unwrap();
+    let plan = choose(&p, &two, &[pay(1, &p2wpkh(), 9000, 1000)])
+        .plan
+        .unwrap();
     assert_eq!((plan.inputs.len(), plan.fee, plan.change), (2, 590, 5410));
     // A lower dust limit moves the boundary and nothing else: 10,000 - 380 - 546.
-    let low = Policy { dust: 546, ..live() };
-    assert!(choose(&low, &reserve, &[pay(1, &p2wpkh(), 9074, 1000)]).plan.is_some());
-    assert_eq!(choose(&low, &reserve, &[pay(1, &p2wpkh(), 9075, 1000)]).unfunded, vec![1]);
+    let low = Policy {
+        dust: 546,
+        ..live()
+    };
+    assert!(choose(&low, &reserve, &[pay(1, &p2wpkh(), 9074, 1000)])
+        .plan
+        .is_some());
+    assert_eq!(
+        choose(&low, &reserve, &[pay(1, &p2wpkh(), 9075, 1000)]).unfunded,
+        vec![1]
+    );
 }
 
 #[test]
 fn several_inputs_and_the_input_limit() {
     let p = live();
     let small: Vec<_> = (1..=5).map(|n| input(n, 3000)).collect();
-    let plan = choose(&p, &small, &[pay(1, &p2wpkh(), 11_000, 2000)]).plan.unwrap();
+    let plan = choose(&p, &small, &[pay(1, &p2wpkh(), 11_000, 2000)])
+        .plan
+        .unwrap();
     assert_eq!(plan.inputs.len(), 5);
     assert_eq!(plan.fee, budgeted_weight(5, &[22]).div_ceil(4) * 2);
     assert_eq!(plan.change, 15_000 - 11_000 - plan.fee);
     // Oldest outputs first.
-    assert_eq!(plan.inputs.iter().map(|i| i.height).collect::<Vec<_>>(), vec![101, 102, 103, 104, 105]);
+    assert_eq!(
+        plan.inputs.iter().map(|i| i.height).collect::<Vec<_>>(),
+        vec![101, 102, 103, 104, 105]
+    );
     // The same reserve under a limit of three inputs per batch can pay less; the request waits.
-    let three = Policy { max_inputs: 3, ..live() };
-    assert_eq!(choose(&three, &small, &[pay(1, &p2wpkh(), 11_000, 2000)]).unfunded, vec![1]);
+    let three = Policy {
+        max_inputs: 3,
+        ..live()
+    };
+    assert_eq!(
+        choose(&three, &small, &[pay(1, &p2wpkh(), 11_000, 2000)]).unfunded,
+        vec![1]
+    );
     let most = 9000 - budgeted_weight(3, &[22]).div_ceil(4) * 2 - 1000;
-    assert!(choose(&three, &small, &[pay(1, &p2wpkh(), most, 2000)]).plan.is_some());
-    assert_eq!(choose(&three, &small, &[pay(1, &p2wpkh(), most + 1, 2000)]).unfunded, vec![1]);
+    assert!(choose(&three, &small, &[pay(1, &p2wpkh(), most, 2000)])
+        .plan
+        .is_some());
+    assert_eq!(
+        choose(&three, &small, &[pay(1, &p2wpkh(), most + 1, 2000)]).unfunded,
+        vec![1]
+    );
 }
 
 #[test]
 fn fee_caps_and_the_reserve_are_handled_together() {
-    let p = Policy { batch_size: 8, ..live() };
+    let p = Policy {
+        batch_size: 8,
+        ..live()
+    };
     let reserve = [input(1, 10_000)];
     let requests = [
         pay(1, &p2wpkh(), 9510, 1000), // waits for the reserve
@@ -181,25 +245,49 @@ fn fee_caps_and_the_reserve_are_handled_together() {
         pay(3, &p2tr(), 3000, 1000),
     ];
     let choice = choose(&p, &reserve, &requests);
-    assert_eq!((choice.unfunded.clone(), choice.over_fee_cap.clone(), paid(&choice)), (vec![1], vec![2], vec![3]));
+    assert_eq!(
+        (
+            choice.unfunded.clone(),
+            choice.over_fee_cap.clone(),
+            paid(&choice)
+        ),
+        (vec![1], vec![2], vec![3])
+    );
     assert_eq!(choice.plan.unwrap().fees, vec![404]);
     // Every allowance too small: nothing is paid, nothing fails.
-    let none = choose(&p, &reserve, &[pay(2, &p2wpkh(), 3000, 1), pay(3, &p2tr(), 3000, 1)]);
-    assert_eq!((none.plan, none.over_fee_cap, none.unfunded), (None, vec![2, 3], vec![]));
+    let none = choose(
+        &p,
+        &reserve,
+        &[pay(2, &p2wpkh(), 3000, 1), pay(3, &p2tr(), 3000, 1)],
+    );
+    assert_eq!(
+        (none.plan, none.over_fee_cap, none.unfunded),
+        (None, vec![2, 3], vec![])
+    );
     // An empty reserve: everything waits.
     let empty = choose(&p, &[], &requests);
-    assert_eq!((empty.plan, empty.unfunded, empty.over_fee_cap), (None, vec![1, 2, 3], vec![]));
+    assert_eq!(
+        (empty.plan, empty.unfunded, empty.over_fee_cap),
+        (None, vec![1, 2, 3], vec![])
+    );
 }
 
 #[test]
 fn no_well_formed_request_makes_the_choice_fail_and_each_is_in_one_place() {
-    let p = Policy { batch_size: 4, ..live() };
+    let p = Policy {
+        batch_size: 4,
+        ..live()
+    };
     let reserves: [&[u64]; 4] = [&[], &[10_000], &[3000, 3000, 3000], &[1500, 50_000]];
     let amounts = [1000u64, 2500, 8620, 9510, 60_000];
     let allowances = [1u64, 221, 400, 5000];
     let mut cases = 0;
     for values in reserves {
-        let reserve: Vec<_> = values.iter().enumerate().map(|(n, v)| input(n as u8 + 1, *v)).collect();
+        let reserve: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(n, v)| input(n as u8 + 1, *v))
+            .collect();
         for a in 0..amounts.len() {
             for b in 0..amounts.len() {
                 for fee in allowances {
@@ -223,7 +311,11 @@ fn no_well_formed_request_makes_the_choice_fail_and_each_is_in_one_place() {
                     if let Some(plan) = &choice.plan {
                         check_plan(&p, plan).unwrap();
                         assert!(plan.change >= p.dust);
-                        assert!(plan.payments.iter().zip(&plan.fees).all(|(r, f)| *f <= r.max_fee));
+                        assert!(plan
+                            .payments
+                            .iter()
+                            .zip(&plan.fees)
+                            .all(|(r, f)| *f <= r.max_fee));
                     }
                     cases += 1;
                 }

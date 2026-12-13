@@ -84,7 +84,10 @@ pub fn delta_sync(
             .map_err(|e| e.to_string())?
             .and_then(|status| status.head)
     };
-    let mut result = Synced { from: local_head.as_ref().map(|head| head.header.blockNum), ..Default::default() };
+    let mut result = Synced {
+        from: local_head.as_ref().map(|head| head.header.blockNum),
+        ..Default::default()
+    };
     let first = result.from.map_or(2, |n| n + 1);
 
     // The headers: of block first + 1 and on, each linked to the one before.
@@ -97,20 +100,30 @@ pub fn delta_sync(
             break;
         };
         // P: the id of the bytes the peer gave
-        let header_id =
-            psibase::packed_header_block_id(&bytes).map_err(|e| format!("the header of block {}: {e}", number + 1))?;
-        let header: BlockHeader =
-            psibase::exact_pssz(&bytes).map_err(|e| format!("the header of block {}: {e}", number + 1))?;
+        let header_id = psibase::packed_header_block_id(&bytes)
+            .map_err(|e| format!("the header of block {}: {e}", number + 1))?;
+        let header: BlockHeader = psibase::exact_pssz(&bytes)
+            .map_err(|e| format!("the header of block {}: {e}", number + 1))?;
         if header.blockNum != number + 1 {
-            return Err(format!("asked for the header of block {}, given that of block {}", number + 1, header.blockNum));
+            return Err(format!(
+                "asked for the header of block {}, given that of block {}",
+                number + 1,
+                header.blockNum
+            ));
         }
         if let Some(before) = headers.last() {
             if psibase::block_id(before) != header.previous {
-                return Err(format!("the header of block {} does not build on the header of block {}", header.blockNum, number));
+                return Err(format!(
+                    "the header of block {} does not build on the header of block {}",
+                    header.blockNum, number
+                ));
             }
         } else if let Some(head) = &local_head {
             if head.blockId != header.previous {
-                return Err(format!("the peer's block {} does not build on this database's head", header.blockNum));
+                return Err(format!(
+                    "the peer's block {} does not build on this database's head",
+                    header.blockNum
+                ));
             }
         }
         let is_trusted = trusted_head.is_some_and(|id| id == header_id);
@@ -133,18 +146,23 @@ pub fn delta_sync(
 
     let mut head = None;
     if !headers.is_empty() {
-        state_deltas::mark_join(database, trusted_head.as_ref()).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+        state_deltas::mark_join(database, trusted_head.as_ref())
+            .map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
     }
     for (i, next) in headers.iter().enumerate() {
         let number = first + i as u32;
         let started = Instant::now();
         let Some(bytes) = fetch(&number.to_string())? else {
-            return Err(format!("the peer has the header of block {} and not the state delta of block {number}", number + 1));
+            return Err(format!(
+                "the peer has the header of block {} and not the state delta of block {number}",
+                number + 1
+            ));
         };
         result.fetching += started.elapsed();
         let started = Instant::now();
-        let joined = state_deltas::apply_block_delta(&system_context, &writer, &bytes, next, Some(&store))
-            .map_err(|e| format!("block {number}: {e}"))?;
+        let joined =
+            state_deltas::apply_block_delta(&system_context, &writer, &bytes, next, Some(&store))
+                .map_err(|e| format!("block {number}: {e}"))?;
         result.applying += started.elapsed();
         result.deltas += 1;
         result.delta_bytes += bytes.len() as u64;
@@ -156,8 +174,11 @@ pub fn delta_sync(
     if let Some(head) = &head {
         state_deltas::finish_join(&system_context, &writer, head).map_err(|e| e.to_string())?;
     }
-    result.head = head.or(local_head).map(|head| (head.header.blockNum, head.blockId));
-    state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+    result.head = head
+        .or(local_head)
+        .map(|head| (head.header.blockNum, head.blockId));
+    state_deltas::unmark_join(database)
+        .map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
     Ok(result)
 }
 
@@ -172,7 +193,10 @@ pub struct Batch {
 
 impl Default for Batch {
     fn default() -> Batch {
-        Batch { deltas: 64, bytes: 8 << 20 }
+        Batch {
+            deltas: 64,
+            bytes: 8 << 20,
+        }
     }
 }
 
@@ -204,7 +228,11 @@ pub struct JoinOptions {
 #[derive(Debug, Clone, Copy)]
 pub enum Progress {
     /// The set's block is here and is the one its id names.
-    Set { checkpoint: BlockNum, id: Checksum256, deltas: usize },
+    Set {
+        checkpoint: BlockNum,
+        id: Checksum256,
+        deltas: usize,
+    },
     /// A chunk of the set's delta `entry` was checked and written (`of`
     /// deltas in the set; `bytes` of the set so far).
     Chunk { entry: usize, of: usize, bytes: u64 },
@@ -288,7 +316,11 @@ pub struct Join {
 impl Join {
     /// Opens (or creates) the database at `database`. It must not be open
     /// anywhere else.
-    pub fn open(database: &Path, config: &DatabaseConfig, options: JoinOptions) -> Result<Join, String> {
+    pub fn open(
+        database: &Path,
+        config: &DatabaseConfig,
+        options: JoinOptions,
+    ) -> Result<Join, String> {
         std::fs::create_dir_all(database).map_err(|e| format!("{}: {e}", database.display()))?;
         let shared = SharedDatabase::open_to_join(database, config, OpenMode::Resize)
             .map_err(|e| format!("{}: {e}", database.display()))?;
@@ -315,7 +347,10 @@ impl Join {
             merged: psinode_native::state_delta_merger::merged_directory(&store),
             store,
             options,
-            result: Synced { from, ..Default::default() },
+            result: Synced {
+                from,
+                ..Default::default()
+            },
             expected: from.map_or(2, |n| n + 1),
             local_head,
             last_header: None,
@@ -334,8 +369,9 @@ impl Join {
     /// first thing of this join is applied.
     fn mark(&mut self) -> Result<(), String> {
         if !self.marked {
-            state_deltas::mark_join(&self.database, self.options.trusted_head.as_ref())
-                .map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))?;
+            state_deltas::mark_join(&self.database, self.options.trusted_head.as_ref()).map_err(
+                |e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()),
+            )?;
             self.marked = true;
         }
         Ok(())
@@ -349,12 +385,16 @@ impl Join {
     /// The join has ended at the block it was for: the mark is removed.
     pub fn unmark(&mut self) -> Result<(), String> {
         self.marked = false;
-        state_deltas::unmark_join(&self.database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))
+        state_deltas::unmark_join(&self.database)
+            .map_err(|e| format!("{}: {e}", state_deltas::join_mark(&self.database).display()))
     }
 
     /// The head of the database as it is now.
     pub fn head(&self) -> Option<(BlockNum, Checksum256)> {
-        self.head.as_ref().or(self.local_head.as_ref()).map(|head| (head.header.blockNum, head.blockId))
+        self.head
+            .as_ref()
+            .or(self.local_head.as_ref())
+            .map(|head| (head.header.blockNum, head.blockId))
     }
 
     /// The block of the database's block log with this number, if it has it.
@@ -362,11 +402,16 @@ impl Join {
         let shared = &self.system_context.shared_database;
         let db = Database::new(shared.clone(), shared.get_head());
         let _reading = db.start_read().map_err(|e| e.to_string())?;
-        Ok(db.get_block_header(number).map_err(|e| e.to_string())?.map(|header| psibase::block_id(&header)))
+        Ok(db
+            .get_block_header(number)
+            .map_err(|e| e.to_string())?
+            .map(|header| psibase::block_id(&header)))
     }
 
     fn trusted_num(&self) -> Option<BlockNum> {
-        self.options.trusted_head.map(|id| psibase::get_block_num(&id))
+        self.options
+            .trusted_head
+            .map(|id| psibase::get_block_num(&id))
     }
 
     /// What this join asks the peer for: the one text message of the
@@ -402,10 +447,19 @@ impl Join {
         }
         self.mark()?;
         let started = Instant::now();
-        let group: Vec<(&[u8], &BlockHeader)> = self.waiting.iter().map(|(bytes, header)| (&bytes[..], header)).collect();
+        let group: Vec<(&[u8], &BlockHeader)> = self
+            .waiting
+            .iter()
+            .map(|(bytes, header)| (&bytes[..], header))
+            .collect();
         let first = group[0].1.blockNum - 1;
-        let joined = state_deltas::apply_block_deltas(&self.system_context, &self.writer, &group, Some(&self.store))
-            .map_err(|e| format!("blocks {first} to {}: {e}", first + group.len() as u32 - 1))?;
+        let joined = state_deltas::apply_block_deltas(
+            &self.system_context,
+            &self.writer,
+            &group,
+            Some(&self.store),
+        )
+        .map_err(|e| format!("blocks {first} to {}: {e}", first + group.len() as u32 - 1))?;
         self.result.applying += started.elapsed();
         self.result.deltas += group.len() as u64;
         for (sum, n) in self.result.records.iter_mut().zip(joined.applied.records) {
@@ -414,8 +468,12 @@ impl Join {
         // (where the block log begins: written with every group, so that a
         // join stopped after any of them leaves a database a node can
         // start on)
-        state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
-        progress(Progress::Group { head: joined.head.header.blockNum, deltas: self.result.deltas });
+        state_deltas::finish_join(&self.system_context, &self.writer, &joined.head)
+            .map_err(|e| e.to_string())?;
+        progress(Progress::Group {
+            head: joined.head.header.blockNum,
+            deltas: self.result.deltas,
+        });
         self.head = Some(joined.head);
         self.waiting.clear();
         self.waiting_bytes = 0;
@@ -430,7 +488,10 @@ impl Join {
     fn link(&mut self, header: &BlockHeader, id: Checksum256) -> Result<bool, String> {
         let block = header.blockNum.wrapping_sub(1);
         if self.last_header.is_some_and(|id| id != header.previous) {
-            return Err(format!("the header of block {} does not build on the header of block {block}", header.blockNum));
+            return Err(format!(
+                "the header of block {} does not build on the header of block {block}",
+                header.blockNum
+            ));
         }
         if let Some(trusted) = self.options.trusted_head {
             let number = psibase::get_block_num(&trusted);
@@ -459,7 +520,10 @@ impl Join {
     fn unvouched(&self) -> String {
         match (self.head.as_ref(), self.result.from) {
             (Some(head), from) if from != Some(head.header.blockNum) => {
-                format!(" (the state this join applied, to block {}, is the peer's word)", head.header.blockNum)
+                format!(
+                    " (the state this join applied, to block {}, is the peer's word)",
+                    head.header.blockNum
+                )
             }
             _ => String::new(),
         }
@@ -469,10 +533,18 @@ impl Join {
     /// (it is at the block before the trusted head, or the stream ended).
     /// An error ends the join: what was applied before it stays, each
     /// group whole.
-    pub fn frame(&mut self, frame: &[u8], progress: &mut dyn FnMut(Progress)) -> Result<bool, String> {
-        use crate::delta_stream::{read_delta_frame, FRAME_CHUNK, FRAME_DELTA, FRAME_END, FRAME_ERROR, FRAME_SET};
+    pub fn frame(
+        &mut self,
+        frame: &[u8],
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<bool, String> {
+        use crate::delta_stream::{
+            read_delta_frame, FRAME_CHUNK, FRAME_DELTA, FRAME_END, FRAME_ERROR, FRAME_SET,
+        };
         use psinode_native::state_delta_merger::{sets_directory, state_file};
-        use psinode_native::state_delta_set::{file_of, keep_schedule, made_of, set_directory, set_id, Mapped, Schedule};
+        use psinode_native::state_delta_set::{
+            file_of, keep_schedule, made_of, set_directory, set_id, Mapped, Schedule,
+        };
         use std::io::Write;
         match frame.first() {
             Some(&FRAME_SET) => {
@@ -494,7 +566,9 @@ impl Join {
                     return Err("a delta set that is cut short".to_string());
                 }
                 let block = &frame[41..41 + block_len];
-                if let Some((through, attested)) = self.options.attested.filter(|a| *a != (checkpoint, id)) {
+                if let Some((through, attested)) =
+                    self.options.attested.filter(|a| *a != (checkpoint, id))
+                {
                     return Err(format!(
                         "the delta set is the one at block {checkpoint}, {}, not the attested one at block {through}, {}: nothing of it is applied",
                         psio::hex::to_hex(&id).to_lowercase(),
@@ -506,7 +580,11 @@ impl Join {
                 // what was asked for, whatever the node is. Without this
                 // a node that does not heed `before` would be given the
                 // refused set again, for ever.
-                if let Some(before) = self.options.set_before.filter(|before| checkpoint >= *before) {
+                if let Some(before) = self
+                    .options
+                    .set_before
+                    .filter(|before| checkpoint >= *before)
+                {
                     return Err(format!(
                         "the delta set is at block {checkpoint}, which is not below block {before}, where a set was asked for from before: nothing of it is applied"
                     ));
@@ -514,11 +592,15 @@ impl Join {
                 if set_id(block) != id {
                     return Err("the delta set's block is not the one its id names".to_string());
                 }
-                let text = std::str::from_utf8(&frame[41 + block_len..]).map_err(|_| "the delta set's state is not text".to_string())?;
+                let text = std::str::from_utf8(&frame[41 + block_len..])
+                    .map_err(|_| "the delta set's state is not text".to_string())?;
                 let schedule = Schedule::from_text(text, |_| None)?;
                 // Every delta's id, size and place are now known from the
                 // block the id names.
-                if schedule.checkpoint != Some(checkpoint) || schedule.entries.is_empty() || set_directory(&schedule.entries) != block {
+                if schedule.checkpoint != Some(checkpoint)
+                    || schedule.entries.is_empty()
+                    || set_directory(&schedule.entries) != block
+                {
                     return Err("the delta set's state is not of the set".to_string());
                 }
                 // The headers after the set must lead to the trusted block.
@@ -527,10 +609,26 @@ impl Join {
                         "the delta set is at block {checkpoint}, which is not below the trusted block {number}: nothing of it is applied"
                     ));
                 }
-                std::fs::create_dir_all(&self.merged).map_err(|e| format!("{}: {e}", self.merged.display()))?;
-                self.result.set = Some(JoinedSet { checkpoint, id, deltas: schedule.entries.len(), ..Default::default() });
-                progress(Progress::Set { checkpoint, id, deltas: schedule.entries.len() });
-                self.taking = Some(Taking { schedule, directory: block.to_vec(), entry: 0, chunks: Vec::new(), file: None });
+                std::fs::create_dir_all(&self.merged)
+                    .map_err(|e| format!("{}: {e}", self.merged.display()))?;
+                self.result.set = Some(JoinedSet {
+                    checkpoint,
+                    id,
+                    deltas: schedule.entries.len(),
+                    ..Default::default()
+                });
+                progress(Progress::Set {
+                    checkpoint,
+                    id,
+                    deltas: schedule.entries.len(),
+                });
+                self.taking = Some(Taking {
+                    schedule,
+                    directory: block.to_vec(),
+                    entry: 0,
+                    chunks: Vec::new(),
+                    file: None,
+                });
                 Ok(false)
             }
             Some(&FRAME_CHUNK) => {
@@ -547,20 +645,27 @@ impl Join {
                     || chunk != taken.chunks.len()
                     || bytes.len() as u64 != left.min(psinode_native::state_delta::CHUNK as u64)
                 {
-                    return Err(format!("not the next piece of the delta of blocks {} to {}", entry.first, entry.last));
+                    return Err(format!(
+                        "not the next piece of the delta of blocks {} to {}",
+                        entry.first, entry.last
+                    ));
                 }
                 let checking = Instant::now();
-                taken.chunks.push((psibase::sha256(bytes), bytes.len() as u32));
+                taken
+                    .chunks
+                    .push((psibase::sha256(bytes), bytes.len() as u32));
                 let set = self.result.set.as_mut().expect("with the set");
                 set.checking += checking.elapsed();
                 set.bytes += bytes.len() as u64;
                 if taken.file.is_none() {
                     let path = self.merged.join(format!("{}.partial", entry.name()));
-                    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let file = std::fs::File::create(&path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
                     taken.file = Some((file, path));
                 }
                 let (file, path) = taken.file.as_mut().expect("made");
-                file.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                file.write_all(bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
                 if had + bytes.len() as u64 == entry.made.reference.size {
                     // The file is whole: its tree must be the one the set links.
                     if made_of(&taken.chunks) != entry.made {
@@ -578,7 +683,11 @@ impl Join {
                     taken.chunks.clear();
                     taken.entry += 1;
                 }
-                progress(Progress::Chunk { entry: index, of: taken.schedule.entries.len(), bytes: set.bytes });
+                progress(Progress::Chunk {
+                    entry: index,
+                    of: taken.schedule.entries.len(),
+                    bytes: set.bytes,
+                });
                 if taken.entry == taken.schedule.entries.len() {
                     // Every delta of the set is here and checked. They are
                     // applied when the delta of the set's last block has
@@ -593,7 +702,9 @@ impl Join {
                 }
                 Ok(false)
             }
-            Some(&FRAME_DELTA) if self.taking.is_some() => Err("a block's delta before the delta set is whole".to_string()),
+            Some(&FRAME_DELTA) if self.taking.is_some() => {
+                Err("a block's delta before the delta set is whole".to_string())
+            }
             Some(&FRAME_DELTA) if self.whole.is_some() => {
                 // The delta of the checkpoint's own block: the set's state
                 // has it already. It is kept, with what names it, in the
@@ -601,7 +712,9 @@ impl Join {
                 let delta = read_delta_frame(frame)?;
                 let expected = self.expected;
                 if delta.block_num != expected || delta.next_header.blockNum != expected + 1 {
-                    return Err(format!("block {expected}: not the delta of the delta set's last block"));
+                    return Err(format!(
+                        "block {expected}: not the delta of the delta set's last block"
+                    ));
                 }
                 let found = self.link(&delta.next_header, delta.next_id)?;
                 let taken = self.whole.take().expect("checked");
@@ -621,7 +734,8 @@ impl Join {
                 let sets = sets_directory(&self.store);
                 std::fs::create_dir_all(&sets).map_err(|e| format!("{}: {e}", sets.display()))?;
                 let set_file = sets.join(format!("{expected:08x}.set"));
-                std::fs::write(&set_file, &taken.directory).map_err(|e| format!("{}: {e}", set_file.display()))?;
+                std::fs::write(&set_file, &taken.directory)
+                    .map_err(|e| format!("{}: {e}", set_file.display()))?;
                 keep_schedule(&sets, &taken.schedule)?;
                 let state = state_file(&self.store);
                 let partial = state.with_extension("partial");
@@ -633,7 +747,11 @@ impl Join {
                     &self.writer,
                     &slices,
                     expected,
-                    &state_deltas::HeadDelta { bytes: delta.delta, next_header: &delta.next_header, store: Some(&self.store) },
+                    &state_deltas::HeadDelta {
+                        bytes: delta.delta,
+                        next_header: &delta.next_header,
+                        store: Some(&self.store),
+                    },
                 )
                 .map_err(|e| {
                     let e = e.to_string();
@@ -649,16 +767,22 @@ impl Join {
                     // the refused set to a joiner that asks.
                     if self.local_head.is_none() {
                         let _ = std::fs::remove_file(&set_file);
-                        let _ = std::fs::remove_file(psinode_native::state_delta_set::schedule_file(&sets, expected));
+                        let _ = std::fs::remove_file(
+                            psinode_native::state_delta_set::schedule_file(&sets, expected),
+                        );
                         let _ = std::fs::remove_file(&state);
                         for entry in &taken.schedule.entries {
-                            let _ = std::fs::remove_file(file_of(&self.merged, &entry.made.reference.id));
+                            let _ = std::fs::remove_file(file_of(
+                                &self.merged,
+                                &entry.made.reference.id,
+                            ));
                         }
                         let _ = self.unmark();
                     }
                     format!("the delta set at block {expected}: {e}")
                 })?;
-                state_deltas::finish_join(&self.system_context, &self.writer, &joined.head).map_err(|e| e.to_string())?;
+                state_deltas::finish_join(&self.system_context, &self.writer, &joined.head)
+                    .map_err(|e| e.to_string())?;
                 let set = self.result.set.as_mut().expect("with the set");
                 set.records = joined.applied.records;
                 set.applying = started.elapsed();
@@ -666,20 +790,32 @@ impl Join {
                 self.expected += 1;
                 self.found_trusted = found;
                 self.since = Instant::now();
-                progress(Progress::SetApplied { checkpoint: expected });
+                progress(Progress::SetApplied {
+                    checkpoint: expected,
+                });
                 Ok(found)
             }
             Some(&FRAME_DELTA) => {
-                if self.options.attested.is_some() && self.local_head.is_none() && self.head.is_none() {
+                if self.options.attested.is_some()
+                    && self.local_head.is_none()
+                    && self.head.is_none()
+                {
                     return Err("the node gave no delta set where the attested one comes: nothing is applied".to_string());
                 }
                 let delta = read_delta_frame(frame)?;
                 let expected = self.expected;
                 if delta.block_num != expected {
-                    return Err(format!("the stream gave block {} where block {expected} comes", delta.block_num));
+                    return Err(format!(
+                        "the stream gave block {} where block {expected} comes",
+                        delta.block_num
+                    ));
                 }
-                if delta.next_header.blockNum != expected + 1 || delta.next_header.previousDelta != Some(delta.reference) {
-                    return Err(format!("block {expected}: the message's header does not name the message's delta"));
+                if delta.next_header.blockNum != expected + 1
+                    || delta.next_header.previousDelta != Some(delta.reference)
+                {
+                    return Err(format!(
+                        "block {expected}: the message's header does not name the message's delta"
+                    ));
                 }
                 let found = self.link(&delta.next_header, delta.next_id)?;
                 self.result.delta_bytes += delta.delta.len() as u64;
@@ -688,7 +824,10 @@ impl Join {
                 self.expected += 1;
                 self.found_trusted = found;
                 self.result.fetching += self.since.elapsed();
-                if found || self.waiting.len() >= self.options.batch.deltas || self.waiting_bytes >= self.options.batch.bytes {
+                if found
+                    || self.waiting.len() >= self.options.batch.deltas
+                    || self.waiting_bytes >= self.options.batch.bytes
+                {
                     self.apply(progress)?;
                 }
                 self.since = Instant::now();
@@ -720,13 +859,17 @@ impl Join {
         // (for tests: the join has ended at its block and its mark is
         // still there)
         pause_for("unmark");
-        state_deltas::unmark_join(&database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(&database).display()))?;
+        state_deltas::unmark_join(&database)
+            .map_err(|e| format!("{}: {e}", state_deltas::join_mark(&database).display()))?;
         Ok(synced)
     }
 
     fn finish_checked(&mut self, notes: &mut Vec<String>) -> Result<Synced, String> {
         if self.taking.is_some() {
-            return Err(self.failed.take().unwrap_or_else(|| "the stream ended before the delta set was whole".to_string()));
+            return Err(self
+                .failed
+                .take()
+                .unwrap_or_else(|| "the stream ended before the delta set was whole".to_string()));
         }
         if self.whole.is_some() {
             return Err(self.failed.take().unwrap_or_else(|| {
@@ -741,7 +884,9 @@ impl Join {
         // began (one that is run again after it ended) has nothing to
         // take: the stream gives the header of the trusted block only with
         // the delta of the block before it.
-        let was_there = self.trusted_num().is_some_and(|number| self.result.from.is_some_and(|from| from + 1 >= number));
+        let was_there = self
+            .trusted_num()
+            .is_some_and(|number| self.result.from.is_some_and(|from| from + 1 >= number));
         if was_there && self.result.deltas == 0 {
             notes.push(format!(
                 "the database was at block {} already, at or past the block before the trusted block: nothing was taken",
@@ -768,8 +913,12 @@ impl Join {
 /// sleeps `MS` milliseconds each time it is at `STAGE`, after it has
 /// logged `Delta join: at STAGE` (the stages: `crate::delta_join`).
 pub fn pause_for(stage: &str) {
-    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else { return };
-    let Some((at, ms)) = text.split_once(':') else { return };
+    let Ok(text) = std::env::var("PSINODE_RS_TEST_DELTA_JOIN_PAUSE") else {
+        return;
+    };
+    let Some((at, ms)) = text.split_once(':') else {
+        return;
+    };
     if at == stage {
         log::info!(target: "psinode", "Delta join: at {stage}");
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
@@ -801,23 +950,38 @@ pub fn run_stream(
         Box::new(link)
     };
     // (a delta is one message; the largest is as large as the largest block's writes)
-    let limits = WebSocketConfig::default().max_message_size(Some(1 << 30)).max_frame_size(Some(1 << 30));
-    let (mut socket, _) =
-        tungstenite::client::client_with_config(format!("ws://{host}{STATE_DELTA_STREAM_TARGET}"), link, Some(limits))
-            .map_err(|e| format!("{address}: {e}"))?;
-    socket.send(Message::Text(join.request().to_text().into())).map_err(|e| format!("{address}: {e}"))?;
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(1 << 30))
+        .max_frame_size(Some(1 << 30));
+    let (mut socket, _) = tungstenite::client::client_with_config(
+        format!("ws://{host}{STATE_DELTA_STREAM_TARGET}"),
+        link,
+        Some(limits),
+    )
+    .map_err(|e| format!("{address}: {e}"))?;
+    socket
+        .send(Message::Text(join.request().to_text().into()))
+        .map_err(|e| format!("{address}: {e}"))?;
     loop {
-        let message = socket.read().map_err(|e| format!("{address}: the stream ended before its end: {e}"))?;
+        let message = socket
+            .read()
+            .map_err(|e| format!("{address}: the stream ended before its end: {e}"))?;
         let Message::Binary(frame) = message else {
             if let Message::Close(reason) = &message {
                 return Err(format!(
                     "{address}: the node closed the stream{}",
-                    reason.as_ref().map(|r| format!(": {}", r.reason)).unwrap_or_default()
+                    reason
+                        .as_ref()
+                        .map(|r| format!(": {}", r.reason))
+                        .unwrap_or_default()
                 ));
             }
             continue;
         };
-        if join.frame(&frame, progress).map_err(|e| format!("{address}: {e}"))? {
+        if join
+            .frame(&frame, progress)
+            .map_err(|e| format!("{address}: {e}"))?
+        {
             break;
         }
     }
@@ -843,7 +1007,17 @@ pub fn delta_sync_stream(
     progress: &mut dyn FnMut(BlockNum, u64),
 ) -> Result<Synced, String> {
     let config = DatabaseConfig::with_sizes(32 * 1024 * 1024);
-    let mut join = Join::open(database, &config, JoinOptions { from_set, trusted_head, batch, attested: None, set_before: None })?;
+    let mut join = Join::open(
+        database,
+        &config,
+        JoinOptions {
+            from_set,
+            trusted_head,
+            batch,
+            attested: None,
+            set_before: None,
+        },
+    )?;
     run_stream(&mut join, address, host, None, &mut |event| {
         if let Progress::Group { head, deltas } = event {
             progress(head, deltas);
@@ -854,7 +1028,8 @@ pub fn delta_sync_stream(
     let marked = state_deltas::join_is_unfinished(database);
     let synced = join.finish(notes).map_err(|e| format!("{address}: {e}"))?;
     if marked {
-        state_deltas::unmark_join(database).map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
+        state_deltas::unmark_join(database)
+            .map_err(|e| format!("{}: {e}", state_deltas::join_mark(database).display()))?;
     }
     Ok(synced)
 }
@@ -888,7 +1063,10 @@ pub fn http_get(address: &str, host: &str, target: &str) -> Result<Option<Vec<u8
     match status {
         "200" => {
             let body = response.split_off(end + 4);
-            if let Some(length) = head.lines().find_map(|line| line.strip_prefix("content-length:")) {
+            if let Some(length) = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+            {
                 if length.trim().parse::<usize>().ok() != Some(body.len()) {
                     return Err(format!("{address}{target}: the response was cut short"));
                 }
