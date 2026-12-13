@@ -64,6 +64,17 @@ class TestVault(unittest.TestCase):
             a.start()
         a.shutdown(force=True)
 
+        # Nor is it taken on a node that listens beyond this machine: a
+        # secret in the environment is for development and tests only
+        a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
+        a.listen = ['0.0.0.0:0']
+        with self.assertRaises(Exception):
+            a.start()
+        a.shutdown(force=True)
+        with a.log() as f:
+            self.assertIn('refused on a node that listens beyond this machine', f.read())
+        a.listen = []
+
         # Unlocked again: the same key, and the chain goes on
         a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
         a.start()

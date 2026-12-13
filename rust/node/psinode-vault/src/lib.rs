@@ -318,6 +318,9 @@ pub struct KeyView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct View {
     pub state: &'static str,
+    /// The vault was unlocked from the development secret in this run of
+    /// the node, not by a passkey: the admin page says so.
+    pub development: bool,
     pub admins: Vec<AdminView>,
     /// While unlocked.
     pub keys: Vec<KeyView>,
@@ -339,6 +342,8 @@ pub struct NodeVault {
     challenges: Vec<Outstanding>,
     failures: u32,
     not_before: Option<Instant>,
+    /// Unlocked without a passkey since this process started.
+    development: bool,
 }
 
 impl Drop for NodeVault {
@@ -374,6 +379,7 @@ impl NodeVault {
             challenges: Vec::new(),
             failures: 0,
             not_before: None,
+            development: false,
         })
     }
 
@@ -563,6 +569,15 @@ impl NodeVault {
                 None => Err(self.wrong()),
             },
         }
+    }
+
+    /// A development node's unlock (`PSINODE_DEV_VAULT_SECRET`): no
+    /// passkey was touched. The vault says so in its state from then on,
+    /// until the process ends.
+    pub fn unlock_for_development(&mut self, secret: &[u8; 32]) -> Result<Unlock> {
+        let unlocked = self.unlock_with_secret(b"dev", "development", secret)?;
+        self.development = true;
+        Ok(unlocked)
     }
 
     /// Forgets everything in memory.
@@ -998,6 +1013,7 @@ impl NodeVault {
         let Some(file) = self.file.clone() else {
             return View {
                 state,
+                development: false,
                 admins: Vec::new(),
                 keys: Vec::new(),
                 secrets: Vec::new(),
@@ -1045,6 +1061,7 @@ impl NodeVault {
         }
         View {
             state,
+            development: self.development && self.master.is_some(),
             admins,
             keys,
             secrets,
