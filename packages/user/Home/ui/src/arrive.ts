@@ -41,6 +41,19 @@ export const isOwn = (app: string): boolean => app === STORE_APP || app === KEYS
 /** Whether the dock may make a frame for `app`: it is in the account's own list as the store says it (`inDock`), or it is one of the dock's own two. */
 export const mayFrame = (app: { app: string; inDock: boolean }): boolean => app.inDock || isOwn(app.app);
 
+/**
+ * WHETHER ANOTHER APP'S APPROVAL PAGE IS PUT ON TOP of the app in front (main.ts `ask`; the supervisor said that
+ * `app`'s plugin needs the person's decision for a call of `askerApp`'s page). One at a time, only for the app in
+ * front whose page is loaded, and ONLY A PAGE OF AN APP THE DOCK MAY FRAME (`mayFrame`): the approval page is a frame
+ * of that app directly under the dock, entered as the account like any other, so the same rule holds for it. An app
+ * the store lists that the person has NOT added gets no page here whichever installed app asks for it: the call is
+ * answered with that app's own refusal (review 3, "the approval page is a door around the gate").
+ */
+export const mayPutOnTop = (
+    asked: { app: string; askerApp: string },
+    now: { asking: boolean; active: string | undefined; loaded: (app: string) => boolean; mayShow: (app: string) => boolean },
+): boolean => !now.asking && asked.askerApp === now.active && now.loaded(asked.askerApp) && now.mayShow(asked.app);
+
 /** Where the person was going when the dock took them to the store instead: the dock's own record, never anything a page said. */
 export type Carried = {
     /** The app that is not installed. */

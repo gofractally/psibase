@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_SHOWN_PATH, atListing, carriedWords, isOwn, mayFrame, mayGoOn, shownPath, signInFirst } from "./arrive";
+import { MAX_SHOWN_PATH, atListing, carriedWords, isOwn, mayFrame, mayGoOn, mayPutOnTop, shownPath, signInFirst } from "./arrive";
 
 describe("only an app the person has installed is framed", () => {
     it("frames an app that is in the account's list", () => {
@@ -15,6 +15,24 @@ describe("only an app the person has installed is framed", () => {
         expect(isOwn("forum")).toBe(false);
         expect(mayFrame({ app: "appstore", inDock: false })).toBe(true);
         expect(mayFrame({ app: "supervisor", inDock: false })).toBe(true);
+    });
+});
+
+describe("another app's approval page on top of the app in front", () => {
+    // (Mallory lists `shop` and `evil`; the person added `shop` only. The store has named both to the dock.)
+    const installed = new Set(["shop", "tokens"]);
+    const now = { asking: false, active: "shop" as string | undefined, loaded: (app: string) => app === "shop", mayShow: (app: string) => mayFrame({ app, inDock: installed.has(app) }) };
+    it("is put up for an app the account has installed", () => {
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, now)).toBe(true);
+    });
+    it("is NOT put up for an app the store lists that the account has not installed, whichever installed app asks", () => {
+        expect(mayPutOnTop({ app: "evil", askerApp: "shop" }, now)).toBe(false);
+    });
+    it("is not put up over a second one, for an app that is not in front, or for one whose page is not loaded", () => {
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, asking: true })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: "forum" })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, active: undefined })).toBe(false);
+        expect(mayPutOnTop({ app: "tokens", askerApp: "shop" }, { ...now, loaded: () => false })).toBe(false);
     });
 });
 
