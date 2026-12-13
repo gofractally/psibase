@@ -874,11 +874,28 @@ Built before this design and TO BE REMOVED when the two missing pieces
 below exist, with nothing kept beside the one path: the dock's own request
 to a host (`dock.hosts.fetch`, Home `askHost`'s `fetch`), Home's own list of
 approvals (`hosts` in the account's settings, which the supervisor's list
-replaces), and the TS library's two transports (`directTransport`, the
-page's own request to a host under the root; and the one through Home). The
-Files page then stores through its plugin's Rust store, as Chat does. Neither
-of those two transports works in a browser as packaged today (no policy
-allows them), so nothing that works is lost.
+replaces), and the TS library's `directTransport` (a request made by
+whoever holds the library to a host under the root). The Files page then
+stores through its plugin's Rust store, as Chat does; its sweep already
+does. Neither works in a browser as packaged today (no policy allows it),
+so nothing that works is lost.
+
+REMOVED ALREADY (2026-12-13): the library's stores "as a page in the dock
+has them" (`liveStores`, `@psibase/host-stores/live`) and its transport
+through Home (`homeTransport`). Nothing called them, not even a test.
+WHAT STILL STANDS, AND WHO USES IT:
+- `dock.hosts.fetch` (common-lib) and Home's answer to it (`askHost`,
+  `op: "fetch"`): NO CALLER is left in the tree; only their own tests
+  (`common-lib/test/dock-hosts.test.mjs`, Home's `hosts-core.test.ts`).
+  `dock.hosts.allow`, the question, is the part that stays.
+- `directTransport`, and the seam's two ways (`direct`, `viaHome`): used
+  by NO PAGE. Used by the library's own tests (`seam.test.ts`,
+  `stores.test.ts`, with played transports) and by the live walk
+  (`walk.live.test.ts`, from Node against the running nodes), which is
+  the live proof of the host's doors, statements, the relay, deposits
+  and the cap. The TS `HostStore`, `DeviceStore` and `Transfers` have no
+  page that uses them either: the Files page takes from the library its
+  types, hex, the chain's store and `sweepDue`.
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
@@ -3062,6 +3079,19 @@ is not sent whole in one plain `GET`. Players and this library read by
 ranges, so nothing here waits for it. If the node later takes a list of
 stretches, `GET /read/…` with no `Range` answers 200 with the whole file and
 nothing else changes: it is the same door.
+
+## Landing: what goes together
+
+- THE FILES PAGE OF THIS BRANCH NEEDS COMMONAPI OF THIS BRANCH, installed
+  first or in the same step. The page's bundle takes the content-id
+  functions (`rawCid`, `cidText`, `fileTop`, …) from the network's
+  `/common/common-lib.js`; a network whose CommonApi predates them serves
+  a page that does not load ("Files cannot open inside this page" in the
+  dock). Seen on the scratch chain, cured by installing CommonApi.
+- Hosts before x-files: x-files reads the `Cap` table of `hosts`
+  (`deposits::counted`), and its chain tests install the Hosts package.
+- Deposits made before the cap count for nothing until the account sets
+  one (`hosts.setCap`); there is no other path for them.
 
 ## Not built
 

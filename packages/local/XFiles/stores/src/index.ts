@@ -16,5 +16,3 @@ export * from "./chain-plugin";
 export { fromHex, toHex } from "./hex";
 export { pluginKeys, type HostMethods, type HostsPlugin } from "./plugin-keys";
 export * from "./transfer";
-// (The stores as a page in the dock has them, and the way to an outside host through Home, are
-// "@psibase/host-stores/live": the one part that needs the dock, @psibase/common-lib.)
