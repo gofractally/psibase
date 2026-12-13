@@ -31,7 +31,15 @@
 .version { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
 .version button { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; border: 0; border-radius: 6px; background: none; color: inherit; font: 13px/18px ui-monospace, SFMono-Regular, Menlo, monospace; }
 #review-stage .version button .icon { width: 12px; height: 12px; }
-.version button:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); }
+.version button { text-decoration: underline dotted; text-underline-offset: 3px; }
+.plugin-ids { margin: 4px 0 0; display: grid; gap: 8px; padding: 8px 12px; border-radius: 8px; background: var(--s-fill, var(--hi)); font-size: 13px; line-height: 18px; }
+.plugin-ids[hidden] { display: none; }
+.plugin-ids dt { color: var(--s-2nd, var(--dim)); }
+.plugin-ids dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.plugin-ids code { font: 12px/18px ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; min-width: 0; background: none; padding: 0; color: var(--s-label, var(--text)); }
+.plugin-ids button { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--s-tint, var(--acc)); font: inherit; }
+#review-stage .plugin-ids button .icon { width: 12px; height: 12px; }
+.plugin-ids button:focus-visible, .version button:focus-visible { outline: 2px solid var(--s-tint, var(--acc)); }
 .args-lead, .args-none { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--s-2nd, var(--dim)); }
 .args-none { margin: 0; }
 .args { width: 100%; border-collapse: collapse; }

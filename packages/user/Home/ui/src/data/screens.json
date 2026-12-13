@@ -244,6 +244,8 @@
                 "described-later",
                 "description-gone",
                 "current-version",
+                "plugin-ids",
+                "plugin-not-in-files",
                 "chain-refused",
                 "refused-person",
                 "refused-local",

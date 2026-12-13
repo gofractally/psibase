@@ -238,8 +238,11 @@ export type ActionRecord = {
     args_len: number;
     /** Proposed: the arguments as the schema reads them (pjson text), where it gives them and they are kept. */
     args_json: string | null;
-    /** Whose plugin describes it, and the content id (IPFS) of that plugin's wasm as it was loaded when this was signed. */
-    described_by: { service: string; plugin: string };
+    /**
+     * Whose plugin describes it, as it was loaded when this was signed. `plugin_plain`: the content id of the wasm the
+     * supervisor compiled (always there). `plugin`: Files' handle of the stored bytes; null: the site is not in Files.
+     */
+    described_by: { service: string; plugin: string | null; plugin_plain: string };
     /** What that version of the plugin says of it, as stored (made once, at signing or later from the same version; never made again by a newer one); null: see `described_state`. */
     described: { html: string } | null;
     /** Proposed, to tell the three ways `described` is null apart: "none" (the service does not describe it), "pending" (not asked yet: at idle, or on first view), "gone" (that version of the plugin is no longer to be had). */

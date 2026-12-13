@@ -182,12 +182,26 @@ export const activityPage = async (stage: HTMLElement, asked: URLSearchParams, p
 
 /** What is kept of an action's description: the stored words, or which of the three ways there are none. */
 const saidOf = (a: ActionRecord) => (a.described ? { by: a.described_by.service, html: a.described.html } : a.described_state === "pending" ? ("pending" as const) : a.described_state === "gone" ? ("gone" as const) : null);
-/** Under the frame, quietly: whose plugin, which one (the content id of its wasm: whole, and copied, on a press), and whether the person saw it before the press. */
+/**
+ * Under the frame, quietly: whose plugin and which one (the content id of the wasm that was compiled, shortened), and
+ * whether the person saw the description before the press. Pressed: both ids whole, each with a copy.
+ */
 const versionLine = (a: ActionRecord) => {
     if (a.described_state === "none") return false;
-    const id = a.described_by.plugin;
-    const copy = h("button", { type: "button", "aria-label": "Show and copy the plugin's content id", onclick: () => ((copy.lastChild!.textContent = id), void navigator.clipboard?.writeText(id)) }, icon("copy"), h("span", {}, `${id.slice(0, 4)}…${id.slice(-4)}`));
-    return h("p", { class: "version" }, `Described by @${a.described_by.service}'s plugin ·`, copy, a.described ? h("span", {}, a.shown_before ? "· You saw this before approving" : "· Described after signing") : false);
+    const { service, plugin, plugin_plain } = a.described_by;
+    const copyOf = (id: string, what: string) => {
+        const done = h("button", { type: "button", "aria-label": `Copy ${what}`, onclick: () => void navigator.clipboard?.writeText(id).then(() => (done.lastChild!.textContent = "Copied")) }, icon("copy"), h("span", {}, "Copy"));
+        return done;
+    };
+    const detail = h(
+        "dl",
+        { class: "plugin-ids" },
+        h("div", {}, h("dt", {}, "Compiled"), h("dd", {}, h("code", {}, plugin_plain), copyOf(plugin_plain, "the id of the compiled plugin"))),
+        h("div", {}, h("dt", {}, "In Files (of the stored bytes)"), h("dd", {}, plugin ? h("code", {}, plugin) : "Not kept in Files", plugin ? copyOf(plugin, "the id of the stored bytes") : false)),
+    );
+    detail.hidden = !new URLSearchParams(location.search).get("scenario")?.startsWith("plugin-");
+    const press = h("button", { type: "button", "aria-expanded": String(!detail.hidden), onclick: () => ((detail.hidden = !detail.hidden), press.setAttribute("aria-expanded", String(!detail.hidden))) }, h("span", {}, `${plugin_plain.slice(0, 4)}…${plugin_plain.slice(-4)}`));
+    return h("div", { class: "version-wrap" }, h("p", { class: "version" }, `Described by @${service}'s plugin ·`, press, a.described ? h("span", {}, a.shown_before ? "· You saw this before approving" : "· Described after signing") : false), detail);
 };
 
 // ---------------------------------------------------------------------------------------------------------------

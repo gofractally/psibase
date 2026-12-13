@@ -2,6 +2,7 @@
 // Scenarios, the log: typical · none (nothing signed yet) · shared (the later log, shared between devices) ·
 // and one that puts an entry of a kind at the top (the entry screen opens the newest): several · via · undescribed ·
 // described-later · description-gone · current-version (the same, "Describe with the current version" pressed) ·
+// plugin-ids (the plugin's line pressed open) · plugin-not-in-files (the same; the plugin's site is not in Files) ·
 // large-args · chain-refused · refused-person · refused-local · pushed · expired · no-estimate · own.
 // Scenarios, the approval sheet: from-chat (Chat asks for an action of tokens) · several · undescribed ·
 // describe-failed · long · hostile · ignores-scheme.
@@ -33,7 +34,7 @@ const hex = (seed: string, length: number) => Array.from({ length }, (_, n) => (
 const action = (service: string, method: string, opts: { large?: boolean; plain?: boolean } = {}): ActionRecord => {
     const json = ARGS[`${service}.${method}`] ?? null;
     const length = opts.large ? 4301 : (json?.length ?? 96);
-    return { sender: "alice", service, method, args: opts.large ? null : hex(service + method, 2 * Math.min(length, 40)), args_sha256: hex(method + service, 64), args_len: length, args_json: opts.large || opts.plain ? null : json, described_by: { service, plugin: `bafkrei${hex(`plugin-${service}`, 48).replace(/[01]/g, "q")}` }, described: SAMPLES[`${service}.${method}`] ? { html: SAMPLES[`${service}.${method}`] } : null, described_state: SAMPLES[`${service}.${method}`] ? "described" : "none", shown_before: false };
+    return { sender: "alice", service, method, args: opts.large ? null : hex(service + method, 2 * Math.min(length, 40)), args_sha256: hex(method + service, 64), args_len: length, args_json: opts.large || opts.plain ? null : json, described_by: { service, plugin: is("plugin-not-in-files") ? null : `bafkrei${hex(`stored-${service}`, 48).replace(/[01]/g, "m")}`, plugin_plain: `bafkrei${hex(`plugin-${service}`, 48).replace(/[01]/g, "q")}` }, described: SAMPLES[`${service}.${method}`] ? { html: SAMPLES[`${service}.${method}`] } : null, described_state: SAMPLES[`${service}.${method}`] ? "described" : "none", shown_before: false };
 };
 
 const MIN = 60_000;
