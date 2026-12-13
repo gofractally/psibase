@@ -112,18 +112,6 @@ pub struct SystemContext {
     pub usage_cache: RefCell<crate::usage_meter::UsageCache>,
 }
 
-/// A vault that is in `directory` and belongs to whoever asks, not to
-/// the database (`psinode_vault::shared`): for a tester's chains, several
-/// of which are forks of one database in one directory, each a node of
-/// its own. `directory` is made; a file that cannot be read is no vault.
-pub fn vault_of_its_own(
-    directory: &std::path::Path,
-) -> std::sync::Arc<std::sync::Mutex<psinode_vault::NodeVault>> {
-    let _ = std::fs::create_dir_all(directory);
-    let (vault, _) = psinode_vault::NodeVault::open_or_damaged(directory);
-    std::sync::Arc::new(std::sync::Mutex::new(vault))
-}
-
 impl SystemContext {
     /// The usage meter, if there is one and metering is on.
     pub fn usage_meter(&self) -> Option<Arc<crate::usage_meter::UsageMeter>> {
