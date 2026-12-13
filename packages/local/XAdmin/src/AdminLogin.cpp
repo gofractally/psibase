@@ -1277,6 +1277,16 @@ namespace LocalService::AdminLogin
          return "unknown";
       }
 
+      // THE ONE READ of whether the node's vault was unlocked by the
+      // node's test option, --insecure-test-mode, instead of a passkey
+      // (VAULT.md, section 9): the vault's own word, `development` in its state. A vault that
+      // does not say so is not.
+      bool inDevelopment(const psio::json_value& state)
+      {
+         const auto* said = state.find("development");
+         return said && said->as_bool() && *said->as_bool();
+      }
+
       // GET /vault: the vault's own state, and what x-admin adds for the
       // page: how THIS session's passkey stands, whether a sign-in with it
       // unlocks (or makes) the vault, and why not.
@@ -1289,8 +1299,7 @@ namespace LocalService::AdminLogin
          // Whether the vault was unlocked from the node's development
          // secret instead of a passkey: the vault's own word, passed on;
          // a vault that does not say is not.
-         if (!state->find("development"))
-            state->set("development", false);
+         state->set("development", inDevelopment(*state));
          const auto* word       = state->find("state");
          bool        none       = word && word->as_string() && *word->as_string() == "none";
          auto        credential = passkeyOf(req);
@@ -1516,6 +1525,22 @@ namespace LocalService::AdminLogin
 
    std::optional<std::string> startRefusal(bool reset, const std::string& adminUrl)
    {
+      // A TEST NODE STARTS WITHOUT A WAY TO GET A PASSKEY. The node was
+      // started with --insecure-test-mode, and its vault says so
+      // (`development`). That is safe to let start because THE NODE refuses
+      // that option, before it gets here, on any listener beyond this
+      // machine (anything but a UNIX socket, 127.0.0.0/8 or ::1) and on any
+      // host name that others resolve (rust/node/psinode run.rs,
+      // `attach_vault`): such a node is a developer's own, on loopback.
+      // The option enrols nothing and makes nobody an admin by itself: no
+      // passkey is recorded, enrolment is not armed, and who is an admin
+      // is decided for each request as on any node. All this does is not
+      // stop the start.
+      {
+         std::string error;
+         if (auto state = vaultState(error); state && inDevelopment(*state))
+            return {};
+      }
       std::string variable{passwordVariable};
       std::string option{resetOption};
       std::string why;
