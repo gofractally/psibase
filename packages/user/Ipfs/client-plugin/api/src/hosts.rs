@@ -163,6 +163,13 @@ pub struct Statement {
     pub balance: Option<u64>,
     /// The node's administrator carries this account: never refused for what it used.
     pub unlimited: bool,
+    /// All the account had used at the host that the host had not drawn
+    /// for, in every app and month, when the statement was made.
+    pub owed: u64,
+    /// What the host's key signed (`xfiles_wire::statement_digest`): the
+    /// digest a claim on chain names (`hosts`: `drawn`), so that a claim
+    /// is held against this statement.
+    pub digest: Vec<u8>,
 }
 
 /// The most keys one `seal_keys` or `open_keys` handles.

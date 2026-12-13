@@ -313,6 +313,7 @@ impl ApiHandler for Hosts {
             return Ok(no(why));
         }
         let s = signed.statement;
+        let digest = wire::statement_digest(&s).to_vec();
         Ok(Statement {
             state: state::OK.into(),
             why: String::new(),
@@ -336,6 +337,8 @@ impl ApiHandler for Hosts {
             grace: s.grace.unwrap_or(0),
             balance: s.balance,
             unlimited: s.unlimited == Some(true),
+            owed: s.owed.unwrap_or(0),
+            digest,
         })
     }
 }
