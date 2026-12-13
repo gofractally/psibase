@@ -90,6 +90,11 @@ pub struct PushReply {
     /// Present iff `outcome` is not `"ok"`.
     #[serde(default)]
     pub error: Option<String>,
+    /// A failed trial: the refusal, the same object a push answered with
+    /// status 500 has as its body (refusal.rs; doc/consensus/host-api.md,
+    /// section 16). Absent otherwise. The LAST member.
+    #[serde(default)]
+    pub refusal: Option<crate::refusal::Wire>,
 }
 
 /// The level this client pushes at: answered when a block containing the
@@ -101,8 +106,10 @@ pub const PUSH_LEVEL: &str = "block";
 pub enum PushAnswer {
     /// The node looked at the transaction: the reply says what became of it.
     Answered(PushReply),
-    /// The node REFUSED it (status 500): who refused, which top-level
-    /// action, the bytes and the words (refusal.rs). Nothing is applied.
+    /// The node REFUSED it: who refused, which top-level action, the
+    /// bytes and the words (refusal.rs). Status 500 (nothing was kept for
+    /// it), or the `refusal` of a reply whose trial failed (status 200):
+    /// one object, one reader. Nothing is applied.
     Refused(crate::refusal::PushRefusal),
     /// The node did NOT look at it, and says so in these words: it was
     /// pushed for a block (`after`) the node's head did not reach in the
@@ -634,10 +641,17 @@ impl Node {
         }
         let json = reply.headers().get("Content-Type").map_or(false, |ty| ty == "application/json");
         let body = reply.bytes().await?;
-        let reply = match json {
+        let mut reply: PushReply = match json {
             true => serde_json::from_slice(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
             false => psio::from_pssz::<PushReply>(&body).map_err(|e| anyhow!("the node's reply to the push: {e}"))?,
         };
+        // A FAILED TRIAL carries the same object as a 500's body.
+        if let Some(refusal) = reply.refusal.take() {
+            return match crate::refusal::PushRefusal::of(refusal) {
+                Ok(refusal) => Ok(PushAnswer::Refused(refusal)),
+                Err(why) => bail!("the node refused the transaction, and its answer could not be read: {why}"),
+            };
+        }
         Ok(PushAnswer::Answered(reply))
     }
 
@@ -758,6 +772,7 @@ mod tests {
             block: Some(block.clone()),
             trace: Some(serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": null })).unwrap()),
             error: None,
+            refusal: None,
         };
         let packed: PushReply = psio::from_pssz(&psio::to_pssz(&reply)).unwrap();
         assert_eq!((packed.level.as_str(), packed.outcome.as_str(), packed.block.clone()), ("block", "ok", Some(block.clone())));
@@ -1109,7 +1124,7 @@ mod tests {
     async fn a_push_with_no_block_to_wait_for_names_none_and_a_refusal_stays_a_refusal() {
         // The node's answer for a refusal: status 500, who refused, which
         // action (none here: the expiry is outside any), the words.
-        let said: &'static str = crate::refusal::answer("service", "", "00", "transaction has expired").leak();
+        let said: &'static str = crate::refusal::answer("service", "", "7472616e73616374696f6e206861732065787069726564", "transaction has expired").leak();
         let (node, seen) = node_answering("500 Internal Server Error", said).await;
         match node.push(vec![1, 2, 3], None).await.unwrap() {
             PushAnswer::Refused(refusal) => {

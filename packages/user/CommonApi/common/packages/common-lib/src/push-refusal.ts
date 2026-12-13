@@ -1,19 +1,25 @@
-// THE NODE'S ANSWER TO A PUSH IT REFUSED (doc/consensus/host-api.md,
-// section 4): status 500 and the JSON
+// THE REFUSAL OF A PUSHED TRANSACTION (doc/consensus/host-api.md, section
+// 16; packages/system/Transact/PUSH-LEVELS.md, "The refusal object"): one
+// object, written by RTransact,
 //
 //   { cause: "service" | "node",
 //     error: { trxId, actionIndex, service, method, bytes },
 //     text }
 //
+// It is the whole body of a push answered with status 500, and the member
+// `refusal` of a PushReply (status 200) whose trial failed. ONE reader for
+// both: `readPushRefusal` (a body, or the object itself), and
+// `refusalOfReply` for the member.
+//
 // `cause` says who refused: a service (its own abort), or the node (time,
 // stack, memory, a trap...). `error` is Transact's statement of what it was
 // running: the transaction's id, and the top-level action that failed (its
-// index, service and method; none of the three for a failure outside an
-// action: authorization, expiry, a duplicate). `bytes` are the failing
-// action's abort bytes, typed by that service's schema; for the node's cause
-// they are the node's fixed code, a u32 with its low byte first. `text` is
-// the service's plain text (alternative 0 of its error), as it wrote it: no
-// service name before it.
+// index, service and method; all three absent for a failure outside an
+// action: authorization, expiry, a duplicate). `bytes` are the top-level
+// service's abort bytes as they are; for the node's cause ONE byte, the
+// node's cause code. `text`: for a service the bytes as UTF-8 (plain text
+// is the bare words: no service name before them, no index byte); for the
+// node its text, or the cause's name.
 //
 // THE BYTES ARE HEX ONLY IN THAT JSON. `readPushRefusal` is the one place
 // they are decoded; from here on `trxId` and `bytes` are bytes.
@@ -28,7 +34,7 @@ export type PushRefusal = {
     actionIndex?: number;
     service?: string;
     method?: string;
-    /** The abort bytes of the failing action, or the node's code (u32, low byte first). */
+    /** The abort bytes of the failing action, or the node's cause code (one byte). */
     bytes: Uint8Array;
     /** The service's own words. */
     text: string;
@@ -64,16 +70,20 @@ const fromHex = (hex: unknown, what: string): Uint8Array => {
 const absent = (value: unknown) => value === undefined || value === null;
 
 /**
- * Reads the body of a refused push. Throws, saying what is wrong, when the
- * body is not that answer: there is no other form of it.
+ * Reads a refusal: the body of a push answered with status 500 (its text
+ * or its bytes), or the object itself (a PushReply's `refusal`). Throws,
+ * saying what is wrong, when it is not that object: there is no other form
+ * of it. Members that do not apply may be absent or null; hex in either
+ * case.
  */
-export const readPushRefusal = (body: string | Uint8Array): PushRefusal => {
-    const text = typeof body === "string" ? body : new TextDecoder().decode(body);
-    let said: any;
-    try {
-        said = JSON.parse(text);
-    } catch {
-        throw new Error("a refused push's answer is not JSON");
+export const readPushRefusal = (body: string | Uint8Array | object): PushRefusal => {
+    let said: any = body;
+    if (typeof body === "string" || body instanceof Uint8Array) {
+        try {
+            said = JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
+        } catch {
+            throw new Error("a refused push's answer is not JSON");
+        }
     }
     if (typeof said !== "object" || said === null) throw new Error("a refused push's answer is not an object");
     if (said.cause !== "service" && said.cause !== "node") throw new Error("a refused push's answer names no cause");
@@ -98,11 +108,22 @@ export const readPushRefusal = (body: string | Uint8Array): PushRefusal => {
     return refusal;
 };
 
-/** The node's code of a refusal whose cause is the node; undefined for a service's. */
+/**
+ * The refusal of a PushReply whose trial failed (its member `refusal`);
+ * undefined when the reply has none (absent or null: the trial passed, or
+ * the failure came later, in a block). Throws like `readPushRefusal`.
+ */
+export const refusalOfReply = (reply: { refusal?: unknown } | null | undefined): PushRefusal | undefined =>
+    absent(reply?.refusal) ? undefined : readPushRefusal(reply!.refusal as object);
+
+/**
+ * The node's code of a refusal whose cause is the node; undefined for a
+ * service's. ONE byte (section 16). (Up to four are read, low byte first:
+ * the table, host-api.json, calls the code a u32.)
+ */
 export const nodeCauseOf = (refusal: PushRefusal): number | undefined => {
-    if (refusal.cause !== "node" || refusal.bytes.length !== 4) return undefined;
-    const [a, b, c, d] = refusal.bytes;
-    return (a | (b << 8) | (c << 16) | (d << 24)) >>> 0;
+    if (refusal.cause !== "node" || refusal.bytes.length < 1 || refusal.bytes.length > 4) return undefined;
+    return refusal.bytes.reduceRight((code, byte) => code * 256 + byte, 0);
 };
 
 /**

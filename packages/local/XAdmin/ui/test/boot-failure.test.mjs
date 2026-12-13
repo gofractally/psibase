@@ -23,7 +23,7 @@ test("a refusal outside an action shows the words alone", () => {
 });
 
 test("the node's cause is its sentence", () => {
-    const refusal = readPushRefusal(JSON.stringify({ cause: "node", error: { trxId: "00".repeat(32), actionIndex: 0, service: "setcode", method: "setCode", bytes: "04000000" }, text: "memory" }));
+    const refusal = readPushRefusal(JSON.stringify({ cause: "node", error: { trxId: "00".repeat(32), actionIndex: 0, service: "setcode", method: "setCode", bytes: "04" }, text: "memory" }));
     assert.deepEqual(failureLines(refusedTrace(refusal, refusalWords(refusal))), ["action 1: setcode::setCode", "A service the transaction ran needed more memory than a service is given."]);
 });
 

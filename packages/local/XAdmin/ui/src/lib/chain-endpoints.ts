@@ -11,6 +11,7 @@ import {
     throwIfError,
     RPCError,
     readPushRefusal,
+    refusalOfReply,
     refusalWords,
     verifierForKeyType,
 } from "@psibase/common-lib";
@@ -294,7 +295,13 @@ class Chain {
             outcome: string;
             trace?: TransactionTrace | null;
             error?: string | null;
+            refusal?: unknown;
         };
+        // A FAILED TRIAL (status 200): the reply holds the same object as
+        // a 500's body. The trace, where the node sent one, is kept with
+        // it; the step shown is the action the refusal names.
+        const refusal = reply.outcome === "ok" ? undefined : refusalOfReply(reply);
+        if (refusal) return { ...refusedTrace(refusal, refusalWords(refusal)), actionTraces: reply.trace?.actionTraces ?? [] };
         const trace: TransactionTrace = {
             ...(reply.trace ?? { actionTraces: [] }),
             error:

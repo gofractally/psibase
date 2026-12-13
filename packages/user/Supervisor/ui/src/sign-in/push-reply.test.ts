@@ -17,11 +17,20 @@ describe("the answer to a sign-in transaction's push", () => {
     });
 
     it("the node's refusal is the sentence of its cause", async () => {
-        await expect(requireInBlock(refused("node", "01000000", "timeout"))).rejects.toThrow("The transaction took too long to run.");
+        await expect(requireInBlock(refused("node", "01", "timeout"))).rejects.toThrow("The transaction took too long to run.");
     });
 
     it("a 500 that is not the answer says so, and shows no raw body as the reason", async () => {
         await expect(requireInBlock(new Response("service 'auth-sig' aborted with message: no", { status: 500 }))).rejects.toThrow(/its answer could not be read/);
+    });
+
+    it("a failed trial (status 200) carries the same object as `refusal`, read by the same reader", async () => {
+        const refusal = { cause: "node", error: { trxId: ID, actionIndex: 0, service: "auth-sig", method: "setKey", bytes: "01" }, text: "timeout" };
+        const reply = { level: "none", outcome: "trial_failed", id: ID, error: "timeout", refusal };
+        await expect(requireInBlock(new Response(JSON.stringify(reply), { status: 200 }))).rejects.toThrow("The transaction took too long to run.");
+        // RTransact's own refusal: the id and the bytes, no action.
+        const own = { cause: "service", error: { trxId: ID, bytes: "6475706c6963617465207472616e73616374696f6e" }, text: "duplicate transaction" };
+        await expect(requireInBlock(new Response(JSON.stringify({ ...reply, error: "duplicate transaction", refusal: own }), { status: 200 }))).rejects.toThrow(/^duplicate transaction$/);
     });
 
     it("one accepted and then not applied says the reply's error", async () => {

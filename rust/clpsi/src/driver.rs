@@ -448,7 +448,8 @@ fn outcome_of(pushed: Result<crate::node::PushAnswer>, txid: String, refused_key
         }
     };
     match pushed {
-        // REFUSED BY THE NODE (status 500): nothing was applied. The
+        // REFUSED BY THE NODE (status 500, or a failed trial's `refusal`
+        // in a reply of status 200): nothing was applied. The
         // service's own words, or the sentence of the node's cause; which
         // action it was is logged for whoever develops (`step`), and the
         // plugin is given the words alone, as one text.
@@ -3253,6 +3254,7 @@ pub(crate) mod tests {
             block: applied.then(|| crate::node::PushBlock { number: 70, id: "7a".repeat(32) }),
             trace: (outcome != "expired").then(|| serde_json::from_value(serde_json::json!({ "actionTraces": [], "error": error })).unwrap()),
             error: error.map(str::to_string),
+            refusal: None,
         }
     }
 
@@ -3307,7 +3309,7 @@ pub(crate) mod tests {
         assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "insufficient balance".to_string()));
         assert_eq!(applied, None);
         // The node's own cause: the sentence of its code.
-        let (result, _) = outcome_of(Ok(refused(credit, "node", "01000000", "timeout")), "ab".into(), key);
+        let (result, _) = outcome_of(Ok(refused(credit, "node", "01", "timeout")), "ab".into(), key);
         assert_eq!(kind_and_text(result), (kind::CHAIN.to_string(), "The transaction took too long to run.".to_string()));
         // Outside an action: Transact's refusal of the key, and the payer's fuel.
         let (result, _) = outcome_of(Ok(refused("", "service", "00", "Authorization for alice -> auth-sig failed")), "ab".into(), key);

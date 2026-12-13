@@ -187,32 +187,40 @@ fn finish() -> Result<(), Failure> {
         // The reply to a push is a PushReply (PUSH-LEVELS.md beside the
         // transact service): `outcome` is "ok" when the level asked for,
         // `block`, was reached; anything else says why it was not.
+        // What is done with a refusal, however it came.
+        let refused = |refused: refusal::Refusal| match &sequence {
+            Some((account, _)) if replay::is_sequence_refusal(&refused.text) => {
+                sequence_used(account, sent_before).into()
+            }
+            _ => Failure::Refused(refused),
+        };
+        let unread = |why: String| {
+            TransactionError(format!("The node refused the transaction, and its answer could not be read: {why}"))
+        };
         let failure = match signed_tx.publish() {
-            // A REFUSED TRIAL is the node's status 500, which the host
-            // hands over as an error with the code `REFUSED_PUSH` and the
-            // node's answer as its message: who refused, which action,
-            // the bytes, the words (refusal.rs).
+            // REFUSED WITH NOTHING KEPT is the node's status 500, which
+            // the host hands over as an error with the code `REFUSED_PUSH`
+            // and the node's answer as its message: who refused, which
+            // action, the bytes, the words (refusal.rs).
             Err(e) if e.code == refusal::REFUSED_PUSH => {
-                let refused = refusal::Refusal::read(&e.message).map_err(|why| {
-                    TransactionError(format!("The node refused the transaction, and its answer could not be read: {why}"))
-                })?;
-                return Err(match &sequence {
-                    Some((account, _)) if replay::is_sequence_refusal(&refused.text) => {
-                        sequence_used(account, sent_before).into()
-                    }
-                    _ => Failure::Refused(refused),
-                });
+                return Err(refused(refusal::Refusal::read(&e.message).map_err(unread)?));
             }
             // (The request itself failed: nothing is known of the transaction.)
             Err(e) => return Err(e.into()),
             // A reply this code cannot read (a trace nested deeper than the
             // reader allows, a newer shape) is an error to report, not a
             // reason to trap the plugin.
-            Ok(BodyTypes::Json(t)) => from_str::<PushReply>(&t)
-                .map_err(|e| {
+            Ok(BodyTypes::Json(t)) => {
+                let mut reply = from_str::<PushReply>(&t).map_err(|e| {
                     TransactionError(format!("The reply to the transaction could not be read: {e}"))
-                })?
-                .failure(),
+                })?;
+                // A FAILED TRIAL is status 200 and a reply holding the
+                // same object as `refusal`: read by the same reader.
+                if let Some(answer) = reply.refusal.take() {
+                    return Err(refused(refusal::Refusal::of(answer).map_err(unread)?));
+                }
+                reply.failure()
+            }
             Ok(_) => {
                 return Err(TransactionError("Invalid response body".to_string()).into());
             }

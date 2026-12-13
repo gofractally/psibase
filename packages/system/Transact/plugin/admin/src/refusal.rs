@@ -1,5 +1,6 @@
-//! THE NODE'S ANSWER TO A PUSH IT REFUSED (doc/consensus/host-api.md,
-//! section 4): status 500 and the JSON
+//! THE REFUSAL OF A PUSHED TRANSACTION (doc/consensus/host-api.md,
+//! section 16; packages/system/Transact/PUSH-LEVELS.md, "The refusal
+//! object"): one object, written by RTransact,
 //!
 //! ```text
 //! { cause: "service" | "node",
@@ -7,17 +8,23 @@
 //!   text }
 //! ```
 //!
+//! It is the whole body of a push answered with status 500, and the
+//! member `refusal` of a `PushReply` (status 200) whose trial failed: ONE
+//! reader for both ([`Refusal::read`] for the body, [`Refusal::of`] for
+//! the member).
+//!
 //! `cause`: a service refused (its own abort) or the node did (time,
 //! stack, memory, a trap...). `error` is Transact's statement of what it
-//! ran: the transaction's id and the TOP-LEVEL action that failed (none
-//! for a failure outside an action: authorization, expiry, a duplicate).
-//! `bytes`: the failing action's abort bytes, typed by its service's
-//! schema; for the node's cause, the node's fixed code (a u32, low byte
-//! first). `text`: the service's plain words, with no service name before
-//! them.
+//! ran: the transaction's id and the TOP-LEVEL action that failed (all
+//! three members absent for a failure outside an action: authorization,
+//! expiry, a duplicate). `bytes`: the top-level service's abort bytes as
+//! they are; for the node's cause, ONE byte, the node's cause code.
+//! `text`: for a service the bytes as UTF-8 (plain text is the bare
+//! words: no service name before them, no index byte); for the node its
+//! text, or the cause's name.
 //!
-//! The bytes are hex in that JSON and nowhere else: [`Refusal::read`]
-//! decodes them, and `finish-tx` hands the supervisor bytes.
+//! The bytes are hex in that JSON and nowhere else: this reader decodes
+//! them, and `finish-tx` hands the supervisor bytes.
 
 use serde::Deserialize;
 
@@ -46,8 +53,9 @@ pub struct Refusal {
     pub bytes: Vec<u8>,
 }
 
+/// The object as it is on the wire.
 #[derive(Deserialize)]
-struct Answer {
+pub struct Answer {
     cause: String,
     error: AnswerError,
     text: String,
@@ -83,7 +91,12 @@ impl Refusal {
     /// Reads the body of a refused push. There is no other form of it:
     /// what is not this answer is an error saying what is wrong.
     pub fn read(body: &str) -> Result<Refusal, String> {
-        let answer: Answer = serde_json::from_str(body).map_err(|e| e.to_string())?;
+        Refusal::of(serde_json::from_str(body).map_err(|e| e.to_string())?)
+    }
+
+    /// The same reader, for the object already taken out of its JSON: the
+    /// `refusal` member of a `PushReply`.
+    pub fn of(answer: Answer) -> Result<Refusal, String> {
         let cause = match answer.cause.as_str() {
             "service" => Cause::Service,
             "node" => Cause::Node,
@@ -122,6 +135,8 @@ mod tests {
     use super::*;
 
     const ID: &str = "abababababababababababababababababababababababababababababababab";
+    /// "insufficient balance"
+    const WORDS_HEX: &str = "696e73756666696369656e742062616c616e6365";
 
     fn answer(cause: &str, action: &str, bytes: &str, text: &str) -> String {
         format!(r#"{{"cause":"{cause}","error":{{"trxId":"{ID}"{action},"bytes":"{bytes}"}},"text":"{text}"}}"#)
@@ -129,12 +144,13 @@ mod tests {
 
     #[test]
     fn a_services_refusal_is_its_words_its_action_and_its_bytes() {
-        let body = answer("service", r#","actionIndex":1,"service":"tokens","method":"credit""#, "00696e73", "insufficient balance");
+        let body = answer("service", r#","actionIndex":1,"service":"tokens","method":"transfer""#, WORDS_HEX, "insufficient balance");
         let refusal = Refusal::read(&body).unwrap();
         assert_eq!(refusal.cause, Cause::Service);
         assert_eq!(refusal.trx_id, vec![0xab; 32]);
-        assert_eq!((refusal.action_index, refusal.service.as_deref(), refusal.method.as_deref()), (Some(1), Some("tokens"), Some("credit")));
-        assert_eq!(refusal.bytes, vec![0x00, 0x69, 0x6e, 0x73]);
+        assert_eq!((refusal.action_index, refusal.service.as_deref(), refusal.method.as_deref()), (Some(1), Some("tokens"), Some("transfer")));
+        // Plain text is the bare words: no index byte before them.
+        assert_eq!(refusal.bytes, b"insufficient balance");
         // The words are the service's, with no service name before them.
         assert_eq!(refusal.words(), "insufficient balance");
     }
@@ -150,10 +166,28 @@ mod tests {
 
     #[test]
     fn the_nodes_cause_carries_its_code() {
-        let refusal = Refusal::read(&answer("node", r#","actionIndex":0,"service":"tokens","method":"credit""#, "01000000", "timeout")).unwrap();
+        let refusal = Refusal::read(&answer("node", r#","actionIndex":0,"service":"trade","method":"take""#, "01", "timeout")).unwrap();
         assert_eq!(refusal.cause, Cause::Node);
-        assert_eq!(refusal.bytes, vec![1, 0, 0, 0]);
+        // One byte: the node's cause code.
+        assert_eq!(refusal.bytes, vec![1]);
         assert_eq!(refusal.words(), "timeout");
+    }
+
+    #[test]
+    fn a_failed_trials_reply_carries_the_same_object() {
+        // Status 200, a PushReply, and its member `refusal`.
+        let reply = format!(
+            r#"{{"level":"none","outcome":"trial_failed","id":"{ID}","error":"insufficient balance","refusal":{}}}"#,
+            answer("service", r#","actionIndex":1,"service":"tokens","method":"transfer""#, WORDS_HEX, "insufficient balance")
+        );
+        let reply: crate::helpers::PushReply = serde_json::from_str(&reply).unwrap();
+        let refusal = Refusal::of(reply.refusal.unwrap()).unwrap();
+        assert_eq!((refusal.action_index, refusal.service.as_deref(), refusal.text.as_str()), (Some(1), Some("tokens"), "insufficient balance"));
+        // A reply without the member (the trial passed), or with it null.
+        for rest in ["", r#","refusal":null"#] {
+            let reply: crate::helpers::PushReply = serde_json::from_str(&format!(r#"{{"level":"block","outcome":"ok","id":"{ID}"{rest}}}"#)).unwrap();
+            assert!(reply.refusal.is_none());
+        }
     }
 
     #[test]

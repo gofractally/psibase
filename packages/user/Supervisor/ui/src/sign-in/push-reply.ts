@@ -1,4 +1,4 @@
-import { readPushRefusal, refusalWords } from "@psibase/common-lib";
+import { readPushRefusal, refusalOfReply, refusalWords } from "@psibase/common-lib";
 
 /**
  * Reads the node's answer to a push that waits for its block
@@ -18,7 +18,7 @@ export const requireInBlock = async (res: Response): Promise<void> => {
         }
         throw new Error(words);
     }
-    let reply: { level?: string; outcome?: string; error?: string | null } | undefined;
+    let reply: { level?: string; outcome?: string; error?: string | null; refusal?: unknown } | undefined;
     try {
         reply = JSON.parse(text);
     } catch {
@@ -32,6 +32,16 @@ export const requireInBlock = async (res: Response): Promise<void> => {
                 : "The node stopped waiting before the transaction was in a block. It is not known whether it was applied. Check, then try again.",
         );
     if (!res.ok || !reply?.outcome) throw new Error(text || `The node answered ${res.status}.`);
-    if (reply.outcome !== "ok") throw new Error(reply.error || "The transaction was not applied.");
+    if (reply.outcome !== "ok") {
+        // A failed trial (status 200): the reply holds the same object as
+        // a 500's body, read by the same reader.
+        let refusal;
+        try {
+            refusal = refusalOfReply(reply);
+        } catch {
+            refusal = undefined;
+        }
+        throw new Error(refusal ? refusalWords(refusal) : reply.error || "The transaction was not applied.");
+    }
     if (reply.level !== "block" && reply.level !== "final") throw new Error("The node did not say the transaction is in a block.");
 };
