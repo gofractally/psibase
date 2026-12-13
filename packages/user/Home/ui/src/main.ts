@@ -80,6 +80,28 @@ const CANDIDATES: readonly Named[] = appsOf(names);
 type App = DockApp;
 
 const here = { protocol: location.protocol, host: location.host };
+
+/**
+ * A CONNECTION OPENED AHEAD to the host of an app of this network whose frame the dock is about to make: the
+ * supervisor's (every dock needs it), and the app this address names. Only the connection: nothing is asked of the
+ * host, nothing of the app is loaded or framed, and whether it MAY be framed is decided where it always is (`show`).
+ * It saves the frame's document the round trip of opening one (more where the line is encrypted).
+ */
+const ahead = new Set<string>();
+const connectAhead = (app: string) => {
+    const to = originOf(app, here);
+    if (ahead.has(to)) return;
+    ahead.add(to);
+    const link = document.createElement("link");
+    link.rel = "preconnect";
+    link.href = to;
+    document.head.append(link);
+};
+connectAhead("supervisor");
+{
+    const first = parse(location.pathname, location.search, location.hash);
+    if (first) connectAhead(first.app);
+}
 /**
  * The network's PROVEN name, an account name, where it has one (asked of the supervisor once somebody is signed in).
  * What the bar shows first is the name AS PEOPLE READ IT, with the network's logo, where its profile document says
@@ -422,6 +444,8 @@ let listHeld = false;
 let settingsHeld = false;
 /** The latest block of an answer this page has RECEIVED from the node itself: what a copy read after it is no older than. */
 let seenNow: number | undefined;
+/** Settled when the node has said its block to this dock, as this account (or could not be asked). */
+let blockKnown: Promise<void> = Promise.resolve();
 /** The settings file's handle as the node last said it to this page. */
 let lastHandle: Fact<string> | undefined;
 const keepFreshNow = () => {
@@ -633,6 +657,32 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
 /** The icons the apps' own pages told the dock (desk.ts `isIcon`), kept for the next visit. */
 const icons = readIcons(localStorage.getItem(ICONS_KEY));
 
+/**
+ * EACH PICTURE IS FETCHED ONCE for as long as the dock's page lives. The dock is drawn again and again (the store's
+ * answer, a title, a width), each time with new elements, and the node says of a listing's picture "ask me each
+ * time": an element made after the page has loaded asks the node again for the picture it is already showing,
+ * eight at once on the dock's own connections. So the first element that has loaded a picture leaves it here as
+ * drawn (the node gives a listing's picture to a picture element only, so it cannot be fetched as bytes), and
+ * every later element shows that. Drawn at PICTURE_PX, well above any size the dock shows a mark at.
+ */
+const PICTURE_PX = 256;
+const pictures = new Map<string, string>();
+const keepPicture = (src: string, image: HTMLImageElement) => {
+    if (pictures.has(src)) return;
+    try {
+        const canvas = document.createElement("canvas");
+        const wide = image.naturalWidth, high = image.naturalHeight;
+        canvas.width = PICTURE_PX;
+        canvas.height = wide > 0 && high > 0 ? Math.max(1, Math.round((PICTURE_PX * high) / wide)) : PICTURE_PX;
+        const pen = canvas.getContext("2d");
+        if (!pen) return;
+        pen.drawImage(image, 0, 0, canvas.width, canvas.height);
+        pictures.set(src, canvas.toDataURL("image/png"));
+    } catch {
+        // Not kept: the next element asks the node, as before.
+    }
+};
+
 /** An app's own icon where its page told one; otherwise the first letter of its name on a colour made from its account. */
 const mark = (name: string, label: string, cls = "mark") => {
     // (The listing's own picture, where the app has one in the store; else what its page told the dock.)
@@ -648,7 +698,9 @@ const mark = (name: string, label: string, cls = "mark") => {
         const image = el("img", { class: `${cls} icon`, alt: "", "aria-hidden": "true" });
         // (A picture that does not come is not left as a broken box: the letter stands in.)
         image.addEventListener("error", () => image.replaceWith(letter()), { once: true });
-        image.src = icon;
+        const had = pictures.get(icon);
+        if (!had && !icon.startsWith("data:")) image.addEventListener("load", () => keepPicture(icon, image), { once: true });
+        image.src = had ?? icon;
         return image;
     }
     return letter();
@@ -835,6 +887,12 @@ const readDock = async (): Promise<boolean> => {
     if (!as || !carry) return false;
     try {
         // (The block this reading is no older than: the latest one this page had seen WHEN IT ASKED. fresh.ts)
+        // The list is asked ONCE: so that there is such a block, the asking waits for the answer about the settings'
+        // file, which the dock asks of the node itself as it starts and which says the node's block (the supervisor,
+        // through which the list is asked, is not up before that). No answer: asked all the same, and the copy
+        // is remembered without a block, which vouches for nothing.
+        await blockKnown;
+        if (who !== as) return false;
         const floor = seenNow;
         const cards = cardsOf(await carry.ask(STORE_APP, "my_apps"));
         if (who !== as) return false;
@@ -855,11 +913,9 @@ const readDock = async (): Promise<boolean> => {
         } catch {
             // Not kept.
         }
-        // (The copy is remembered with that block. A reading asked before this page had seen any block is asked
-        // once more now that it has, so that the copy can be vouched for the next time.)
+        // (The copy is remembered with that block.)
         fresh = withList(fresh, floor);
         keepFreshNow();
-        if (floor === undefined && seenNow !== undefined) void readDock();
         drawDesktop();
         draw();
         // THE APP A PLACE WAS KEPT FOR IS NOW IN THE ACCOUNT'S LIST (the person added it in the store's page): the
@@ -2690,6 +2746,7 @@ const start = (account_: string | null) => {
     listHeld = false;
     settingsHeld = false;
     seenNow = undefined;
+    blockKnown = Promise.resolve();
     lastHandle = undefined;
     storeKnown.clear();
     storeAskedOf.clear();
@@ -2763,6 +2820,12 @@ const start = (account_: string | null) => {
     // The accounts the dock has been open as in this browser: asked for now, to be there when the sheet is opened.
     // (After the one frame is made: the account module speaks to that same frame, and makes none of its own.)
     void account.accounts;
+    // (The settings file's handle, asked of the node now: its answer also says the node's block, `readDock`.)
+    const handleAsked = askHandle();
+    blockKnown = handleAsked.then(
+        () => undefined,
+        () => undefined,
+    );
     const at = parse(location.pathname, location.search, location.hash);
     if (at) show(at.app, at.path, false);
     const as = who;
@@ -2775,8 +2838,6 @@ const start = (account_: string | null) => {
     void (listStampAsked(window) ? askListStamp(pageFetch, `/proxy/${STORE_APP}`, as) : Promise.resolve(undefined)).then((stamp) => {
         if (who !== as) return;
         sawBlock(stamp?.block);
-        // (A reading of the list that was asked before any block was seen: asked once more, `readDock`.)
-        if (dockRead && fresh.list === undefined && seenNow !== undefined) void readDock();
         if (dockRead || !listHolds(remembered, stamp) || !keptDock(localStorage.getItem(DOCK_KEY), as)) return;
         // THE COPY OF THE LIST HOLDS: what waited for the store's answer is shown now, by the copy.
         listHeld = true;
@@ -2785,7 +2846,7 @@ const start = (account_: string | null) => {
         pending = undefined;
         if (!waited.asker || active === waited.asker) show(waited.app, waited.path, waited.push, waited.asker, waited.how);
     });
-    void askHandle().then((handle) => {
+    void handleAsked.then((handle) => {
         if (who !== as || settingsGate.open || !settingsHold(remembered, handle)) return;
         // (A file there is must have its copy here; "no file" is the defaults, which need none.)
         if (handle?.value !== "" && localStorage.getItem(settingsKeyOf(as)) === null) return;
@@ -2807,7 +2868,9 @@ const start = (account_: string | null) => {
             if (!storeAsked) {
                 storeAsked = true;
                 readDockSoon(() => known());
-                readStore();
+                // (After the list's own question, which waits for the node's block, `readDock`: the list is what
+                // the frame waits for, and it goes first on the connection that is open.)
+                void blockKnown.then(() => who === as && readStore());
             }
             if (!kept) return void drawDesktop();
             apps = kept;
