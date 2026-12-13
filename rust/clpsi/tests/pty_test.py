@@ -500,7 +500,7 @@ def tour(terminal, what):
     screen = terminal.screen
     name = terminal.user.name
     bar = landing(terminal)
-    check(bar.startswith(' clpsi  www │ %s' % name) and '@ psibase.localhost' in bar,
+    check(bar.startswith(' clpsi  www │ %s' % name) and '@ ' + w.HOSTNAME in bar,
           what + ': the landing page draws, with clpsi\'s bar over it: `%s`' % bar[:60].strip())
     check(terminal.raw() and screen.alternate and screen.mouse() and not screen.cursor,
           what + ': the tty is in raw mode, on the alternate screen, the mouse captured, the cursor hidden')
@@ -831,7 +831,7 @@ def p8_the_link_at_once(bob, broker, transcripts):
     import cli_login_page as page
     # Bob's key as a browser would hold it (taken out of his vault with the test's passphrase).
     key = bob.clpsi('key', 'export', 'bob').strip()
-    chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.psibase.localhost/common/chainid'],
+    chain = w.json.loads(subprocess.run(['curl', '-s', '--unix-socket', w.CHAIN + '/socket', 'http://transact.' + w.HOSTNAME + '/common/chainid'],
                                         capture_output=True, text=True).stdout)
     # Another terminal home of bob's: an empty vault, nobody signed in, and NO passphrase given.
     other = w.User('bobs-other-terminal')
@@ -879,7 +879,7 @@ def p8_the_link_at_once(bob, broker, transcripts):
         # A second start on the same home, the key locked: straight to bob's landing page, and it signs unasked.
         pid = there.pid()
         subprocess.run([w.CLPSI, *other.node, 'broker', 'stop'], env=other.env, capture_output=True, timeout=30)
-        other.clpsi('vault', 'stop')
+        other.lock_keys()
         check(pid is None or wait_exit(pid, WAIT), 'that home\'s broker process and vault process are ended: the key is locked')
         again = Terminal(other)
         landing(again)
@@ -904,7 +904,7 @@ def p8_the_link_at_once(bob, broker, transcripts):
         subprocess.run([w.CLPSI, *other.node, 'broker', 'stop'], env=other.env, capture_output=True, timeout=30)
         if pid:
             wait_exit(pid, 10)
-        subprocess.run([w.CLPSI, 'vault', 'stop'], env=other.env, capture_output=True)
+        w.lock_keys(other.env)
 
 
 def p9_another_app_asks_for_a_payment(bob, broker, transcripts):

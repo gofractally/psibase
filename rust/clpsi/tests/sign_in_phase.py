@@ -51,10 +51,10 @@ def c10_browser_sign_in(t, alice):
         return subprocess.run([t.PSIBASE, 'push', '-s', owner_file, '-', *t.API], input=json.dumps(action), capture_output=True, text=True)
     made = set_active(public)
     check(made.returncode == 0, 'dora: an account whose owner key stays in the browser; her active key is the one handed off ' + made.stderr.strip()[-120:])
-    subprocess.run([t.CLPSI, 'vault', 'stop'], env=maker.env, capture_output=True)
+    t.lock_keys(maker.env)
     dora = User(name)
     dora.dev = dora.dev + ['--dev', 'www=' + t.APPS + '/www']
-    chain = json.loads(subprocess.run(['curl', '-s', '--unix-socket', t.CHAIN + '/socket', 'http://transact.psibase.localhost/common/chainid'],
+    chain = json.loads(subprocess.run(['curl', '-s', '--unix-socket', t.CHAIN + '/socket', 'http://transact.' + t.HOSTNAME + '/common/chainid'],
                                       capture_output=True, text=True).stdout)
     link_file = dora.home + '/link.txt'
     delay = os.environ.get('CLPSI_C10_DUMP_DELAY_MS')
@@ -145,7 +145,7 @@ def c10_browser_sign_in(t, alice):
     check(page.code_of(other_key, nonce_now, port_now, machine_now, name) != link_now[1]
           and page.code_of(key_now, nonce_now, port_now, machine_now, 'alice') != link_now[1],
           'a link with another key, or the same link for another account, has another code than this terminal shows')
-    check(status == 200 and 'signed in as %s on psibase.localhost. You can close this tab.' % name in text and '<script' not in text,
+    check(status == 200 and 'signed in as %s on %s. You can close this tab.' % (name, t.HOSTNAME) in text and '<script' not in text,
           'the page\'s POST to 127.0.0.1 is answered: signed in as dora, named from the record that was unsealed')
     check('signed in as ' + name in result.stderr and name + ' on' in dora.clpsi('whoami') and name in dora.clpsi('key', 'list').split(),
           'the terminal is signed in as dora at once, her key in its vault')
@@ -216,7 +216,7 @@ def c10_browser_sign_in(t, alice):
     open(holder.home + '/new.wif', 'w').write(t.wif_key() + '\n')
     new_public = holder.clpsi('key', 'import', holder.home + '/new.wif', '--name', 'new')
     open(holder.home + '/new.pub', 'w').write(new_public.strip() + '\n')
-    subprocess.run([t.CLPSI, 'vault', 'stop'], env=holder.env, capture_output=True)
+    t.lock_keys(holder.env)
     replaced = set_active(new_public)
     check(replaced.returncode == 0, 'the account\'s active key is replaced, with the owner key, as the browser does it ' + replaced.stderr.strip()[-200:])
     args = json.dumps({'token': 1, 'to': 'alice', 'amount': '1', 'memo': '', 'require_ack': False})
@@ -237,7 +237,7 @@ def c10_browser_sign_in(t, alice):
     check("%s's key was replaced, so this terminal can no longer act as %s. Sign in again" % (name, name) in screen and 'Sign in with your browser' in screen
           and 'signing in as another account ends that session' not in screen,
           'and the sign-in screen is up, for signing in again as the same account')
-    subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+    t.lock_keys(dora.env)
 
     # 5. Nobody is asked for a passphrase to keep the key under: clpsi makes
     # one and keeps it (here: in a file of the test's home, by
@@ -258,7 +258,7 @@ def c10_browser_sign_in(t, alice):
 
     def locked_send(env=None):
         """A transfer by a clpsi with no terminal, the vault process ended first: the key is locked."""
-        subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+        t.lock_keys(dora.env)
         return subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'call', 'tokens', 'send', small], env=env or dora.env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
 
@@ -289,7 +289,7 @@ def c10_browser_sign_in(t, alice):
         # A second start with the same home: the key is locked, nobody is there to ask, nothing is given.
         sent = locked_send()
         check(sent.returncode == 0 and 'transaction' in sent.stdout, 'a second clpsi on that home, the key locked and no passphrase given: it signs, unasked ' + sent.stderr.strip()[-120:])
-        subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+        t.lock_keys(dora.env)
         screen = dora.headless('until:PSI s text:alice Tab text:0.01 Tab Tab Enter until:Sent_0.01', typed=True)
         check('Sent 0.0100 PSI to @alice' in screen and 'Passphrase' not in screen,
               'and a terminal opened on it (the key locked again) sends without the question for a passphrase')
@@ -310,7 +310,7 @@ def c10_browser_sign_in(t, alice):
         # browser, the sign-in screen comes up, and the browser hands the new key off to THAT session.
         open(holder.home + '/third.wif', 'w').write(t.wif_key() + '\n')
         third_public = holder.clpsi('key', 'import', holder.home + '/third.wif', '--name', 'third')
-        subprocess.run([t.CLPSI, 'vault', 'stop'], env=holder.env, capture_output=True)
+        t.lock_keys(holder.env)
         check(set_active(third_public).returncode == 0, 'the key is replaced once more, in the browser')
         third_wif = open(holder.home + '/third.wif').read().strip()
         result, got = run('wait:30000', lambda link, code: post(link, code, key=third_wif),
@@ -340,7 +340,7 @@ def c10_browser_sign_in(t, alice):
             log_at = os.path.getsize(dora.home + '/dev.log') if os.path.exists(dora.home + '/dev.log') else 0
 
             def switched(to):
-                subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+                t.lock_keys(dora.env)
                 result = subprocess.run([t.CLPSI, *dora.node, *dora.dev, 'open', '--dev', 'www=' + t.APPS + '/www', '--headless', '--size', '120x30', '--keys',
                                          'until:signs_in_as_another s until:its_key_is_in_this_terminal Down Enter wait:30000'],
                                         env=dora.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -356,7 +356,7 @@ def c10_browser_sign_in(t, alice):
                       'through the broker process: it was lent the session\'s key\'s passphrase only, and asked its terminal for the other key\'s by name')
                 check(made not in log and (kept() or '-') not in log, 'and neither passphrase is in the developer\'s log')
         finally:
-            subprocess.run([t.CLPSI, 'vault', 'stop'], env=dora.env, capture_output=True)
+            t.lock_keys(dora.env)
             for left in [alice_file, alice_kept, dora.home + '/keys/alice.key']:
                 if os.path.exists(left):
                     os.remove(left)

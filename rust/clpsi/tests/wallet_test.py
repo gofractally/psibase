@@ -112,6 +112,27 @@ PSIBASE = NODE + '/rust/release/psibase'
 HOSTNAME = os.environ.get('CLPSI_HOST', 'psibase.localhost')
 API = ['-a', 'http://' + HOSTNAME + '/', '--proxy', 'unix:' + CHAIN + '/socket']
 PASSPHRASE = 'not a secret: a test'
+# The password of each test home's vault. It is given to `clpsi vault unlock` on standard input: clpsi reads
+# it from no variable and no file.
+VAULT_PASSWORD = 'not a secret: a test vault'
+
+
+def unlock_vault(env):
+    """The vault of the home `env` names, unlocked with the test's password (a home's first unlock sets it),
+    and not locking itself while a long run leaves it alone."""
+    result = subprocess.run([CLPSI, 'vault', 'unlock', '--password-stdin'], input=VAULT_PASSWORD + '\n', env=env,
+                            capture_output=True, text=True, timeout=120)
+    if result.returncode != 0:
+        raise AssertionError('clpsi vault unlock: ' + result.stderr.strip())
+    subprocess.run([CLPSI, 'vault', 'idle', '86400'], env=env, capture_output=True, text=True, timeout=60)
+
+
+def lock_keys(env):
+    """Every key of the home locked, as the tests always did it: the vault process is ended. The next one
+    starts with its own lock on, which is not what those tests are about: it is unlocked again, so that what
+    is left locked is the keys (each under its passphrase)."""
+    subprocess.run([CLPSI, 'vault', 'stop'], env=env, capture_output=True, timeout=60)
+    unlock_vault(env)
 
 checks = 0
 skipped = 0
@@ -197,11 +218,12 @@ class User:
             shutil.move(self.home, '/tmp/trash/clpsi-home-%s-%d' % (name, int(time.time() * 1000)))
         os.makedirs(self.home, exist_ok=True)
         self.env = dict(os.environ, CLPSI_HOME=self.home, CLPSI_PASSPHRASE=PASSPHRASE,
-                        CLPSI_LOG=self.home + '/dev.log', CLPSI_VAULT_IDLE='900',
+                        CLPSI_LOG=self.home + '/dev.log',
                         # What clpsi keeps of a passphrase it made rests in a file of the
                         # test's home: NEVER in the Keychain of whoever runs the test.
                         CLPSI_PASSPHRASE_STORE='file')
         USERS.append(self)
+        unlock_vault(self.env)
         self.node = (['-a', 'https://' + HOSTNAME + ':' + PORT, '--cacert', HOME + '/.psibase-dev-ca/ca.pem']
                      if tcp else API)
         self.dev = ['--dev', 'tokens=' + DEV, '--dev', 'echo=' + ECHO, '--dev', 'echo2=' + ECHO,
@@ -217,6 +239,9 @@ class User:
         if ok and result.returncode != 0:
             raise AssertionError('clpsi %s: %s' % (' '.join(args), result.stderr.strip()))
         return result.stdout if ok else result
+
+    def lock_keys(self):
+        lock_keys(self.env)
 
     def new_session(self):
         """Ends the user's broker process, if one runs, so that the next
@@ -293,7 +318,7 @@ class User:
         key is locked."""
         env = self.env
         if locked:
-            self.clpsi('vault', 'stop')
+            self.lock_keys()
         if locked or typed:
             self.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
@@ -448,6 +473,8 @@ def vault_process(alice):
     # The vault process dies: its keys are locked.
     os.kill(int(alice.clpsi('vault', 'status').split('pid ')[1].split(')')[0]), 9)
     time.sleep(0.5)
+    # (The next vault process starts with its lock on; that is unlocked, and the KEY stays locked.)
+    unlock_vault(alice.env)
     env = alice.env
     alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
@@ -1428,7 +1455,7 @@ def v2_key_types(alice):
     check('BEGIN PRIVATE KEY' in p256, 'a P-256 key goes out as PEM')
     refused = alice.clpsi('key', 'export', 'alice', '--wif', ok=False)
     check(refused.returncode != 0 and 'only a secp256k1 key has a WIF form' in refused.stderr, 'and has no WIF form, which is said')
-    subprocess.run([CLPSI, 'vault', 'stop'], env=kay.env, capture_output=True)
+    lock_keys(kay.env)
 
 
 def c7_refused(alice):
@@ -1537,7 +1564,7 @@ def c9_landing(alice, bob):
         # (On the way: the browser sign-in shows its link at once, with no
         # passphrase asked for or given; Esc, and then alice's key, which
         # is under a passphrase that was typed: asked for as before.)
-        alice.clpsi('vault', 'stop')
+        alice.lock_keys()
         env = alice.env
         alice.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
         try:
@@ -2388,7 +2415,7 @@ def c11_fuel(alice, bob):
     check('Out of fuel: %s is out of fuel' % parched.name in screen, 'the terminal wallet says "Out of fuel", and whose')
     show('F1. out of fuel, in the wallet', screen.split('----\n')[1])
     for user in (wet, dry, parched):
-        subprocess.run([CLPSI, 'vault', 'stop'], env=user.env, capture_output=True)
+        lock_keys(user.env)
 
 
 def c20_dependent_pair(alice, bob):
@@ -2505,10 +2532,10 @@ def c19_broker_process(bob):
     before = balance_of(w)
     w.close()
     send = 's text:alice Tab text:0.0001 Tab Tab Enter'
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     sent = bob.headless('until:PSI ' + send + ' wait:3000 dump', size='110x24')
     check('Passphrase of your key' not in sent, 'a locked key and $CLPSI_PASSPHRASE in the terminal\'s process: the broker process unlocks with it, nobody is asked')
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     os.chmod(os.path.dirname(socket[0]), 0o750)
     try:
         asked = bob.headless('until:PSI ' + send + ' until:Passphrase_of_your_key dump Esc', size='110x24')
@@ -2588,7 +2615,7 @@ def two_terminals_of_one_process(bob, terminal):
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     log = lambda: open(bob.home + '/dev.log').read()
     runs = log().count('the broker process of bob runs')
     env = bob.env
@@ -2682,7 +2709,7 @@ def c18_two_terminals(bob):
     w = bob.session('tokens')
     before = balance_of(w)
     w.close()
-    bob.clpsi('vault', 'stop')
+    bob.lock_keys()
     env = bob.env
     bob.env = {k: v for k, v in env.items() if k != 'CLPSI_PASSPHRASE'}
     try:
