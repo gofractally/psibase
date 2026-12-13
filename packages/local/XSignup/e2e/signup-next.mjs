@@ -19,8 +19,11 @@
 //
 //   1. a destination with a space, letters outside ASCII, `?`, `&` and `%`
 //      in it arrives as that one more member, and reads back as the text
-//   2. what is no destination (another site, a scheme, `..`, `@`, `\`, `#`,
-//      too long) is dropped: the sign-up completes, the arrival has no `next`
+//   2. what is no destination (another site, a scheme, `..`, `user@host`,
+//      `\`, too long) is dropped: the sign-up completes, the arrival has no
+//      `next`. A FRAGMENT is cut off and the rest is the destination
+//      (`home/@exchange/x?y=1#z` is carried as `home/@exchange/x?y=1`); a
+//      `#` written `%23` in the text is not a fragment
 //   3. `?next=` written by hand into an invite's link does nothing: with a
 //      sign-up that named none, none arrives; with one that named its own,
 //      its own arrives
@@ -195,7 +198,6 @@ const HOSTILE = [
     "tokens/../supervisor/x",
     "tokens/%2e%2e/x",
     "tokens/a\nb",
-    "tokens/a#b",
     "Tokens/a",
     "tokens",
     `tokens/${"p".repeat(600)}`,
@@ -210,7 +212,22 @@ await step(b, `what is no destination is dropped, and the sign-up goes on (${HOS
         const told = await toldOnInvitePage(page, idOf(invite));
         check(told.status === 200 && told.body && told.body.next == null, `begun with ${JSON.stringify(next.slice(0, 60))}, the invite's page is told ${JSON.stringify(told)}`);
     }
-    // ... and one of them all the way: the account is made, and its arrival says nothing of a destination.
+    // A FRAGMENT is cut off, and what is before it is carried: a page in the dock, with its query.
+    for (const [next, carried] of [
+        ["home/@exchange/x?y=1#z", "home/%40exchange/x%3Fy%3D1"],
+        ["tokens/a#b", "tokens/a"],
+        // (Read out of this page's address once: the text is `home/x%23z`, whose `#` is three characters of the page.)
+        ["home/x%23z", "home/x%2523z"],
+    ]) {
+        invite = await beginSignup(page, next);
+        const told = await toldOnInvitePage(page, idOf(invite));
+        check(told.status === 200 && told.body?.next === carried, `begun with ${JSON.stringify(next)}, the invite's page is told ${JSON.stringify(told)}\n     expected ${carried}`);
+    }
+    // (An app's name and a fragment is an app's name alone, which is no destination.)
+    invite = await beginSignup(page, "home#z");
+    const alone = await toldOnInvitePage(page, idOf(invite));
+    check(alone.status === 200 && alone.body && alone.body.next == null, `begun with "home#z", the invite's page is told ${JSON.stringify(alone)}`);
+    // ... and that one all the way: the account is made, and its arrival says nothing of a destination.
     const at = await acceptInvite(b, B);
     check(at.search === `?welcome=${INVITER}&invite=${idOf(invite)}`, `the arrival is ${at.pathname}${at.search}`);
     return `${at.pathname}${at.search}`;
