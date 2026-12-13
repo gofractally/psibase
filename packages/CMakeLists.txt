@@ -96,6 +96,11 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Subgroups)
     # The landing page's account: which apps it says are installed.
     add_usr_cargo_psibase_test(Www)
+    # The key roots directory: who writes an account's row, its versions,
+    # what it refuses, and its queries.
+    add_usr_cargo_psibase_test(KeyRoots)
+    # Chat's mailbox on chain: key rows, sealed mail, acknowledgements.
+    add_usr_cargo_psibase_test(Chat)
     # The token ledger held to its model on a simulated chain, its reads
     # for other services, and its history read from a long table.
     add_usr_cargo_psibase_test(Tokens)
