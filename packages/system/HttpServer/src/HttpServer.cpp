@@ -642,6 +642,15 @@ namespace SystemService
       //   4. not found: what `sites` said (its "Nothing here yet" page for
       //      a page load), or this service's plain 404.
       //
+      // "NO ANSWER" OF A REGISTERED SERVER IS NO REPLY AT ALL. A reply
+      // with status 404 is the server's answer and is sent as it is: its
+      // body and headers are the app's (a JSON error with status 404), and
+      // a server that serves another folder (`serveSite(request,
+      // "releases/v7")`) says with its 404 that the path is not in THAT
+      // folder: the folder `site` is not a second place to look. The
+      // callers pass this function only what `sites` said (a 404 of
+      // `sites` does fall through), never a registered server's reply.
+      //
       // The file store may not be installed (it is not part of every
       // chain): its query service is asked only if it has code.
       bool siteFallbackApplies(const std::optional<HttpReply>& sitesReply, const HttpRequest& req)
@@ -1349,6 +1358,10 @@ namespace SystemService
             result = checkServer(*registered);
       }
 
+      // A registered server's OWN answer stands, whatever its status: its
+      // 404 is an answer (siteFallbackApplies).
+      bool serverAnswered = registered && result.has_value();
+
       // Otherwise, check the sites service
       if (!registered || (!result && owned.get(sock)))
       {
@@ -1358,7 +1371,7 @@ namespace SystemService
       // Then the account's `site` folder in the file store (the order is
       // stated at siteFallbackApplies). Where that has nothing either,
       // what `sites` said stands.
-      if (owned.get(sock) && siteFallbackApplies(result, req))
+      if (owned.get(sock) && !serverAnswered && siteFallbackApplies(result, req))
       {
          if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
                                          registered, req))
@@ -1476,11 +1489,12 @@ namespace SystemService
             result = recurse().to<ServerInterface>(*registered)
                          .serveSys(req, std::optional<std::int32_t>{}, user);
       }
+      bool serverAnswered = registered && result.has_value();
       if (!result)
          result = recurse().to<ServerInterface>("sites"_a)
                       .serveSys(req, std::optional<std::int32_t>{}, user);
       // The same order as serve (stated at siteFallbackApplies)
-      if (siteFallbackApplies(result, req))
+      if (!serverAnswered && siteFallbackApplies(result, req))
       {
          if (auto site = siteFolderReply(recurse().to<IpfsSiteInterface>(IpfsSiteInterface::service), service,
                                          registered, req))
