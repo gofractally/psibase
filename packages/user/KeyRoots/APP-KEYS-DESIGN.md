@@ -66,7 +66,6 @@ THE AUTHORS' FILLING, not his words:
 |---|---|---|
 | `Account` | account | version, suite, the first-contact extended public key (65 bytes) |
 | `AppKey` | (account, app, kind, label) | the key (kind 1: 33 bytes; kind 2: 65) |
-| `Count` | account | how many `AppKey` rows the account has (the cap of 64) |
 
 No history table, no time of setting, no query by version for these rows: nothing reads them (a replaced
 ENCRYPTION key is used by nobody again: senders seal to the present one, the receiver's vault derives the old
@@ -225,8 +224,8 @@ formatted with plain `cargo fmt` (the tree has no rustfmt.toml).
 ```
 Account  { account, version, suite, first_contact: [65] }            pk account
 AppKey   { account, app, kind: 1 plain | 2 extended, label, key }    pk (account, app, kind, label)
-Count    { account, app_keys: u16 }                                  pk account
 publishAccount(suite, firstContact)
+initAccount(account, init)                                           (section 6B: auth-sig alone)
 publishAppKey(app, kind, label, key)
 removeAppKey(app, kind, label)
 ```
@@ -239,15 +238,21 @@ removeAppKey(app, kind, label)
   - the SAME row is there: nothing is done, and the action succeeds;
   - ANOTHER key is there (another passkey's device got there first): nothing is done, and the action succeeds.
     The device learns it the next time it reads the row (`other-passkey`), as with the roots today;
-  - the account is at a bound (8 labels an app; 64 `AppKey` rows in all): nothing is done, and it succeeds. The
-    device reads `full` afterwards.
+  - the account is at THE bound, 8 `AppKey` rows an app (both kinds counted together): nothing is done, and it
+    succeeds. The host reads the app's rows BEFORE it appends and does not append at the bound (`full`).
+  THERE IS NO BOUND OF THE ACCOUNT IN ALL: what one app publishes can never deny another app its rows. What
+  limits the whole is what storage costs the account.
   They abort only for arguments that are not what the service takes (a key that is no point, a bad label, a wrong
   suite): the host never sends such a thing, having checked the form and taken the key from the vault.
 - NOTHING REPLACES A ROW. An `AppKey` is replaced by `removeAppKey` and a new publication (so it has no version).
   The `Account` row keeps `version` (1) for the one replacement that is known to come, a passkey change, whose
   action is not written until question 3 is answered.
-- `removeAppKey`: the account's own, sent from Home's account panel (not built with the service). The storage it
-  frees is credited to the account that removes it, as everywhere.
+- `removeAppKey`: the account's own, sent from Home's account panel by the platform's own path (the dock's
+  `key-roots` door that the press uses; it is denied to every page and plugin). THE PANEL (rows an app, Remove) IS
+  BUILT BEFORE ANY HOST APPENDS. The storage it frees is credited to the account that removes it, as everywhere.
+  REMOVE AND PUBLISH DO NOT ROTATE A KEY: the same passkey makes the same key for a label. They only hand the row
+  to another passkey. A remove and the new publication go in ONE transaction, so that another device's pending
+  entry cannot slip between them.
 - `key-roots` stays on the denylist of `Supervisor/ui/src/host/consent.ts`: no page or plugin can have any of
   its actions signed. The ONE exception is the pinned suffix of section 6A, which the host adds itself.
 - Sealing to ONESELF needs no row: `app_pub` answers the key and the plugin seals to it (Files' file keys).
@@ -280,14 +285,24 @@ publications. It is in memory only: nothing is lost with it, because each entry 
 - THE ACCOUNT ROW is pending from the first moment a host of the account can ask the vault (`ks/account-keys`)
   and reads no `Account` row. It rides the account's NEXT TRANSACTION OF ANY KIND from any page.
 - AN APP'S ROW is pending when that app's plugin calls `app_publish(kind, label)`, and only if the call chain was
-  started by a view of the SAME app (`origin == app`, as `vouch`): a dependency's plugin cannot queue. It rides
+  started by a view of the SAME app (the broker's `origin == app`; no page's open call need be at the root): a
+  dependency's plugin cannot queue.
+- WHAT RIDES WITH NO ACT OF THE PERSON ABOUT IT IS ONE ROW AN APP: the plain key under the label `enc`. It rides
   the next transaction THAT APP'S OWN PAGE causes (the page's app, as the check knows it from the origin, equals
-  the row's app): for Chat, the first message sent.
+  the row's app): for Chat, the first message sent. An app that opens and sends a transaction of its own can so
+  cause one row of about 100 bytes, its own, and no more.
+- ANY OTHER ROW (another label, an extended key) waits for THE PERSON'S PRESS. The request (app, kind, label:
+  nothing secret) is kept in the device store and Home's account panel shows it under the app: "Chat asks to
+  publish 2 more keys. [Publish]". The press sends them alone, as the press for the roots does. (Or under the
+  pre-approval below, when that is built.) So a hostile app cannot fill its own 8 unasked, and nobody's rows are
+  ever another app's to deny.
 - `app_publish` never waits and never sends. It answers what is true now: `published` (the row holds this vault's
   key), `pending`, `other-passkey` (the row holds another key), `full`, `no-vault`. A plugin calls it every time
   it starts: that is the whole queue's persistence.
-- What a device has learnt is kept as today's roots marker is (`same`, or `other` for a day), so a page that has
-  nothing pending loads no vault and reads no row.
+- What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`,
+  `full`, and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
+  on another device is found again within a day (until then `app_publish` may answer `published` of a row that
+  is gone: a stated limit).
 
 ### How the action is appended (verified on this branch, which has land's code at 36d5e00103)
 
@@ -317,37 +332,61 @@ form as the fuel prefix:
   is the page's"), STANDING ("every one is s's"), JOINED, and the file store's pinned shape
   (`appFolderShape(rest, page)`: "the LAST is setAppPath" is the last of `rest`). No suffix is recognised for a
   page of `key-roots` itself (its own page sends its own actions as OWN, whole).
-- WHO PUT THE ACTIONS THERE IS NOT WHAT THE CHECK RESTS ON, as with fuel ("whatever is marked as fuel must
-  conform"): whatever ends a transaction and is a `key-roots` publish action must be the shape, for this page's
-  app, with the vault's own key. Something else that managed to add one could only publish the true key early.
-- THE SUFFIX'S PINNED SHAPE, from the bytes alone:
-  - at most 1 `publishAccount` and then at most 4 `publishAppKey`, in that order, every one `key-roots`'s, sent
-    by the user (the check already requires every action's sender to be the user);
-  - `publishAccount(suite = 2, firstContact)`: 65 bytes of the right form;
-  - `publishAppKey(app, kind, label, key)`: `app` IS THE PAGE'S APP; kind 1 with 33 bytes or 2 with 65; the
-    label's form;
-  - AND THE KEY IS THE VAULT'S OWN ANSWER. A new store on `ConsentStores`, `ownKey(user, ref)`, asks the vault
-    (`ks/account-keys`, `ks/app-pub`, `ks/app-xpub`) and each of the three checks compares the bytes in the
-    action with it. No check takes the key on the adding frame's word. It costs one vault round a check, only
-    for a transaction with a suffix: the first of an account, and the first of an app.
-  - not with `confirm`; not from the network's terminal page (its rule stays "the named app's own actions and
-    the fuel prefix, nothing else"); from the dock as from the app's own page (the app is the channel's).
-  - `rest` holds no action of `key-roots` (the branches already refuse it: denied).
+- WHY THE WALK BACK HOLDS (the review, with the lines): a plugin cannot name a service; the broker stamps every
+  action with the calling plugin's own app (`broker.rs:1522-1523`), so only `key-roots`' own plugin could make a
+  `key-roots` action. If it joined another app's transaction with its word, `joined` names `key-roots`: with the
+  suffix set aside `rest` has no action of it ("is said to have joined, and no action is its", `consent.ts:555`)
+  and `denied(j.service)` refuses again (556). Without its word the broker sets `confirm`, refused (498). And
+  the check does not rest on any of that: whatever ends a transaction and is a `key-roots` publish action must
+  be exactly the expected bytes, so the worst that could ever be added is the true key, early.
+- WHERE THE HOST DOES NOT APPEND (each miss would fail the person's own transaction, so each has a test):
+  the channel is the terminal page's (`isTerminal(channel)`); `call.confirm`; the page is `key-roots`' own; the
+  list would pass the broker's `MAX_ACTIONS`; the installed service has no create-only actions (below); the
+  device store says `same`, `other`, `full` or `failed`.
+- THE INSTALLED SERVICE MUST HAVE THE CREATE-ONLY ACTIONS FIRST. Today's `key-roots` has only `set`, which
+  aborts on an existing row. The actions and their no-op tests land, and are installed, before any host code
+  appends (section 11). A host learns it by reading the service's published schema once in its life: the two
+  actions there, it appends; not there or not readable, it does not. There is no other behaviour for an older
+  service.
+- THE SUFFIX'S PINNED SHAPE: at most 1 `publishAccount` and then at most 1 `publishAppKey`, in that order.
+  THE CHECK DOES NOT PARSE THEM. It BUILDS the one or two actions it expects and requires THE WHOLE PACKED BYTES
+  of each to be equal (sender, service, method, arguments), so the check and the service cannot read an action
+  differently:
+  - `publishAccount(suite = 2, firstContact)` with the vault's first-contact key;
+  - `publishAppKey(app = THE PAGE'S APP, kind = 1, label = "enc", key)` with the vault's plain key for that app
+    and label.
+  - THE KEYS ARE THE VAULT'S OWN ANSWER. A new store on `ConsentStores`, `ownKey(user, ref)`, asks the vault
+    (`ks/account-keys`, `ks/app-pub`). No check takes a key on the adding frame's word. Where the vault cannot be
+    asked the check answers the kind that sends the person to unlock (`vault-locked`), not a plain refusal.
+  - anything else that ends the transaction and is a `key-roots` action (a second row, another label, another
+    kind, the wrong order) is a refusal.
+- `Checked.actions` STAYS THE WHOLE LIST, suffix included, so `whyNotSigned` compares the suffix too where the
+  bytes leave. The fuel test `fuel >= actions.length` becomes `fuel + suffix.length >= actions.length`.
+- Refused with a suffix: `confirm`; the network's terminal page (its rule stays "the named app's own actions and
+  the fuel prefix, nothing else"). From the dock as from the app's own page (the app is the channel's).
+- `rest` holds no action of `key-roots` (the branches already refuse it: denied).
+- THE VAULT ROUNDS, as the code is: the first check's `ownKey` is asked through the frame that owns
+  `request.channel`, not `frames[0]` as `appKeys` is today (`remote.ts:234-241`: a frame of another page may go
+  mid-ask). The third check runs EVERY round of `hostSubmit` under the transaction lock
+  (`supervisor.ts:1480-1509`), where the vault cannot be waited for: `hostSubmit` asks the vault ONCE, before
+  the first round and outside the lock, and every round's check compares with that one answer.
 - `DENIED` is unchanged. The suffix is not "an action of key-roots allowed"; it is a shape, as fuel is.
 
 ### What happens to the person's transaction
 
-- BEFORE APPENDING the host reads the rows (one pql query) and asks the vault. Row there with this key: nothing
-  is appended, remembered `same`. Another key: nothing, `other-passkey`. The read or the vault does not answer:
+- BEFORE APPENDING the host reads the rows (one pql query: the account's row, the app's rows) and asks the vault.
+  Row there with this key: nothing is appended, remembered `same`. Another key: nothing, `other-passkey`. The app
+  already has 8 rows: nothing, `full`, so no paid action that does nothing ever rides. The read or the vault does not answer:
   nothing is appended and it stays pending. A locked vault is no new failure: the vault that must answer is the
   vault that must sign the transaction.
 - THE RACE that is left (another device publishes between the read and the block) cannot fail the transaction:
   the service's action does nothing then.
 - WHAT CAN STILL FAIL BECAUSE OF THE SUFFIX: the fuel. The broker decided the fuel prefix before the host
   appended, and a transaction at the very edge of the person's fuel could be refused for the added action. So:
-  a suffix that was in a transaction that FAILED, for whatever reason, is not appended again by this host (until
-  the page is loaded again). One publication can cost a person one failed transaction a page load, at worst, and
-  their retry goes without it.
+  a suffix that was in a transaction that FAILED, for whatever reason, is marked `failed` in the device store
+  and not appended again for a day (a host in a SharedWorker outlives its pages, so "until the page is loaded
+  again" would mean nothing). One publication can cost a person one failed transaction a day, at worst, and
+  their retry goes without it. NOT YET KNOWN, to be found on a chain: whether a failed transaction is billed.
 - THE PERSON'S TRANSACTION FAILS (for its own reasons or that one): the publication STAYS PENDING. Nothing is
   sent a second time by the host (`hostSubmit` sends one transaction for one request, and that stays).
 - IT APPLIES: the host reads the rows ONCE after the receipt's block (the floor it already keeps) and marks each
@@ -364,8 +403,13 @@ form as the fuel prefix:
     account: change your account's key now." The panel reads it through the same host door as its press; it
     offers no replacement until question 9 is answered (a remove of an app's row is the account's own to send).
   - nothing is retried: a different key is not pending.
-- WHO PAYS: the person. The fuel of one to five small actions in a transaction they were sending anyway, and
-  the storage of the rows (about 100 bytes each; at most 1 + 64 an account).
+- WHO PAYS: the person. The fuel of one or two small actions in a transaction they were sending anyway, and the
+  storage of the rows (about 100 bytes each).
+- WHAT A READER STILL LEARNS (stated limits): a reader that polls `keysOf` (64 accounts, any app, no rate limit
+  of its own) learns when an account first used an app to within its interval, and the row lands in the block
+  of the app's own action; the `Account` row's appearance says when an account first transacted; a label is
+  app-chosen PUBLIC text under the person's account (held to 1 to 32 of `a-z 0-9 . _ -`), which node operators
+  read without naming it.
 
 ### The Account row at creation
 
@@ -407,94 +451,110 @@ THE OWNER'S RULING (2026-12-13, to the coordinator, on question 10): "Yes.. and 
 it the init keys you need on your account."
 
 ONE NOTION: the account's INIT KEYS are the public keys a new account hands over when it is made. Today: owner
-and active (to `auth-sig`). Now also the first-contact extended public key (to `key-roots`). The record that
-carries what is `key-roots`'s:
+and active (to `auth-sig`). Now also the first-contact extended public key, which ends in `key-roots`. A new
+account is then reachable from its first block and never needs a publication of its own for the `Account` row.
+
+### The record that stays
 
 ```
-InitKeys { suite: u8 = 2, first_contact: [65] }
+InitKeys { suite: u8, first_contact: Vec<u8> }        pssz, an ordinary (extensible) record
 ```
 
-(If the owner chooses an account statement key for signing, section 9, it is one more member of this record and
-of the `Account` row. It is not there now.) A new account is then reachable from its first block and never needs
-a publication of its own for the `Account` row.
+`suite` is 2. `first_contact` is exactly 65 bytes (a compressed point, then the 32-byte chain code); `key-roots`
+checks the length and that it is a point. `auth-sig` does not look inside: it passes the record on.
 
-### The vault derives them before the account exists
+A STATEMENT KEY, if the owner chooses one (section 9), is ONE TRAILING MEMBER, `statement: Option<Vec<u8>>`.
+Checked with psio on this branch: the later record with `None` packs to the same bytes as today's; today's bytes
+read as the later record with `None`; a later record with a key reads as today's record. Nothing that exists
+changes its layout.
 
-Confirmed on the branch. `Vault/ui/src/passkey/page.ts` makes the passkey (548), unlocks with its PRF (563), and
-derives owner and active from that and the NAME, which was chosen first (on the sign-up service's pages, or the
-invite's page) and is in the page's address; it tells them at 617, `ask({ name, owner, active })`, before
-anything exists on the chain. M and the first-contact key need exactly the same three things (section 2: the
-passkey's secret, the chain's id, the account's number), so the page derives `InitKeys` there and adds it to that
-one call: `ask({ name, owner, active, init })`. Both paths start from that line.
+THE VECTOR (the first case of `rust/psibase_app_keys/vectors/app-keys.json`: chain `08..08`, `alice`):
 
-### Path 1: the sign-up service
+```
+first_contact    03ef766a964d4744e1311fc4230eeb3cd36f4634b5a2ad36a3e830239fbbb619b5
+                 5a3eb9ea4645ff56fe738b84aeadea0a83471b33a88dba4b8156a73e3eeac139
+InitKeys (74)    05000000 02 05000000 <first_contact>
+                 (the fixed part's size; suite; first_contact's offset from the fixed part's start; the 65
+                 bytes, no length before them)
+initAccount(alice, init) arguments (90)
+                 0c000000 00b82a1b83aedf04 0c000000 <the 74 bytes>
+```
 
-`page.ts` -> `signup.ts` `finalise` (POST `x-signup.<root>/finalise`, `{ ticket, name, owner, active }`) ->
-`packages/local/XSignup/src/XSignup.cpp` `finaliseTicket` -> `creationActions(sponsor, name, owner, active,
-funded)` (1170), a transaction SENT BY THE NETWORK'S SPONSOR ACCOUNT: `auth-sig::newAccount(name, owner,
-active)` (which calls `accounts::newAccount(name, auth-sig, RequireNew)` and records the sender as the account's
-recovery partner), then `genesis::welcome(name)` where the network funds new accounts. (`serveCreate`, 1200, the
-service's other entry, builds the same actions.)
+### The call chain: the keys ride the creation call
 
-THE CHANGE: `FinaliseRequest` and `CreateRequest` gain `init`; `creationActions` adds, after `newAccount`,
-`Action{ sender = sponsor, service = key-roots, method = initAccount, (name, init) }`. Omitted where the network
-has no `key-roots`.
+`auth-sig::newAccount(name, owner, active, init: Option<InitKeys>)`. BOTH paths already end in that action:
 
-### Path 2: an invite
+- SIGN-UP: `Vault/ui/src/passkey/page.ts` -> `signup.ts` `finalise` (POST `x-signup.<root>/finalise`,
+  `{ ticket, name, owner, active }`) -> `packages/local/XSignup/src/XSignup.cpp` `finaliseTicket` ->
+  `creationActions` (1170), a transaction SENT BY THE NETWORK'S SPONSOR ACCOUNT: `auth-sig::newAccount`, then
+  `genesis::welcome` where the network funds new accounts. (`serveCreate`, 1200, builds the same.)
+  CHANGE: `FinaliseRequest` and `CreateRequest` gain `init`, and it is packed into `newAccount`'s arguments.
+- INVITE: `page.ts` (`via`) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query service's
+  `creation(account, owner, ownerSeq, active, activeSeq)` (query-service/src/lib.rs:455) -> one action,
+  `invite::newAccount(newAccount, owner, active)`, sent by the credential sender -> `Invite.cpp:397` ->
+  `auth-sig::newAccount`. CHANGE: `creation` and `invite::newAccount` gain `init` and pass it on.
+  `invite::createAccount(name, key)` (one key, no passkey behind it) is left as it is.
 
-`page.ts` (`via`: the invite's page asked) -> `Invite/ui/src/accept.ts` `create` (303) -> the invite query
-service's `creation(account, owner, ownerSeq, active, activeSeq)` (query-service/src/lib.rs:455), which answers
-the packed action -> ONE action, `invite::newAccount(newAccount, owner, active)`, sent by the credential sender
-and signed with the invite's key -> `Invite.cpp` `Invite::newAccount` (397): counts the invite, then
-`auth-sig::newAccount` (the invite service is the sender, so it is the recovery partner), the inviter, the gift.
+INSIDE `auth-sig::newAccount`, and only after `accounts::newAccount(name, auth-sig, RequireNew)` has succeeded
+(it aborts on a name that exists): with `init` present it calls `key-roots::initAccount(name, init)`. (The
+accounts/auth-sig side, C++ and Rust, is built by the peer that owns them.)
 
-THE CHANGE: `creation(...)` and `invite::newAccount` gain `init: InitKeys`; `Invite::newAccount` calls
-`key-roots::initAccount(newAccount, init)` right after `auth-sig::newAccount`. `invite::createAccount(name, key)`
-(one key, no passkey behind it) is left as it is: such an account is the remainder.
+`init` IS OPTIONAL. Present: auth-sig calls `key-roots`, and the creation ABORTS if `key-roots` is not installed
+or refuses. Absent: no call, no row. The vault's passkey sign-up and its invite path ALWAYS send it. A trailing
+optional argument that is `None` is packed by leaving it out (checked), so every existing caller's packed bytes
+read as `init = None`: chain tests and service accounts that create through `auth-sig` need no change to what
+they send. What changes in source: `AuthSig.hpp` / `AuthSig.cpp` / `service-rs`, `rust/psibase/src/services/
+auth_sig.rs` (the wrapper), `XSignup.cpp`, `Invite.cpp` / `Invite.hpp` / `rust/psibase/src/services/invite.rs`,
+the invite query service, `accept.ts`, `signup.ts`, `page.ts`; callers that pass three arguments positionally in
+C++ (`AuthSig-test.cpp`, `AuthSig-control-test.cpp`, `XSignup-test.cpp`, `Invite-test.cpp`, `XKeys-test.cpp`,
+`Transact-test.cpp`, `test_guest.cpp`, `test_verifier_keys.cpp`, `DefaultTestChain.cpp`, `AuthRecover`) compile
+unchanged if the new parameter has a default, and get no row.
 
 ### Why key-roots accepts the write, exactly
 
-`initAccount(account, init)` writes the `Account` row (version 1) only when ALL of:
+`initAccount(account, init)` writes the `Account` row (version 1) when BOTH:
 
-1. THE ACCOUNT WAS CREATED EARLIER IN THIS SAME TRANSACTION. `accounts` says so: a new read-only action,
-   `createdNow(name) -> bool`, answered from a list in the service's memory of the names its `newAccount` made
-   in this transaction. (It keeps such a list already for `preapproveAcc`: `PREAPPROVED` in
-   `Accounts/service-rs/src/lib.rs`, `preapprovedAccounts` in `Accounts.cpp`, "for as long as this instance
-   lives (a transaction)".) THIS IS A CHANGE TO A SYSTEM SERVICE, in both its implementations, and the node's
-   promise that a service's memory lasts the transaction and no longer must be confirmed before it is built on.
-2. THE CALLER IS WHO CREATED IT: `get_sender()` is the account's recovery partner in `auth-sig` (the sender of
-   its `newAccount`: the sponsor, or `invite`).
-3. THERE IS NO `Account` ROW for it.
+1. `get_sender()` IS THE `auth-sig` SERVICE; and
+2. there is no `Account` row for the account.
 
-Otherwise it ABORTS, and with it the creation: here that is right (nothing of a person's is taken down; the
-creator sent something wrong). Because of 1, NO EXISTING ACCOUNT can ever be given keys by this action: not by
-its partner, not by the sponsor, not when it has no row. Because of 2, another action smuggled into the creating
-transaction by somebody else cannot do it either. The key is checked as every key is (a point of the curve).
+Nothing else can call it. "Created in this action" holds BY CONSTRUCTION: auth-sig calls it at one place, after
+the account was made in that same action. No query, and nothing rests on a service's memory. It ABORTS otherwise,
+and on a wrong suite, a length that is not 65, or a key that is no point; the creation aborts with it, which is
+right here (nothing of an existing person's is taken down). No existing account can be given keys by it: auth-sig
+never calls it for one.
 
-WHAT THE CREATOR IS TRUSTED WITH: it could hand over another first-contact key than the vault told it. It can
-already do that with the ACTIVE key, which is worse. And it is found: the account's first host reads the row and
-compares it with its vault's answer (section 6A, "the row holds another key"), and says so.
+WHAT THE CREATOR IS TRUSTED WITH, plainly: the sign-up service (or the invite's page) could hand over another
+first-contact key than the vault told it. That is a NEW AND QUIET trust: a wrong active key shows at once (the
+person cannot sign in), a wrong first-contact key leaves the account working while strangers' first messages
+are sealed to somebody else's key. What answers it: the account's first host reads the row after sign-up and
+compares it with its vault's own answer; another key is told to the person in the dock and Home's account panel
+(section 6A). It cannot be replaced by the account until question 3 is answered.
 
-If item 1 cannot be had from `accounts`, the fallback is that only rule 2 and 3 hold, which lets a recovery
-partner set the key of an EXISTING account that has no row. That is not acceptable and is not proposed: without
-item 1 this is not built, and new accounts use the remainder path.
+### Packaging
+
+`key-roots` becomes something a system service calls. It must be in every package set in which passkey sign-up
+exists (it is in Dev, Prod and Priv). TestDefault does not install it: there `init` is absent and nothing is
+called.
 
 ### Accounts made any other way
 
-No row at creation; the `Account` row is pending and rides the account's first transaction (section 6A).
-`keysOf` answers `no-account` until then.
+Another auth service, `accounts::newAccount` directly, `auth-sig::newAccount` without `init`,
+`invite::createAccount`, and every account that existed before: no row at creation. The `Account` row is the
+remainder case of section 6A: pending, and it rides the account's first transaction. `keysOf` answers
+`no-account` until then.
 
 ### Tests
 
-- Chain: `initAccount` in the creating transaction by the creator writes the row; refused: for an account made
-  in an earlier transaction (by its partner, with no row); by a sender that is not the creator, in the creating
-  transaction; a second time; a key that is no point (and the account is then not created).
-  `accounts::createdNow`: true after `newAccount` in the transaction, false in the next one.
-- XSignup: the finalise transaction has the action after `newAccount`; the row is there in the block the account
-  is; a request without `init` is refused; a network without `key-roots` creates as before.
-- Invite: `newAccount` with `init` writes the row; a bad `init` creates nothing and the invite is not counted.
+- `key-roots` (chain): `initAccount` sent by `auth-sig` with no row writes it; refused: any other sender (an
+  account for itself, the sponsor, `invite`); a second time; a wrong suite, 64 or 66 bytes, a key that is no
+  point. The vector above, byte for byte, both as the record and as the arguments.
+- `auth-sig` (the peer's): `newAccount` with `init` leaves the row in the same block; without, none; with `init`
+  on a chain without `key-roots`, no account; on an existing name, nothing changes.
+- XSignup: the finalise transaction's `newAccount` carries `init`. Invite: `newAccount` with `init` writes the
+  row; a bad `init` creates nothing and the invite is not counted.
 - Vault: the `init` the page tells equals what `ks/account-keys` answers for the account after sign-in.
-- Host: an account whose row was written at creation has nothing pending at its first sign-in.
+- Host: an account whose row was written at creation has nothing pending at its first sign-in; a row that holds
+  another key than the vault's is told.
 
 ## 7. Two passkeys on one account
 
@@ -517,7 +577,7 @@ first-contact key).
 RE-PURPOSED: the `enc` root's construction -> the first-contact key (from M, kind 14); `app_public(root, app)` ->
 `child_public(xpub, selector)`.
 
-ADDED: M, the extension, plain and labelled extended keys; `Account`, `AppKey`, `Count`, `publishAccount`, `publishAppKey`, `removeAppKey`; the pinned publication suffix;
+ADDED: M, the extension, plain and labelled extended keys; `Account`, `AppKey`, `publishAccount`, `publishAppKey`, `removeAppKey`, `initAccount`; the pinned publication suffix;
 `app_pub`, `app_xpub`, the `key` of `app_decap`; the label bound.
 
 TO BE REMOVED, in two separate last steps: (i) the `enc` root and the per-app encryption key as its public child,
@@ -624,8 +684,10 @@ for every app from one secret) and less: no public derivation, so no "one child 
 ## 11. Order of commits (each verified, each builds)
 
 1. This note. 2. `rust/psibase_app_keys` and the vault's `app-keys.ts`, one file of vectors. 3. The vault's
-operations. 4. The plugin runtime, the broker, the terminal's vault. 5. `key-roots`: rows, actions, queries.
-6. Supervisor. 7. KeyNotes and the walks. 8. The `enc` root removed. 9. LAST AND APART: signing as ruled, and the
+operations. 4. The plugin runtime, the broker, the terminal's vault. 5. `key-roots`: rows, the create-only
+actions, `initAccount`, `removeAppKey`, queries. 5a. Home's account panel: the rows an app, Remove, the requests
+that wait for a press. 5b. consent.ts: the suffix, and its tests. 5c. The host appends (only now).
+6. Supervisor's `app_publish` and the rest. 7. KeyNotes and the walks. 8. The `enc` root removed. 9. LAST AND APART: signing as ruled, and the
 `sig` root removed. Whatever WAITS is built after its answer, in its own commit.
 
 ## 12. Tests, the write-up, and the owner's questions
@@ -636,14 +698,17 @@ operations. 4. The plugin runtime, the broker, the terminal's vault. 5. `key-roo
 - Vault operations: another app's stamp opens nothing; first-contact child of X does not open Y's box; `expected`
   for each kind of key; another passkey; locked; not the host; never a private key in an answer; the partitioned
   frame.
-- Chain (psitest): only the account writes either row; a publish over the same row, over another key, at the ninth
-  label and at the 65th row does nothing and does not abort; bad points abort; remove, and the count; both kinds
+- Chain (psitest): only the account writes either row; a publish over the same row, over another key and at the
+  app's ninth row does nothing and does not abort; one app at its bound does not stop another app's row; bad points abort; remove, and the count; both kinds
   under one label; the queries refuse a request with no session, another host, `X-Psibase-Via`.
 - Broker/runtime: only a plugin; the label's form; the 33rd label; items and contexts.
 - consent.ts: the suffix with every branch (own, standing, joined, app folder, evidence, fuel before it); refused:
-  alone, with `confirm`, from the terminal page, another app's row, a key that is not the vault's answer, a sixth
-  action, the wrong order, an action of `key-roots` anywhere else. host.ts: nothing appended when the row is
-  there, when the read fails, after a failed transaction; pending after a failure; no second send.
+  alone, with `confirm`, from the terminal page, another app's row, another label or kind, a key that is not the
+  vault's answer, one byte of the action changed, a second row, the wrong order, an action of `key-roots` anywhere
+  else, and `joined` NAMING `key-roots` (it stays refused with the suffix set aside); a suffix and a race with
+  another device still succeeds. host.ts: nothing appended on the terminal channel, with `confirm`, on
+  `key-roots`' own page, at `MAX_ACTIONS`, with an older service, when the row is there, at the bound, when the
+  read fails, after a failed transaction; pending after a failure; no second send.
 - Walks (headless Chromium, scratch chain; when a build is given): the Key notes walk; FIRST CONTACT: A writes to B
   who never opened `notes-x`, B opens it and reads; the terminal walk.
 
