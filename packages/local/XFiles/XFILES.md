@@ -519,6 +519,19 @@ account the administrator carries is never refused. Deleting, root updates,
 permissions and statements do not stop. A client asks `GET /stats` (`owed`, `grace`, `balance`, `quota`,
 `bytes`) BEFORE it writes and says "full" in its own words.
 
+**Nothing is deleted for not paying (decided for this version).** Over the
+allowance storing is refused and everything else goes on: reads, deletes,
+root moves, permissions, statements. There is no time limit.
+
+*Proposed next step, not built:* removal as a host's explicit, signed,
+dated act. The host publishes a notice on chain naming the account and a
+date at least N days out (N a setting of the network; 30 proposed); the
+account's clients show it; only after that date may the host drop that
+account's pins. No silent and no immediate deletion: a host cannot tell an
+account that has left from one whose deposit is late, and deletion is the
+one thing here that cannot be undone. What the removal frees is credited
+to whoever deletes, as everywhere on the network.
+
 ## What an app's page may ask of its plugin, and what the plugin's own code may do
 
 Two different callers reach the shared crate (`xfiles-client`), and THE
