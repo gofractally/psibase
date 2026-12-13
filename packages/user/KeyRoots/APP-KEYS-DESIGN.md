@@ -804,13 +804,96 @@ WHAT A READER DOES WHEN A ROW IS MISSING: there is one row that can be missing, 
 answer is `no-keys`: "they cannot be written to privately yet; they can after the next thing they do on this
 network." Nothing is asked live.
 
+### 6. The review's three conditions (psibase-ea, 2026-12-13; TEXT ONLY, nothing is deleted until the owner answers)
+
+#### 6.1 What falls with the first-contact root, in the owner's own terms
+
+The owner accepted the first-contact root as "only risks this one class of data the first contact data". IF
+EVERY APP'S DEFAULT KEY IS A PUBLIC CHILD OF IT (5, i), THAT CLASS IS NO LONGER "first contact data": it is
+EVERYTHING SEALED TO A PUBLIC CHILD, IN EVERY APP. And ONE child's private key outside the vault, with the
+public `Account` row, gives the whole root (section 5; `what_a_leaked_first_contact_child_costs`). This is the
+trade the owner rules on. Two rules keep the class small:
+
+- A CHILD'S PRIVATE KEY HAS NO EXPORT PATH AT ALL: a vault answers decapsulations (the KEM's shared secrets, an
+  item each) and public keys, never a private key. CHECKED AGAINST THE CODE TODAY:
+  - the browser's vault (`Vault/ui/src/session.ts` `withKey`): the first-contact private key and the child are
+    made inside one function, handed to the decapsulation, and wiped; no keystore operation answers either
+    (`ks/app-decap` answers secrets; `ks/account-keys`, `ks/app-pub`, `ks/app-xpub`, `ks/child-public` answer
+    public keys). HOLDS.
+  - the terminal: its hand-off (`ks/roots`, `hold_roots`) carries the OLD `enc` and `sig` roots only. M is not
+    handed to it yet (section 3: not built), so a terminal has no first-contact key at all today and refuses
+    that kind. HOLDS, by absence. WHEN M IS HANDED (section 3), THE RULE MUST BE KEPT THERE: the terminal's
+    vault process then holds the material that makes every child, and must have, as now, no method that gives
+    M, an extension or a private key out. That hand-off is the one place the root itself leaves a browser.
+  - no plugin is handed a private key by any call (`app_decap`, `app_pub`, `app_xpub`, `app_sign`). HOLDS.
+- AN APP WHOSE DATA SHOULD NOT FALL WITH THAT ROOT USES ITS PRIVATELY DERIVED KEY (`K(E_app, 12 or 13, "enc")`),
+  learned by the ask (6.2) and then remembered; the public child is used ONLY UNTIL THE FIRST ANSWER (that is:
+  for first contact, the owner's class). What was sealed to the child before the move stays in that class
+  unless the app seals it again.
+
+WHICH APP TAKES WHICH (proposed; the consumers are on other branches and are not touched from here):
+
+| App | Sealed to oneself | Sealed to another account |
+| --- | --- | --- |
+| Chat | — | PRIVATE key: the public child for the first message(s) to somebody, moved at their first answer (6.2). Rooms: children of the room owner's PRIVATE extended key, learned the same way |
+| Mail | — | The same rule. Mail is where the child lasts longest: a receiver who never answers is written to under the child for as long as that is so, and that is said in the app ("not yet moved") |
+| KeyNotes | PRIVATE plain key (`app_pub("enc")`; needs no row and no ask) | the walk's test of both: child first, moved at the answer |
+| x-files | PRIVATE key (a person's own files; no row, no ask) | a share to another account follows Chat's rule. (Its sessions and roots are SIGNED, section 9: not this) |
+
+So: sealing to ONESELF never touches the first-contact root in any app, and the root's class is "what somebody
+sent me before my app first answered them".
+
+#### 6.2 The offline rule, and how the move is signalled
+
+WHEN THE RECEIVER IS OFFLINE AND NO PRIVATE KEY IS REMEMBERED, THE SENDER SEALS TO THE PUBLIC CHILD: it never
+waits and never fails (the receiver's vault opens both kinds). The receiver's app MOVES THE CONVERSATION TO THE
+PRIVATE KEY AT ITS NEXT ANSWER. Proposed, with nothing new in the cryptography:
+
+- THE ASK RIDES IN THE MESSAGE; THE ANSWER RIDES IN THE REPLY. The exchange of part 2 needs one message each
+  way and no live channel: the sender's host puts the ask (`eph`, 33 bytes) beside the box it seals to the
+  public child; the receiver's host, when the receiver's app next writes back, puts the vault's sealed answer
+  (`box_seal(s, context, u8(kind) || key)`, 50 or 82 bytes) beside the reply. The live channel (part 1) is
+  then only a faster carrier of the same two values, for when both are online.
+- THE SIGNAL IS THE KIND OF KEY A BOX WAS SEALED TO, which every box's reader already names to open it
+  (`AppKey::first_contact` or the app's own): (i) a box that opens under the first-contact child tells the
+  receiver's side that this sender has not moved: its next reply carries the answer; (ii) the sender's host
+  verifies the answer under the `Account` row it remembers, remembers the private key, and `keyOf` answers it
+  from then on; (iii) the first box that opens under the app's own key tells the receiver's side the move is
+  done: no further answers are attached. Nothing is acknowledged, and a lost reply only means the next one
+  carries the answer again.
+- THE ASKER'S ONE-TIME SECRET IS NOT STORED: its vault derives `e` from the master and (chain, the other
+  account, app, the block of the `Account` row it read), so any of the asker's devices opens the answer when it
+  arrives, days later. (Two operations on the asker's side: make the ask, open the answer. Both answer public
+  values.)
+- BOTH APIS STAY THE HOST'S: `keyOf(account)` says which key to seal to now and gives the ask to attach;
+  a second call hands the host what arrived beside a reply. An app carries two opaque byte strings and decides
+  nothing.
+- A RECEIVER WHO NEVER ANSWERS is never moved: stated in 6.1 (Mail).
+
+#### 6.3 What is deleted after the owner's word (a list; nothing is deleted now)
+
+- `app_publish(kind)`: the plugin runtime's call, the broker's `app_publish_call`, the host's case, clpsi's
+  answer; `published` and `publish_kind`.
+- kinds as a choice (`other-kind`); the marks (`same` as anything but a cache, `other`, `failed`,
+  failed-for-app, `removed`), the holds and "Removed — Publish again" for app rows; the read after the receipt.
+- the `publishAppKey` half of the consent suffix, `plain`/`extended` of `ownKeys`: THE SUFFIX THEN HAS ONE
+  SHAPE, one `publishAccount` whose bytes are the vault's first-contact key.
+- the service's `AppKey` table with `publishAppKey`, `removeAppKey`, `myAppKeys` and `keysOf`'s `kind` and
+  `key`, UNLESS THE OWNER ASKS FOR IT (app rows were his earlier ruling).
+- KEPT: `publishAccount`, `removeAccount`, `initAccount`, the `account` query; the panel's Remove for the
+  account's row; the "row differs" notice (the reader's, part 3, and the account's own panel's "not this
+  device's key").
+
 ### Open, for the owner or the coordinator
 
 1. Non-contacts: answered (presence leaks to them), or contacts only.
 2. Whether app rows (iii) are kept at all. If not, `publishAppKey`, `removeAppKey`, `app_publish`, the holds
    and the kind go together, and what was built for them in milestone 3 is removed.
-3. Whether the live ask is BUILT, given (i): it then serves only an app's privately derived key, and the nudge.
-   The smallest set above works without it.
+3. Whether the live ask is BUILT, given (i). With the review's condition (6.1) it is what moves an app's data
+   off the first-contact root, and 6.2 carries it in the messages themselves, so it works offline; the live
+   channel is then an optimisation, and the nudge.
+6. THE TRADE OF 6.1: every app's default key a public child of the one root (and so one class of data), with
+   the move to a private key at the first answer; or app rows kept so that no app's data is ever under it.
 4. Whether `keyOf` becomes the ONLY way a plugin learns a key (each app's own `keysOf` read removed); consumers
    on other branches (Chat, Mail) would move to it.
 5. The unauthenticated asker and the per-channel rate limit (1, b).
