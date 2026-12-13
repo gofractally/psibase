@@ -16,6 +16,7 @@
 #include <psibase/indexRequests.hpp>
 #include <psibase/saturating.hpp>
 #include <psibase/serviceEntry.hpp>
+#include <psibase/vault.hpp>
 #include <psio/to_hex.hpp>
 
 #include <sys/stat.h>
@@ -2479,6 +2480,29 @@ namespace psibase
       system.uiEvents->subscribe(std::move(sink),
                                  psio::from_pssz<UiSubscription>(psio::trusted{subscription}));
       return 0;
+   }
+
+   uint32_t NativeFunctions::vault(std::uint32_t requestPtr, std::uint32_t len)
+   {
+      HOST_ENTERS(vault);
+      // Who may not ask at all, before the bytes are looked at: the order
+      // of the Rust node (native_functions.rs, `vault`)
+      check(isSubjectiveContext(*this), Cause::refused,
+            "The vault is only available during subjective execution");
+      check(code.flags & ExecutionContext::isLocal, Cause::refused,
+            "Service is not allowed to ask the node's vault");
+      const std::span<const char> request = bytesAt(requestPtr, len);
+      // This node has no vault yet. It answers as the Rust node answers
+      // where it has none to ask (psinode-vault, `handle_packed` with no
+      // vault): bytes that are a request are told that there is no vault,
+      // whatever they ask; bytes that are none are told that they are
+      // none. Nothing is written and no run is aborted. (The checked read
+      // is the one `psio::from_pssz` of the Rust node is: members that a
+      // newer request appends are accepted.)
+      VaultReply reply;
+      reply.error = std::string(psio::validate_pssz<VaultRequest>(request).ok() ? vaultNoVault
+                                                                                : vaultNotARequest);
+      return setResult(*this, psio::to_pssz(reply));
    }
 
    std::int64_t NativeFunctions::readFile(std::uint32_t pathPtr,

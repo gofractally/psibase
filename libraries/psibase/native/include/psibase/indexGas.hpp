@@ -107,6 +107,7 @@ namespace psibase
           {"indexGasStated", {}},
           {"eventsRegion", {}},
           {"eventsWait", {}},
+          {"vault", {}},
       };
       /// A name that is not in the list is refused.
       constexpr Rule rule(std::string_view name)
