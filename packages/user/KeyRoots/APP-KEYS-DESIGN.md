@@ -647,133 +647,173 @@ online. The second half of this section lists what of 6A that lets us delete.
 - A new KIND of the introducer's blob, beside `blob`, `ask` and `here` (`intro-wire.ts` `KIND`): `key-ask` and
   `key-answer`. They are THE DOCK'S, not an app's: no app's page is handed one and no page can send one (the
   dock makes them only for its own supervisor frame's request, as it does a ticket). No second transport.
-- The request: `{ app, nonce[32], asked: "app" | "first-contact" }` sent to (account, label). The label is the
-  app's for an app's key, and a label of the dock's own for the first-contact key, so that the answering dock
-  need not be "present" for the app.
+- The request: `{ app, eph[33] }` to (account, a label of the dock's own), where `eph` is the asker's one-time
+  public key (2, below). It asks "your key for app X".
 - ANSWERED BY THE HOST FROM THE VAULT, never by the app's page: the answering dock passes the request to its
-  supervisor frame on its own channel (the door `key-rows` uses), and the frame asks the vault's frame.
-  The answer holds what the rows would hold: for an app, the KIND AND KEY OF THE ROW THE ACCOUNT HAS OR WOULD
-  PUBLISH (the kind the app declared with `app_publish` on that device; an app that never declared one there is
-  answered "no key": first contact is then the way); for the account, the first-contact key.
-- NO PROMPT: these are public keys that any signed-in account may read once they are rows. RATE-LIMITED by the
-  dock's existing gate and no new grant: it is answered to whoever may already reach the person on the channel
-  (the list above), a non-contact's ask counts as one of its 3 requests an hour, and the vault is asked at most
-  once a (asker, app) a minute; the rest are dropped in silence.
-- WHAT IT REVEALS, plainly: (a) PRESENCE: an answer says the account is online on some device now, to anybody
-  the gate lets through, which for a non-contact is more than "are you there" says today (that is contacts
-  only); (b) WHICH APPS THE PERSON HAS A KEY FOR: any signed-in account can learn it by asking, app by app. (b)
-  is the same as the rows. (a) is new for non-contacts. A cure for (a) if the owner wants one: answer a
-  non-contact only when a row would be public anyway (it is), but AFTER A DELAY drawn at random, or not at all:
-  to decide.
+  supervisor frame on its own channel (the door `key-rows` uses), and the frame asks the vault's frame. The
+  answer holds what a row would hold: the kind and the key (2).
+- NO PROMPT: these are public keys that any signed-in account may read once they are rows. Answered under no
+  new grant: to whoever may already reach the person on the channel (the list above).
+- (b) THE ASKER IS NOT AUTHENTICATED, and need not be: the answer is a public key, the same for everybody, so
+  nothing is protected by knowing who asks, and binding the asker would need the asker to have an `Account` row
+  and a second exchange. THE RATE LIMIT IS PER CHANNEL: by the sender the node names (a non-contact's ask is one
+  of its 3 requests an hour, 20 an hour from all non-contacts) and, whatever the node says, the vault is asked
+  at most once a (sender, app) a minute and 60 times an hour in all; the rest are dropped in silence. A lying
+  node can spend that budget and no more.
+- WHAT IT REVEALS, plainly: (i) PRESENCE: an answer says the account is online on some device now, to anybody
+  the gate lets through; for a non-contact that is more than "are you there" says today (contacts only).
+  (ii) WHICH APPS A PERSON HAS A KEY FOR: any signed-in account can learn it by asking, app by app; with no
+  prompt and only a rate limit that is the same exposure as the rows. To decide (open 1): whether non-contacts
+  are answered at all.
 
-### 2. Binding: the answer is signed by the account's ACTIVE key (psibase-ea's conditions, taken as the design)
+### 2. Binding: only the holder of the account's PUBLISHED ENCRYPTION KEY can answer (the owner, 2026-12-13)
 
-- THE ANSWER IS A SIGNED STATEMENT OF THE ACCOUNT, checkable from chain state alone. The vault builds this
-  frame and signs its SHA-256 with the account's ACTIVE key, the key `auth-sig` holds for the account on chain:
+THE OWNER, to the peer: "you could also use the encryption key published on the account vs the signing key to
+authenticate". So there is NO new signed form: the active key signs nothing but transactions, no statement key
+is used, and the answer is deniable. (The first draft of this section, an answer signed by the active key, is
+withdrawn.)
 
-      "psibase/key-answer/v1" || chainId[32] || account u64le || asker u64le || app u64le
-        || u8(kind: 1 plain, 2 extended, 3 first-contact) || u8(len key) || key || nonce[32] || expiry u32le
+- (a) WHICH KEY. The account's `Account` row holds its first-contact EXTENDED public key (65 bytes; written at
+  creation by `initAccount`, 6B). The key that answers an ask is ONE CHILD OF IT WITH A PATH OF ITS OWN:
 
-  `nonce` is the asker's own fresh 32 bytes; `expiry` is seconds, at most 5 minutes ahead; `asker` is who it
-  is for (an answer relayed to another asker does not verify). NOT the statement key of 9A (unconfirmed), and
-  never an app key (that is what is being asked for).
-- IT CAN NEVER BE TAKEN FOR ANOTHER SIGNED FORM. It begins with its own ASCII prefix: as a packed transaction
-  its first four bytes would be a fixed-size header of 0x62697370, which no transaction has; a statement (9A)
-  begins `psibase/statement/v1`; an invite or sign-up digest has its own form. The active key signs it in hash
-  mode, as it signs a transaction's digest.
-- WHAT THIS ADDS TO THE VAULT'S INTERFACE: ONE operation, `ks/key-answer { account, asker, app, asked, kind,
-  nonce }`, answering `{ kind, key, expiry, signature, publicKey }`. NO CALLER BYTES ARE SIGNED: the vault
-  derives the key itself (as `ks/account-keys`, `ks/app-pub`, `ks/app-xpub` do), builds the frame itself, and
-  refuses anything else. It is not a transaction, costs no fuel, and signs nothing an app chose: the only
-  inputs are two account names, an app name, one of three kinds and a nonce. Only the supervisor's own `host`
-  asks it; no plugin call reaches it.
-- THE ASKER VERIFIES, IN ITS HOST (not in the app's page): the frame rebuilt from its own nonce and names; the
-  signature under the key that `auth-sig`'s row for the account says NOW, read from the node at a block it
-  notes; the expiry. Anything else is dropped: AN UNAUTHENTICATED ANSWER IS NEVER USED, and is not remembered.
-- REMEMBERED PER DEVICE (the host's tables, under `key-roots`): `(account, app) -> { kind, key, by: "live",
-  activeKey, block, at }`, i.e. WITH WHAT AUTHENTICATED IT. It is used without asking again until the row
-  appears, the account's active key changes, or a box sealed to it comes back unopened.
-- WHAT THE ROOT OF TRUST IS, stated: the chain's `auth-sig` row, as for every transaction of the account. The
-  introducer node carries bytes and can drop them; it cannot forge an answer. Somebody who holds the account's
-  active key can, exactly as they can publish a row.
+      ask key = CKDpub(CKDpub(CKDpub(CKDpub(first-contact, 0x0061736b), 0), 0), 0)        ("ask", 0, 0, 0)
+
+  FOUR steps, where every app's first-contact child is at three (`child_path`): so it is no app's key and no
+  ancestor of an app's key, and one key is never used for two purposes. Anybody computes its public half from
+  the row alone; only the account's vault has its private half (it derives it from the first-contact private
+  key, which never leaves it).
+  VECTOR (`rust/psibase_app_keys/tests/ask_key.rs`; alice on the chain `08..08`, `vectors/app-keys.json`):
+  first-contact `03ef766a…c139` gives the ask key
+  `020688bbfa11c2aab3a7e19af1af013e6509c9eb187d4749b4f15b3d618e9f6726`.
+- THE EXCHANGE, with the suite and primitives `psibase_app_keys` already has (`encapsulate`, `decapsulate`,
+  `box_seal`, `box_open`; nothing new):
+  1. The asker's HOST reads the `Account` row from the node and notes the block; computes the ask key; makes a
+     one-time secret `e`; `(eph, s) = encapsulate(ask key, scope(chain, account, key-roots), context, e)`.
+  2. It sends `{ app, eph }`.
+  3. The answering vault derives the ask private key, `s = decapsulate(...)`, and answers
+     `box_seal(s, context, u8(kind) || key)`, where kind and key are ITS OWN derived values (1 plain, 2
+     extended: the app's key under `enc`; the kind is the one the app declared on that device, plain where it
+     declared none).
+  4. The asker's host opens it with `s`. It opens only if whoever sealed it holds the ask private key.
+  `context = "psibase/key-ask/v1" || chainId[32] || account u64le || app u64le || eph[33]`: the app asked
+  about, the chain and the account are bound, and the asker's one-time key is the nonce (a fresh `s` an ask, so
+  an old answer opens nothing).
+- STATIC-EPHEMERAL, CHOSEN, and why not ephemeral-ephemeral plus static: forward secrecy protects what was
+  SAID, and what is said here is a public key. What is needed is that only the account can answer, which the
+  static key gives in one message each way. The second form costs another exchange and buys nothing.
+- WHAT THIS ADDS TO THE VAULT'S INTERFACE: ONE operation, `ks/key-answer { account, app, eph }`, answering the
+  sealed bytes. The vault seals ONLY ITS OWN DERIVED VALUES: no caller's bytes are sealed or signed, the
+  context is the vault's, `eph` is checked to be a point of the curve. It is not a transaction and costs no
+  fuel. Only the supervisor's own `host` asks it; no plugin call reaches it. (What an attacker gets by sending
+  chosen points: a box of a known public value under a key derived from a static Diffie-Hellman result through
+  the KDF; the key is used for nothing else.)
+- DENIABLE: the asker knows `s` and could have made the answer itself; it proves nothing to a third party.
+- THE ROOT OF TRUST: the chain's `Account` row. The introducer carries bytes and can drop them; it cannot
+  answer. Never trusted: the channel's `from`, a peer's claim, the statement key.
+- (c) AN ACCOUNT WITH NO `Account` ROW CANNOT BE BOUND: there is nothing to check an answer against. It is
+  answered `no-keys` by the lookup, NO LIVE ASK IS MADE, and there is no active-key exception. SO THE `Account`
+  ROW IS THE ONE THING THAT MUST BE ON CHAIN: init at the invite for every new account (6B); for an account from
+  before that, the person's press or the one opportunistic append (5).
+- (d) REMEMBERED PER DEVICE (the host's tables, under `key-roots`):
+  `(account, app) -> { kind, key, firstContact, block, at }`: the answer, THE `Account` ROW IT WAS VERIFIED
+  UNDER and the block that row was read at. A ROW THAT CHANGES BETWEEN ASKS IS SHOWN, NOT ADOPTED (3).
 
 ### 3. Lookup: one function for every reader
 
-`keyOf(account, app)`, in the host, for every app's plugin (it replaces each app's own reading of the rows):
+`keyOf(account, app)`, in the host, for every app's plugin:
 
-1. THE CHAIN'S ROW (`keysOf`): the app's key if there is one.
-2. NO APP ROW: the remembered live answer, if any and still good (above).
-3. NONE: THE LIVE ASK, if the account is reachable: verified, remembered, used.
-4. NOT REACHABLE: the account's first-contact key from its `Account` row (section 5), the app's child of it.
-5. NO `Account` ROW EITHER: "cannot be written to privately yet", as today.
+1. The `Account` row, read from the node with its block. NONE: `no-keys` ("cannot be written to privately yet"),
+   and nothing else is tried.
+2. The app's row (`keysOf`), where an app has one (5: few will).
+3. No app row: THE APP'S CHILD OF THE FIRST-CONTACT KEY (section 5), computed from the `Account` row. This
+   needs nobody online and no row.
+4. A live answer remembered on this device for (account, app), verified under THIS `Account` row: used instead
+   of 3. Where the reader wants the app's own key and has none remembered, and the account is reachable: THE
+   LIVE ASK, verified, remembered.
 
-"IT FAILS TO OPEN WHAT THE PEER SENT" (a box the reader sealed came back as not opened, or a box from the peer
-does not open): the reader asks live once, and if the verified answer differs from what it used, that is a
-DISAGREEMENT:
+WHAT DISAGREES, AND WHAT THE READER DOES:
 
-- A LIVE ANSWER THAT DIFFERS FROM A PUBLISHED ROW OR FROM A REMEMBERED KEY IS NOT ADOPTED IN SILENCE. That is
-  the shape of an attack (a stolen active key answering with its own key) as much as of a stale row. THE PERSON
-  IS SHOWN IT, in the app, in the host's words: "<name>'s key in <app> changed. Published: …; they now say: ….
-  This happens when they signed in with another passkey; it also happens when someone else controls their
-  account." Fingerprints of both, and two presses: use the new one, keep the old one.
-- MEANWHILE THE READER SEALS TO NEITHER. Nothing is sent to that account in that app until the person chooses.
-- THE ONE EXCEPTION PROPOSED (to confirm): where the chain itself shows that the ACCOUNT replaced its key
-  (auth-sig's active key changed AFTER the row was written, both read from the node) and the live answer is
-  signed by the NEW active key, the row is provably of an older key generation: the live answer is used and the
-  person is told afterwards ("<name> has a new key"), not asked. Without that proof: asked.
-- The answering side is told too: its host learns from the ask that its row is stale or absent and (below)
-  appends the publication to its next transaction.
+- THE `Account` ROW IS NOT THE ONE REMEMBERED (it was removed and published again, by another passkey or by
+  somebody else holding the account). NOT ADOPTED IN SILENCE: this is the shape of an attack as much as of a
+  person's new passkey. The reader's person is shown it, in the host's words, in the app: "<name>'s key has
+  changed since you last wrote to them. This happens when they start again with another passkey; it also
+  happens when someone else controls their account." with the two fingerprints and two presses (use the new
+  key; do not). MEANWHILE THE READER SEALS TO NEITHER.
+- A LIVE ANSWER THAT DIFFERS FROM THE APP'S ROW, both under the same `Account` row: the same sentence about
+  that app, and the reader seals to neither until the person chooses. (No "provably replaced" exception is
+  proposed any more: with no signature there is no proof of a replacement to read from the chain.)
+- A box that does not open, where nothing above differs: the app's matter, as today.
 
 ### 4. The honest limit
 
-It works only while the other account is ONLINE AND REACHABLE by the asker (the gate above, its provider's
-introducer up, this node's; another provider's node is not built, `intro-ticket.ts`). First contact with
-somebody who is offline still needs a row. That is what the init keys at the invite (6B) cover for every new
-account; an account from before 6B has a row after its first transaction (below) or its own press.
+The ask works only while the other account is ONLINE AND REACHABLE by the asker (the gate above, the
+introducer up; another provider's node is not built, `intro-ticket.ts`). With step 3 of the lookup a reader
+does not NEED it to write to somebody offline: the `Account` row is enough. An account with no `Account` row is
+out of reach either way, online or not.
 
-### 5. What of the publication can now be deleted or made dumber (A LIST; nothing is deleted yet)
+### 5. Simplify: the account's row is the root; what of the app rows is still worth keeping (A LIST; nothing is deleted yet)
 
-With a reader that can ask, a missing or wrong row stops being a failure the host must chase. THE SMALLEST
-PUBLICATION THAT REMAINS:
+HOW AN APP'S KEY CAN BE HAD NOW:
 
-- (a) INIT AT THE INVITE (6B): the `Account` row with the account.
-- (b) THE PERSON'S PRESS in their account's panel: publish / remove a row, one transaction of their own. Kept
-  as built (`key-rows` door, `removeAppKey`, `removeAccount`).
-- (c) ONE OPPORTUNISTIC APPEND, with no bookkeeping beyond "riding now": when a transaction of the app's page
-  comes and the host's read says the row is absent, append; else do not. If it fails, nothing is remembered:
-  the next transaction tries again or does not, and meanwhile a reader asks live.
+- (i) THE PUBLIC CHILD of the first-contact key, with no row at all: anybody, offline, from the `Account` row.
+  For an app that wants children of its own (rooms): the child is an extended key itself (`ckd_pub` answers a
+  point AND a chain code), so the app's node at depth three serves as its extended key with no row either.
+- (ii) THE LIVE ASK, for the app's privately derived key (`K(E_app, 12 or 13, "enc")`), while the account is
+  online.
+- (iii) A ROW, only where an app wants a privately derived key that others can read OFFLINE.
 
-WHAT GOES, against what is built in `host/publications.ts` and its callers:
+WHAT (i) COSTS, stated once more (section 5): the first-contact private key and all its children stand or fall
+together; one child's PRIVATE key with the published extended key gives the parent. No private key leaves the
+vault and no plugin is handed one, so this is a statement about a broken vault, where everything is lost
+anyway. A privately derived key (ii, iii) does not have that property; that is all it adds.
 
-| Built today | With the live ask |
+SAID PLAINLY: with (i), NEITHER app rows NOR the live ask is needed for anybody to write to anybody who has an
+`Account` row. The live ask then serves only (ii), and can also carry one unauthenticated nudge that needs no
+trust: an ask that reaches an account with NO `Account` row makes its dock say "someone wants to write to you
+privately: publish your key" (the person's press). Whether (ii) is worth building at all is open 3.
+
+THE SMALLEST SET PROPOSED:
+
+1. THE `Account` ROW, and three ways it gets there: init at the invite (6B); the person's press in their
+   account's panel; ONE opportunistic append of `publishAccount` to a transaction the person makes, with no
+   bookkeeping beyond "riding now" and a cache that the row is there.
+2. EVERY APP'S KEY IS ITS CHILD OF THE FIRST-CONTACT KEY (i). No app row is written by the platform, ever.
+3. `removeAccount` and the panel's Remove for the account's row (the cure for a wrong row), as built.
+4. App rows (iii): NOT in the platform's flow. If an app later needs one, it is the person's press in the
+   panel, nothing bundled.
+
+AGAINST WHAT IS BUILT (`host/publications.ts`, `consent.ts`, the runtime, the service):
+
+| Built today | Proposed |
 | --- | --- |
-| `failed` marks for a day, an app each; `chainRefused` and the local-kinds list | DELETED. A failure is not remembered. To keep "the retry goes without it" with no mark: the host does not append to the transaction that immediately follows a failed one from the same page (one boolean in memory). |
-| the account row's `failed` mark keyed by the carrying app (`accountFailedKey`) | DELETED with it. |
-| `other` marks, `other-passkey` and `other-kind` answers, the dock notice and Home's sentence (unbuilt), the day's belief | DELETED from publication. A row with another key is no longer the publisher's to detect: THE READER finds it (the box does not open, the live answer differs) and the reader's person is shown it (3). The account's own panel shows each row as "this device's key / not this device's key" from one comparison when the panel is opened, with Remove; nothing is marked. |
-| `same` marks for a day and the read after the receipt (`applied`) | SMALLER: `same` stays as a pure cache (it saves the vault and the read on every transaction), written by the read before an append only. The read after the receipt goes: what the row holds is learned at the next append attempt or never needed. |
-| `removed` holds (the person's Remove holds, "Publish again") | KEPT, as the coordinator ruled; it is the one mark that is the person's word. Still per device. |
-| `app_publish` answers: published / pending / other-passkey / other-kind / no-vault / removed | THREE: `published`, `pending`, `removed`. (`no-vault` becomes `pending`: nothing is queued across sessions anyway.) |
-| `UNREAD_FOR_MS`, the older-directory minute | KEPT (one number): it keeps a dead directory from being asked on every transaction. |
-| pending list in memory, `flying` (in flight) | KEPT: this is the whole of (c). |
-| the three consent checks of the suffix, the vault asked last, `unsaid` codes | KEPT unchanged: they are what makes an appended action safe to sign, and they hold no state. |
-| fuel at the edge (a suffix can fail the person's transaction once) | Stays a stated limit, now WITHOUT a day's mark: see the first row. Estimating fuel with the suffix is the broker's (the fuel prefix is fixed before the host appends); not solved here. |
+| `app_publish(kind)` (runtime, broker, host), the pending list an app, the app's row riding its page's transaction | DELETE. No app queues a row. |
+| who picks the kind; `other-kind` | DELETE with it. Plain and extended are both there with no row (i). |
+| the person's Remove HOLDS, "Removed — Publish again", the `removed` mark | DELETE for app rows: nothing publishes one, so nothing needs holding. For the account's row, Remove needs no hold either if the append asks first (below). |
+| `failed` marks for a day, `chainRefused`, the per-app key for the account row's failure | DELETE. A failed append is not remembered; the host skips the append on the one transaction that follows a failed one from the same page (a boolean in memory), so the retry goes without it. |
+| `other` marks, `other-passkey`, the notice and the sentence in the PUBLISHER's dock | DELETE from publication. The account's own panel compares its row with this device's key when it is opened and says "not this device's key", with Remove. The READER's side shows a changed row (3). |
+| `same` mark (a day), the read after the receipt | KEEP `same` as a cache only (it saves a vault ask and a read on every transaction), written by the read before the append; DELETE the read after the receipt. |
+| the suffix in the three consent checks: at most `publishAccount` then `publishAppKey` | SHRINK to at most ONE `publishAccount`, the vault's first-contact key, whole bytes. The `publishAppKey` half, `plain`/`extended` in `ownKeys`, and two of the three vault questions go. |
+| `flying`, `UNREAD_FOR_MS` | KEEP (one set of at most one entry; one number). |
+| service: `publishAppKey`, `removeAppKey`, the `AppKey` table, `keysOf`'s `kind` and `key`, `myAppKeys` | KEEP ONLY IF (iii) is wanted; otherwise DELETE (no shims: one convention). `publishAccount`, `removeAccount`, `initAccount`, `account` stay. |
+| Home's "Published keys" list of app rows | Becomes one row: the account's key, "this device's / not this device's", Remove, Publish. |
 
-States a row can be in on a device, before: absent, pending, flying, same, other, failed, failed-for-app,
-removed (8). After: absent, pending, flying, same (a cache), removed (5), and none of them lapses on a timer
-except the cache.
+States of a row on a device, built: absent, pending, flying, same, other, failed, failed-for-app, removed, an
+app each and for the account. Proposed: for the account's row only: absent, flying, same (a cache).
 
-WHAT A READER DOES WHEN A ROW IS MISSING: section 3, steps 2 to 5. An app's plugin calls `keyOf` and is told a
-key and how it was learned, or "ask the person" (a disagreement), or "not yet".
+WHAT A READER DOES WHEN A ROW IS MISSING: there is one row that can be missing, the `Account` row, and the
+answer is `no-keys`: "they cannot be written to privately yet; they can after the next thing they do on this
+network." Nothing is asked live.
 
 ### Open, for the owner or the coordinator
 
-1. Presence to non-contacts (1, "what it reveals"): answer them, delay them, or contacts only (then a stranger's
-   first contact needs the row, as today).
-2. The exception in 3 (a provable key replacement is adopted and told, not asked).
-3. Whether `keyOf` is the ONLY way an app's plugin learns a key (each app's own `keysOf` read removed), which
-   is what makes "one function" true; consumers on other branches (Chat, Mail) would move to it.
-4. The active key signing a non-transaction: new for this network (today it signs transactions, and the
-   press's hash-mode sign of a transaction). The frame's prefix is the whole separation; psibase-ea to confirm.
+1. Non-contacts: answered (presence leaks to them), or contacts only.
+2. Whether app rows (iii) are kept at all. If not, `publishAppKey`, `removeAppKey`, `app_publish`, the holds
+   and the kind go together, and what was built for them in milestone 3 is removed.
+3. Whether the live ask is BUILT, given (i): it then serves only an app's privately derived key, and the nudge.
+   The smallest set above works without it.
+4. Whether `keyOf` becomes the ONLY way a plugin learns a key (each app's own `keysOf` read removed); consumers
+   on other branches (Chat, Mail) would move to it.
+5. The unauthenticated asker and the per-channel rate limit (1, b).
 
 ## 7. Two passkeys on one account
 
