@@ -1,0 +1,35 @@
+[package]
+name = "mail"
+description = "ChainMail on chain: a pointer for each reader of a sealed message, its body until it is taken or expires, and contentless knocks"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.psibase]
+server = "r-mail"
+# The site (the page, ../ui; the client plugin, `/client/client-plugin.wasm`,
+# and the terminal view, `/cli/cli.wasm`, which the build puts in
+# ../client-plugin/dist) is kept in Files: the folder `site` of this
+# account's files, which the query service serves (`serve_site`).
+site-store = "files"
+data = [
+    { src = "../ui/dist", dst = "/" },
+    { src = "../client-plugin/dist", dst = "/" },
+    # `_spa`, `_csp` (the dock may frame the pages) and `/message-schema`.
+    { src = "../site-settings", dst = "/" },
+]
+
+[dependencies]
+psio.workspace = true
+psibase.workspace = true
+psibase_service.workspace = true
+psibase_macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+psibase-user-workspace-hack.workspace = true
+
+[dev-dependencies]
+mail-pkg = { path = "..", version = "0.29.0" }
+# The bounds the client is built to: a test holds the two equal.
+mail-core = { path = "../core", version = "0.29.0" }

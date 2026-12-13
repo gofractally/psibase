@@ -2923,6 +2923,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 
 [[package]]
+name = "mail"
+version = "0.29.0"
+dependencies = [
+ "mail-core",
+ "mail-pkg",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mail-core"
 version = "0.29.0"
 dependencies = [
@@ -2932,6 +2947,15 @@ dependencies = [
  "psibase_client_plugin",
  "psio",
  "sha2",
+]
+
+[[package]]
+name = "mail-pkg"
+version = "0.29.0"
+dependencies = [
+ "mail",
+ "psibase-user-workspace-hack",
+ "r-mail",
 ]
 
 [[package]]
@@ -4017,6 +4041,19 @@ dependencies = [
  "async-graphql",
  "ipfs",
  "ipfs-core",
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psibase_service",
+ "psio",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "r-mail"
+version = "0.29.0"
+dependencies = [
+ "mail",
  "psibase",
  "psibase-user-workspace-hack",
  "psibase_service",
