@@ -7,6 +7,9 @@
 //    is decided here and nowhere else: the mode `dummy` takes the dummy one, every other mode the live one. The
 //    other file is not in the build at all.
 //
+//    A page whose own entry is not on the data layer yet (it was written before this) names a `review` module:
+//    the screens under review, which the dummy server draws in place of the page's entry.
+//
 // 2. `vite --mode dummy` (an app's `yarn dev`): the page with dummy data and hot reload, no chain and no supervisor,
 //    drawn inside a stand-in for the dock (frame.html: the bar, Dark/Auto/Light, a phone's width and a desk's),
 //    with the screens and scenarios the app lists in `src/data/screens.json` switchable from a panel outside the
@@ -25,6 +28,12 @@ export interface UiLoopOptions {
      * False for a page that IS the dock (Home): the stand-in draws no bar over it.
      */
     dock?: boolean;
+    /**
+     * For a page whose own entry is not on the data layer yet: the module the dummy server draws in the entry's
+     * place (`/src/review.tsx`), the screens under review. The page's own files are not touched, and a live build
+     * has nothing of it. A page that is on the data layer names none: its own entry is what is drawn.
+     */
+    review?: string;
 }
 
 /** What an app says about itself in its own `package.json`, under "psibase". */
@@ -65,7 +74,7 @@ const send = (res: ServerResponse, type: string, body: string) => {
 };
 
 export function uiLoop(config: ConfigEnv, options: UiLoopOptions): Plugin {
-    const { appDirectory, dock = true } = options;
+    const { appDirectory, dock = true, review } = options;
     const dummy = config.mode === "dummy";
     const facts = appFacts(appDirectory);
     // The person's scheme before the first picture: the library's own script, built once from its source.
@@ -92,6 +101,15 @@ export function uiLoop(config: ConfigEnv, options: UiLoopOptions): Plugin {
             },
             ...(dummy ? { server: { host: "127.0.0.1", port: facts.devPort, strictPort: true }, clearScreen: false } : {}),
         }),
+        transformIndexHtml: {
+            order: "pre",
+            handler: (html) => {
+                if (!dummy || !review) return html;
+                const entry = /<script type="module" src="[^"]+"><\/script>/;
+                if (!entry.test(html)) throw new Error("ui-loop: the page has no module entry to put the review in place of");
+                return html.replace(entry, `<script type="module" src="${review}"></script>`);
+            },
+        },
         configureServer(server) {
             if (!dummy) return;
             const frame = () =>
