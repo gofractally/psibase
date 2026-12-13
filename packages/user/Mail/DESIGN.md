@@ -132,7 +132,48 @@ table helper of the plugin's store, and the page's data-channel driver and peopl
 
 ## Cross-chain (`name@network`)
 
-See "Cross-chain" at the end (written at stage 11).
+BUILT: the address is parsed (`mail-core::address`: `name`, `name@network`), every screen shows the network part
+when there is one, and a send to another network is refused whole, before anything is sealed or sent, with the
+typed reason `other-network` ("mail between networks is not built yet"). Nothing else. The rest is the design.
+
+1. WHAT A NETWORK IS CALLED. `@network` is the name THIS chain gives a chain id in Relay's list of connected
+   networks (the "Networks" app); the message itself carries the 32-byte chain id, never the name. A name with
+   no endorsed channel is the typed `no-channel` ("this network is not connected to that one").
+2. THE READER'S KEYS. Key roots are per chain (`Entry::keys(app, &chain_id)` scopes the derived key by the chain
+   the account is on). The sender's plugin reads the reader's roots from THEIR chain's `key-roots` through a node
+   of that network (the address Relay's page already keeps for it), and checks the answer against a block root
+   this chain holds for that channel (Relay keeps them, `BLOCK_ROOT_LIFE`): a root that cannot be proven is
+   `no-keys`, never trusted. NEEDED FROM THE PLATFORM: a proven read of another chain's table row (a merkle
+   branch to a block root Relay holds) as a host call; today only Relay's own messages are proven.
+3. THE POINTER TRAVELS, THE BODY DOES NOT. `mail::send` with a reader on another chain keeps the body here as
+   now (the sender pays, here, until the sender's date) and calls `relay::send(toChain, "mail", hash(pointer),
+   days)` with a pssz pointer `{to, from@chain, provider, cid, size, sent, expires}`. On the other chain anyone
+   carrying the proof calls `mail::accept(pointer, proof)`: `mail` there `listen`s on the endorsed channel, checks
+   Relay accepted that body hash, and writes a FOREIGN pointer row for `to` (expiry capped by that chain's own
+   maximum). One relayed message per reader chain, however many readers it has there. The carrier's transaction
+   there is paid by the carrier (Relay's carrier, as for tokens); a reader chain that wants no such cost can
+   refuse foreign pointers from chains it does not `listen` to, which is the default.
+4. FETCHING THE BODY. The reader's plugin sees a pointer whose `from` has a chain: it asks a node of the
+   sender's network for the body by `cid`. `r-mail` answers a body only to its reader, and the reader has no
+   session there: so the request is signed with the reader's ChainMail signing key for the SENDER's chain scope
+   (`app_sign`, context `fetch/1`, over `{cid, reader, chain, time}`), which `r-mail` checks against the roots
+   it reads by the same proven read as in 2. Until that exists a foreign body can only be served to anyone who
+   names the cid, which is sealed and unguessable but is a weaker rule than same-chain mail has: NOT acceptable
+   as a silent difference, so it stays unbuilt rather than half built.
+5. CHECKS ON OPENING are the same plus the chain: the signature is verified with the sender's key derived for
+   the SENDER's chain, and the envelope's `from` chain must be the chain the pointer came over. A thread may
+   hold people of several networks; a reply goes to each by their own chain.
+6. EXPIRY AND CLEAN-UP. Each chain sweeps its own rows by its own clock; the foreign pointer's expiry is the
+   sender's date, so both sides drop it without telling each other. `take` on the reader's chain removes only
+   the foreign pointer; the body is the sender chain's and goes at its date (or by the sender's own sweep).
+7. DIRECT DELIVERY needs none of this beyond 2: two devices that reach each other through `dock.peer` and can
+   each prove the other's roots exchange the envelope with no transaction on either chain.
+8. KNOCKS do not cross networks (a contentless message from a chain one never dealt with is exactly the spam a
+   channel should not carry): a reader on another network who has no roots is `no-keys`, and the send says so.
+
+What is missing, in one line each, for whoever builds it: a proven cross-chain row read as a host call; a node
+address per connected network available to plugins; `mail::accept` and the foreign pointer table; `r-mail`'s
+signed fetch; the carrier paying for `accept`.
 
 ## Open owner decisions
 
