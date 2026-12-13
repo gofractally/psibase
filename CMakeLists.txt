@@ -1128,7 +1128,7 @@ cargo_psibase_package(
 )
 
 # The app store (gofractally/psibase#2485): the `appstore` service, its query
-# service, its client plugin and its pages. In no default package set yet.
+# service, its client plugin and its pages. In DevDefault; in no production set.
 cargo_psibase_package(
     OUTPUT ${SERVICE_DIR}/AppStore.psi
     PATH packages/user/AppStore
@@ -2174,9 +2174,13 @@ psibase_package(
     # The apps the landing page shows someone signed in (gofractally/psibase#2438)
     # are here and in no production set: Ipfs (Files), Favor, Exchange,
     # Contacts, Profiles.
+    # AppStore: Home's welcome and its dock ask the store's client plugin, so
+    # a development chain has the store from its boot. Everything the AppStore
+    # package depends on (Accounts AuthDelegate AuthSig Events HttpServer Ipfs
+    # Profiles Transact) is in this set already.
     PACKAGE_DEPENDS Accounts Aes AuthAny AuthNone AuthDyn AuthSig AuthDelegate Base64 Branding BrotliCodec BrotliSvc ClientData CommonApi Config Contacts CpuLimit Credentials Db Merkle Relay
                     Docs DiffAdjust Evaluations Events Exchange Explorer Favor Host HostLoginPrompt HttpServer Identity Invite Ipfs Kdf Nft Packages Permissions Producers Profiles Registry ReservedNames
-                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis
+                    Sites SetCode StagedTx Subgroups Supervisor Vault Symbol Tokens Transact VirtualServer WebCrypto Workshop WsAuth Www Cli Home Genesis AppStore
 )
 
 psibase_package(
