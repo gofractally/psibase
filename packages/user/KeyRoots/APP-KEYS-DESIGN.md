@@ -928,4 +928,5 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   (`rust/clpsi/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
 - `key-roots`: the rows `Account` and `AppKey`, `publishAccount`, `publishAppKey`, `removeAppKey`, `initAccount`
   (auth-sig alone, no row), the queries `account` and `keysOf` (`service/src/lib.rs`, `query-service/src/lib.rs`,
-  `service/src/app_key_tests.rs`). THE CHAIN TESTS COMPILE AND HAVE NOT BEEN RUN: no tester has been given.
+  `service/src/app_key_tests.rs`). The chain tests RUN AND PASS (17: the 8 of the roots and
+  9 new) on a copy of the switched head's Rust tester (`cargo psibase test`, build of ed046fc82a).

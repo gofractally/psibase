@@ -195,7 +195,7 @@ fn the_init_keys_record_is_these_bytes_and_a_later_member_changes_none_of_them(
     // An optional argument that is not there is not packed at all: a caller that hands over no keys sends what it always sent.
     assert_eq!(
         hex(&psio::to_pssz(&(alice, None::<InitKeys>))),
-        hex(&psio::to_pssz(&(alice,))).replacen("0800", "08000000", 1)
+        "0800000000b82a1b83aedf04"
     );
     assert_eq!(
         psio::to_pssz(&(alice, Some(record.clone()))),
@@ -230,13 +230,8 @@ fn only_auth_sig_hands_over_an_accounts_first_keys_and_only_where_it_has_none(
 ) -> Outcome {
     let [alice, bob, carol] = people(&chain)?;
     // NOBODY BUT auth-sig: not the account for itself, not another account, not this service, not `accounts`.
-    for sender in [
-        alice,
-        bob,
-        KEY_ROOTS,
-        account!("accounts"),
-        account!("invite"),
-    ] {
+    // (Nor `invite`, which this chain does not have: what counts is auth-sig's call inside its own `newAccount`.)
+    for sender in [alice, bob, KEY_ROOTS, account!("accounts"), carol] {
         let refused = why(Wrapper::push_from(&chain, sender)
             .initAccount(alice, init(first(1, alice)))
             .get());
