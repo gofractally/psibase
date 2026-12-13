@@ -272,7 +272,14 @@ namespace psibase::http
       // the node nothing but the call.
       bool ui_events = true;
 #ifdef PSIBASE_ENABLE_SSL
+      // The listeners' context: it has the node's certificate and key
+      // (tls-cert, tls-key).
       tls_context_ptr tls_context = {};
+      // The context of the connections the node makes: the same trust,
+      // and neither certificate nor key. A server the node connects to,
+      // at an address a service chose, may ask for a client certificate;
+      // it is given none. (The Rust node: with_no_client_auth.)
+      tls_context_ptr tls_client_context = {};
 #endif
       // Database health (gofractally/psibase#2396): the sampler's service,
       // for the routes under /native/admin/health/. Null: not recording,

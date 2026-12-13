@@ -2,9 +2,9 @@
 #include "websocket.hpp"
 
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/local/stream_protocol.hpp>
-#include <boost/asio/ssl/host_name_verification.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
@@ -361,6 +361,35 @@ namespace
           });
    }
 
+   // Tells OpenSSL which host the server's certificate has to be for; the
+   // verification of the certificate then fails when it is for another
+   // ("hostname mismatch"). What boost::asio::ssl::host_name_verification
+   // did, with one difference: the name is looked for in the certificate's
+   // subjectAltName and nowhere else, whatever the OpenSSL the node is
+   // linked with does when it is not told. OpenSSL 3 takes the subject's
+   // common name when the certificate has no DNS subjectAltName, OpenSSL
+   // 4.1 does not: which certificates a node took depended on where it was
+   // built. The Rust node's TLS never reads the common name, and a wildcard
+   // there is a whole label (`*.example.com`, not `f*.example.com`): the
+   // same here. (Through the verification parameters: X509_check_host,
+   // which the boost check calls, is deprecated since OpenSSL 4.1.)
+   // False: the name could not be set, and nothing must be taken.
+   bool expectHost(SSL* ssl, const std::string& host)
+   {
+      // (an empty name would turn the check off)
+      if (host.empty())
+         return false;
+      X509_VERIFY_PARAM* param = SSL_get0_param(ssl);
+      // An address is looked for among the certificate's addresses
+      boost::system::error_code notAddress;
+      boost::asio::ip::make_address(host, notAddress);
+      if (!notAddress)
+         return X509_VERIFY_PARAM_set1_ip_asc(param, host.c_str()) == 1;
+      X509_VERIFY_PARAM_set_hostflags(
+          param, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+      return X509_VERIFY_PARAM_set1_host(param, host.data(), host.size()) == 1;
+   }
+
    // endpoint should be either tcp::endpoint or StringEndpoint
    template <typename E, typename F>
    void dispatch_tls(boost::asio::io_context& context,
@@ -376,12 +405,14 @@ namespace
       {
          using tls_stream = boost::beast::ssl_stream<boost::beast::tcp_stream>;
          auto result      = std::make_shared<HttpClientSocket<tls_stream>>(
-             context, state, std::move(logInfo), *state.http_config->tls_context);
+             context, state, std::move(logInfo), *state.http_config->tls_client_context);
          add(result);
          auto [host, _] = split_port(hostport);
          result->stream.set_verify_mode(boost::asio::ssl::verify_peer);
-         result->stream.set_verify_callback(
-             boost::asio::ssl::host_name_verification(std::string(host)));
+         // (a name that cannot be asked for is a certificate that is not taken)
+         if (!expectHost(result->stream.native_handle(), std::string(host)))
+            result->stream.set_verify_callback([](bool, boost::asio::ssl::verify_context&)
+                                               { return false; });
          auto ssl_conn = result->stream.native_handle();
          SSL_set_tlsext_host_name(ssl_conn, std::string(host).c_str());
          do_connect(std::move(result), std::forward<E>(endpoint),

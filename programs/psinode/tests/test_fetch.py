@@ -71,18 +71,36 @@ def cookie_names(headers):
             result.append(item.strip().partition('=')[0])
     return result
 
+class PresentedHandler(RequestHandler):
+    """Keeps the certificate the client presented with each request (None: it presented none)."""
+    def do_GET(self):
+        self.server.presented.append(self.connection.getpeercert(binary_form=True))
+        super().do_GET()
+    def log_message(self, format, *args):
+        pass
+
 class HTTPSServer(HTTPServer):
-    def __init__(self, certfile):
+    # client_ca: the server asks its clients for a certificate, and takes
+    # one that this file vouches for (a client may still present none)
+    def __init__(self, certfile, handler=RequestHandler, client_ca=None):
         self.certfile = certfile
-        super().__init__(('', 0), RequestHandler)
+        self.client_ca = client_ca
+        self.presented = []
+        super().__init__(('', 0), handler)
     def server_activate(self):
         super().server_activate()
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(self.certfile)
+        if self.client_ca is not None:
+            context.verify_mode = ssl.CERT_OPTIONAL
+            context.load_verify_locations(cafile=self.client_ca)
         self.base_socket = self.socket
         self.socket = context.wrap_socket(self.socket, server_side=True)
 
-def make_certificate(filename):
+def make_certificate(filename, names=('localhost',)):
+    """A certificate that signs itself, and its key. names: what its subjectAltName
+    has, host names and addresses (none: it has no subjectAltName)."""
+    import ipaddress
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
@@ -97,8 +115,14 @@ def make_certificate(filename):
     # The name a client checks is the subjectAltName's (RFC 6125; browsers
     # since 2017). OpenSSL falls back on the common name when there is
     # none; the Rust node's TLS does not.
-    builder = builder.add_extension(
-        x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+    def general_name(name):
+        try:
+            return x509.IPAddress(ipaddress.ip_address(name))
+        except ValueError:
+            return x509.DNSName(name)
+    if names:
+        builder = builder.add_extension(
+            x509.SubjectAlternativeName([general_name(name) for name in names]), critical=False)
     builder = builder.serial_number(x509.random_serial_number())
     now = datetime.datetime.now(datetime.timezone.utc)
     builder = builder.not_valid_before(now)
@@ -196,6 +220,132 @@ class TestFetch(unittest.TestCase):
                 status = reply.status_code
 
             self.assertEqual(status, 502)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # The name of a server is looked for in its certificate's
+    # subjectAltName and nowhere else: a certificate that names the server
+    # only as its subject's common name is refused, whatever the TLS
+    # library of the node does by itself (OpenSSL 3 takes the common name
+    # when there is no subjectAltName; the Rust node's TLS never does).
+    @testutil.psinode_test
+    def test_https_common_name_only(self, cluster):
+        certfile = os.path.join(cluster.dir, "cert.pem")
+        make_certificate(certfile, names=())
+
+        (a,) = cluster.complete(*testutil.generate_names(1), trustfile=certfile)
+
+        a.install_local(['XProxy'])
+
+        server = HTTPSServer(certfile)
+
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"localhost:%d" % server.server_address[1], "tls": {}}) as reply:
+                reply.raise_for_status()
+
+            with a.get('/', service='x-proxy', timeout=4) as reply:
+                status = reply.status_code
+
+            self.assertEqual(status, 502)
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # The status of a GET through x-proxy to a server whose certificate the
+    # node trusts and that has `names`, reached as `host` (at this machine's
+    # own address, whatever the name: nothing is looked up)
+    def https_status(self, cluster, names, host):
+        certfile = os.path.join(cluster.dir, "cert.pem")
+        make_certificate(certfile, names=names)
+
+        (a,) = cluster.complete(*testutil.generate_names(1), trustfile=certfile)
+
+        a.install_local(['XProxy'])
+
+        server = HTTPSServer(certfile)
+        port = server.server_address[1]
+
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"%s:%d" % (host, port), "endpoint": "127.0.0.1:%d" % port, "tls": {}}) as reply:
+                reply.raise_for_status()
+
+            with a.get('/', service='x-proxy', timeout=4) as reply:
+                return reply.status_code
+        finally:
+            server.shutdown()
+            t.join()
+            server.server_close()
+
+    # A certificate the node trusts, for another host
+    @testutil.psinode_test
+    def test_https_other_host(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('localhost.example', 'other'), 'localhost'), 502)
+
+    # A wildcard stands for one whole label, the first, with two labels or
+    # more after it
+    @testutil.psinode_test
+    def test_https_wildcard(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('*.node.localhost',), 'www.node.localhost'), 200)
+
+    @testutil.psinode_test
+    def test_https_wildcard_part_of_a_label(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('w*.node.localhost',), 'www.node.localhost'), 502)
+
+    @testutil.psinode_test
+    def test_https_wildcard_two_labels(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('*.node.localhost',), 'a.www.node.localhost'), 502)
+
+    @testutil.psinode_test
+    def test_https_wildcard_one_label_after(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('*.localhost',), 'www.localhost'), 502)
+
+    # A server reached by its address: the address is looked for among the
+    # addresses of the certificate, not among its names
+    @testutil.psinode_test
+    def test_https_address(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('127.0.0.1',), '127.0.0.1'), 200)
+
+    @testutil.psinode_test
+    def test_https_address_not_in_certificate(self, cluster):
+        self.assertEqual(self.https_status(cluster, ('localhost', '127.0.0.2'), '127.0.0.1'), 502)
+
+    # The certificate and key a node is given (tls-cert, tls-key) are its
+    # listeners': they say who the node is to the clients that connect to
+    # it. A server the node connects to, at an address a service chose,
+    # is not shown them, also when it asks for a client certificate.
+    @testutil.psinode_test
+    def test_https_presents_no_client_certificate(self, cluster):
+        certfile = os.path.join(cluster.dir, "cert.pem")
+        make_certificate(certfile)
+        nodecert = os.path.join(cluster.dir, "node.pem")
+        make_certificate(nodecert)
+
+        (a,) = cluster.complete(*testutil.generate_names(1), trustfile=certfile,
+                                extra_args=['--tls-cert', nodecert, '--tls-key', nodecert])
+
+        a.install_local(['XProxy'])
+
+        server = HTTPSServer(certfile, PresentedHandler, client_ca=nodecert)
+
+        t = threading.Thread(target=server.serve_forever)
+        t.start()
+        try:
+            with a.post('/set_origin_server', service='x-proxy', json={"subdomain":"x-proxy", "host":"localhost:%d" % server.server_address[1], "tls": {}}) as reply:
+                reply.raise_for_status()
+
+            with a.get('/', service='x-proxy') as reply:
+                reply.raise_for_status()
+                result = reply.text
+
+            self.assertEqual(result, expected)
+            self.assertEqual(server.presented, [None])
         finally:
             server.shutdown()
             t.join()
