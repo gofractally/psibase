@@ -728,29 +728,15 @@ pub enum Outcome {
 }
 
 /// The body of the node's answer to a run of `serve` that failed
-/// (doc/consensus/host-api.md, section 16): the refusal, with no action
-/// and no transaction. `service_abort`: the failure is a service's own
-/// abort (`TransactionContext::service_abort`).
+/// (doc/consensus/host-api.md, section 16). `service_abort`: the failure
+/// is a service's own abort (`TransactionContext::service_abort`).
 pub(crate) fn serve_refusal(error: &Error, service_abort: bool) -> Vec<u8> {
-    let text = error.what();
-    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let code = match error.cause() {
         Some(cause) => cause as u32,
         None if service_abort => 0,
         None => psinode_native::error::Cause::Node as u32,
     };
-    let refusal = psibase::PushRefusal {
-        cause: if code == 0 { "service" } else { "node" }.to_string(),
-        error: psibase::PushRefusalError {
-            trx_id: String::new(),
-            action_index: None,
-            service: None,
-            method: None,
-            bytes: if code == 0 { hex(text.as_bytes()) } else { hex(&code.to_le_bytes()) },
-        },
-        text,
-    };
-    serde_json::to_vec(&refusal).expect("a record of text")
+    psinode_native::error::serve_refusal(code, error.what())
 }
 
 /// Gives a request's outcome to its connection. Dropped without a call,

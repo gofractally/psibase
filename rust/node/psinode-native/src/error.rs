@@ -120,6 +120,27 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// The body of a node's answer to a run of `serve` that failed
+/// (doc/consensus/host-api.md, section 16), status 500 and
+/// `application/json`: the refusal, with no action and no transaction.
+/// `cause` is the trace's: 0 for a service's abort, otherwise the node's
+/// code; `text` the failure's words.
+pub fn serve_refusal(cause: u32, text: String) -> Vec<u8> {
+    let hex = |bytes: &[u8]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let refusal = psibase::PushRefusal {
+        cause: if cause == 0 { "service" } else { "node" }.to_string(),
+        error: psibase::PushRefusalError {
+            trx_id: String::new(),
+            action_index: None,
+            service: None,
+            method: None,
+            bytes: if cause == 0 { hex(text.as_bytes()) } else { hex(&cause.to_le_bytes()) },
+        },
+        text,
+    };
+    serde_json::to_vec(&refusal).expect("a record of text")
+}
+
 /// Writes a failure into a transaction's trace: the text, and who failed
 /// it (`TransactionTrace::cause`): the node's cause code, or 0 when the
 /// trace was taken from a context whose top-level service aborted

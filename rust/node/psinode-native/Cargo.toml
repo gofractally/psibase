@@ -30,6 +30,8 @@ consensus-mutations = []
 test-faults = []
 
 [dependencies]
+# The node's JSON answer to a failed run of serve (error.rs)
+serde_json = "1.0"
 psibase = { path = "../../psibase" }
 psio = { path = "../../../external/psio/rust/psio" }
 psinode-storage = { path = "../psinode-storage" }
@@ -55,7 +57,6 @@ libc = "0.2"
 # (wasm32) and the x86-64 builds resolve exactly what they did.
 [target.'cfg(target_arch = "aarch64")'.dependencies]
 sha2 = { version = "0.10", features = ["asm"] }
-
 [dev-dependencies]
 # Reads the snapshot files and state dumps captured from C++ nodes.
 psinode-difftest = { path = "../psinode-difftest" }
@@ -64,7 +65,6 @@ psinode-difftest = { path = "../psinode-difftest" }
 wat = "=1.263.0"
 # The recorded answers of the C++ node (tests/data). Already in the lock file
 # through psibase.
-serde_json = "1.0"
 # The signatures of doc/consensus/vectors/delta-attest-rules.json, checked
 # without a service. The version the prover pins; in the lock file already.
 k256 = { version = "=0.13.4", default-features = false, features = ["ecdsa", "sha256", "std"] }

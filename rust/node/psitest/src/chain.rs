@@ -272,14 +272,29 @@ impl Socket for HttpSocket {
         if !self.response.borrow().is_empty() {
             return;
         }
-        let reply = HttpReply {
-            status: 500,
-            contentType: "text/html".into(),
-            body: match message {
-                Some(message) => message.into_bytes(),
-                None => b"service did not send a response".to_vec(),
+        // A run of `serve` that failed is answered as the node answers
+        // it: the refusal as JSON, who failed it taken from the run's
+        // trace. A service that only sent nothing gets the node's words.
+        let failed = {
+            let trace = self.trace.borrow();
+            trace.error_text().map(|text| (u32::from(trace.cause.unwrap_or(12)), text.to_string()))
+        };
+        let reply = match (message, failed) {
+            (Some(_), Some((cause, text))) => HttpReply {
+                status: 500,
+                contentType: "application/json".into(),
+                body: psinode_native::error::serve_refusal(cause, text),
+                headers: Vec::new(),
             },
-            headers: Vec::new(),
+            (message, _) => HttpReply {
+                status: 500,
+                contentType: "text/html".into(),
+                body: match message {
+                    Some(message) => message.into_bytes(),
+                    None => b"service did not send a response".to_vec(),
+                },
+                headers: Vec::new(),
+            },
         };
         self.send_impl(psio::to_pssz(&reply));
     }
