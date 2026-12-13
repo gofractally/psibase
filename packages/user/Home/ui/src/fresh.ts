@@ -143,12 +143,21 @@ export const withoutSettings = (kept: Fresh): Fresh => {
 
 // ---------------------------------------------------------------------
 // The two questions. Each is one small request from the dock's own page, THROUGH THE DOCK'S OWN HOST
-// (`/proxy/<app>/...`: the page's content policy lets it connect nowhere else, and the node hands such a request
+// (`/proxy/<app>/graphql`: the page's content policy lets it connect nowhere else, and the node hands such a request
 // on to the app's service with NO user, so only what anybody is told can come back): both answers are public.
-// `door`: that address for the app (`/proxy/ipfs`, `/proxy/appstore`). No cookie goes with them
-// (`credentials: "omit"`). Anything but a well-formed answer is "could not be had".
+// `door`: that address for the app (`/proxy/ipfs`, `/proxy/appstore`). The text is GraphQL; where the service
+// answers pql only, the node's own text door compiles it.
+//
+// THE DOCK'S OWN SESSION GOES WITH THEM (the cookie of the dock's host, as with every other request of its page): a
+// network whose node lets nobody through that it cannot tell apart (the identity gate) answers a request with no
+// session 401, and the dock asks these as the account it is signed in as. The app's service is still asked as nobody.
+//
+// ANYTHING BUT A WELL-FORMED ANSWER WITH STATUS 200 IS "could not be had", AND NOTHING IS SAID OR DONE ABOUT IT: a 401
+// (a session the gate does not know), any other status, an answer of another form, no block, no network. The dock
+// goes the long way for that copy; it does not ask again in this opening, writes nothing to the console and shows
+// nothing. (The browser itself notes a request refused with 401 in its console; a page cannot ask without that.)
 
-export type Fetch = (url: string, init: { method: string; headers?: Record<string, string>; body?: string; credentials: "omit"; cache: "no-store" }) => Promise<{ ok: boolean; headers: { get(name: string): string | null }; json(): Promise<unknown> }>;
+export type Fetch = (url: string, init: { method: string; headers?: Record<string, string>; body?: string; credentials: "same-origin"; cache: "no-store" }) => Promise<{ status: number; headers: { get(name: string): string | null }; json(): Promise<unknown> }>;
 
 const blockHeader = (reply: { headers: { get(name: string): string | null } }): number | undefined => {
     const text = reply.headers.get("Psibase-Block");
@@ -164,9 +173,9 @@ export const settingsQuery = (account: string, path: string): string => `{ resol
  */
 export const askSettingsHandle = async (fetch: Fetch, door: string, account: string, path: string): Promise<Fact<string> | undefined> => {
     try {
-        const reply = await fetch(`${door}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: settingsQuery(account, path), credentials: "omit", cache: "no-store" });
+        const reply = await fetch(`${door}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: settingsQuery(account, path), credentials: "same-origin", cache: "no-store" });
         const block = blockHeader(reply);
-        if (!reply.ok || block === undefined) return undefined;
+        if (reply.status !== 200 || block === undefined) return undefined;
         const answer = (await reply.json()) as { data?: { resolve?: { handle?: unknown } | null }; errors?: unknown };
         if (!answer || typeof answer !== "object" || answer.errors || !answer.data || !("resolve" in answer.data)) return undefined;
         const found = answer.data.resolve;
@@ -177,33 +186,34 @@ export const askSettingsHandle = async (fetch: Fetch, door: string, account: str
     }
 };
 
+/** The store's query for the stamp, as GraphQL text. */
+export const stampQuery = (account: string): string => `{ myAppsStamp(account: ${JSON.stringify(account)}) }`;
+
 /**
- * THE LIST'S STAMP, of the store: `myAppsStamp(account): Int`, the block of the account's last change to its dock
- * (0: never or not known), answered to anyone, with the block of the answer.
- *
- * PROVISIONAL, 2026-12-13: THE STORE DOES NOT HAVE THIS QUERY YET (it is being added to AppStore's query service,
- * not by this change), and its address is not fixed. Until it is there this request is answered "not found", the
- * fact "could not be had", and the dock goes the long way: nothing is believed without it. THIS FUNCTION IS THE ONE
- * PLACE that knows the address and the answer's form; both are to be set to the real ones when the query lands.
- * (The walks and the measurements answer this one request themselves, as the query will: e2e/fresh.mjs.)
- */
-export const STAMP_PATH = "/my-apps-stamp";
-/**
- * WHETHER THE DOCK ASKS THE STORE'S STAMP AT ALL. OFF until the store has the query: a path that does not exist is
- * not asked (it would be one refused request, and one error in the console, at every opening). Off, no request is
- * made, the list's fact is never had, and the list always goes the long way. The walk and the measurements, which
- * answer the request themselves, turn it on for their own page (`__homeAsksListStamp`, set before the page's
- * scripts run); that switch goes away with this constant, the day the query is there.
+ * WHETHER THE DOCK ASKS THE STORE'S STAMP AT ALL. OFF until the store on the network's head has the query
+ * (psibase-ea's claude/page-load-caching, gofractally/psibase#2315): asked of a store without it, every opening
+ * would get an answer with an error in it and learn nothing. Off, no request is made, the list's fact is never
+ * had, and the list always goes the long way. THIS CONSTANT IS ALL THAT CHANGES when the query is on head. The walk
+ * and the measurements, which answer the request themselves, turn it on for their own page
+ * (`__homeAsksListStamp`, set before the page's scripts run); that switch goes away with this constant.
  */
 export const LIST_STAMP_ASKED = false;
 export const listStampAsked = (page: object): boolean => LIST_STAMP_ASKED || (page as { __homeAsksListStamp?: unknown }).__homeAsksListStamp === true;
+
+/**
+ * THE LIST'S STAMP, of the store's own query (AppStore query-service): `myAppsStamp(account: String): Int`, PUBLIC.
+ * The number of the block in which the list the account sees last changed: by its own act (added, removed, hidden,
+ * taken back) or because the apps everybody has were set anew, whichever is later; so an account that never touched
+ * its list reads the block those were set in. 0: not known. `POST <door>/graphql`, with the block of the answer.
+ */
 export const askListStamp = async (fetch: Fetch, door: string, account: string): Promise<Fact<number> | undefined> => {
     try {
-        const reply = await fetch(`${door}${STAMP_PATH}?account=${encodeURIComponent(account)}`, { method: "GET", credentials: "omit", cache: "no-store" });
+        const reply = await fetch(`${door}/graphql`, { method: "POST", headers: { "Content-Type": "application/graphql" }, body: stampQuery(account), credentials: "same-origin", cache: "no-store" });
         const block = blockHeader(reply);
-        if (!reply.ok || block === undefined) return undefined;
-        const answer = (await reply.json()) as { data?: { myAppsStamp?: unknown } };
-        const stamp = answer?.data?.myAppsStamp;
+        if (reply.status !== 200 || block === undefined) return undefined;
+        const answer = (await reply.json()) as { data?: { myAppsStamp?: unknown } | null; errors?: unknown };
+        if (!answer || typeof answer !== "object" || answer.errors || !answer.data) return undefined;
+        const stamp = answer.data.myAppsStamp;
         return typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0 ? { value: stamp, block } : undefined;
     } catch {
         return undefined;

@@ -258,7 +258,7 @@ The dock frames no app from what the device remembers unless the chain says
 the copy still holds. The device keeps, for each account, its copy of the
 dock's list and of the settings, and one fact for each:
 
-| Copy | The fact remembered | Asked at opening (no user, through the dock's own host) | Holds when |
+| Copy | The fact remembered | Asked at opening (through the dock's own host, with the dock's session; the app's service answers as to anybody) | Holds when |
 |---|---|---|---|
 | the settings (grants: camera, ring, reach) | the handle of the settings file, as last read | Files: `resolve(account, folder: "", path: "/apps/home/preferences") { handle }` | the handle is the same one |
 | the list of apps | the block the list was read at | the store: `myAppsStamp(account)`, the block of the account's last change to its list | the stamp is not 0, not later than that block, and the node is not behind what this device has seen |
@@ -270,9 +270,14 @@ then. So an app taken out of the dock on another device is not framed here,
 and a grant withdrawn there is not given here. A change made on this device
 forgets its fact: the next opening goes the long way once.
 
-NOT YET: the store has no `myAppsStamp`. Until it has, the dock does not ask
-it (`LIST_STAMP_ASKED` is off, no request is made) and the list always goes
-the long way; only the settings' fact is at work.
+A question that is refused (401 where the node lets nobody through without
+a session it knows), answered with any status but 200, or not well formed is
+"could not be had": the long way, asked once, and the dock says and shows
+nothing about it.
+
+NOT YET: the store on the network's head has no `myAppsStamp`. Until it has,
+the dock does not ask it (`LIST_STAMP_ASKED` is off, no request is made) and
+the list always goes the long way; only the settings' fact is at work.
 
 ## 9. A welcome page (an app with a question for a new account) — there
 

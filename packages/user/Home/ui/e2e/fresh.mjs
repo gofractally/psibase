@@ -5,6 +5,7 @@
 //      settings file was read, with exactly what the remembered settings allow it (the microphone);
 //   2. NO STAMP (the node as it is today, which has no such query): the frame waits for the store, as before;
 //   3. A NODE THAT IS BEHIND what this device has seen: not believed, the frame waits;
+//   3b. THE NODE REFUSES THE QUESTION (401): the frame waits; asked once, and the dock says and shows nothing;
 //   4. A GRANT WITHDRAWN ON THE OTHER DEVICE: the settings file is another one, so the frame waits for its reading
 //      and may NOT ask for the microphone, though this device's copy still said it may; the time after, the device
 //      remembers the new file and frames at once, without the microphone;
@@ -13,7 +14,7 @@
 //   6. A CHANGE MADE ON THIS DEVICE forgets the file it remembered: the next opening reads the file, the one after
 //      frames at once again.
 //
-// THE STORE'S STAMP QUERY DOES NOT EXIST YET (fresh.ts `askListStamp`). This walk answers that one request itself,
+// THE STORE'S STAMP QUERY IS NOT ON THIS CHAIN YET (fresh.ts `askListStamp`). This walk answers that one request itself,
 // as the query will: the block of the account's last change to its dock (kept here: set to the chain's head each
 // time this walk changes the dock; 1 before any change, "long ago"), with the node's block. Everything else is the
 // node's own answer, the settings file's handle among it.
@@ -40,13 +41,23 @@ const must = (cond, what, more = "") => {
 const home = (d) => d.page.evaluate(() => ({ store: window.__home?.store, frames: window.__home?.frames, settings: window.__home?.settings, fresh: window.__home?.fresh, active: window.__home?.active }));
 const headBlock = async () => Number((await fetch(`${originOf("home")}/common/rootdomain`, { redirect: "manual" })).headers.get("psibase-block"));
 
-/** What the stand-in for the store's stamp says: the account's last change, and how the node answers ("true", "behind", "none"). */
-const stamp = { changed: 1, node: "true" };
+/**
+ * What the stand-in for the store's stamp says: the account's last change, and how the node answers:
+ * "true"; "behind" (a block before what the device has seen); "none" (the request goes to this chain's own store,
+ * which has no such query yet and says so); "refuses" (401: a node that lets nobody through without a session it
+ * knows). `asked`: how many times the dock asked.
+ */
+const stamp = { changed: 1, node: "true", asked: 0 };
 const standIn = async (d) => {
     // (The dock asks the stamp only where it is told the request is answered: fresh.ts `LIST_STAMP_ASKED`.)
     await d.context.addInitScript(() => { window.__homeAsksListStamp = true; });
-    await d.context.route((u) => u.hostname === `home.${HOST}` && u.pathname === `/proxy/${STORE}/my-apps-stamp`, async (route) => {
+    // (The store's query, through the dock's own host; the dock's other questions to that address pass untouched.)
+    await d.context.route((u) => u.hostname === `home.${HOST}` && u.pathname === `/proxy/${STORE}/graphql`, async (route) => {
+        const request = route.request();
+        if (request.method() !== "POST" || !(request.postData() ?? "").includes("myAppsStamp(")) return route.continue();
+        stamp.asked++;
         if (stamp.node === "none") return route.continue();
+        if (stamp.node === "refuses") return route.fulfill({ status: 401, headers: { "Content-Type": "text/plain" }, body: "Sign in." });
         const block = stamp.node === "behind" ? 1 : await headBlock();
         await route.fulfill({ status: 200, headers: { "Content-Type": "application/json", "Psibase-Block": String(block) }, body: JSON.stringify({ data: { myAppsStamp: stamp.changed } }) });
     });
@@ -155,6 +166,26 @@ try {
     stamp.node = "behind";
     got = await open(a);
     must(got.fresh.list === false && got.early === false && got.seen === true, "A NODE BEHIND what this device has seen is not believed: the frame waits for the store's answer", JSON.stringify({ list: got.fresh.list, early: got.early }));
+
+    // ---- 3b. The node refuses the question (401).
+    // (What the dock's page says and what its console holds after an opening where the stamp held: to compare.)
+    const said = async (from) => ({ text: (await a.page.evaluate(() => document.body.innerText)).replace(/\s+/g, " ").replace(/[0-9][0-9.,]*/g, "#"), lines: [...new Set(a.log.slice(from).filter((l) => /^\[(console\.(error|warning)|pageerror)\]/.test(l)).map((l) => l.replace(/[0-9]+/g, "#")))] });
+    stamp.node = "true";
+    let from = a.log.length;
+    await open(a);
+    const usual = await said(from);
+    stamp.node = "refuses";
+    stamp.asked = 0;
+    from = a.log.length;
+    got = await open(a);
+    const refused = await said(from);
+    must(got.fresh.list === false && got.early === false && got.seen === true, "THE NODE REFUSES THE QUESTION (401, a node that lets nobody through without a session it knows): the long way, the frame is made by the store's answer", JSON.stringify({ list: got.fresh.list, early: got.early }));
+    must(stamp.asked === 1, "asked once: no second try", `${stamp.asked} request(s)`);
+    const browsers = (l) => /Failed to load resource: the server responded with a status of # \(Unauthorized\)/.test(l);
+    const own = refused.lines.filter((l) => !browsers(l) && !usual.lines.includes(l));
+    must(own.length === 0, "the dock writes nothing about it to the console", `new lines: ${JSON.stringify(own)}; the browser's own note of the refused request: ${refused.lines.filter(browsers).length} line(s)`);
+    must(refused.text === usual.text, "and shows nothing about it: the dock's page reads as after any opening", refused.text === usual.text ? "" : `usual: ${usual.text.slice(0, 300)} | now: ${refused.text.slice(0, 300)}`);
+    must(got.fresh.settings === true && got.mic === true, "(the settings' fact, asked beside it, held all the same)");
     stamp.node = "true";
 
     // ---- 4. A grant withdrawn on the other device.
