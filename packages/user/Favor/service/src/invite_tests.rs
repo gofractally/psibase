@@ -1,7 +1,9 @@
 //! A gift invite from end to end on a booted chain: the network's token
 //! (`Genesis`: PSI, 4 decimal places, billing on), the invite service
 //! (with its pql door, `invite+2`) and its credentials as packaged, this
-//! service as built from this tree.
+//! service as built from this tree. (`InviteService`, not `Invite`: the app's
+//! package declares Favor, which would put the packaged `favor` where these
+//! tests deploy their own.)
 //!
 //! An inviter makes an invite of 100 PSI of fuel and a gift of 100 PSI and
 //! pays 200 PSI for it (and what the creating transaction is expected to
@@ -124,6 +126,19 @@ impl World {
             )
             .get()
             .unwrap();
+        World::funded(chain)
+    }
+
+    /// A chain as its BOOT left it: nothing is deployed and nothing is
+    /// started here, so what the invite's path calls is there only if the
+    /// booted package set brought it, and billing is on only if the boot
+    /// turned it on.
+    fn as_booted(chain: Chain) -> World {
+        World::funded(chain)
+    }
+
+    /// The inviter, with fuel and 1,000 PSI, on a chain that bills.
+    fn funded(chain: Chain) -> World {
         assert!(VirtualServer::push_from(&chain, PRODUCER_ACCOUNT)
             .is_billing_enabled()
             .get()
@@ -393,7 +408,7 @@ impl World {
 
 /// Make, accept; the balances, the fuel and the line; what the newcomer can
 /// do with its own key from its first minute; a second use.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -661,7 +676,7 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
 
 /// Making an account for oneself is the same thing: the inviter makes an
 /// invite and uses it at once, with the invite's key it has just made.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let second = account!("dansecond");
@@ -696,7 +711,7 @@ fn an_inviter_uses_its_own_invite_at_once(chain: Chain) -> Result<(), Error> {
 /// when the inviter cancels it, or, once it has expired, when anybody
 /// reclaims it for the inviter. Neither can then be used, and no line is
 /// made for either.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let (cancelled_key, expired_key, owner, active) =
@@ -792,7 +807,7 @@ fn an_unused_gift_invite_returns_the_fuel_and_the_gift(chain: Chain) -> Result<(
 /// claim of its own. The credential's authorization takes a transaction
 /// with exactly one claim, so an inviter that signs with a key of its own
 /// sends the two as two transactions, as above.)
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let third = account!("danthird");
@@ -824,7 +839,7 @@ fn an_inviter_makes_and_uses_an_invite_in_one_transaction(chain: Chain) -> Resul
 /// An ordinary invite (`createInvite`) is what it was: its account gets one
 /// standard buffer of fuel at most, the rest goes back to the inviter's
 /// deposit, nothing waits for it and this service records nothing.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_ordinary_invite_records_no_favor(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let plain = account!("plainjoe");
@@ -1009,7 +1024,7 @@ fn pql_through(
 /// When the invite is used the service emits `consumed` (the invite, its
 /// inviter, the new account); the query `consumed` answers it to the
 /// inviter's own session and refuses everybody else.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
     chain: Chain,
 ) -> Result<(), Error> {
@@ -1118,7 +1133,7 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
 /// account is told nothing it did not say. Whether an invite made a named
 /// account (`made`) is answered to that account and to the inviter: the
 /// cases after this one.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -1358,7 +1373,7 @@ impl Made {
 /// Fault caught: `made` has no gate at all (it answers the record's word to
 /// whoever asks), so a bystander with no session learns the account by
 /// trying names.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(m.reply(7, "newcomer", "", None), m.nobody("", None));
@@ -1366,7 +1381,7 @@ fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Err
 }
 
 /// Fault caught: the gate asks only that SOMEBODY is signed in, not who.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1380,7 +1395,7 @@ fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error
 
 /// Fault caught: the gate admits the inviter alone (as the other gated
 /// queries do), so a new account's welcome is never told it was invited.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1400,7 +1415,7 @@ fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> 
 
 /// Fault caught: the gate admits the named account alone, so the inviter,
 /// who is told the account everywhere else, is told `false` here.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     assert_eq!(
@@ -1416,7 +1431,7 @@ fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
 
 /// Fault caught: the session of a request the node passes on from another
 /// app's host (`/proxy/invite/...`) is taken for the invite service's own.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn made_is_false_for_a_request_passed_on_from_another_app(chain: Chain) -> Result<(), Error> {
     let m = Made::new(chain);
     let via = Some(account!("tokens"));
@@ -1447,7 +1462,7 @@ fn png_size(file: &[u8]) -> (u32, u32) {
 /// THE INVITE'S ADDRESS, through the invite service's host: the document a
 /// link preview reads and its picture, before and after the invite is used;
 /// what the app's screens and the accept page ask the pql door.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(), Error> {
     let w = World::new(chain);
     let newcomer = account!("newcomer");
@@ -1817,7 +1832,7 @@ impl World {
 /// (a)(b)(c)(d) with the real invite service, billing and keys: an inviter
 /// makes a gift invite of 200 PSI, somebody makes an account with it, and
 /// Favor's queries tell each of the two what stands between them.
-#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+#[psibase::test_case(packages("Genesis", "StagedTx", "InviteService", "Credentials"))]
 fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
     chain: Chain,
 ) -> Result<(), Error> {
@@ -1991,4 +2006,86 @@ fn after_an_invite_both_are_told_the_favor_and_good_will_flows_back(
         ]
     );
     Ok(())
+}
+
+/// A chain BOOTED from the default package set `set` (the tester's own
+/// registry: the packages as this build made them) runs the one way a person
+/// gets an account: an inviter makes a gift invite, the invite's key creates
+/// the account, and the account acts with its own key.
+///
+/// Nothing is deployed on top of the boot (`World::as_booted`), so this
+/// fails when the set, with what its members declare, lacks a package the
+/// invite's path calls: `favor` ("favor service does not exist", the fault
+/// ProdDefault and PrivDefault had), `invite`, `cred-sys`, the network token
+/// and billing of `Genesis`, `auth-sig` and its verifiers; and when a member
+/// of the set or one of its declared dependencies is not in the index (the
+/// boot does not resolve).
+///
+/// `AuthAny` is added for the tester alone: it boots without a key
+/// (`boot_with`, rust/psibase/src/boot.rs: the producer is put on `auth-any`)
+/// and pushes as the producer and the inviter unsigned. No production set
+/// has it, and nothing of the invite's path uses it.
+fn a_booted_default_set_signs_up_by_invite(set: &str) {
+    let chain = Chain::new();
+    chain
+        .boot_with(
+            &Chain::test_registry(),
+            &[set.to_string(), "AuthAny".to_string()],
+        )
+        .unwrap_or_else(|error| panic!("{set} does not boot: {error:?}"));
+    let w = World::as_booted(chain);
+    let newcomer = account!("newcomer");
+    let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+
+    w.gift_invite(1, &invite_key);
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
+    assert!(created.error.is_none(), "{:?}", created.error_text());
+    assert!(Accounts::push_from(&w.chain, PRODUCER_ACCOUNT)
+        .exists(newcomer)
+        .get()
+        .unwrap());
+    assert_eq!(w.fuel(newcomer), FUEL);
+    assert_eq!(w.favor(INVITER, newcomer), (FAVOR_200 as i64, FAVOR_200, 0));
+
+    // The new account's first transaction, signed with its own active key:
+    // it accepts the network's token and takes the gift that waits for it.
+    let waits = w.waiting(newcomer);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let claim = Address {
+        trustee: waits[0].trustee,
+        beneficiary: waits[0].beneficiary,
+        kind: waits[0].kind,
+        tag: format!("{:016x}{:016x}", waits[0].tag_hi, waits[0].tag_lo),
+    };
+    let first = w.push(
+        vec![
+            Tokens::pack_from(newcomer).accept(w.token),
+            Tokens::pack_from(newcomer).transfer(
+                w.token,
+                claim,
+                Address::own(newcomer),
+                Quantity::new(GIFT),
+                "".into(),
+                vec![],
+                0,
+                0,
+            ),
+        ],
+        &[&active],
+    );
+    assert!(first.error.is_none(), "{:?}", first.error_text());
+    assert_eq!(w.balance(newcomer), GIFT);
+}
+
+#[test]
+fn a_chain_booted_from_prod_default_signs_up_by_invite() {
+    a_booted_default_set_signs_up_by_invite("ProdDefault");
+}
+
+#[test]
+fn a_chain_booted_from_priv_default_signs_up_by_invite() {
+    a_booted_default_set_signs_up_by_invite("PrivDefault");
 }
