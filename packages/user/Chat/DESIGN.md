@@ -534,9 +534,11 @@ message, a conversation accepted elsewhere comes up as a request again, and mail
 by one device is never seen by the other.
 
 THE RULING (owner): "Sealed history file in the person's Files, kept at their host … exactly this." So the
-devices of an account meet in A SEALED STORE IN THE ACCOUNT'S FILES AT ITS HOST, folder `apps/chat/`, not in
-mail to oneself. One convention: every device writes what it learns to that store and reads what the others
-wrote from it. NOT BUILT: it stands on the hosts' shared store (x-files and its client, branch claude/hosts),
+devices of an account ALSO meet in A SEALED STORE IN THE ACCOUNT'S FILES AT ITS HOST, folder `apps/chat/`, not in
+mail to oneself: every device writes what it learns to that store and reads what the others wrote from it.
+AND THE DEVICE-TO-DEVICE CATCH-UP STAYS, for everybody (owner: "we want to set people free from hosts which can
+get shut down"): the store is an ADDITION; the direct channel remains a complete way to bring a device up to
+date; an account loses nothing if its host disappears (below). NOT BUILT: it stands on the hosts' shared store (x-files and its client, branch claude/hosts),
 which reaches this branch with that merge.
 
 WHAT THE HOST'S STORE GIVES (x-files, XFILES.md): for (account, app) at a host, BLOCKS (opaque bytes of at most
@@ -560,8 +562,9 @@ Everything a device needs to be the same as another, and nothing a device can ma
    its own rule (the earliest holds, the latest holds), so the order in which entries are read never matters.
 3. MAILBOX ITEMS TAKEN: for each mail id of the chain's mailbox, that its envelope is in the store (1 says so).
 
-NOT stored: drafts (a device's own until sent; decided: they stay device state and stop converging, unless the
-owner wants them carried), the outbox (`sending`, `waiting`, `failed` are a device's own), keys of any kind,
+NOT stored: DRAFTS (ruled: "drafts synced between devices (when online at the same time)": they stay in the
+state the direct channel carries between devices that are open together, as today, and are not written to the
+host), the outbox (`sending`, `waiting`, `failed` are a device's own), keys of any kind,
 the direct channels' hellos, typing, presence.
 
 ### Layout: a log for each device, a snapshot, one manifest
@@ -618,19 +621,26 @@ device's tables are a copy of the store, and a device that is not new reads only
 says which logs grew). A device subscribes to nothing: it reads the root again when it is opened, when the
 page comes to the front, after it writes, and while open every 30 s (one small request answered "not changed").
 
-### The direct channel stays, as the fast path of the same thing
+### The direct channel stays, whole (ruled)
 
-Two devices that are open together keep their channel, and it carries THE SAME RECORDS (an envelope, a state
-entry) the moment they happen, so that a line read on one is read on the other within the second. Each device
-still appends what it learns, from any path, to its own log. The channel's own reconciliation (`sync` /
-`fetch`, the pull by ids) is no longer what makes devices equal where there is a store: it is REMOVED for an
-account that has a host, and the store is the one way a device catches up. (For an account with no host: see
-below; that is the one place it remains, and it is the open decision 1.)
+Two devices that are open together keep their channel and EVERYTHING it does today: the catch-up (`sync` /
+`fetch`, the pull by ids, space by space) and the live push of every envelope and state entry, drafts among
+them. It is a complete way to bring a device up to date and it needs no host. With a store there are then two
+things that make devices equal, and they cannot disagree, because both carry THE SAME RECORDS (the original
+envelopes, the state entries with their own rules) into the same device tables: whatever a device learns, from
+the channel, the mailbox or the store, it keeps and appends to its own log. A record that came both ways is one.
+
+IF THE HOST DISAPPEARS (shut down, or the person leaves it): nothing is lost. Every device still holds its own
+copy (its tables), devices that are open together still catch each other up directly, and mail is acknowledged
+as for a person with no host. When the person chooses another host, the first device that opens WRITES THE
+STORE AGAIN FROM ITS OWN COPY (its envelopes and state as a new log and a snapshot), and the others unite with
+it as with any manifest. What a device that was never open together with another had not yet received from the
+old host's store is what it lacks, and the screen says the old host could not be read.
 
 ### A person with no host
 
-Nothing changes from today, and it is said plainly, once, where the person would look (Chat's Settings, and the
-terminal's gate): "Your conversations are kept on this device. To have them on all your devices, choose a host
+Nothing changes from today (the channel's catch-up is theirs as it is everybody's), and it is said plainly,
+once, where the person would look (Chat's Settings, and the terminal's gate): "Your conversations are kept on this device. To have them on all your devices, choose a host
 for your files." with the way to Files. Devices that are open together still make each other equal over the
 channel. A terminal shows what arrives from then on.
 
@@ -702,21 +712,31 @@ the TypeScript one nowhere. What this design asks of it:
 10. FROM A PLUGIN: requests to a host outside the network's domain go by whatever way the platform rules (Home's
     approval path in the dock; clpsi's `outside` list in a terminal): the library hides which.
 
-### Open decisions (the owner's)
+### Deleting: as soon as practical (ruled)
 
-1. No host: keep today's channel reconciliation for such accounts (two ways for devices to become equal, one
-   per kind of account), or remove it and say "choose a host to have your conversations on all your devices"
-   (one way; devices of an account without a host then share only what arrives while both are open).
-2. Drafts: a device's own (as designed here), or carried.
-3. More than one host in the person's list: write to the first only (designed), or to each.
-4. Deleting: delete-for-me and self-deleting messages are state at once, and the envelope leaves the store when
-   its segment is next rewritten (a closed segment is rewritten without it, the old block deleted at the host).
-   How soon that must be for a self-deleting message (at once, at a cost of one rewrite of up to 256 KiB; or at
-   the next snapshot).
-5. The first load of an account with years of history: the snapshot plus the newest segments (designed), or
-   everything.
-6. An account that changes its passkey roots: the own-device key changes with them; the store is then read with
-   the old key by a device that still has it and written again, or started empty. Not designed.
+Delete-for-me, delete-for-everyone and a self-deleting message whose time has come are state AT ONCE on the
+device and, through the store and the channel, on the others. THE ENVELOPE ITSELF LEAVES THE STORE PROMPTLY, and
+never waits for a snapshot:
+- in the device's own OPEN segment: with the very next write (the open segment is written again without it; the
+  old block is deleted at the host);
+- in one of its own CLOSED segments: that segment is written again without the envelope and the manifest moved
+  to the new block, the old block deleted, WITHIN 60 SECONDS of the deletion while the device is open (several
+  deletions in that time are one rewrite of a segment, at most 256 KiB);
+- in ANOTHER DEVICE'S log (a message both devices received): only that device rewrites its own log; it does so
+  within 60 seconds of learning the deletion (from the channel at once, from the store at its next look, at most
+  30 s later), or when it is next opened. Until then the envelope is still in that device's sealed segment at
+  the host, readable by nobody but the account's devices. Stated: a device that is never opened again keeps its
+  segment; another device of the account may then rewrite an abandoned log (one not written for 30 days).
+- a snapshot never holds a deleted line's text: it is written again with the rewrite.
+A host that keeps a block it was told to delete holds sealed bytes it cannot read.
+
+### Decided, and still open
+
+- RULED: the device-to-device catch-up stays for everyone; drafts travel between devices open together; deleting
+  is as soon as practical (above).
+- RULED: A CHANGE OF PASSKEY IS NOT SUPPORTED NOW: nothing is designed for it.
+- NOT ANSWERED, kept as designed: with several hosts in the person's list the store is at the FIRST only; a
+  device with years of history loads the snapshot and the newest segments first, older ones when scrolled into.
 
 ## Who is who
 
