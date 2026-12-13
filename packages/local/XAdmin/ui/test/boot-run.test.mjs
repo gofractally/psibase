@@ -180,3 +180,32 @@ test("the first block's own push failing is shown the same way, and sent again o
     await run.tryAgain();
     assert.equal(run.view().phase, "done");
 });
+
+test("a node that has not yet taken the producer's name refuses the first block: it is sent again by itself, a few times and no more", async () => {
+    // The name is set on the node a moment before the first push, and the
+    // node's producer takes it a moment later: "no producer name set".
+    // Nothing was booted by a refused first block.
+    const quiet = (refusals) => {
+        let asked = 0;
+        const waits = [];
+        const run = bootRun(
+            plan(),
+            { pushBoot: async () => ((asked += 1), asked <= refusals ? { actionTraces: [], error: "no producer name set" } : { actionTraces: [] }), push: async () => ({ actionTraces: [] }) },
+            () => undefined,
+            { wait: async (ms) => void waits.push(ms) },
+        );
+        return { run, waits, asked: () => asked };
+    };
+    const soon = quiet(2);
+    await soon.run.start();
+    // (The fault: the first refusal put on the screen, for a person to press through every time.)
+    assert.equal(soon.run.view().phase, "done");
+    assert.equal(soon.asked(), 3);
+    const never = quiet(Infinity);
+    await never.run.start();
+    // (The fault: asking for ever, the loader up with nothing to press.)
+    assert.equal(never.run.view().phase, "failed");
+    assert.equal(never.run.view().failure.words, "no producer name set");
+    assert.equal(never.asked(), 6);
+    assert.equal(never.waits.length, 5);
+});
