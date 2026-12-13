@@ -683,10 +683,8 @@ namespace SystemService
          // Asked as the request was (its host and scheme are in the page's
          // policy, what it accepts decides how the page is sent), but for
          // that page and always in full.
-         HttpRequest ask = req;
-         ask.method      = "GET";
+         HttpRequest ask = withoutBody(req);
          ask.target      = "/common/default-pages/index.html";
-         ask.body.clear();
          std::erase_if(ask.headers, [](const auto& header)
                        { return header.matches("if-none-match") || header.matches("range"); });
          auto page  = ipfs.serveSiteFiles(HttpServer::commonApiService,
