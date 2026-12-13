@@ -3873,6 +3873,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase_app_keys"
+version = "0.29.0"
+dependencies = [
+ "aes-gcm",
+ "hkdf",
+ "hmac",
+ "k256",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "psibase_broker"
 version = "0.29.0"
 dependencies = [
