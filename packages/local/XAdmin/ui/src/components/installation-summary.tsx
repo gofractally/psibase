@@ -18,7 +18,6 @@ import {
 } from "@shared/shadcn/ui/popover";
 
 import { type BootTemplate } from "../hooks/use-templated-packages";
-import { useKeyDevices } from "../hooks/use-key-devices";
 
 interface ChipProps {
     label: string;
@@ -46,7 +45,6 @@ const Chip = ({ label, value, hint }: ChipProps) => (
 interface Props {
     template: BootTemplate;
     bpName: string;
-    keyDevice: string;
     rows: RowSelectionState;
     setRows: React.Dispatch<React.SetStateAction<RowSelectionState>>;
     packages: PackageInfo[];
@@ -67,13 +65,10 @@ const accountTypeHint: Record<BootTemplate, string> = {
 export const InstallationSummary = ({
     template,
     bpName,
-    keyDevice,
     rows,
     setRows,
     packages,
 }: Props) => {
-    const { data: keyDevices } = useKeyDevices();
-    const selectedDevice = keyDevices?.find((d) => d.id === keyDevice);
     const isDev = template === "dev";
     return (
         <div>
@@ -93,12 +88,11 @@ export const InstallationSummary = ({
                             value={isDev ? "Insecure" : "Secure"}
                             hint={accountTypeHint[template]}
                         />
-                        {isDev ? null : (
-                            <Chip
-                                label="Key Device"
-                                value={selectedDevice?.name ?? "⚠️ error"}
-                            />
-                        )}
+                        <Chip
+                            label="Block signing key"
+                            value="The node's vault"
+                            hint="The node signs its blocks with the key in its vault, which your passkey unlocked."
+                        />
                     </div>
                 </div>
             </div>
