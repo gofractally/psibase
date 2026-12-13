@@ -105,7 +105,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import socket_paths  # noqa: E402
-from tps_bench import ADMIN_ENROLL_PASSWORD, ADMIN_ENROLL_VARIABLE, CONFIG, LOG_FILTER, LOG_FORMAT, PRODUCED, cpu_seconds, free_port, parse_time, raise_files  # noqa: E402
+from tps_bench import ADMIN_ENROLL_PASSWORD, ADMIN_ENROLL_VARIABLE, CONFIG, LOG_FILTER, LOG_FORMAT, PRODUCED, cpu_seconds, parse_time, raise_files  # noqa: E402
 
 ADMIN = 'x-admin.psibase.localhost'
 ISSUER = 'bankissuer'
@@ -271,9 +271,11 @@ class Chain:
                 time.sleep(0.2)
         raise Exception('the node did not answer')
 
-    def node_argv(self, directory, port, extra):
+    def node_argv(self, directory, extra):
+        # A socket and no TCP port: nothing is served over plain HTTP on a
+        # port (rust/node/psinode/VAULT.md, section 8a)
         return [os.path.join(self.bin, 'psinode-rs'), directory, '--insecure-test-mode', '-l', node_socket(directory),
-                '-l', '127.0.0.1:%d' % port, '--host', 'psibase.localhost', '--p2p',
+                '--host', 'psibase.localhost', '--p2p',
                 '--usage-metering', 'off', '--ui-events', 'off',
                 '--artifacts', os.path.join(self.args.cache, 'rs-artifacts')] + extra
 
@@ -300,7 +302,7 @@ class Chain:
         return self.psibase_cli(['push', '-a', self.url()] + (['-s', sign] if sign else []) + [path], timeout=120)
 
     def url(self):
-        return 'http://psibase.localhost:%d/' % self.state['port']
+        return 'http://psibase.localhost/'
 
     def graphql(self, service, query, timeout=10):
         status, body = unix_request(self.socket, 'POST', '/graphql', host='%s.psibase.localhost' % service,
@@ -340,15 +342,15 @@ class Chain:
             r = subprocess.run([self.psibase, 'key', 'generate'], capture_output=True, text=True, check=True)
             with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
                 f.write(r.stdout.split()[0] + '\n')
-            self.state = {'port': free_port(), 'block_key': key, 'merge': a.merge, 'extra': a.node_option}
+            self.state = {'block_key': key, 'merge': a.merge, 'extra': a.node_option}
         self.write_config(self.dir)
         with open(self.state['block_key']) as f:
             secret = f.read().strip()
-        argv = self.node_argv(self.dir, self.state['port'], ['-p', 'prod', '--key', secret] + self.state.get('extra', []))
+        argv = self.node_argv(self.dir, ['-p', 'prod', '--key', secret] + self.state.get('extra', []))
         self.state['argv'] = [x if x != secret else '<block key>' for x in argv]
         self.state['pid'] = self.spawn_node(self.dir, argv, self.node_env())
         self.save()
-        out = {'command': 'start', 'pid': self.state['pid'], 'port': self.state['port'], 'argv': self.state['argv'],
+        out = {'command': 'start', 'pid': self.state['pid'], 'socket': self.socket, 'argv': self.state['argv'],
                'merge': self.state.get('merge') or 'default (16,2,100000000)'}
         if new:
             t = time.time()
@@ -393,7 +395,7 @@ class Chain:
                 r = subprocess.run([self.psibase, 'key', 'generate'], capture_output=True, text=True, check=True)
                 with open(os.open(key, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
                     f.write(r.stdout.split()[0] + '\n')
-                others.append({'name': name, 'key': key, 'port': free_port(), 'dir': os.path.join(self.work, name)})
+                others.append({'name': name, 'key': key, 'dir': os.path.join(self.work, name)})
             self.state['others'] = others
         for i, node in enumerate(others or []):
             self.write_config(node['dir'])
@@ -406,7 +408,7 @@ class Chain:
                 extra += ['--skip-consensus-record-wait']
             for peer in peers:
                 extra += ['--peer', peer]
-            node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], node['port'], extra), self.node_env())
+            node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], extra), self.node_env())
             self.save()
         if new and a.producers > 1 and not a.defer_consensus:
             self.consensus(out)
@@ -414,7 +416,7 @@ class Chain:
         # observer of `load --latency` on a node nothing is pushed to)
         followers = self.state.get('followers')
         if new and a.followers:
-            followers = [{'name': 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i], 'port': free_port(),
+            followers = [{'name': 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i],
                           'dir': os.path.join(self.work, 'follow' + 'abcdefghijklmnopqrstuvwxyz'[i])} for i in range(a.followers)]
             self.state['followers'] = followers
         for node in followers or []:
@@ -422,12 +424,12 @@ class Chain:
             extra = list(self.state.get('extra', []))
             for peer in [self.socket] + [node_socket(o['dir']) for o in others or []]:
                 extra += ['--peer', peer]
-            node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], node['port'], extra), self.node_env())
+            node['pid'] = self.spawn_node(node['dir'], self.node_argv(node['dir'], extra), self.node_env())
             self.save()
         if followers:
-            out['followers'] = [{'name': o['name'], 'pid': o['pid'], 'port': o['port']} for o in followers]
+            out['followers'] = [{'name': o['name'], 'pid': o['pid'], 'socket': node_socket(o['dir'])} for o in followers]
         if others:
-            out['others'] = [{'name': o['name'], 'pid': o['pid'], 'port': o['port']} for o in others]
+            out['others'] = [{'name': o['name'], 'pid': o['pid'], 'socket': node_socket(o['dir'])} for o in others]
         out['head'] = self.head()
         self.result(out)
 
@@ -476,9 +478,9 @@ class Chain:
         return best[1]
 
     def nodes(self):
-        """(name, directory, port, pid) of every producer, the one that booted first."""
-        return [('prod', self.dir, self.state['port'], self.state.get('pid'))] + [
-            (o['name'], o['dir'], o['port'], o.get('pid')) for o in self.state.get('others', [])]
+        """(name, directory, socket, pid) of every producer, the one that booted first."""
+        return [('prod', self.dir, self.socket, self.state.get('pid'))] + [
+            (o['name'], o['dir'], node_socket(o['dir']), o.get('pid')) for o in self.state.get('others', [])]
 
     def stop_pid(self, pid, limit=120):
         try:
@@ -559,7 +561,7 @@ class Chain:
             self.save()
         first = s.get('accounts', 0)
         if a.accounts > first:
-            argv = [self.bank, 'setup', '-a', self.url(), '--connect', '127.0.0.1:%d' % s['port'],
+            argv = [self.bank, 'setup', '-a', self.url(), '--unix', self.socket,
                     '--accounts', str(a.accounts), '--first', str(first), '--account-key', s['account_wif'],
                     '--sign', s['account_pem'], '--block-key', s['block_key'], '--issuer', ISSUER,
                     '--token-id', str(s['token']), '--balance', str(a.balance), '--fuel', str(a.fuel),
@@ -692,7 +694,7 @@ class Chain:
         if a.latency:
             # One observer on a node the clients push to and one on a node
             # they do not push to (a follower, or a producer --target left out)
-            followers = [(o['name'], o['dir'], o['port'], o.get('pid')) for o in s.get('followers', [])]
+            followers = [(o['name'], o['dir'], node_socket(o['dir']), o.get('pid')) for o in s.get('followers', [])]
             pushed = [n[0] for n in targets]
             if a.observe:
                 watched = [n for name in a.observe.split(',') for n in nodes + followers if n[0] == name]
@@ -712,8 +714,8 @@ class Chain:
                 observers.append((n[0], 'pushed to' if n[0] in pushed else 'not pushed to', listed,
                                   subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, text=True)))
         for i in range(a.clients):
-            port = targets[i % len(targets)][2]
-            argv = [self.bank, 'client', '-a', 'http://psibase.localhost:%d/' % port, '--connect', '127.0.0.1:%d' % port,
+            sock = targets[i % len(targets)][2]
+            argv = [self.bank, 'client', '-a', self.url(), '--unix', sock,
                     '--accounts', str(s['accounts']), '--existing', str(s.get('existing', 0)),
                     '--token-id', str(s['token']), '--sign', s['account_pem'],
                     '--seed', str(a.seed), '--client', str(i), '--run-id', str(run_id), '--dist', a.dist,
@@ -1088,7 +1090,7 @@ class Chain:
 
     def follower(self, directory, extra, limit=180):
         self.write_config(directory)
-        argv = self.node_argv(directory, free_port(), ['--peer', self.socket] + extra)
+        argv = self.node_argv(directory, ['--peer', self.socket] + extra)
         return self.spawn_node(directory, argv, self.node_env(), limit), argv
 
     def genesis(self):
