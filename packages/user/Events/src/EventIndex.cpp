@@ -140,7 +140,7 @@ namespace
             if (indexToKey(*indexes, index, *type, value, key))
             {
                psio::to_key(eventNum, key);
-               psibase::raw::kvPut(handle, key.data(), key.size(), nullptr, 0);
+               psibase::raw::kvPut(handle, key.data(), key.size(), nullptr, 0, 0);
             }
             key.clear();
          }
@@ -186,16 +186,13 @@ namespace
             if (!f())
                return false;
             --maxSteps;
-            key.push_back(0);
-            std::uint32_t size =
-                psibase::raw::kvGreaterEqual(handle, key.data(), key.size(), prefixLen);
-            if (size == -1)
+            // The next row of the index after `key`: its key alone
+            auto next = psibase::kvGreaterEqualRow(handle, key, prefixLen, 0, true);
+            if (!next)
             {
                return false;
             }
-            auto keySize = psibase::raw::getKey(nullptr, 0);
-            key.resize(keySize);
-            psibase::raw::getKey(key.data(), key.size());
+            key.assign(next->key.begin(), next->key.end());
          }
          item.nextKey.assign(key.begin() + prefixLen, key.end());
          return true;
@@ -229,7 +226,7 @@ namespace
                 if (indexToKey(record, item.info, *type, value, subkey))
                 {
                    psio::to_key(eventNum, subkey);
-                   psibase::raw::kvPut(handle, subkey.data(), subkey.size(), nullptr, 0);
+                   psibase::raw::kvPut(handle, subkey.data(), subkey.size(), nullptr, 0, 0);
                 }
                 subkey.resize(prefixLen);
                 return true;
@@ -386,14 +383,18 @@ void queueIndexChanges(std::uint64_t historyEnd)
                {
                   key.push_back(info.id());
                }
-               std::uint32_t size =
-                   psibase::raw::kvGreaterEqual(handle, key.data(), key.size(), key.size());
+               // Where the work starts: the first row of the index. Its
+               // key after the prefix is kept at once (the row found is
+               // in the SDK's buffer only until the next read).
+               std::optional<std::vector<char>> firstKey;
+               if (auto first = psibase::kvGreaterEqualRow(handle, key, key.size(), 0))
+                  firstKey.emplace(first->key.begin() + key.size(), first->key.end());
                if (!add)
                {
                   std::erase(existingRecord.indexes, info);
                   completedSome = true;
                }
-               if (size == -1)
+               if (!firstKey)
                {
                   if (add)
                   {
@@ -403,9 +404,7 @@ void queueIndexChanges(std::uint64_t historyEnd)
                }
                else
                {
-                  queueItem.nextKey = psibase::getKey();
-                  queueItem.nextKey.erase(queueItem.nextKey.begin(),
-                                          queueItem.nextKey.begin() + key.size());
+                  queueItem.nextKey = std::move(*firstKey);
                   queue.put(queueItem);
                   ++nextSeq;
                }
