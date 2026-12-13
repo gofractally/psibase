@@ -7,19 +7,14 @@ use exports::branding::plugin::queries::Guest as Queries;
 use exports::branding::plugin::types::Logo;
 use host::http::api as CommonServer;
 use host::types::types::Error;
-use sites::plugin::api::{remove, upload, File};
 use transact::plugin::api::add_action_to_transaction;
 
 use branding::action_structs as Actions;
 
-use psibase::image_content_type;
 use psibase::AccountNumber;
 
 mod errors;
 use errors::ErrorType;
-
-const MAX_LOGO_SIZE: usize = 32 * 1024;
-const LOGO_PATH: &str = "/network_logo";
 
 fn assert_caller(allowed: &[&str], context: &str) {
     let sender = host::client::api::get_sender();
@@ -47,40 +42,34 @@ impl Api for BrandingPlugin {
         .unwrap();
     }
 
+    /// The logo is a file of the `branding` account's own files in the
+    /// file store, which the branding service itself writes: this adds
+    /// that service's own action (`setLogo`) and no other service's. What
+    /// the image is, is read from its bytes here as it is on chain (the
+    /// same words), so that what is not a logo is refused before anything
+    /// is sent; what the caller says its type is decides nothing.
     fn set_logo(logo: Logo) -> Result<(), Error> {
         assert_caller(&["config"], "set_logo");
 
-        if logo.content.len() > MAX_LOGO_SIZE {
-            return Err(ErrorType::LogoTooBig(MAX_LOGO_SIZE).into());
+        if let Some(why) = branding::logo_refusal(&logo.content) {
+            return Err(ErrorType::LogoRefused(why.to_string()).into());
         }
 
-        let content_type = image_content_type::parse(&logo.content_type)
-            .filter(|content_type| {
-                [
-                    image_content_type::PNG,
-                    image_content_type::JPEG,
-                    image_content_type::WEBP,
-                ]
-                .contains(content_type)
-            })
-            .and_then(image_content_type::mime)
-            .ok_or_else(|| ErrorType::InvalidLogoContentType(logo.content_type.clone()))?;
-
-        // Raster images are already compressed
-        upload(
-            &File {
-                path: LOGO_PATH.to_string(),
-                content_type: content_type.to_string(),
+        add_action_to_transaction(
+            <Actions::setLogo as psio::interface::Method>::NAME,
+            &psio::to_pssz(&Actions::setLogo {
                 content: logo.content,
-            },
-            0,
+            }),
         )
     }
 
     fn remove_logo() -> Result<(), Error> {
         assert_caller(&["config"], "remove_logo");
 
-        remove(LOGO_PATH)
+        add_action_to_transaction(
+            <Actions::removeLogo as psio::interface::Method>::NAME,
+            &psio::to_pssz(&Actions::removeLogo {}),
+        )
     }
 }
 
