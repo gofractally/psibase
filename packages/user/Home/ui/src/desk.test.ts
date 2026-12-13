@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 import page from "../index.html?raw";
 
-import { HOME_SETTINGS, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
+import { HOME_SETTINGS, deviceCopy, cleanSettings, mayReachClosed, mayUseMedia, frameAllow, settingsKeyOf, MAX_FAVS, MAX_ICON, appsOf, favouritesOf, fuelPercent, isFavourite, toggleFavourite, type Desk, isIcon, readIcons, address, closed, deskOf, isRoute, opened, originOf, parse, read, said, widthClass, whyNotShown, parted, partedNote, WELCOME_PATH, isWelcomeRoute, welcomeAsked, welcomeSteps, STORE_KEY, isShown, makeFront } from "./desk";
 
 describe("the dock's addresses", () => {
     it("reads /@app/rest with its query and fragment", () => {
@@ -425,5 +425,20 @@ describe("shown to the person or not: what the dock tells each page (decision 40
         front.greeted(1, true);
         expect(front.changes([])).toEqual([]);
         expect(front.changes(state(undefined, true, PAGES))).toEqual([]);
+    });
+});
+
+describe("the device's copy of the settings", () => {
+    it("holds no server of the person's: no name, no username, no password", () => {
+        const held = { v: 1, at: 5, unwritten: true, seen: "abc", values: { appearance: "dark", favourites: ["chat"], relays: { servers: [{ url: "turn:relay.example.com:3478", username: "walker", credential: "s3cret", on: true }], first: "own", relayOnly: true } } };
+        const kept = deviceCopy(JSON.stringify(held));
+        for (const word of ["relay.example.com", "walker", "s3cret", "relays", "relayOnly"]) expect(kept).not.toContain(word);
+        // (And not the mark of the file it was made of: the next page opens the file, where the servers are.)
+        expect(JSON.parse(kept)).toEqual({ v: 1, at: 5, unwritten: true, values: { appearance: "dark", favourites: ["chat"] } });
+    });
+    it("is the settings as they are where the person has no servers", () => {
+        const text = JSON.stringify({ v: 1, at: 5, seen: "abc", values: { appearance: "dark" } });
+        expect(deviceCopy(text)).toBe(text);
+        expect(deviceCopy("not json")).toBe("not json");
     });
 });

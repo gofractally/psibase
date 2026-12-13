@@ -56,7 +56,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { gatherWith } from "./relay-test";
 import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
-import { type Desk, type HomeSettings, type Named, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -1243,7 +1243,8 @@ const takeSettings = () => {
         name: "preferences",
         defaults: HOME_SETTINGS,
         clean: cleanSettings,
-        cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, text) },
+        // (The device's copy never holds the person's own servers, a relay's password among them: desk.ts `deviceCopy`.)
+        cache: { read: () => localStorage.getItem(key), write: (text) => localStorage.setItem(key, deviceCopy(text)) },
         // THE VAULT'S TWO CALLS, through the one supervisor on the dock's own channel (carry.ts `seal`): the app is the
         // supervisor's word (the dock's origin), the account is this one, and no key comes here.
         seal: {
@@ -1328,6 +1329,16 @@ const appearanceRow = () => {
 
 /** The person's own servers and choices, or the default: none, the host's first, not relay only. */
 const relaysNow = () => settings?.get().relays ?? RELAYS_DEFAULT;
+/**
+ * A change of them is kept in the account's sealed file AT ONCE, not after the usual wait: the device's copy does
+ * not hold them (desk.ts `deviceCopy`), so until the file is written the change is in this page's memory only.
+ */
+const setRelays = (relays: HomeSettings["relays"]) => {
+    const mine = settings;
+    if (!mine) return;
+    mine.set({ relays });
+    void mine.flush().catch(() => undefined);
+};
 const connectionsLine = () => {
     const now = relaysNow();
     const on = now.servers.filter((server) => server.on).length;
@@ -1389,7 +1400,7 @@ const connectionsPanel = (): (Node | string)[] => {
             el("div", {}, "Relay only", el("small", {}, now.relayOnly ? "Your address is never shown to the other side. Where no relay answers, calls and direct connections are not made" : "Off: devices connect directly where they can, and each side then sees the other's address")),
             el("span", { class: `switch${now.relayOnly ? " on" : ""}`, "aria-hidden": "true" }),
         ),
-        synced ? el("p", { class: "said", id: "relay-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "relay-kept" }, "Kept on this device, for ", acct(who!), " only."),
+        synced ? el("p", { class: "said", id: "relay-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "relay-kept" }, "Not in your files yet: they could not be written now. Your servers are never kept on a device, so until then they last only while this page is open."),
     ];
 };
 
@@ -1622,7 +1633,7 @@ document.addEventListener("click", (event) => {
             const added = addRelay(relaysNow(), { url: $<HTMLInputElement>("relay-url").value, username: $<HTMLInputElement>("relay-user").value, credential: $<HTMLInputElement>("relay-pass").value });
             // (Said in the row itself, which is not drawn again: what was typed stays for the correction.)
             if (!added.ok) return void ($("relay-error").textContent = added.why);
-            settings.set({ relays: added.relays });
+            setRelays(added.relays);
             return drawPanels();
         }
         case "relay-on":
@@ -1631,7 +1642,7 @@ document.addEventListener("click", (event) => {
             if (!who || !settings || !url) return;
             const now = relaysNow();
             if (t.dataset.do === "relay-remove") relayTests.delete(url);
-            settings.set({ relays: { ...now, servers: t.dataset.do === "relay-remove" ? now.servers.filter((server) => server.url !== url) : now.servers.map((server) => (server.url === url ? { ...server, on: !server.on } : server)) } });
+            setRelays({ ...now, servers: t.dataset.do === "relay-remove" ? now.servers.filter((server) => server.url !== url) : now.servers.map((server) => (server.url === url ? { ...server, on: !server.on } : server)) });
             drawPanels();
             return void [...document.querySelectorAll<HTMLElement>('#panel-me [data-do="relay-on"]')].find((b) => b.dataset.url === url)?.focus();
         }
@@ -1649,12 +1660,12 @@ document.addEventListener("click", (event) => {
         case "relay-first-host":
         case "relay-first-own":
             if (!who || !settings) return;
-            settings.set({ relays: { ...relaysNow(), first: t.dataset.do === "relay-first-own" ? "own" : "host" } });
+            setRelays({ ...relaysNow(), first: t.dataset.do === "relay-first-own" ? "own" : "host" });
             drawPanels();
             return void document.querySelector<HTMLElement>(`#panel-me [data-do="${t.dataset.do}"]`)?.focus();
         case "relay-only":
             if (!who || !settings) return;
-            settings.set({ relays: { ...relaysNow(), relayOnly: !relaysNow().relayOnly } });
+            setRelays({ ...relaysNow(), relayOnly: !relaysNow().relayOnly });
             drawPanels();
             return void $("relay-only")?.focus();
         case "me-main":

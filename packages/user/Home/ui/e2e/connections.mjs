@@ -132,6 +132,9 @@ try {
     const file = await a.page.evaluate(() => window.__home.settingsFile());
     const hex = (text) => Buffer.from(text).toString("hex");
     must(typeof file === "string" && file.length > 0 && !file.includes(hex("relay.example.com")) && !file.includes(hex("s3cret-of-the-walk")) && !file.includes(hex("walker")), "the file in the account's files is sealed: neither the server nor the password can be read in it", `${file.length / 2} bytes`);
+    // THE DEVICE'S COPY of the settings (for the first picture) holds none of it: the servers are in the sealed file and in the page's memory only.
+    const kept = await a.page.evaluate(() => Object.keys(localStorage).map((key) => `${key}=${localStorage.getItem(key)}`).join("\n") + "\n" + Object.keys(sessionStorage).map((key) => `${key}=${sessionStorage.getItem(key)}`).join("\n"));
+    must(kept.includes("home.settings.v1.") && !["relay.example.com", "walker", "s3cret-of-the-walk", here, "relays"].some((word) => kept.includes(word)), "the device's storage holds no server's name, no username and no password", `${kept.length} characters looked through`);
     const handed = await iceOfApp(a, "chat");
     must(JSON.stringify(handed.stun) === JSON.stringify([STUN, SILENT]) && handed.turn.length === 1 && handed.turn[0].urls === TURN && handed.turn[0].username === "walker" && handed.turn[0].credential === "s3cret-of-the-walk" && handed.turn[0].expires === 0 && handed.turn[0].from === "own" && handed.relayOnly === false && handed.hostFailure === null, "an app's page is handed the person's servers, the relay marked as their own", JSON.stringify({ ...handed, turn: handed.turn.map((turn) => ({ ...turn, credential: "…" })) }));
     must(asked.stun === 0 && asked.silent === 0, "adding sent nothing to any server");
@@ -166,6 +169,13 @@ try {
         const now = await settingsOf(a);
         return now.synced && !now.unwritten;
     });
+
+    // ---- The page loaded again: the servers come back from the sealed file, not from the device.
+    await a.page.reload();
+    await until("the servers are read from the file again", async () => (await settingsOf(a)).values?.relays?.servers?.length === 3, 60000);
+    const again = await a.page.evaluate(() => Object.keys(localStorage).map((key) => localStorage.getItem(key)).join("\n"));
+    must(!["relay.example.com", "walker", "s3cret-of-the-walk"].some((word) => again.includes(word)), "after a reload the servers are there again, from the file, and still not in the device's storage");
+    await openApp(a, "chat");
 
     // ---- Another device of the account: the same list, from the sealed file.
     const b = await newDevice(browser, { width: 393, height: 852, label: "A2" });

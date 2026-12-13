@@ -238,18 +238,163 @@ place it will be asked).
   this machine: a relayed connection has not been run by anybody here.
 
 OPEN, for the owner: (a) the dock hands the list (with a relay's password) to any app of the account's dock that
-asks; narrowing it to apps the person allowed, as for the camera, is one line in Home's peer.ts. (b) The dock's
-settings have a copy on the device (localStorage of the dock's origin) for the first picture, as every setting
-has: the relay's password is in that copy unsealed.
+asks; narrowing it to apps the person allowed, as for the camera, is one line in Home's peer.ts.
+
+NOT ON THE DEVICE: the dock's settings have a copy on the device (localStorage) for the first picture; `relays` is
+left out of it (Home desk.ts `deviceCopy`), so the servers and a relay's password are only in the sealed file and
+in the page's memory, and a change of them is written to the file at once. Until the file is read (a locked vault)
+an app is handed no server of the person's.
+
+#### The ICE list as Chat's page takes it (the contract assumed; `ui/src/rtc/ice.ts`)
+
+NO PUBLIC OR THIRD-PARTY STUN/TURN SERVER IS NAMED ANYWHERE in Chat, its tests or its walks. The list comes from
+ONE function on the page side, and that function asks the dock and nobody else:
+
+```ts
+type IceSource = () => Promise<IceServers>;          // dock.peer.iceServers
+type IceServers = {
+    stun: string[];
+    turn: { urls: string | string[]; username: string; credential: string;   // "" and "": none
+            expires: number;            // seconds since 1970; 0: does not expire
+            from?: "host" | "own" }[];  // absent: "host"
+    relayOnly?: boolean;                // absent: false
+    hostFailure?: null | "no-host" | "no-allowance" | "host-unreachable";   // absent: null
+};
+iceFor(source: IceSource): Promise<IceList>          // never rejects
+type IceList = { config: RTCConfiguration; turn: { urls: string[]; from: "host" | "own" }[]; relay: boolean;
+                 relayOnly: boolean; blocked: boolean; expires_ms: number; failure: IceFailure | null };
+```
+
+(The three fields a dock may not say are optional in Chat's type so that the page builds against the dock's
+answer as it was and as it is; an absent one means what is written beside it.)
+
+- ASKED AT THE START OF EVERY CALL, in the press that starts or accepts it (after the microphone was had), and for
+  every data-channel connection. Never kept for the session.
+- EXPIRY AND REFRESH (`iceKeeper`, one for each call): `expires_ms` is the earliest `expires` that is not 0. The
+  list is asked for again `REFRESH_BEFORE_MS` (60 s) before that, never sooner than `REFRESH_LEAST_MS` (5 s) after
+  the last ask, for as long as the call lasts; after a host's failure, `RETRY_MS` (120 s) later. BUILT: the new
+  list is put on every connection of the call with `pc.setConfiguration`, and a connection made later in the call
+  (somebody joins) starts with it. An answer that lost its relays through the host's failure does not take away
+  relays whose credentials still hold. ONLY PREPARED: an ICE RESTART. A restart needs a new offer and answer, which
+  would have to be sealed, signed and sent as the first were, and no signal for that exists (calls never
+  renegotiate). So a call whose relay allocation dies mid-call ends as a failed connection; it is not repaired.
+- THE HOST'S FAILURE IS TYPED and is not an error of the call: `hostFailure` "no-host" (the account lists no host),
+  "no-allowance" (its host gives this account no relay), "host-unreachable" (no answer). A REJECTION of the whole
+  request is read as "host-unreachable", and so is a failure with a name this page does not know. The person's own
+  servers still hold. Where there is then NO RELAY AT ALL, the call goes on with the devices' own addresses and its
+  screen says in plain words: "No relay available: this call works only where the two devices can reach each other
+  directly, such as on the same network." No raw error text reaches the screen. WHERE THE LIST IS SIMPLY EMPTY AND
+  NOTHING FAILED (today), THAT LINE IS NOT SHOWN: an empty list is the design, not a fault.
+- RELAY ONLY (`relayOnly`): connections are made with `iceTransportPolicy: "relay"`. With no relay server there is
+  nothing to connect through: the call is NOT ATTEMPTED (the media is released, the plugin is told nothing) and
+  the typed screen says "Relay only is on in Settings and there is no relay server: this call cannot connect." A
+  data-channel connection is not attempted either (messages go by the mailbox).
+- THE PATH IN USE is said on the call's screen from the connection's own statistics (`relayOf`, `pathSaid`):
+  "Direct"; "Via your host's relay" / "Via your own relay server" where this device's candidate of the pair in use
+  is a relay, by matching the candidate's `url` to the entry it came from (where the browser gives no url: the one
+  source that has relays); "Via a relay" where it cannot be told, or the relay is the other side's.
+- Tested with a fake clock and no server: `ui/src/rtc/ice.test.ts`, `ui/src/rtc/media.test.ts` (names used:
+  `relay.host.example`, `127.0.0.1`; nothing is contacted).
 
 ## Calls
 
-Media rides the SAME verified RTCPeerConnection as the data channel (tracks added, renegotiated over the channel:
-`Call::Offer/Answer { call: [16], video, sdp }`, `Ring`, `Accept`, `Decline`, `Hangup`, `Busy`). Each side also
-sends `CallBind { call, fp_local, fp_remote, sig }` signed by its chat sign key over the DTLS fingerprints of the SDP
-in use; the UI shows "verified" only when the peer's CallBind verifies and matches. No channel to the callee →
-introduce first; the callee offline or no answer in 30 s → `Missed` is stored in the conversation on both sides
-(mailbox for the callee). Group call: a mesh of the pairwise connections, at most 4 participants.
+THE DESIGN BEFORE THE BUILD (kept for the record; replaced by what follows): media on the data channel's own
+connection, renegotiated; a signed `CallBind` after the fact; `Missed` after 30 s.
+
+### Calls, AS BUILT
+
+**One connection for each pair of a call, of its own** (a "leg"), not the data channel's connection renegotiated.
+Why: a call rings on every device of the callee and is answered on one, which may have no channel to the caller;
+the two fingerprints can be signed in the call's own offer and answer, before anything connects, with no second
+round; hanging up closes the leg and leaves messaging as it was; and a data channel's connection never has to be
+renegotiated under traffic. Every leg has an audio and a video transceiver from the start with NO track on
+either, so mute, camera on/off and making an audio call a video call are `replaceTrack` and a small `Media`
+signal: NO DESCRIPTION IS EVER RENEGOTIATED, so nothing new has to be signed during a call.
+
+**Signals.** Every signal of a call is ONE sealed, signed envelope (schema version 3; `call-bind` is REMOVED, its
+binding is inside the offer and the answer): `call-offer` (`CallOffer { video, join, fp, sdp }`), `call-answer`
+(`CallAnswer { video, fp, offer_fp, sdp }`), and `call` for the rest (`Ringing`, `Decline`, `Busy`,
+`Hangup(reason)`, `Taken { device, accepted }`, `Media { audio, video }`, `Roster { parties }`). Each opens to a
+`Message { body: Call(CallSignal { call, conv, what }) }`. To ONE device a signal goes over the verified data
+channel to that device where there is one, else through the dock's introducer to its instance (in `part`s above
+one blob). To an ACCOUNT (the offer, `Taken` to one's own devices, the caller giving up) it goes over every
+verified channel to it AND through the introducer to the account; copies are dropped by message id. A call makes
+NO TRANSACTION and uses no chain signal: both sides need Chat open in the dock. (The one transaction a call can
+cause: nobody of the callee has Chat open, so the caller leaves a `Missed` mail in the mailbox.)
+
+**How a call is authenticated (exactly).**
+1. BYTES SIGNED. The offerer's page makes the offer; `call::make_offer` reads the DTLS certificate fingerprint out
+   of the very SDP text that is sent (every `a=fingerprint:sha-256` line; they must all be the same 32 bytes, and
+   no other hash may be named) into the field `fp`. The `Message` is sealed to the other account's key in Chat
+   (its `enc` child from its key roots; and to the sender's own for its devices) and the account's vault signs
+   (`app_sign`) SHA-256("psibase chat/2/sealed" | pssz(`Sealed` with `sig` zeroed)) under the context
+   `chat/call-offer/3`. The signature therefore covers the ciphertext of the SDP, of `fp`, of the call's id, the
+   conversation, the sender's device and the time. The answer is the same under `chat/call-answer/3`, and carries
+   the answerer's `fp` AND `offer_fp`, the fingerprint of the offer it answers: both ends in one signed record.
+2. TYPE. A 32-byte SHA-256 certificate fingerprint, twice (as the SDP's own line and as the pssz field).
+3. CHECKS ON RECEIPT (after the signature verified under the sender's PINNED key, the time is within `FRESH_MS`
+   = 120 s, and neither the message id nor the call id was seen): `check_offer` (field == what the SDP names);
+   `check_answer` (field == what its SDP names, and `offer_fp` == the fingerprint THIS device signed).
+4. THE COMPARISON. When a leg's connection reaches `connected`, the page reads the fingerprints out of the two
+   descriptions THE CONNECTION USES (`currentLocalDescription`, `currentRemoteDescription`) and reports them
+   (`call_connected`). The plugin compares (`call::check_connection`): local == what this account signed, remote
+   == what THE OTHER ACCOUNT signed. A browser completes DTLS only with the certificate its remote description
+   names, so equality here means the encrypted connection ends at a certificate the other account's key signed.
+5. WHEN MEDIA STARTS. Only after that check does the plugin say the leg is `verified` (the `call` event). Only
+   then does the page put the microphone's and the camera's tracks on the senders (`replaceTrack`), hand the
+   remote stream to the screen and play it, and only from that word is "verified" drawn. Before it: transceivers
+   with no track send nothing, and what arrives is held by nothing that plays.
+6. ON MISMATCH. The plugin sends `Hangup(UNVERIFIED)`, tells the page to close the leg (`call_close`), and the
+   call ends with reason "unverified": "the connection was not between the keys the accounts signed. Nothing was
+   sent or played." Tested: plugin `tests/calls.rs`, core `tests/call.rs`, page `rtc/media.test.ts`.
+
+**Ringing and stopping.** `RING_MS` 45 s. The offer goes to the ACCOUNT: every device of the callee that has Chat
+open rings and says `Ringing`. ACCEPT on one: `call-answer` to the caller's device, and `Taken { accepted: true }`
+to the callee's own account: its other devices stop ("Answered on another device"); a second device that answers
+late is told `Hangup(ELSEWHERE)`. DECLINE on one is the account's answer: `Decline` to the caller ("Declined") and
+`Taken { accepted: false }` to the own devices ("Declined on another device"). THE CALLER GIVES UP or its 45 s
+run out: `Hangup(CANCELLED | TIMEOUT)` to the account, every device stops ("Missed call"); a device also stops by
+itself `RING_GRACE_MS` (5 s) after the 45. BUSY: a device in a call answers `Busy` and does not ring; the caller
+ends "Busy" and tells the account's other devices to stop. THE CALLER'S OWN OTHER DEVICES are never told of an
+outgoing call and never ring. `CONNECT_MS` 30 s from accept to a verified leg, else "failed".
+
+**Glare** (each calls the other at once): THE OFFER OF THE LOWER ACCOUNT STANDS (`call::my_offer_stands`: account
+numbers compared). The higher account withdraws its own (`Hangup(GLARE)`, no line written) and answers the other's
+at once without ringing. The same rule decides two devices of a group call that offer each other a leg at once.
+
+**Group calls: a mesh, at most `MAX_CALL_PARTIES` = 4.** Every device sends its sound and picture separately to
+every other (n-1 uplinks and n-1 decodes each), with no server in the middle that could mix or forward: at 4 that
+is 3 uplinks, which a phone on a home uplink still carries with video; at 5 and above the uplink and the decoding
+grow past what small devices do well, and a forwarding server would have to be trusted with (or be blind to) the
+media, which is another design. A group of more than 4 members is told "Group calls are limited to 4 people" and
+nobody is rung. JOIN AND LEAVE: when a leg is verified each side sends its `Roster`; a device offers a leg
+(`join: true`, straight to that device, no ringing) to every party it has none with, so every pair ends up with
+its own verified leg. Leaving closes one's legs (`Hangup(LEFT)`); the rest go on. A member not in the call sees
+"A call is on in this group" (`ConvInfo.call_on`, kept 4 h at most) and `call_start` joins it. The last one out
+tells the members who were not in it that it is over.
+
+**Call lines and history.** What became of a call for an account is an entry of the account's reconciled STATE
+(`call/<conv>/<call>` = pssz `CallLog { from, video, outcome, at_ms, secs, peer }`), carried between the account's
+own devices by the same state path as read marks; of two entries the GREATER (outcome, seconds) holds (missed <
+no answer < cancelled < busy < declined < answered), so a device that only saw it ring agrees with the one that
+answered. The conversation's line (kind `call`, id = the call's id) is drawn from that entry: "Call, 3 min 12 s",
+"Video call, 45 s", "Missed call", "Declined call", "No answer to your call", "Cancelled call", "Busy: your call
+was not taken", each with the time it rang. A missed call counts as unread.
+
+**The page** (`ui/src/rtc/media.ts`, `ui/src/components/calls.tsx`). The microphone (and camera) is asked for in
+the press, BEFORE the plugin is told anything; where it cannot be had the press ends in a typed `MediaRefused`
+("blocked": the frame may not use them, i.e. Chat is off under "May use the camera and microphone" in Home's
+Settings; "denied"; "none"; "in-use"; "unsupported"; "no-relay") and a screen says which, and how to allow it.
+No call is half-started. Screens: the incoming sheet; the call's own screen (the other side large, this device's
+camera small, name, time, "verified", round 56 px controls with their words); a bar that leads back while
+something else is looked at (the sound is played by elements that are not part of the screen); a line that says
+how it ended. "Flip" only with more than one camera. Where the sound goes (speaker, earpiece, headset) is offered
+only where the browser has `setSinkId` and more than one output; elsewhere the screen says that the device's own
+controls decide. NOTHING OF A CALL IS IN THE DOCK'S BAR.
+
+**What "may reach me when closed" does for calls today: nothing.** A call rings only where Chat's frame is open in
+a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
+the phone locked, nothing rings; the caller's `Missed` mail makes the line "Missed call" the next time Chat opens.
 
 ## Local store and own-device state
 
@@ -353,9 +498,11 @@ Carriers (the page reports, the plugin decides). BUILT (stage C).
 - to the page (events): `rtc_offer { cid, account, device }` (make an offer), `rtc_answer { cid, account, device, sdp }` (take this offer, make an answer), `rtc_accept { cid, sdp }` (take this answer), `rtc_send { cid, bytes }`, `rtc_close { cid }`; `cid` is 8 bytes as 16 hex digits. Introductions leave by `peer_send { to, instance, bytes }` like every blob for `dock.peer`.
 - from the page: `rtc_local(cid, sdp)` (the offer/answer it made, ICE gathered), `rtc_open(cid, fp_local, fp_remote)`, `rtc_frame(cid, bytes)`, `rtc_closed(cid)`, `rtc_failed(cid)`, `intro_state(up)` (at every start of the page), `presence(accounts: [{ account, online }])` (at most 64; also the plugin's turn to say hello again), `typing(conv, on)`. Introductions arrive by `peer_in(from, instance, bytes)`.
 - reads: `channels() -> [{ cid, account, device, own, verified, via: "provider"|"chain", intro_out, intro_in, verified_ms }]` (the connections as they are, with the bytes of introductions each took); `seen_at(conv, id) -> ms` (0: not read); `ConvInfo.direct`; `ConvLine.online` / `Member.online` (a verified channel, or the dock said so in the last 90 s); `status().introducer` ("provider", "chain", or "none" before the page said).
-Calls (media is the page's; who may ring whom, state and verification are the plugin's). DECLARED, NOT BUILT, as above.
-- `call_start(conv, video) -> call`; `call_accept(call)`; `call_decline(call)`; `call_hangup(call)`; `call_sdp(call, cid, kind, sdp, fp_local, fp_remote)`
-- events: `call { call, conv, from, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason, verified, peers: [{ account, cid, verified }] }`, `call_sdp { call, cid, kind, sdp }`
+Calls (media is the page's; who may ring whom, state and verification are the plugin's). AS BUILT ("Calls, AS BUILT" above).
+- `call_start(conv, video) -> call` (in a group where a call is on: joins it); `call_accept(call, video)`; `call_decline(call)`; `call_hangup(call)`; `calls() -> [CallInfo]`
+- from the page: `call_local(call, leg, sdp)` (the offer or answer it made for a leg, ICE gathered); `call_connected(call, leg, fp_local, fp_remote)` (the leg's connection stands: the fingerprints of the descriptions in use); `call_lost(call, leg)`; `call_media(call, audio, video)` (what this device sends now)
+- events: `call { info: CallInfo }` where `CallInfo { call, conv, group, from, outgoing, video, state: "ringing-out"|"ringing-in"|"connecting"|"active"|"ended", reason: ""|"declined"|"busy"|"no-answer"|"missed"|"cancelled"|"answered-elsewhere"|"declined-elsewhere"|"unverified"|"failed"|"over"|"unreachable", verified, at_ms, active_ms, audio, camera, peers: [{ account, device, leg, state: "ringing"|"connecting"|"active", verified, audio, video }] }`; `call_offer { call, leg, account }` (make a leg and its offer); `call_answer { call, leg, account, sdp }` (take this offer, answer); `call_accept { call, leg, sdp }` (take this answer); `call_close { call, leg }`
+- `ConvInfo.call_on` (a group call is on that this device is not in); `MessageLine.kind == "call"` with `note`: "answered"|"missed"|"declined"|"no-answer"|"cancelled"|"busy" and `text`: "video"|"voice", a space, the seconds talked
 Events that ARE emitted: `changed { conv }` (read that conversation's line and thread again; an empty `conv`: the list), `status` (what `status()` answers changed), `sync_wanted` (call `sync()`), `typing { conv, account, on }` (said over a verified channel by a member of the conversation; never by the chain).
 
 ### The client plugin as built (stages B and D): decisions
