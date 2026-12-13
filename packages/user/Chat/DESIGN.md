@@ -525,6 +525,168 @@ device notices for itself; that it was acknowledged converges); a conversation t
 and never accepted can still show as a request on a second device until it is opened there. On the chain's
 fallback there is no own-device connection at all.
 
+## The account's history in its Files, at its host (DESIGNED, NOT BUILT; owner's ruling 2026-12-13)
+
+THE GAP (found by the terminal walk, e2e/terminal.mjs). An account's devices are made equal only over a direct
+channel between two of them that are open at the same time. A terminal can have no channel; a phone and a laptop
+that are never open together are in the same place. Such a device has an EMPTY STORE: it shows no earlier
+message, a conversation accepted elsewhere comes up as a request again, and mail taken from the chain's mailbox
+by one device is never seen by the other.
+
+THE RULING (owner): "Sealed history file in the person's Files, kept at their host … exactly this." So the
+devices of an account meet in A SEALED STORE IN THE ACCOUNT'S FILES AT ITS HOST, folder `apps/chat/`, not in
+mail to oneself. One convention: every device writes what it learns to that store and reads what the others
+wrote from it. NOT BUILT: it stands on the hosts' shared store (x-files and its client, branch claude/hosts),
+which reaches this branch with that merge.
+
+WHAT THE HOST'S STORE GIVES (x-files, XFILES.md): for (account, app) at a host, BLOCKS (opaque bytes of at most
+1 MiB, named by content id, read only by the account) and ONE ROOT (the account's signed statement of its tree,
+with `sequence` = the last plus one and `previous` = the hash of the last, counter-signed by the host). The root
+is the only thing that changes, and it changes by compare-and-swap. The design uses exactly these two.
+
+### What is stored
+
+Everything a device needs to be the same as another, and nothing a device can make again:
+
+1. ENVELOPES: every message of every conversation, in both directions, as the ORIGINAL signed, sealed envelope
+   (what the mailbox or a channel carried; a device opens it with the account's roots as it opened it the first
+   time), with what the envelope does not say: which carrier it came by and, for mail, its id in the chain's
+   mailbox. Group logs and pictures are envelopes too. Attachments and pictures above 64 KiB are blocks of their
+   own, named from the envelope's record.
+2. STATE: the entries of the one map the devices already reconcile by (`chat-core::state`): accepted and
+   declined (blocked) requests, when each message was read (`seen/`), the ticks under one's own messages (`got/`,
+   `readby/`), reactions, the place of a line (`at/`), deleted-for-me, acknowledged safety changes, what became
+   of a call, and the setting file's twin is not here (settings are their own file, as built). Each entry with
+   its own rule (the earliest holds, the latest holds), so the order in which entries are read never matters.
+3. MAILBOX ITEMS TAKEN: for each mail id of the chain's mailbox, that its envelope is in the store (1 says so).
+
+NOT stored: drafts (a device's own until sent; decided: they stay device state and stop converging, unless the
+owner wants them carried), the outbox (`sending`, `waiting`, `failed` are a device's own), keys of any kind,
+the direct channels' hellos, typing, presence.
+
+### Layout: a log for each device, a snapshot, one manifest
+
+- A LOG FOR EACH DEVICE. A device appends records (an envelope, a state entry) to ITS OWN log and to no other.
+  A log is a list of SEGMENTS: a segment is one block of records in the order the device learned them; the last
+  one is OPEN (written again as it grows, under a new content id), and it is CLOSED at 256 KiB of records or
+  when it is a day old. Closed segments never change.
+- A SNAPSHOT, from time to time (when the logs since the last one pass 4 MiB, or 64 segments): the whole state
+  map and the list of conversations with their newest lines, and for every log how far the snapshot has read
+  it. Any device may write one. It is what a new device reads FIRST.
+- ONE MANIFEST, the tree the root names: `{ version, logs: [{ device, closed: [segment ids], open: id or none,
+  records: count }], snapshot: { id, read: [{ device, records }] } or none }` (pssz, one sealed block). The
+  device ids are the plugin's own (`wire`'s device id, random on a device's first start).
+- Every block is pssz, then padded, then sealed (below). Nothing is packed by hand.
+
+WHY LOGS FOR EACH DEVICE AND NOT ONE FILE: two devices then never write the same block. The only thing they
+both change is the manifest, and merging two manifests is a UNION: each log's list of closed segments only ever
+grows, an open segment is its device's alone, and of two snapshots the one that has read more holds. And because
+the records are the envelopes (the same envelope twice is one, by its id) and state entries (commutative,
+idempotent), reading the logs in any order gives the same store.
+
+### Two devices writing at once, without loss
+
+A device that has something to write: puts its blocks (new or regrown open segment), then asks the host to move
+the root from the one it read (`previous`, `sequence + 1`) to a manifest that is THE UNION of the one it read and
+its own change. If another device moved the root meanwhile the host refuses (the sequence is taken); the device
+reads the new manifest, unites again (its own log is untouched by anybody else) and asks again. Nothing of
+either is lost: no device ever writes into another's log, and a manifest that drops a segment the previous one
+had is not written by this code and is REFUSED BY A READER (a device remembers the highest sequence and every
+segment id it has seen for each log; a root that goes back, or a log that lost a closed segment, is not taken,
+and the screen says the host answered with an older copy).
+What a host could still do: hand a NEW device an old root that the account did sign (a new device has no
+memory to compare with). It then lacks the newest lines until another device writes again; it never has wrong
+ones. Stated, not solved.
+
+### Mail is deleted from the chain only after it is in the store
+
+Today a device takes mail from the chain's mailbox and acknowledges it (`chat.ack`), which lets the chain
+delete it; the other device never sees it. WITH A STORE: a device acknowledges a mail id ONLY AFTER the host
+has counter-signed a root (`RootAck`) whose manifest contains the segment that holds that envelope. Until then
+the mail stays on the chain and any device may read it again (taking it twice is harmless: one id). So the
+order is: read mail, append, put blocks, move the root, THEN `chat.ack`. A device with no host acknowledges as
+today.
+
+### How a terminal and a fresh browser load
+
+Open: the plugin has the store key and the own-device key from the vault (the account's roots; nothing to set
+up). It verifies the host (x-files' two-way check), reads the root (both signatures), the manifest, the
+snapshot: the list of conversations with their newest lines is on the screen after THREE requests. Then the
+segments written after the snapshot, newest first; older segments are read when a conversation is scrolled
+back into them. What is read is kept in the device's own tables as today (sealed with the store key): the
+device's tables are a copy of the store, and a device that is not new reads only what changed (the manifest
+says which logs grew). A device subscribes to nothing: it reads the root again when it is opened, when the
+page comes to the front, after it writes, and while open every 30 s (one small request answered "not changed").
+
+### The direct channel stays, as the fast path of the same thing
+
+Two devices that are open together keep their channel, and it carries THE SAME RECORDS (an envelope, a state
+entry) the moment they happen, so that a line read on one is read on the other within the second. Each device
+still appends what it learns, from any path, to its own log. The channel's own reconciliation (`sync` /
+`fetch`, the pull by ids) is no longer what makes devices equal where there is a store: it is REMOVED for an
+account that has a host, and the store is the one way a device catches up. (For an account with no host: see
+below; that is the one place it remains, and it is the open decision 1.)
+
+### A person with no host
+
+Nothing changes from today, and it is said plainly, once, where the person would look (Chat's Settings, and the
+terminal's gate): "Your conversations are kept on this device. To have them on all your devices, choose a host
+for your files." with the way to Files. Devices that are open together still make each other equal over the
+channel. A terminal shows what arrives from then on.
+
+### Sealing, and hiding lengths
+
+- KEY: the OWN-DEVICE KEY, `app_secret("chat/own/1")` of the vault (KEYS-DESIGN.md 4.1; defined, and until now
+  asked for by nothing): the same on every device of the passkey, another for another passkey, account or
+  network; no random root and no key table. From it, for each block, HKDF-SHA-256 with the block's place
+  (`log | device | index`, `snapshot | sequence`, `manifest | sequence`) as info; AES-256-GCM, random nonce, the
+  place as AAD, so that a host cannot pass one block off as another or an old open segment as the new one.
+- LENGTHS: every block is framed and padded exactly as a message is (`u32 count | bytes | zeros`, the ladder of
+  "Hide message length": a multiple of 256 up to 4 KiB, then 1/16 of the power of two), ALWAYS, whatever the
+  person's setting for the chain (the setting is about the chain's price; a host's room is the person's own
+  allowance). A CLOSED segment is filled to exactly 256 KiB. What the host learns: that the account uses Chat,
+  how many blocks, their bucket sizes, when each device writes, and the account's address; never who it talks
+  to, how many conversations, or a word.
+- The host cannot read, change or forge a block (AEAD), nor reorder a log (the index is in the key and AAD).
+
+### Room: asking before writing (Mail's pattern)
+
+As Mail does (its `client-plugin/src/files.rs`): the room is looked at BEFORE a write, nobody pays for a write
+that is refused, and no raw refusal is shown. A first grant is asked in steps of 8 MiB, at least 16 MiB (the
+question is Files' own). Where the grant is too small Chat says how much more it needs and sends the person to
+Files with one press; the typed failure is `files-full`, the same name as Mail's. Until there is room the
+device goes on as "a person with no host" does (and acknowledges mail as today, or the mailbox would fill): the
+notice says the other devices are not getting what this one writes.
+
+### What it costs
+
+- ON THE CHAIN: NOTHING NEW. No transaction is added; the one existing transaction that moves is `chat.ack`
+  (later, after the host's counter-signature). Fuel per message is as measured (e2e/sizes.mjs).
+- AT THE HOST (the person's allowance there): a text is its envelope, about 400 bytes (660 with its length
+  hidden), plus a few state entries of about 60 bytes: about 1 KiB a message with everything. 10,000 messages:
+  about 10 MiB in about 40 closed segments. Pictures as they are (sealed, in blocks). A snapshot for 200
+  conversations: under 256 KiB.
+- REQUESTS: a write is 2 requests (the open segment's block, the root), made at most once in 2 s while things
+  happen and at once before an acknowledgement; a quiet device makes one small read in 30 s. A new device:
+  3 requests to the first screen, then one per segment it reads.
+- THE VAULT: one signature per root (`app_sign`, no question to the person), one `app_secret` at open.
+
+### Open decisions (the owner's)
+
+1. No host: keep today's channel reconciliation for such accounts (two ways for devices to become equal, one
+   per kind of account), or remove it and say "choose a host to have your conversations on all your devices"
+   (one way; devices of an account without a host then share only what arrives while both are open).
+2. Drafts: a device's own (as designed here), or carried.
+3. More than one host in the person's list: write to the first only (designed), or to each.
+4. Deleting: delete-for-me and self-deleting messages are state at once, and the envelope leaves the store when
+   its segment is next rewritten (a closed segment is rewritten without it, the old block deleted at the host).
+   How soon that must be for a self-deleting message (at once, at a cost of one rewrite of up to 256 KiB; or at
+   the next snapshot).
+5. The first load of an account with years of history: the snapshot plus the newest segments (designed), or
+   everything.
+6. An account that changes its passkey roots: the own-device key changes with them; the store is then read with
+   the old key by a device that still has it and written again, or started empty. Not designed.
+
 ## Who is who
 
 Names and avatars come from Profiles; "who do I know" from Contacts. A first message from an account that is
