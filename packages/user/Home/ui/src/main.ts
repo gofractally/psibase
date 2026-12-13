@@ -960,6 +960,19 @@ const dropWelcomePage = (app: string) => {
     closed(desk, app);
 };
 
+/** The frame of an app whose page did not come up (`silent`) is taken away, so that showing the app makes it anew. */
+const tryAgain = (app: string) => {
+    if (!silent.has(app)) return;
+    const frame = frames.get(app);
+    if (frame) {
+        forget(frame);
+        frame.remove();
+        frames.delete(app);
+    }
+    greeted.delete(app);
+    silent.delete(app);
+};
+
 /** The itinerary is over (done, or left): nothing of it is kept, and no app stays at its welcome page. */
 const endWelcome = () => {
     if (!desk.welcome) return;
@@ -1880,6 +1893,10 @@ document.addEventListener("click", (event) => {
         // (The person went somewhere by themselves: a welcome they were in is over.)
         endWelcome();
         if (active) dropWelcomePage(active);
+        // A PRESS ON AN APP WHOSE PAGE DID NOT COME UP IS THE SECOND TRY: its frame is made again. (The note over it
+        // has no button for that, since one beside the same words read as "this will work now"; asking for the app
+        // again is the person's own doing, and what stopped it the first time may be gone.)
+        tryAgain(t.dataset.open);
         // (THE PERSON'S OWN PRESS on a row of the dock's: said as that where the app turns out not to be installed.)
         return show(t.dataset.open, t.dataset.path, true, undefined, "pressed");
     }

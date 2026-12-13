@@ -431,10 +431,8 @@ await step(p, `an address that names an account that is NOT one of the dock's ap
     const state = await dockState(page);
     check(state.active === undefined && !state.open.includes(A) && !(A in state.routes) && state.frames.length === 0, `the dock kept it: ${JSON.stringify(state)}`);
     check(!(await page.locator(`#tiles [data-open="${A}"], #panel-net [data-open="${A}"]`).count()), "the account is listed among the dock's apps");
-    // Nothing of it is in what the dock keeps for the next visit. (The dock's page is loaded twice: where the tab
-    // was when it was last put away is kept for the installed app's next start, pwa.ts `home.pwa.last`, and is
-    // replaced when the tab is put away again, at the dock's own page.)
-    await reloadHome(p, A);
+    // Nothing of it is in what the dock keeps for the next visit: not in the desk, and not as the place the
+    // installed app starts at the next time (pwa.ts `home.pwa.last`, written as the tab leaves the address).
     await reloadHome(p, A);
     await page.waitForSelector('#tiles [data-open="tokens"]', { timeout: T });
     const kept = await page.evaluate(() => JSON.stringify(Object.entries(localStorage)));
@@ -790,7 +788,7 @@ await step(p, "ON AN APP'S OWN HOST (not in the dock): the same request is refus
     }
 });
 
-await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing)", async () => {
+await step(p, "a browser that does not say where a request comes from: the app's host refuses the dock, and the dock says so in plain words with a link that opens the app in its own tab (no button that leads back to the same thing); once what refused it is gone, pressing the app again brings it up", async () => {
     // WHAT THE NODE DOES with a frame's document asked for by a page of this network that does not say which page:
     // asked here directly, with the browser's own labels for such a request and no Referer; and with the dock's
     // Referer, for comparison.
@@ -827,11 +825,19 @@ await step(p, "a browser that does not say where a request comes from: the app's
     const refused = await frameOf(page, "ipfs")?.evaluate(() => document.body?.innerText ?? "").catch(() => "");
     await context.unroute(`${files}/**`);
     await shot("7-no-referer");
-    // (The refusal was this walk's own doing. The dock offers no second try for a frame that did not come up, since
-    // one that led back to the same thing never helped; the person loads the dock again, and so does the walk, so
-    // that Files is opened below as it is.)
-    await reloadHome(p, A);
-    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame holds the node's refusal: ${String(refused).slice(0, 90)}`;
+    // A PRESS ON THE APP AGAIN IS THE SECOND TRY. What refused it is gone (it was this walk's own doing): the dock
+    // makes the frame anew, Files comes up in it, and the note is gone. The dock's page was not loaded again.
+    const loadsBefore = tops().length;
+    await pressApp(page, "ipfs");
+    let again = "";
+    for (const end = Date.now() + T; !/Your files/.test(again); ) {
+        if (Date.now() > end) throw new Error(`pressed again, Files did not come up: the dock says "${(await note.innerText().catch(() => "")).replace(/\s+/g, " ")}"; its frame holds "${again.slice(0, 120)}"`);
+        await page.waitForTimeout(200);
+        again = (await frameOf(page, "ipfs")?.evaluate(() => document.body?.innerText ?? "").catch(() => "")) ?? "";
+    }
+    check(!(await note.isVisible()) && !(await page.evaluate(() => window.__home.silent.includes("ipfs"))), "Files is up and the dock's note is still over it");
+    check(tops().slice(loadsBefore).every((url) => new URL(url).host === `home.${root}`), "the tab left the dock for the second try");
+    return `the node: 403 with no Referer, ${said.status()} with the dock's; the dock: "${words}"; the frame held the node's refusal: ${String(refused).slice(0, 90)}; pressed again, Files came up`;
 });
 
 // EVERY APP OF THE DOCK'S LIST, one by one, as a person opens it: after its one round its page is in its frame,
@@ -846,9 +852,11 @@ const LISTED = [
     { app: "vserver", name: "Resources", shows: /fuel|disk|Resources/i },
     // Favor still uses the older supervisor in a frame of its own: where frames' storage is kept apart it comes up but
     // not signed in (it has no client plugin to be moved to yet). Said, not failed, in that mode only.
-    // FAVOR ASKS PROFILE, the first time it is opened as an account, whether it may show people's names and pictures:
-    // Profile's own question, which the dock puts on top naming both. (The account has somebody to show: its inviter.)
-    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true, asks: { owner: "profiles", says: '@profiles ("Profile")', why: "@favor asked for this" } },
+    // FAVOR WOULD SHOW PEOPLE'S NAMES AND PICTURES, which are Profile's to give and need the person's yes. OPENING
+    // FAVOR ASKS NOTHING: the people are there by account name, with a line that offers the names. The person's
+    // press on that line is what brings Profile's own question up, which the dock puts on top naming both. (The
+    // account has somebody to show: its inviter.)
+    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true, asks: { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@profiles ("Profile")', why: "@favor asked for this" } },
 ];
 for (const each of LISTED)
     await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen`, async () => {
@@ -872,14 +880,18 @@ for (const each of LISTED)
         const named = await page.locator("#here b").innerText();
         check(named === each.name, `the bar names it "${named}"`);
         check(!(await page.locator("#note:not([hidden])").isVisible()), "the dock's note is still over it");
-        // WHAT COMES UP ON TOP OF IT, UNASKED: nothing, for an app that is merely opened; but for the one that asks
-        // another app's plugin for something the person must answer, that app's own question, named as its own. It is
-        // left with the bar's "Not now", and is gone. (Looked at for longer than the question took to come.)
+        // WHAT COMES UP ON TOP OF IT, UNASKED: NOTHING, for every app: a question appears when the person does
+        // something that needs it, not when a page opens. (Looked at for longer than a question took to come.)
         const question = page.locator("#ask:not([hidden])");
-        await question.waitFor({ timeout: each.asks ? T : 3000 }).catch(() => undefined);
-        const over = (await question.isVisible()) ? (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ") : "";
-        if (!each.asks) check(!over, `a question came up over it, unasked: ${over}`);
-        else {
+        await question.waitFor({ timeout: 4000 }).catch(() => undefined);
+        const unasked = (await question.isVisible()) ? (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ") : "";
+        check(!unasked, `a question came up over it, unasked: ${unasked}`);
+        // THE PRESS THAT NEEDS ANOTHER APP'S ANSWER: that app's own question comes up, named as its own. It is left
+        // with the bar's "Not now", and is gone.
+        if (each.asks) {
+            await f.locator(each.asks.press).click({ timeout: T });
+            await question.waitFor({ timeout: T });
+            const over = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
             check(over.includes(each.asks.says) && over.includes(each.asks.why), `the question over it: "${over}"`);
             const owner = page.frames().find((x) => x.parentFrame() === page.mainFrame() && new URL(x.url() || "about:blank").host === `${each.asks.owner}.${root}` && new URL(x.url()).pathname === "/approve.html");
             check(owner, `the page on top is not ${each.asks.owner}'s own approval page`);

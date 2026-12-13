@@ -15,7 +15,7 @@ import { type ReactNode, useCallback, useEffect, useMemo, useState, useSyncExter
 
 import { EndForm, ExtendForm, RecordForm, RequestForm, ReturnForm, Share } from "./forms";
 import { readRequestLink } from "./links";
-import { Model, type Snapshot } from "./model";
+import { Model, type Remembered, type Snapshot } from "./model";
 import { MARK_WORDS, type PersonRow, historyWith, peopleOf } from "./people";
 import type { Entry, FavorPlugin, Request, Tie } from "./plugin";
 import { Face, Figures, ICONS, Sheet, Switch, Who } from "./ui";
@@ -57,6 +57,16 @@ type Screen = { model: Model; snapshot: Snapshot; open: (what: Open) => void; go
 /** The one quiet line about names and pictures, where Profiles said no. Never a wall, never a second question by itself. */
 const ProfilesLine = ({ model, snapshot, dock }: Pick<Screen, "model" | "snapshot" | "dock">) => {
     const said = snapshot.profiles;
+    // NOT ASKED YET ON THIS DEVICE: offered. The press is what asks Profiles, which may then ask the person.
+    if (said.state === "offer")
+        return (
+            <p className="quiet line" data-testid="profiles-line">
+                People are shown by their account names.{" "}
+                <button type="button" className="btn plain" onClick={() => model.showProfiles()} data-testid="profiles-show">
+                    Show names and pictures
+                </button>
+            </p>
+        );
     if (said.state !== "refused") return null;
     return (
         <p className="quiet line" data-testid="profiles-line">
@@ -483,8 +493,27 @@ export type AppProps = {
     model?: Model;
 };
 
+/** `Remembered`, kept in this browser for Favor's own origin: one small entry for each account. */
+const onThisDevice: Remembered = {
+    get: (user) => {
+        try {
+            return localStorage.getItem(`favor.profiles.${user}`) === "1";
+        } catch {
+            return false;
+        }
+    },
+    set: (user, answered) => {
+        try {
+            if (answered) localStorage.setItem(`favor.profiles.${user}`, "1");
+            else localStorage.removeItem(`favor.profiles.${user}`);
+        } catch {
+            // (No storage here: asked for by a press each time.)
+        }
+    },
+};
+
 export const App = ({ plugin, dock, ownTab, signIn, model: given }: AppProps) => {
-    const model = useMemo(() => given ?? new Model(plugin), [given, plugin]);
+    const model = useMemo(() => given ?? new Model(plugin, onThisDevice), [given, plugin]);
     const snapshot = useSyncExternalStore(model.subscribe, model.get, model.get);
     const [route, setRoute] = useState<Route>(() => routeOf(typeof window === "undefined" ? "/" : window.location.pathname));
     const [sheet, setSheet] = useState<Open | null>(null);

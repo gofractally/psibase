@@ -1274,11 +1274,12 @@ it, each with what it needs.
   (Safari, and Firefox), the dock is not entered by itself: the person presses
   Sign in, once. (A press is never taken for the dock's own quiet try:
   Supervisor `sign-in/quiet.ts`.)
-- `ui/e2e/home.mjs` still presses the old column (`#dock [data-open=…]`,
-  the account sheet): its selectors have to be moved to the bar's panels
-  (`#net`, `#panel-net [data-open=…]`, `#me`, `#panel-me`) before it runs
-  again. The walk of the bar itself is `demo/e2e/shell-walk.mjs` in the
-  Forum demo.
+- `ui/e2e/home.mjs` walks the one bar and a new account's welcome
+  (2026-12-13), in Chromium with frames' storage shared. It has not been
+  run since with frames' storage kept apart (the suites' Safari switch).
+  It puts the apps it opens on the store's pre-added list while it runs
+  and sets the list back when it ends. The walk of the bar itself is
+  `demo/e2e/shell-walk.mjs` in the Forum demo.
 - The safe areas (`env(safe-area-inset-*)`) are measured in Chromium with
   a notch and a home indicator emulated, at 375, 393, 430 and 440 wide
   (`demo/e2e/pwa-walk.mjs` step 7), and have not been seen on a device.
@@ -1287,8 +1288,7 @@ it, each with what it needs.
   Chromium, which is told it is the installed app. `demo/README.md`, "By
   hand", is the list for a person.
 - Safari, iOS and Firefox have not been run. `ui/e2e/home.mjs` runs in
-  Chromium, and in Chromium with frames' storage kept apart per top-level
-  page (the suites' Safari switch).
+  Chromium.
 - Bridge and Symbols appear in the list only where their packages are
   installed and their pages allow the dock to frame them.
 

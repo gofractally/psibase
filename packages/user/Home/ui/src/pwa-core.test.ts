@@ -197,9 +197,17 @@ describe("where the installed app starts", () => {
         for (const last of [null, "", "/", "//evil.example/", "https://evil.example/", "/@Forum/", "/sign-in.html", "/@forum", `/@forum/${"x".repeat(3000)}`]) expect(resumeAt({ ...launch, last }), String(last)).toBeUndefined();
     });
     it("the dock's own page is not kept: the app then starts there", () => {
-        expect(lastOf("/")).toBeNull();
-        expect(lastOf("/?welcome=alice")).toBeNull();
-        expect(lastOf("/@vserver/#get")).toBe("/@vserver/#get");
+        expect(lastOf("/", undefined)).toBeNull();
+        expect(lastOf("/?welcome=alice", undefined)).toBeNull();
+        expect(lastOf("/@vserver/#get", "vserver")).toBe("/@vserver/#get");
+    });
+    it("an address of an account that is not an app in front is not kept (the dock framed nothing for it)", () => {
+        // (`/@alice/some/page`: the person's own account's site. The dock shows a line and a link; no app is in front.)
+        expect(lastOf("/@alice/some/page?x=1", undefined)).toBeNull();
+        // (Nor an address that is not the app in front's own, whatever it names.)
+        expect(lastOf("/@alice/some/page?x=1", "tokens")).toBeNull();
+        expect(lastOf("/@tokens-evil/x", "tokens")).toBeNull();
+        expect(lastOf("/@tokens/send", "tokens")).toBe("/@tokens/send");
     });
 });
 
