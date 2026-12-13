@@ -1022,7 +1022,10 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     // alone deletes nothing (the old door is gone), another account's signature is refused, and so is an order
     // signed at a root that has moved since (the account looks again; the host never works out what to drop).
     let raw = |bytes: &[u8]| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(bytes));
+    // (Each order here is signed a millisecond after the one before: a host takes only a later one.)
+    let signed_at = std::cell::Cell::new(now_ms(&chain));
     let drop_order = |cids: Vec<Vec<u8>>, sequence: u64, signer: AccountNumber| {
+        signed_at.set(signed_at.get() + 1);
         let drop = wire::Drop {
             account: "alice".into(),
             app: APP.into(),
@@ -1030,7 +1033,7 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
             domain: DOMAIN.into(),
             sequence,
             cids,
-            time_ms: now_ms(&chain),
+            time_ms: signed_at.get(),
         };
         let signature = vault.sign(signer, APP, wire::context::DROP, &wire::drop_digest(&drop));
         psio::to_pssz(&wire::SignedDrop { drop, signature })
@@ -1100,6 +1103,64 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
         .status,
         200,
         "nothing was deleted by any of those"
+    );
+    let first = drop_order(vec![raw(&one)], 0, ALICE);
+    assert_eq!(
+        dropped(ask(&chain, AT, "POST", "/drop", first.clone(), &alice)),
+        1
+    );
+    // AN OLD DROP PLAYED AGAIN DELETES NOTHING STORED SINCE: the same content is stored again (the root has not
+    // moved), the first order is sent again, and the block is still there. (It is the account's own signature,
+    // at the host's root: what refuses it is that it was taken already. Nor is an order older than the last
+    // one taken, nor one signed long ago.)
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&one)),
+            one.clone(),
+            &alice
+        )
+        .status,
+        201
+    );
+    let replayed = ask(&chain, AT, "POST", "/drop", first, &alice);
+    assert_eq!(
+        (replayed.status, says(&replayed).contains("signed later")),
+        (409, true),
+        "{}",
+        says(&replayed)
+    );
+    assert_eq!(
+        ask(
+            &chain,
+            AT,
+            "GET",
+            &format!("/block/{}", cid(&one)),
+            vec![],
+            &alice
+        )
+        .status,
+        200,
+        "a replayed drop deleted a block stored since"
+    );
+    let long_ago = {
+        let drop = wire::Drop {
+            account: "alice".into(),
+            app: APP.into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            sequence: 0,
+            cids: vec![raw(&one)],
+            time_ms: now_ms(&chain) - wire::CLOCK_SKEW_MS - 60_000,
+        };
+        let signature = vault.sign(ALICE, APP, wire::context::DROP, &wire::drop_digest(&drop));
+        psio::to_pssz(&wire::SignedDrop { drop, signature })
+    };
+    assert_eq!(
+        ask(&chain, AT, "POST", "/drop", long_ago, &alice).status,
+        403
     );
     assert_eq!(
         dropped(ask(
@@ -1330,7 +1391,7 @@ fn blocks_and_roots(mut chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert_eq!(stats.root.as_ref().map(|a| a.root.sequence), Some(2));
     assert!(
         stats.bytes_in >= (one.len() * 2 + 70_000) as u64
-            && stats.bytes_out == 2 * one.len() as u64 + 10_000
+            && stats.bytes_out == 3 * one.len() as u64 + 10_000
             && stats.requests > 5,
         "{stats:?}"
     );

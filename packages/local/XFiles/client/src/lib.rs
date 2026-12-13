@@ -722,7 +722,7 @@ pub async fn sign_drop(domain: String, sequence: u64, cids: Vec<Vec<u8>>) -> Res
         domain,
         sequence,
         cids,
-        time_ms: rt::now_ms(),
+        time_ms: later_than_the_last(rt::now_ms()),
     };
     let signature = sign_order(&user, wire::context::DROP, wire::drop_digest(&drop)).await?;
     Ok(psio::to_pssz(&wire::SignedDrop { drop, signature }))

@@ -173,7 +173,7 @@ Everything below is about the session's own (account, app) and nothing else.
 |---|---|
 | `POST /block/<cid>` | the block's bytes → 201 stored, 200 stored already, 400 the bytes are not the id's, 413 over 1 MiB, 507 over the account's quota. |
 | `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
-| `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app; 409 where `sequence` is not the root the host holds now. There is no deleting on a session alone. A file goes when no account keeps it. |
+| `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app, or `time_ms` is more than five minutes from the host's clock; 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last drop taken for the account in the app. There is no deleting on a session alone. A file goes when no account keeps it. |
 | `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read }], more }`, 1,000 at a time. |
 | `POST /permission` | `SignedPermit { order: { account, app, host, domain, sequence, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last order taken for the account in the app: an order is taken once, and never after a later one. |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
@@ -221,10 +221,19 @@ could send the first again. So the order names the root it was signed at
 host keeps the `time_ms` of the last order it took for the account in the
 app (`PermitSeen`, one row of 24 bytes) and takes only a later one. The
 plugin signs each order later than the one before it, whatever the clock
-says. *Not closed by this: a signed DROP sent again while the root has
-not moved deletes again a block of the same content stored since and not
-yet named by a root; nothing a root names can go that way, and the next
-root ends it.*
+says.
+
+**Nor does an old drop.** A signed drop sent again while the root has not
+moved would delete a block of the same content stored since. The host
+keeps the `time_ms` of the last drop it took for the account in the app
+(`DropSeen`) and takes only a later one (409), and takes none signed more
+than five minutes from its own clock (403).
+
+*What this costs.* Two devices of one account whose clocks differ: an
+order signed on the slower one within that difference after the faster
+one's order is refused (409) and is signed again. Clocks kept by the
+network differ by well under a second, so it is rare; a counter the host
+hands out would end it and is not built.
 
 *That the reader pays at levels 2 and 3 is our reading of the rule ("there
 is a user, so the user is billed"). It is decided in one line,

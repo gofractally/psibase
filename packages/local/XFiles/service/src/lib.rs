@@ -442,6 +442,32 @@ pub mod tables {
             (self.account, self.app)
         }
     }
+
+    /// WHEN THE LAST DROP TAKEN for an account in an app was signed
+    /// (`Drop.time_ms`): only a later one is taken, so an old order played
+    /// again deletes nothing stored since.
+    #[table(name = "DropSeenTable", index = 15, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct DropSeen {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        pub time_ms: u64,
+    }
+    impl DropSeen {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.app)
+        }
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
@@ -2491,6 +2517,9 @@ pub mod service {
         ) {
             return text(403, why);
         }
+        if d.time_ms.abs_diff(now) > wire::CLOCK_SKEW_MS {
+            return text(403, "this order was signed too long ago");
+        }
         if d.cids.len() > wire::LIST_PAGE {
             return text(413, "at most 1,000 at a time");
         }
@@ -2502,17 +2531,24 @@ pub mod service {
             digests.push(digest);
         }
         let mut stale = false;
+        let mut old = false;
         let mut dropped = 0u32;
         let mut unpinned: Vec<[u8; 32]> = Vec::new();
         subjective_tx! {
             stale = false;
+            old = false;
             dropped = 0;
             unpinned = Vec::new();
             // The root the order was signed at is still the root: otherwise the account looks again.
             let at = RootTable::new().get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok()).map_or(0, |ack| ack.root.sequence);
+            let seen = DropSeenTable::new();
             if at != d.sequence {
                 stale = true;
+            } else if seen.get_index_pk().get(&(who.account, who.app)).is_some_and(|last| d.time_ms <= last.time_ms) {
+                // An order is taken once, in the order it was signed: one played again deletes nothing stored since.
+                old = true;
             } else {
+                seen.put(&DropSeen { account: who.account, app: who.app, time_ms: d.time_ms }).unwrap();
                 let pins = PinTable::new();
                 let blocks = BlockTable::new();
                 let mut row = touch(who, now);
@@ -2540,6 +2576,9 @@ pub mod service {
         }
         if stale {
             return text(409, "the root moved since this was signed: read it again");
+        }
+        if old {
+            return text(409, "a drop signed later was already taken: sign again");
         }
         retire(&unpinned, now);
         packed(&wire::Dropped { blocks: dropped })
