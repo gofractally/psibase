@@ -2249,6 +2249,145 @@ TEST_CASE("x-admin vault: a second passkey waits until a passkey that unlocks th
    CHECK(standing() == std::pair{std::string{}, std::string{"sealed"}});
 }
 
+// POST /vault/claim-account (gofractally/psibase#2529): the producer's
+// account, which the boot left with no key of its own, takes the keys its
+// person made in the chain's Vault. x-admin hands the node's vault the
+// name and the two PUBLIC keys under a touch of the acting admin's
+// passkey, and answers the signed transaction the vault made.
+TEST_CASE("x-admin vault: a claim of an account is the vault's to sign, for a passkey that unlocks it, from the admin's own page")
+{
+   Fixture f;
+   f.start(password);
+   REQUIRE(f.enroll().status == HttpStatus::ok);
+   const Passkey alice  = f.passkey;
+   const auto    uAlice = secretOf(0x51);
+   Passkey       bob;
+   bob.id            = "credential-two";
+   const auto uBob   = secretOf(0x52);
+   auto [made, aliceSession] = f.vaultSignIn(uAlice);
+   REQUIRE(made == "made");
+   f.enrolled(bob);
+   auto [waiting, bobSession] = f.vaultSignIn(uBob);
+   REQUIRE(waiting == "waiting");
+   f.enrolled(alice);
+
+   const auto ownerKey  = hex(std::span<const unsigned char>{alice.pub.data});
+   const auto activeKey = hex(std::span<const unsigned char>{bob.pub.data});
+   auto       keys      = [&](std::string_view owner, std::string_view active) {
+      return std::format(R"("owner":{{"key":"{}","seq":"0"}},"active":{{"key":"{}","seq":"0"}})",
+                         owner, active);
+   };
+   auto body = [&](const std::string& touch) {
+      return std::format(R"({{"account":"prod",{},"touch":{}}})", keys(ownerKey, activeKey), touch);
+   };
+   auto refusal = [](const HttpReply& reply, HttpStatus status) {
+      INFO(text(reply));
+      CHECK(reply.status == status);
+      return as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body}).error;
+   };
+   // A touch that the vault was never handed is still good: approving
+   // Bob with it works (and he is taken out again, and asks again).
+   auto stillGood = [&](const std::string& touch) {
+      REQUIRE(f.change("approve", aliceSession, bob.id, touch).status == HttpStatus::ok);
+      REQUIRE(f.change("remove-admin", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      REQUIRE(f.change("approve", aliceSession, bob.id, f.touch(aliceSession, uAlice)).status ==
+              HttpStatus::ok);
+      f.enrolled(bob);
+      REQUIRE(f.vaultSignIn(uBob).first == "waiting");
+      f.enrolled(alice);
+   };
+
+   CHECK(f.send("GET", "/vault/claim-account", "", {remote, cookie(aliceSession)}).status ==
+         HttpStatus::methodNotAllowed);
+
+   // A passkey that is waiting claims nothing: x-admin's own wall
+   // (the fault: the route asking the vault for any admin passkey's session)
+   CHECK(refusal(f.post("/vault/claim-account", body(f.touch(bobSession, uBob)),
+                        {remote, cookie(bobSession)}),
+                 HttpStatus::forbidden)
+             .starts_with("This session's passkey does not unlock the node's vault"));
+
+   // From a page that is not the admin host's: refused, and the vault was
+   // not asked (the fault: the origin rule missing for this path, or
+   // checked after the vault has the request)
+   {
+      auto touch = f.touch(aliceSession, uAlice);
+      for (std::string origin : {"https://evil.psibase.io", "https://vault.psibase.io", "null", ""})
+      {
+         INFO(origin);
+         std::vector<HttpHeader> headers{remote, cookie(aliceSession)};
+         if (!origin.empty())
+            headers.push_back({"Origin", origin});
+         auto status = f.send("POST", "/vault/claim-account", body(touch), headers).status;
+         CHECK((status == HttpStatus::unauthorized || status == HttpStatus::forbidden));
+      }
+      stillGood(touch);
+   }
+
+   // A body that says who is acting, or that is not exactly a name, two
+   // public keys and a touch: refused before the vault is asked (the
+   // fault: the acting credential read from the body; a member passed on
+   // unchecked)
+   {
+      auto touch = f.touch(aliceSession, uAlice);
+      auto good  = keys(ownerKey, activeKey);
+      for (std::string sent :
+           {std::format(R"({{"account":"prod",{},"touch":{},"credential":"{}"}})", good, touch,
+                        hex(alice.id)),
+            std::format(R"({{"account":"prod",{},"touch":{},"acting":"{}"}})", good, touch,
+                        hex(alice.id)),
+            std::format(R"({{"account":"prod",{},"touch":{{"nonce":"x","box":"y","credential":"{}"}}}})",
+                        good, hex(alice.id)),
+            std::format(R"({{"account":"prod",{}}})", good),
+            std::format(R"({{{},"touch":{}}})", good, touch),
+            std::format(R"({{"account":"Not A Name",{},"touch":{}}})", good, touch),
+            std::format(R"({{"account":"",{},"touch":{}}})", good, touch),
+            std::format(R"({{"account":"prod","owner":{{"key":"{}","seq":"0"}},"touch":{}}})",
+                        ownerKey, touch),
+            std::format(R"({{"account":"prod",{},"touch":{}}})", keys("NOTHEX", activeKey), touch),
+            std::format(R"({{"account":"prod",{},"touch":{}}})", keys(ownerKey, ""), touch),
+            std::format(
+                R"({{"account":"prod","owner":{{"key":"{0}","seq":"0","secret":"00"}},"active":{{"key":"{0}","seq":"0"}},"touch":{1}}})",
+                ownerKey, touch),
+            std::format(
+                R"({{"account":"prod","owner":{{"key":"{0}","seq":"-1"}},"active":{{"key":"{0}","seq":"0"}},"touch":{1}}})",
+                ownerKey, touch),
+            std::format(
+                R"({{"account":"prod","owner":{{"key":"{0}","seq":"99999999999999999999"}},"active":{{"key":"{0}","seq":"0"}},"touch":{1}}})",
+                ownerKey, touch),
+            std::string("{}"), std::string("[]"), std::string(5000, ' ')})
+      {
+         INFO(sent);
+         CHECK(f.post("/vault/claim-account", sent, {remote, cookie(aliceSession)}).status ==
+               HttpStatus::badRequest);
+      }
+      stillGood(touch);
+   }
+
+   // Who is acting is the session's passkey: Alice's session with a touch
+   // of Bob's passkey is Alice's passkey failing to prove itself, in the
+   // vault's own words (the fault: no touch handed over, or another's)
+   CHECK(refusal(f.post("/vault/claim-account", body(f.touch(aliceSession, uBob)),
+                        {remote, cookie(aliceSession)}),
+                 HttpStatus::forbidden) == theOneSentence);
+
+   // The real thing reaches the vault.
+   //
+   // WAITING ON THE NODE BRANCH: the vault's method `claim-account` is not
+   // in this tree, so the vault answers that it knows no such method, and
+   // that answer is what is held here: the request got to the vault with
+   // the method's name, and x-admin passed the vault's words on. When the
+   // method is in, this becomes: 200, application/octet-stream, the signed
+   // transaction (and then pushed on a chain, in the walk).
+   {
+      auto reply = f.post("/vault/claim-account", body(f.touch(aliceSession, uAlice)),
+                          {remote, cookie(aliceSession)});
+      auto said  = refusal(reply, HttpStatus::forbidden);
+      CHECK(said.find("claim-account") != std::string::npos);
+   }
+}
+
 TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's state and nothing more")
 {
    DefaultTestChain chain;
@@ -2281,10 +2420,18 @@ TEST_CASE("x-admin vault: a chain account appointed as admin reads the vault's s
       auto body = std::format(R"({{"credential":"{}","touch":{}}})", hex(f.passkey.id),
                               f.touch(session, secret));
       for (std::string path :
-           {"/vault/lock", "/vault/challenge", "/vault/approve", "/vault/remove-admin"})
+           {"/vault/lock", "/vault/challenge", "/vault/approve", "/vault/remove-admin",
+            "/vault/claim-account"})
       {
          INFO(path);
-         auto reply = f.send("POST", path, body, {remote, by, {"Origin", ownOrigin}});
+         // (For a claim: a body that would be good in a passkey's session.)
+         auto sent = path == std::string{"/vault/claim-account"}
+                         ? std::format(
+                               R"({{"account":"alice","owner":{{"key":"{0}","seq":"0"}},"active":{{"key":"{0}","seq":"0"}},"touch":{1}}})",
+                               hex(std::span<const unsigned char>{f.passkey.pub.data}),
+                               f.touch(session, secret))
+                         : body;
+         auto reply = f.send("POST", path, sent, {remote, by, {"Origin", ownOrigin}});
          INFO(text(reply));
          CHECK(reply.status == HttpStatus::forbidden);
          CHECK(as<Refusal>(HttpReply{.status = HttpStatus::ok, .body = reply.body})
