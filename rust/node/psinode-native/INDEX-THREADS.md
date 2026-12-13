@@ -341,11 +341,11 @@ gas) and a gas a byte
 - A reader names the database by number: `16 + thread`.
 - The node lets a privileged service open it read only (`kvOpen`). That is
   all the node does.
-- **An ordinary service cannot open 17 to 19 today.** The real `db`
-  service refuses them. The coordinator is asking psibase-ea to add them
-  to `Db::open`, read only, with the read rule of `service` (the first 7
-  bytes of the caller's account).
-- **Until then the test uses a stand-in.** `opener()` in
+- **An ordinary service opens 17 to 19 through the `db` service**, read
+  only, with the read rule of `service` (the first 7 bytes of the
+  caller's account): `Db::open` in `packages/system/Db/src/Db.cpp` and
+  its Rust twin.
+- **The node's own test uses a stand-in.** `opener()` in
   `tests/index_threads.rs` is a privileged service named `db` that opens
   `events3` under that rule. It is not the real `db`. The test
   `a_service_without_a_flag_reads_its_index_from_outside` reads through

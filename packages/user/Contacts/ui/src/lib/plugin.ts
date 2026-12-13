@@ -83,6 +83,7 @@ export type Methods = {
     import_list: { args: { text: string; replace: boolean }; result: Imported };
     status: { args: Record<string, never>; result: Status };
     show_profiles: { args: { on: boolean }; result: boolean };
+    made_by_invite: { args: { id: number }; result: boolean };
     permissions: { args: { page: Page }; result: Connection<Granted> };
     revoke: { args: { app: string }; result: null };
     /** One request of another app that waits for the user, by its id; null: none waits under it. */

@@ -555,10 +555,12 @@ fn a_gift_invite_creates_a_funded_account_and_records_the_favor(chain: Chain) ->
         (0, 0, true, true, 1)
     );
 
+    // What became of it, for anybody: that it was used, and not by whom
+    // (`which_account_an_invite_made_is_told_to_its_inviter_alone`).
     let preview = w.preview(1);
     assert_eq!(
         (preview["state"].as_str(), preview["account"].as_str()),
-        (Some("used"), Some("newcomer"))
+        (Some("used"), Some(""))
     );
 
     // A SECOND USE is refused: the invite made its one account.
@@ -925,20 +927,58 @@ fn pql(chain: &Chain, query: &str) -> serde_json::Value {
 /// One query of the invite service's pql door as `token`'s account (nobody,
 /// for an empty token): the whole reply, refusals and all.
 fn pql_as(chain: &Chain, query: &str, token: &str) -> serde_json::Value {
+    pql_through(chain, query, token, None)
+}
+/// A request with `token`'s session to the invite service's own host, or,
+/// where `through` names an app, to that app's host for the node to pass on
+/// (`/proxy/invite/...`).
+fn ask_through(
+    chain: &Chain,
+    method: &str,
+    target: &str,
+    body: Vec<u8>,
+    token: &str,
+    through: Option<AccountNumber>,
+) -> HttpReply {
+    let mut headers = Vec::new();
+    if !token.is_empty() {
+        headers.push(HttpHeader::new("Authorization", &format!("Bearer {token}")));
+    }
+    chain
+        .http(&HttpRequest {
+            host: format!("{}.psibase.io", through.unwrap_or(INVITE)),
+            method: method.into(),
+            target: match through {
+                Some(_) => format!("/proxy/{INVITE}{target}"),
+                None => target.to_string(),
+            }
+            .into(),
+            contentType: if body.is_empty() {
+                "".into()
+            } else {
+                "application/octet-stream".into()
+            },
+            body: body.into(),
+            headers,
+        })
+        .unwrap()
+}
+/// As [`pql_as`]; through another app's host where `through` names one.
+fn pql_through(
+    chain: &Chain,
+    query: &str,
+    token: &str,
+    through: Option<AccountNumber>,
+) -> serde_json::Value {
     let door = |post: psio::graphql::Post| -> Result<Vec<u8>, String> {
         let reply = match post {
-            psio::graphql::Post::Schema => chain.get(INVITE, "/pql-schema"),
-            psio::graphql::Post::Query(body) => chain.post_auth(
-                INVITE,
-                "/pql",
-                HttpBody {
-                    contentType: "application/octet-stream".into(),
-                    body: body.to_vec().into(),
-                },
-                token,
-            ),
-        }
-        .map_err(|error| error.to_string())?;
+            psio::graphql::Post::Schema => chain
+                .get(INVITE, "/pql-schema")
+                .map_err(|error| error.to_string())?,
+            psio::graphql::Post::Query(body) => {
+                ask_through(chain, "POST", "/pql", body.to_vec(), token, through)
+            }
+        };
         if reply.status != 200 {
             return Err(format!(
                 "status {}: {}",
@@ -1060,6 +1100,337 @@ fn the_inviter_is_the_recovery_partner_and_alone_reads_that_its_invite_was_used(
         own.get("errors").is_none() && edges(&own).is_empty(),
         "{own}"
     );
+    Ok(())
+}
+
+/// WHICH ACCOUNT AN INVITE MADE IS TOLD TO ITS INVITER ALONE
+/// (gofractally/psibase#2532).
+///
+/// That an invite was used is anybody's to know, and what it carried. The
+/// account it made is told to the inviter's own session with the invite
+/// service and to nobody else: not to a request with no session, not to
+/// another account's session, and not to a request another app's page makes
+/// through the node (`/proxy/invite/...`), whoever is signed in there. So
+/// say the invite's record (`giftInvite`), the inviter's list
+/// (`giftInvites`, which is the inviter's alone as a whole), the invite's
+/// page, and the service's own actions `getGift` and `getGifts`. The gift
+/// that waits is asked for BY NAME (`claim(id, account)`): who names the
+/// account is told nothing it did not say. Whether an invite made a named
+/// account (`made`) is answered to that account and to the inviter: the
+/// cases after this one.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn which_account_an_invite_made_is_told_to_its_inviter_alone(chain: Chain) -> Result<(), Error> {
+    let w = World::new(chain);
+    let newcomer = account!("newcomer");
+    let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+    w.gift_invite(7, &invite_key);
+    let created = w.push(
+        vec![w.new_account_action(newcomer, &owner, &active)],
+        &[&invite_key],
+    );
+    assert!(created.error.is_none(), "{:?}", created.error_text());
+
+    let inviter_token = w.chain.login(INVITER, INVITE)?;
+    let other_token = w.chain.login(PRODUCER_ACCOUNT, INVITE)?;
+    let via = Some(account!("tokens"));
+    // Who asks: (who, the session, through which app's host).
+    let strangers = [
+        ("nobody", "", None),
+        ("another account", other_token.as_str(), None),
+        ("nobody, through another app", "", via),
+        (
+            "the inviter, through another app",
+            inviter_token.as_str(),
+            via,
+        ),
+    ];
+
+    // THE RECORD: what became of it for everybody, the account for the inviter.
+    let record = "{ giftInvite(id: 7) { state inviter gift account } }";
+    for (who, token, through) in strangers {
+        let reply = pql_through(&w.chain, record, token, through);
+        assert!(reply.get("errors").is_none(), "{who}: {reply}");
+        let gift = &reply["data"]["giftInvite"];
+        assert_eq!(
+            (
+                gift["state"].as_str(),
+                gift["inviter"].as_str(),
+                gift["gift"].as_str(),
+                gift["account"].as_str()
+            ),
+            (Some("used"), Some("dantheman"), Some("100.0000"), Some("")),
+            "{who}: {reply}"
+        );
+        assert!(!reply.to_string().contains("newcomer"), "{who}: {reply}");
+    }
+    let told = pql_as(&w.chain, record, &inviter_token);
+    assert_eq!(
+        (
+            told["data"]["giftInvite"]["state"].as_str(),
+            told["data"]["giftInvite"]["account"].as_str()
+        ),
+        (Some("used"), Some("newcomer")),
+        "{told}"
+    );
+
+    // THE INVITER'S LIST is the inviter's: anybody else is refused, and gets no row.
+    let list = r#"{ giftInvites(inviter: "dantheman") { id state account } }"#;
+    for (who, token, through) in strangers {
+        let reply = pql_through(&w.chain, list, token, through);
+        assert!(
+            reply["errors"].to_string().contains("permission denied"),
+            "{who}: {reply}"
+        );
+        assert!(
+            reply["data"]["giftInvites"]
+                .as_array()
+                .is_none_or(|rows| rows.is_empty()),
+            "{who}: {reply}"
+        );
+        assert!(!reply.to_string().contains("newcomer"), "{who}: {reply}");
+    }
+    let told = pql_as(&w.chain, list, &inviter_token);
+    assert!(told.get("errors").is_none(), "{told}");
+    assert_eq!(
+        told["data"]["giftInvites"],
+        serde_json::json!([{ "id": 7, "state": "used", "account": "newcomer" }])
+    );
+    // (Another account asking for its OWN list is answered: it made none.)
+    let own = pql_as(
+        &w.chain,
+        r#"{ giftInvites(inviter: "prod") { id } }"#,
+        &other_token,
+    );
+    assert!(
+        own.get("errors").is_none() && own["data"]["giftInvites"] == serde_json::json!([]),
+        "{own}"
+    );
+
+    // THE PAGE says the invite was used, and to whom only for the inviter.
+    for (who, token, through) in strangers {
+        let page = ask_through(&w.chain, "GET", "/i/7", vec![], token, through);
+        let html = String::from_utf8_lossy(&page.body).to_string();
+        assert!(!html.contains("newcomer"), "{who}: {html}");
+        if through.is_none() {
+            assert!(
+                page.status == 200
+                    && html.contains(r#""state":"used""#)
+                    && html.contains(r#""inviter":"dantheman""#)
+                    && html.contains(r#""account":"""#),
+                "{who}: {html}"
+            );
+        }
+    }
+    let page = ask_through(&w.chain, "GET", "/i/7", vec![], &inviter_token, None);
+    let html = String::from_utf8_lossy(&page.body).to_string();
+    assert!(
+        html.contains(r#""state":"used""#) && html.contains(r#""account":"newcomer""#),
+        "{html}"
+    );
+
+    // THE GIFT THAT WAITS is asked for by the account's name: who does not
+    // know the name is told nothing, whoever they are; who knows it is told
+    // nothing new.
+    let claim = |account: &str, token: &str| {
+        pql_as(
+            &w.chain,
+            &format!(r#"{{ claim(id: 7, account: "{account}") {{ token amount accept take }} }}"#),
+            token,
+        )
+    };
+    for (who, token) in [
+        ("nobody", ""),
+        ("another account", other_token.as_str()),
+        ("the inviter", inviter_token.as_str()),
+    ] {
+        for name in ["dantheman", "prod", "newcomes", "invite"] {
+            let reply = claim(name, token);
+            assert!(
+                reply.get("errors").is_none() && reply["data"]["claim"].is_null(),
+                "{who}, naming {name}: {reply}"
+            );
+        }
+    }
+    let waits = claim("newcomer", "");
+    assert_eq!(
+        (
+            waits["data"]["claim"]["amount"].as_str(),
+            waits["data"]["claim"]["token"].as_u64()
+        ),
+        (Some("100.0000"), Some(w.token as u64)),
+        "{waits}"
+    );
+    // (`made` has its own cases below: it is answered to the account named and to the inviter.)
+
+    // THE SERVICE'S OWN ACTIONS say the same to whoever calls them: the
+    // record with the account for the inviter, without it for anybody else.
+    let by_inviter = Invite::push_from(&w.chain, INVITER)
+        .getGift(7)
+        .get()?
+        .unwrap();
+    let by_other = Invite::push_from(&w.chain, PRODUCER_ACCOUNT)
+        .getGift(7)
+        .get()?
+        .unwrap();
+    assert_eq!(
+        (by_inviter.state, by_inviter.account),
+        (psibase::services::invite::GIFT_USED, newcomer)
+    );
+    assert_eq!(
+        (by_other.state, by_other.inviter, by_other.account.value),
+        (psibase::services::invite::GIFT_USED, INVITER, 0)
+    );
+    let list_of = |sender: AccountNumber| {
+        Invite::push_from(&w.chain, sender)
+            .getGifts(INVITER, None, 100)
+            .get()
+            .unwrap()
+            .into_iter()
+            .map(|gift| (gift.id, gift.account.to_string()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list_of(INVITER), [(7, "newcomer".to_string())]);
+    assert_eq!(list_of(PRODUCER_ACCOUNT), [(7, String::new())]);
+    Ok(())
+}
+
+/// `made(id, account)`: WHETHER THE INVITE `id` MADE `account` IS ANSWERED
+/// TO THAT ACCOUNT'S OWN SESSION AND TO THE INVITER'S, with the invite
+/// service's own host (gofractally/psibase#2532). Invite ids are small
+/// numbers and account names are public, so anybody else (no session,
+/// another account's session, a request another app's page makes through the
+/// node) is answered what an invite that made nobody is answered: `false`,
+/// and no error.
+///
+/// What the cases below share: the invite 7 of `dantheman` made `newcomer`.
+struct Made {
+    w: World,
+    /// Sessions with the invite service: the account the invite made, its
+    /// inviter, and an account that is neither.
+    newcomer: String,
+    inviter: String,
+    other: String,
+}
+impl Made {
+    fn new(chain: Chain) -> Made {
+        let w = World::new(chain);
+        let (invite_key, owner, active) = (Key::new(), Key::new(), Key::new());
+        w.gift_invite(7, &invite_key);
+        let created = w.push(
+            vec![w.new_account_action(account!("newcomer"), &owner, &active)],
+            &[&invite_key],
+        );
+        assert!(created.error.is_none(), "{:?}", created.error_text());
+        let newcomer = w.session_with(account!("newcomer"), Some(&active), INVITE);
+        let inviter = w.chain.login(INVITER, INVITE).unwrap();
+        let other = w.chain.login(PRODUCER_ACCOUNT, INVITE).unwrap();
+        Made {
+            w,
+            newcomer,
+            inviter,
+            other,
+        }
+    }
+    /// The whole reply to `made(id, account)` asked with `token`'s session
+    /// (none, for an empty token), through `through`'s host where one is named.
+    fn reply(
+        &self,
+        id: u32,
+        account: &str,
+        token: &str,
+        through: Option<AccountNumber>,
+    ) -> serde_json::Value {
+        pql_through(
+            &self.w.chain,
+            &format!(r#"{{ made(id: {id}, account: "{account}") }}"#),
+            token,
+            through,
+        )
+    }
+    /// What an invite that made nobody is answered, by the same asker.
+    fn nobody(&self, token: &str, through: Option<AccountNumber>) -> serde_json::Value {
+        let reply = self.reply(8, "newcomer", token, through);
+        assert_eq!(reply, serde_json::json!({ "data": { "made": false } }));
+        reply
+    }
+}
+
+/// Fault caught: `made` has no gate at all (it answers the record's word to
+/// whoever asks), so a bystander with no session learns the account by
+/// trying names.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn made_is_false_with_no_session_for_a_true_pair(chain: Chain) -> Result<(), Error> {
+    let m = Made::new(chain);
+    assert_eq!(m.reply(7, "newcomer", "", None), m.nobody("", None));
+    Ok(())
+}
+
+/// Fault caught: the gate asks only that SOMEBODY is signed in, not who.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn made_is_false_for_another_signed_in_account(chain: Chain) -> Result<(), Error> {
+    let m = Made::new(chain);
+    assert_eq!(
+        m.reply(7, "newcomer", &m.other, None),
+        m.nobody(&m.other, None)
+    );
+    // (Nor is it told of itself what is not so.)
+    assert_eq!(m.reply(7, "prod", &m.other, None), m.nobody(&m.other, None));
+    Ok(())
+}
+
+/// Fault caught: the gate admits the inviter alone (as the other gated
+/// queries do), so a new account's welcome is never told it was invited.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn made_is_true_for_the_named_account_itself(chain: Chain) -> Result<(), Error> {
+    let m = Made::new(chain);
+    assert_eq!(
+        m.reply(7, "newcomer", &m.newcomer, None),
+        serde_json::json!({ "data": { "made": true } })
+    );
+    // Its session answers for ITS name only: not for another name, another invite.
+    for (id, name) in [(7, "dantheman"), (7, "prod"), (7, ""), (8, "newcomer")] {
+        assert_eq!(
+            m.reply(id, name, &m.newcomer, None),
+            serde_json::json!({ "data": { "made": false } }),
+            "{id} {name}"
+        );
+    }
+    Ok(())
+}
+
+/// Fault caught: the gate admits the named account alone, so the inviter,
+/// who is told the account everywhere else, is told `false` here.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn made_is_true_for_the_inviter(chain: Chain) -> Result<(), Error> {
+    let m = Made::new(chain);
+    assert_eq!(
+        m.reply(7, "newcomer", &m.inviter, None),
+        serde_json::json!({ "data": { "made": true } })
+    );
+    assert_eq!(
+        m.reply(7, "prod", &m.inviter, None),
+        serde_json::json!({ "data": { "made": false } })
+    );
+    Ok(())
+}
+
+/// Fault caught: the session of a request the node passes on from another
+/// app's host (`/proxy/invite/...`) is taken for the invite service's own.
+#[psibase::test_case(packages("Genesis", "StagedTx", "Invite", "Credentials"))]
+fn made_is_false_for_a_request_passed_on_from_another_app(chain: Chain) -> Result<(), Error> {
+    let m = Made::new(chain);
+    let via = Some(account!("tokens"));
+    for (who, token) in [
+        ("nobody", ""),
+        ("the named account", m.newcomer.as_str()),
+        ("the inviter", m.inviter.as_str()),
+    ] {
+        assert_eq!(
+            m.reply(7, "newcomer", token, via),
+            m.nobody(token, via),
+            "{who}"
+        );
+    }
     Ok(())
 }
 
@@ -1217,11 +1588,12 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     );
     assert_eq!(ask(&w.chain, "GET", "/i/zz.png", vec![]).status, 404);
 
-    // The inviter's list, and a name's standing.
-    let list = pql(
+    // The inviter's list (the inviter's own to ask for), and a name's standing.
+    let list = pql_as(
         &w.chain,
         r#"{ giftInvites(inviter: "dantheman") { id address state reclaimable } }"#,
-    )["giftInvites"]
+        &w.chain.login(INVITER, INVITE)?,
+    )["data"]["giftInvites"]
         .clone();
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
     assert_eq!(
@@ -1251,7 +1623,11 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
         (Some(false), Some(false))
     );
     assert!(
-        pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(),
+        pql(
+            &w.chain,
+            r#"{ claim(id: 46, account: "newcomer") { amount } }"#
+        )["claim"]
+            .is_null(),
         "nothing waits before it is used"
     );
 
@@ -1278,7 +1654,8 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     assert!(
         html.contains(r#""state":"used""#)
             && html.contains(r#""secret":"""#)
-            && html.contains(r#""account":"newcomer""#),
+            && html.contains(r#""account":"""#)
+            && !html.contains("newcomer"),
         "{html}"
     );
     let used_at = picture_at(&html);
@@ -1311,17 +1688,13 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     // accepts the token and takes the gift that waits, with its own key.
     let claim = pql(
         &w.chain,
-        "{ claim(id: 46) { account token amount accept take } }",
+        r#"{ claim(id: 46, account: "newcomer") { token amount accept take } }"#,
     )["claim"]
         .clone();
     println!("{claim}");
     assert_eq!(
-        (
-            claim["account"].as_str(),
-            claim["amount"].as_str(),
-            claim["token"].as_u64()
-        ),
-        (Some("newcomer"), Some("100.0000"), Some(w.token as u64))
+        (claim["amount"].as_str(), claim["token"].as_u64()),
+        (Some("100.0000"), Some(w.token as u64))
     );
     let unhex = |text: &serde_json::Value| -> Vec<u8> {
         let text = text.as_str().unwrap();
@@ -1345,7 +1718,11 @@ fn an_invite_has_a_page_and_a_picture_at_its_address(chain: Chain) -> Result<(),
     assert!(first.error.is_none(), "{:?}", first.error_text());
     assert_eq!(w.balance(newcomer), GIFT);
     assert!(
-        pql(&w.chain, "{ claim(id: 46) { account } }")["claim"].is_null(),
+        pql(
+            &w.chain,
+            r#"{ claim(id: 46, account: "newcomer") { amount } }"#
+        )["claim"]
+            .is_null(),
         "nothing waits once it is taken"
     );
     Ok(())
@@ -1365,6 +1742,15 @@ impl World {
     /// ("Login already used"). Everything this file sends to the CHAIN goes
     /// through `push`, which fills the header with the tester's `fill_tapos`.
     fn session(&self, account: AccountNumber, key: Option<&Key>) -> String {
+        self.session_with(account, key, Wrapper::SERVICE)
+    }
+    /// The same, with `app`.
+    fn session_with(
+        &self,
+        account: AccountNumber,
+        key: Option<&Key>,
+        app: AccountNumber,
+    ) -> String {
         static LOGINS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = LOGINS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 500;
         let now = std::time::SystemTime::now()
@@ -1378,11 +1764,7 @@ impl World {
                 flags: Tapos::DO_NOT_BROADCAST_FLAG,
                 refBlockIndex: 0,
             },
-            actions: vec![psibase::login_action(
-                account,
-                Wrapper::SERVICE,
-                "psibase.io",
-            )],
+            actions: vec![psibase::login_action(account, app, "psibase.io")],
             claims: key
                 .iter()
                 .map(|key| Claim {

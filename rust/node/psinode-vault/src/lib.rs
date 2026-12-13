@@ -46,6 +46,12 @@ pub type Result<T> = std::result::Result<T, String>;
 pub const PRF_SALT: &str = "psibase node vault v1";
 pub const UNLOCK_INFO: &str = "psibase node vault unlock v1";
 
+/// The page's unlock secret from the passkey's PRF output: the vault never
+/// sees `prf`; this is here so that both sides are held to one vector.
+pub fn unlock_secret(prf: &[u8]) -> [u8; 32] {
+    hkdf32(prf, &[], UNLOCK_INFO.as_bytes())
+}
+
 const ADMIN_INFO: &str = "psibase node vault admin v1";
 const UNLOCK_BOX: &str = "psibase node vault unlock box v1";
 const MASTER_BOX: &str = "psibase node vault master v1";
@@ -312,6 +318,9 @@ pub struct KeyView {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct View {
     pub state: &'static str,
+    /// The vault was unlocked from the development secret in this run of
+    /// the node, not by a passkey: the admin page says so.
+    pub development: bool,
     pub admins: Vec<AdminView>,
     /// While unlocked.
     pub keys: Vec<KeyView>,
@@ -333,6 +342,12 @@ pub struct NodeVault {
     challenges: Vec<Outstanding>,
     failures: u32,
     not_before: Option<Instant>,
+    /// Unlocked without a passkey since this process started.
+    development: bool,
+    /// The file is there and cannot be used (damaged, of another version,
+    /// unreadable): why. Nothing is asked of such a vault and nothing is
+    /// written, so that the file is there for whoever repairs it.
+    damaged: Option<String>,
 }
 
 impl Drop for NodeVault {
@@ -368,7 +383,37 @@ impl NodeVault {
             challenges: Vec::new(),
             failures: 0,
             not_before: None,
+            development: false,
+            damaged: None,
         })
+    }
+
+    /// The vault of `db`, or, if its file cannot be used, a vault that
+    /// answers everything with the reason and writes nothing. The reason
+    /// is returned too, for the node's log.
+    pub fn open_or_damaged(db: &Path) -> (NodeVault, Option<String>) {
+        match NodeVault::open(db) {
+            Ok(vault) => (vault, None),
+            Err(reason) => {
+                let vault = NodeVault {
+                    path: db.join("vault"),
+                    file: None,
+                    master: None,
+                    module: psibase_vault::Vault::new(),
+                    challenges: Vec::new(),
+                    failures: 0,
+                    not_before: None,
+                    development: false,
+                    damaged: Some(reason.clone()),
+                };
+                (vault, Some(reason))
+            }
+        }
+    }
+
+    /// Why the vault's file cannot be used, if it cannot.
+    pub fn damaged(&self) -> Option<&str> {
+        self.damaged.as_deref()
     }
 
     pub fn state(&self) -> State {
@@ -393,7 +438,14 @@ impl NodeVault {
                 .open(&tmp)?;
             f.write_all(&text)?;
             f.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
+            std::fs::rename(&tmp, &self.path)?;
+            // The rename itself must outlast a power cut: the reply that
+            // says the vault was made is followed by a chain booted with
+            // its key.
+            match self.path.parent() {
+                Some(directory) => std::fs::File::open(directory)?.sync_all(),
+                None => Ok(()),
+            }
         };
         write().map_err(|e| format!("{}: {e}", self.path.display()))
     }
@@ -494,6 +546,9 @@ impl NodeVault {
         secret: &[u8; 32],
     ) -> Result<Unlock> {
         self.slowed()?;
+        if let Some(reason) = &self.damaged {
+            return Err(reason.clone());
+        }
         if credential.is_empty() || credential.len() > 1023 {
             return Err("not a credential id".to_string());
         }
@@ -557,6 +612,15 @@ impl NodeVault {
                 None => Err(self.wrong()),
             },
         }
+    }
+
+    /// A development node's unlock (`PSINODE_DEV_VAULT_SECRET`): no
+    /// passkey was touched. The vault says so in its state from then on,
+    /// until the process ends.
+    pub fn unlock_for_development(&mut self, secret: &[u8; 32]) -> Result<Unlock> {
+        let unlocked = self.unlock_with_secret(b"dev", "development", secret)?;
+        self.development = true;
+        Ok(unlocked)
     }
 
     /// Forgets everything in memory.
@@ -818,6 +882,23 @@ impl NodeVault {
         self.put_secret(label, value)
     }
 
+    /// A typed secret set with no admin's touch: only on a vault that was
+    /// unlocked for development (nobody signed in to it), which is what
+    /// the tester's vault is. An empty value takes the secret away.
+    pub fn set_secret_for_development(&mut self, label: &str, value: &[u8]) -> Result<()> {
+        if !self.development || self.master.is_none() {
+            return Err(
+                "a secret is set without a passkey only in a vault unlocked for development"
+                    .to_string(),
+            );
+        }
+        if value.is_empty() {
+            self.file.as_mut().expect("unlocked").secrets.remove(label);
+            return self.save();
+        }
+        self.put_secret(label, value)
+    }
+
     fn put_secret(&mut self, label: &str, value: &[u8]) -> Result<()> {
         if !valid_label(label) {
             return Err(format!("{label} is not a name in the vault"));
@@ -985,6 +1066,7 @@ impl NodeVault {
 
     pub fn view(&mut self) -> View {
         let state = match self.state() {
+            State::None if self.damaged.is_some() => "damaged",
             State::None => "none",
             State::Locked => "locked",
             State::Unlocked => "unlocked",
@@ -992,6 +1074,7 @@ impl NodeVault {
         let Some(file) = self.file.clone() else {
             return View {
                 state,
+                development: false,
                 admins: Vec::new(),
                 keys: Vec::new(),
                 secrets: Vec::new(),
@@ -1039,11 +1122,223 @@ impl NodeVault {
         }
         View {
             state,
+            development: self.development && self.master.is_some(),
             admins,
             keys,
             secrets,
         }
     }
+}
+
+/// The methods of the host function `vault`, beyond the module's own
+/// names (`spki`, `sign`, `unlocked`, `lock`): `psinode/VAULT.md`,
+/// sections 6 and 7, which say what each field of the request carries.
+pub mod node_method {
+    pub const MAC: &str = "mac";
+    pub const SECRET: &str = "secret";
+    pub const EPOCH: &str = "epoch";
+    pub const CHALLENGE: &str = "challenge";
+    pub const UNLOCK: &str = "unlock";
+    pub const STATE: &str = "state";
+    pub const APPROVE: &str = "approve";
+    pub const REMOVE_ADMIN: &str = "remove-admin";
+    pub const SET_SECRET: &str = "set-secret";
+    pub const REMOVE_SECRET: &str = "remove-secret";
+    pub const IMPORT: &str = "import";
+    pub const EXPORT: &str = "export";
+    pub const PREPARE: &str = "prepare";
+    pub const ACTIVATE: &str = "activate";
+}
+
+/// What a service is told on a node that has no vault object at all.
+pub const NO_VAULT: &str = "the node has no vault yet";
+
+/// The host function's bytes: a packed `Request` in, the packed `Reply`
+/// out. Bytes that are no request get a reply that says so.
+pub fn handle_packed(
+    vault: Option<&mut NodeVault>,
+    caller: &str,
+    admin: bool,
+    request: &[u8],
+) -> Vec<u8> {
+    let reply = match (psio::from_pssz::<Request>(request), vault) {
+        (Err(_), _) => Reply {
+            error: Some("not a request to the vault".to_string()),
+            ..Reply::default()
+        },
+        (Ok(_), None) => no_vault(),
+        (Ok(request), Some(vault)) => vault.handle(caller, admin, &request),
+    };
+    psio::to_pssz(&reply)
+}
+
+/// The reply of a node that has no vault to ask.
+pub fn no_vault() -> Reply {
+    Reply {
+        error: Some(NO_VAULT.to_string()),
+        ..Reply::default()
+    }
+}
+
+fn epoch_of(text: &str) -> Result<Option<u32>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse()
+        .map(Some)
+        .map_err(|_| "not an epoch".to_string())
+}
+
+impl NodeVault {
+    /// The host function: `caller` (a node-local service's account) asks.
+    /// A service names what is its own: the node puts `<caller>.` before
+    /// `name`. `admin` (the caller is x-admin): the admin methods too,
+    /// with whole labels. Never fails: the reply says why not.
+    pub fn handle(&mut self, caller: &str, admin: bool, request: &Request) -> Reply {
+        match self.step(caller, admin, request) {
+            Ok(reply) => reply,
+            Err(error) => Reply {
+                error: Some(error),
+                ..Reply::default()
+            },
+        }
+    }
+
+    fn step(&mut self, caller: &str, admin: bool, r: &Request) -> Result<Reply> {
+        use node_method as m;
+        if let Some(reason) = &self.damaged {
+            return Err(reason.clone());
+        }
+        let own = format!("{caller}.{}", r.name);
+        let reply = Reply::default();
+        match r.method.as_str() {
+            method::UNLOCKED => {
+                return Ok(Reply {
+                    flag: self.state() == State::Unlocked,
+                    ..reply
+                })
+            }
+            method::SPKI => {
+                self.ensure_key(&own)?;
+                return Ok(Reply {
+                    bytes: self.spki(&own, epoch_of(&r.text)?)?,
+                    ..reply
+                });
+            }
+            method::SIGN => {
+                self.ensure_key(&own)?;
+                return Ok(Reply {
+                    bytes: self.sign(&own, epoch_of(&r.text)?, &r.bytes)?,
+                    ..reply
+                });
+            }
+            m::MAC => {
+                return Ok(Reply {
+                    bytes: self.mac(&own, &r.bytes)?.to_vec(),
+                    ..reply
+                })
+            }
+            m::SECRET => {
+                let secret = self.secret(&own)?;
+                return Ok(Reply {
+                    flag: secret.is_some(),
+                    bytes: secret.unwrap_or_default(),
+                    ..reply
+                });
+            }
+            m::EPOCH => {
+                self.ensure_key(&own)?;
+                let (epoch, prepared) = self.epoch(&own)?;
+                return Ok(Reply {
+                    text: epoch.to_string(),
+                    flag: prepared,
+                    ..reply
+                });
+            }
+            _ => {}
+        }
+        if !admin {
+            return Err(format!(
+                "{} is not a method a service may ask of the vault",
+                r.method
+            ));
+        }
+        // The admin's: `passphrase` is the acting credential's id in hex,
+        // `entropy` the challenge's nonce, `file` the box.
+        let credential = unhex(&r.passphrase).map_err(|_| "not a credential id".to_string())?;
+        let touch = Touch {
+            credential: &credential,
+            nonce: &r.entropy,
+            sealed: &r.file,
+        };
+        let target = || unhex(&r.text).map_err(|_| "not a credential id".to_string());
+        match r.method.as_str() {
+            m::CHALLENGE => {
+                let challenge = self.challenge();
+                let mut bytes = challenge.public;
+                bytes.extend_from_slice(&challenge.nonce);
+                Ok(Reply { bytes, ..reply })
+            }
+            m::UNLOCK => {
+                let text = match self.unlock(&r.name, &touch)? {
+                    Unlock::Made => "made",
+                    Unlock::Unlocked => "unlocked",
+                    Unlock::Waiting => "waiting",
+                };
+                Ok(Reply {
+                    text: text.into(),
+                    ..reply
+                })
+            }
+            m::STATE => Ok(Reply {
+                text: serde_json::to_string(&self.view()).expect("plain data"),
+                ..reply
+            }),
+            method::LOCK => {
+                self.lock();
+                Ok(reply)
+            }
+            m::APPROVE => self.approve(&touch, &target()?).map(|()| reply),
+            m::REMOVE_ADMIN => self.remove_admin(&touch, &target()?).map(|()| reply),
+            m::SET_SECRET => self.set_secret(&touch, &r.name, &r.bytes).map(|()| reply),
+            m::REMOVE_SECRET => self.remove_secret(&touch, &r.name).map(|()| reply),
+            m::IMPORT => self.import(&touch, &r.name, &r.text).map(|()| reply),
+            m::EXPORT => Ok(Reply {
+                bytes: self.export(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
+            m::PREPARE => self.prepare(&touch, &r.name).map(|()| reply),
+            m::ACTIVATE => self.activate(&touch, &r.name).map(|()| reply),
+            other => Err(format!("{other} is not a method of the node's vault")),
+        }
+    }
+}
+
+/// One vault for each open database directory of the process, shared by
+/// every thread's context of that database (C++ `SharedState`). The second
+/// value: why the file cannot be used, the first time it is found so (for
+/// the node to log once).
+///
+/// The vault lives as long as somebody of that database holds it, and no
+/// longer: a database that is closed and opened again, or another one
+/// made later at the same path (a tester's temporary chains), starts from
+/// its file, locked or with no vault. What was unlocked for one opening is
+/// not unlocked for the next.
+pub fn shared(db: &Path) -> (std::sync::Arc<std::sync::Mutex<NodeVault>>, Option<String>) {
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<NodeVault>>>>> = OnceLock::new();
+    let mut vaults = VAULTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    vaults.retain(|_, vault| vault.strong_count() > 0);
+    if let Some(vault) = vaults.get(db).and_then(Weak::upgrade) {
+        return (vault, None);
+    }
+    let (vault, reason) = NodeVault::open_or_damaged(db);
+    let vault = Arc::new(Mutex::new(vault));
+    vaults.insert(db.to_path_buf(), Arc::downgrade(&vault));
+    (vault, reason)
 }
 
 /// The module's name for a key: it takes letters, digits, `-` and `_`,

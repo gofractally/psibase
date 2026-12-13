@@ -218,29 +218,26 @@ class TestFetch(unittest.TestCase):
         try:
             upstream = "localhost:%d" % server.server_address[1]
             # outside: no service of the chain has this name
-            # transact: the chain has a server for it, which has nothing at /nothing-here
+            # (A name the chain has a server of its own for, such as transact, is not
+            # tried here: the request is offered to that server first and answered by
+            # it, and nothing this test can see says what it was given. The arm that
+            # was here took either outcome for a pass.)
             # x-proxy: the proxy's own host, where the admin's requests carry the admin's authority
-            for subdomain in ['outside', 'transact']:
+            for subdomain in ['outside']:
                 with a.post('/register_server', service='x-http', json={"service": subdomain, "server": "x-proxy"}) as reply:
                     reply.raise_for_status()
-            for subdomain in ['outside', 'transact', 'x-proxy']:
+            for subdomain in ['outside', 'x-proxy']:
                 with a.post('/set_origin_server', service='x-proxy', json={"subdomain": subdomain, "host": upstream}) as reply:
                     reply.raise_for_status()
 
             sent = ('theme=dark; __Host-SESSION=s; __Secure-VISITOR=v; __Secure-ANON=n; __Host-ADMIN=x; '
                     '__Host-TRANSIT-key=t; __Host-VE-1=e; __Host-SIGNED=g; __Host-SIGNUP-T-1=u; '
                     '__HOST-SESSION=h; __secure-visitor=w; __Host-anything=y; other=1')
-            for subdomain in ['outside', 'transact', 'x-proxy']:
+            for subdomain in ['outside', 'x-proxy']:
                 server.received.clear()
                 with a.get('/nothing-here', service=subdomain, headers={'Cookie': sent, 'Authorization': 'Bearer b', 'X-Mine': 'kept'}) as reply:
                     status = reply.status_code
                     text = reply.text
-                if subdomain == 'transact' and status != 200:
-                    # Where the chain has a server for the name, the request is
-                    # offered to it first. Whatever comes of that, the origin
-                    # server is sent nothing, or the request as below.
-                    self.assertEqual(server.received, [], subdomain)
-                    continue
                 self.assertEqual(status, 200, subdomain)
                 self.assertEqual(text, expected, subdomain)
                 self.assertEqual(len(server.received), 1, subdomain)
@@ -264,13 +261,19 @@ class TestFetch(unittest.TestCase):
                                   '__secure-anon=planted; Path=/; Secure',
                                   '__Host-ADMIN=planted; Path=/; Secure',
                                   ' __Host-TRANSIT-key=planted; Path=/; Secure',
+                                  # A cookie with an empty name: a browser that keeps one sends it
+                                  # back as its bare value, which reads as the named cookie.
+                                  '=__Host-SESSION=planted; Path=/; Secure',
+                                  '=__Secure-VISITOR=planted; Path=/; Secure',
+                                  ' =__Host-SESSION=planted2; Path=/; Secure',
+                                  '\t =__secure-anon=planted; Path=/; Secure',
+                                  '=plain; Path=/',
+                                  # No `=` at all: the whole of it is the value of a nameless cookie
+                                  '__Host-SESSION; Path=/; Secure',
                                   'wide=1; Domain=%s; Path=/' % root,
                                   'wider=1; Path=/; domain = .%s; HttpOnly' % root]
-            for subdomain in ['outside', 'transact']:
+            for subdomain in ['outside']:
                 with a.get('/nothing-here', service=subdomain) as reply:
-                    if subdomain == 'transact' and reply.status_code != 200:
-                        self.assertEqual(reply.raw.headers.getlist('Set-Cookie'), [], subdomain)
-                        continue
                     self.assertEqual(reply.status_code, 200, subdomain)
                     self.assertEqual(reply.raw.headers.getlist('Set-Cookie'),
                                      ['site=1; Path=/', 'wide=1; Path=/', 'wider=1; Path=/; HttpOnly'], subdomain)

@@ -24,6 +24,8 @@ pub struct Shown {
     pub favor: String,
     /// `open`, `used`, `expired`, `cancelled`; `unknown` for no record.
     pub state: String,
+    /// The account it made, in the document its inviter is given; empty
+    /// for everybody else.
     pub account: String,
     /// Seconds since 1970.
     pub expires: u32,
@@ -221,9 +223,25 @@ pub fn html(shown: &Shown, host: &str) -> String {
     )
 }
 
-/// The policy of the document: its own script and style and nothing else;
-/// no frame holds it.
-pub const POLICY: &str = "default-src 'none';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self';base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';";
+/// The policy of the document reached at `host`: its own script and style
+/// and nothing else; no frame holds it. It asks its own host, and ONE
+/// other: the node's sign-up service, `x-signup.<network>`, which is asked
+/// what the arrival of an account made by one of ITS invites carries
+/// (gofractally/psibase#2532; accept.ts). A host that is not written as a
+/// host is named nowhere: the page then asks its own host only.
+pub fn policy(host: &str) -> String {
+    let signup = host
+        .split_once('.')
+        .map(|(_, root)| root)
+        .filter(|root| {
+            !root.is_empty()
+                && root
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b':')
+        })
+        .map_or(String::new(), |root| format!(" x-signup.{root}"));
+    format!("default-src 'none';script-src 'self';style-src 'self';img-src 'self' data:;connect-src 'self'{signup};base-uri 'none';form-action 'none';object-src 'none';frame-ancestors 'none';")
+}
 
 #[cfg(test)]
 mod tests {
@@ -298,6 +316,25 @@ mod tests {
         assert_ne!(open.version(), other.version());
         // No picture is named for an id that is no invite's.
         assert!(!html(&shown("unknown"), "invite.psibase.io").contains("og:image"));
+    }
+
+    #[test]
+    fn the_page_asks_its_own_host_and_the_sign_up_service() {
+        assert!(policy("invite.psibase.io").contains(";connect-src 'self' x-signup.psibase.io;"));
+        assert!(policy("invite.dev.localhost:8180")
+            .contains(";connect-src 'self' x-signup.dev.localhost:8180;"));
+        // A host that is no host adds nothing to the policy.
+        for odd in [
+            "invite",
+            "invite.",
+            "invite.a;script-src *",
+            "invite.a b",
+            "invite.a'b",
+        ] {
+            let policy = policy(odd);
+            assert!(policy.contains(";connect-src 'self';"), "{odd}: {policy}");
+            assert!(policy.contains("script-src 'self';") && !policy.contains('*'));
+        }
     }
 
     #[test]

@@ -2660,7 +2660,9 @@ const start = (account_: string | null) => {
         serves: (app) => apart === undefined && (mayShow(app) || app === DOCK_APP),
         // THE DOCK'S OWN QUESTIONS go to any app the store lists (the fuel, the balance, the store itself).
         // (And the key directory's, for the account's own panel: it is the network's, listed or not.)
-        asks: (app) => apart === undefined && (isListed(app) || app === DOCK_APP || app === KEY_ROOTS_APP),
+        // (And the invite app's, for the one question a welcome asks of it, `made_me`: a new account arrives before
+        // the store has named any app to the dock, and on a network whose store does not list the invite app.)
+        asks: (app) => apart === undefined && (isListed(app) || app === DOCK_APP || app === KEY_ROOTS_APP || app === INVITE_APP),
         device: onDevice,
     });
     if (!listening) {
@@ -2739,7 +2741,12 @@ const start = (account_: string | null) => {
             const account = who;
             delete desk.welcome;
             save();
-            void invitedBy(asked.inviter, asked.invite, account).then((invited) => {
+            // WHETHER THE INVITE MADE THIS ACCOUNT is the invite app's plugin's word, asked through the dock's one
+            // supervisor as the account signed in (`made_me`: the invite service answers it to the account's own
+            // session, and to a request through this page's host says no). Nothing but its `true` is a yes.
+            // (No supervisor: nobody to ask, which is a no. What the plugin answered is held to `true` by `bornOut`.)
+            const made = (id: number) => (carry ? carry.ask(INVITE_APP, "made_me", { id }) : Promise.resolve(false)) as Promise<boolean>;
+            void invitedBy(asked.inviter, asked.invite, account, made).then((invited) => {
                 // (Only if the account is still the one asked about and the person went nowhere meanwhile.)
                 if (!invited || who !== account || active || desk.welcome || location.pathname !== "/") return;
                 desk.welcome = asked;

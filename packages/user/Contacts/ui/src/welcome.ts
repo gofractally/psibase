@@ -69,7 +69,7 @@ $("face").hidden = true;
 
 const begin = async (state: ClientPluginState) => {
     if (!state.user) return draw("Contacts", "Sign in first.", false);
-    inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), state.user))?.inviter;
+    inviter = (await invitedBy(asked.get("inviter"), asked.get("invite"), state.user, (id) => plugin.call("made_by_invite", { id })))?.inviter;
     if (!inviter) return draw("Contacts", "Nobody was named to add.", false);
     drawFace(inviter);
     try {

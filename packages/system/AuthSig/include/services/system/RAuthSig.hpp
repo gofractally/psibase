@@ -11,10 +11,13 @@ namespace SystemService
         public:
          static constexpr auto service = psibase::AccountNumber("auth-sig+1");
 
-         auto serveSys(psibase::HttpRequest request) -> std::optional<psibase::HttpReply>;
+         auto serveSys(psibase::HttpRequest                  request,
+                       std::optional<std::int32_t>           socket,
+                       std::optional<psibase::AccountNumber> user)
+             -> std::optional<psibase::HttpReply>;
       };
       PSIO_REFLECT(RAuthSig,  //
-                   method(serveSys, request))
+                   method(serveSys, request, socket, user))
       PSIBASE_REFLECT_TABLES(RAuthSig)
    }  // namespace AuthSig
 }  // namespace SystemService

@@ -602,6 +602,20 @@
    ],
    "gate": "local",
    "indexGas": "refused"
+  },
+  {
+   "module": "env",
+   "name": "vault",
+   "params": [
+    "i32",
+    "i32"
+   ],
+   "results": [
+    "i32"
+   ],
+   "gate": "local",
+   "indexGas": "refused",
+   "arguments": "(request, requestLen): a packed vault Request; the packed Reply is the result (getResult) and its size is returned"
   }
  ],
  "exports": [

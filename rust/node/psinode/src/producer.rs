@@ -1289,6 +1289,8 @@ pub struct HubHooks {
     pub config_path: std::path::PathBuf,
     pub follower_only: bool,
     pub events: tokio::sync::mpsc::UnboundedSender<crate::http::HubEvent>,
+    /// The node's vault: where a key that is made is kept.
+    pub vault: Option<Arc<std::sync::Mutex<psinode_vault::NodeVault>>>,
 }
 
 /// What an embedded follower says to whatever would make a producer of it.
@@ -1489,6 +1491,7 @@ pub fn install_native_endpoints(
         config_path: hooks.config_path.clone(),
         follower_only: hooks.follower_only,
         events: hooks.events.clone(),
+        vault: hooks.vault.clone(),
     };
     http.new_key = Some(Box::new(move |_, json| {
         use psinode_prover::Prover;
@@ -1503,6 +1506,24 @@ pub fn install_native_endpoints(
         if key.device.as_ref().is_some_and(|d| !d.is_empty()) {
             // (C++: `getPKCS11Slot(*key.device)`; this node loads no module.)
             return Err("Device locked".to_string());
+        }
+        // A key the node is asked to make is the vault's block-signing key
+        // (`VAULT.md`: the node's keys are in its vault and nowhere else):
+        // made at the first ask, the same one after, never in the config
+        // file. The answer is its claim, as for any key. (While the vault
+        // is not unlocked, and for a kind of key it does not make yet,
+        // which is every kind but P-256, the key is made as before.)
+        if let (None, Some(vault)) = (&key.rawData, &hooks2.vault) {
+            let prover = psinode_prover::VaultProver::new(
+                vault.clone(),
+                psinode_prover::vault::BLOCK_SIGNING,
+            );
+            let mut claim = Vec::new();
+            prover.get_claims(&mut claim);
+            if claim.first().is_some_and(|c| c.service == key.service) {
+                let _ = hooks2.events.send(crate::http::HubEvent::KeyUpdate);
+                return Ok(psio::to_ijson(&claim).into_bytes());
+            }
         }
         let result = match &key.rawData {
             Some(raw) => psinode_prover::SoftwareProver::from_der(key.service, raw),

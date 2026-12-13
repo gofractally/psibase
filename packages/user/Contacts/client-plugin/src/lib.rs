@@ -763,6 +763,18 @@ async fn resolve_text(text: &str) -> Result<Option<String>> {
     Ok((exist.get(&name) == Some(&true)).then_some(name))
 }
 
+/// The invite app's plugin's one method this one calls, declared here so
+/// that this crate does not link the invite app's.
+mod invite_app {
+    use psibase_client_plugin::interface;
+    pub const INVITE: &str = "invite";
+    interface! {
+        pub trait Invite = "invite" {
+            fn made_me(id: u32) -> bool;
+        }
+    }
+}
+
 impl ApiHandler for Contacts {
     async fn login(&self, _user: String, _service: String, _chain: String) -> Result<()> {
         Ok(())
@@ -1128,6 +1140,16 @@ impl ApiHandler for Contacts {
             emit().contacts_changed();
         }
         Ok(imported)
+    }
+
+    async fn made_by_invite(&self, id: u32) -> Result<bool> {
+        if !own_view() {
+            return Err(Error::new("this is for the Contacts app's own view"));
+        }
+        // The invite app's word, about who is signed in: nothing is asked of the node from here.
+        invite_app::invite::Proxy(psibase_client_plugin::Remote::new(invite_app::INVITE))
+            .made_me(id)
+            .await
     }
 
     async fn status(&self) -> Result<Status> {

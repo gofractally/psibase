@@ -209,10 +209,17 @@ pub fn get_initial_actions<
     builder.set_label("Creating system accounts".to_string());
 
     // Producers::init may already create this account. Preserve it when
-    // present, and create it when booting a package set that does not.
+    // present, and create it when booting a package set that does not. It
+    // is made with the auth service it is left with, so that a boot with a
+    // key names nothing of auth-any: that package need not be in the set.
+    let producer_auth = if tx_signing_key.is_some() {
+        auth_sig::SERVICE
+    } else {
+        auth_any::SERVICE
+    };
     builder.push(accounts::Wrapper::pack().newAccount(
         initial_producer,
-        auth_any::SERVICE,
+        producer_auth,
         accounts::NewAccountMode::KeepExisting,
     ))?;
 
@@ -304,6 +311,20 @@ pub fn create_boot_transactions<R: Read + Seek>(
     ),
     anyhow::Error,
 > {
+    // A node's own services (scope "local": x-admin, x-http, ...) are
+    // installed on a node, not booted into a chain: the node refuses
+    // their code in a transaction (they import what only node-local code
+    // may, the vault for one), and a boot that has such a step can never
+    // be finished. Refused here, before there is a first block.
+    if let Some(local) = service_packages
+        .iter()
+        .find(|package| package.meta().scope == "local")
+    {
+        return Err(anyhow::anyhow!(
+            "{} is a node service, not a chain package: it is installed on a node (psibase install --local) and cannot be part of a chain's boot",
+            local.name()
+        ));
+    }
     let schemas = get_schemas(&mut service_packages[..]);
     validate_dependencies(service_packages, &schemas)?;
     let mut boot_transactions = vec![genesis_transaction(
@@ -366,4 +387,94 @@ pub fn create_boot_transactions<R: Read + Seek>(
         subjectiveData: None,
     });
     Ok((boot_transactions, transaction_groups))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use crate::{EssentialServices, PackagedService};
+    use std::io::{Cursor, Write};
+    use zip::write::{SimpleFileOptions, ZipWriter};
+
+    fn package(name: &str, scope: &str) -> PackagedService<Cursor<Vec<u8>>> {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        out.start_file("meta.json", SimpleFileOptions::DEFAULT)
+            .unwrap();
+        write!(
+            out,
+            r#"{{"name":"{name}","version":"1.0.0","scope":"{scope}","description":"","depends":[],"accounts":[],"services":[],"exports":[]}}"#
+        )
+        .unwrap();
+        PackagedService::new(out.finish().unwrap()).unwrap()
+    }
+
+    /// A node's own services are no part of a chain's boot: the node would
+    /// refuse their code in a transaction, part-way through a boot that
+    /// can then never be finished. The boot is refused before its first
+    /// block is made, and the package is named.
+    #[test]
+    fn a_node_service_is_refused_in_a_boot() {
+        let mut packages = [package("Accounts", "network"), package("XAdmin", "local")];
+        let refused = create_boot_transactions(
+            &None,
+            &None,
+            "prod".parse().unwrap(),
+            false,
+            TimePointSec::default(),
+            &mut packages,
+            &EssentialServices::empty(),
+            0,
+        )
+        .err()
+        .expect("a boot with a node service is refused");
+        assert_eq!(
+            refused.to_string(),
+            "XAdmin is a node service, not a chain package: it is installed on a node (psibase install --local) and cannot be part of a chain's boot"
+        );
+    }
+
+    /// A boot with a key leaves the producer on auth-sig, and it is with
+    /// auth-sig that its account is made: nothing in such a boot names
+    /// auth-any, so a set of packages without AuthAny can be booted.
+    #[test]
+    fn a_boot_with_a_key_does_not_name_auth_any() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let made_with = |auth| {
+            accounts::Wrapper::pack()
+                .newAccount(producer, auth, accounts::NewAccountMode::KeepExisting)
+                .rawData
+        };
+        let names = |key: &Option<AnyPublicKey>, auth| {
+            let mut packages = [package("Accounts", "network")];
+            let (_, groups) = create_boot_transactions(
+                key,
+                key,
+                producer,
+                false,
+                TimePointSec::default(),
+                &mut packages,
+                &EssentialServices::empty(),
+                0,
+            )
+            .unwrap();
+            let wanted = made_with(auth);
+            groups.iter().any(|(_, transactions, _)| {
+                transactions.iter().any(|trx| {
+                    trx.transaction
+                        .bytes()
+                        .windows(wanted.len())
+                        .any(|part| part == &wanted[..])
+                })
+            })
+        };
+        let key = Some(AnyPublicKey {
+            key: Claim {
+                service: crate::KeyType::Secp256r1.verifier(),
+                rawData: vec![1, 2, 3].into(),
+            },
+        });
+        assert!(names(&key, auth_sig::SERVICE));
+        assert!(!names(&key, auth_any::SERVICE));
+        assert!(names(&None, auth_any::SERVICE));
+    }
 }

@@ -201,6 +201,13 @@ pub const MAX_PROFILES: usize = 50;
 interface! {
     pub trait Api = "favor" {
         fn login(user: String, service: String, chain: String);
+        /// Whether the gift invite `id` made THE SIGNED-IN ACCOUNT, as the
+        /// invite app's plugin says it (`made_me`: asked of the invite
+        /// service with the account's own session, which is answered about
+        /// itself). For this app's welcome page, before it names an
+        /// inviter; this app's own view only. The account is never an
+        /// argument. False for nobody signed in.
+        fn made_by_invite(id: u32) -> bool;
 
         // ---- what is now ----
         /// The people you have a tie with, by symbol and then by account.

@@ -40,7 +40,8 @@
 //
 // THE CHAIN IT NEEDS IS NOT WHAT demo-chain.sh BOOTS (that chain's store lists no app, and pre-adds the wallet and
 // Contacts; this walk then breaks at "the store's page of contacts is in front…"). It needs:
-//   - each app named above LISTED in the store, the listing written by the app's own account, which needs fuel:
+//   - each app named above, AND THE APP STORE ITSELF (`appstore`: the bar names it by its listing, with its icon),
+//     LISTED in the store, the listing written by the app's own account, which needs fuel:
 //     psibase files upload packages/user/AppStore/listings/<app> -S <app> --to /listing, then `files list` the same;
 //   - the store's pre-added list set to symbol, invite, vserver, appstore (appstore.setPreAdded, as `appstore`):
 //     none of the apps named above, and not tokens.
@@ -232,6 +233,11 @@ try {
         `the sign-up ends in the vault's window, in Home at /?welcome=${inviter}&invite=<id>`,
         made.landed,
     );
+    // `next`: WHERE THE VISITOR WAS GOING when they chose to sign up, as the sign-up service kept it: the dock's own
+    // address of the app and the place, WITHOUT ITS FRAGMENT (a fragment is never sent to a server, and the service
+    // cuts one that is written into the value). One value, every byte but letters, digits and -._~/ percent-encoded.
+    const carriedNext = `home/@${APP}${PLACE.split("#")[0]}`;
+    hold(landed.searchParams.get("next") === carriedNext && landed.search.endsWith(`&next=${carriedNext.replace(/[^A-Za-z0-9._~/-]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`)}`), `the arrival carries where the visitor was going, without the fragment: next=${carriedNext}`, made.landed);
     await page.waitForFunction((who) => window.__home?.account === who, name, { timeout: T }).catch(() => {});
     let d = await dock();
     hold(d.account === name, "the dock there is the new account's", d.account);

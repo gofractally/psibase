@@ -82,6 +82,12 @@ namespace SystemService::http_detail
                item = item.substr(start);
                if (isPlatformCookieName(item.substr(0, item.find('='))))
                   continue;
+               // An item whose name is empty (`=value`) is nobody's cookie
+               // by name: it is judged by its value, as the item with no
+               // `=` is above, so that nothing written as this network's
+               // names leaves in either form.
+               if (item.starts_with('=') && isPlatformCookieName(item.substr(1)))
+                  continue;
                if (!kept.empty())
                   kept += "; ";
                kept += item;
@@ -99,10 +105,18 @@ namespace SystemService::http_detail
 
    /// For a reply that an outside server gives on a host of this network:
    /// removes every Set-Cookie that names a cookie this network could
-   /// have set (isPlatformCookieName; a cookie without a name is judged by
-   /// its value, as a browser reads it), and from the others the `Domain`
+   /// have set (isPlatformCookieName), and from the others the `Domain`
    /// attribute, so that what the site sets is for the host it answered
    /// on and no other host of the network.
+   ///
+   /// A COOKIE WITHOUT A NAME. A browser that keeps one sends it back as
+   /// its bare value, and `Cookie: __Host-SESSION=x` reads the same
+   /// whichever cookie it came from. It is written two ways: with no `=`
+   /// at all (the whole pair is the value; judged as a name here, since
+   /// that is how it would be read back), and with nothing before the
+   /// `=` (`=__Host-SESSION=x`). The second is removed whatever its value:
+   /// a site has no use for a cookie with no name on a host of this
+   /// network, and no rule about its value has to be right.
    inline void stripPlatformSetCookies(std::vector<psibase::HttpHeader>& headers)
    {
       std::erase_if(headers,
@@ -112,7 +126,11 @@ namespace SystemService::http_detail
                           return false;
                        std::string_view rest{header.value};
                        auto             pair = rest.substr(0, rest.find(';'));
-                       if (isPlatformCookieName(pair.substr(0, pair.find('='))))
+                       auto             name = pair.substr(0, pair.find('='));
+                       if (isPlatformCookieName(name))
+                          return true;
+                       if (pair.find('=') != std::string_view::npos &&
+                           name.find_first_not_of(" \t") == std::string_view::npos)
                           return true;
                        std::string kept{pair};
                        rest.remove_prefix(std::min(rest.size(), pair.size() + 1));

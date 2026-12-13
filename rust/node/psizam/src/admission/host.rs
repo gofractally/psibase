@@ -90,6 +90,7 @@ pub const LOCAL_HOST_FUNCTIONS: &[HostFunction] = &[
     env("socketSubscribe", &[I32, I32, I32], &[I32]),
     env("eventsRegion", &[I32, I32], &[I32]),
     env("eventsWait", &[I32, I32, I32], &[I32]),
+    env("vault", &[I32, I32], &[I32]),
 ];
 
 /// The one function of [`HOST_FUNCTIONS`] that a service on a chain may

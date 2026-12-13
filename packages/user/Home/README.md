@@ -343,8 +343,17 @@ Each with the alternative that was not taken.
       address can name anybody, so it is a claim: the dock reads the
       invite (`giftInvite(id)` of the invite service, through its own
       host; `ui/src/invited.ts`) and starts the itinerary only if that
-      invite was USED, the account it made is THE DOCK'S ACCOUNT, and its
-      inviter is THE ONE NAMED. Anything else, an address that names an
+      invite was USED, IT MADE THE DOCK'S ACCOUNT, and its inviter is THE
+      ONE NAMED. Which account an invite made is told to its inviter
+      alone (gofractally/psibase#2532): the record the dock is given
+      names no account. Whether the invite made THIS account is answered
+      to the account's own session with the invite service (and to its
+      inviter); a request through the dock's host carries no session and
+      is told no. So the dock asks the invite app's plugin through its one
+      supervisor, as the account signed in (`made_me(id)`), and takes
+      nothing but its `true` for a yes. The arrival address may also carry `next=<app>/<path>`
+      (where the visitor was going when they chose to sign up; every byte
+      but letters, digits and -._~/ percent-encoded). Anything else, an address that names an
       inviter and no invite, and a record that cannot be read: the plain
       landing page, and nothing is said of anybody. Each page is given
       both (`/welcome.html?inviter=…&invite=…`) and checks the same

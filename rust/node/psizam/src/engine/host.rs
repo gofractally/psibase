@@ -341,6 +341,9 @@ host_functions! {
     local fn socket_subscribe = "socketSubscribe" (fd: i32, subscription: Span) -> i32;
     local fn events_region = "eventsRegion" (region: Span) -> u32;
     local fn events_wait = "eventsWait" (region: Span, consumed: u32) -> u32;
+    /// The node's vault (`psinode/VAULT.md`): a packed request; the packed
+    /// reply is the call's result, and its size is returned.
+    local fn vault = "vault" (request: Span) -> u32;
 }
 
 /// The host functions of `T` as an engine registers them, after checking

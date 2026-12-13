@@ -15,6 +15,12 @@
 //     the network's bare name: no sign-in page, no supervisor, no error,
 //     nothing refused by the content policy and nothing asked of a host
 //     outside the network;
+//   - the page is a file of www's site in Files, and comes with the policy
+//     of the site's `_csp` file (../../site-settings/_csp), word for word;
+//   - the host of the network's name (NETWORK_NAME, default `network`,
+//     which the Www package sets) answers a redirect that a browser does
+//     not keep, to www's host with the path and the query: a visitor who
+//     opens it gets the landing page, and the address bar says www;
 //   - the landing page shows every part it has, each with its heading; its
 //     stories take turns, stand still when paused and go on when played,
 //     and stand still for someone who asked for less motion; the
@@ -36,6 +42,8 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+
+import { carryOn } from "../../../Supervisor/ui/e2e/signup-steps.mjs";
 
 const pwHome = process.env.PLAYWRIGHT_CORE ?? path.join(os.homedir(), "psibase-page-load/tools/page-load");
 const { chromium } = createRequire(path.join(pwHome, "package.json"))("playwright-core");
@@ -94,7 +102,7 @@ const context = await watch(await browser.newContext({ viewport: WIDE }));
 let page = await context.newPage();
 const cdp = await context.newCDPSession(page);
 await cdp.send("WebAuthn.enable");
-await cdp.send("WebAuthn.addVirtualAuthenticator", {
+const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
     options: {
         protocol: "ctap2",
         ctap2Version: "ctap2_1",
@@ -187,6 +195,38 @@ await step("a visitor gets the landing page at www: no sign-in page, no supervis
     check((await page.locator("#landing [onclick], #landing iframe, #landing img[src^='http']").count()) === 0, "the landing page has a handler, a frame or a picture from elsewhere written into it");
     const requests = asked.filter((u) => !u.startsWith("data:")).length;
     return `${took} ms to load, ${requests} requests`;
+});
+
+await step("the landing page is a file of www's site in Files, with the policy of its _csp file word for word", async () => {
+    const file = fs.readFileSync(new URL("../../site-settings/_csp", import.meta.url), "utf8").trimEnd();
+    const reply = await context.request.get(`${WWW}/`);
+    check(reply.status() === 200, `the front page answered ${reply.status()}`);
+    const policy = reply.headers()["content-security-policy"];
+    const expected = file.replaceAll("{{root}}", root);
+    check(policy === expected, `the policy sent is not the file's:\n     sent: ${policy}\n     file: ${expected}`);
+    // (Files says which folder it served; `sites` does not.)
+    const folder = reply.headers()["psibase-site-version"];
+    check(/^baf[a-z2-7]+$/.test(folder ?? ""), `not answered from a folder in Files: Psibase-Site-Version is ${folder}`);
+    // The file is a setting of the site, not a page of it.
+    const setting = await context.request.get(`${WWW}/_csp`);
+    check(setting.status() === 404, `the policy file itself is served: ${setting.status()}`);
+    return `folder ${folder.slice(0, 16)}…`;
+});
+
+await step("the host of the network's name is redirected to www, path and query kept, and the redirect is not kept", async () => {
+    const name = process.env.NETWORK_NAME ?? "network";
+    const NAMED = `${S}://${name}.${root}`;
+    const reply = await context.request.get(`${NAMED}/signing.html?case=1`, { maxRedirects: 0 });
+    const { location, "cache-control": kept } = reply.headers();
+    check(location === `${WWW}/signing.html?case=1`, `${NAMED}/signing.html?case=1 answered ${reply.status()}, Location ${location}`);
+    check(reply.status() === 307, `the redirect is ${reply.status()}: a browser may keep anything but a 307 that says not to`);
+    check(kept === "no-store", `the redirect's Cache-Control is ${kept}`);
+    // Followed by a browser: the landing page, at www's address.
+    await page.goto(`${NAMED}/`, { waitUntil: "load" });
+    await page.waitForSelector("#landing h1", { timeout: T });
+    check(page.url() === `${WWW}/`, `the name's host arrived at ${page.url()}`);
+    await clean();
+    return `${reply.status()} ${kept} to ${location}`;
 });
 
 // Every part of the page, in the order it is read, with the heading it shows.
@@ -557,39 +597,16 @@ await step(`the call to action signs ${A} up and brings them back to their home 
     await page.goto(`${WWW}/`);
     await page.click("#landing .lp-hero [data-sign-in]");
     await page.waitForSelector("#view-welcome:not([hidden])", { timeout: T });
-    // A first account: the provider's button, then the username, then its passkey.
+    // A first account (gofractally/psibase#2532: every new account enters
+    // by an invite): the provider's button, the sign-up service's page, the
+    // invite's own page where the name is chosen, the vault's window where
+    // the passkey is made, Home, and back here (Supervisor
+    // e2e/signup-steps.mjs). The visitor's page is the vault's window from
+    // there on: the passkey is that window's.
     await page.click("#start-providers button >> nth=0");
-    const did = [];
-    const once = async (what, run) => {
-        if (did.includes(what)) return;
-        did.push(what);
-        await run();
-    };
-    const end = Date.now() + 90000;
-    for (;;) {
-        if (Date.now() > end) throw new Error(`did not get back to www; did: ${did.join(", ") || "nothing"}`);
-        if (new URL(page.url()).host === `www.${root}`) break;
-        if (await visible("#login"))
-            await once("provider-page", async () => {
-                await page.fill("#login", A);
-                await page.click("#approve");
-            });
-        else if (await visible("#acct-name-form:not([hidden]) #acct-create:not([disabled])")) await once("create", () => page.click("#acct-create"));
-        // A sign-up service with pages of its own (gofractally/psibase#2390):
-        // the ways it offers, of which the first is taken; then the username
-        // and the button that goes on to the passkey; and, for a passkey
-        // that gives no secret, its password, shown once.
-        else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible("#providers button")))
-            await once("way", () => page.click("#providers button >> nth=0"));
-        else if (new URL(page.url()).host.startsWith("x-signup.") && (await visible("#form:not([hidden]) #create")))
-            await once("name", async () => {
-                if ((await page.inputValue("#name")) !== A) await page.fill("#name", A);
-                await page.waitForSelector("#create:not([disabled])", { timeout: T });
-                await page.click("#create");
-            });
-        else if (await visible("#fb-keep:not([hidden]) #fb-kept")) await once("kept", () => page.click("#fb-kept"));
-        await page.waitForTimeout(300);
-    }
+    const visitor = { context, page, cdp, authenticatorId, log: [], visited: [], hasPrf: true, handle: A };
+    await carryOn(visitor, A, { host: `www.${root}` });
+    page = visitor.page;
     await page.waitForSelector("#home #account-button", { timeout: T });
     check(!(await visible("#landing")), "the landing page is still showing");
     check((await session()) === A, `the session says ${await session()}`);
@@ -609,6 +626,22 @@ await step(`the call to action signs ${A} up and brings them back to their home 
     check((await page.locator("#account-menu").count()) === 0, "Escape did not close the menu");
     await page.waitForTimeout(1500);
     await page.screenshot({ path: `${shots}/home-signed-in.png`, fullPage: true });
+});
+
+// The apps the landing page offers someone signed in: its plugin asks www's
+// own query, `installed`, about each candidate. APPS: those expected, in
+// order (default: every candidate, on a chain booted with DevDefault).
+// `ipfs` and `profiles` still keep their site in `sites`; the others, and
+// www itself, in Files: the query sees both.
+await step("the home page shows a tile for each of the network's apps that is installed, wherever its site is kept", async () => {
+    const expected = (process.env.APPS ?? "ipfs,favor,exchange,contacts,profiles,vserver,cli").split(",").filter(Boolean);
+    await page.goto(`${WWW}/`);
+    await page.waitForSelector("#home [data-network-app]", { timeout: T });
+    await page.waitForTimeout(500);
+    const tiles = await page.locator("#home [data-network-app]").evaluateAll((all) => all.map((a) => [a.getAttribute("data-network-app"), a.href]));
+    check(JSON.stringify(tiles.map(([app]) => app)) === JSON.stringify(expected), `tiles: ${tiles.map(([app]) => app)}`);
+    for (const [app, href] of tiles) check(href === `${S}://${app}.${root}/`, `${app} leads to ${href}`);
+    return tiles.map(([app]) => app).join(", ");
 });
 
 await step("the next visit shows the home page first, not the landing page", async () => {
