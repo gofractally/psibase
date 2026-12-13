@@ -1,0 +1,12 @@
+{
+    "screens": [
+        { "id": "browse", "title": "The registry", "path": "#/", "scenarios": ["typical", "measured", "empty", "slow", "error"] },
+        { "id": "host", "title": "A host's page", "path": "#/host/psiber", "scenarios": ["typical", "measured", "slow", "error"] },
+        { "id": "host-outside", "title": "A host outside the network", "path": "#/host/kumo", "scenarios": ["typical"] },
+        { "id": "host-approve", "title": "Outside host: Home asks", "path": "#/host/kumo", "ask": "kumo.example", "scenarios": ["typical"] },
+        { "id": "host-unverified", "title": "A host that is not verified", "path": "#/host/attic", "scenarios": ["typical"] },
+        { "id": "add", "title": "Add to my hosts", "path": "#/host/tessera?sheet=add", "scenarios": ["typical", "full"] },
+        { "id": "mine", "title": "My hosts (drag to reorder)", "path": "#/mine", "scenarios": ["typical", "measured", "empty", "full", "error"] },
+        { "id": "review", "title": "Write a review", "path": "#/host/psiber?sheet=review", "scenarios": ["typical"] }
+    ]
+}

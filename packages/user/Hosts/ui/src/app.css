@@ -1,0 +1,11 @@
+/* The shared UI's sheet, and one more word for it: `narrow:` is a phone (the dock's own line, 700 px). */
+@import "../../../../shared-ui/styles/globals.css";
+@custom-variant narrow (@media (max-width: 700px));
+
+html, body, #root { height: 100%; }
+body { margin: 0; overflow: hidden; }
+/* Apple's sizes on a phone: 17 pt text, every control at least 44 pt high. */
+@media (max-width: 700px) {
+    body { font-size: 17px; line-height: 1.3; }
+    button, select, input, [role="button"] { min-height: 44px; }
+}

@@ -21,6 +21,7 @@
             "packages/user/Tokens/ui",
             "packages/user/Escrow/ui",
             "packages/user/Ipfs/ui",
+            "packages/user/Hosts/ui",
             "packages/user/AppStore/ui",
             "packages/user/Bridge/ui",
             "packages/user/Relay/ui",

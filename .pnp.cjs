@@ -91,6 +91,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/user/Host/LoginPrompt/ui"\
     },\
     {\
+      "name": "@psibase/hosts-ui",\
+      "reference": "workspace:packages/user/Hosts/ui"\
+    },\
+    {\
       "name": "@psibase/identity-ui",\
       "reference": "workspace:packages/user/Identity/ui"\
     },\
@@ -157,6 +161,7 @@ const RAW_RUNTIME_STATE =
     ["@psibase/forum-ui", ["workspace:packages/user/Forum/ui"]],\
     ["@psibase/home-ui", ["workspace:packages/user/Home/ui"]],\
     ["@psibase/host-login-prompt-ui", ["workspace:packages/user/Host/LoginPrompt/ui"]],\
+    ["@psibase/hosts-ui", ["workspace:packages/user/Hosts/ui"]],\
     ["@psibase/identity-ui", ["workspace:packages/user/Identity/ui"]],\
     ["@psibase/invite-ui", ["workspace:packages/user/Invite/ui"]],\
     ["@psibase/ipfs-ui", ["workspace:packages/user/Ipfs/ui"]],\
@@ -3334,6 +3339,25 @@ const RAW_RUNTIME_STATE =
           ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
           ["vite", "virtual:84dcff71db8be9cbe950d0756a4f7772695095a485baf88f1cc98436fdd0ea49e9c6ac7f535ec4b7b26fd24d60bd4323cc6ed6d8629d5b2015f92d4613c7ffb6#npm:5.4.21"],\
           ["zod", "npm:3.25.76"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@psibase/hosts-ui", [\
+      ["workspace:packages/user/Hosts/ui", {\
+        "packageLocation": "./packages/user/Hosts/ui/",\
+        "packageDependencies": [\
+          ["@psibase/hosts-ui", "workspace:packages/user/Hosts/ui"],\
+          ["@tanstack/react-query", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.101.0"],\
+          ["@types/node", "npm:22.19.21"],\
+          ["@types/react", "npm:19.2.17"],\
+          ["@types/react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.3"],\
+          ["eslint", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:9.39.4"],\
+          ["lucide-react", "virtual:a94835fb699b84d6e16d5482aabe0233a373975153fd4d6e62177cc5ef9b75137cb5936cc8e6b0167a451f847424035b40b4ea681ef9e60553cc04c92c5496df#npm:0.475.0"],\
+          ["react", "npm:19.2.7"],\
+          ["react-dom", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:19.2.7"],\
+          ["typescript", "patch:typescript@npm%3A5.9.3#optional!builtin<compat/typescript>::version=5.9.3&hash=5786d5"],\
+          ["vite", "virtual:dc3fc578bfa5e06182a4d2be39ede0bc5b74940b1ffe0d70c26892ab140a4699787750fba175dc306292e80b4aa2c8c5f68c2a821e69b2c37e360c0dff36ff66#npm:5.4.21"]\
         ],\
         "linkType": "SOFT"\
       }]\
