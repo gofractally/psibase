@@ -59,10 +59,10 @@ manifest id, AND NEVER MEDIA. SHOWN with stand-ins (`proof/tracker.mjs`,
 `proof/lib/pass.mjs`; run step 0: no pass, another key's pass and a pass
 used twice are refused; tests for the expiry, the account, a forged body,
 that an offer never reaches another video's peers, that a socket cannot
-speak as another peer). NOT YET SHOWN: the host's real key and the check
-against the chain; the charge; the pass as pssz; a socket that reconnects
-(it needs a new pass: the page must fetch one and hand the library the
-new address, not built).
+speak as another peer). SINCE BUILT AND SHOWN (4.1 "as built", 10): the
+host's real key and the check against the chain, the pass as pssz, and a
+socket that closes (the page asks for a new pass and joins again). NOT
+YET SHOWN: the charge.
 
 R3. PRIVACY AT THE OPT-IN, in plain words, and OFF by default. The words:
 "others watching this video can see your network address while you share;
@@ -418,8 +418,9 @@ RESPONSES TO ITS PAGE". It is not a server and not a general interception:
    bytes go to Media Source, which decodes and does not execute.
 5. NOT A WAY TO READ THE STORE. The plugin's `block(video, cid)` answers
    only an id that the checked manifest of that video names (the init or a
-   segment) or the manifest's own id from the record: the page cannot use
-   it to fetch any block of the account.
+   segment): the page cannot use it to fetch any block of the account.
+   (AS BUILT it does not answer the manifest's own id either: the page
+   never needs the manifest, `play` answers the playlist made from it.)
 6. SIZE: one block, at most 1,040,000 bytes; larger is refused.
 
 HOW THE LIBRARY'S `fetch` IS CAUGHT (RULED 2026-12-13 with the platform's
@@ -430,14 +431,36 @@ BUILT AND NOT PROPOSED: it would make a real same-origin address space
 that a navigation or a `<script src>` could name. Longer term: propose to
 the library an option for its HTTP function, and drop the wrapper.
 
-The six bounds are PsiTube's own discipline. Three are kept as TESTS of
-the real page when it exists (the proof shows 2 for both sources; 4 and 5
-are NOT YET TESTED, there being no plugin yet):
+The six bounds are PsiTube's own discipline. Three are kept as TESTS:
 - 2: the content id is checked in the page-side function as well as in
   the plugin; a peer's bytes and the host's bytes pass the SAME check
-  (`isBlock`).
+  (`isBlock`). TESTED on the real page (`ui/test/real.mjs`): a plugin
+  that answers other bytes gets 502 and no bytes, and a video whose
+  fourth segment the plugin lies about stops before it.
 - 4: the answer is a `Response` to the caller of `fetch` and nothing else.
-- 5: the plugin answers only ids the checked manifest names.
+  TESTED on the real page: a `<script src>` naming a block gets the
+  node's 404, as does the page's own `fetch` unwrapped; no cache, no
+  service worker; when the player stops the page's own `fetch` is back.
+- 5: the plugin answers only ids the checked manifest names. TESTED in
+  the plugin against a host that can lie (`client-plugin/tests/playing.rs`).
+
+AS BUILT (step 2, 2026-12-13): `ui/src/blocks.mjs` (`checkedBlocks`, the
+one function; `answerBlocks`, the wrapper, which returns what undoes it),
+`ui/src/block-loader.mjs`, `ui/src/player.mjs`. The site has NO `_spa`
+file, so `/_block/<id>` is a 404 at the node: the name exists only inside
+the wrapped `fetch`. The site's policy is the file `site-settings/_csp`
+(`connect-src 'self' blob: wss://x-swarm.{{root}}`: the page's own origin,
+the playlist it made, and the network's tracker; nothing else can be
+connected to even by a library that tried). Two things the policy made
+plain when the page first ran under it: an inline `style` attribute is
+refused (the page sets the property instead), and the playlist, a `blob:`
+address, needs `blob:` in `connect-src`.
+
+WHAT THE HOST SENT IS COUNTED AT THE ONE FUNCTION, not from the library's
+reports: a segment is "from the host" when `block` fetched it, even if a
+peer began it or the library dropped the request, since the reader paid
+for it. "From other viewers" is a segment the library reports as a peer's
+that `block` never fetched.
 
 A SEGMENT A PEER BEGAN AND THE HOST FINISHES (RULED): the page fetches the
 WHOLE block from the host and answers the part the library asked for, so
@@ -451,7 +474,10 @@ the reader's own session (or with none, for a public file). The open
 question on the ticket can stay open as far as PsiTube is concerned.
 
 Cost, UNVERIFIED: each segment crosses page, supervisor and plugin (up to
-1 MiB copied at each crossing). XFILES.md says the same of the Files page
+1 MiB copied at each crossing). AS BUILT the crossing between page and
+plugin is JSON, so a block is HEX there (twice its size as text, made and
+parsed once each way). Not measured; a bytes crossing is the platform's
+to give. XFILES.md says the same of the Files page
 and that it is not yet measured. A 2 Mbit/s video needs one such crossing
 every 4 seconds, far below the 40 to 50 MiB/s the removed client reached.
 
@@ -644,8 +670,24 @@ what the list left open:
   tracker is unreachable (as the host's door answers `locked` and gives
   no pass). The page then plays from the host and says so.
 - NOT BUILT: the charge to the viewer's usage at the node; the cap of
-  2,000 peers a swarm; closing a socket that went silent before its hour;
-  a new pass when a socket drops (the page's part, step 2).
+  2,000 peers a swarm; closing a socket that went silent before its hour.
+- A NEW PASS WHEN THE SOCKET CLOSES (BUILT, `ui/src/player.mjs`; shown,
+  10). The library tells nobody that its tracker socket closed and only
+  tries the SAME address again, whose pass is used by then; and it reads
+  its tracker's address only when it joins a swarm, so
+  `applyDynamicConfig` with a new address alone changes nothing (read in
+  p2p-media-loader-core 5.0.0, and seen: the first try asked for a pass
+  and never used it). So the page watches the sockets it lets the library
+  open (`watchTracker`: its own `WebSocket` wrapped while the player
+  lives, for the tracker's address only, put back when the player stops)
+  and, when one closes, asks the plugin for a pass, LEAVES THE SWARM AND
+  JOINS AGAIN with the new address. THE COST: the peers of the old socket
+  are let go with it and found again. At once after a socket that had
+  opened; after one that never opened, no sooner than 5 seconds, doubling
+  to a minute, so a tracker that is down is not asked for twelve passes a
+  minute. No pass (the host refuses, or is not reached): the video goes
+  on from the host. Longer term: ask the library for an event on its
+  tracker socket and a way to change the address without leaving.
 - Shown: on a scratch C++ head node, with real sockets and passes signed
   by a scratch host key whose public half that chain's registry has
   (`packages/local/XSwarm/live/tracker.mjs`, 24 checks). NOT YET SHOWN:
@@ -676,8 +718,8 @@ THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
   RELAYS MEDIA.
 - A reader taken off a list gets no new pass. A socket lives at most as
   long as the tracker says (PROPOSED: one hour, then a new pass); a
-  socket that drops needs a new pass (the page fetches one and gives the
-  library the new address: `applyDynamicConfig`; NOT BUILT).
+  socket that drops needs a new pass (the page fetches one and joins
+  again with the new address; BUILT, see "as built" above).
 
 The pass rides in the socket's address because a browser's socket carries
 no header: XIntro's ticket has the same shape for the same reason. It is
@@ -1086,3 +1128,56 @@ STUN); more than two peers; a real host, session, read level or bill; the
 plugin's crossing and its speed; Safari or Firefox; a phone; seeking,
 pausing, a slow peer (the library's own timeouts were not exercised); the
 setting turned off during play; upload.
+
+## 10. The real page on a node (BUILT: step 2; `ui/test/real.mjs`)
+
+The site as the package installs it (in Files), served by a psinode-rs
+scratch node over https with the site's own policy, opened in headless
+Chromium; the tracker is the node's own `x-swarm` over wss; the passes
+are signed by the scratch host's key, which that chain's registry has.
+
+WHAT STANDS IN, AND FOR WHAT. The page's `/common/common-lib.js` is
+replaced by `ui/test/common-lib.mjs`, so THE PLUGIN'S PART IS PLAYED BY
+THE TEST: `play`, `block`, `swarm_pass` and the settings file answer from
+the same fixture blocks and the same pass tool, and the "vault" is a
+stand-in that only makes the bytes differ. The supervisor, the vault and
+the plugin's wasm are NOT in this run. What the plugin itself does
+against a real host (a session, the read door, a pass, the tracker
+admitting it) is shown without a browser by
+`client-plugin/tests/live.rs`. The two halves meet at the plugin's
+interface (`api/`), whose JSON shape the page uses as the schema test
+gives it; they have not run together in one browser.
+
+WHAT IT SHOWED (2026-12-13; 30 segments of 2 s):
+
+- Sharing off: the whole video played from blocks the page checked; no
+  `RTCPeerConnection`, no socket, the library's files never asked of the
+  node, no pass asked for; each block asked of the plugin once.
+- The bounds of 3.2 on the real page: 1 (a query, a bare prefix, a
+  longer path, another file, a POST all go to the network untouched), 2
+  (other bytes: 502 and none of them), 3 (200 or 206 of the whole checked
+  block, a data content type, its length, no other header), 4 (a
+  `<script src>` and an unwrapped `fetch` get the node's 404; nothing in
+  a cache; no service worker).
+- A plugin that lies about the fourth segment: the video stops before it
+  and the page says it cannot be played.
+- The setting: turning it on writes the settings file through the plugin,
+  sealed; with the device's copy gone the page reads the file.
+- Sharing on, the library unmodified against the real tracker: the first
+  viewer alone had all 30 from the host; the second had 19 and 22 of 30
+  from the first in two runs, and the page said "You pay the host for the
+  11 it sent" and "… the 8 it sent". Each viewer's one socket was
+  `wss://x-swarm.<root>/v1/socket`.
+- A used pass: refused by the tracker; the page asked for one more and
+  the socket that opened carried the new one. An admitted socket closed:
+  one more pass, and no more after it. When the player stops, the page's
+  own `fetch` and `WebSocket` are back.
+- Nothing but the scratch node was asked for anything; the policy refused
+  nothing the page does.
+
+WHAT IT DOES NOT SHOW: the supervisor, vault and plugin in a browser
+(above); A LYING PEER AGAINST THE REAL PAGE (the check the library is
+given is tested by itself, `ui/test/p2p-config.test.mjs`, and that the
+library drops a peer on it is the proof's, 9); a guest; a paid or listed read level on the page; two machines
+or networks; more than two viewers; Safari, Firefox, a phone; seeking;
+the setting turned off during play; upload.

@@ -8,12 +8,19 @@ publish.workspace = true
 
 [package.metadata.psibase]
 server = "r-psitube"
-# The site, kept in Files (never `sites`): the client plugin the
-# coordinator calls (`/client/client-plugin.wasm`) and the terminal view
-# (`/cli/cli.wasm`), which the build puts in ../client-plugin/dist.
+# The site, kept in Files (never `sites`): the page (`../ui/build.mjs`
+# assembles it), the client plugin the coordinator calls
+# (`/client/client-plugin.wasm`) and the terminal view (`/cli/cli.wasm`),
+# all put in ../client-plugin/dist by the build.
 site-store = "files"
 data = [
     { src = "../client-plugin/dist", dst = "/" },
+    # The site's settings, which are files of the folder (Ipfs/SITES.md):
+    # `_csp`, the page's whole policy (its own files, the network's tracker
+    # over wss, the dock as the one frame it may be in). NO `_spa`: the
+    # page's places are in the fragment, and an address that names no file
+    # (a block's name under `/_block/`, say) is to be 404 at the node.
+    { src = "../site-settings", dst = "/" },
 ]
 
 [dependencies]

@@ -1,9 +1,9 @@
 // PSITUBE'S PAGE. It draws what its hooks answer and tells them what the
 // person did; it makes no request of its own.
 //
-// THE HOOKS (`start(root, hooks)`): what the page stands on. The mock
-// (`../mock/hooks.mjs`) answers them from memory; the real ones answer
-// from the app's client plugin and the player (DESIGN.md, 3).
+// THE HOOKS (`start(root, hooks)`): what the page stands on. The real ones
+// (`real.mjs`) answer from the app's client plugin and the player
+// (DESIGN.md, 3); dummy ones answer from memory where the page is worked on.
 //   account      the signed-in account's name; "": nobody
 //   framed       whether the page is inside the dock (which shows the account in its own bar)
 //   canShare     whether this browser can share at all (RTCPeerConnection)
@@ -11,7 +11,7 @@
 //   latest()     -> { videos, signIn }   signIn: the node asks for a sign-in before more is answered
 //   video(id)    -> a video's record, or null
 //   play(video, { sharing }, tell) -> stop()
-//                tell({ played, peers }) as segments arrive. `sharing` false: THE PLAYER LOADS NO SHARING
+//                tell({ played, peers }) as segments arrive; tell({ fault }) when it cannot play. `sharing` false: THE PLAYER LOADS NO SHARING
 //                CODE AND OPENS NO CONNECTION TO ANYBODY BUT THE HOST.
 //   signIn()     the person asked to sign in
 import { mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } from "./sharing.mjs";
@@ -23,6 +23,8 @@ const h = (tag, attributes = {}, ...children) => {
     for (const [name, value] of Object.entries(attributes)) {
         if (value === null || value === undefined || value === false) continue;
         if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+        // (A custom property, set on the element's own style object: the site's policy allows no style written in markup.)
+        else if (name.startsWith("--")) element.style.setProperty(name, String(value));
         else element.setAttribute(name, value === true ? "" : String(value));
     }
     for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) element.append(child);
@@ -56,7 +58,7 @@ export const start = (root, hooks) => {
     };
 
     // A letter on a colour of its own: what stands for a video until its thumbnail is had.
-    const tile = (video) => h("div", { class: "tile", style: `--hue:${(Number(video.id) * 67) % 360}`, "aria-hidden": "true" }, h("span", {}, (video.title.trim()[0] ?? "?").toUpperCase()), h("b", {}, clock(video.duration_ms)));
+    const tile = (video) => h("div", { class: "tile", "--hue": (Number(video.id) * 67) % 360, "aria-hidden": "true" }, h("span", {}, (video.title.trim()[0] ?? "?").toUpperCase()), h("b", {}, clock(video.duration_ms)));
 
     const signInCard = () => h("section", { class: "card ask" }, h("p", {}, SIGN_IN_TO_BROWSE), h("button", { class: "primary", onclick: () => hooks.signIn() }, SIGN_IN));
 
@@ -112,16 +114,23 @@ export const start = (root, hooks) => {
         const frame = h("div", { class: "player" }, tile(record));
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });
         const pays = h("p", { class: "pays" }, paysLine(where, null, record, hooks.account));
+        const fault = h("p", { class: "fault", role: "alert", hidden: true });
         body.replaceChildren(
             frame,
             h("h1", {}, record.title),
             h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`),
+            fault,
             h("section", { class: "cost" }, line, pays),
             sharingCard(where),
         );
         // ONE PLACE decides whether the player may share: the state, which is "on" only by the person's own setting.
         stop = hooks.play(record, { sharing: mayShare(where), frame }, (counts) => {
             if (!mine()) return;
+            if (counts.fault !== undefined) {
+                fault.textContent = `The video cannot be played: ${counts.fault}`;
+                fault.hidden = false;
+                return;
+            }
             const text = sourceLine(where, counts);
             line.textContent = text ?? "";
             line.hidden = text === null;
