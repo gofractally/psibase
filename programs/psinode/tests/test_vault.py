@@ -37,6 +37,15 @@ class TestVault(unittest.TestCase):
         with open(a.dir + '/config') as f:
             self.assertNotIn('key', [line.split('=')[0].strip() for line in f])
 
+        # A key the node is asked to make (the admin page's set-up) is
+        # that key: no other is made, and none goes to the config file
+        with a.post('/native/admin/keys', service='x-admin', json={'service': claim['service']}) as reply:
+            reply.raise_for_status()
+            self.assertEqual(reply.json(), [claim])
+        self.assertEqual(claims(), [claim])
+        with open(a.dir + '/config') as f:
+            self.assertNotIn('key', [line.split('=')[0].strip() for line in f])
+
         # The producer signs with it from here on: the node proves the key
         # to register it, and its blocks are accepted with it
         a.set_producers([{'name': name, 'auth': claim}])
