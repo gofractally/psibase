@@ -105,11 +105,12 @@ const keysOf = (helper: Helper): HostKeys => ({
     async openKeys(sealed) {
         return (await helper.ask<string[]>({ do: "openKeys", sealed: sealed.map(hex) })).map(unhex);
     },
-    async permitBody(domain, _last, tree, path, read, readers) {
+    async permitBody(domain, last, tree, path, read, readers) {
+        const sequence = last.length ? (await helper.ask<{ sequence: number }>({ do: "seen", domain, sent: "", ack: hex(last) })).sequence : 0;
         const got = await helper.ask<{ files: { path: string; cid: string }[] | null }>({ do: "treeOpen", block: hex(tree) });
         const file = got.files?.find((f) => f.path === path);
         if (!file) throw new Error(`${path} is not in the list`);
-        return unhex((await helper.ask<{ body: string }>({ do: "permitBody", domain, cids: [hex(cidFromText(file.cid)!)], read, readers })).body);
+        return unhex((await helper.ask<{ body: string }>({ do: "permitBody", domain, sequence, cids: [hex(cidFromText(file.cid)!)], read, readers })).body);
     },
     async statement(domain, body) {
         return helper.ask<Statement>({ do: "statement", domain, body: hex(body) });

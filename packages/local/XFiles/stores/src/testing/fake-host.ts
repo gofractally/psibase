@@ -24,6 +24,8 @@ export class FakeHost {
     /** The blocks anyone may read. */
     /** Who may read a block that is not its owner's alone: the level (`READ`), and for a list its accounts. */
     permitted = new Map<string, { read: number; readers: string[] }>();
+    /** When the last permission taken was signed: only a later one is taken. */
+    lastPermit = 0;
     /** What its statement says is charged; the key it signs statements with, where that is not its own. */
     charge = 0;
     signsWith: string | null = null;
@@ -98,8 +100,12 @@ export class FakeHost {
         }
         if (request.path === "/permission") {
             // (Only the account's signed order: here, one that says who made it.)
-            const ask = dec<{ cids: string[]; read: number; readers: string[]; by?: string }>(request.body!);
+            const ask = dec<{ sequence: number; time: number; cids: string[]; read: number; readers: string[]; by?: string }>(request.body!);
             if (!ask.by) return words(400, "not a signed permission");
+            // Made at the root this host still holds, and later than the last one taken: one played again changes nothing.
+            if (ask.sequence !== (this.root?.record.sequence ?? 0)) return words(409, "the root moved since this was signed: read it again");
+            if (ask.time <= this.lastPermit) return words(409, "a permission signed later was already taken: sign again");
+            this.lastPermit = ask.time;
             const mine = ask.cids.filter((cid) => this.blocks.has(cid));
             for (const cid of mine) {
                 if (ask.read === 3 && ask.readers.length === 0) this.permitted.delete(cid);
@@ -130,6 +136,8 @@ export class FakeKeys implements HostKeys {
     private verified = new Map<string, { account: string; key: string }>();
     private next = 1;
     signed: string[] = [];
+    /** A clock for what is signed here: each permission is later than the one before. */
+    signedAt = 0;
     now: () => number = () => Date.now();
 
     async hello(domain: string) {
@@ -233,14 +241,15 @@ export class FakeKeys implements HostKeys {
         });
     }
     async permitBody(domain: string, last: Uint8Array, tree: Uint8Array, path: string, read: number, readers: string[]) {
-        const file = this.current(domain, last, tree).files.find((f) => f.path === path);
+        const { sequence, files } = this.current(domain, last, tree);
+        const file = files.find((f) => f.path === path);
         if (!file) throw new Error(`${path} is not in your files at ${domain}`);
         if (read === 1) {
             this.questions.push(`Make ${path} public? YOU PAY ${this.at(domain).account} for every read by anybody`);
             if (!this.answer) throw new Error("declined: you did not approve it");
         }
         this.signed.push(`permit ${read} ${path}`);
-        return enc({ cids: [file.cid], read, readers, by: this.user });
+        return enc({ sequence, time: ++this.signedAt, cids: [file.cid], read, readers, by: this.user });
     }
     async statement(domain: string, body: Uint8Array): Promise<Statement> {
         const said = dec<{ host: string; domain: string; period: number; closed: boolean; bytes: number; blocks: number; charge: number; signedBy: string }>(body);

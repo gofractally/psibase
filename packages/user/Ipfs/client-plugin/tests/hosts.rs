@@ -464,13 +464,17 @@ fn what_the_files_page_cannot_do_without_the_person_pressing_what_the_client_dra
     assert_eq!((world.signed.len(), world.asked.len()), (signed, asked + 1));
     world.answer = 0;
     let order: wire::SignedPermit = psio::from_pssz(&permit(&mut world, "docs/b.txt", wire::read::PUBLIC, &[]).unwrap()).unwrap();
-    // The id is the plugin's own reading of the list, not the page's word.
+    // The id is the plugin's own reading of the list, not the page's word; so is the root it was signed at.
+    assert_eq!(order.order.sequence, 2);
+    let first_at = order.order.time_ms;
     assert_eq!(order.order.permit, wire::Permit { cids: vec![wire::cid_bytes(0x55, &[2; 32])], read: wire::read::PUBLIC, readers: vec![] });
     assert_eq!(wire::check_order((&order.order.account, &order.order.app, &order.order.host, &order.order.domain), "hosta", DOMAIN, "alice", "ipfs", &CHAIN, &sig_key(1, "alice", "ipfs"), wire::context::PERMIT, &wire::permit_digest(&order.order), &order.signature), Ok(()));
     // A list of accounts, and taking it back: signed, no question (nobody else pays, and nothing is lost).
     let asked = world.asked.len();
     let order: wire::SignedPermit = psio::from_pssz(&permit(&mut world, "a.txt", wire::read::LIST, &["bob"]).unwrap()).unwrap();
     assert_eq!((order.order.permit.read, order.order.permit.readers.clone()), (wire::read::LIST, vec!["bob".to_string()]));
+    // Each is signed later than the one before, whatever the clock says: a host takes only a later one.
+    assert!(order.order.time_ms > first_at, "{} then {}", first_at, order.order.time_ms);
     assert_eq!(world.asked.len(), asked);
     assert!(permit(&mut world, "nothing.txt", wire::read::PUBLIC, &[]).unwrap_err().contains("not in your files"));
     assert!(permit(&mut world, "a.txt", 0, &[]).unwrap_err().contains("who may read"));

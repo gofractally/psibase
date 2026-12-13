@@ -190,7 +190,7 @@ fn main() {
                 None => json!({ "error": "this host has not been verified" }),
                 Some(at) => {
                     let permit = wire::Permit { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), read: c["read"].as_u64().unwrap_or(3) as u8, readers: c["readers"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default() };
-                    let order = wire::PermitOrder { account: user.clone(), app: app.clone(), host: at.0.clone(), domain: domain.clone(), time_ms: now_ms(), permit };
+                    let order = wire::PermitOrder { account: user.clone(), app: app.clone(), host: at.0.clone(), domain: domain.clone(), sequence: c["sequence"].as_u64().unwrap_or(0), time_ms: now_ms(), permit };
                     let signature = keys::sign_for(&sig_secret, &scope, wire::context::PERMIT, &wire::permit_digest(&order)).unwrap().to_vec();
                     json!({ "body": wire::hex(&psio::to_pssz(&wire::SignedPermit { order, signature })) })
                 }

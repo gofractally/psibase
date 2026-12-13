@@ -289,6 +289,24 @@ pub mod tables {
         #[primary_key]
         fn pk(&self) {}
     }
+
+    /// WHEN THE LAST PERMISSION TAKEN for an account in an app was signed
+    /// (`PermitOrder.time_ms`): only a later one is taken, so an old order
+    /// played again restores nothing. Kept for as long as the node keeps
+    /// anything of the account (a row of 24 bytes).
+    #[table(name = "PermitSeenTable", index = 14, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct PermitSeen {
+        pub account: AccountNumber,
+        pub app: AccountNumber,
+        pub time_ms: u64,
+    }
+    impl PermitSeen {
+        #[primary_key]
+        fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.app)
+        }
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
@@ -1458,19 +1476,41 @@ pub mod service {
                 readers.push(account);
             }
         }
+        let (sequence, time_ms) = (signed.order.sequence, signed.order.time_ms);
         let mut blocks = 0u32;
+        let mut stale = false;
+        let mut old = false;
         subjective_tx! {
             blocks = 0;
-            let pins = PinTable::new();
-            for cid in &ask.cids {
-                let Some((_, digest)) = wire::cid_parts(cid) else { continue };
-                if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
-                    pin.read = ask.read;
-                    pin.readers = readers.clone();
-                    pins.put(&pin).unwrap();
-                    blocks += 1;
+            stale = false;
+            old = false;
+            // The root the order was signed at is still the root, and no later order was taken: an order is
+            // taken once, in the order it was signed, and one played again changes nothing.
+            let at = RootTable::new().get_index_pk().get(&(who.account, who.app)).and_then(|row| psio::from_pssz::<wire::RootAck>(&row.ack).ok()).map_or(0, |ack| ack.root.sequence);
+            let seen = PermitSeenTable::new();
+            if at != sequence {
+                stale = true;
+            } else if seen.get_index_pk().get(&(who.account, who.app)).is_some_and(|last| time_ms <= last.time_ms) {
+                old = true;
+            } else {
+                seen.put(&PermitSeen { account: who.account, app: who.app, time_ms }).unwrap();
+                let pins = PinTable::new();
+                for cid in &ask.cids {
+                    let Some((_, digest)) = wire::cid_parts(cid) else { continue };
+                    if let Some(mut pin) = pins.get_index_pk().get(&(who.account, who.app, Checksum256::from(digest))) {
+                        pin.read = ask.read;
+                        pin.readers = readers.clone();
+                        pins.put(&pin).unwrap();
+                        blocks += 1;
+                    }
                 }
             }
+        }
+        if stale {
+            return text(409, "the root moved since this was signed: read it again");
+        }
+        if old {
+            return text(409, "a permission signed later was already taken: sign again");
         }
         packed(&wire::Permitted { blocks })
     }

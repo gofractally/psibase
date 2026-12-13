@@ -675,13 +675,24 @@ pub struct Permit {
 /// host changes who may read only on this, never on a session alone. So
 /// what holds a session (a page) cannot make a file public: the key that
 /// signs is the vault's, asked by the plugin.
+///
+/// AN ORDER IS TAKEN ONCE AND NEVER AFTER A LATER ONE. `sequence` is the
+/// root the account looked at when it signed (0: it has none here), as in
+/// `Drop`: the host takes the order only while that is still its root
+/// (409 otherwise: read again, sign again). And the host keeps the
+/// `time_ms` of the last order it took for the account in the app and
+/// takes only a GREATER one (409): an old order played again after a
+/// later one, by whatever holds a session, changes nothing, so readers
+/// taken off a list stay off it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct PermitOrder {
     pub account: String,
     pub app: String,
     pub host: String,
     pub domain: String,
-    /// When it was signed: taken within `CLOCK_SKEW_MS` of the host's clock.
+    pub sequence: u64,
+    /// When it was signed: taken within `CLOCK_SKEW_MS` of the host's
+    /// clock, and only if later than the last one taken.
     pub time_ms: u64,
     pub permit: Permit,
 }

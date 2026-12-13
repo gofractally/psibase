@@ -378,10 +378,24 @@ async fn sign_order(user: &str, label: &[u8], digest: [u8; 32]) -> Result<Vec<u8
     Ok(signatures.remove(0))
 }
 
+/// A host takes a permission only if it was signed later than the last
+/// one it took: two signed here within one millisecond are a millisecond
+/// apart all the same.
+fn later_than_the_last(now_ms: u64) -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let mut at = now_ms;
+    let _ = LAST.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| {
+        at = now_ms.max(last + 1);
+        Some(at)
+    });
+    at
+}
+
 /// IN-PLUGIN: the account's signed word for who may read these blocks
 /// (`SignedPermit` bytes). No question is asked here: the app's own
 /// plugin code decides. A page reaches only `page::permit_body`.
-pub async fn sign_permit(domain: String, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
+pub async fn sign_permit(domain: String, sequence: u64, cids: Vec<Vec<u8>>, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
     let user = user()?;
     let at = verified(&user, &domain)?;
     if cids.len() > wire::LIST_PAGE {
@@ -399,7 +413,7 @@ pub async fn sign_permit(domain: String, cids: Vec<Vec<u8>>, read: u8, readers: 
     if readers.iter().any(|reader| roots::number_of(reader).is_none()) {
         return Err(Error::new("not an account"));
     }
-    let order = wire::PermitOrder { account: user.clone(), app: host::service(), host: at.host, domain, time_ms: rt::now_ms(), permit: wire::Permit { cids, read, readers } };
+    let order = wire::PermitOrder { account: user.clone(), app: host::service(), host: at.host, domain, sequence, time_ms: later_than_the_last(rt::now_ms()), permit: wire::Permit { cids, read, readers } };
     let signature = sign_order(&user, wire::context::PERMIT, wire::permit_digest(&order)).await?;
     Ok(psio::to_pssz(&wire::SignedPermit { order, signature }))
 }
@@ -631,14 +645,14 @@ pub mod page {
 
     pub async fn permit_body(domain: String, last: Vec<u8>, tree: Vec<u8>, path: String, read: u8, readers: Vec<String>) -> Result<Vec<u8>> {
         own_page()?;
-        let (_, files) = current(&domain, &last, &tree).await?;
+        let (sequence, files) = current(&domain, &last, &tree).await?;
         let file = files.iter().find(|f| f.path == path).ok_or_else(|| Error::new(format!("{path} is not in your files at {domain}")))?;
         let cid = wire::cid_from_text(&file.cid).ok_or_else(|| Error::new("the file's content id is not one"))?;
         if read == wire::read::PUBLIC {
             let at = verified(&user()?, &domain)?;
             press(format!("Make {path} public?"), format!("Anyone, with no sign-in, will be able to read {path} ({} bytes) from {} at {domain}. YOU PAY {} for every read by anybody, for as long as it stays public.", file.size, at.host, at.host), "Make public").await?;
         }
-        super::sign_permit(domain, vec![cid], read, readers).await
+        super::sign_permit(domain, sequence, vec![cid], read, readers).await
     }
 }
 

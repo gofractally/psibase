@@ -175,7 +175,7 @@ Everything below is about the session's own (account, app) and nothing else.
 | `GET /block/<cid>` | → the bytes, if this account stored it here; else 404. With `Range: bytes=a-b`, those bytes (206). 429 `over-allowance` when nothing is left (below). (The node sends the file itself.) |
 | `POST /drop` | `SignedDrop { drop: { account, app, host, domain, sequence, cids, time_ms }, signature }` → `Dropped { blocks }`: THE ACCOUNT'S SIGNED ORDER that it no longer keeps these blocks (below). 403 where the signature is not the account's key in the app; 409 where `sequence` is not the root the host holds now. There is no deleting on a session alone. A file goes when no account keeps it. |
 | `GET /blocks[?after=<cid>]` | → `BlockList { blocks: [{ cid, size, read }], more }`, 1,000 at a time. |
-| `POST /permission` | `SignedPermit { order: { account, app, host, domain, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. |
+| `POST /permission` | `SignedPermit { order: { account, app, host, domain, sequence, time_ms, permit: Permit { cids, read, readers } }, signature }` → `Permitted { blocks }`: who may read these files of the account's from now on (below). THE ACCOUNT'S SIGNED ORDER, taken within five minutes of its time; a session alone changes no permission. 409 where `sequence` is not the root the host holds now, and 409 where `time_ms` is not later than the last order taken for the account in the app: an order is taken once, and never after a later one. |
 | `GET /statement[?period=YYYYMM]` | → `SignedStatement` (below). |
 | `GET /statements` | → `Periods { periods }`: the months a statement can be asked for. |
 | `GET /ice` | → `Ice { urls, username, credential, expires_ms, refresh_ms }` (below); 404 `no-relay` where the host runs none. |
@@ -211,6 +211,20 @@ That is what a sealed file is and stays. The owner changes it, and changes
 it back, with `POST /permission`: a signed `Permit { cids, read, readers }` (up to
 1,000 ids; `readers` only at level 3, at most 64 accounts, the whole list
 each time, replacing the one before; the owner need not be on it).
+
+**An old permission played again restores nothing.** Each list replaces
+the one before, so an order that put a reader ON a list, sent again after
+the order that took the reader off, would put the reader back. Whatever
+holds a session of the account (a page) has seen both orders go by and
+could send the first again. So the order names the root it was signed at
+(`sequence`, as a drop does: refused once the root has moved), and the
+host keeps the `time_ms` of the last order it took for the account in the
+app (`PermitSeen`, one row of 24 bytes) and takes only a later one. The
+plugin signs each order later than the one before it, whatever the clock
+says. *Not closed by this: a signed DROP sent again while the root has
+not moved deletes again a block of the same content stored since and not
+yet named by a root; nothing a root names can go that way, and the next
+root ends it.*
 
 *That the reader pays at levels 2 and 3 is our reading of the rule ("there
 is a user, so the user is billed"). It is decided in one line,

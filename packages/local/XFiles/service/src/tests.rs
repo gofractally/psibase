@@ -566,11 +566,17 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!((stats(&alice).bytes_out, stats(&alice).public_out), (1000, 0));
     // A permission is the account's signed order (here signed by whoever the session is).
     let order = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], signer: AccountNumber, time_ms: u64| {
-        let order = wire::PermitOrder { account: signer.to_string(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), time_ms, permit: wire::Permit { cids, read: level, readers: readers.iter().map(|r| r.to_string()).collect() } };
+        let order = wire::PermitOrder { account: signer.to_string(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), sequence: 0, time_ms, permit: wire::Permit { cids, read: level, readers: readers.iter().map(|r| r.to_string()).collect() } };
         let signature = vault.sign(signer, APP, wire::context::PERMIT, &wire::permit_digest(&order));
         psio::to_pssz(&wire::SignedPermit { order, signature })
     };
-    let permit_reply = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| ask(&chain, AT, "POST", "/permission", order(cids, level, readers, if token == &bob[..] { BOB } else { ALICE }, now_ms(&chain)), token);
+    // (Each order here is signed a millisecond after the one before: a host takes only a later one.)
+    let signed_at = std::cell::Cell::new(now_ms(&chain));
+    let later = || {
+        signed_at.set(signed_at.get() + 1);
+        signed_at.get()
+    };
+    let permit_reply = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| ask(&chain, AT, "POST", "/permission", order(cids, level, readers, if token == &bob[..] { BOB } else { ALICE }, later()), token);
     let permit = |cids: Vec<Vec<u8>>, level: u8, readers: &[&str], token: &[u8]| psio::from_pssz::<wire::Permitted>(&permit_reply(cids, level, readers, token).body).unwrap().blocks;
     let all: Vec<Vec<u8>> = leaves.iter().map(|leaf| wire::cid_bytes(wire::CODEC_RAW, &wire::sha256(leaf))).chain([file_id.clone()]).collect();
     use wire::read::{LIST, PUBLIC, SIGNED_IN};
@@ -582,13 +588,13 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!(ask(&chain, AT, "POST", "/permission", psio::to_pssz(&wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] }), &alice).status, 400);
     assert_eq!(ask(&chain, AT, "POST", "/permission", order(all.clone(), PUBLIC, &[], ALICE, now_ms(&chain)), &bob).status, 403);
     let forged = {
-        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
+        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), sequence: 0, time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
         let signature = vault.sign(BOB, APP, wire::context::PERMIT, &wire::permit_digest(&order));
         psio::to_pssz(&wire::SignedPermit { order, signature })
     };
     assert_eq!(ask(&chain, AT, "POST", "/permission", forged, &alice).status, 403);
     let elsewhere = {
-        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hostb".into(), domain: DOMAIN.into(), time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
+        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hostb".into(), domain: DOMAIN.into(), sequence: 0, time_ms: now_ms(&chain), permit: wire::Permit { cids: all.clone(), read: PUBLIC, readers: vec![] } };
         let signature = vault.sign(ALICE, APP, wire::context::PERMIT, &wire::permit_digest(&order));
         psio::to_pssz(&wire::SignedPermit { order, signature })
     };
@@ -607,7 +613,25 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert_eq!(state(&read(&at, "bytes=0-", &[])).0, 401);
     assert_eq!(state(&read(&leaf_at(0), "", &bob)), (404, wire::state::NOT_LISTED.to_string()), "a part by its own id has its own permission");
     // The list is replaced whole: taken off it, he reads no more.
-    assert_eq!(permit(vec![file_id.clone()], LIST, &["carol"], &alice), 1);
+    let with_bob = order(vec![file_id.clone()], LIST, &["bob"], ALICE, later());
+    assert_eq!(ask(&chain, AT, "POST", "/permission", with_bob.clone(), &alice).status, 200);
+    let without = order(vec![file_id.clone()], LIST, &["carol"], ALICE, later());
+    assert_eq!(ask(&chain, AT, "POST", "/permission", without.clone(), &alice).status, 200);
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 404);
+    // AN OLD ORDER PLAYED AGAIN AFTER A LATER ONE CHANGES NOTHING: he stays off the list. (It is the account's
+    // own signature, in time, for this host: what refuses it is that a later one was taken.) Nor is an order
+    // taken twice, nor one signed at a root that is not the host's.
+    let replayed = ask(&chain, AT, "POST", "/permission", with_bob, &alice);
+    assert_eq!((replayed.status, says(&replayed).contains("signed later")), (409, true), "{}", says(&replayed));
+    assert_eq!(read(&at, "bytes=0-", &bob).status, 404, "a replayed permission put a reader back");
+    assert_eq!(ask(&chain, AT, "POST", "/permission", without, &alice).status, 409);
+    let elsewhen = {
+        let order = wire::PermitOrder { account: "alice".into(), app: APP.into(), host: "hosta".into(), domain: DOMAIN.into(), sequence: 7, time_ms: later(), permit: wire::Permit { cids: vec![file_id.clone()], read: LIST, readers: vec!["bob".into()] } };
+        let signature = vault.sign(ALICE, APP, wire::context::PERMIT, &wire::permit_digest(&order));
+        psio::to_pssz(&wire::SignedPermit { order, signature })
+    };
+    let moved = ask(&chain, AT, "POST", "/permission", elsewhen, &alice);
+    assert_eq!((moved.status, says(&moved).contains("the root moved")), (409, true), "{}", says(&moved));
     assert_eq!(read(&at, "bytes=0-", &bob).status, 404);
 
     // ---- LEVEL 2, ANYONE SIGNED IN. The reader pays.
