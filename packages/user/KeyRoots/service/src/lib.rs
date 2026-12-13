@@ -87,6 +87,8 @@ pub const NOT_AN_APP: &str = "not an app's account";
 pub const ONLY_AUTH_SIG: &str =
     "only auth-sig hands over an account's first keys, where it creates the account";
 pub const HAS_KEYS: &str = "the account has its first-contact key already";
+pub const HAD_KEYS: &str =
+    "the account had a first-contact key and removed it: only the account publishes another";
 pub const NOT_A_STATEMENT_KEY: &str =
     "a statement key is 33 bytes: a compressed point of secp256k1";
 pub const NO_ACCOUNT_ROW: &str =
@@ -197,8 +199,38 @@ pub mod tables {
         /// The account's statement key, 33 bytes, or none. THE ONE MEMBER
         /// THAT IS EVER WRITTEN AFTER THE ROW IS MADE: filled once, by
         /// the account, where it is empty (`publishStatement`); never
-        /// replaced. The last member and optional: a row without it is
-        /// packed as a row was before the member existed.
+        /// replaced, AND NOT BY REMOVING THE ROW EITHER: a row published
+        /// after `removeAccount` has the statement key the removed one
+        /// had (`Removed`). The last member and optional: a row without
+        /// it is packed as a row was before the member existed.
+        pub statement: Option<Vec<u8>>,
+    }
+
+    /// AN ACCOUNT THAT REMOVED ITS `Account` ROW, for ever: written by
+    /// `removeAccount` and never erased. Two rules rest on it.
+    /// `initAccount` is refused for it (it is an account that existed
+    /// before, though it has no row). And ITS STATEMENT KEY STAYS: what
+    /// the removed row held is kept here and is the statement key of
+    /// the row the account publishes next, so that removing a
+    /// first-contact key never replaces a statement key.
+    #[table(name = "RemovedTable", index = 4)]
+    #[derive(
+        Debug,
+        Clone,
+        PartialEq,
+        Eq,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::PsszView,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct Removed {
+        #[primary_key]
+        pub account: AccountNumber,
+        /// The statement key the account's row held when it was last
+        /// removed, or none.
         pub statement: Option<Vec<u8>>,
     }
 
@@ -317,7 +349,9 @@ pub mod service {
         if table.get_index_pk().get(&account).is_some() {
             return;
         }
-        stored(table.put(&Account { account, version: 1, suite, first_contact: firstContact, statement: None }));
+        // (An account that removed its row: its statement key is the one it had.)
+        let statement = RemovedTable::new().get_index_pk().get(&account).and_then(|removed| removed.statement);
+        stored(table.put(&Account { account, version: 1, suite, first_contact: firstContact, statement }));
     }
 
     /// FILLS the statement key of the SENDER's `Account` row, where the
@@ -345,9 +379,13 @@ pub mod service {
 
     /// The first-contact key a NEW account handed over with its owner and
     /// active keys. ONLY `auth-sig` sends this, from the action in which
-    /// it created `account`, and only where the account has no row: so it
-    /// can never set a key of an account that existed before. Anything
-    /// else aborts, and the creation with it.
+    /// it created `account`, and only where the account has NO ROW AND
+    /// NEVER REMOVED ONE (`Removed`). WHAT THIS DOES NOT CHECK, and the
+    /// caller must before anything calls it: that `account` was created
+    /// in this same transaction. An account made before this service,
+    /// which never published, has no row and no mark here, and this
+    /// service cannot tell it from a new one. Anything refused aborts,
+    /// and the creation with it.
     #[action]
     fn initAccount(account: AccountNumber, init: InitKeys) {
         if get_sender() != AUTH_SIG {
@@ -360,6 +398,9 @@ pub mod service {
         let table = AccountTable::new();
         if table.get_index_pk().get(&account).is_some() {
             abort_message(HAS_KEYS);
+        }
+        if RemovedTable::new().get_index_pk().get(&account).is_some() {
+            abort_message(HAD_KEYS);
         }
         stored(table.put(&Account {
             account,
@@ -412,12 +453,17 @@ pub mod service {
     /// a key the account's passkey does not make (remove it, and the
     /// true key is published with the account's next transaction).
     /// Until it is published again nobody can write to the account
-    /// first; its apps' rows stay.
+    /// first; its apps' rows stay. WHAT STAYS OF THE ROW: that the
+    /// account had one (so `initAccount` is refused for it for ever),
+    /// and its statement key, which the next row has again. A statement
+    /// key is replaced by nothing here: that is to be an action of its
+    /// own, with a history, when there is one.
     #[action]
     fn removeAccount() {
         let account = get_sender();
         let table = AccountTable::new();
-        if table.get_index_pk().get(&account).is_some() {
+        if let Some(row) = table.get_index_pk().get(&account) {
+            stored(RemovedTable::new().put(&Removed { account, statement: row.statement }));
             table.erase(&account);
         }
     }

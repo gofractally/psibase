@@ -263,12 +263,50 @@ fn an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced(
         .get()?;
     assert_eq!(account_row(&chain, alice), Some(filled.clone()));
 
-    // THE ROW REMOVED AND PUBLISHED AGAIN is a new row: it has no statement key until one is filled.
+    // THE ROW REMOVED AND PUBLISHED AGAIN (with this first-contact key or another) HAS THE STATEMENT KEY IT HAD:
+    // removing a first-contact key replaces no statement key, and a fill over it still does nothing.
+    Wrapper::push_from(&chain, alice).removeAccount().get()?;
+    assert_eq!(account_row(&chain, alice), None);
+    let refused = why(Wrapper::push_from(&chain, alice).publishStatement(statement(2, alice)).get());
+    assert!(refused.contains(NO_ACCOUNT_ROW), "{refused}");
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(2, alice))
+        .get()?;
+    let again = Account {
+        first_contact: first(2, alice),
+        ..filled.clone()
+    };
+    assert_eq!(account_row(&chain, alice), Some(again.clone()));
+    Wrapper::push_from(&chain, alice).publishStatement(statement(2, alice)).get()?;
+    assert_eq!(account_row(&chain, alice), Some(again.clone()));
+    // Removed twice: the same.
+    Wrapper::push_from(&chain, alice).removeAccount().get()?;
     Wrapper::push_from(&chain, alice).removeAccount().get()?;
     Wrapper::push_from(&chain, alice)
         .publishAccount(APP_KEYS_SUITE, first(1, alice))
         .get()?;
-    assert_eq!(account_row(&chain, alice), Some(without));
+    assert_eq!(account_row(&chain, alice), Some(filled.clone()));
+    // A row that had NO statement key when it was removed: the next row has none, and it is filled once then.
+    Wrapper::push_from(&chain, bob).removeAccount().get()?;
+    // (bob's had one, above: so his next row has it.)
+    Wrapper::push_from(&chain, bob)
+        .publishAccount(APP_KEYS_SUITE, first(1, bob))
+        .get()?;
+    assert_eq!(account_row(&chain, bob).unwrap().statement, Some(statement(9, alice)));
+
+    // AN ACCOUNT THAT REMOVED ITS ROW IS NOT A NEW ACCOUNT: auth-sig cannot hand keys over for it, while it has
+    // no row and after it has one again.
+    Wrapper::push_from(&chain, alice).removeAccount().get()?;
+    let refused = why(Wrapper::push_from(&chain, AUTH_SIG)
+        .initAccount(alice, InitKeys { statement: Some(statement(9, alice)), ..init(first(3, alice)) })
+        .get());
+    assert!(refused.contains(HAD_KEYS), "{refused}");
+    assert_eq!(account_row(&chain, alice), None);
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    assert_eq!(account_row(&chain, alice), Some(filled.clone()));
+    let _ = without;
 
     // AT CREATION: auth-sig hands a statement key over with the first-contact key, or none; one that is not a
     // key aborts (and the creation with it).

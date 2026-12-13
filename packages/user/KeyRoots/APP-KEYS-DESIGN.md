@@ -1403,7 +1403,15 @@ owner's question for him: a create-only row without the member could never have 
   This is the one write to an `Account` row that is there.
 - A row and a record WITHOUT a statement key are packed byte for byte as before the member existed, and what
   was packed then reads as "none" (pinned). The query `account` answers `statement` (hex, or no text).
-- A row removed and published again (`removeAccount`) is a new row with no statement key.
+- `removeAccount` REPLACES NO STATEMENT KEY (the review, S3): what the removed row held is kept in a row of its
+  own (`Removed`, never erased) and is the statement key of the row the account publishes next. Why this and
+  not "a removed account's key cannot be filled anew": "never replaced" is then true with no exception, also
+  against whoever holds the account's signing key; and replacing a statement key is to be an action of its
+  own, with a sequence and a history (above), not a side effect of removing a first-contact key. What it costs:
+  a statement key filled from a wrong passkey stays until that action exists. Nothing fills one today.
+- The same row is why `initAccount` is refused for an account that removed its row: it is not a new account.
+  WHAT `initAccount` STILL CANNOT TELL: an account made before this service that never published from a new
+  one. Its caller must check that the account is created in the same transaction, before anything calls it.
 Tests (`an_account_fills_its_rows_empty_statement_key_once_and_it_is_never_replaced`, and the pins in
 `the_init_keys_record_is_these_bytes...`): filled when empty; a second fill with the same key or another changes
 nothing; another account's send is its own row's; auth-sig cannot touch a row that is there; what is not a point
