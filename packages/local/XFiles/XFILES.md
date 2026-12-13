@@ -156,6 +156,7 @@ sessions open in one app; one more ends the oldest.
 | `unknown-feature` (400) | the request uses something of a later version (`?t=` at the read door) | (a client that sent it falls back) |
 | `too-often` (429) | relay credentials asked for more than 30 times in an hour | (nothing: the last ones are still good) |
 | `no-relay` (404) | `GET /ice` at a host that runs no relay | (nothing: a host without a relay is a host) |
+| `too-many-apps` (403, in the text of `POST /session`) | the account keeps things at this host under 64 apps already and the session names another | "This account uses this host from too many apps." |
 | `no-relay-secret` (503) | `GET /ice` at a host that names a relay, whose node's vault is open and holds no secret for it (`x-files.relay`, typed in by an administrator). Not `locked`: unlocking changes nothing | "This host has no relay set up." |
 
 `/challenge`, `/session` and `POST /root` answer so. `/ping` always answers;
@@ -404,6 +405,21 @@ what it has used and the host has not drawn for (`owed`).
   that is over, in every app (written down when the month is closed), plus
   the months still open at the host's prices now, less all the host has
   drawn on chain (`hosts` `ClaimedTable`).
+- IT IS ONE FIGURE FOR ALL THE ACCOUNT'S APPS, AT EVERY REQUEST. A session
+  may name any app, so nothing may be bounded per app name. At each request
+  under any app, every OTHER app's row is priced from where it was last
+  written up to this moment (`wire::unbilled`: every month that ended on
+  the way as it ended, and the open one): what the account keeps under an
+  app it never touches again goes on being owed. And AN ACCOUNT HAS AT MOST
+  64 APPS AT A HOST (`wire::MAX_APPS`): the app's row is made with its first
+  session, and a session naming a 65th is refused, 403 `too-many-apps` ("this
+  account keeps things at this host under 64 apps already"). An app's row
+  is never removed in this version, so the 64 are for good at that host.
+  Tried by `what_an_account_may_run_up_is_one_figure_for_all_its_apps`
+  (a megabyte kept under one app raises what another app of the account is
+  told it owes while nothing is asked under the first, and stops that other
+  app storing; the 65th app refused, the 64 still opened, another account
+  not touched) and `a_row_nobody_writes_goes_on_costing_month_after_month`.
 
 While `owed > balance + grace`, reads (the account's own, and everybody's of
 its public files) and relay credentials are refused with 429

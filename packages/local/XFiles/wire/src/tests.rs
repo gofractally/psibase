@@ -578,6 +578,45 @@ fn what_is_stored_is_counted_in_each_month_for_the_time_it_was_there() {
     assert_eq!(meter.byte_ms, before.byte_ms + 1000 * DAY as u128);
 }
 
+/// WHAT A ROW NOBODY WRITES COSTS UP TO NOW. THE FAULTS THIS CATCHES: the row priced as it was last written
+/// (what is stored costs nothing while the app is not touched); a month that ended on the way left out; the
+/// bytes moved counted again in every month.
+#[test]
+fn a_row_nobody_writes_goes_on_costing_month_after_month() {
+    const DAY: u64 = 86_400_000;
+    // A gigabyte kept thirty days costs 30; a gigabyte moved costs 7.
+    let (storage, net) = (30, 7);
+    let nov20 = period_end(202610) + 19 * DAY;
+    let meter = Meter {
+        bytes: GB as u64,
+        period: 202611,
+        byte_ms: 0,
+        at_ms: nov20,
+    };
+    let moved = 2 * GB;
+    // At the moment it was written: the transfer alone.
+    assert_eq!(unbilled(&meter, moved, nov20, storage, net), 14);
+    // Ten days on, in the same month: ten days of a gigabyte.
+    assert_eq!(
+        unbilled(&meter, moved, nov20 + 10 * DAY, storage, net),
+        14 + 10
+    );
+    // The 3rd of February: 11 days of November (with the transfer), December, January, 2 days of February.
+    let feb3 = period_end(202701) + 2 * DAY;
+    assert_eq!(
+        unbilled(&meter, moved, feb3, storage, net),
+        (14 + 11) + 31 + 31 + 2
+    );
+    // Nothing stored and nothing moved costs nothing, however long.
+    let empty = Meter {
+        bytes: 0,
+        ..meter.clone()
+    };
+    assert_eq!(unbilled(&empty, 0, feb3, storage, net), 0);
+    // The meter handed in is not changed.
+    assert_eq!(meter.at_ms, nov20);
+}
+
 #[test]
 fn a_statement_is_the_hosts_signed_word_and_its_charge_follows_from_its_numbers() {
     let host_secret = [3u8; 32];

@@ -543,21 +543,52 @@ fn statement(
     account: AccountNumber,
     answer: &wire::ChallengeAnswer,
 ) -> wire::SessionRequest {
+    statement_in(chain, vault, account, APP, answer)
+}
+
+/// The same for a session in any app: signed by the account's key in THAT app.
+fn statement_in(
+    chain: &Chain,
+    vault: &Vault,
+    account: AccountNumber,
+    app: &str,
+    answer: &wire::ChallengeAnswer,
+) -> wire::SessionRequest {
     let session = wire::Session {
         host: "hosta".into(),
         domain: DOMAIN.into(),
         account: account.to_string(),
-        app: APP.into(),
+        app: app.into(),
         expires_ms: now_ms(chain) + 30 * 60 * 1000,
         host_nonce: answer.signed.host_nonce.clone(),
     };
     let signature = vault.sign(
         account,
-        APP,
+        app,
         wire::context::SESSION,
         &wire::session_digest(&session),
     );
     wire::SessionRequest { session, signature }
+}
+
+/// What the host answers to a session asked in `app`.
+fn open_in(
+    chain: &Chain,
+    vault: &Vault,
+    key: &[u8],
+    account: AccountNumber,
+    app: &str,
+    nonce: u8,
+) -> HttpReply {
+    let answer = challenge(chain, key, nonce);
+    ask(
+        chain,
+        AT,
+        "POST",
+        "/session",
+        psio::to_pssz(&statement_in(chain, vault, account, app, &answer)),
+        &[],
+    )
 }
 
 fn open(chain: &Chain, vault: &Vault, key: &[u8], account: AccountNumber, nonce: u8) -> Vec<u8> {
@@ -2557,8 +2588,9 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
     );
     assert_eq!(stats(&alice).bytes, 15_800);
     // ---- MANY PRIVATE HOLDERS DO NOT HIDE A PUBLIC ONE (S4). One account keeps the block, live and its own
-    // alone, in 64 apps; the pins sort before the owner's, who lets anybody read it. A 65th app of the first
-    // account pins it by id all the same: the look is for a pin that lets the asker read, not at the first 64.
+    // alone, in every one of the 64 apps an account may have here; the pins sort before the owner's, who lets
+    // anybody read it. A third account pins it by id all the same: the look is for a pin that lets the asker
+    // read, not at the first 64.
     assert_eq!(
         ask(
             &chain,
@@ -2640,7 +2672,7 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
             session,
         )
     };
-    for n in 0..64u8 {
+    for n in 0..63u8 {
         let app = format!(
             "crowd{}{}",
             (b'a' + n / 26) as char,
@@ -2679,15 +2711,101 @@ fn a_copy_is_a_pin_of_what_the_account_may_read(
         vec![&his, &open_one, &private, &popular]
     };
     assert_eq!(update(owner, &owners, &[&popular], &[]).status, 200);
-    let late = in_app("crowdzz", 200);
+    // (The crowd's 64th app is the one it had: it adopts the block there too. 64 private pins before the owner's.)
+    let crowds: Vec<&[u8]> = if crowd == ALICE {
+        vec![&tree, &open_one, &private, &his]
+    } else {
+        vec![&his, &open_one, &private]
+    };
     assert_eq!(
-        state(&first_root("crowdzz", &late)).1,
+        ask(
+            &chain,
+            AT,
+            "POST",
+            &format!("/block/{}", cid(&popular)),
+            popular.clone(),
+            session_of(crowd)
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        update(
+            crowd,
+            &[crowds.clone(), vec![&popular[..]]].concat(),
+            &[&popular],
+            &[]
+        )
+        .status,
+        200
+    );
+    let all: wire::AccountUse =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], session_of(crowd)).body)
+            .unwrap();
+    assert_eq!(all.apps.len(), 64, "the crowd keeps the block in 64 apps");
+    // The asker: a third account, in an app of its own.
+    let (enc, sig) = vault.roots(CAROL);
+    key_roots::Wrapper::push_from(&chain, CAROL)
+        .set(0, keys::SUITE, enc, sig)
+        .get()
+        .unwrap();
+    chain.start_block();
+    let late_in = |nonce: u8| {
+        let reply = open_in(&chain, &vault, &key, CAROL, "late", nonce);
+        assert_eq!(reply.status, 200, "{}", says(&reply));
+        psio::from_pssz::<wire::SessionAnswer>(&reply.body)
+            .unwrap()
+            .token
+    };
+    let late = late_in(200);
+    let late_root = |session: &[u8]| {
+        let ids = vec![raw(&popular)];
+        let root = wire::Root {
+            account: CAROL.to_string(),
+            app: "late".into(),
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            root: ids[0].clone(),
+            sequence: 1,
+            bytes: 0,
+            files: 1,
+            time_ms: now_ms(&chain),
+            previous: vec![0; 32],
+            blocks: 1,
+            set: wire::live::set_of(&ids).unwrap().to_vec(),
+            delta: wire::live::delta_digest(&ids, &[], &[]).to_vec(),
+        };
+        let signature = vault.sign(
+            CAROL,
+            "late",
+            wire::context::ROOT,
+            &wire::root_digest(&root),
+        );
+        ask(
+            &chain,
+            AT,
+            "POST",
+            "/root",
+            psio::to_pssz(&wire::RootOrder {
+                root,
+                adopt: ids,
+                release: vec![],
+                share: Vec::new(),
+                signature,
+            }),
+            session,
+        )
+    };
+    assert_eq!(
+        state(&late_root(&late)).1,
         wire::state::NOT_STORED,
         "64 holders and none lets it be read"
     );
     assert_eq!(permit(owner, &[&popular], PUBLIC, &[]), 200);
-    let pinned = first_root("crowdzz", &late);
+    let pinned = late_root(&late);
     assert_eq!(pinned.status, 200, "{}", says(&pinned));
+    // (The crowd lets go of it in the app it had, as it was before.)
+    assert_eq!(update(crowd, &crowds, &[], &[&popular]).status, 200);
     // ---- A COPY IS AN UPLOAD FOR THE ALLOWANCE TOO (B2). An account that has used more than it paid and may
     // run up is refused a block it sends; it is refused a block it pins by id THE SAME WAY. It can still let go.
     let gift = vec![0x47u8; 5_000];
@@ -4257,6 +4375,153 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
 /// administrator types into the node's vault (`x-files.relay`) and this host reads from there and from nowhere
 /// else. No secret there: no credential. The vault locked: none either. A host that made a credential from
 /// anything else (no secret, another label's, a secret it kept from before the lock) fails here.
+/// WHAT AN ACCOUNT MAY RUN UP IS ONE FIGURE FOR ALL ITS APPS. A session may name any app, so the bound must
+/// not be per app name: what the account keeps under an app it does not touch goes on costing and is counted
+/// at every request under any other app, and an account has at most `MAX_APPS` apps at a host.
+///
+/// THE FAULTS THIS CATCHES: `owed` pricing another app's row as it was last written (its unbilled time
+/// ignored: one allowance for every app name); a 65th app taken; the limit counted for all accounts together,
+/// or shutting an account out of an app it has already.
+#[psibase::test_case(packages("Hosts", "KeyRoots"))]
+fn what_an_account_may_run_up_is_one_figure_for_all_its_apps(
+    mut chain: psibase::Chain,
+) -> Result<(), psibase::Error> {
+    let (vault, key) = host(&mut chain);
+    let token_of = |reply: HttpReply| {
+        assert_eq!(reply.status, 200, "{}", says(&reply));
+        psio::from_pssz::<wire::SessionAnswer>(&reply.body)
+            .unwrap()
+            .token
+    };
+    let stats = |token: &[u8]| {
+        psio::from_pssz::<wire::Stats>(&ask(&chain, AT, "GET", "/stats", vec![], token).body)
+            .unwrap()
+    };
+    let wait = |ms: u64| {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < until {}
+    };
+    // Storage at a price where a megabyte kept a fifth of a second costs tens of thousands; transfer free;
+    // and a limit nobody reaches yet.
+    const STORAGE: u64 = 1_000_000_000_000_000;
+    let listed = |limit: u64| {
+        hosts::Wrapper::push_from(&chain, HOSTA)
+            .register(1, 0, STORAGE, limit)
+            .get()
+            .unwrap();
+        chain.start_block();
+    };
+    listed(u64::MAX / 4);
+
+    // ---- A megabyte kept under ONE app ("chat"), and then never asked about again under that app.
+    let chat = token_of(open_in(&chain, &vault, &key, ALICE, "chat", 1));
+    let kept = vec![7u8; 1_000_000];
+    let stored = ask(
+        &chain,
+        AT,
+        "POST",
+        &format!("/block/{}", cid(&kept)),
+        kept.clone(),
+        &chat,
+    );
+    assert!(
+        stored.status == 200 || stored.status == 201,
+        "{}",
+        says(&stored)
+    );
+    assert_eq!(stats(&chat).bytes, 1_000_000);
+
+    // ---- ANOTHER app of the same account ("ipfs") keeps nothing, and is told what the account owes: it
+    // grows with the time the megabyte is kept, with no request made under "chat".
+    let ipfs = token_of(open_in(&chain, &vault, &key, ALICE, APP, 2));
+    let first = stats(&ipfs);
+    assert_eq!(
+        (first.bytes, first.charge),
+        (0, 0),
+        "this app keeps nothing"
+    );
+    wait(400);
+    let second = stats(&ipfs);
+    assert_eq!((second.bytes, second.charge), (0, 0));
+    // (A megabyte for 300 ms at this price, rounded down: the least it can have grown by.)
+    let least = (1_000_000u128 * 300 * STORAGE as u128 / (wire::GB * wire::PRICE_MONTH_MS)) as u64;
+    assert!(
+        second.owed >= first.owed + least,
+        "what the other app keeps went on costing: {} then {}, at least {least} more",
+        first.owed,
+        second.owed
+    );
+
+    // ---- AND IT BOUNDS THIS APP: with the host's limit at what is owed now, the app that keeps nothing may
+    // store nothing more.
+    listed(second.owed);
+    wait(50);
+    let more = b"one more block, under the app that keeps nothing".to_vec();
+    let refused = ask(
+        &chain,
+        AT,
+        "POST",
+        &format!("/block/{}", cid(&more)),
+        more.clone(),
+        &ipfs,
+    );
+    assert_eq!(
+        (refused.status, header(&refused, "X-Files-State").as_deref()),
+        (429, Some(wire::state::OVER_ALLOWANCE)),
+        "{}",
+        says(&refused)
+    );
+    listed(u64::MAX / 4);
+
+    // ---- AT MOST `MAX_APPS` APPS AN ACCOUNT. Two are there; 62 more are taken, the 65th is refused in words.
+    let name = |n: usize| {
+        format!(
+            "app{}{}",
+            (b'a' + (n / 26) as u8) as char,
+            (b'a' + (n % 26) as u8) as char
+        )
+    };
+    let mut nonce = 3u8;
+    let mut next = || {
+        nonce += 1;
+        nonce
+    };
+    for n in 0..wire::MAX_APPS - 2 {
+        let reply = open_in(&chain, &vault, &key, ALICE, &name(n), next());
+        assert_eq!(reply.status, 200, "app {n}: {}", says(&reply));
+    }
+    let one_more = open_in(&chain, &vault, &key, ALICE, "onemore", next());
+    assert_eq!(one_more.status, 403, "{}", says(&one_more));
+    assert!(
+        says(&one_more).starts_with(wire::state::TOO_MANY_APPS),
+        "{}",
+        says(&one_more)
+    );
+    // An app the account has already is still opened, and what was refused left no row behind: it is refused again.
+    assert_eq!(
+        open_in(&chain, &vault, &key, ALICE, "chat", next()).status,
+        200
+    );
+    assert_eq!(
+        open_in(&chain, &vault, &key, ALICE, &name(5), next()).status,
+        200
+    );
+    assert_eq!(
+        open_in(&chain, &vault, &key, ALICE, "onemore", next()).status,
+        403
+    );
+    // The limit is each account's own.
+    assert_eq!(
+        open_in(&chain, &vault, &key, BOB, "onemore", next()).status,
+        200
+    );
+    // And the account's own view names every one of its apps.
+    let all: wire::AccountUse =
+        psio::from_pssz(&ask(&chain, AT, "GET", "/account", vec![], &ipfs).body).unwrap();
+    assert_eq!(all.apps.len(), wire::MAX_APPS);
+    Ok(())
+}
+
 #[psibase::test_case(packages("Hosts", "KeyRoots"))]
 fn the_relay_credential_is_made_with_the_vaults_secret(
     mut chain: psibase::Chain,

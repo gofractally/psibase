@@ -141,6 +141,11 @@ pub mod state {
     /// nothing is deleted. The answer says the three figures
     /// (`X-Files-Owed`, `X-Files-Grace`, `X-Files-Balance`).
     pub const OVER_ALLOWANCE: &str = "over-allowance";
+    /// 403 at `/v1/session`: the account already keeps things here under
+    /// `MAX_APPS` app names, and the session names another. What an
+    /// account may run up is one figure for all its apps, and the host
+    /// counts every one of them at each request: so they are few.
+    pub const TOO_MANY_APPS: &str = "too-many-apps";
     /// 429: asked too often (credentials for the relay).
     pub const TOO_OFTEN: &str = "too-often";
     /// 401 at `/v1/read/...`: the file is not one anyone may read, and no
@@ -733,6 +738,9 @@ pub fn advance(meter: &mut Meter, now: u64, mut ended: impl FnMut(&Meter)) {
     meter.at_ms = meter.at_ms.max(now);
 }
 
+/// The most apps one account has at one host (`state::TOO_MANY_APPS`).
+pub const MAX_APPS: usize = 64;
+
 pub const GB: u128 = 1_000_000_000;
 /// Thirty days, in milliseconds: the "month" a storage price is for.
 pub const PRICE_MONTH_MS: u128 = 30 * 86_400_000;
@@ -761,6 +769,24 @@ pub fn charge(byte_ms: u128, moved: u128, storage_price: u64, net_price: u64) ->
     let storage = byte_ms.saturating_mul(storage_price as u128) / (GB * PRICE_MONTH_MS);
     let transfer = moved.saturating_mul(net_price as u128) / GB;
     u64::try_from(storage.saturating_add(transfer)).unwrap_or(u64::MAX)
+}
+
+/// WHAT A ROW THAT NOBODY HAS WRITTEN SINCE `meter.at_ms` COSTS UP TO
+/// `now`, at these prices: every month that ended on the way, as it ended,
+/// and the open month up to this moment. `moved`: the bytes moved in the
+/// month the row was last written in (a month that begins on the way has
+/// moved nothing). What is stored goes on costing while no request comes:
+/// a host that priced the row as it was last written would let an account
+/// keep things for nothing in an app it does not touch.
+pub fn unbilled(meter: &Meter, moved: u128, now: u64, storage_price: u64, net_price: u64) -> u128 {
+    let mut at = meter.clone();
+    let mut total = 0u128;
+    let mut left = moved;
+    advance(&mut at, now, |ended| {
+        total += charge(ended.byte_ms, left, storage_price, net_price) as u128;
+        left = 0;
+    });
+    total + charge(at.byte_ms, left, storage_price, net_price) as u128
 }
 
 /// The digest the host signs under a statement (as its other signatures: the tag, then the record).

@@ -1211,6 +1211,16 @@ pub mod service {
         row
     }
 
+    /// How many apps the account has a row for here (counted no further than one past the most it may have).
+    fn apps_of(account: AccountNumber) -> usize {
+        UsageTable::read()
+            .get_index_pk()
+            .range((account, AccountNumber::new(0))..)
+            .take_while(|row| row.account == account)
+            .take(wire::MAX_APPS + 1)
+            .count()
+    }
+
     fn stored_usage(who: &Who, now: u64) -> Usage {
         UsageTable::read()
             .get_index_pk()
@@ -1388,37 +1398,71 @@ pub mod service {
     /// every app at the host's prices now, less all the host has drawn on
     /// chain. `row`: the asking app's counters, brought up to now.
     fn owed(row: &Usage) -> Owed {
+        let mine = config().and_then(|c| my_row(c.account)).unwrap_or_default();
+        let own = wire::charge(row.byte_ms, moved(row), mine.storage_price, mine.net_price);
+        owed_with(row.account, row.app, own as u128, row.at_ms)
+    }
+
+    /// The same OUTSIDE A WRITE, from the app's row as it is stored: a
+    /// month of it that ended and is not written down yet (`step` does
+    /// that at the next write) is priced here, so that what is owed does
+    /// not fall at the turn of a month until somebody writes.
+    fn owed_read(who: &Who, now: u64) -> Owed {
+        let mine = config().and_then(|c| my_row(c.account)).unwrap_or_default();
+        let own = unbilled(&stored_usage(who, now), now, &mine);
+        owed_with(who.account, who.app, own, now)
+    }
+
+    /// What a row costs from where it was last written up to `now` (`wire::unbilled`).
+    fn unbilled(row: &Usage, now: u64, prices: &hosts::tables::Host) -> u128 {
+        wire::unbilled(
+            &wire::Meter {
+                bytes: row.bytes,
+                period: row.period,
+                byte_ms: row.byte_ms,
+                at_ms: row.at_ms,
+            },
+            moved(row),
+            now,
+            prices.storage_price,
+            prices.net_price,
+        )
+    }
+
+    /// `own`: what the asking app's own row costs up to `now` and is in no table.
+    fn owed_with(account: AccountNumber, app: AccountNumber, own: u128, now: u64) -> Owed {
         let me = config().map(|c| c.account);
         let mine = me.and_then(my_row).unwrap_or_default();
-        let open = |r: &Usage| {
-            wire::charge(r.byte_ms, moved(r), mine.storage_price, mine.net_price) as u128
-        };
+        // THE ACCOUNT'S OTHER APPS, EACH BROUGHT TO NOW (read only): what a row has stored goes on
+        // costing while nobody touches it, and a month of it that ended is in `ChargedTable` only once
+        // the app's own row is next written. So each is priced from where it was written up to this
+        // moment: every month that ended on the way as it ended, and the open one. (There are at most
+        // `MAX_APPS` of them: a session for one more is refused.)
         let others: u128 = UsageTable::read()
             .get_index_pk()
-            .range((row.account, AccountNumber::new(0))..)
-            .take_while(|r| r.account == row.account)
-            .filter(|r| r.app != row.app)
-            .take(64)
-            .map(|r| open(&r))
+            .range((account, AccountNumber::new(0))..)
+            .take_while(|r| r.account == account)
+            .filter(|r| r.app != app)
+            .take(wire::MAX_APPS)
+            .map(|r| unbilled(&r, now, &mine))
             .sum();
         let closed = ChargedTable::read()
             .get_index_pk()
-            .get(&row.account)
+            .get(&account)
             .map_or(0, |c| c.closed);
         let drawn = me
             .and_then(|me| {
                 on_chain::<_, hosts::tables::ClaimedTable>(HOSTS)
                     .get_index_pk()
-                    .get(&(me, row.account))
+                    .get(&(me, account))
             })
             .map_or(0, |c| c.total) as u128;
         // The administrator's figure for this account, where there is one.
-        let set = GraceTable::read().get_index_pk().get(&row.account);
+        let set = GraceTable::read().get_index_pk().get(&account);
         Owed {
-            owed: u64::try_from((closed + others + open(row)).saturating_sub(drawn))
-                .unwrap_or(u64::MAX),
+            owed: u64::try_from((closed + others + own).saturating_sub(drawn)).unwrap_or(u64::MAX),
             grace: set.as_ref().map_or(mine.credit_limit, |g| g.grace),
-            balance: me.and_then(|me| balance_of(me, row.account)),
+            balance: me.and_then(|me| balance_of(me, account)),
             unlimited: set.is_some_and(|g| g.unlimited),
         }
     }
@@ -1874,10 +1918,20 @@ pub mod service {
         let token = random::<32>();
         let expires_ms = s.expires_ms.min(now + wire::MAX_SESSION_MS);
         let mut fresh = false;
+        let mut crowded = false;
         subjective_tx! {
             let used = UsedTable::new();
             fresh = used.get_index_pk().get(&nonce_id).is_none();
-            if fresh {
+            // AN ACCOUNT HAS AT MOST `MAX_APPS` APPS HERE. What it may run up is one figure for all of them
+            // (`owed`), and a session may name any app: without this an account would have as many
+            // allowances, and as many quotas, as it can think of names. The app's row is made HERE, with
+            // its first session, so that no request of a session ever makes one.
+            let usage = UsageTable::new();
+            crowded = usage.get_index_pk().get(&(account, app)).is_none() && apps_of(account) >= wire::MAX_APPS;
+            if fresh && !crowded && usage.get_index_pk().get(&(account, app)).is_none() {
+                usage.put(&stored_usage(&Who { account, app }, now)).unwrap();
+            }
+            if fresh && !crowded {
                 // (Kept for as long as the nonce could still be shown, and a second for its rounding.)
                 used.put(&Used { id: nonce_id.clone(), exp_ms: now + wire::NONCE_MS + 2000 }).unwrap();
                 // A FEW ROWS THAT ARE OVER GO WITH EACH ONE THAT COMES: the first by their end, never a walk.
@@ -1909,6 +1963,16 @@ pub mod service {
         if !fresh {
             return text(403, NOT_FRESH);
         }
+        if crowded {
+            return text(
+                403,
+                &format!(
+                    "{}: this account keeps things at this host under {} apps already, and a host takes no more for one account",
+                    wire::state::TOO_MANY_APPS,
+                    wire::MAX_APPS
+                ),
+            );
+        }
         packed(&wire::SessionAnswer {
             token: token.to_vec(),
             expires_ms,
@@ -1927,6 +1991,7 @@ pub mod service {
     fn serve_stats(who: &Who, now: u64) -> Option<HttpReply> {
         let config = config()?;
         let row = usage(who, now);
+        let owes = owed_read(who, now);
         let ack = stored_ack(who);
         let mine = my_row(config.account).unwrap_or_default();
         packed(&wire::Stats {
@@ -1950,10 +2015,10 @@ pub mod service {
             charge: wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price),
             public_out: row.public_out,
             relay_bytes: row.relay_bytes,
-            balance: owed(&row).balance,
-            grace: owed(&row).grace,
-            unlimited: owed(&row).unlimited,
-            owed: owed(&row).owed,
+            balance: owes.balance,
+            grace: owes.grace,
+            unlimited: owes.unlimited,
+            owed: owes.owed,
         })
     }
 
@@ -1966,7 +2031,7 @@ pub mod service {
             .get_index_pk()
             .range((who.account, AccountNumber::new(0))..)
             .take_while(|r| r.account == who.account)
-            .take(64)
+            .take(wire::MAX_APPS)
             .map(|r| r.app)
             .collect();
         let apps = apps
@@ -1999,7 +2064,7 @@ pub mod service {
                 }
             })
             .collect();
-        let owed = owed(&usage(who, now));
+        let owed = owed_read(who, now);
         packed(&wire::AccountUse {
             account: who.account.to_string(),
             apps,
@@ -2157,7 +2222,7 @@ pub mod service {
             Ok(None) => return unready(NO_RELAY_SECRET),
             Ok(Some(_)) => {}
         }
-        let owes = owed(&usage(who, now));
+        let owes = owed_read(who, now);
         if owes.over() {
             return over_allowance(owes);
         }
@@ -2630,7 +2695,7 @@ pub mod service {
         // THE SAME BOUND AS READS: nothing is taken in for an account that owes more than it has paid in advance
         // and than this host lets it run up. A block it keeps already is refused like a new one: sending it
         // again is traffic the host carries, and it was counted and never refused.
-        let owes = owed(&usage(who, now));
+        let owes = owed_read(who, now);
         if owes.over() {
             return over_allowance(owes);
         }
@@ -2840,7 +2905,7 @@ pub mod service {
             return unready(LOCKED);
         }
         // (What the account owes, for an order that pins by id: the bound of `POST /block`.)
-        let owes = owed(&usage(who, now));
+        let owes = owed_read(who, now);
         let mut taken = Taken::Stale("not taken");
         subjective_tx! {
             let table = RootTable::new();
