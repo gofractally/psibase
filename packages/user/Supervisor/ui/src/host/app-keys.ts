@@ -43,9 +43,9 @@ export const MAX_CONTEXT = 256;
 export const MAX_APP_ITEMS = 256;
 
 const HEX = /^(?:[0-9a-f]{2})*$/;
-/** Bytes as a plugin's arguments carry them (hex, or a list of numbers), as lowercase hex; undefined: not bytes. */
+/** Bytes as a plugin's arguments carry them (hex of either case, or a list of numbers), as lowercase hex; undefined: not bytes. */
 const hexOf = (value: unknown): string | undefined => {
-    if (typeof value === "string") return HEX.test(value) ? value : undefined;
+    if (typeof value === "string") return HEX.test(value.toLowerCase()) ? value.toLowerCase() : undefined;
     if (Array.isArray(value) && value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return (value as number[]).map((b) => b.toString(16).padStart(2, "0")).join("");
     return undefined;
 };

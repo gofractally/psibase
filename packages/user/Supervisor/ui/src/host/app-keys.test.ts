@@ -59,8 +59,10 @@ describe("the host calls `app_decap` and `app_sign`", () => {
         expect(h.asked[1]).toEqual({ op: "ks/app-sign", app: "chat", items: [{ digest: DIGEST, context: CONTEXT }] });
     });
 
-    it("take bytes as a plugin's arguments carry them, hex or numbers", async () => {
+    it("take bytes as a plugin's arguments carry them, hex (of either case: a plugin's JSON writes capitals) or numbers", async () => {
         const h = made("bob", opens);
+        expect(await h.ask("notes", "app_decap", { expected: KEY.toUpperCase(), items: [{ eph: "02" + "AB".repeat(32), context: CONTEXT.toUpperCase() }] })).toEqual({ method: "ok", value: [SECRET] });
+        expect(h.asked.pop()).toEqual({ op: "ks/app-decap", app: "notes", expected: KEY, items: [{ eph: "02" + "ab".repeat(32), context: CONTEXT }] });
         const numbers = (hex: string) => Array.from(Buffer.from(hex, "hex"));
         expect(await h.ask("notes", "app_decap", { expected: [], items: [{ eph: numbers(EPH), context: numbers(CONTEXT) }] })).toEqual({ method: "ok", value: [SECRET] });
         expect(h.asked[0]).toEqual({ op: "ks/app-decap", app: "notes", items: [{ eph: EPH, context: CONTEXT }] });
@@ -75,7 +77,7 @@ describe("the host calls `app_decap` and `app_sign`", () => {
             [{ expected: "", items: [] }, /^host: app_decap: nothing to do/],
             [{ expected: "", items: Array(MAX_APP_ITEMS + 1).fill(item) }, /^host: app_decap: at most 256 items/],
             [{ expected: "", items: [{ eph: EPH.slice(2), context: CONTEXT }] }, /^host: app_decap: a box's one-time key is 33 bytes/],
-            [{ expected: "", items: [{ eph: "02" + "AB".repeat(32), context: CONTEXT }] }, /one-time key is 33 bytes/],
+            [{ expected: "", items: [{ eph: "02" + "zz".repeat(32), context: CONTEXT }] }, /one-time key is 33 bytes/],
             [{ expected: "", items: [{ eph: EPH, context: "" }] }, /a context is 1 to 256 bytes/],
             [{ expected: "", items: [{ eph: EPH }] }, /a context is 1 to 256 bytes/],
             [{ expected: "", items: [{ eph: EPH, context: "00".repeat(257) }] }, /a context is 1 to 256 bytes/],
