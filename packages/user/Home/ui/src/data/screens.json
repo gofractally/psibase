@@ -1,11 +1,130 @@
 {
     "screens": [
-        { "id": "connections", "title": "Settings › Connections: a section of the account's panel", "path": "/#settings/connections", "scenarios": ["typical", "tested", "relay-only", "host-no-relay", "host-refused", "host-down", "none", "not-kept"] },
-        { "id": "settings", "title": "Where it is reached from: Settings, under the account", "path": "/#settings", "scenarios": ["typical"] },
-        { "id": "arrive", "title": "A link to an app that is not one of yours: its App Store page, the place kept", "path": "/@psitube/watch/x7Kq2", "scenarios": ["typical", "installed", "unknown-app", "slow", "error"] },
-        { "id": "arrive-from-app", "title": "Another app's page asks for an app that is not one of yours", "path": "/@psitube/watch/x7Kq2?from=Chat", "scenarios": ["typical"] },
-        { "id": "out-arrive", "title": "Not signed in, at an app's address: sign in first", "path": "/@psitube/watch/x7Kq2", "scenarios": ["signed-out"] },
-        { "id": "out-home", "title": "Not signed in: Home", "path": "/", "scenarios": ["signed-out"] },
-        { "id": "out-store", "title": "Not signed in: the App Store", "path": "/@appstore/app/psitube", "scenarios": ["signed-out"] }
+        {
+            "id": "connections",
+            "title": "Settings › Connections: a section of the account's panel",
+            "path": "/#settings/connections",
+            "scenarios": [
+                "typical",
+                "tested",
+                "relay-only",
+                "host-no-relay",
+                "host-refused",
+                "host-down",
+                "none",
+                "not-kept"
+            ]
+        },
+        {
+            "id": "settings",
+            "title": "Where it is reached from: Settings, under the account",
+            "path": "/#settings",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "arrive",
+            "title": "A link to an app that is not one of yours: its App Store page, the place kept",
+            "path": "/@psitube/watch/x7Kq2",
+            "scenarios": [
+                "typical",
+                "installed",
+                "unknown-app",
+                "slow",
+                "error"
+            ]
+        },
+        {
+            "id": "arrive-from-app",
+            "title": "Another app's page asks for an app that is not one of yours",
+            "path": "/@psitube/watch/x7Kq2?from=Chat",
+            "scenarios": [
+                "typical"
+            ]
+        },
+        {
+            "id": "out-arrive",
+            "title": "Not signed in, at an app's address: sign in first",
+            "path": "/@psitube/watch/x7Kq2",
+            "scenarios": [
+                "signed-out"
+            ]
+        },
+        {
+            "id": "out-home",
+            "title": "Not signed in: Home",
+            "path": "/",
+            "scenarios": [
+                "signed-out"
+            ]
+        },
+        {
+            "id": "out-store",
+            "title": "Not signed in: the App Store",
+            "path": "/@appstore/app/psitube",
+            "scenarios": [
+                "signed-out"
+            ]
+        },
+        {
+            "id": "tx-first",
+            "title": "Fuel: an app's first transaction, the dock asks (mock)",
+            "path": "/@chat/room/42#tx",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "estimate-high",
+                "estimate-unavailable",
+                "low-fuel",
+                "bundled-key"
+            ]
+        },
+        {
+            "id": "tx-again",
+            "title": "Fuel: an app reached its limit, the quiet bar (mock)",
+            "path": "/@chat/room/42#tx",
+            "light": "all",
+            "scenarios": [
+                "budget-reached",
+                "rate-reached",
+                "over-left"
+            ]
+        },
+        {
+            "id": "limits",
+            "title": "Fuel: Settings › Fuel limits (mock)",
+            "path": "/#settings/limits",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "none",
+                "budget-reached"
+            ]
+        },
+        {
+            "id": "limits-open",
+            "title": "Fuel: one app's limit opened, as Raise the limit does (mock)",
+            "path": "/#settings/limits?app=chat",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "budget-reached"
+            ]
+        },
+        {
+            "id": "fuel-line",
+            "title": "Fuel: the bar's fuel line as transactions go through (mock)",
+            "path": "/#fuel",
+            "light": "all",
+            "scenarios": [
+                "typical",
+                "one",
+                "burst",
+                "draining",
+                "limit",
+                "large"
+            ]
+        }
     ]
 }

@@ -6,7 +6,7 @@
 // person's already) · unknown-app (the store has no such app) · signed-out · slow · error.
 import { act, answer, is, wait } from "../../../../../shared-ui/lib/dummy";
 
-import type { Data, HostRelay, Relays, Session, StoreApp, TestVerdict } from "./api";
+import type { Data, Fuel, HostRelay, Pending, Relays, Sent, Session, Spend, SpendLimit, StoreApp, TestVerdict } from "./api";
 
 let relays: Relays = {
     servers: is("none")
@@ -23,6 +23,45 @@ const host = (): HostRelay =>
 const TESTS: Record<string, TestVerdict> = {
     "stun:stun.home.example:3478": { ok: true, words: "It answered: it sees you at 203.0.113.7." },
     "turn:relay.home.example:5349?transport=tcp": { ok: false, words: "It answered, and refused the username or password." },
+};
+
+// FUEL LIMITS. Scenarios, the first transaction: typical · estimate-high (one transaction is a large share of the
+// budget) · estimate-unavailable · low-fuel (the budget is more than the fuel held) · bundled-key. Asking again:
+// budget-reached · rate-reached · over-left. The limits panel: typical · none (every app is asked about) ·
+// budget-reached. The fuel line: typical (idle) · one · burst · draining · limit · large.
+const HOUR = 3600000;
+const again = is("budget-reached", "rate-reached", "over-left");
+let proposed: SpendLimit = { budget: "0.50", per: 86400, rate: 10 };
+const limits: Record<string, SpendLimit> = is("none") ? {} : { ...(again || location.hash.startsWith("#settings") ? { chat: { budget: "0.50", per: 86400, rate: 10 } } : {}), mail: { budget: "0.20", per: 86400 }, forum: { budget: "2.00", per: 604800, rate: 30 } };
+const used: Record<string, string> = { chat: is("budget-reached") ? "0.50" : is("over-left") ? "0.45" : "0.31", mail: "0.02", forum: "1.10", psitube: "0.00" };
+const NAMES: Record<string, string> = { chat: "Chat", mail: "Mail", forum: "Forum", psitube: "PsiTube" };
+const spendOf = (name: string): Spend => ({ app: name, name: NAMES[name] ?? name, limit: limits[name] ?? null, spent: limits[name] ? (used[name] ?? "0.00") : "0.00", periodEnds: limits[name] ? Date.now() + (limits[name].per === 604800 ? 76 : 5) * HOUR : null, lastMinute: name === "chat" && is("rate-reached") ? 10 : 1 });
+let waiting: Pending | null = {
+    id: "p1",
+    app: "chat",
+    name: "Chat",
+    reason: is("budget-reached") ? "budget" : is("rate-reached") ? "rate" : is("over-left") ? "over-left" : "first",
+    tx: { app: "chat", actions: [{ service: "chat", method: "post", words: "Post a message in the room “Friday dinner”." }], ...(is("bundled-key") ? { publishesKey: true } : {}) },
+};
+let held = is("low-fuel") ? 0.31 : is("draining", "limit") ? 3.2 : 8.75;
+const fuelNow = (): Fuel => ({ held: held.toFixed(2), capacity: "12.00", low: held < 1 });
+const listeners = new Set<(sent: Sent) => void>();
+const send = (name: string, fuel: number, large = false) => {
+    held = Math.max(0, held - fuel);
+    for (const heard of listeners) heard({ app: name, name: NAMES[name] ?? name, fuel: fuel >= 0.01 ? fuel.toFixed(2) : fuel.toFixed(4), at: Date.now(), large });
+};
+/** The fuel line's scenarios: transactions by a clock, for as long as somebody listens. */
+const clock = () => {
+    const timers: number[] = [];
+    const every = (ms: number, run: () => void) => timers.push(window.setInterval(run, ms));
+    if (is("one")) every(3500, () => send("chat", 0.0021));
+    if (is("burst")) every(700, () => send("forum", 0.004));
+    if (is("draining")) every(600, () => send("psitube", 0.09));
+    if (is("large")) {
+        timers.push(window.setTimeout(() => send("psitube", 0.42, true), 400));
+        every(9000, () => send("psitube", 0.42, true));
+    }
+    return () => timers.forEach((timer) => (window.clearInterval(timer), window.clearTimeout(timer)));
 };
 
 let account: string | null = is("signed-out") ? null : "alice";
@@ -50,6 +89,31 @@ export const data: Data = {
         await act("The app was not installed: the network did not answer.");
         const found = APPS.find((a) => a.account === name);
         if (found) found.installed = true;
+    },
+    fuel: () => Promise.resolve(fuelNow()),
+    spend: (name) => answer(() => spendOf(name), { sure: true }),
+    spends: () => answer(() => [...new Set([...Object.keys(limits), ...(is("none") ? ["chat", "mail"] : ["psitube"])])].map(spendOf), { sure: true }),
+    setSpend: async (name, limit) => {
+        await wait(150);
+        if (limit) limits[name] = limit;
+        else delete limits[name];
+    },
+    spendDefault: () => answer(() => ({ ...proposed }), { sure: true }),
+    setSpendDefault: async (limit) => {
+        await wait(150);
+        proposed = limit;
+    },
+    estimate: () => answer(() => ({ fuel: is("estimate-unavailable") ? null : is("estimate-high") ? "0.21" : is("over-left") ? "0.12" : is("bundled-key") ? "0.0034" : "0.0021" }), { sure: true }),
+    pending: () => answer(() => waiting, { sure: true }),
+    answer: async (_id, how) => {
+        await wait(200);
+        waiting = null;
+        if (how !== "refuse") send("chat", 0.0021);
+    },
+    onTransaction: (heard) => {
+        listeners.add(heard);
+        const stop = clock();
+        return () => (listeners.delete(heard), stop());
     },
     relays: () => answer(() => ({ relays: { ...relays, servers: relays.servers.map((s) => ({ ...s })) }, host: host(), synced: !is("not-kept") }), { sure: true }),
     setRelays: async (next) => {

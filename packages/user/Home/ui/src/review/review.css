@@ -70,3 +70,63 @@ body[data-width="narrow"] .carried .press { min-height: 44px; margin-left: auto;
 .framed { margin: 40px auto; max-width: 460px; padding: 28px 18px; border: 1px dashed var(--line); border-radius: 14px; text-align: center; }
 .framed .mark { width: 56px; height: 56px; border-radius: 14px; font-size: 24px; margin: 0 auto 10px; display: grid; place-items: center; }
 .framed p { margin: 4px 0; }
+
+/* FUEL LIMITS (a mock; src/review/fuel.ts). THE DOCK'S SHEET, from under the bar, over whatever is in front. */
+.dock-sheet-back { position: fixed; z-index: 22; inset: var(--top) 0 0 0; background: rgba(10, 14, 20, .55); overflow: auto; }
+.dock-sheet { width: min(520px, 100%); margin: 0 auto; padding: 14px 18px 16px; background: var(--card); border: 1px solid var(--line); border-top: 0; border-radius: 0 0 16px 16px; box-shadow: var(--shadow); }
+.dock-sheet .by { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.dock-sheet h2 { margin: 4px 0 8px; font-size: 18px; overflow-wrap: anywhere; }
+.dock-sheet h3 { margin: 14px 0 6px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.dock-sheet p { margin: 6px 0; }
+.dock-sheet code { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); background: var(--hi); border-radius: 5px; padding: 1px 5px; }
+.tx-does { margin: 0 0 6px; padding-left: 20px; }
+.tx-estimate b { font-variant-numeric: tabular-nums; }
+.dock-sheet .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.limit-fields { display: grid; gap: 8px; padding: 2px 0 4px; }
+.panel .limit-fields { padding: 4px 9px 6px; }
+.limit-fields label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.limit-fields label > span:first-child { flex: none; min-width: 58px; color: var(--dim); }
+.limit-fields .with-unit { display: inline-flex; align-items: center; gap: 6px; }
+.limit-fields .with-unit i { font-style: normal; color: var(--dim); }
+.limit-fields input { width: 76px; min-height: 32px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+.limit-fields select { min-height: 32px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.limit-said p { margin: 6px 0; }
+.limit-row.open { background: var(--hi); border-radius: 10px; margin: 2px 0; }
+.limit-row .item .grow { min-width: 0; flex: 1; text-align: left; }
+.limit-row .item .name { display: block; white-space: normal; overflow-wrap: anywhere; }
+.limit-row .item .fuel { margin-top: 5px; }
+.link.strong { color: var(--acc); font-weight: 600; }
+.spend-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+body[data-width="narrow"] .dock-sheet { padding: 14px 16px 18px; }
+body[data-width="narrow"] .dock-sheet h3 { font-size: 16px; }
+body[data-width="narrow"] .dock-sheet .acts .press { flex: 1; }
+body[data-width="narrow"] .limit-fields input, body[data-width="narrow"] .limit-fields select { min-height: 44px; font-size: 17px; }
+body[data-width="narrow"] .spend-acts { width: 100%; }
+body[data-width="narrow"] .spend-acts .press { flex: 1; min-height: 44px; }
+/* THE FUEL LINE AS TRANSACTIONS GO THROUGH. One pulse: a soft glow of the line. A burst: it breathes. Held: outlined, still. */
+.fuel { --glow: 0; box-shadow: 0 0 0 calc(var(--glow) * 2px) color-mix(in srgb, var(--ok) calc(var(--glow) * 55%), transparent), 0 0 calc(var(--glow) * 8px) color-mix(in srgb, var(--ok) calc(var(--glow) * 80%), transparent); overflow: visible; }
+.fuel i { transition: width .4s ease-out; }
+.fuel.low { box-shadow: 0 0 0 calc(var(--glow) * 2px) color-mix(in srgb, var(--warn) calc(var(--glow) * 55%), transparent), 0 0 calc(var(--glow) * 8px) color-mix(in srgb, var(--warn) calc(var(--glow) * 80%), transparent); }
+.fuel.held { outline: 1.5px solid var(--warn); outline-offset: 2px; }
+@property --glow { syntax: "<number>"; inherits: true; initial-value: 0; }
+@keyframes fuel-pulse { 0% { --glow: 0; } 30% { --glow: 1; } 100% { --glow: 0; } }
+@keyframes fuel-breathe { 0%, 100% { --glow: .25; } 50% { --glow: 1; } }
+.fuel.pulse { animation: fuel-pulse .6s ease-out 1; }
+.fuel.breathe { animation: fuel-breathe 2.4s ease-in-out infinite; }
+.fuel.breathe.fast { animation-duration: 1.1s; }
+@media (prefers-reduced-motion: reduce) { .fuel.pulse, .fuel.breathe { animation: none; } .fuel i { transition: none; } }
+.fuel-page { max-width: 760px; }
+.fuel-state { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 18px; align-items: center; padding: 14px; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 10px; background: var(--card); }
+.fuel-state.now { border-color: var(--acc); }
+.fuel-words small { display: block; margin-top: 2px; color: var(--dim); font-size: 13px; }
+.fuel-frames { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.fuel-still { position: relative; display: inline-block; padding: 6px 2px 9px; font-size: 14px; }
+.fuel-still .fuel { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 2px; }
+.fuel-notice { position: fixed; z-index: 23; top: calc(var(--top) + 8px); right: 12px; max-width: min(340px, calc(100vw - 24px)); padding: 10px 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.fuel-notice[hidden] { display: none; }
+.fuel-notice.still { position: static; display: inline-block; }
+.fuel-notice small { display: block; color: var(--dim); }
+@media (prefers-reduced-motion: no-preference) { .fuel-notice:not(.still) { animation: fuel-slide .25s ease-out; } }
+@keyframes fuel-slide { from { transform: translateX(24px); opacity: 0; } }
+body[data-width="narrow"] .fuel-state { grid-template-columns: minmax(0, 1fr); }
+body[data-width="narrow"] .fuel-words small { font-size: 15px; }
