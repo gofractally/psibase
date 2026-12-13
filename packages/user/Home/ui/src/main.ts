@@ -59,6 +59,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
+import { HOST_WAIT_MS, MAX_HOST_ANSWER, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -533,7 +534,7 @@ const draw = () => {
     // What is on top of an app belongs to that app's place on the stage: shown only while it is in front.
     $("ask").hidden = !asking || asking.askerApp !== active;
     drawBar();
-    $("bar").hidden = !wanted || wanted.app !== active;
+    $("bar").hidden = !(wanted && wanted.app === active) && !(hostWanted && hostWanted.app === active);
 
     // An app whose page did not come up in its frame: said by the dock, over its place.
     const note = $("note");
@@ -1215,6 +1216,8 @@ const tellPreferences = () => {
 
 /** The account changed (or nobody is signed in): its settings, and its preferences in front for every page. */
 const takeSettings = () => {
+    // (A question about a host was for the account that is gone: it is answered no.)
+    answerHost(false);
     settings = undefined;
     if (!who) return void keepPreferences(null);
     const as = who;
@@ -1328,6 +1331,7 @@ const mePanel = (): (Node | string)[] => {
             el("a", { class: "item", id: "me-ways", href: "/ways.html" }, el("div", {}, `Ways to use ${networkLabel()}`, el("small", {}, "Web, installed, or the desktop app: what each gives"))),
             ...reachRows(),
             ...mediaRows(),
+            ...hostRows(),
             el("div", { class: "rule" }),
             el("button", { class: "item", type: "button", "data-do": "forget-places" }, el("div", {}, forgot ? "Forgotten" : "Forget where each app was", el("small", {}, "Each app then opens at its first page"))),
             synced ? el("p", { class: "said", id: "me-kept" }, "Kept in your files, sealed with your passkey: the same wherever you sign in.") : el("p", { class: "said", id: "me-kept" }, "Kept on this device, for ", acct(who), " only."),
@@ -1399,6 +1403,22 @@ const mediaRows = (): Node[] => {
             const on = mayUseMedia(now, app);
             return el("button", { class: "item switch-row", type: "button", role: "switch", "aria-checked": String(on), "data-do": "media", "data-app": app }, mark(app, appOf(app)?.name ?? app), el("div", {}, appOf(app)?.name ?? app, el("small", {}, on ? "For calls. Your browser still asks you first" : "Not allowed. Holds from the next time it is opened")), el("span", { class: `switch${on ? " on" : ""}`, "aria-hidden": "true" }));
         }),
+    ];
+};
+
+/** "MAY CONTACT HOSTS OUTSIDE THIS NETWORK": each (app, domain) the person approved, with the way to take it back. Nothing while there is none. */
+const hostRows = (): Node[] => {
+    const approved = Object.entries(settings?.get().hosts ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    if (!approved.length) return [];
+    return [
+        el("div", { class: "rule" }),
+        el("div", { class: "head" }, el("span", {}, "May contact hosts outside this network")),
+        ...approved.flatMap(([app, domains]) =>
+            domains.map((domain) => {
+                const name = appOf(app)?.name ?? app;
+                return el("button", { class: "item switch-row", type: "button", "data-do": "host-remove", "data-app": app, "data-domain": domain, "aria-label": `Stop ${name} contacting ${domain}` }, mark(app, name), el("div", {}, domain, el("small", {}, `${name} keeps files there. They stay there if you remove this`)), el("span", { class: "dim" }, "Remove"));
+            }),
+        ),
     ];
 };
 
@@ -1544,6 +1564,17 @@ document.addEventListener("click", (event) => {
             return drawPanels();
         case "ask-close":
             return endAsking(true);
+        case "host-yes":
+            return answerHost(true);
+        case "host-no":
+            return answerHost(false);
+        case "host-remove": {
+            // THE ACCOUNT TAKES BACK AN APP'S WAY TO A HOST: from the next request on, the dock makes none.
+            const { app, domain } = t.dataset;
+            if (!who || !settings || !app || !isApp(app) || !isHostDomain(domain)) return;
+            settings.set({ hosts: withoutApproval(settings.get().hosts, app, domain) });
+            return drawPanels();
+        }
         case "outside-open":
             return openOutside();
         case "outside-no":
@@ -1677,6 +1708,9 @@ window.addEventListener("message", (event: MessageEvent) => {
             if (m.want === "go") return void (app === KEYS_APP && keysMayGo(m.href, here) && location.assign(m.href));
             if (m.want === "sign-out") return openPanel("me");
             return;
+        case "host":
+            // A host outside the network: see "a host outside the network".
+            return askHost(app, m as HostAsked);
         case "window":
             // A page of another network, asked for by the app in front: see "another network".
             if (app === active) wantOutside(app, m as { id?: unknown; href?: unknown });
@@ -1869,6 +1903,14 @@ const drawBar = () => {
             el("button", { class: "press", "data-do": "outside-open" }, "Open"),
             el("button", { class: "press quiet", "data-do": "outside-no" }, "Not now"),
         );
+    } else if (hostWanted) {
+        const name = appOf(hostWanted.app)?.name ?? hostWanted.app;
+        bar.replaceChildren(
+            el("span", { class: "grow" }, `Let `, el("b", {}, name), ` keep and read your files at `, el("b", {}, hostWanted.domain), `? It is a host outside ${networkLabel()}.`),
+            el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": `Home will pass what ${name} asks to that host and to nowhere else. The host sees your network address. You can take this back in Settings.` }),
+            el("button", { class: "press", "data-do": "host-yes" }, "Allow"),
+            el("button", { class: "press quiet", "data-do": "host-no" }, "Don't allow"),
+        );
     } else bar.replaceChildren();
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
     // is in front: never over an app's page (for the bridge the window stays open the whole visit).
@@ -1883,10 +1925,101 @@ const drawBar = () => {
     else open.replaceChildren();
 };
 
+// ---- A HOST OUTSIDE THE NETWORK (hosts-core.ts has the rule; the owner's ruling of 2026-12-12)
+//
+//   1. AN APP ASKS (`dock.hosts.allow(domain, { ask: true })`), and only the
+//      app in front is heard; THE DOCK ASKS THE PERSON, in its own bar,
+//      naming the app and the domain. Only their press on Allow writes
+//      (app, domain) into the account's settings. One question at a time.
+//   2. AFTER THAT THE DOCK MAKES THE APP'S REQUESTS to that domain, each
+//      checked again against the settings as they are then: to
+//      `https://x-files.<domain>` only, GET or POST, a path of the host's
+//      own, no cookie, no redirect followed, bodies bounded. The answer
+//      goes to the app that asked and to no other. The dock reads none of
+//      it and keeps none of it.
+//   3. TAKEN BACK IN SETTINGS, where every approval is listed.
+// A domain of this network is never asked about here: an app reaches those
+// itself.
+
+type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown };
+/** What an app asked and the person has not answered yet. */
+let hostWanted: { app: string; id: number; domain: string } | undefined;
+/** How many requests the dock is making now, app by app, and the most it makes at once for one. */
+const hostBusy = new Map<string, number>();
+const MAX_HOST_AT_ONCE = 8;
+/** On a development network only (`hostUrl`): the ports the developer wrote for outside domains, on this device. */
+const HOST_PORTS_KEY = "home.dev.host-ports";
+
+const answerHost = (yes: boolean) => {
+    const want = hostWanted;
+    if (!want) return;
+    hostWanted = undefined;
+    // (Written before the app is told: its next request finds it.)
+    const said = yes && !!who && !!settings;
+    if (said) settings!.set({ hosts: withApproval(settings!.get().hosts, want.app, want.domain) });
+    tell(want.app, { type: "host-allowed", id: want.id, allowed: said });
+    draw();
+};
+
+const askHost = (app: string, m: HostAsked) => {
+    if (typeof m.id !== "number") return;
+    const id = m.id;
+    const refuse = (reason: "not-approved" | "refused" | "failed", why: string) => tell(app, { type: "host-refused", id, reason, why });
+    if (!who || !settings) return refuse("refused", "nobody is signed in");
+    const name = appOf(app)?.name ?? app;
+    if (m.op === "allow") {
+        if (!isOutsideDomain(m.domain, here)) return refuse("refused", "not a domain outside this network");
+        if (mayContact(settings.get().hosts, app, m.domain)) return tell(app, { type: "host-allowed", id, allowed: true });
+        // Asked of the person only for the app they are looking at, and one question at a time.
+        if (m.ask !== true || app !== active || hostWanted || wanted) return tell(app, { type: "host-allowed", id, allowed: false });
+        hostWanted = { app, id, domain: m.domain };
+        return draw();
+    }
+    if (m.op !== "fetch") return refuse("refused", "not something the dock does");
+    const request = hostRequest(m, here);
+    if (typeof request === "string") return refuse("refused", request);
+    // THE ACCOUNT'S WORD, AS IT IS NOW: for this app and this domain, by name.
+    if (!mayContact(settings.get().hosts, app, request.domain)) return refuse("not-approved", `${name} may not contact ${request.domain}`);
+    const busy = hostBusy.get(app) ?? 0;
+    if (busy >= MAX_HOST_AT_ONCE) return refuse("refused", "too many requests at once");
+    hostBusy.set(app, busy + 1);
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), HOST_WAIT_MS);
+    void (async () => {
+        try {
+            const answer = await fetch(hostUrl(request, here, devPorts(localStorage.getItem(HOST_PORTS_KEY))), hostFetchInit(request, stop.signal));
+            // Read to the bound and no further: a host cannot fill the dock's memory.
+            const parts: Uint8Array[] = [];
+            let size = 0;
+            const reader = answer.body?.getReader();
+            for (let next = await reader?.read(); next && !next.done; next = await reader!.read()) {
+                size += next.value.byteLength;
+                if (size > MAX_HOST_ANSWER) {
+                    stop.abort();
+                    return refuse("failed", "the host's answer is larger than one block");
+                }
+                parts.push(next.value);
+            }
+            const body = new Uint8Array(size);
+            let at = 0;
+            for (const part of parts) {
+                body.set(part, at);
+                at += part.byteLength;
+            }
+            tell(app, { type: "host-answer", id, status: answer.status, state: answer.headers.get("X-Files-State") ?? "", body: body.buffer });
+        } catch {
+            refuse("failed", `no answer from ${request.domain}`);
+        } finally {
+            clearTimeout(timer);
+            hostBusy.set(app, (hostBusy.get(app) ?? 1) - 1);
+        }
+    })();
+};
+
 const wantOutside = (app: string, m: { id?: unknown; href?: unknown }) => {
     if (typeof m.id !== "number") return;
     const to = outsideAddress(m.href, here);
-    if (!to || wanted || outside) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
+    if (!to || wanted || outside || hostWanted) return void tell(app, { type: "window-refused", id: m.id, why: to ? "another window is open" : "not an address of another network" });
     wanted = { app, id: m.id, href: to.href, origin: to.origin };
     draw();
 };

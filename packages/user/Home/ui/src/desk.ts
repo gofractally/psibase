@@ -11,6 +11,8 @@
 // is in the middle of. An account never sees another's.
 
 /** An account's name, and so a label of a host name: nothing else is made into an address. */
+import { type Approved, cleanApproved } from "./hosts-core";
+
 const ACCOUNT = /^[a-z][a-z0-9-]{0,17}$/;
 export const isApp = (name: unknown): name is string => typeof name === "string" && ACCOUNT.test(name) && !name.endsWith("-");
 
@@ -332,6 +334,12 @@ export interface HomeSettings {
      * site. An app that is not named has the default (`MEDIA_DEFAULT`).
      */
     media?: Record<string, boolean>;
+    /**
+     * "MAY CONTACT HOSTS OUTSIDE THIS NETWORK", app by app: the domains the person approved for that app, in the
+     * dock's own bar (hosts-core.ts). The dock makes a request to such a domain only for an app and a domain named
+     * here. An app that is not named has none.
+     */
+    hosts?: Approved;
 }
 /** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
 export const MEDIA_DEFAULT: readonly string[] = ["chat"];
@@ -363,6 +371,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(Array.isArray(values.favourites) ? { favourites: [...new Set(values.favourites.filter(isApp))].slice(0, MAX_FAVS) } : {}),
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
+    ...(cleanApproved(values.hosts, isApp) ? { hosts: cleanApproved(values.hosts, isApp) } : {}),
 });
 
 /**
