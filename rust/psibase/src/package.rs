@@ -773,6 +773,20 @@ impl<R: Read + Seek> PackagedService<R> {
                 None => by_account.push((*account, vec![(path, content)])),
             }
         }
+        for (account, files) in &by_account {
+            let names: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+            if let Some((_, paths)) = files.iter().find(|(path, _)| path == "/_csp-paths") {
+                if let Some(key) = csp_path_naming_nothing(paths, &names) {
+                    Err(anyhow!(
+                        "{}: the site of {} gives a policy to {} (in _csp-paths), which is no file of the site. \
+                         A page that was renamed would be served under the site's general policy instead of its own.",
+                        self.meta.name,
+                        account,
+                        key
+                    ))?
+                }
+            }
+        }
         by_account
             .into_iter()
             .map(|(account, files)| SitePlan::new(account, files))
@@ -1828,6 +1842,91 @@ fn get_transitive_services<'a>(
     Ok(())
 }
 
+/// The first key of a site's `_csp-paths` (JSON: path -> policy) that
+/// names nothing of the site, if any. A key that ends with `/` names a
+/// subtree: some file must be under it. Any other key names a file (as it
+/// is carried: `<name>` or `<name>.br`) or a folder with an index.html.
+/// A file that is not such JSON is left to the file store, which closes
+/// the site for it.
+fn csp_path_naming_nothing(paths: &[u8], files: &[&str]) -> Option<String> {
+    let keys: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(paths).ok()?;
+    let has = |name: &str| files.iter().any(|f| *f == name || f.strip_suffix(".br") == Some(name));
+    keys.keys()
+        .find(|key| {
+            if key.ends_with('/') {
+                !files.iter().any(|f| f.starts_with(key.as_str()))
+            } else {
+                !has(key) && !has(&format!("{key}/index.html"))
+            }
+        })
+        .cloned()
+}
+
+/// The packages `root` needs: everything reachable from its dependencies
+/// (not `root` itself, unless it is in a cycle of them).
+fn packages_needed_by(root: &str, depends: &HashMap<String, Vec<String>>) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut todo: Vec<&str> = depends.get(root).into_iter().flatten().map(|s| s.as_str()).collect();
+    while let Some(name) = todo.pop() {
+        if found.insert(name.to_string()) {
+            todo.extend(depends.get(name).into_iter().flatten().map(|s| s.as_str()));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    fn deps(list: &[(&str, &[&str])]) -> HashMap<String, Vec<String>> {
+        list.iter().map(|(name, d)| (name.to_string(), d.iter().map(|s| s.to_string()).collect())).collect()
+    }
+
+    // The edge "after the file store" is dropped only for packages the file
+    // store needs: SetCode and AuthNone here, never Relay or Home.
+    #[test]
+    fn only_what_the_file_store_needs_is_freed_from_waiting_for_it() {
+        let d = deps(&[
+            ("Ipfs", &["SetCode", "Transact"]),
+            ("SetCode", &["Ipfs", "CommonApi"]),
+            ("Transact", &["AuthNone"]),
+            ("AuthNone", &["Ipfs"]),
+            ("CommonApi", &["Ipfs"]),
+            ("Relay", &["Ipfs", "Transact"]),
+            ("Home", &["Ipfs"]),
+        ]);
+        let needed = packages_needed_by("Ipfs", &d);
+        for name in ["SetCode", "Transact", "AuthNone", "CommonApi"] {
+            assert!(needed.contains(name), "{name}");
+        }
+        for name in ["Relay", "Home", "Unknown"] {
+            assert!(!needed.contains(name), "{name}");
+        }
+        // The file store is in the list only because what it needs names it back.
+        assert!(needed.contains("Ipfs"));
+        assert!(packages_needed_by("Home", &d).contains("AuthNone"));
+        assert!(packages_needed_by("Nothing", &d).is_empty());
+    }
+
+    #[test]
+    fn a_policy_for_a_path_that_names_no_file_of_the_site_is_found() {
+        let files = ["/index.html.br", "/host.html", "/docs/index.html.br", "/assets/a.js.br", "/_csp-paths"];
+        let ok = br#"{"/index.html":"a","/host.html":"b","/docs":"c","/assets/":"d"}"#;
+        assert_eq!(csp_path_naming_nothing(ok, &files), None);
+        // A page that was renamed, a subtree that is gone, a name that is only the start of another.
+        for (paths, key) in [
+            (&br#"{"/host.html":"b","/old-name.html":"x"}"#[..], "/old-name.html"),
+            (&br#"{"/gone/":"x"}"#[..], "/gone/"),
+            (&br#"{"/host":"x"}"#[..], "/host"),
+        ] {
+            assert_eq!(csp_path_naming_nothing(paths, &files).as_deref(), Some(key));
+        }
+        // Not JSON of that shape: the file store's to refuse, not this check's.
+        assert_eq!(csp_path_naming_nothing(b"nonsense", &files), None);
+    }
+}
+
 fn build_package_order_graph<R: Read + Seek>(
     packages: &Vec<PackageOpFull<R>>,
     existing: &PackageList,
@@ -1909,11 +2008,35 @@ fn build_package_order_graph<R: Read + Seek>(
     // A site's need for Files orders only the site step (`order_services`):
     // a package that names the file store's package only to keep its site
     // there does not make its dependents wait for the file store either.
+    //
+    // WHICH packages: only those the file store's package itself needs
+    // (the packages reachable from its own dependencies). For them the
+    // edge cannot be kept: each would have to be installed before the
+    // other. Every other package keeps it, site or not: whether its
+    // SERVICE calls the file store at run time (a relay that keeps
+    // messages there) cannot be read from a package, and a package the
+    // file store does not need loses nothing by waiting for it.
     if let Some(files) = provides_service.get(&ipfs::SERVICE).map(|meta| meta.name.clone()) {
+        let mut names: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, versions) in &existing.packages {
+            for (_version, (meta, _origin)) in versions {
+                names.insert(name.clone(), meta.depends.iter().map(|d| d.name.clone()).collect());
+            }
+        }
+        for package in packages {
+            if let PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) = package {
+                names.insert(
+                    package.name().to_string(),
+                    package.meta().depends.iter().map(|d| d.name.clone()).collect(),
+                );
+            }
+        }
+        let needed_by_files = packages_needed_by(&files, &names);
         for package in packages {
             match package {
                 PackageOpFull::Install(package) | PackageOpFull::Replace(_, package) => {
                     if !package.site.is_empty()
+                        && needed_by_files.contains(package.name())
                         && !package.order_services(schemas)?.contains(&ipfs::SERVICE)
                     {
                         if let Some(deps) = service_deps.get_mut(package.name()) {
