@@ -121,6 +121,15 @@ namespace psibase
       /// - Shutdown and close the socket
       /// - Clean up all remaining shared_ptrs
       virtual void onClose(const std::optional<std::string>& message) noexcept = 0;
+      /// onClose for a socket that a run of `serve` owned when the run
+      /// failed: `refusal` is the node's answer to the run's request
+      /// (doc/consensus/host-api.md, section 16; serveRefusal). Only the
+      /// socket of that request has a use for it.
+      virtual void onServeFailed(const std::optional<std::string>& message,
+                                 const std::string&                refusal) noexcept
+      {
+         onClose(message);
+      }
       virtual void enableP2P(std::function<void(const std::shared_ptr<net::connection_base>&)>);
       /// Called when the recv lock is acquired asynchronously. This
       /// should post to an appropriate executor. It MUST NOT run
@@ -150,7 +159,12 @@ namespace psibase
    struct SocketAutoCloseSet
    {
       std::set<std::int32_t> sockets;
-      void close(Writer& writer, Sockets& sockets, const std::optional<std::string>& message = {});
+      // `refusal`: the run that owned the sockets was a run of `serve`
+      // that failed (AutoCloseSocket::onServeFailed)
+      void close(Writer&                           writer,
+                 Sockets&                          sockets,
+                 const std::optional<std::string>& message = {},
+                 const std::string*                refusal = nullptr);
       bool owns(Sockets& sockets, const std::shared_ptr<AutoCloseSocket>& sock);
       ~SocketAutoCloseSet();
    };

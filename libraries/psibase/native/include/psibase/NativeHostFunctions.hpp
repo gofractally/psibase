@@ -10,8 +10,12 @@
 // node accepts.
 //
 // X(name) names a member function of NativeFunctions; its wasm signature is
-// derived from the C++ one (an integer is i32 or i64 by size, a span is a
-// pointer and a length, a pointer proxy is an i32).
+// derived from the C++ one (an integer is i32 or i64 by size). The table of
+// record is doc/consensus/host-api.json, which both nodes, both SDKs and
+// tools/check-wasm-imports.py read: the names here are its `imports` in its
+// order, and a test holds every signature derived here to it
+// (PsizamTests.cpp, "The tables of host functions are those of
+// doc/consensus/host-api.json").
 //
 // What a function may do in a given context (subjective or not, privileged
 // or not) is decided when it is called, not here.
@@ -22,39 +26,36 @@
 #include <vector>
 
 #define PSIBASE_NATIVE_HOST_FUNCTIONS(X) \
-   X(getResult)                          \
-   X(getKey)                             \
-   X(writeConsole)                       \
-   X(abortMessage)                       \
-   X(clockTimeGet)                       \
-   X(getRandom)                          \
-   X(setMaxCpuTime)                      \
-   X(getCurrentAction)                   \
-   X(call)                               \
-   X(setRetval)                          \
-   X(kvOpen)                             \
-   X(kvOpenAt)                           \
-   X(kvClose)                            \
-   X(exportHandles)                      \
-   X(importHandles)                      \
-   X(kvPut)                              \
-   X(kvRemove)                           \
-   X(kvGet)                              \
-   X(kvGreaterEqual)                     \
-   X(kvLessThan)                         \
-   X(kvMax)                              \
-   X(kvGetStorageUsage)                  \
-   X(checkoutSubjective)                 \
-   X(commitSubjective)                   \
-   X(abortSubjective)                    \
-   X(socketOpen)                         \
-   X(socketSend)                         \
-   X(socketSetFlags)                     \
-   X(readFile)                           \
-   X(emitEvent)                          \
-   X(sha256)                             \
-   X(indexEvent)                         \
-   X(indexSetRoot)                       \
+   X(getResult)                         \
+   X(writeConsole)                      \
+   X(abortMessage)                      \
+   X(clockTimeGet)                      \
+   X(getRandom)                         \
+   X(setMaxCpuTime)                     \
+   X(call)                              \
+   X(setRetval)                         \
+   X(kvOpen)                            \
+   X(kvOpenAt)                          \
+   X(kvClose)                           \
+   X(exportHandles)                     \
+   X(importHandles)                     \
+   X(kvPut)                             \
+   X(kvRemove)                          \
+   X(kvRemoveRange)                     \
+   X(kvGet)                             \
+   X(kvScan)                            \
+   X(kvGetStorageUsage)                 \
+   X(checkoutSubjective)                \
+   X(commitSubjective)                  \
+   X(abortSubjective)                   \
+   X(socketOpen)                        \
+   X(socketSend)                        \
+   X(socketSetFlags)                    \
+   X(readFile)                          \
+   X(emitEvent)                         \
+   X(sha256)                            \
+   X(indexEvent)                        \
+   X(indexSetRoot)                      \
    X(indexGasStated)
 
 // Host functions that only a node-local service may import. They are not
@@ -88,6 +89,11 @@ namespace psibase
       std::vector<std::uint8_t> params;
       std::vector<std::uint8_t> results;
    };
+
+   /// The one function of the table that a service of a chain may import
+   /// only when the chain's debug status is set (a node-local service
+   /// always may): doc/consensus/host-api.md, section 6.
+   inline constexpr std::string_view debugHostFunction = "writeConsole";
 
    /// The table: PSIBASE_NATIVE_HOST_FUNCTIONS with signatures, in list order.
    const std::vector<NativeHostFunction>& nativeHostFunctions();

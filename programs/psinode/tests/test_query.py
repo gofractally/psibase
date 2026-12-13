@@ -61,13 +61,24 @@ class TestQuery(unittest.TestCase):
             reply.raise_for_status()
             self.assertEqual(reply.json(), {"i":1})
 
-        # Check that the abort message is preserved
+        # Check that the abort message is preserved. The run of serve that
+        # aborts is answered by the node with the refusal
+        # (doc/consensus/host-api.md, section 16): who failed it, and the
+        # service's words as bytes and as text, with nothing before them.
         with a.post('/abort', service='as-query', json={"i":2}) as reply:
             self.assertEqual(reply.status_code, 500)
-            self.assertEqual(reply.text, "service 'as-query' aborted with message: test abort")
+            self.assertEqual(reply.headers['Content-Type'], 'application/json')
+            self.assertEqual(reply.json(), {
+                "cause": "service",
+                "error": {"trxId": "", "actionIndex": None, "service": None, "method": None,
+                          "bytes": b"test abort".hex()},
+                "text": "test abort"})
+        # An abort in a later run (the request was left with the service
+        # by its own run of serve, which did not fail) closes the request
+        # with the words
         with a.post('/send_and_abort_async', service='as-query', json={"i":3}) as reply:
             self.assertEqual(reply.status_code, 500)
-            self.assertEqual(reply.text, "service 'as-query' aborted with message: test send and abort async")
+            self.assertEqual(reply.text, "test send and abort async")
 
         # A response takes precedence over abort
         with a.post('/send_and_abort', service='as-query', json={"t":"send-abort"}) as reply:

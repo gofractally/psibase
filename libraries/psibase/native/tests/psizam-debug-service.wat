@@ -3,21 +3,24 @@
 ;; the image handed to a debugger, so assemble it with the names kept:
 ;;   wat2wasm --debug-names psizam-debug-service.wat -o psizam-debug-service.wasm
 ;;
-;; What a call does is chosen by the action it runs: the byte after "####" in
-;; the action's bytes is the mode, and the byte after that an argument. An
-;; action without the marker does nothing, successfully. Every mode is reached
-;; through $debug_outer -> $debug_middle -> $debug_inner.
+;; What a call does is chosen by the bytes it is given (a transaction for
+;; processTransaction, an action's arguments for called): the byte after "####"
+;; in them is the mode, and the byte after that an argument. Bytes without the
+;; marker do nothing, successfully. Every mode is reached through
+;; $debug_outer -> $debug_middle -> $debug_inner.
+;;
+;; The tests name functions by their index: keep the six imports and the order
+;; of the functions.
 (module
   (type $none (func))
   (type $number (func (param i64)))
-  (import "env" "getCurrentAction" (func $getCurrentAction (result i32)))
-  (import "env" "getResult" (func $getResult (param i32 i32 i32) (result i32)))
-  (import "env" "call" (func $call (param i32 i32 i64) (result i32)))
+  (import "env" "call"
+    (func $call (param i64 i64 i64 i32 i32 i64 i32 i32) (result i64)))
   (import "env" "abortMessage" (func $abortMessage (param i32 i32)))
   (import "env" "writeConsole" (func $writeConsole (param i32 i32)))
   (import "env" "setRetval" (func $setRetval (param i32 i32)))
   (import "env" "kvOpen" (func $kvOpen (param i32 i32 i32 i32) (result i32)))
-  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32)))
+  (import "env" "kvPut" (func $kvPut (param i32 i32 i32 i32 i32 i32) (result i64)))
   (memory 1)
   ;; Entry 0 stays null; entry 1 has type $none.
   (table 2 funcref)
@@ -26,31 +29,47 @@
   (data (i32.const 96) "debug fixture ran")
   ;; The key written by mode 1; its last byte is replaced by the argument.
   (data (i32.const 120) "debug-k?")
-  ;; A length and an Action for the peer service, written in by the test.
-  (data (i32.const 128) "DEBUG_PEER_ABORT_ACTION\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00")
-  (data (i32.const 256) "DEBUG_PEER_WRITE_ACTION\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00\00")
+  ;; Two calls of the peer service, written in by the test over these 24
+  ;; bytes each: the sender, the service, and six bytes of arguments.
+  (data (i32.const 128) "DEBUG_PEER_ABORT_ACTION\00")
+  (data (i32.const 256) "DEBUG_PEER_WRITE_ACTION\00")
+  ;; 512: what a call of the peer answered (64 bytes)
+  ;; 2048: the value written by mode 1
+  ;; 4096: what the node places for an entry
   (global $mode (mut i32) (i32.const 0))
   (global $argument (mut i32) (i32.const 0))
 
-  ;; Copies the current action to 1024 and finds the marker in it.
-  (func $read_action (local $size i32) (local $at i32)
+  ;; Where the node places a transaction or an action's arguments. One too
+  ;; long for the page is given an address the node refuses.
+  (func $psibase_alloc (export "psibase_alloc") (param $size i32) (result i32)
+    local.get $size i32.const 60000 i32.gt_u
+    if i32.const -1 return end
+    i32.const 4096)
+
+  ;; The call of the peer written at $at; what it answered is at 512.
+  (func $send (param $at i32) (result i64)
+    local.get $at i64.load
+    local.get $at i64.load offset=8
+    i64.const 0
+    local.get $at i32.const 16 i32.add i32.const 6
+    i64.const 0
+    i32.const 512 i32.const 64
+    call $call)
+
+  ;; Finds the marker in the bytes the node placed.
+  (func $read_action (param $bytes i32) (param $size i32) (local $at i32)
     ;; The node calls back into a running service (a write is reported to the
     ;; transaction service), so a mode must not outlive its action.
     i32.const 0 global.set $mode
-    call $getCurrentAction
-    local.set $size
-    local.get $size i32.const 60000 i32.gt_u
-    if return end
-    i32.const 1024 local.get $size i32.const 0 call $getResult drop
     block $done
       loop $scan
         local.get $at i32.const 6 i32.add local.get $size i32.gt_u
         br_if $done
-        local.get $at i32.const 1024 i32.add i32.load align=1
+        local.get $bytes local.get $at i32.add i32.load align=1
         i32.const 0x23232323 i32.eq
         if
-          local.get $at i32.const 1028 i32.add i32.load8_u global.set $mode
-          local.get $at i32.const 1029 i32.add i32.load8_u global.set $argument
+          local.get $bytes local.get $at i32.add i32.load8_u offset=4 global.set $mode
+          local.get $bytes local.get $at i32.add i32.load8_u offset=5 global.set $argument
           return
         end
         local.get $at i32.const 1 i32.add local.set $at
@@ -71,11 +90,12 @@
     i32.const 0 i32.const 0 i32.const 0 i32.const 3 call $kvOpen
     local.set $handle
     i32.const 2048 global.get $argument i32.store
-    local.get $handle i32.const 120 i32.const 8 i32.const 2048 i32.const 4 call $kvPut
+    local.get $handle i32.const 120 i32.const 8 i32.const 2048 i32.const 4 i32.const 0
+    call $kvPut drop
     i32.const 96 i32.const 17 call $writeConsole
     i32.const 2048 i32.const 4 call $setRetval)
 
-  (func $debug_inner
+  (func $debug_inner (local $answer i64)
     global.get $mode i32.const 1 i32.eq
     if call $debug_write return end
     global.get $mode i32.const 2 i32.eq
@@ -101,10 +121,27 @@
     global.get $mode i32.const 12 i32.eq
     if i64.const 0 i32.const 1 call_indirect (type $number) return end
     global.get $mode i32.const 13 i32.eq
-    if i32.const 132 i32.const 128 i32.load i64.const 0 call $call drop return end
+    if
+      ;; The peer aborts: a service that is told of an abort must itself
+      ;; abort, and this one passes the peer's bytes on.
+      i32.const 128 call $send local.set $answer
+      local.get $answer i64.const 0 i64.lt_s
+      if
+        i32.const 512
+        i64.const -1 local.get $answer i64.sub i32.wrap_i64
+        call $abortMessage
+      end
+      return
+    end
     global.get $mode i32.const 14 i32.eq
     if
-      i32.const 260 i32.const 256 i32.load i64.const 0 call $call drop
+      i32.const 256 call $send local.set $answer
+      local.get $answer i64.const 0 i64.lt_s
+      if
+        i32.const 512
+        i64.const -1 local.get $answer i64.sub i32.wrap_i64
+        call $abortMessage
+      end
       call $debug_write
       return
     end)
@@ -112,12 +149,14 @@
   (func $debug_middle
     call $debug_inner)
 
-  (func $debug_outer
-    call $read_action
+  (func $debug_outer (param $bytes i32) (param $size i32)
+    local.get $bytes local.get $size call $read_action
     call $debug_middle)
 
   (func (export "start") (param i64))
-  (func $processTransaction (export "processTransaction")
-    call $debug_outer)
-  (func $called (export "called") (param $service i64) (param $sender i64)
-    call $debug_outer))
+  (func $processTransaction (export "processTransaction") (param $bytes i32) (param $size i32)
+    local.get $bytes local.get $size call $debug_outer)
+  (func $called (export "called")
+    (param $sender i64) (param $service i64) (param $method i64)
+    (param $bytes i32) (param $size i32)
+    local.get $bytes local.get $size call $debug_outer))

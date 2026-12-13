@@ -7,6 +7,7 @@
 #include <cstring>
 #include <system_error>
 #include <utility>
+#include <psibase/Failure.hpp>
 #include <psibase/db.hpp>
 
 #include <boost/filesystem/operations.hpp>
@@ -1010,7 +1011,7 @@ namespace psibase
       void subjectiveWrite()
       {
          check(!subjectiveRevisions.empty(),
-               "subjectiveCheckout is required to write the subjective database");
+               Cause::refused, "subjectiveCheckout is required to write the subjective database");
          subjectiveDirty = true;
       }
       void releaseSubjective()
@@ -1439,7 +1440,7 @@ namespace psibase
       void checkoutEmptySubjective()
       {
          check(subjectiveRevisions.empty(),
-               "Checking out specific subjective content is only possible at the top level");
+               Cause::refused, "Checking out specific subjective content is only possible at the top level");
          subjectiveRevisions.resize(2);
          subjectiveIsolated = true;
          callbackFlags      = 0;
@@ -1448,7 +1449,7 @@ namespace psibase
       void checkoutSubjective()
       {
          check(subjectiveRevisions.size() <= maxSubjectiveTransactionDepth,
-               "checkoutSubjective nesting exceeded limit");
+               Cause::limit, "checkoutSubjective nesting exceeded limit");
          if (subjectiveRevisions.empty())
          {
             // Without a write session nothing can be published.
@@ -1467,7 +1468,7 @@ namespace psibase
       bool commitSubjective(Sockets& sockets, SocketAutoCloseSet& closing)
       {
          check(subjectiveRevisions.size() > subjectiveLimit,
-               "commitSubjective requires checkoutSubjective");
+               Cause::refused, "commitSubjective requires checkoutSubjective");
          if (subjectiveRevisions.size() > 2)
          {
             subjectiveRevisions[subjectiveRevisions.size() - 2].db =
@@ -1518,7 +1519,7 @@ namespace psibase
       void abortSubjective()
       {
          check(subjectiveRevisions.size() > subjectiveLimit,
-               "abortSubjective requires checkoutSubjective");
+               Cause::refused, "abortSubjective requires checkoutSubjective");
          if (subjectiveRevisions.size() > 2)
          {
             assert(subjectiveRevisions.back().socketChangePos <= socketChanges.size());
@@ -1548,7 +1549,7 @@ namespace psibase
       {
          const auto* callbacks = shared.getCallbacks();
          if (!callbacks || !callbacks->socketP2P)
-            abortMessage("P2P not supported");
+            fail(Cause::node, "P2P not supported");
          return sockets.enableP2P(socket, &closing,
                                   subjectiveRevisions.empty() ? nullptr : &socketChanges,
                                   callbacks->socketP2P);
