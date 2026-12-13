@@ -467,8 +467,13 @@ pub struct Logs<T: Transport, S: Seal> {
     seal: S,
     /// This device's id: the name of the one log it appends to.
     pub device: String,
-    /// A segment is closed when its records reach this many bytes.
+    /// A closed segment holds about this many bytes of records.
     pub close_at: usize,
+    /// The open segment is sealed when its records reach this many bytes
+    /// (`logs::TAIL_AT`). Smaller than `close_at`: it is sealed as a small
+    /// tail, and tails are merged into a closed segment later (`merge`).
+    /// Not smaller: it is sealed as a closed segment at `close_at`.
+    pub tail_at: usize,
     /// The manifest of the root last read or written.
     pub manifest: Manifest,
     /// This device's open segment, as records.
@@ -488,6 +493,7 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             seal,
             device: device.to_string(),
             close_at,
+            tail_at: logs::TAIL_AT,
             manifest: Manifest {
                 version: logs::VERSION,
                 ..Manifest::default()
@@ -555,21 +561,17 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             })
     }
 
-    /// The records of one segment of a log: `index` among its closed
-    /// segments, or `closed.len()` for the open one.
+    /// The records of one segment of a log: `index` in the log's order
+    /// (its closed segments, then its sealed tails, then the open one).
     pub async fn segment(&self, device: &str, index: usize) -> Result<Vec<Vec<u8>>> {
         let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else {
             return Ok(Vec::new());
         };
-        let (id, count) = match log.closed.get(index) {
-            Some(segment) => (segment.id.clone(), segment.records),
-            None if index == log.closed.len() && !log.open.is_empty() => {
-                (log.open.clone(), log.open_records)
-            }
-            None => return Ok(Vec::new()),
+        let Some((id, count, start)) = log.segments().into_iter().nth(index) else {
+            return Ok(Vec::new());
         };
         let plain = self.seal.open(
-            &logs::segment_place(device, index),
+            &logs::segment_place(device, start),
             &self.store.get(&id).await?,
         )?;
         logs::unframe(&plain, count)
@@ -583,22 +585,11 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         let Some(log) = self.manifest.logs.iter().find(|l| l.device == device) else {
             return Ok(Vec::new());
         };
-        let mut starts = Vec::new();
-        let mut at = 0u64;
-        for (index, count) in log
-            .closed
-            .iter()
-            .map(|s| s.records)
-            .chain((!log.open.is_empty()).then_some(log.open_records))
-            .enumerate()
-        {
-            if at + count as u64 > from {
-                starts.push((index, at));
-            }
-            at += count as u64;
-        }
         let mut out = Vec::new();
-        for (index, start) in starts.into_iter().rev() {
+        for (index, (_, count, start)) in log.segments().into_iter().enumerate().rev() {
+            if start + count as u64 <= from {
+                break;
+            }
             let records = self.segment(device, index).await?;
             let skip = from.saturating_sub(start) as usize;
             out.push((
@@ -607,6 +598,90 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             ));
         }
         Ok(out)
+    }
+
+    /// How many sealed tails make one closed segment.
+    fn tails_a_segment(&self) -> usize {
+        self.close_at.div_ceil(self.tail_at.max(1)).max(1)
+    }
+
+    /// Whether this device's log has enough sealed tails to make a closed
+    /// segment of (`merge` would write one).
+    pub fn merge_due(&self) -> bool {
+        self.tail_at < self.close_at && self.mine().tails.len() >= self.tails_a_segment()
+    }
+
+    /// MAKES ONE CLOSED SEGMENT OF THE OLDEST SEALED TAILS of this
+    /// device's log, where there are enough (`merge_due`): their records
+    /// are read, written once as one block, and the root moved to a
+    /// manifest that names it in their stead; then the tails are dropped.
+    /// ONE REWRITE FOR EVERY `close_at` BYTES OF RECORDS, AND NOT ON THE
+    /// PERSON'S SEND PATH: an app calls this when it opens or is idle.
+    /// False: nothing was due. Stopped anywhere before the root moves, it
+    /// changed nothing (the block it stored is the one the next try
+    /// stores); stopped after, the log is merged and only the drop of the
+    /// old tails is left undone.
+    pub async fn merge(
+        &mut self,
+        memory: &mut Memory,
+        holds: impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Result<bool> {
+        let out = self.merge_once(memory, &holds).await;
+        if out.is_err() {
+            self.store.read = false;
+        }
+        out
+    }
+
+    async fn merge_once(
+        &mut self,
+        memory: &mut Memory,
+        holds: &impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Result<bool> {
+        if !self.store.read {
+            self.refresh(memory).await?;
+        }
+        if !self.merge_due() {
+            return Ok(false);
+        }
+        let mut log = self.mine();
+        let device = self.device.clone();
+        let first = log.closed.len();
+        let start = log.closed.iter().map(|s| s.records as u64).sum::<u64>();
+        // As many of the oldest tails as make a segment and fit one block.
+        let mut records: Vec<Vec<u8>> = Vec::new();
+        let mut taken = 0usize;
+        for n in 0..self.tails_a_segment() {
+            let more = self.segment(&device, first + n).await?;
+            let size = logs::frame(&records).len() + logs::frame(&more).len();
+            if taken > 0 && size + 4096 > MAX_BLOCK {
+                break;
+            }
+            records.extend(more);
+            taken += 1;
+        }
+        let id = if taken == 1 {
+            // One tail alone is a segment as it is: its place is the same, nothing is written.
+            log.tails[0].id.clone()
+        } else {
+            self.store
+                .put(
+                    &self
+                        .seal
+                        .seal(&logs::segment_place(&device, start), &logs::frame(&records))?,
+                )
+                .await?
+        };
+        log.closed.push(Segment {
+            id,
+            records: records.len() as u32,
+        });
+        log.tails.drain(..taken);
+        let mut mine = self.manifest.clone();
+        mine.logs.retain(|l| l.device != self.device);
+        mine.logs.push(log);
+        self.commit(mine, Vec::new(), true, memory, holds).await?;
+        Ok(true)
     }
 
     /// APPENDS records to this device's log and moves the root to a
@@ -624,7 +699,7 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         holds: impl Fn(&[u8], &[u8]) -> bool,
     ) -> Result<Appended> {
         let had = self.opened.then_some(self.open.len());
-        let out = self.append_once(records, extra, memory, holds).await;
+        let out = self.append_once(records, extra, memory, &holds).await;
         if out.is_err() {
             // NOTHING OF A FAILED APPEND STAYS in this device's picture: the caller appends the same records again.
             match had {
@@ -632,6 +707,13 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                 None => self.opened = false,
             }
             self.store.read = false;
+            return out;
+        }
+        // AN APP THAT NEVER CALLS `merge` (it is never idle) is not left with a list of tails that grows without
+        // end: at four segments' worth the oldest are merged here, on this append. (A merge that fails is not
+        // this append's failure: the records are in a root the host signed.)
+        if self.tail_at < self.close_at && self.mine().tails.len() >= 4 * self.tails_a_segment() {
+            let _ = self.merge(memory, &holds).await;
         }
         out
     }
@@ -641,25 +723,28 @@ impl<T: Transport, S: Seal> Logs<T, S> {
         records: Vec<Vec<u8>>,
         extra: Extra,
         memory: &mut Memory,
-        holds: impl Fn(&[u8], &[u8]) -> bool,
+        holds: &impl Fn(&[u8], &[u8]) -> bool,
     ) -> Result<Appended> {
         if !self.store.read {
             self.refresh(memory).await?;
         }
         let mut log = self.mine();
+        let index = log.closed.len() + log.tails.len();
         if !self.opened {
             self.open = if log.open.is_empty() {
                 Vec::new()
             } else {
-                self.segment(&self.device.clone(), log.closed.len()).await?
+                self.segment(&self.device.clone(), index).await?
             };
             self.opened = true;
         }
         let was_open = log.open.clone();
         self.open.extend(records);
-        let index = log.closed.len();
         let run = logs::frame(&self.open);
-        let closes = run.len() >= self.close_at;
+        // The open segment is sealed at the smaller of the two sizes: as a small tail (to be merged later), or,
+        // where no tail is smaller than a segment, as a closed segment.
+        let small = self.tail_at < self.close_at;
+        let closes = run.len() >= self.tail_at.min(self.close_at);
         let id = if self.open.is_empty() {
             Vec::new()
         } else {
@@ -667,15 +752,20 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                 .put(
                     &self
                         .seal
-                        .seal(&logs::segment_place(&self.device, index), &run)?,
+                        .seal(&logs::segment_place(&self.device, log.sealed()), &run)?,
                 )
                 .await?
         };
         if closes {
-            log.closed.push(Segment {
+            let sealed = Segment {
                 id,
                 records: self.open.len() as u32,
-            });
+            };
+            if small {
+                log.tails.push(sealed);
+            } else {
+                log.closed.push(sealed);
+            }
             log.open = Vec::new();
             log.open_records = 0;
         } else {
@@ -689,10 +779,37 @@ impl<T: Transport, S: Seal> Logs<T, S> {
             mine.extra = entry;
             mine.extra_blocks = blocks;
         }
+        // (The order to drop is signed when `DROP_AT` blocks wait, and when a closed segment is written.)
+        let (sequence, ack) = self
+            .commit(mine, was_open, closes && !small, memory, holds)
+            .await?;
+        if closes {
+            self.open.clear();
+        }
+        Ok(Appended {
+            sequence,
+            ack,
+            records: self.mine().records(),
+            closed: closes,
+        })
+    }
+
+    /// MOVES THE ROOT to `mine` (this device's change on the manifest it
+    /// read), united with what the host holds where another device moved
+    /// the root meanwhile; then gives what nothing names any more to be
+    /// dropped. Returns the root's sequence and the host's signed answer.
+    async fn commit(
+        &mut self,
+        mine: Manifest,
+        was_open: Vec<u8>,
+        flush: bool,
+        memory: &mut Memory,
+        holds: &impl Fn(&[u8], &[u8]) -> bool,
+    ) -> Result<(u64, Vec<u8>)> {
         let before = self.manifest.clone();
         let mut old_top = self.store.last.root.clone();
         for _ in 0..TRIES {
-            let united = logs::unite(&mine, &self.manifest, &self.device, &holds).map_err(|d| {
+            let united = logs::unite(&mine, &self.manifest, &self.device, holds).map_err(|d| {
                 Error::of(
                     kind::WENT_BACK,
                     format!("the log of {} is not the one this device read", d.0),
@@ -716,7 +833,7 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                 Moved::Taken(now) => {
                     logs::remember(memory, now.sequence, &united)
                         .map_err(|back| Error::of(kind::WENT_BACK, back.0))?;
-                    // What nothing names any more: the open segment's earlier copy, the earlier top block, a replaced extra.
+                    // What nothing names any more: the open segment's earlier copy, merged tails, the earlier top block, a replaced extra.
                     let mut gone = logs::dropped(&before, &united);
                     gone.extend(logs::dropped(&self.manifest, &united));
                     if !was_open.is_empty() && !logs::named(&united).contains(&was_open) {
@@ -727,27 +844,13 @@ impl<T: Transport, S: Seal> Logs<T, S> {
                     }
                     gone.sort();
                     gone.dedup();
-                    // (A drop that fails or waits costs room, never a record: it is not this append's failure.
-                    // The order is signed when `DROP_AT` blocks wait, and when a segment closes.)
+                    // (A drop that fails or waits costs room, never a record: it is not this change's failure.)
                     let _ = self.store.delete(&gone).await;
-                    if closes {
+                    if flush {
                         let _ = self.store.flush().await;
                     }
-                    let records = united
-                        .logs
-                        .iter()
-                        .find(|l| l.device == self.device)
-                        .map_or(0, Log::records);
                     self.manifest = united;
-                    if closes {
-                        self.open.clear();
-                    }
-                    return Ok(Appended {
-                        sequence: now.sequence,
-                        ack: now.ack,
-                        records,
-                        closed: closes,
-                    });
+                    return Ok((now.sequence, now.ack));
                 }
                 Moved::Stale => {
                     // Another device moved the root: its manifest is read and united with this change; this try's top block goes.

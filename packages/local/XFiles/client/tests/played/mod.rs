@@ -71,6 +71,8 @@ thread_local! {
     /// What the person was asked by the client, and what they answer (0: the first choice, yes).
     pub static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     pub static ANSWER: RefCell<u32> = const { RefCell::new(0) };
+    /// A request that does not arrive: the method, how its path begins, and how many such still pass first.
+    pub static CUT: RefCell<Option<(&'static str, &'static str, usize)>> = const { RefCell::new(None) };
     /// The app the plugin under test is of.
     pub static APP: RefCell<&'static str> = const { RefCell::new("chat") };
 }
@@ -88,6 +90,25 @@ impl Transport for Wire {
     async fn send(&self, _domain: &str, asked: wire::Enveloped) -> Result<wire::EnvelopedAnswer> {
         // (The envelope itself, as it would cross: packed and unpacked.)
         let asked: wire::Enveloped = psio::from_pssz(&psio::to_pssz(&asked)).unwrap();
+        // (A device that goes away, or a line that drops: from the chosen request on, nothing reaches the node.)
+        if CUT.with(|cut| {
+            let mut cut = cut.borrow_mut();
+            match cut.as_mut() {
+                Some((method, path, left))
+                    if asked.method == *method && asked.path.starts_with(*path) =>
+                {
+                    if *left == 0 {
+                        true
+                    } else {
+                        *left -= 1;
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }) {
+            return Err(psibase_client_plugin::Error::new("the line dropped"));
+        }
         Ok(NODE.with(|node| {
             let mut node = node.borrow_mut();
             node.requests.push(format!(

@@ -191,62 +191,86 @@ async fn walk() -> Result<String> {
         at.elapsed().as_millis()
     ));
 
-    // ---- twenty more of 300 bytes: what one costs once the log is going
-    let (before, at) = (mark(), Instant::now());
-    let mut slowest = 0u128;
-    for n in 2..22 {
-        let each = Instant::now();
-        a.append(vec![record(n, 300)], None, &mut seen_a, first_holds)
-            .await?;
-        slowest = slowest.max(each.elapsed().as_millis());
-    }
-    let (requests, bytes, signatures) = cost(before);
-    said.push(format!(
-        "20 appends of 300 bytes: {:.1} requests, {} bytes sent, {:.2} signatures and {} ms each on average (slowest {slowest} ms); the drops among them: {}",
-        requests.len() as f64 / 20.0,
-        bytes / 20,
-        signatures as f64 / 20.0,
-        at.elapsed().as_millis() / 20,
-        requests.iter().filter(|r| r.as_str() == "POST /drop").count()
-    ));
-
-    // ---- the open segment grown to its largest: what the rewrite of a 256 KiB segment costs, and the append that closes it
-    let mut n = 22;
-    let mut largest = (0u64, 0u128, 0usize, 0u32);
-    let mut closing = None;
-    while closing.is_none() && n < 60 {
+    // ---- ONE OPEN TAIL, from its second record to the one that seals it (16 KiB): what an append of 300 bytes
+    // sends at the start, in the middle and just under the cap
+    let mut n = 2usize;
+    let mut tail: Vec<(u64, usize, u32, u128)> = Vec::new();
+    let sealing;
+    loop {
         let (before, at) = (mark(), Instant::now());
         let did = a
-            .append(vec![record(n, 20_000)], None, &mut seen_a, first_holds)
+            .append(vec![record(n, 300)], None, &mut seen_a, first_holds)
             .await?;
         let (requests, bytes, signatures) = cost(before);
-        let ms = at.elapsed().as_millis();
-        if did.closed {
-            closing = Some((bytes, ms, requests.len(), signatures));
-        } else if bytes > largest.0 {
-            largest = (bytes, ms, requests.len(), signatures);
-        }
         n += 1;
+        if did.closed {
+            sealing = (bytes, requests.len(), signatures, at.elapsed().as_millis());
+            break;
+        }
+        tail.push((bytes, requests.len(), signatures, at.elapsed().as_millis()));
+        check(n < 200, "a tail is sealed at 16 KiB")?;
     }
-    let closing = closing.ok_or_else(|| Error::new("NOT SO: a segment closes at 256 KiB"))?;
+    let appends = tail.len();
+    let line = |what: &str, c: &(u64, usize, u32, u128)| {
+        format!(
+            "{what}: {} bytes sent, {} requests, {} signatures, {} ms",
+            c.0, c.1, c.2, c.3
+        )
+    };
     said.push(format!(
-        "an append of 20,000 bytes to an open segment near 256 KiB: {} bytes sent (the segment is written again whole), {} requests, {} signatures, {} ms",
-        largest.0, largest.2, largest.3, largest.1
+        "one tail of 300-byte records took {} appends; all of them together sent {} bytes ({} an append on average), {:.2} signatures and {} ms an append",
+        appends + 1,
+        tail.iter().map(|c| c.0).sum::<u64>() + sealing.0,
+        (tail.iter().map(|c| c.0).sum::<u64>() + sealing.0) / (appends as u64 + 1),
+        (tail.iter().map(|c| c.2).sum::<u32>() + sealing.2) as f64 / (appends as f64 + 1.0),
+        (tail.iter().map(|c| c.3).sum::<u128>() + sealing.3) / (appends as u128 + 1),
     ));
-    said.push(format!(
-        "the append that closes the segment: {} bytes sent, {} requests, {} signatures, {} ms",
-        closing.0, closing.2, closing.3, closing.1
+    said.push(line("  at the start of the tail", &tail[0]));
+    said.push(line("  in the middle", &tail[appends / 2]));
+    said.push(line("  just under the cap", &tail[appends - 1]));
+    said.push(line(
+        "  the append that seals the tail (no rewrite: the block it stored is the tail)",
+        &sealing,
     ));
     let (before, at) = (mark(), Instant::now());
     a.append(vec![record(n, 300)], None, &mut seen_a, first_holds)
         .await?;
+    n += 1;
+    let (requests, bytes, signatures) = cost(before);
+    said.push(line(
+        "  the next append (a new tail)",
+        &(bytes, requests.len(), signatures, at.elapsed().as_millis()),
+    ));
+    check(!a.merge_due(), "one tail is not a segment")?;
+
+    // ---- fifteen more tails (records of 4,000 bytes, to get there sooner), then THE MERGE: sixteen tails made
+    // one closed segment of 256 KiB by one rewrite, off the send path
+    while !a.merge_due() {
+        a.append(vec![record(n, 4_000)], None, &mut seen_a, first_holds)
+            .await?;
+        n += 1;
+        check(n < 400, "sixteen tails are a segment's worth")?;
+    }
+    a.flush().await?;
+    let (before, at) = (mark(), Instant::now());
+    check(a.merge(&mut seen_a, first_holds).await?, "the merge")?;
     let (requests, bytes, signatures) = cost(before);
     said.push(format!(
-        "the next append of 300 bytes (a new open segment): {bytes} bytes sent, {} requests, {signatures} signatures, {} ms",
+        "THE MERGE of 16 tails into one closed segment: {bytes} bytes sent (the segment once), {} requests ({} of them reading the tails back), {signatures} signatures, {} ms; once for every 256 KiB of records",
         requests.len(),
+        requests.iter().filter(|r| r.as_str() == "GET /block").count(),
         at.elapsed().as_millis()
     ));
-    let written = n as u64;
+    let (before, at) = (mark(), Instant::now());
+    a.append(vec![record(n, 300)], None, &mut seen_a, first_holds)
+        .await?;
+    n += 1;
+    let (requests, bytes, signatures) = cost(before);
+    said.push(line(
+        "an append of 300 bytes after the merge",
+        &(bytes, requests.len(), signatures, at.elapsed().as_millis()),
+    ));
+    let written = n as u64 - 1;
 
     // ---- a second device of the account: its own session and log; it reads the first one's records
     device(1);

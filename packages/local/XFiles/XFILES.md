@@ -630,26 +630,71 @@ short random wait. The merge:
   whose root move is taken last holds, the other's parts are deleted.
 - Logs (below): A UNION. A log's closed segments only ever grow; of two
   lists one is the beginning of the other or the merge is refused
-  (`regressed`); the open segment is its own device's; the app's one
+  (`regressed`); so with its sealed tails, until they are merged into a
+  closed segment (then the log with more closed segments is the later, and
+  must hold every record of the other); the open segment is its own device's; the app's one
   extra entry (a snapshot) is chosen by a rule the app supplies.
 
 **Logs for each device** (`xfiles-client`, `logs`; the layout is
 `Manifest`, pssz, in that crate, and it is the app's top block):
-`{ version, logs: [{ device, closed: [block ids], open: block id or none,
-records }], extra: bytes }`. A device appends only to its own log. The
-last segment is OPEN: it is one block, stored again under a new content
-id as it grows, and CLOSED when it reaches the size the app gives
-(Chat: 256 KiB); closed segments never change. THE APP SEALS: the library
-is handed bytes and hands them back; it has no key for an app's blocks
-and does not look into them (it gives the app each block's place, `log |
-device | index`, to bind into the seal). An append is: the open segment's
-new block, then the root. Blocks no manifest names any more (the open
-segment's earlier copies, a replaced snapshot) are deleted after the
-root move that drops them, by the account's signed order (`POST /drop`).
-A log does not sign an order at every append: superseded blocks wait
-until 16 of them do (eight appends) or a segment closes, so up to that
-many blocks cost room meanwhile, and their room comes back when the order
-is taken.
+`{ version, logs: [{ device, closed: [segments], tails: [segments], open:
+block id or none, open_records }], extra: bytes }`, a segment being
+`{ block id, records }`. A device appends only to its own log. A log's
+records lie, in order, in its closed segments, then its sealed tails, then
+its open segment.
+
+- The OPEN segment is one block, stored again under a new content id as it
+  grows. IT IS KEPT SMALL (`logs::TAIL_AT`, 16 KiB of records, the one
+  place that says so), because it is sent whole at every append and the
+  person pays the host for those bytes.
+- At that size it is SEALED AS IT IS: the block just stored becomes a
+  `tail`, nothing is written again, and the next append begins a new one.
+- When a log has a closed segment's worth of sealed tails (the size the
+  app gives; Chat: 256 KiB, so sixteen), `Logs::merge` makes ONE closed
+  segment of them: their records are read back, written once as one block,
+  and the root moved to a manifest that names it in their stead. ONE
+  REWRITE FOR EVERY 256 KiB, AND NOT WHEN THE PERSON SENDS: the app calls
+  `merge` when it opens or is idle. An app that never does is not left
+  with tails without end: at four segments' worth an append merges the
+  oldest itself.
+- Closed segments never change, and a log's closed list only grows.
+
+THE APP SEALS: the library is handed bytes and hands them back; it has no
+key for an app's blocks and does not look into them. It gives the app each
+block's place to bind into the seal: `log | device | the number of the
+segment's first record`, which is the same for a segment while it is open,
+when it is sealed, and when the tails before it are merged. An append is:
+the open segment's new block, the manifest, the root. Blocks no manifest
+names any more (the open segment's earlier copies, merged tails, a
+replaced snapshot) are deleted after the root move that drops them, by the
+account's signed order (`POST /drop`). A log does not sign an order at
+every append: superseded blocks wait until 16 of them do (eight appends)
+or a closed segment is written, so up to that many blocks cost room
+meanwhile, and their room comes back when the order is taken.
+
+*A merge that stops.* Before the root moves: nothing changed; the block it
+stored is the very block the next try stores, and is dropped with the
+tails if never named. After the root moved and before the drop (the
+device goes away): the log is merged and read whole; the sixteen old
+tails and the top block before stay at the host, unnamed, costing room,
+until something drops them. NOTHING DOES TODAY: what waits to be dropped
+is in the device's memory only. (The same holds for the open segment's
+superseded copies of a device that goes away.) A sweep of an app's unnamed
+blocks at open (`GET /blocks` against what the manifest names) would end
+it and is not built.
+
+*Why not append at an offset.* The cheaper design for the person is a host
+door that takes "the root before, and these bytes added to this block":
+an append would send its own bytes and nothing again. It was not chosen
+now because it is a new host operation with a new thing for the host to
+get wrong: a block is its content id today, checked by anybody; a block
+grown in place has an id only its whole content gives, so the host must
+rehash (or keep a running hash state, per open block, across restarts),
+the client must still be able to check the result without the bytes, the
+two-writer rule and the drop rule must cover a block that changes, and
+the statement must count it. Small tails cost about 9 KB an append in
+place of 125 KB with no change at the host. Append at an offset is the
+later option, if 9 KB an append proves too much.
 
 **Memory against going back**: THE PLUGIN remembers, on the device (its
 own persistent table `XFilesRootSeen`, for the account and the host; the
@@ -659,8 +704,9 @@ is refused with the typed state `went-back`, and NO ROOT IS SIGNED on top
 of that: in particular never a second "first" root. A caller that merely
 holds an older root than the device has seen (another tab, another store)
 is told `stale` and reads again. An app's logs keep, beside it, each
-log's closed segment ids (`logs::Memory`, the app's row): a log that lost
-a closed segment is `went-back` too. A NEW device has no memory: a host
+log's closed segments and sealed tails (`logs::Memory`, the app's row): a
+log that lost a closed segment, a sealed tail, or records in a merge is
+`went-back` too. A NEW device has no memory: a host
 can hand it an older root the account did sign. Stated, not solved.
 
 **What a host sees, plainly.** For each block: its size, when it was
@@ -1061,21 +1107,33 @@ times are an upper bound for a connection that is kept):
 
 | | requests | bytes sent | vault signatures | time |
 |---|---|---|---|---|
-| opening a session | 2 | | 1 | 122 ms |
-| the first append of a log (300 bytes) | 4 (`GET /root`, 2 × `POST /block`, `POST /root`) | 644 | 1 | 201 ms |
-| an append of 300 bytes, average of 20 | 3.1 | 3,915 (the open segment again, growing) | 1.10 (one a root move, one drop order every 8 appends) | 261 ms (slowest 433) |
-| an append to an open segment near 256 KiB | 4 | 247,563 (the segment whole) | 2 | 369 ms |
-| the append that closes a 256 KiB segment | 4 | 267,023 | 2 | 176 ms |
-| the append after (a new open segment) | 3 | 697 | 1 | 223 ms |
+| opening a session | 2 | | 1 | 44 ms |
+| the first append of a log (300 bytes) | 4 (`GET /root`, 2 × `POST /block`, `POST /root`) | 648 | 1 | 81 ms |
+| an append of 300 bytes at the start of a tail | 3 | 952 | 1 | 74 ms |
+| in the middle of a tail | 3 | 8,857 | 1 | 63 ms |
+| just under the cap (16 KiB) | 3 | 16,457 | 1 | 61 ms |
+| the append that seals the tail (no rewrite) | 3 | 16,777 | 1 | 61 ms |
+| the next (a new tail) | 3 | 702 | 1 | 66 ms |
+| **average over a whole tail (53 appends)** | 3 | **8,946** | 1.11 (one a root move, one drop order every 8 appends) | 69 ms |
+| the merge of 16 tails into one closed segment, once for every 256 KiB, off the send path | 20 (16 read the tails back) | 318,212 (the segment once; these tails were a little over 16 KiB each) | 2 | 502 ms |
 
-A second device read the first one's 35 records in 120 ms; both devices
+Before tails were kept small (the open segment grew to 256 KiB) the same
+test measured 247,563 bytes sent by one append near the end of a segment,
+about 125 KB an append on average over a segment's life. Now it is about
+9 KB, and a merge sends every record once more (256 KiB for every 256 KiB
+of records). For a 300-byte chat line that is still about thirty times
+the line; see
+"Why not append at an offset" for what would end it.
+
+A second device read the first one's 131 records in 57 ms; both devices
 appending at once took 10 requests and 3 signatures between them (the
 refused root move merged and asked again). **What can be lost:** an append
 returns only when the host has counter-signed the root that names the
 record, so nothing that returned is lost by this device going away; what is
 lost is what the app had not yet appended, or an append still in flight
-(here up to about 0.4 s). An app that gathers records before appending
-adds its own gathering time to that.
+(here under 0.1 s; an earlier run on the same machine measured up to
+0.4 s). An app that gathers records before appending adds its own
+gathering time to that.
 
 What these walks do not show: a real domain with a certificate, Safari or
 Firefox, two machines. A registered domain carries no port, so on a development
