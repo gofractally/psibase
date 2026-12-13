@@ -364,6 +364,22 @@ pub mod service {
             table.erase(&(account, app));
         }
     }
+
+    /// Removes the SENDER's `Account` row (its first-contact key). No
+    /// row: nothing is done. The account's rows are the account's to
+    /// remove, as an app's row is: this is the cure for a row that holds
+    /// a key the account's passkey does not make (remove it, and the
+    /// true key is published with the account's next transaction).
+    /// Until it is published again nobody can write to the account
+    /// first; its apps' rows stay.
+    #[action]
+    fn removeAccount() {
+        let account = get_sender();
+        let table = AccountTable::new();
+        if table.get_index_pk().get(&account).is_some() {
+            table.erase(&account);
+        }
+    }
 }
 
 #[cfg(test)]

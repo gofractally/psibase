@@ -471,6 +471,46 @@ fn an_account_removes_its_own_row_for_an_app_and_may_publish_again(
     Ok(())
 }
 
+#[psibase::test_case(packages("KeyRoots"))]
+fn an_account_removes_its_own_account_row_and_nobody_elses_and_may_publish_again(
+    chain: psibase::Chain,
+) -> Outcome {
+    let [alice, bob, _] = people(&chain)?;
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(1, alice))
+        .get()?;
+    Wrapper::push_from(&chain, bob)
+        .publishAccount(APP_KEYS_SUITE, first(1, bob))
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .publishAppKey(NOTES, KIND_PLAIN, plain(1, alice, NOTES))
+        .get()?;
+    // Bob's removal removes BOB's row: there is no argument that could name another's.
+    Wrapper::push_from(&chain, bob).removeAccount().get()?;
+    assert_eq!(account_row(&chain, bob), None);
+    assert_eq!(
+        account_row(&chain, alice).unwrap().first_contact,
+        first(1, alice)
+    );
+    // No row: nothing is done, and it does not abort.
+    Wrapper::push_from(&chain, bob).removeAccount().get()?;
+    // An app's row is not the account's row: it stays.
+    Wrapper::push_from(&chain, alice).removeAccount().get()?;
+    assert_eq!(account_row(&chain, alice), None);
+    assert!(key_row(&chain, alice, NOTES).is_some());
+    // THE CURE for a row with a key the passkey does not make: after the removal the true key is published.
+    Wrapper::push_from(&chain, alice)
+        .publishAccount(APP_KEYS_SUITE, first(2, alice))
+        .get()?;
+    assert_eq!(
+        account_row(&chain, alice).unwrap().first_contact,
+        first(2, alice)
+    );
+    // The arguments are none: this one byte (the host packs the same, `NO_ARGUMENTS` in its transaction.ts).
+    assert_eq!(hex(&psio::to_pssz(&())), "00");
+    Ok(())
+}
+
 // -------------------------------------------------------------- the queries
 
 const KEYS: &str = "account state kind key firstContact";
