@@ -264,6 +264,15 @@ class TestFetch(unittest.TestCase):
                                   '__secure-anon=planted; Path=/; Secure',
                                   '__Host-ADMIN=planted; Path=/; Secure',
                                   ' __Host-TRANSIT-key=planted; Path=/; Secure',
+                                  # A cookie with an empty name: a browser that keeps one sends it
+                                  # back as its bare value, which reads as the named cookie.
+                                  '=__Host-SESSION=planted; Path=/; Secure',
+                                  '=__Secure-VISITOR=planted; Path=/; Secure',
+                                  ' =__Host-SESSION=planted2; Path=/; Secure',
+                                  '\t =__secure-anon=planted; Path=/; Secure',
+                                  '=plain; Path=/',
+                                  # No `=` at all: the whole of it is the value of a nameless cookie
+                                  '__Host-SESSION; Path=/; Secure',
                                   'wide=1; Domain=%s; Path=/' % root,
                                   'wider=1; Path=/; domain = .%s; HttpOnly' % root]
             for subdomain in ['outside', 'transact']:
