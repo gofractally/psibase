@@ -228,36 +228,71 @@ TEST_CASE("test table compatibility")
       CHECK((!recorded->database || !recorded->database->contains("service") ||
              recorded->database->at("service").empty()));
 
-      SECTION("Its number is not declared again over the rows")
+      SECTION("It comes back over its rows with the type it had")
       {
-         // Not with the row type it had either: nothing is recorded for it
-         CHECK(alice.to<Packages>()
-                   .setSchema(ServiceSchema::make<ServiceV1>())
-                   .failed("Cannot declare table TableV1: table 0 still has rows: delete them "
-                           "first"));
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV1>()).succeeded());
+         // and is the recorded table again
          CHECK(alice.to<Packages>()
                    .setSchema(ServiceSchema::make<ServiceV3>())
-                   .failed("Cannot declare table TableV3: table 0 still has rows"));
-         // Anything else is still accepted
+                   .failed("Incompatible update for table TableV1"));
+      }
+      SECTION("It comes back over its rows with a type that evolves from the one it had")
+      {
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV2>()).succeeded());
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV1>())
+                   .failed("Incompatible update for table TableV2"));
+      }
+      SECTION("Its number takes no other table over the rows")
+      {
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV3>())
+                   .failed("Incompatible update for table TableV1"));
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV3>())
+                   .failed("table 0 (TableV1) still has rows: delete them first"));
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV6>())
+                   .failed("Cannot change indexes for table TableV1: table 0 (TableV1) still has "
+                           "rows: delete them first"));
+         // Its declaration is kept through any number of schemas
          CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV7>())
+                   .failed("Cannot change indexes for table TableV1"));
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV1>()).succeeded());
       }
       SECTION("A key of a secondary index is a row")
       {
          REQUIRE(alice.to<TestService>().put(0, secondaryKey).succeeded());
          REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
          CHECK(alice.to<Packages>()
-                   .setSchema(ServiceSchema::make<ServiceV1>())
-                   .failed("table 0 still has rows"));
+                   .setSchema(ServiceSchema::make<ServiceV3>())
+                   .failed("table 0 (TableV1) still has rows"));
       }
       SECTION("Its number takes any table once the rows are deleted")
       {
          REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
          CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV3>()).succeeded());
-         // The new row type is the recorded one from here on
+         // The new declaration is the only one kept from here on: left
+         // out with a row, the number does not take the first type back
          REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
          CHECK(alice.to<Packages>()
                    .setSchema(ServiceSchema::make<ServiceV1>())
                    .failed("Incompatible update for table TableV3"));
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV3>()).succeeded());
+      }
+      SECTION("Its declaration is forgotten once nothing is stored")
+      {
+         REQUIRE(alice.to<TestService>().remove(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+         // What is written under the number afterwards is nobody's table
+         REQUIRE(alice.to<TestService>().put(0, rowKey).succeeded());
+         CHECK(alice.to<Packages>()
+                   .setSchema(ServiceSchema::make<ServiceV1>())
+                   .failed("Cannot declare table TableV1: table 0 still has rows: delete them "
+                           "first"));
       }
    }
    SECTION("Any change once the rows are deleted")
@@ -380,14 +415,35 @@ TEST_CASE("test tables that cannot be read")
    SECTION("Remove table")
    {
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
-      // The number is then new to the database again, and nothing can
-      // show what a node still holds under it: accepted unseen
-      CHECK(alice.to<Packages>().setSchema(in(ServiceSchema::make<ServiceV3>())).succeeded());
+      // Nothing can show what a node still holds under the number: its
+      // declaration is kept for good, and it only comes back as that
+      CHECK(alice.to<Packages>()
+                .setSchema(in(ServiceSchema::make<ServiceV3>()))
+                .failed("Incompatible update for table TableV1"));
+      CHECK(alice.to<Packages>()
+                .setSchema(in(ServiceSchema::make<ServiceV3>()))
+                .failed("table 0 (TableV1) is in the " + std::string(db) +
+                        " database, whose rows cannot be read in a transaction"));
+      CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV8>()).succeeded());
+      CHECK(alice.to<Packages>()
+                .setSchema(in(ServiceSchema::make<ServiceV6>()))
+                .failed("Cannot change indexes for table TableV1: table 0 (TableV1) is in the"));
+      SECTION("with the type it had")
+      {
+         CHECK(alice.to<Packages>().setSchema(in(ServiceSchema::make<ServiceV1>())).succeeded());
+      }
+      SECTION("with a type that evolves from it")
+      {
+         CHECK(alice.to<Packages>().setSchema(in(ServiceSchema::make<ServiceV2>())).succeeded());
+      }
    }
    SECTION("Move table")
    {
       // The same number in another database is another table
       CHECK(alice.to<Packages>().setSchema(ServiceSchema::make<ServiceV6>()).succeeded());
+      CHECK(alice.to<Packages>()
+                .setSchema(in(ServiceSchema::make<ServiceV6>()))
+                .failed("Cannot change indexes for table TableV1"));
    }
 }
 
