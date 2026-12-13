@@ -49,7 +49,7 @@ import { type Appearance, type Settings, DOCK_APP, DOCK_SETTINGS_PATH, account, 
 
 import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
 import { type Asked, type Carrier, type PageId, CARRIES, startCarrier } from "./carry";
-import { type Fact, type Fresh, FRESH_KEY, askListStamp, askSettingsHandle, keepFresh, keptFresh, listHolds, settingsHold, withList, withSeen, withSettings, withoutSettings } from "./fresh";
+import { type Fact, type Fresh, FRESH_KEY, askListStamp, askSettingsHandle, listStampAsked, keepFresh, keptFresh, listHolds, settingsHold, withList, withSeen, withSettings, withoutSettings } from "./fresh";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 import { RING_OFF_SAID, pressHold, ringRouter, ringSaid, ringTitle } from "./ring";
@@ -2772,7 +2772,7 @@ const start = (account_: string | null) => {
     // against what was remembered WHEN THE DOCK STARTED (the two answers may be a block apart).
     fresh = keptFresh(localStorage.getItem(FRESH_KEY), as);
     const remembered = fresh;
-    void askListStamp(pageFetch, `/proxy/${STORE_APP}`, as).then((stamp) => {
+    void (listStampAsked(window) ? askListStamp(pageFetch, `/proxy/${STORE_APP}`, as) : Promise.resolve(undefined)).then((stamp) => {
         if (who !== as) return;
         sawBlock(stamp?.block);
         // (A reading of the list that was asked before any block was seen: asked once more, `readDock`.)

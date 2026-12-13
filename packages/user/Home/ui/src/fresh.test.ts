@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type Fetch, type Fresh, FRESH_KEY, STAMP_PATH, askListStamp, askSettingsHandle, keepFresh, keptFresh, listHolds, settingsHold, settingsQuery, withList, withSeen, withSettings, withoutSettings } from "./fresh";
+import { type Fetch, type Fresh, FRESH_KEY, LIST_STAMP_ASKED, STAMP_PATH, askListStamp, askSettingsHandle, keepFresh, keptFresh, listHolds, listStampAsked, settingsHold, settingsQuery, withList, withSeen, withSettings, withoutSettings } from "./fresh";
 
 const reply = (body: unknown, block: string | null = "500", ok = true) => ({ ok, headers: { get: (name: string) => (name === "Psibase-Block" ? block : null) }, json: async () => body });
 
@@ -130,5 +130,11 @@ describe("the two questions", () => {
         expect(await ask({ data: { myAppsStamp: -1 } })).toBeUndefined();
         expect(await ask({ data: { myAppsStamp: 321 } }, null)).toBeUndefined();
         expect(await askListStamp(async () => Promise.reject(new Error("offline")), "/proxy/appstore", "alice")).toBeUndefined();
+    });
+    it("is not asked at all until the store has the query, but for a page that answers it itself (the walk)", () => {
+        expect(LIST_STAMP_ASKED).toBe(false);
+        expect(listStampAsked({})).toBe(false);
+        expect(listStampAsked({ __homeAsksListStamp: "yes" })).toBe(false);
+        expect(listStampAsked({ __homeAsksListStamp: true })).toBe(true);
     });
 });

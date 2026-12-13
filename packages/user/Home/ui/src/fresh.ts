@@ -188,6 +188,15 @@ export const askSettingsHandle = async (fetch: Fetch, door: string, account: str
  * (The walks and the measurements answer this one request themselves, as the query will: e2e/fresh.mjs.)
  */
 export const STAMP_PATH = "/my-apps-stamp";
+/**
+ * WHETHER THE DOCK ASKS THE STORE'S STAMP AT ALL. OFF until the store has the query: a path that does not exist is
+ * not asked (it would be one refused request, and one error in the console, at every opening). Off, no request is
+ * made, the list's fact is never had, and the list always goes the long way. The walk and the measurements, which
+ * answer the request themselves, turn it on for their own page (`__homeAsksListStamp`, set before the page's
+ * scripts run); that switch goes away with this constant, the day the query is there.
+ */
+export const LIST_STAMP_ASKED = false;
+export const listStampAsked = (page: object): boolean => LIST_STAMP_ASKED || (page as { __homeAsksListStamp?: unknown }).__homeAsksListStamp === true;
 export const askListStamp = async (fetch: Fetch, door: string, account: string): Promise<Fact<number> | undefined> => {
     try {
         const reply = await fetch(`${door}${STAMP_PATH}?account=${encodeURIComponent(account)}`, { method: "GET", credentials: "omit", cache: "no-store" });

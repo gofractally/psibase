@@ -43,6 +43,8 @@ const headBlock = async () => Number((await fetch(`${originOf("home")}/common/ro
 /** What the stand-in for the store's stamp says: the account's last change, and how the node answers ("true", "behind", "none"). */
 const stamp = { changed: 1, node: "true" };
 const standIn = async (d) => {
+    // (The dock asks the stamp only where it is told the request is answered: fresh.ts `LIST_STAMP_ASKED`.)
+    await d.context.addInitScript(() => { window.__homeAsksListStamp = true; });
     await d.context.route((u) => u.hostname === `home.${HOST}` && u.pathname === `/proxy/${STORE}/my-apps-stamp`, async (route) => {
         if (stamp.node === "none") return route.continue();
         const block = stamp.node === "behind" ? 1 : await headBlock();
