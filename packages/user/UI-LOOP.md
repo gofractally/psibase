@@ -6,7 +6,7 @@ For an app's page (`packages/<user|system>/<App>/ui`). Three commands, all run i
 |---|---|---|
 | `yarn dev` | the page with **dummy data**, hot reload, no chain and no supervisor, inside a stand-in for the dock: `http://127.0.0.1:<devPort>/__loop` | answering 2.0 s after the command; an edit is on screen in about 0.1 s |
 | `yarn build` | the checked build: `tsc`, `eslint`, `vite build`, the **live** data layer | 6.5 s (8.5 s the first time). `yarn vite build` alone: 3.6 s |
-| `yarn deploy <chain url>` | builds, and puts only the page's changed files on a running chain | 11 to 13 s for a one-file change to a site kept in Files; 4.7 s to one still in Sites |
+| `yarn deploy <chain url>` | builds, and puts only the page's changed files on a running chain | 11 to 13 s for a one-file change to a site kept in Files; 4.8 s to one still in Sites |
 
 Node 22 (`/opt/homebrew/opt/node@22/bin` first in `PATH`), `YARN_ENABLE_NETWORK=0`. `yarn deploy` needs the
 `psibase` tool: `PSIBASE=<path>` or on the `PATH`.
