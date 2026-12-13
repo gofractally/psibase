@@ -323,8 +323,16 @@ it connects to its peers with its identity.
   set on a node that is not a developer's own. A
   node that others reach is unlocked by an admin's passkey and by nothing
   else.
-- psitest answers the vault call with a fixed test master, so chain tests
-  of a node-local service sign and open without a node.
+- psitest-rs: a new chain has no vault, as a node nobody signed in to. A
+  test asks for one with the tester function `testerVault(chain, mode)`
+  (`Chain::unlock_vault` and `lock_vault` in the Rust SDK): mode 1 makes
+  it the first time and unlocks it with the tester's fixed secret, mode 2
+  locks it. So a chain test of a node-local service signs and opens
+  without a node, and shows the locked and the no-vault answers too. The
+  master key is made at random with the vault, as on a node: a test reads
+  the public key from the vault and does not expect a fixed one. No admin
+  method is reachable from a chain test (no typed secret can be set
+  there yet).
 
 ## 10. A locked node after a restart
 

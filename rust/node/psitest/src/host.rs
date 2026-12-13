@@ -889,6 +889,17 @@ pub fn link(linker: &mut Linker<State>) -> Result<(), wasmtime::Error> {
         },
     )?;
 
+    // The chain's vault: 1 makes and unlocks it with the test secret, 2
+    // locks it (`TestChain::set_vault`).
+    linker.func_wrap(
+        M,
+        "testerVault",
+        |mut caller: Caller<'_, State>, chain: u32, mode: u32| -> HostResult<()> {
+            let state = caller.data_mut();
+            native(chain_of(state, chain)?.set_vault(mode))
+        },
+    )?;
+
     linker.func_wrap(
         M,
         "checkoutSubjective",

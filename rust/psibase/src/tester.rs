@@ -111,6 +111,21 @@ impl Drop for Chain {
 // can see that these functions exist; otherwise, tests show linter errors for valid calls.
 #[cfg(not(target_family = "wasm"))]
 impl Chain {
+    /// Makes this chain's node vault (the first time) and unlocks it
+    /// with the tester's fixed secret, so that a node-local service that
+    /// keeps its keys in the vault can be tested. A new chain has no
+    /// vault, as a node nobody signed in to. psitest-rs only.
+    #[cfg(target_family = "wasm")]
+    pub fn unlock_vault(&self) {
+        unsafe { tester_raw::testerVault(self.chain_handle, 1) }
+    }
+
+    /// Locks this chain's node vault. psitest-rs only.
+    #[cfg(target_family = "wasm")]
+    pub fn lock_vault(&self) {
+        unsafe { tester_raw::testerVault(self.chain_handle, 2) }
+    }
+
     pub fn new() -> Chain {
         unimplemented!();
     }
