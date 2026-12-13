@@ -322,7 +322,7 @@ async fn send_intro(keyring: &Keyring, account: Account, instance: &str, chain: 
     let pin = pin.ok_or_else(|| Error::new("no key is pinned for that account"))?;
     let body = Body::Intro(Intro { from_device: device, to_device, cid, what });
     let message = Message { id: rand::bytes::<16>()?, conv: conv::dm(me, account), sent_ms: pcp::now_ms(), body };
-    let (mut sealed, what) = seal::seal(&mine, &[pin], &message, &rand::bytes::<64>()?, Kind::Intro).map_err(|_| Error::new("the introduction could not be sealed"))?;
+    let (mut sealed, what) = seal::seal(&mine, &[pin], &message, &rand::bytes::<64>()?, Kind::Intro, true).map_err(|_| Error::new("the introduction could not be sealed"))?;
     sealed.sig = keyring.sign(&what).await?;
     let bytes = schema::pack(&ChatWire::Intro(sealed)).map_err(|_| Error::new("the introduction is too large"))?;
     let size = bytes.len();
@@ -508,12 +508,12 @@ pub async fn presence(said: Vec<(Account, bool)>) -> Result<()> {
 /// An introduction of the chain's signal: whole, or one part of one.
 pub async fn signal_in(from: Account, data: &[u8]) -> Result<()> {
     match schema::open(Carrier::Signal, data) {
-        Ok((ChatWire::Intro(sealed), _)) => intro_in(from, "", sealed, data.len(), true).await,
+        Ok((ChatWire::Intro(sealed), _)) => intro_in(from, "", sealed, Kind::Intro.of(schema::version_of(data)), data.len(), true).await,
         Ok((ChatWire::Part(part), _)) => {
             let whole = d(|direct| direct.signal_parts.entry(from).or_insert_with(|| Assembler::new(2)).push(part));
             let Ok(Some(whole)) = whole else { return Ok(()) };
             match ChatWire::open_with_id(&whole) {
-                Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => intro_in(from, "", sealed, whole.len(), true).await,
+                Ok((ChatWire::Intro(sealed), None)) if whole.len() <= wire::MAX_FRAME => intro_in(from, "", sealed, Kind::Intro.of(schema::version_of(&whole)), whole.len(), true).await,
                 _ => Ok(()),
             }
         }
@@ -544,11 +544,11 @@ pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Resul
     }
     let via = || calls::Via::Peer(instance.to_string());
     match ChatWire::open_with_id(&whole) {
-        Ok((ChatWire::Intro(sealed), None)) => intro_in(from, instance, sealed, whole.len(), false).await,
+        Ok((ChatWire::Intro(sealed), None)) => intro_in(from, instance, sealed, Kind::Intro.of(schema::version_of(&whole)), whole.len(), false).await,
         // (A call's offer or answer: sealed and signed as a whole, like an introduction.)
-        Ok((ChatWire::CallOffer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallOffer).await,
-        Ok((ChatWire::CallAnswer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallAnswer).await,
-        Ok((ChatWire::Call(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::Call).await,
+        Ok((ChatWire::CallOffer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallOffer.of(schema::version_of(&whole))).await,
+        Ok((ChatWire::CallAnswer(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::CallAnswer.of(schema::version_of(&whole))).await,
+        Ok((ChatWire::Call(sealed), None)) => calls::signal_in(from, via(), sealed, Kind::Call.of(schema::version_of(&whole))).await,
         _ => Ok(()),
     }
 }
@@ -559,7 +559,7 @@ pub async fn peer_part(from: Account, instance: &str, part: wire::Part) -> Resul
 /// knows; its signature verifies under that account's PINNED key; it opens
 /// with this account's key; it is of the conversation of the two; it is
 /// fresh, not seen before, and for this device.
-pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, size: usize, chain: bool) -> Result<()> {
+pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, kind: Kind, size: usize, chain: bool) -> Result<()> {
     let Ok(keyring) = keyring() else { return Ok(()) };
     let _guard = lock().await;
     let (me, device) = with(|core| (core.me, core.device));
@@ -575,7 +575,7 @@ pub async fn intro_in(from: Account, instance: &str, sealed: Sealed, size: usize
     }
     // The signature first, under the pinned keys (the sender's roots are read again, once, where it names
     // another version of them); only then is the vault asked for this account's slot.
-    let slot = match engine::check_again(&keyring, &sealed, Kind::Intro).await? {
+    let slot = match engine::check_again(&keyring, &sealed, kind).await? {
         Ok(slot) => slot,
         Err(reject) => {
             pcp::log(&format!("chat: an introduction said to be of {} was dropped: {reject:?}", name(from)));
@@ -917,9 +917,9 @@ async fn channel(keyring: &Keyring, cid: &Cid, bytes: &[u8]) -> Result<()> {
         ChatWire::State(entries) if own => engine::merge_state(keyring, &entries.entries).await,
         // A CALL'S SIGNAL: sealed and signed as it is through the introducer (one form on every carrier), from
         // the account this channel is verified to be of.
-        ChatWire::CallOffer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallOffer).await,
-        ChatWire::CallAnswer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallAnswer).await,
-        ChatWire::Call(sealed) => calls::signal_in(account, calls::Via::Channel, sealed, Kind::Call).await,
+        ChatWire::CallOffer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallOffer.of(schema::version_of(bytes))).await,
+        ChatWire::CallAnswer(sealed) if !own => calls::signal_in(account, calls::Via::Channel, sealed, Kind::CallAnswer.of(schema::version_of(bytes))).await,
+        ChatWire::Call(sealed) => calls::signal_in(account, calls::Via::Channel, sealed, Kind::Call.of(schema::version_of(bytes))).await,
         _ => Ok(()),
     }
 }

@@ -26,6 +26,8 @@ event-wire = { path = "../../EventWire", version = "0.29.0" }
 profiles-client-api = { path = "../../Profiles/client-plugin/api", version = "0.29.0" }
 contacts-client-api = { path = "../../Contacts/client-plugin/api", version = "0.29.0" }
 key-roots-client-api = { path = "../../KeyRoots/client-plugin/api", version = "0.29.0" }
+# The account's Files: one sealed file of Chat's folder there (the person's settings).
+ipfs-client-api = { path = "../../Ipfs/client-plugin/api", version = "0.29.0" }
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 serde_json.workspace = true
 

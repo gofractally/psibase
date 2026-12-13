@@ -18,6 +18,7 @@ pub mod calls;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
+pub mod files;
 pub mod keyring;
 pub mod own;
 pub mod rand;
@@ -756,6 +757,52 @@ impl ApiHandler for Chat {
             return Ok(());
         }
         engine::set_state(&keyring, &key, (!text.is_empty()).then_some(text.as_bytes())).await.map(|_| ())
+    }
+
+    async fn settings(&self) -> Result<api::Settings> {
+        me()?;
+        Ok(with(|core| core.settings.clone()))
+    }
+
+    async fn set_settings(&self, settings: api::Settings) -> Result<()> {
+        me()?;
+        let keyring = keyring()?;
+        // On this device at once; then the one sealed file in the account's Files, for its other devices. Where
+        // Files does not take it the settings hold here all the same and why is kept for the page to say.
+        let file = {
+            let _guard = lock().await;
+            let file = store::SettingsFile { at_ms: pcp::now_ms().max(with(|core| core.settings_at) + 1), settings };
+            store::put::<store::Meta>(&keyring, store::META_SETTINGS, &store::pack(&file)).await?;
+            with(|core| (core.settings, core.settings_at) = (file.settings.clone(), file.at_ms));
+            file
+        };
+        let note = match engine::settings_to_files(&keyring, &file, false).await {
+            Ok(_) => String::new(),
+            Err(error) => format!("This setting is kept on this device only for now. {}", files::parts(&error).1),
+        };
+        with(|core| core.settings_note = note);
+        engine::status_changed();
+        Ok(())
+    }
+
+    async fn settings_note(&self) -> Result<String> {
+        me()?;
+        Ok(with(|core| core.settings_note.clone()))
+    }
+
+    async fn space(&self) -> Result<api::Space> {
+        me()?;
+        Ok(files::space_of(&files::usage().await?))
+    }
+
+    async fn files_room(&self) -> Result<api::Space> {
+        me()?;
+        let keyring = keyring()?;
+        let file = with(|core| store::SettingsFile { at_ms: core.settings_at.max(1), settings: core.settings.clone() });
+        let usage = engine::settings_to_files(&keyring, &file, true).await?;
+        with(|core| core.settings_note.clear());
+        engine::status_changed();
+        Ok(files::space_of(&usage))
     }
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {

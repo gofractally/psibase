@@ -39,6 +39,8 @@ struct Net<'a> {
     lose: Vec<&'static str>,
     /// Every frame that travelled: (from node, cid, type).
     frames: Vec<(usize, String, String)>,
+    /// Every `mail` frame that travelled, as it was.
+    mails: Vec<Vec<u8>>,
     /// Bytes each node handed to the introducer for another account, and how many blobs.
     intro_bytes: Vec<usize>,
     intro_blobs: Vec<usize>,
@@ -179,6 +181,9 @@ impl<'a> Net<'a> {
                         assert!(bytes.len() <= wire::MAX_FRAME, "a frame is at most 16 KiB");
                         let kind = open_envelope(&bytes).unwrap().r#type;
                         self.frames.push((at, cid.clone(), kind.clone()));
+                        if kind == "mail" {
+                            self.mails.push(bytes.clone());
+                        }
                         if self.lose.contains(&kind.as_str()) {
                             continue;
                         }
@@ -1114,4 +1119,129 @@ fn parts_through_the_introducer_make_nothing_but_an_introduction_and_only_from_s
     net.run();
     assert_eq!(channels(&alice), vec![]);
     assert!(net.links.is_empty());
+}
+
+// ---------------------------------------------- "Hide message length": device to device, and the fallback
+
+/// The length of what a `mail` envelope sealed (the frame: its ciphertext less the AEAD's tag).
+fn inside(envelope: &[u8]) -> usize {
+    wire::unpack::<wire::Sealed>(&open_envelope(envelope).unwrap().body).unwrap().text.len() - 16
+}
+fn hide_length(peer: &Peer, on: bool) {
+    peer.done("set_settings", (chat_client_plugin::api::Settings { hide_length: on },));
+}
+const SIXTY: &str = "The ferry leaves the north quay at seven; bring the blue one";
+
+/// WHAT GOES DEVICE TO DEVICE IS ALWAYS FILLED UP, whatever the person set
+/// for the chain: it costs nothing.
+#[test]
+fn over_a_channel_every_message_is_filled_up_also_with_the_setting_off() {
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let mut net = Net::default();
+    let conv = connected(&world, &mut net, &alice, &bob);
+    hide_length(&alice, false);
+    hide_length(&bob, false);
+    let before = transactions(&world);
+    let one = alice.send(&conv, "k");
+    alice.send(&conv, SIXTY);
+    net.run();
+    assert_eq!(bob.texts(&conv), ["k", SIXTY]);
+    // His receipt and a reaction go over the channel too.
+    bob.mark_read(&conv);
+    bob.react(&conv, &one, "+", true);
+    net.run();
+    assert_eq!(alice.line(&conv, &one).state, "read");
+    assert!(net.mails.len() >= 4, "{}", net.mails.len());
+    assert!(net.mails.iter().all(|mail| inside(mail) == 256), "{:?}", net.mails.iter().map(|mail| inside(mail)).collect::<Vec<_>>());
+    assert!(net.mails.iter().all(|mail| mail.len() == net.mails[0].len()), "a text of 1, of 60, a receipt and a reaction are one length on the wire");
+    world.settle(&[&alice, &bob]);
+    net.settle(&world);
+    assert_eq!(transactions(&world), before, "and none of it was a transaction");
+}
+
+/// A MESSAGE FIRST SEALED FOR A CHANNEL THAT FALLS BACK TO THE MAILBOX:
+/// with the setting off, what the chain keeps is the same message SEALED
+/// AGAIN with no zeros (the receiver drops a second copy by its id); with
+/// it on, the same envelope goes as it is.
+#[test]
+fn a_message_that_falls_back_to_the_mailbox_is_sealed_again_with_no_zeros_where_the_setting_is_off() {
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let mut net = Net::default();
+    let conv = connected(&world, &mut net, &alice, &bob);
+    let on_chain = |world: &World| world.chain(|chain| chain.inbox("bob").iter().map(|id| chain.mails[id].body.clone()).collect::<Vec<_>>());
+    // His page is gone without a word: the frames go nowhere.
+    let b = net.nodes.iter().position(|node| node.peer.user == "bob").unwrap();
+    net.nodes[b].open = false;
+
+    // ON (the default): what went over the channel, filled up, is what the chain keeps.
+    let first = alice.send(&conv, "k");
+    net.run();
+    assert_eq!((net.mails.len(), inside(&net.mails[0])), (1, 256));
+    alice.wait(ACK_MS + 1);
+    net.settle(&world);
+    assert_eq!(alice.line(&conv, &first).state, "sent");
+    assert_eq!(on_chain(&world), [net.mails[0].clone()], "the same envelope");
+
+    // OFF: over the channel it is filled up all the same ...
+    hide_length(&alice, false);
+    let (decaps, signs) = (alice.decaps(), alice.signs());
+    let second = alice.send(&conv, SIXTY);
+    net.run();
+    assert_eq!((net.mails.len(), inside(&net.mails[1])), (2, 256));
+    assert_eq!((alice.decaps(), alice.signs().0 - signs.0), (decaps, 1), "sealed once, for the channel");
+    // ... and ten seconds later the chain keeps it with nothing added: her device opened its own slot and sealed it again.
+    alice.wait(ACK_MS + 1);
+    net.settle(&world);
+    assert_eq!(alice.line(&conv, &second).state, "sent");
+    let kept = on_chain(&world);
+    assert_eq!(kept.len(), 2);
+    assert_ne!(kept[1], net.mails[1]);
+    assert!(inside(&kept[1]) < 256 && inside(&kept[1]) > 60, "the count, the packed message, no zeros: {}", inside(&kept[1]));
+    assert_eq!(net.mails[1].len() - kept[1].len(), 256 - inside(&kept[1]));
+    assert_eq!((alice.decaps().0 - decaps.0, alice.signs().0 - signs.0), (1, 2), "one slot opened, one more signature");
+
+    // He comes back: each message once, whichever copy he has.
+    net.nodes[b].open = true;
+    world.settle(&[&bob]);
+    assert_eq!(bob.texts(&conv), ["k", SIXTY]);
+    // And had the channel taken it after all, the copy from the chain is dropped by its id: (the same rule as ever.)
+    world.settle(&[&alice, &bob]);
+    assert!(world.chain(|chain| chain.mails.is_empty()));
+}
+
+/// With the setting off and no channel to the reader, the CHAIN keeps the
+/// message as it is, and the account's OTHER DEVICE is sent it filled up
+/// (device to device): the same message, sealed twice.
+#[test]
+fn with_the_setting_off_the_chain_has_no_zeros_and_the_accounts_other_device_is_sent_it_filled_up() {
+    let world = World::new();
+    let (alice, bob) = (world.member("alice"), world.member("bob"));
+    let conv = alice.open_dm("bob");
+    bob.open_dm("alice");
+    world.settle(&[&alice, &bob]);
+    let second = second_device(&world, "alice");
+    let mut net = Net::default();
+    net.open(&alice);
+    net.open(&second);
+    net.run();
+    net.settle(&world);
+    assert_eq!((verified(&alice, "alice"), verified(&second, "alice")), (1, 1));
+    hide_length(&alice, false);
+    let already = net.mails.len();
+    let id = alice.send(&conv, SIXTY);
+    net.run();
+    let kept = world.chain(|chain| chain.inbox("bob").iter().map(|id| chain.mails[id].body.clone()).collect::<Vec<_>>());
+    assert_eq!(kept.len(), 1);
+    assert!(inside(&kept[0]) < 256, "{}", inside(&kept[0]));
+    let own: Vec<&Vec<u8>> = net.mails[already..].iter().collect();
+    assert_eq!(own.len(), 1, "one frame to her other device");
+    assert_eq!(inside(own[0]), 256);
+    // Both are the message: bob reads the chain's, her other device the channel's (and drops the chain's copy by its id).
+    world.settle(&[&alice, &second, &bob]);
+    net.settle(&world);
+    assert_eq!(bob.texts(&conv), [SIXTY]);
+    assert_eq!(second.texts(&conv), [SIXTY]);
+    assert_eq!(second.line(&conv, &id).id, id);
 }

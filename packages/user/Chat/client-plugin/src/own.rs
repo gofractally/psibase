@@ -146,7 +146,7 @@ pub async fn group_mails(keyring: &Keyring, id: &Id) -> Result<Option<Vec<Vec<u8
     let mut mails = Vec::new();
     for body in bodies {
         let message = Message { id: crate::rand::bytes::<16>()?, conv, sent_ms: pcp::now_ms(), body };
-        mails.push(engine::seal_packed(keyring, &[], &message).await?);
+        mails.push(engine::seal_packed(keyring, &[], &message, true).await?);
     }
     Ok(Some(mails))
 }

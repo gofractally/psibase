@@ -847,6 +847,7 @@ dependencies = [
  "chat-wire",
  "contacts-client-api",
  "event-wire",
+ "ipfs-client-api",
  "key-roots-client-api",
  "profiles-client-api",
  "psibase",

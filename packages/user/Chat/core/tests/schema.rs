@@ -73,19 +73,24 @@ const SEALED: [&str; 5] = ["mail", "intro", "call", "call-offer", "call-answer"]
 #[test]
 fn every_declared_type_goes_round() {
     let schema = ChatWire::schema();
-    assert_eq!((schema.app.as_str(), schema.version), ("chat", 3));
+    assert_eq!((schema.app.as_str(), schema.version), ("chat", 4));
     assert_eq!(schema.version, chat_core::keys::SCHEMA_VERSION);
-    // THE CONTEXT of a signature or a box names the version that DEFINED its type: a type never changes under its
-    // name, so what was sealed as `mail` under version 2 opens under every later version of the schema.
+    // THE CONTEXT of a signature or a box names the version that DEFINED its type as it is. Version 4 defined every
+    // sealed type anew (what it opens to is a frame); what a sender at version 2 or 3 sealed keeps the context it
+    // was sealed under, and an envelope's own header says which it is (`keys::since_at`).
     for of in &schema.messages {
         let since = chat_core::keys::since(&of.name);
         assert!(since >= 2 && since <= schema.version, "{}", of.name);
-        assert_eq!(since == 3, ["call", "call-offer", "call-answer"].contains(&of.name.as_str()), "{}", of.name);
+        assert_eq!(since == 4, of.sealed, "{}", of.name);
+        let before = chat_core::keys::since_at(&of.name, 3);
+        assert_eq!(before == 3, ["call", "call-offer", "call-answer"].contains(&of.name.as_str()), "{}", of.name);
+        assert_eq!(chat_core::keys::since_at(&of.name, 2), if of.sealed { before } else { 2 }, "{}", of.name);
     }
-    assert_eq!(chat_core::keys::context("mail"), b"chat/mail/2");
-    assert_eq!(chat_core::keys::context("intro"), b"chat/intro/2");
+    assert_eq!(chat_core::keys::context("mail"), b"chat/mail/4");
+    assert_eq!(chat_core::keys::context("intro"), b"chat/intro/4");
+    assert_eq!(chat_core::keys::context_at("mail", chat_core::keys::since_at("mail", 3)), b"chat/mail/2");
     assert_eq!(chat_core::keys::context("hello"), b"chat/hello/2");
-    assert_eq!(chat_core::keys::context("call-offer"), b"chat/call-offer/3");
+    assert_eq!(chat_core::keys::context("call-offer"), b"chat/call-offer/4");
     let published: MessageSchema = psio::from_pssz(&schema::published()).unwrap();
     let mut wire = 0;
     for of in &schema.messages {
@@ -107,7 +112,7 @@ fn every_declared_type_goes_round() {
         let packed = schema::pack(&message).unwrap();
         assert_eq!(ChatWire::open(&packed), Ok(message.clone()), "{}", of.name);
         let header = open_envelope(&packed).unwrap();
-        assert_eq!((header.app.as_str(), header.r#type.as_str(), header.version, header.sealed, header.id), ("chat", of.name.as_str(), 3, of.sealed, None));
+        assert_eq!((header.app.as_str(), header.r#type.as_str(), header.version, header.sealed, header.id), ("chat", of.name.as_str(), 4, of.sealed, None));
         // The flag turned: refused, each way.
         let turned = psio::to_pssz(&MessageEnvelope { sealed: !header.sealed, ..header.clone() });
         let expected = if of.sealed { MessageError::SealedSentClear(of.name.clone()) } else { MessageError::ClearClaimsSealed(of.name.clone()) };

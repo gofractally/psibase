@@ -118,7 +118,7 @@ impl<'a> Net<'a> {
                         let header = open_envelope(&bytes).unwrap();
                         // (The dock passes what the schema names, sealed where it says so: a call's signals are sealed.)
                         assert!(matches!((header.r#type.as_str(), header.sealed), ("intro" | "call" | "call-offer" | "call-answer", true) | ("part", false)), "{}", header.r#type);
-                        assert_eq!((header.version, header.id), (3, None));
+                        assert_eq!((header.version, header.id), (4, None));
                         self.blobs.push((at, to.clone(), header.r#type.clone()));
                         self.tape.push((at, to.clone(), instance.clone(), bytes.clone()));
                         if self.hold {

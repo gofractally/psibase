@@ -268,7 +268,7 @@ async fn say(keyring: &Keyring, to: Account, device: Option<Id>, instance: &str,
     let kind = call::kind_of(&what);
     let body = Body::Call(CallSignal { call, from_device: with(|core| core.device), to_device: device, what });
     let message = Message { id: rand::bytes::<16>()?, conv: if to == me { conv::dm(me, me) } else { of }, sent_ms: pcp::now_ms(), body };
-    let (mut sealed, to_sign) = seal::seal(&mine, &[pin], &message, &rand::bytes::<64>()?, kind).map_err(|_| Error::new("the call's signal could not be sealed"))?;
+    let (mut sealed, to_sign) = seal::seal(&mine, &[pin], &message, &rand::bytes::<64>()?, kind, true).map_err(|_| Error::new("the call's signal could not be sealed"))?;
     sealed.sig = keyring.sign(&to_sign).await?;
     let packed = match kind {
         Kind::CallOffer => ChatWire::CallOffer(sealed),
@@ -714,7 +714,7 @@ pub async fn signal_in(from: Account, via: Via, sealed: Sealed, kind: Kind) -> R
     };
     let Body::Call(signal) = message.body else { return Ok(()) };
     let now = pcp::now_ms();
-    if call::kind_of(&signal.what) != kind || !call::fresh(now, message.sent_ms) || signal.from_device == device || signal.to_device.is_some_and(|to| to != device) {
+    if call::kind_of(&signal.what).what() != kind.what() || !call::fresh(now, message.sent_ms) || signal.from_device == device || signal.to_device.is_some_and(|to| to != device) {
         return Ok(());
     }
     if c(|calls| {

@@ -36,20 +36,48 @@ pub type Sig = [u8; 64];
 
 /// The app: what an account's keys here are derived for.
 pub const APP: &str = "chat";
-/// The version of Chat's message schema (`crate::schema`): additive, raised
-/// when a type is added. 3: a call's signals (`call-offer`, `call-answer`,
-/// `call`) are sealed and signed.
-pub const SCHEMA_VERSION: u32 = 3;
+/// The version of Chat's message schema (`crate::schema`), raised when a
+/// type is added or defined anew. 3: a call's signals (`call-offer`,
+/// `call-answer`, `call`) are sealed and signed. 4: what every sealed type
+/// opens to is FRAMED (`crate::pad`: counted, and padded or not).
+pub const SCHEMA_VERSION: u32 = 4;
+/// The version from which what a sealed type opens to is a frame.
+pub const FRAMED: u32 = 4;
 
-/// THE VERSION OF THE SCHEMA AT WHICH A TYPE WAS DEFINED AS IT IS: the
-/// number in its context. A type's meaning never changes under its name,
-/// so neither does its context: what was sealed or signed as `mail` under
-/// version 2 opens and verifies under every later version of the schema.
-pub fn since(name: &str) -> u32 {
+/// THE VERSION OF THE SCHEMA AT WHICH A TYPE WAS DEFINED AS AN ENVELOPE OF
+/// SCHEMA VERSION `version` HAS IT: the number in its context. A type's
+/// definition at one version never changes, so neither does that context:
+/// what was sealed or signed as `mail` by a sender at version 2 or 3
+/// (context `chat/mail/2`, the packed message itself) opens and verifies
+/// for ever, and what a sender at version 4 seals is `chat/mail/4` (a
+/// frame). WHICH ONE AN ENVELOPE IS, is what its own header says (the
+/// schema version its sender packed it by) and never a guess from its
+/// bytes: the context is bound into the signature and into every slot's
+/// secret, so an envelope whose header names another version than its
+/// sender sealed under does not verify.
+pub fn since_at(name: &str, version: u32) -> u32 {
     match name {
-        "call-offer" | "call-answer" | "call" => 3,
+        "mail" | "intro" => {
+            if version >= FRAMED {
+                FRAMED
+            } else {
+                2
+            }
+        }
+        "call-offer" | "call-answer" | "call" => {
+            if version >= FRAMED {
+                FRAMED
+            } else {
+                3
+            }
+        }
         _ => 2,
     }
+}
+
+/// [`since_at`] for what this code sends.
+pub fn since(name: &str) -> u32 {
+    since_at(name, SCHEMA_VERSION)
 }
 
 /// The number of the account `chat` (`psibase::AccountNumber`).
@@ -59,7 +87,12 @@ pub fn app() -> u64 {
 
 /// The context of a message type: `chat/<type>/<the schema version that defined it>`.
 pub fn context(name: &str) -> Vec<u8> {
-    format!("{APP}/{name}/{}", since(name)).into_bytes()
+    context_at(name, since(name))
+}
+
+/// The context of a message type as it was defined at the version `since`.
+pub fn context_at(name: &str, since: u32) -> Vec<u8> {
+    format!("{APP}/{name}/{since}").into_bytes()
 }
 
 /// The keys of an account in Chat as a peer pinned them: made from one
@@ -96,6 +129,10 @@ pub struct ToSign {
 impl ToSign {
     pub fn of(name: &str, digest: [u8; 32]) -> ToSign {
         ToSign { context: context(name), digest }
+    }
+    /// Under the context the type had at the version `since`.
+    pub fn at(name: &str, since: u32, digest: [u8; 32]) -> ToSign {
+        ToSign { context: context_at(name, since), digest }
     }
 }
 

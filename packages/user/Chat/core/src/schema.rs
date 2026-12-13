@@ -48,7 +48,7 @@ pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 3 {
+    pub enum ChatWire: app = "chat", version = 4 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;
@@ -188,6 +188,13 @@ pub fn open(carrier: Carrier, bytes: &[u8]) -> Result<(ChatWire, Option<u64>), R
         return Err(Refused::Message(MessageError::NotACall(message.name().to_string())));
     }
     Ok((message, id))
+}
+
+/// THE SCHEMA VERSION AN ENVELOPE'S HEADER NAMES (what its sender packed it
+/// by): what says how a sealed type in it was defined (`seal::Kind::of`).
+/// 0: not an envelope.
+pub fn version_of(bytes: &[u8]) -> u32 {
+    psibase_client_plugin::message::open_envelope(bytes).map_or(0, |envelope| envelope.version)
 }
 
 /// What the envelope adds to a `mail`'s `Sealed`.

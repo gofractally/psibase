@@ -98,8 +98,18 @@ pub fn seal(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8;
     seal_as(by, recipients, message, random, Kind::Mail)
 }
 
+/// (Hidden: padded to its bucket, as everything is unless its sender chose otherwise for the chain.)
 pub fn seal_as(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64], kind: Kind) -> Result<Sealed, SealError> {
-    let (mut sealed, what) = seal::seal(&by.pin(), recipients, message, random, kind)?;
+    seal_how(by, recipients, message, random, kind, true)
+}
+
+/// Mail with no zeros: what a sender who turned "Hide message length" off keeps on the chain.
+pub fn seal_shown(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64]) -> Result<Sealed, SealError> {
+    seal_how(by, recipients, message, random, Kind::Mail, false)
+}
+
+pub fn seal_how(by: &Who, recipients: &[PinnedKey], message: &Message, random: &[u8; 64], kind: Kind, hidden: bool) -> Result<Sealed, SealError> {
+    let (mut sealed, what) = seal::seal(&by.pin(), recipients, message, random, kind, hidden)?;
     sealed.sig = by.sign(&what);
     Ok(sealed)
 }

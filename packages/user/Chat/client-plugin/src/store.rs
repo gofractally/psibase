@@ -30,7 +30,7 @@
 //! | `State` | the entry's key | one entry of the last-writer-wins state map |
 //! | `Held` | SHA-256 of the envelope | an envelope for a group not known yet |
 //! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has published its key roots |
-//! | `Meta` | a name | `due`: the receipts owed |
+//! | `Meta` | a name | `due`: the receipts owed; `settings`: the person's settings as this device last had them |
 
 use crate::rand;
 use chat_core::keys::digest;
@@ -350,3 +350,15 @@ pub fn key_held(bytes: &[u8]) -> Vec<u8> {
     digest(b"psibase chat/1/held", bytes).to_vec()
 }
 pub const META_DUE: &[u8] = b"due";
+/// The person's settings as this device last had them ([`SettingsFile`]): what holds until Files is read.
+pub const META_SETTINGS: &[u8] = b"settings";
+
+/// THE SETTINGS AS THEY ARE KEPT: on the device (a sealed row of `Meta`)
+/// and as one file of Chat's folder in the account's Files, sealed with
+/// the same key (the vault's secret for this app: every device of the
+/// passkey opens it, nobody else). The newer holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct SettingsFile {
+    pub at_ms: u64,
+    pub settings: chat_client_api::Settings,
+}

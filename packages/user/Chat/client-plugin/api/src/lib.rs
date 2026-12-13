@@ -179,6 +179,56 @@ pub mod keys {
     pub const APART: &str = "apart";
 }
 
+/// The file of Chat's folder in the account's Files that holds the
+/// person's settings (`@<account>/apps/chat/settings`), sealed with the
+/// app's key.
+pub const SETTINGS_FILE: &str = "settings";
+
+/// A failure of Chat's own kinds: the error's text begins `<kind>: `. (The
+/// names are ChainMail's, for the same things.)
+pub mod failure {
+    /// The room the person gave Chat in their Files is too small for what
+    /// was to be kept: the sentence says how much more is needed.
+    pub const FILES_FULL: &str = "files-full";
+    /// The person did not let Chat keep files (or ended it).
+    pub const FILES_DECLINED: &str = "files-declined";
+    /// Files is asking the person now; the same thing is done again after.
+    pub const FILES_ASKED: &str = "files-asked";
+    pub const ALL: [&str; 3] = [FILES_FULL, FILES_DECLINED, FILES_ASKED];
+}
+
+/// What Chat may keep in the account's Files, and what it keeps now.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Space {
+    /// The person let Chat keep files.
+    pub granted: bool,
+    /// Bytes it may keep; 0 where not granted.
+    pub quota: u64,
+    /// Bytes it keeps.
+    pub used: u64,
+}
+
+/// The person's settings: one sealed file in their Files, the same on
+/// every device of the account.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Settings {
+    /// HIDE MESSAGE LENGTH: what this account's devices keep ON THE CHAIN
+    /// (every message that goes by the mailbox: a text, a reaction, a
+    /// receipt, a group's operations, a missed call's line) is filled up
+    /// with zeros to one of a few lengths before it is sealed. Off:
+    /// nothing is added, and whoever reads the chain sees the length of
+    /// each (never the content). What goes device to device is always
+    /// filled up: it costs nothing.
+    pub hide_length: bool,
+}
+
+impl Default for Settings {
+    /// Hidden, until the person says otherwise.
+    fn default() -> Settings {
+        Settings { hide_length: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Status {
     /// Who is signed in; empty: nobody.
@@ -444,6 +494,29 @@ interface! {
         /// in one: a view calls it when it hears `sync_wanted`. How many
         /// transactions it made (0: there was nothing to do).
         fn sync() -> u32;
+
+        // ---- the person's settings ----
+        /// The settings as this device has them: the default until Chat is
+        /// open; from then on the newer of what this device kept and the
+        /// file in the account's Files.
+        fn settings() -> Settings;
+        /// Holds on this device at once, and is written to the one sealed
+        /// file in the account's Files for its other devices. SAVING ASKS
+        /// THE PERSON NOTHING: where Files does not take it (Chat has no
+        /// room there yet, the room is full, there is no fuel) the settings
+        /// hold here all the same and `settings_note` says why.
+        fn set_settings(settings: Settings);
+        /// Empty: the settings are in the account's Files (sealed), where
+        /// every device of the account reads them. Otherwise why they are
+        /// on this device only, in plain words.
+        fn settings_note() -> String;
+        /// The room Chat has in the account's Files. Asks nobody.
+        fn space() -> Space;
+        /// THE PERSON ASKED for the settings to be kept in Files: where
+        /// Chat has no room there yet, Files puts its own question (a first
+        /// grant, 16 MiB), and then the settings are written. A refusal is
+        /// one of `failure::*` with a sentence, never Files' own text.
+        fn files_room() -> Space;
 
         // ---- conversations and messages ----
         /// Newest first.

@@ -19,6 +19,7 @@ use crate::answers;
 use crate::calls;
 use crate::carrier::{self, Carried, Route};
 use crate::direct;
+use crate::files;
 use crate::keyring::{self, Keyring};
 use crate::rand;
 use crate::store::{self, code, AttMeta, ChunkRow, ConvRow, DueRow, DueRows, HeldRow, Msg, OpRow, OutRow, PicRow, PinRow, Reacted, StateRow, CHUNK};
@@ -33,7 +34,7 @@ use chat_core::order;
 use chat_core::state::{self, StateMap};
 use chat_core::wire::{self, Account, Body, GroupOps, GroupPicture, Message, PictureRef, Sealed, SignedOp, What};
 use chat_core::{conv, Id, PinnedKey};
-use chat_wire::limits::MAX_ACK;
+use chat_wire::limits::{MAX_ACK, MAX_BODY};
 use key_roots_client_api as roots;
 use psibase::AccountNumber;
 use psibase_client_plugin::{self as pcp, host, kind, Error, Notify, Remote, Result};
@@ -121,6 +122,12 @@ pub struct Core {
     /// wait for a transaction (`chat::signal`), each for one account, as
     /// one or more events' data.
     pub signals: Vec<(Account, Vec<Vec<u8>>)>,
+    /// The person's settings (the default until Chat is open here).
+    pub settings: api::Settings,
+    /// When they were last set, on whichever device (the newer of this device's and Files' holds).
+    pub settings_at: u64,
+    /// Why the settings are not in the account's Files; empty: they are, or nothing was ever set.
+    pub settings_note: String,
 }
 
 thread_local! {
@@ -1166,10 +1173,11 @@ fn why_rejected(reject: Reject) -> &'static str {
 /// vault together. An envelope that is not one, of another suite, unsigned
 /// or not for this account is not asked about at all; [`place`] drops it.
 pub async fn ahead(keyring: &Keyring, bodies: &[&[u8]]) -> Result<Secrets> {
-    let sealed: Vec<Sealed> = bodies
+    // (Each with the kind its own envelope's header says: mail of before version 4 is still in inboxes.)
+    let sealed: Vec<(Sealed, Kind)> = bodies
         .iter()
         .filter_map(|bytes| match schema::open(Carrier::Mailbox, bytes) {
-            Ok((ChatWire::Mail(sealed), _)) if sealed.suite == wire::SUITE_ROOTS => Some(sealed),
+            Ok((ChatWire::Mail(sealed), _)) if sealed.suite == wire::SUITE_ROOTS => Some((sealed, Kind::Mail.of(schema::version_of(bytes)))),
             _ => None,
         })
         .collect();
@@ -1177,11 +1185,11 @@ pub async fn ahead(keyring: &Keyring, bodies: &[&[u8]]) -> Result<Secrets> {
         return Ok(Secrets::new());
     }
     let _guard = lock().await;
-    let senders: Vec<Account> = sealed.iter().map(|sealed| sealed.from).collect();
+    let senders: Vec<Account> = sealed.iter().map(|(sealed, _)| sealed.from).collect();
     pin_missing(keyring, &senders).await?;
     let mut slots: Vec<MySlot> = Vec::new();
-    for sealed in &sealed {
-        if let Ok(slot) = check(sealed, Kind::Mail) {
+    for (sealed, kind) in &sealed {
+        if let Ok(slot) = check(sealed, *kind) {
             if !slots.contains(&slot) {
                 slots.push(slot);
             }
@@ -1237,7 +1245,9 @@ async fn place_inner(keyring: &Keyring, bytes: &[u8], carrier: Carrier, source: 
         return Ok(Placed::Dropped("its sender has published no key roots"));
     }
     // THE FIRST STEP: no vault is asked about an envelope its sender did not sign.
-    let slot = match check_again(keyring, &sealed, Kind::Mail).await? {
+    // (AS THE KIND ITS ENVELOPE'S HEADER NAMES: mail a sender at schema version 2 or 3 sealed is `chat/mail/2`,
+    // the packed message itself; from version 4 it is `chat/mail/4`, a frame. Never a guess from the bytes.)
+    let slot = match check_again(keyring, &sealed, Kind::Mail.of(schema::version_of(bytes))).await? {
         Ok(slot) => slot,
         Err(reject) => return Ok(Placed::Dropped(why_rejected(reject))),
     };
@@ -1835,25 +1845,133 @@ fn retry_held<'a>(keyring: &'a Keyring) -> Pin<Box<dyn Future<Output = Result<()
 
 // ----------------------------------------------------------------- sending
 
+// ------------------------------------------------- the person's settings
+
+const SETTINGS_TABLE: &str = "settings-file";
+
+/// The settings as the account's Files have them: the one sealed file of
+/// Chat's folder. None: there is none, Files cannot be read now, or it is
+/// not what this account's key sealed.
+async fn settings_in_files(keyring: &Keyring) -> Option<store::SettingsFile> {
+    let sealed = files::read(api::SETTINGS_FILE).await.ok().flatten()?;
+    let plain = chat_core::store::open_row(keyring.store_key(), SETTINGS_TABLE, api::SETTINGS_FILE.as_bytes(), &sealed).ok()?;
+    store::unpack::<store::SettingsFile>(&plain).ok()
+}
+
+/// The settings into the account's Files: one transaction. The room is
+/// looked at BEFORE anything is written. `ask`: the person asked for this
+/// (`api::files_room`), so where Chat has no room in Files yet, Files puts
+/// its own question; without it SAVING ASKS NOTHING and says why it could
+/// not. A refusal is in plain words.
+pub async fn settings_to_files(keyring: &Keyring, file: &store::SettingsFile, ask: bool) -> Result<ipfs_client_api::apps::Usage> {
+    let sealed = chat_core::store::seal_row(keyring.store_key(), SETTINGS_TABLE, api::SETTINGS_FILE.as_bytes(), &store::pack(file), &rand::bytes::<12>()?).map_err(|_| Error::new("the settings could not be sealed"))?;
+    let need = sealed.len() as u64;
+    let usage = if ask {
+        files::make_room(need, "your settings").await?
+    } else {
+        let usage = files::usage().await?;
+        if !usage.granted {
+            return Err(Error::new("Chat has no room in your Files yet: give it room (below), and your other devices will have it too."));
+        }
+        if let files::Room::Short(more) = files::room(&usage, need) {
+            return Err(files::short(more, "your settings"));
+        }
+        usage
+    };
+    files::write(api::SETTINGS_FILE.to_string(), sealed, &usage, need, "your settings").await?;
+    Ok(usage)
+}
+
+/// Whether what this account keeps on the chain is filled up to a bucket's
+/// length (the person's setting; on until they say otherwise).
+pub fn hide_length() -> bool {
+    with(|core| core.settings.hide_length)
+}
+
+// ------------------------------------------------------------- sealing mail
+
+/// `message` sealed for where it goes: WHAT IS KEPT (in this device's
+/// envelope table, and sent to the account's other devices) and WHAT THE
+/// CARRIER IS HANDED.
+///
+/// THE RULE of "Hide message length": what goes DEVICE TO DEVICE is always
+/// filled up to its bucket (it costs nothing), so what is kept always is.
+/// What goes BY THE MAILBOX is filled up too unless the person turned the
+/// setting off: then the mailbox is handed the same message sealed again
+/// with no zeros (both signed by the vault in one call). A message too
+/// large for the mailbox even so only ever goes device to device.
+async fn seal_for(keyring: &Keyring, to: &[Account], message: &Message) -> Result<(Vec<u8>, Vec<u8>)> {
+    if hide_length() || direct::routable(to) {
+        let hidden = seal_packed(keyring, to, message, true).await?;
+        return Ok((hidden.clone(), hidden));
+    }
+    let mut both = seal_each(keyring, to, message, &[true, false]).await?;
+    let (shown, hidden) = (both.pop().expect("two"), both.pop().expect("two"));
+    Ok(if shown.len() > MAX_BODY { (hidden.clone(), hidden) } else { (hidden, shown) })
+}
+
+/// Whether the sealed bytes of a packed `mail` envelope say no more of its
+/// length than a bucket (it was filled up, or is exactly a bucket's length
+/// as it is, or is too large to be filled up at all).
+pub(crate) fn hides(bytes: &[u8]) -> bool {
+    match schema::open(Carrier::Parts, bytes) {
+        Ok((ChatWire::Mail(sealed), _)) => {
+            let inside = sealed.text.len().saturating_sub(16);
+            chat_core::pad::bucket(inside) == inside || chat_core::pad::bucket(inside) > seal::room(sealed.slots.len())
+        }
+        _ => true,
+    }
+}
+
+/// A message of the user's own that was sealed one way, sealed again the
+/// other (to the same accounts): this device opens its own slot, which
+/// asks the vault as opening any mail does. None: it is not mail this
+/// account sealed.
+async fn sealed_again(keyring: &Keyring, bytes: &[u8], hidden: bool) -> Result<Option<Vec<u8>>> {
+    let Ok((ChatWire::Mail(sealed), _)) = schema::open(Carrier::Parts, bytes) else { return Ok(None) };
+    let mine = keyring.me;
+    let Ok(slot) = seal::check(mine.account, &sealed, &mine, Kind::Mail.of(schema::version_of(bytes))) else { return Ok(None) };
+    let secret = keyring.secret(&slot).await?;
+    let Ok(message) = seal::finish(&sealed, &slot, &secret) else { return Ok(None) };
+    let to: Vec<Account> = sealed.slots.iter().map(|slot| slot.to).collect();
+    seal_packed(keyring, &to, &message, hidden).await.map(Some)
+}
+
 /// `message`, sealed to the pinned keys of `to` and to the user's own
 /// (the slot of its other devices), signed by the account's vault, packed.
-pub(crate) async fn seal_packed(keyring: &Keyring, to: &[Account], message: &Message) -> Result<Vec<u8>> {
+/// `hidden`: filled up to its bucket's length.
+pub(crate) async fn seal_packed(keyring: &Keyring, to: &[Account], message: &Message, hidden: bool) -> Result<Vec<u8>> {
+    Ok(seal_each(keyring, to, message, &[hidden]).await?.pop().expect("one"))
+}
+
+/// [`seal_packed`] once for each of `how`, signed by the vault together.
+async fn seal_each(keyring: &Keyring, to: &[Account], message: &Message, how: &[bool]) -> Result<Vec<Vec<u8>>> {
     let mine = keyring.me;
     let too_large = || Error::new("that is too large to send: a message and its attachments are at most 256 KiB");
     let mut recipients: Vec<PinnedKey> = with(|core| to.iter().filter(|account| **account != mine.account).filter_map(|account| core.pin(*account)).collect());
     recipients.push(mine);
-    let (mut sealed, what) = seal::seal(&mine, &recipients, message, &rand::bytes::<64>()?, Kind::Mail).map_err(|error| match error {
-        seal::SealError::TooLarge => too_large(),
-        seal::SealError::BadKey(account) => Error::new(format!("the key of {} in Chat is not a key", name(account))),
-        _ => Error::new("that cannot be sealed for these recipients"),
-    })?;
+    let mut made = Vec::new();
+    for hidden in how {
+        made.push(seal::seal(&mine, &recipients, message, &rand::bytes::<64>()?, Kind::Mail, *hidden).map_err(|error| match error {
+            seal::SealError::TooLarge => too_large(),
+            seal::SealError::BadKey(account) => Error::new(format!("the key of {} in Chat is not a key", name(account))),
+            _ => Error::new("that cannot be sealed for these recipients"),
+        })?);
+    }
     // NEVER SEALED TO ANY OTHER KEY: every slot is for a recipient's PINNED
     // key in Chat or the user's own. A recipient with no pinned key has no
     // slot, and `send_body` does not come here for one (it holds the
     // message and knocks).
-    debug_assert!(sealed.slots.iter().all(|slot| slot.to == mine.account || with(|core| core.pin_at(slot.to, slot.version).is_some())));
-    sealed.sig = keyring.sign(&what).await?;
-    schema::pack(&ChatWire::Mail(sealed)).map_err(|_| too_large())
+    debug_assert!(made.iter().all(|(sealed, _)| sealed.slots.iter().all(|slot| slot.to == mine.account || with(|core| core.pin_at(slot.to, slot.version).is_some()))));
+    let whats: Vec<_> = made.iter().map(|(_, what)| what.clone()).collect();
+    let sigs = keyring.sign_all(&whats).await?;
+    made.into_iter()
+        .zip(sigs)
+        .map(|((mut sealed, _), sig)| {
+            sealed.sig = sig;
+            schema::pack(&ChatWire::Mail(sealed)).map_err(|_| too_large())
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------ knocks
@@ -1958,11 +2076,11 @@ pub async fn peer_in(me: Account, from: Account, instance: &str, bytes: &[u8]) -
                 want_sync();
             }
         }
-        ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, bytes.len(), false).await?,
+        ChatWire::Intro(sealed) => direct::intro_in(from, instance, sealed, Kind::Intro.of(schema::version_of(bytes)), bytes.len(), false).await?,
         // A call's signal: sealed and signed like an introduction, and nothing in it is acted on before that is checked.
-        ChatWire::CallOffer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallOffer).await?,
-        ChatWire::CallAnswer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallAnswer).await?,
-        ChatWire::Call(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::Call).await?,
+        ChatWire::CallOffer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallOffer.of(schema::version_of(bytes))).await?,
+        ChatWire::CallAnswer(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::CallAnswer.of(schema::version_of(bytes))).await?,
+        ChatWire::Call(sealed) => calls::signal_in(from, calls::Via::Peer(instance.to_string()), sealed, Kind::Call.of(schema::version_of(bytes))).await?,
         // A piece of an introduction that is larger than the introducer passes at once.
         ChatWire::Part(part) => direct::peer_part(from, instance, part).await?,
         _ => {}
@@ -1998,7 +2116,7 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
     let for_own = !matches!(message.body, Body::Receipt(_) | Body::React(_));
     if to.is_empty() {
         if for_own {
-            let bytes = seal_packed(keyring, &[], &message).await?;
+            let bytes = seal_packed(keyring, &[], &message, true).await?;
             store::put::<store::Env>(keyring, &store::key_env(me, &message.id), &bytes).await?;
             direct::push_own(&bytes);
         }
@@ -2015,13 +2133,13 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
         emit().knock_wanted();
         return Ok((id, code::WAITING, held_note(&keyless), message.sent_ms));
     }
-    let bytes = seal_packed(keyring, &to, &message).await?;
+    let (kept, bytes) = seal_for(keyring, &to, &message).await?;
     let mut out = OutRow { id: message.id, conv: *conv, to, bytes, state: code::SENDING, shown, at_ms: message.sent_ms };
-    let (state, note) = routed(&mut out);
-    store::put::<store::Env>(keyring, &store::key_env(me, &out.id), &out.bytes).await?;
+    store::put::<store::Env>(keyring, &store::key_env(me, &out.id), &kept).await?;
+    let (state, note) = routed(keyring, &mut out).await?;
     store::put::<store::Outbox>(keyring, &out.id, &store::pack(&out)).await?;
     if for_own {
-        direct::push_own(&out.bytes);
+        direct::push_own(&kept);
     }
     let id = out.id;
     with(|core| core.outbox.insert(id, out));
@@ -2032,8 +2150,20 @@ pub async fn send_body(keyring: &Keyring, conv: &Id, body: Body, to: Vec<Account
 /// the row's state (`SENDING` for the mailbox, `DIRECT` once its frames
 /// are on their way over the verified channels of its recipients,
 /// `WAITING` where nothing takes it), and its LINE's state and note.
-fn routed(out: &mut OutRow) -> (u8, String) {
-    match carrier::route(out, direct::routable(&out.to)) {
+///
+/// WHAT GOES OVER A CHANNEL IS ALWAYS FILLED UP: a row that was sealed
+/// with no zeros for the mailbox (the person's setting) and can go direct
+/// now is handed over as this device kept it (the envelope table's copy,
+/// which always is); with no such copy it goes by the mailbox as it is.
+async fn routed(keyring: &Keyring, out: &mut OutRow) -> Result<(u8, String)> {
+    let mut direct = direct::routable(&out.to);
+    if direct && !hides(&out.bytes) {
+        match store::get::<store::Env>(keyring, &store::key_env(keyring.me.account, &out.id)).await? {
+            Some(kept) if hides(&kept) => out.bytes = kept,
+            _ => direct = false,
+        }
+    }
+    Ok(match carrier::route(out, direct) {
         Route::Mailbox => {
             out.state = code::SENDING;
             (code::SENDING, String::new())
@@ -2047,7 +2177,7 @@ fn routed(out: &mut OutRow) -> (u8, String) {
             out.state = code::WAITING;
             (code::WAITING, why)
         }
-    }
+    })
 }
 
 // ------------------------------------------- held for a key that is not there
@@ -2101,23 +2231,24 @@ pub async fn release_held(keyring: &Keyring) -> Result<bool> {
             continue;
         }
         let sealed = match wire::unpack::<Message>(&out.bytes) {
-            Ok(message) => seal_packed(keyring, &out.to, &message).await,
+            Ok(message) => seal_for(keyring, &out.to, &message).await,
             Err(_) => Err(Error::new("the message kept on this device is not what was written")),
         };
         let bytes = match sealed {
             // (The vault is not to be had now: the message stays held, for the next look.)
             Err(error) if keyring::refused(&error).is_some() => return Err(error),
-            Ok(bytes) => bytes,
+            Ok(both) => both,
             Err(error) => {
                 fail_held(keyring, out, error.text().to_string()).await?;
                 continue;
             }
         };
+        let (kept, bytes) = bytes;
         let mut row = OutRow { bytes, state: code::SENDING, ..out };
-        let (state, note) = routed(&mut row);
-        store::put::<store::Env>(keyring, &store::key_env(me, &row.id), &row.bytes).await?;
+        store::put::<store::Env>(keyring, &store::key_env(me, &row.id), &kept).await?;
+        let (state, note) = routed(keyring, &mut row).await?;
         store::put::<store::Outbox>(keyring, &row.id, &store::pack(&row)).await?;
-        direct::push_own(&row.bytes);
+        direct::push_own(&kept);
         let (id, conv, shown) = (row.id, row.conv, row.shown);
         ready |= row.state == code::SENDING;
         with(|core| core.outbox.insert(id, row));
@@ -2215,7 +2346,7 @@ pub async fn carried(id: Id, how: Carried) -> Result<()> {
 pub async fn offer_waiting(keyring: &Keyring) -> Result<()> {
     let waiting: Vec<OutRow> = with(|core| core.outbox.values().filter(|out| out.state == code::WAITING).cloned().collect());
     for mut out in waiting {
-        let (state, note) = routed(&mut out);
+        let (state, note) = routed(keyring, &mut out).await?;
         if out.state == code::WAITING {
             continue;
         }
@@ -2269,6 +2400,16 @@ pub async fn acked(keyring: &Keyring, id: &Id, account: Account) -> Result<()> {
 /// one too large for the mailbox waits for a channel again. Under the lock.
 pub async fn unacked(keyring: &Keyring, id: &Id) -> Result<()> {
     let Some(mut out) = with(|core| core.outbox.get(id).filter(|out| out.state == code::DIRECT).cloned()) else { return Ok(()) };
+    // WHAT WENT OVER THE CHANNEL WAS FILLED UP, as everything device to device is. Where the person turned
+    // "Hide message length" off, what the mailbox keeps is the same message SEALED AGAIN with no zeros. (Where
+    // the vault does not answer now, it goes as it is: longer, never less hidden.)
+    if !hide_length() {
+        match sealed_again(keyring, &out.bytes, false).await {
+            Ok(Some(shown)) => out.bytes = shown,
+            Ok(None) => {}
+            Err(error) => pcp::log(&format!("chat: a message goes by the mailbox filled up, as it went direct: {}", error.text())),
+        }
+    }
     let (state, note) = match carrier::route(&out, false) {
         Route::Wait(why) => (code::WAITING, why),
         _ => (code::SENDING, String::new()),
@@ -2385,7 +2526,8 @@ async fn take_work(keyring: &Keyring) -> Result<Vec<Item>> {
             let Some(pin) = with(|core| core.pin(row.to)).filter(|_| allowed) else { continue };
             let body = Body::Receipt(wire::Receipt { delivered: row.delivered.clone(), read: row.read.clone() });
             let message = Message { id: rand::bytes::<16>()?, conv: row.conv, sent_ms: pcp::now_ms(), body };
-            let Ok((sealed, what)) = seal::seal(&mine, &[pin, mine], &message, &rand::bytes::<64>()?, Kind::Mail) else { continue };
+            // (By the mailbox: filled up or not as the person set.)
+            let Ok((sealed, what)) = seal::seal(&mine, &[pin, mine], &message, &rand::bytes::<64>()?, Kind::Mail, hide_length()) else { continue };
             receipts.push((row, sealed, what));
         }
         let whats: Vec<_> = receipts.iter().map(|(_, _, what)| what.clone()).collect();
@@ -2737,11 +2879,26 @@ async fn load(user: String, me: Account, keyring: Rc<Keyring>) -> Result<()> {
         None => Vec::new(),
     };
 
+    // THE PERSON'S SETTINGS: what this device last had, then the one sealed file in the account's Files, which
+    // every device of the account reads: the newer holds. (Files is asked nothing it must decide; where it
+    // cannot be read, what the device has holds, and with nothing at all the default does: hidden.)
+    let mut kept = match store::get::<store::Meta>(&keyring, store::META_SETTINGS).await? {
+        Some(plain) => store::unpack::<store::SettingsFile>(&plain).unwrap_or_default(),
+        None => store::SettingsFile::default(),
+    };
+    if let Some(file) = settings_in_files(&keyring).await {
+        if file.at_ms > kept.at_ms {
+            store::put::<store::Meta>(&keyring, store::META_SETTINGS, &store::pack(&file)).await?;
+            kept = file;
+        }
+    }
+    let (settings, settings_at) = (kept.settings, kept.at_ms);
+
     direct::forget();
     calls::forget();
     with(|core| {
         let (epoch, started, knocks) = (core.epoch + 1, core.started, std::mem::take(&mut core.knocks));
-        *core = Core { user, me, keyring: Some(keyring.clone()), keys: api::keys::READY, epoch, started, knocks, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, ..Core::default() };
+        *core = Core { user, me, keyring: Some(keyring.clone()), keys: api::keys::READY, epoch, started, knocks, device, pins, groups, pictures, convs, state: Some(state), held: held.into(), outbox, due, settings, settings_at, ..Core::default() };
         if core.pending() != 0 {
             core.note_pending();
         }

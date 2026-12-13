@@ -120,6 +120,30 @@ pub struct Chain {
     pub refuse_next: Option<String>,
     /// The queries asked, by whom.
     pub queries: Vec<(String, String)>,
+    /// THE ACCOUNTS' FILES: Chat's folder in each (what the plugin of Files answers Chat's), by user.
+    pub files: BTreeMap<String, Folder>,
+}
+
+/// Chat's folder in one account's Files, as the plugin of Files has it.
+#[derive(Debug, Clone, Default)]
+pub struct Folder {
+    /// The person gave Chat room: this many bytes.
+    pub granted: bool,
+    pub quota: u64,
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// What the person answers Files' question when Chat asks for a first grant: None, they are being asked
+    /// (the question waits); Some(0), they said no; otherwise the bytes they gave.
+    pub answer: Option<u64>,
+    /// Every call Chat's plugin made, in order.
+    pub calls: Vec<String>,
+    /// What Chat asked for, each time it asked for a grant.
+    pub asked_for: Vec<u64>,
+}
+
+impl Folder {
+    pub fn used(&self) -> u64 {
+        self.files.iter().map(|(name, bytes)| (name.len() + bytes.len()) as u64).sum()
+    }
 }
 
 pub type Shared = Arc<Mutex<Chain>>;
@@ -456,6 +480,53 @@ impl Host {
                         match &self.contacts {
                             Some(book) => broker::reply(plugin, id, OK, psio::to_pssz(&book.get(&text).cloned())),
                             None => broker::reply(plugin, id, ERROR, psio::to_pssz(&"needs-user: contacts chat-1: whether chat may look up names is yours to decide, in contacts".to_string())),
+                        }
+                        continue;
+                    }
+                    // THE PLUGIN OF FILES, for Chat's own folder in the signed-in account's files.
+                    "ipfs" => {
+                        use ipfs_client_api::apps::Usage;
+                        let mut chain = self.chain.lock().unwrap();
+                        let folder = chain.files.entry(self.user.clone()).or_default();
+                        folder.calls.push(envelope.method.clone());
+                        let usage = |folder: &Folder| Usage { granted: folder.granted, quota: if folder.granted { folder.quota } else { 0 }, used: folder.used() };
+                        let answer: Result<Vec<u8>, String> = match envelope.method.as_str() {
+                            "app_usage" => Ok(psio::to_pssz(&usage(folder))),
+                            "app_read" => {
+                                let (path,): (String,) = psio::from_pssz(&envelope.body).unwrap();
+                                Ok(psio::to_pssz(&folder.files.get(&path).cloned()))
+                            }
+                            "app_request" => {
+                                let (_tier, bytes): (u8, u64) = psio::from_pssz(&envelope.body).unwrap();
+                                folder.asked_for.push(bytes);
+                                match folder.answer {
+                                    _ if folder.granted => Ok(psio::to_pssz(&usage(folder))),
+                                    None => Err("needs-user: ipfs grant-chat: whether chat may keep files for you is yours to decide, in Files".to_string()),
+                                    Some(0) => Err("declined: you did not let chat keep files for you".to_string()),
+                                    Some(given) => {
+                                        (folder.granted, folder.quota) = (true, given);
+                                        Ok(psio::to_pssz(&usage(folder)))
+                                    }
+                                }
+                            }
+                            "app_write" => {
+                                let (path, bytes): (String, Vec<u8>) = psio::from_pssz(&envelope.body).unwrap();
+                                let after = folder.used() - folder.files.get(&path).map_or(0, |old| (path.len() + old.len()) as u64) + (path.len() + bytes.len()) as u64;
+                                if !folder.granted {
+                                    Err("chain: service 'ipfs' aborted with message: that app has no grant to store in your files".to_string())
+                                } else if after > folder.quota {
+                                    Err("chain: service 'ipfs' aborted with message: that would take the app's folder over the quota you gave it".to_string())
+                                } else {
+                                    folder.files.insert(path, bytes);
+                                    Ok(Vec::new())
+                                }
+                            }
+                            other => panic!("the plugin asked Files for {other}"),
+                        };
+                        drop(chain);
+                        match answer {
+                            Ok(body) => broker::reply(plugin, id, OK, body),
+                            Err(words) => broker::reply(plugin, id, ERROR, psio::to_pssz(&words)),
                         }
                         continue;
                     }
@@ -926,6 +997,11 @@ impl World {
             }
         }
         panic!("the devices never came to rest");
+    }
+
+    /// Chat's folder in `user`'s Files.
+    pub fn files<R>(&self, user: &str, with: impl FnOnce(&mut Folder) -> R) -> R {
+        self.chain(|chain| with(chain.files.entry(user.to_string()).or_default()))
     }
 
     pub fn chain<R>(&self, read: impl FnOnce(&mut Chain) -> R) -> R {

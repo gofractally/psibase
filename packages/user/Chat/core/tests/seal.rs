@@ -2,7 +2,8 @@ mod common;
 use chat_core::conv;
 use chat_core::keys;
 use chat_core::seal::{to_sign, unpack, verify, Kind, OpenError, SealError};
-use chat_core::wire::{self, Attachment, Body, Sealed, Text, MAX_MAILBOX, MAX_SLOTS};
+use chat_core::keys::PinnedKey;
+use chat_core::wire::{self, Attachment, Body, Message, Sealed, Text, MAX_MAILBOX, MAX_SLOTS};
 use common::*;
 
 #[test]
@@ -436,4 +437,158 @@ fn mail_of_the_suite_before_is_refused_without_a_key_or_a_vault() {
             Ok(_) => panic!("old mail read as something else"),
         }
     }
+}
+
+// ------------------------------------------------------------ the frame, and padding (schema version 4)
+
+/// The length of what is sealed (the frame: the ciphertext less the AEAD's tag).
+fn inside(sealed: &Sealed) -> usize {
+    sealed.text.len() - 16
+}
+
+/// HIDDEN: a text of one character and a text of sixty are sealed to the
+/// same length (and so are a reaction and a receipt); SHOWN: each takes the
+/// room it needs. Both open, by the one reader.
+#[test]
+fn hidden_a_text_of_1_and_of_60_characters_are_the_same_length_and_shown_they_are_not() {
+    use chat_core::pad;
+    let (alice, bob) = (who(1), who(2));
+    let conv = conv::dm(alice.account, bob.account);
+    let to = [bob.pin(), alice.pin()];
+    let (one, sixty) = (text(conv, 7, "k"), text(conv, 8, &"The ferry leaves the north quay at seven; bring the blue one."[..60]));
+    let react = Message { id: [3; 16], conv, sent_ms: 9, body: Body::React(wire::React { target: [7; 16], emoji: "+".into(), on: true }) };
+    let receipt = Message { id: [4; 16], conv, sent_ms: 9, body: Body::Receipt(wire::Receipt { delivered: vec![[7; 16]], read: vec![[7; 16], [8; 16]] }) };
+    let hidden: Vec<Sealed> = [&one, &sixty, &react, &receipt].iter().map(|m| seal(&alice, &to, m, &rnd(1)).unwrap()).collect();
+    assert!(hidden.iter().all(|sealed| inside(sealed) == 256), "{:?}", hidden.iter().map(inside).collect::<Vec<_>>());
+    assert!(hidden.iter().all(|sealed| wire::pack(sealed).unwrap().len() == wire::pack(&hidden[0]).unwrap().len()));
+    let shown: Vec<Sealed> = [&one, &sixty].iter().map(|m| seal_shown(&alice, &to, m, &rnd(1)).unwrap()).collect();
+    assert_eq!(inside(&shown[1]) - inside(&shown[0]), 59, "shown, sixty characters are 59 bytes more than one");
+    assert_eq!(inside(&shown[0]), 4 + wire::pack(&one).unwrap().len(), "the count and the packed message, and nothing else");
+    // A long text: the next buckets (a multiple of 256 up to 4 KiB; of 1/16 of the power of two above).
+    let long = text(conv, 9, &"word ".repeat(1200));
+    let packed = wire::pack(&long).unwrap().len();
+    assert_eq!(inside(&seal(&alice, &to, &long, &rnd(2)).unwrap()), pad::bucket(4 + packed));
+    assert_eq!(pad::bucket(4 + packed) % 256, 0);
+    // ONE READER takes both, and they are the same message.
+    for (message, sealed) in [(&one, &hidden[0]), (&sixty, &hidden[1]), (&one, &shown[0]), (&sixty, &shown[1])] {
+        assert_eq!(open(&bob, sealed, &alice.pin()).as_ref(), Ok(message));
+        assert_eq!(open(&alice.other_device(), sealed, &alice.pin()).as_ref(), Ok(message));
+    }
+}
+
+/// THE ONE EXEMPTION: a message whose bucket would not fit an envelope
+/// (above 248 KiB, which only ever goes device to device) is sealed
+/// without zeros rather than refused; one bucket lower it is padded.
+#[test]
+fn a_message_too_large_for_its_bucket_is_sealed_as_it_is_and_one_that_fits_is_padded() {
+    use chat_core::pad;
+    let (alice, bob) = (who(1), who(2));
+    let conv = conv::dm(alice.account, bob.account);
+    let with = |bytes: usize| Message {
+        id: [1; 16],
+        conv,
+        sent_ms: 1,
+        body: Body::Text(Text { text: String::new(), reply_to: None, attachments: vec![Attachment { name: "a".into(), mime: "x/y".into(), bytes: vec![7; bytes] }] }),
+    };
+    let largest = with(wire::MAX_ATTACHMENT_BYTES);
+    let sealed = seal(&alice, &[bob.pin(), alice.pin()], &largest, &rnd(1)).unwrap();
+    let packed = wire::pack(&largest).unwrap().len();
+    assert!(pad::bucket(4 + packed) > chat_core::seal::room(2), "its bucket ({}) is more than an envelope holds", pad::bucket(4 + packed));
+    assert_eq!(inside(&sealed), 4 + packed);
+    assert!(wire::pack(&sealed).unwrap().len() <= wire::MAX_SEALED);
+    assert_eq!(open(&bob, &sealed, &alice.pin()), Ok(largest));
+    let fits = with(240 * 1024);
+    let sealed = seal(&alice, &[bob.pin(), alice.pin()], &fits, &rnd(1)).unwrap();
+    assert_eq!(inside(&sealed), pad::bucket(4 + wire::pack(&fits).unwrap().len()));
+    assert_eq!(inside(&sealed), 253_952);
+    assert_eq!(open(&bob, &sealed, &alice.pin()), Ok(fits));
+}
+
+/// What a sender could put in the padding, or around it, is refused by the
+/// reader: the frame is the count and the bytes, or that with zeros to its
+/// own bucket, and nothing else. (The sender signs whatever it seals, so
+/// these are envelopes that verify and open; the frame refuses them.)
+#[test]
+fn a_frame_that_is_not_exact_is_malformed_though_its_sender_signed_it() {
+    use chat_core::pad;
+    let (alice, bob) = (who(1), who(2));
+    let msg = text(conv::dm(alice.account, bob.account), 7, "hello bob");
+    let packed = wire::pack(&msg).unwrap();
+    let good = pad::frame(&packed, true);
+    let mut dirty = good.clone();
+    *dirty.last_mut().unwrap() = 1;
+    let mut larger = good.clone();
+    larger.resize(512, 0);
+    let mut lying = good.clone();
+    lying[..4].copy_from_slice(&((packed.len() + 1) as u32).to_le_bytes());
+    let mut one_more = pad::frame(&packed, false);
+    one_more.push(0);
+    assert_eq!(open(&bob, &seal_inside(&alice, &[bob.pin()], &good, 4), &alice.pin()), Ok(msg.clone()), "(the test's own sealing is the crate's)");
+    for (inside, why) in [(dirty, "padding that is not zeros"), (larger, "a larger bucket"), (lying, "a count that lies"), (one_more, "one zero after the bytes"), (packed.clone(), "the packed message with no frame")] {
+        assert_eq!(open(&bob, &seal_inside(&alice, &[bob.pin()], &inside, 4), &alice.pin()), Err(OpenError::Malformed), "{why}");
+    }
+}
+
+/// What `seal::seal` does, written out again, for `inside` as the content
+/// and under the context `mail` had at schema version `since`. THIS IS HOW
+/// THE TESTS HAVE MAIL OF BEFORE VERSION 4 (the crate itself seals only as
+/// it is defined now), and envelopes with a frame the crate would not make.
+fn seal_inside(by: &Who, recipients: &[PinnedKey], inside: &[u8], since: u32) -> Sealed {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use chat_core::wire::{SealedHeader, Slot};
+    let (from, content_key, nonce) = (by.pin(), [0x5a; 32], [0x21; 12]);
+    let mut context = keys::context_at("mail", since);
+    context.extend_from_slice(b"/slot/");
+    context.extend_from_slice(&from.account.to_le_bytes());
+    let slots: Vec<Slot> = recipients
+        .iter()
+        .enumerate()
+        .map(|(index, r)| {
+            let wrapped = psibase_app_keys::seal_to(&r.enc, &r.scope(), &context, &content_key, &[0x30 + index as u8; 32]).unwrap();
+            Slot { to: r.account, version: r.version, wrapped: wrapped.try_into().unwrap() }
+        })
+        .collect();
+    let aad = keys::digest(b"", &wire::pack(&SealedHeader { suite: wire::SUITE_ROOTS, from: from.account, from_version: from.version, slots: slots.clone() }).unwrap());
+    let text = aes_gcm::Aes256Gcm::new_from_slice(&content_key).unwrap().encrypt(aes_gcm::Nonce::from_slice(&nonce), Payload { msg: inside, aad: &aad }).unwrap();
+    let mut sealed = Sealed { suite: wire::SUITE_ROOTS, from: from.account, from_version: from.version, slots, nonce, text, sig: [0; 64] };
+    sealed.sig = by.sign(&keys::ToSign::at("mail", since, keys::digest(chat_core::seal::DOMAIN_SEALED, &wire::pack(&sealed).unwrap())));
+    sealed
+}
+
+/// MAIL THAT IS ALREADY ON THE CHAIN STILL OPENS: what a sender at schema
+/// version 2 or 3 sealed (the context `chat/mail/2`, the packed message
+/// itself, no frame) opens as the kind its envelope's header names, and
+/// WHICH IT IS, is that header's version and nothing guessed from the
+/// bytes: said to be of version 4 it does not even verify, and mail of
+/// version 4 said to be of version 3 does not either.
+#[test]
+fn mail_sealed_before_version_4_still_opens_and_only_as_what_its_envelope_says() {
+    use chat_core::schema::{self, Carrier, ChatWire};
+    use psibase_client_plugin::message::MessageEnvelope;
+    let (alice, bob) = (who(1), who(2));
+    let msg = text(conv::dm(alice.account, bob.account), 7, "sealed last week");
+    let old = seal_inside(&alice, &[bob.pin(), alice.pin()], &wire::pack(&msg).unwrap(), 2);
+    for version in [2u32, 3] {
+        // As the mailbox has it: an envelope whose header says the version its sender packed it by.
+        let bytes = psio::to_pssz(&MessageEnvelope { app: "chat".into(), r#type: "mail".into(), version, sealed: true, body: wire::pack(&old).unwrap(), id: None });
+        let Ok((ChatWire::Mail(sealed), None)) = schema::open(Carrier::Mailbox, &bytes) else { panic!("mail of version {version} is not taken") };
+        let kind = Kind::Mail.of(schema::version_of(&bytes));
+        assert_eq!((kind.since(), kind.framed()), (2, false));
+        assert_eq!(open_as(&bob, &sealed, &alice.pin(), kind), Ok(msg.clone()));
+        assert_eq!(open_as(&alice.other_device(), &sealed, &alice.pin(), kind), Ok(msg.clone()));
+    }
+    // The same bytes in an envelope that says version 4 (or as this code seals): not its sender's signature.
+    assert_eq!(open_as(&bob, &old, &alice.pin(), Kind::Mail.of(4)), Err(OpenError::BadSignature));
+    assert_eq!(open_as(&bob, &old, &alice.pin(), Kind::Mail), Err(OpenError::BadSignature));
+    // And the other way: mail of version 4 in an envelope that says 3.
+    let new = seal(&alice, &[bob.pin(), alice.pin()], &msg, &rnd(1)).unwrap();
+    assert_eq!((Kind::Mail.since(), Kind::Mail.framed(), Kind::Mail.of(9).since()), (4, true, 4));
+    assert_eq!(open_as(&bob, &new, &alice.pin(), Kind::Mail.of(3)), Err(OpenError::BadSignature));
+    assert_eq!(open_as(&bob, &new, &alice.pin(), Kind::Mail.of(4)), Ok(msg.clone()));
+    // What this code packs says version 4.
+    assert_eq!(schema::version_of(&schema::pack(&ChatWire::Mail(new)).unwrap()), 4);
+    assert_eq!(schema::version_of(b"not an envelope"), 0);
+    // A call's signal of version 3 is `chat/call/3`; a clear type's context never moved.
+    assert_eq!((Kind::Call.of(3).since(), Kind::CallOffer.of(2).since(), Kind::Intro.of(3).since()), (3, 3, 2));
+    assert_eq!((keys::since("knock"), keys::since("hello"), keys::since("mail"), keys::since("call")), (2, 2, 4, 4));
 }
