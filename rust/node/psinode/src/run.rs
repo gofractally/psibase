@@ -357,12 +357,29 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
         return Ok(());
     };
     if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
+        // Never on a node that others can reach: a secret in the
+        // environment is not the passkey (it is in the process's
+        // environment for the same user to read, in unit files, in shell
+        // history). Only a node that listens on this machine alone.
+        use psinode_options::listen::{Address, ListenSpec};
+        let local_only = |address: &Address| match address {
+            Address::V4(a) => a[0] == 127,
+            Address::V6(a, _) => *a == std::net::Ipv6Addr::LOCALHOST.octets(),
+        };
+        if let Some(open) = options.listen.iter().find(|spec| match spec {
+            ListenSpec::Http(address, _) | ListenSpec::Https(address, _) => !local_only(address),
+            ListenSpec::Local(_) => false,
+        }) {
+            return Err(format!(
+                "PSINODE_DEV_VAULT_SECRET is for development and tests: it is refused on a node that listens beyond this machine ({open:?}). Unlock the vault with the admin passkey"
+            ));
+        }
         let secret: [u8; 32] = psio::hex::from_hex(text.trim())
             .ok()
             .and_then(|bytes: Vec<u8>| bytes.try_into().ok())
             .ok_or("PSINODE_DEV_VAULT_SECRET is not 64 hex digits")?;
         let mut vault = vault.lock().unwrap_or_else(|e| e.into_inner());
-        match vault.unlock_with_secret(b"dev", "development", &secret)? {
+        match vault.unlock_for_development(&secret)? {
             psinode_vault::Unlock::Waiting => {
                 return Err("PSINODE_DEV_VAULT_SECRET does not unlock this node's vault".into())
             }

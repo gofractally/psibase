@@ -265,13 +265,19 @@ then the listeners open. A chain is never left with a producer on
 
 - `--dev-keyless`: no vault, the keyless boot, every listener open. By
   name only; the setup page never produces it.
-- `PSINODE_DEV_VAULT_SECRET` (64 hex digits, in the node's environment,
-  not on its command line where every user of the machine reads it): a
-  development node makes and unlocks its vault from this value at start
-  with no passkey, for headless walks of services that sign. Said in the
-  log as a warning at every start; a value that does not unlock the vault
-  that is there stops the node. To come: refused together with a TLS
-  listener on a public address.
+- `PSINODE_DEV_VAULT_SECRET` (64 hex digits in the node's environment):
+  FOR DEVELOPMENT AND TESTS ONLY. It is not the passkey and breaks the
+  rule of section 0 on purpose: a value in the environment can be read by
+  the same user (`/proc/<pid>/environ`), and sits in unit files and shell
+  history. A node makes or unlocks its vault from it at start. So that
+  nobody does this by accident: the node refuses to start with it if any
+  listener is on an address beyond this machine (anything but a UNIX
+  socket, 127.0.0.0/8 or ::1); it logs a warning at every start; and the
+  vault's state says `development: true` for as long as that unlock
+  lasts, which the admin page shows as "development vault secret in use".
+  A value that does not unlock the vault that is there stops the node. A
+  node that others reach is unlocked by an admin's passkey and by nothing
+  else.
 - psitest answers the vault call with a fixed test master, so chain tests
   of a node-local service sign and open without a node.
 

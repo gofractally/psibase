@@ -329,6 +329,24 @@ fn a_second_admin_waits_for_a_touch_of_the_first() {
 }
 
 #[test]
+fn a_development_unlock_is_said_in_the_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    assert_eq!(
+        vault.unlock_for_development(&U_ALICE).unwrap(),
+        Unlock::Made
+    );
+    assert!(vault.view().development);
+    vault.lock();
+    assert!(!vault.view().development);
+    // A passkey's unlock is not one
+    let other = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(other.path()).unwrap();
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    assert!(!vault.view().development);
+}
+
+#[test]
 fn a_locked_vault_proves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = NodeVault::open(dir.path()).unwrap();
