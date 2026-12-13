@@ -205,16 +205,22 @@ fn records_are_answered_by_who_asks(chain: psibase::Chain) -> Result<(), psibase
     let latest = "{ latest { videos { id } hasNextPage } }";
     let channel = "{ channel(owner: \"alice\") { videos { id } hasNextPage } }";
 
-    // NOBODY SIGNED IN: nothing, a public video's record included.
-    for id in 1..=4 {
-        assert!(ask(&chain, None, &one(id))["video"].is_null());
+    // NOBODY SIGNED IN (a guest): the records of PUBLIC videos, and no other.
+    assert_eq!(ask(&chain, None, &one(1))["video"]["title"], "Public");
+    for id in 2..=4 {
+        assert!(ask(&chain, None, &one(id))["video"].is_null(), "video {id} is not a guest's to read");
     }
-    assert_eq!(ids(&ask(&chain, None, latest)["latest"]), Vec::<String>::new());
-    assert_eq!(ids(&ask(&chain, None, channel)["channel"]), Vec::<String>::new());
+    assert_eq!(ids(&ask(&chain, None, latest)["latest"]), ["1"]);
+    assert_eq!(ids(&ask(&chain, None, channel)["channel"]), ["1"]);
+    assert_eq!(ids(&ask(&chain, None, "{ channel(owner: \"bob\") { videos { id } } }")["channel"]), Vec::<String>::new());
 
-    // ANOTHER APP'S PAGE, with its user's session: nothing either.
-    assert!(passed_on(&chain, account!("tokens"), ALICE, &one(1))["video"].is_null());
-    assert_eq!(ids(&passed_on(&chain, account!("tokens"), ALICE, latest)["latest"]), Vec::<String>::new());
+    // ANOTHER APP'S PAGE, with its user's session: the node hands it on from nobody, so it is a guest
+    // and no more (the user's session there opens nothing here).
+    assert_eq!(passed_on(&chain, account!("tokens"), ALICE, &one(1))["video"]["title"], "Public");
+    for id in 2..=4 {
+        assert!(passed_on(&chain, account!("tokens"), ALICE, &one(id))["video"].is_null());
+    }
+    assert_eq!(ids(&passed_on(&chain, account!("tokens"), ALICE, latest)["latest"]), ["1"]);
 
     // A SIGNED-IN ACCOUNT: levels 1 and 2; a listed video only as its owner.
     assert_eq!(ask(&chain, Some(BOB), &one(1))["video"]["title"], "Public");

@@ -297,13 +297,15 @@ WHERE THE BUILT RECORD DEPARTS FROM THE FIRST PROPOSAL, and why:
   is always false is a second convention waiting to be misread. It comes
   with the feature.
 - `published` is the block's time in seconds, as the chain states it.
-- WHO IS ANSWERED A RECORD (the queries, default deny): nobody signed in
-  is answered NOTHING, also for a level 1 video. A level 2 record goes to
-  anyone signed in; a level 3 record to its owner only (the list is kept
-  at the host, and the service cannot see it). So in v1 a guest cannot
-  browse PsiTube and a listed viewer does not find a listed video in a
-  feed. Both are choices to revisit (D4, section 8), not accidents: a
-  guest's query is billed to the app, and nothing here pays for it yet.
+- WHO IS ANSWERED A RECORD (the queries, default deny; D4, RULED
+  2026-12-13). Nobody signed in (a guest) is answered the records of
+  level 1 videos and nothing else. A level 2 record goes to anyone signed
+  in; a level 3 record to its owner only, until the service can see the
+  list (it is kept at the host). A request another app's page passed on
+  arrives from nobody, so it is a guest's and no more. BUILT and tested.
+  A RECORD IS NOT THE VIDEO: whether a guest can PLAY is the host's read
+  level for the blocks, and is NOT DECIDED HERE (left as the host has it:
+  a level 1 block's reads are charged to its owner).
 - The plugin answers ITS OWN PAGE ONLY, reads included (which videos an
   account looks at is not another app's to ask), and reads an answer
   whole or not at all: an answer that is not about what was asked, or
@@ -856,12 +858,25 @@ HOME / DOCK:
   app. The fuel bar already pulses per transaction, and a view is not one.
 - D3. "Fund this host" from an `over-allowance` during play: the standing
   ask-for-more flow, opened by PsiTube's request.
-- D4. WHO BROWSES (for the coordinator and the owner; easy to change, the
-  queries are one function): as built, nobody signed in is answered any
-  record, and a level 3 record goes to its owner only (section 2). To let
-  guests browse public videos the app would pay for their queries; to
-  show a listed viewer a listed video the service would need the list,
-  which today only the host has.
+- D4. WHO BROWSES (RULED 2026-12-13 by the coordinator, changeable):
+  guests may browse public video records, and the app pays for those
+  requests itself (the standing rule), BOUNDED by a per-app setting for
+  the guest budget and rate, default small. When it is spent a guest sees
+  "Sign in to keep browsing", never an error. Built so far: which records
+  a guest is answered (section 2). NOT BUILT: the bound, which is P5.
+- P5 (ASK of the platform's builder; found while building D4). A query
+  is read-only: `psitube+1` cannot count what it answered, so it cannot
+  hold a budget. The http service is what bills a no-user request to a
+  public app (`setPublic`), and today it has no bound per app. Asked: a
+  budget and a rate for an app's no-user requests, set by the app (an
+  action of the http service, or a row it reads), default small; and ONE
+  STATED REFUSAL when it is spent (a status and a code a page can tell
+  from every other failure), which PsiTube's page turns into "Sign in to
+  keep browsing". UNTIL THAT EXISTS `psitube` DOES NOT CALL `setPublic`:
+  on a network whose gate is on, a guest is asked to sign in at once
+  (the same sentence), and the app takes no bill it cannot bound. On a
+  network whose gate is off (the demo chains) guests browse public
+  records now.
 
 ## 9. The proof (BUILT: `proof/`; what stands in for what)
 

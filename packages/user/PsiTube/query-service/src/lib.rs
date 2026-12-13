@@ -3,19 +3,24 @@
 //! own site, kept in Files (the folder `site`).
 //!
 //! DEFAULT DENY, BY WHO ASKS. The asker is the signed-in account of the
-//! request. WITH NOBODY SIGNED IN NOTHING IS ANSWERED, a public video's
-//! record included: an app that answers a request with no user pays for
-//! it itself, and PsiTube does not take that bill in v1 (the standing
-//! rule: apps other than Home and the store need a sign-in). A request
-//! another app's page passed on has no user either (the node hands it on
-//! "from nobody"), so it is answered nothing.
+//! request, or nobody.
 //!
-//! - A video at level 1 (anyone) or 2 (anyone signed in): to any
-//!   signed-in account.
+//! - NOBODY SIGNED IN (a guest; also a request another app's page passed
+//!   on, which the node hands on "from nobody"): the records of videos at
+//!   level 1 (anyone) and nothing else. RULED 2026-12-13 (DESIGN.md, D4).
+//!   An app that answers a request with no user pays for it itself; WHAT
+//!   BOUNDS THAT BILL IS NOT HERE: a query cannot count what it answers.
+//!   It is the http service's gate (the app made public, `setPublic`, and
+//!   a budget there: DESIGN.md, ask P5). This service only decides WHICH
+//!   records a guest is answered.
+//! - A signed-in account: levels 1 and 2 (anyone signed in).
 //! - A video at level 3 (listed): TO ITS OWNER ALONE. Who is on the list
 //!   is the host's knowledge, not the chain's. How a listed reader learns
 //!   of such a video (the owner sends them its manifest id and host) is
 //!   not built.
+//!
+//! A RECORD IS NOT THE VIDEO: whether a guest can PLAY is the host's read
+//! level for the blocks, decided at the host.
 //!
 //! This keeps records from apps and from other accounts. IT DOES NOT
 //! KEEP THEM FROM WHOEVER RUNS A NODE: they are chain state, titles
@@ -37,7 +42,7 @@ mod service {
     use psibase::services::http_server;
     use psibase::*;
     use psitube::tables::*;
-    use psitube::LIST;
+    use psitube::{LIST, PUBLIC};
 
     const PSITUBE: AccountNumber = psitube::Wrapper::SERVICE;
 
@@ -97,9 +102,12 @@ mod service {
         }
     }
 
-    /// Whether `asker` is answered this record.
-    fn may_read(asker: AccountNumber, video: &Video) -> bool {
-        video.read != LIST || video.owner == asker
+    /// Whether `asker` (None: nobody signed in) is answered this record.
+    fn may_read(asker: Option<AccountNumber>, video: &Video) -> bool {
+        match asker {
+            None => video.read == PUBLIC,
+            Some(asker) => video.read != LIST || video.owner == asker,
+        }
     }
 
     /// The id a page is read back from: every video below it. None: from the newest.
@@ -115,7 +123,7 @@ mod service {
     }
 
     /// A page from rows given newest first.
-    fn page(asker: AccountNumber, rows: impl Iterator<Item = Video>, first: Option<u32>) -> VideoPage {
+    fn page(asker: Option<AccountNumber>, rows: impl Iterator<Item = Video>, first: Option<u32>) -> VideoPage {
         let first = (first.unwrap_or(MAX_PAGE as u32) as usize).clamp(1, MAX_PAGE);
         let mut page = VideoPage::default();
         for (read, video) in rows.enumerate() {
@@ -134,38 +142,31 @@ mod service {
     #[psio::graphql_object]
     impl Query {
         /// One video's record. None: there is none, or it is not the
-        /// asker's to read (answered alike), or nobody is signed in.
+        /// asker's to read (answered alike).
         fn video(&self, id: String) -> Option<VideoNode> {
-            let asker = self.user?;
             let id = id.parse::<u64>().ok().filter(|_| id.bytes().all(|c| c.is_ascii_digit()))?;
             let video = VideoTable::with_service(PSITUBE).get_index_pk().get(&id)?;
-            may_read(asker, &video).then(|| node(video))
+            may_read(self.user, &video).then(|| node(video))
         }
 
         /// A channel's videos the asker may read, the newest first, at
         /// most 50 at a time; `before`: the `endCursor` of the page
-        /// before. Nobody signed in: none.
+        /// before.
         fn channel(&self, owner: String, before: Option<String>, first: Option<u32>) -> Answer<VideoPage> {
-            let Some(asker) = self.user else {
-                return Ok(VideoPage::default());
-            };
             let Ok(owner) = AccountNumber::from_exact(&owner) else {
                 return Ok(VideoPage::default());
             };
             let before = before_of(&before)?;
             let table = VideoTable::with_service(PSITUBE);
-            Ok(page(asker, table.get_index_by_owner().range((owner, 0)..(owner, before)).rev(), first))
+            Ok(page(self.user, table.get_index_by_owner().range((owner, 0)..(owner, before)).rev(), first))
         }
 
         /// The latest videos of every channel that the asker may read,
-        /// the newest first. Nobody signed in: none.
+        /// the newest first.
         fn latest(&self, before: Option<String>, first: Option<u32>) -> Answer<VideoPage> {
-            let Some(asker) = self.user else {
-                return Ok(VideoPage::default());
-            };
             let before = before_of(&before)?;
             let table = VideoTable::with_service(PSITUBE);
-            Ok(page(asker, table.get_index_pk().range(0..before).rev(), first))
+            Ok(page(self.user, table.get_index_pk().range(0..before).rev(), first))
         }
     }
 
