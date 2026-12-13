@@ -1783,3 +1783,34 @@ button.person:disabled,
 .knocks p {
     margin: 0.125rem 0;
 }
+
+/* Not reached while closed: said at the top of the list, with the way to the dock's Settings. */
+.reach-notice {
+    margin: 8px 12px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--muted);
+}
+.reach-notice > h2 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+}
+.reach-notice > p {
+    margin: 0 0 10px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+}
+.reach-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.reach-actions > .btn {
+    min-height: 44px;
+}
+.call-refused > .btn + .btn {
+    margin-top: 8px;
+}

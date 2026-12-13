@@ -72,6 +72,20 @@ type Chat = {
     proceed: (hop: string) => void;
     /** Goes to Files, where the room an app has is the person's to give. */
     openFiles: () => void;
+    /** The dock this page is in; null: a page of its own. */
+    dockPort: DockPort | null;
+};
+
+/**
+ * WHAT ONLY THE PERSON MAY ALLOW, IN THE DOCK'S SETTINGS. No app has the camera and microphone, or is reached while
+ * its page is closed, until the person turns it on there for that app. The page cannot turn either on: it says
+ * plainly what is off and asks the dock to show its Settings.
+ */
+export type DockPort = {
+    /** Asks the dock to show its Settings (inside the person's press). */
+    settings(): void;
+    /** Whether the account lets Chat be reached while it is closed. */
+    reachesClosed(): Promise<boolean>;
 };
 
 const Context = createContext<Chat | null>(null);
@@ -100,6 +114,7 @@ export const ChatProvider = ({
     behind,
     proceed,
     openFiles,
+    dockPort = null,
     children,
 }: {
     plugin: ChatPlugin;
@@ -109,6 +124,7 @@ export const ChatProvider = ({
     behind: string;
     proceed: (hop: string) => void;
     openFiles: () => void;
+    dockPort?: DockPort | null;
     children: ReactNode;
 }) => {
     const narrow = useNarrow();
@@ -182,8 +198,8 @@ export const ChatProvider = ({
     useEffect(() => rtc.start(plugin, user), [rtc, plugin, user]);
 
     const chat = useMemo<Chat>(
-        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, showCall, lookup, setLookup, proceed, openFiles }),
-        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, lookup, proceed, openFiles],
+        () => ({ plugin, user, rtc, narrow, ownTab, behind, person: (account) => people.get(account), calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, showCall, lookup, setLookup, proceed, openFiles, dockPort }),
+        [plugin, user, rtc, narrow, ownTab, behind, people, calls, dismissCall, startCall, acceptCall, setCamera, refused, dismissRefused, callShown, lookup, proceed, openFiles, dockPort],
     );
     return <Context.Provider value={chat}>{children}</Context.Provider>;
 };

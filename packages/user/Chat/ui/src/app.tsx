@@ -10,7 +10,7 @@ import type { ClientPluginState } from "@psibase/common-lib";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type RouteObject, RouterProvider } from "react-router-dom";
 
-import { ChatProvider } from "@/hooks/use-chat";
+import { ChatProvider, type DockPort } from "@/hooks/use-chat";
 import { type Keys, PENDING_MS, openChat } from "@/keys";
 import { ConversationPage } from "@/pages/conversation";
 import { Gate, Starting } from "@/pages/gate";
@@ -52,6 +52,8 @@ export type AppProps = {
     onProceed: (hop: string) => void;
     /** Goes to Files (in the dock: the dock opens it; on a page of its own: a new tab). */
     openFiles: () => void;
+    /** The dock this page is in (`DockPort`); null or absent: a page of its own. */
+    dockPort?: DockPort | null;
 };
 
 const behindOf = (state: ClientPluginState): string =>
@@ -84,7 +86,7 @@ const Knocks = ({ plugin }: { plugin: ChatPlugin }) => {
     );
 };
 
-export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed, openFiles }: AppProps) => {
+export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed, openFiles, dockPort = null }: AppProps) => {
     const [state, setState] = useState<ClientPluginState>(() => plugin.state());
     useEffect(() => plugin.onState(setState), [plugin]);
     /** Signed in: the account; nobody: ""; not known yet: undefined. */
@@ -141,7 +143,7 @@ export const App = ({ plugin, rtc, router, ownTab, onSignIn, onProceed, openFile
         );
     return (
         // (Everything below is drawn again from nothing for another account or session: what was read is void.)
-        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed} openFiles={openFiles}>
+        <ChatProvider key={`${user}.${state.session}`} plugin={plugin} user={user} rtc={rtc} ownTab={ownTab} behind={behindOf(state)} proceed={onProceed} openFiles={openFiles} dockPort={dockPort}>
             <RouterProvider router={router} />
         </ChatProvider>
     );

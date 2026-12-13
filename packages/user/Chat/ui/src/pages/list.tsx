@@ -3,7 +3,7 @@
 // neither contacts nor accepted. Of a request only the sender and the text
 // are shown, never an attachment, until it is accepted.
 import { Clock, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { Account } from "@/components/account";
@@ -100,12 +100,71 @@ const Request = ({ line }: { line: ConvLine }) => {
     );
 };
 
+export const REACH_TITLE = "Chat is reached only while it is open";
+export const REACH_SAID =
+    "While Chat is closed nothing here tells you that somebody is writing to you, and what people send waits in your mailbox on the chain. To be reached while it is closed, turn Chat on in Settings under “May reach you when closed”.";
+
+/** How often, and for how long, the dock is asked again after the person went to its Settings. */
+const REACH_AGAIN_MS = 2000;
+const REACH_AGAIN_TIMES = 90;
+
+/**
+ * NOT REACHED WHILE CLOSED, SAID PLAINLY. No app is until the person allows it in the dock's Settings; Chat asks the
+ * dock whether it is, and where it is not says so at the top of the list, with the way there. "Not now" puts the
+ * notice away until the page is loaded again; Chat's own Settings say it for as long as it is so.
+ */
+export const useReach = (): { reached: boolean | undefined; open: () => void } => {
+    const { dockPort } = useChat();
+    const [reached, setReached] = useState<boolean | undefined>(undefined);
+    const [asking, setAsking] = useState(0);
+    useEffect(() => {
+        if (!dockPort) return;
+        let live = true;
+        const ask = () => void dockPort.reachesClosed().then((is) => live && setReached(is), () => undefined);
+        ask();
+        if (!asking) return () => void (live = false);
+        // (The person is in the dock's Settings: the answer is asked again until it is yes, for three minutes.)
+        let times = 0;
+        const timer = setInterval(() => (++times > REACH_AGAIN_TIMES ? clearInterval(timer) : ask()), REACH_AGAIN_MS);
+        return () => {
+            live = false;
+            clearInterval(timer);
+        };
+    }, [dockPort, asking]);
+    const open = useCallback(() => {
+        setAsking((n) => n + 1);
+        dockPort?.settings();
+    }, [dockPort]);
+    return { reached: dockPort ? reached : undefined, open };
+};
+
+const ReachNotice = () => {
+    const { reached, open } = useReach();
+    const [away, setAway] = useState(false);
+    if (reached !== false || away) return null;
+    return (
+        <section className="reach-notice" role="status" aria-label={REACH_TITLE} data-testid="reach-notice">
+            <h2>{REACH_TITLE}</h2>
+            <p>{REACH_SAID}</p>
+            <div className="reach-actions">
+                <button type="button" className="btn primary" data-testid="reach-settings" onClick={open}>
+                    Open Settings
+                </button>
+                <button type="button" className="btn" data-testid="reach-later" onClick={() => setAway(true)}>
+                    Not now
+                </button>
+            </div>
+        </section>
+    );
+};
+
 export const ConversationList = ({ list }: { list: Conversations }) => {
     const { conv } = useParams();
     const requests = list.lines.filter((line) => line.request);
     const lines = list.lines.filter((line) => !line.request);
     return (
         <div className="list" data-testid="list">
+            <ReachNotice />
             {list.error && (
                 <p role="alert" className="error pad">
                     {list.error}

@@ -53,6 +53,9 @@ createRoot(document.getElementById("root")!).render(
             onSignIn={() => void account.switchTo(undefined, {})}
             onProceed={(hop) => plugin.proceed({ hop })}
             // Files, where the room Chat has is the person's to give: the dock opens it; a page of its own, a new tab.
+            // What only the person may allow, in the dock's Settings (the camera and microphone, being reached while
+            // closed): the dock is asked whether, and asked to show them. A page of its own has no dock.
+            dockPort={ownsTab() ? null : { settings: () => dock.settings(), reachesClosed: () => dock.peer.reachesClosed() }}
             openFiles={() => (ownsTab() ? void window.open(siblingUrl(null, "ipfs", "/"), "_blank", "noopener") : dock.open("ipfs", "/"))}
         />
     </StrictMode>,

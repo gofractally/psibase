@@ -85,16 +85,20 @@ const settle = async (rounds = 20) => {
 };
 const wait = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
 
+/** The dock, as the page is given it: what it was asked, and its answer about being reached while closed. */
+const dockSaid = { settings: 0, reached: true };
+const dockPort = { settings: () => void dockSaid.settings++, reachesClosed: async () => dockSaid.reached };
+
 type Shown = { pressed: string[]; setMedia: (call: Hex, patch: Partial<CallMedia>) => void; routed: (account: string, route: "direct" | "relayed") => void; signIn: ReturnType<typeof vi.fn>; refuses: { kind?: MediaRefusal } };
 const openedFiles = vi.fn();
-const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean } = {}): Promise<Shown> => {
+const show = async (plugin: FakePlugin, path = "/", more: { ownTab?: boolean; noDock?: boolean } = {}): Promise<Shown> => {
     const host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     router = createMemoryRouter(routes, { initialEntries: [path] });
     const { rtc, pressed, set, routed, refuses } = fakeRtc(plugin);
     const signIn = vi.fn();
-    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} openFiles={openedFiles} />));
+    await act(async () => root.render(<App plugin={plugin} rtc={rtc} router={router} ownTab={more.ownTab ?? false} onSignIn={signIn} onProceed={() => undefined} openFiles={openedFiles} dockPort={more.ownTab || more.noDock ? null : dockPort} />));
     await settle();
     return { pressed, setMedia: set, routed, signIn, refuses };
 };
@@ -1145,7 +1149,7 @@ describe("a call", () => {
     });
 
     it.each([
-        ["blocked", true, "Chat may not use the microphone and the camera here", "In Home, open Settings and turn Chat on under “May use the camera and microphone”"],
+        ["blocked", true, "Chat may not use the microphone and the camera here", "No app may use them until you allow it. In Settings, turn Chat on under “May use the camera and microphone”. Then load this page again and call"],
         ["denied", false, "The browser did not let Chat use the microphone", "site settings"],
         ["none", false, "No microphone was found", "Connect one"],
         ["in-use", true, "Chat could not read the microphone and the camera", "Another app may be using it"],
@@ -1168,6 +1172,63 @@ describe("a call", () => {
         expect(find("conversation-error")).toBeNull();
         await press(find("media-refused-ok"));
         expect(find("media-refused")).toBeNull();
+    });
+
+    it("blocked by the account's settings: the screen offers the dock's Settings, and asks the dock for them only at the press", async () => {
+        dockSaid.settings = 0;
+        const plugin = talking();
+        const { refuses } = await show(plugin, `/c/${hex16(1)}`);
+        refuses.kind = "blocked";
+        await press(find("call-audio"));
+        expect(text(find("media-refused-settings"))).toBe("Open Settings");
+        expect(text(find("media-refused-ok"))).toBe("Not now");
+        expect(dockSaid.settings).toBe(0);
+        await press(find("media-refused-settings"));
+        expect(dockSaid.settings).toBe(1);
+        expect(find("media-refused")).toBeNull();
+        expect(plugin.made("call_start")).toEqual([]);
+        // Refused by the browser: the dock's Settings are no help, and are not offered.
+        refuses.kind = "denied";
+        await press(find("call-audio"));
+        expect(find("media-refused-settings")).toBeNull();
+        expect(text(find("media-refused-ok"))).toBe("OK");
+    });
+
+    it("not reached while closed is said at the top of the list and in Settings, with the way to the dock's Settings; allowed, or on a page of its own, nothing is said", async () => {
+        dockSaid.settings = 0;
+        dockSaid.reached = false;
+        try {
+            await show(talking());
+            const notice = find("reach-notice")!;
+            expect(text(notice.querySelector("h2"))).toBe("Chat is reached only while it is open");
+            expect(text(notice)).toContain("turn Chat on in Settings under “May reach you when closed”");
+            await press(find("reach-settings"));
+            expect(dockSaid.settings).toBe(1);
+            // "Not now" puts it away; Chat's own Settings still say it.
+            await press(find("reach-later"));
+            expect(find("reach-notice")).toBeNull();
+            await act(async () => void router.navigate("/settings"));
+            await settle();
+            expect(find("settings-reach")!.dataset.reached).toBe("0");
+            expect(text(find("settings-reach"))).toContain("Chat is reached only while it is open");
+            await press(find("settings-reach-open"));
+            expect(dockSaid.settings).toBe(2);
+        } finally {
+            dockSaid.reached = true;
+        }
+    });
+
+    it("reached while closed, or with no dock: no notice", async () => {
+        await show(talking());
+        expect(find("reach-notice")).toBeNull();
+        await act(async () => root.unmount());
+        dockSaid.reached = false;
+        try {
+            await show(talking(), "/", { noDock: true });
+            expect(find("reach-notice")).toBeNull();
+        } finally {
+            dockSaid.reached = true;
+        }
     });
 
     it("a call that rings stays ringing when the microphone is refused at Accept", async () => {

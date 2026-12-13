@@ -374,6 +374,9 @@ const Ended = ({ call }: { call: CallLine }) => {
 
 // ------------------------------------------------------------ the microphone or the camera could not be had
 
+/** How the person lets Chat have the microphone and camera: theirs to turn on, in the dock's Settings; it holds from Chat's next opening. */
+export const BLOCKED_HOW = "In Settings, turn Chat on under “May use the camera and microphone”. Then load this page again and call: the change holds from the next time Chat is opened.";
+
 /** What is said, and how to allow it. */
 export const refusedSaid = (kind: MediaRefusal, video: boolean): { title: string; how: string } => {
     const what = video ? "the microphone and the camera" : "the microphone";
@@ -381,7 +384,7 @@ export const refusedSaid = (kind: MediaRefusal, video: boolean): { title: string
         case "blocked":
             return {
                 title: `Chat may not use ${what} here`,
-                how: "This account's settings do not let Chat use them. In Home, open Settings and turn Chat on under “May use the camera and microphone”. Then call again.",
+                how: `No app may use them until you allow it. ${BLOCKED_HOW}`,
             };
         case "denied":
             return {
@@ -400,7 +403,7 @@ export const refusedSaid = (kind: MediaRefusal, video: boolean): { title: string
 };
 
 const Refused = ({ kind, video }: { kind: MediaRefusal; video: boolean }) => {
-    const { dismissRefused } = useChat();
+    const { dismissRefused, dockPort } = useChat();
     const { title, how } = refusedSaid(kind, video);
     return (
         <section className="call-refused" role="alertdialog" aria-label={title} data-testid="media-refused" data-kind={kind}>
@@ -408,8 +411,21 @@ const Refused = ({ kind, video }: { kind: MediaRefusal; video: boolean }) => {
             <h2>{title}</h2>
             <p>{how}</p>
             <p className="muted">No call was started, and nothing was sent.</p>
-            <button type="button" className="btn primary" data-testid="media-refused-ok" onClick={dismissRefused}>
-                OK
+            {kind === "blocked" && dockPort && (
+                <button
+                    type="button"
+                    className="btn primary"
+                    data-testid="media-refused-settings"
+                    onClick={() => {
+                        dismissRefused();
+                        dockPort.settings();
+                    }}
+                >
+                    Open Settings
+                </button>
+            )}
+            <button type="button" className={kind === "blocked" && dockPort ? "btn" : "btn primary"} data-testid="media-refused-ok" onClick={dismissRefused}>
+                {kind === "blocked" && dockPort ? "Not now" : "OK"}
             </button>
         </section>
     );

@@ -514,6 +514,73 @@ try {
         await until("the channel, verified on both", async () => (await verifiedTo(A, bob)) && (await verifiedTo(B, alice)), 60000, 200);
         return `conversations ${conv} and ${convAC}`;
     });
+    // ================================================================ G: nothing is allowed until the person allows it
+    // (No app has the camera and microphone, or is reached while closed, by its name: Home's lists are empty until
+    // the person turns Chat on in the dock's Settings. Chat says so plainly and asks the dock to show them.)
+    await step(`G1: before anything is allowed, ${alice} presses Video call: a screen says that no app may use the microphone and camera until she allows it, and where; NO CALL IS STARTED; "Open Settings" has the DOCK show its own Settings, where she turns Chat on; from Chat's next opening the frame may ask`, async () => {
+        const before = await F(A).evaluate(() => [document.featurePolicy?.allowsFeature("microphone"), document.featurePolicy?.allowsFeature("camera")]);
+        hold(before[0] === false && before[1] === false, `the frame's policy before any grant: ${JSON.stringify(before)}`);
+        await at(A, "call-video").click();
+        await wait(A, "the screen", () => at(A, "media-refused").isVisible(), 15000);
+        const said = await textOf(A, "media-refused");
+        hold((await attr(A, "media-refused", "data-kind")) === "blocked", `the screen's kind: ${await attr(A, "media-refused", "data-kind")}`);
+        hold(said.includes("Chat may not use the microphone and the camera here") && said.includes("No app may use them until you allow it") && said.includes("May use the camera and microphone") && said.includes("No call was started") && said.includes("Open Settings"), `it says: ${said}`);
+        await shot(A, "g1-blocked-alice");
+        await sleep(2000);
+        hold(!(await has(A, "call")) && (await noLive(A)) && !(await has(B, "call-incoming")), "a call was started all the same");
+        await at(A, "media-refused-settings").click();
+        const sw = A.page.locator('#panel-me [data-do="media"][data-app="chat"]');
+        await until("the dock's Settings, with Chat under the camera and microphone", () => sw.isVisible(), 15000);
+        const off = flat(await sw.innerText());
+        hold((await sw.getAttribute("aria-checked")) === "false", `Chat's switch before she pressed: ${await sw.getAttribute("aria-checked")}`);
+        await shot(A, "g1-settings-alice");
+        await sw.click();
+        await until("the switch on", async () => (await A.page.locator('#panel-me [data-do="media"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
+        const on = flat(await A.page.locator('#panel-me [data-do="media"][data-app="chat"]').innerText());
+        await A.page.keyboard.press("Escape");
+        // (Nothing changed for the frame that is open: the grant holds from the next time Chat is opened.)
+        const still = await F(A).evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
+        hold(still === false, `the open frame's policy changed at once: ${still}`);
+        await sleep(3000);
+        await closeChat(A);
+        await openChat(A);
+        await openConv(A, conv);
+        const after = await F(A).evaluate(() => [document.featurePolicy?.allowsFeature("microphone"), document.featurePolicy?.allowsFeature("camera")]);
+        hold(after[0] === true && after[1] === true, `the frame's policy after the grant and a new opening: ${JSON.stringify(after)}`);
+        return `policy before ${JSON.stringify(before)}; the screen: "${said}"; the dock's row: "${off}" -> "${on}"; policy after ${JSON.stringify(after)}`;
+    });
+    await step(`G2: ${alice}'s list says "Chat is reached only while it is open", and where to allow it; "Open Settings" has the dock show its Settings; she turns Chat on under "May reach you when closed" and the notice goes by itself`, async () => {
+        if (!(await has(A, "reach-notice")) && (await has(A, "back"))) await at(A, "back").click();
+        await wait(A, "the notice", () => at(A, "reach-notice").isVisible(), 15000);
+        const said = await textOf(A, "reach-notice");
+        hold(said.includes("Chat is reached only while it is open") && said.includes("May reach you when closed") && said.includes("Open Settings"), `it says: ${said}`);
+        hold((await F(A).evaluate(async () => (await import("/common/common-lib.js")).dock.peer.reachesClosed())) === false, "the dock says Chat is reached while closed, unasked");
+        await shot(A, "g2-reach-alice");
+        await at(A, "reach-settings").click();
+        const sw = A.page.locator('#panel-me [data-do="reach"][data-app="chat"]');
+        await until("the dock's Settings, with Chat under May reach you when closed", () => sw.isVisible(), 15000);
+        hold((await sw.getAttribute("aria-checked")) === "false", `Chat's switch before she pressed: ${await sw.getAttribute("aria-checked")}`);
+        await sw.click();
+        await until("the switch on", async () => (await A.page.locator('#panel-me [data-do="reach"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
+        await A.page.keyboard.press("Escape");
+        await wait(A, "the notice to go", async () => !(await has(A, "reach-notice")), 15000);
+        hold((await F(A).evaluate(async () => (await import("/common/common-lib.js")).dock.peer.reachesClosed())) === true, "the dock still says no");
+        await openConv(A, conv);
+        return `the notice: "${said}"`;
+    });
+    await step(`G3: ${bob} and ${carol} allow the camera and microphone in Home's Settings themselves and open Chat again; the channel between ${alice} and ${bob} is verified again`, async () => {
+        const said = [];
+        for (const [d, c] of [[B, conv], [C, convAC]]) {
+            said.push(await mediaSwitch(d, true));
+            await closeChat(d);
+            await openChat(d);
+            await openConv(d, c);
+            const now = await F(d).evaluate(() => [document.featurePolicy?.allowsFeature("microphone"), document.featurePolicy?.allowsFeature("camera")]);
+            hold(now[0] === true && now[1] === true, `${d.label}'s frame policy: ${JSON.stringify(now)}`);
+        }
+        await until("the channel, verified on both", async () => (await verifiedTo(A, bob)) && (await verifiedTo(B, alice)), 60000, 200);
+        return said.join(" / ");
+    });
     if (UPTO < 1) throw new Error("stopped (UPTO)");
 
     // ================================================================ 1: a video call of two
@@ -684,13 +751,25 @@ try {
     await step(`K3: ${bob} signs in on a SECOND device and opens Chat there`, async () => {
         await signIn(B2, bob);
         await openChat(B2);
+        // (THE ACCOUNT allowed the camera and microphone, on its first device; the setting is in its files. A new
+        // device makes Chat's frame from what it has read by then: where the file was not read yet, the frame may
+        // not ask, the screen would say so, and the next opening may. The walk says which it met.)
+        const first = await F(B2).evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
+        if (first !== true) {
+            await sleep(3000);
+            await closeChat(B2);
+            await openChat(B2);
+        }
+        const now = await F(B2).evaluate(() => document.featurePolicy?.allowsFeature("microphone"));
+        hold(now === true, `the second device's frame may not ask for the microphone after the account allowed it and Chat was opened again: ${now}`);
+        measured.b2policy = first === true ? "allowed at the first opening" : "NOT allowed at the first opening (the account's settings were read after the frame was made); allowed after opening Chat again";
         await until("a verified channel between his two devices", async () => (await channelsOf(B2)).find((c) => c.own && c.verified), 90000, 100);
         await wait(B2, "the conversation's row", () => F(B2).locator(`[data-testid="conv-row"][data-conv="${conv}"]`).isVisible(), 60000);
         await openConv(B2, conv);
         // (What became of the calls made before it existed is on it too: the account's state.)
         const lines = await wait(B2, "the earlier calls' lines", async () => ((await callLines(B2)).length >= 2 ? callLines(B2) : undefined), 60000).catch(() => []);
         measured.b2lines = lines.map((l) => l[1]);
-        return `the new device shows the earlier calls: ${JSON.stringify(measured.b2lines)}`;
+        return `the new device shows the earlier calls: ${JSON.stringify(measured.b2lines)}; the camera and microphone on the new device: ${measured.b2policy}`;
     });
     await step(`K3: ${alice} calls: it RINGS ON BOTH of ${bob}'s devices; he accepts on the second; the first stops ringing and says "Answered on another device"; the call is between her and the second`, async () => {
         for (const d of [A, B, B2]) await clear(d);

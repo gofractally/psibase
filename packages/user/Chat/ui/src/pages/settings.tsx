@@ -18,6 +18,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useChat } from "@/hooks/use-chat";
+import { REACH_SAID, REACH_TITLE, useReach } from "@/pages/list";
 import { type Settings, type Space, why } from "@/plugin";
 
 export const HIDE_LABEL = "Hide message length";
@@ -94,6 +95,7 @@ export const SettingsPage = () => {
     };
 
     const on = settings?.hide_length ?? true;
+    const reach = useReach();
     return (
         <div className="sheet" data-testid="settings">
             <header className="conv-head">
@@ -128,6 +130,21 @@ export const SettingsPage = () => {
                     </p>
                     <p className="setting-said muted">{HIDE_ALWAYS}</p>
                 </section>
+                {reach.reached !== undefined && (
+                    <section className="card-section" data-testid="settings-reach" data-reached={reach.reached ? "1" : "0"}>
+                        <h2 className="section">While Chat is closed</h2>
+                        {reach.reached ? (
+                            <p className="setting-said">You allowed Chat to be reached while it is closed. You can turn that off in Settings, under “May reach you when closed”.</p>
+                        ) : (
+                            <p className="setting-said">
+                                {REACH_TITLE}. {REACH_SAID}
+                            </p>
+                        )}
+                        <button type="button" className="btn wide" data-testid="settings-reach-open" onClick={reach.open}>
+                            Open Settings
+                        </button>
+                    </section>
+                )}
                 {error && (
                     <p role="alert" className="error" data-testid="settings-error">
                         {error}

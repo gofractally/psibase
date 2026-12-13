@@ -417,6 +417,24 @@ how it ended. "Flip" only with more than one camera. Where the sound goes (speak
 only where the browser has `setSinkId` and more than one output; elsewhere the screen says that the device's own
 controls decide. NOTHING OF A CALL IS IN THE DOCK'S BAR.
 
+**Nothing is allowed until the person allows it (key-roots review; Home `MEDIA_DEFAULT`, `REACH_DEFAULT` are
+empty).** An app is a name on the chain, so no name has the camera and microphone, or is reached while closed,
+unasked: the person turns Chat on in the dock's Settings ("May use the camera and microphone", "May reach you when
+closed"), where an app whose page asked to be present has a row. Chat cannot turn either on, and neither fails
+silently. THE CAMERA AND MICROPHONE: a call button, before any grant, ends in the "blocked" screen: "No app may use
+them until you allow it", what to turn on, that it holds from the next time Chat is opened (the frame's `allow` is
+read when the frame is made), and "Open Settings". REACHED WHILE CLOSED: Chat asks the dock
+(`dock.peer.reachesClosed()`: the dock's answer about the asking app only) and where it is not, says "Chat is
+reached only while it is open" at the top of the list ("Not now" puts it away until the page is loaded again) and,
+for as long as it is so, in Chat's own Settings; when the person turns it on the notice goes by itself. "Open
+Settings" is `dock.settings()`: the DOCK shows its own Settings panel over the app; asking changes nothing. A page
+of its own (no dock) is asked by the browser alone and has no introducer: it says neither.
+FOUND BY THE WALK, NOT FIXED (Home's): the grant is the account's, kept in its files, but the dock makes an app's
+frame from the settings it has read BY THEN. On a device that has just signed in the file may not be read yet: the
+first frame of Chat there may then not ask, the screen says so, and the next opening may. Seen in one run of three.
+The fix belongs in the dock (make no app frame for a signed-in account before its settings are read, or make the
+frame again when they arrive and differ); it costs a wait at start-up and is the owner's to weigh.
+
 **What "may reach me when closed" does for calls today: nothing.** A call rings only where Chat's frame is open in
 a dock that is on the screen or in a background tab of a running browser. With Chat closed, the browser closed or
 the phone locked, nothing rings; the caller's `Missed` mail makes the line "Missed call" the next time Chat opens.
@@ -919,7 +937,7 @@ group operation signed at a key version this device never saw and the chain no l
    caller's supervisor as it does for sign-in. (d) An introduction for an app whose frame is not open: the
    supervisor holds it briefly and tells the dock, which shows it in ITS OWN surface (badge or ring sheet; no app
    content in the bar) and opens the app's frame; define the dock<->supervisor message and a per-app user setting
-   "may reach me when closed" (default on for Chat calls). (e) The service-side scoping tests still apply, with the
+   "may reach me when closed" (as first designed: default on for Chat calls; SUPERSEDED: no app is on by default, see "Nothing is allowed until the person allows it"). (e) The service-side scoping tests still apply, with the
    label coming from the supervisor.
 4. WORD CORRECTED: in 3, "supervisor" means HOME'S DOCK (packages/user/Home, the shell that frames every app), not
    the Supervisor app/plugin host. The dock owns the ONE connection per account to the provider, routes, and is the

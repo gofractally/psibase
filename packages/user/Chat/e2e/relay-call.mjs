@@ -493,7 +493,9 @@ const connections = async (d, { add, on, only }) => {
         await d.page.fill("#relay-user", RELAY.username);
         await d.page.fill("#relay-pass", RELAY.credential);
         await d.page.press("#relay-pass", "Enter");
-        await until("the relay's row", async () => (await relayRows(d)).some((r) => r.url === RELAY.url), 10000);
+        await until("the relay's row", async () => (await relayRows(d)).some((r) => r.url === RELAY.url), 10000).catch(async (e) => {
+            throw new Error(`${e.message}; Connections says: "${await d.page.textContent("#relay-error").catch(() => "?")}"; rows: ${JSON.stringify(await relayRows(d))}; typed: ${await d.page.inputValue("#relay-url").catch(() => "?")}`);
+        });
         const wrong = await d.page.textContent("#relay-error");
         hold(!wrong, `Connections refused the server: ${wrong}`);
     }
@@ -540,10 +542,23 @@ const measured = {};
 
 try {
     for (const [d, name] of [[A, alice], [B, bob]])
-        await step(`0: ${name} signs up and opens Chat`, async () => {
+        await step(`0: ${name} signs up, opens Chat, and allows it the camera and microphone in Home's Settings (no app has them unasked; the grant holds from Chat's next opening)`, async () => {
             await signUp(d, name);
             const f = await openChat(d);
             await until("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible(), 30000);
+            await d.page.locator("#me").click();
+            await d.page.locator('[data-do="me-settings"]').click();
+            const sw = d.page.locator('#panel-me [data-do="media"][data-app="chat"]');
+            await until("Home's switch for Chat", () => sw.isVisible(), 15000);
+            if ((await sw.getAttribute("aria-checked")) !== "true") await sw.click();
+            await until("the switch on", async () => (await d.page.locator('#panel-me [data-do="media"][data-app="chat"]').getAttribute("aria-checked")) === "true", 15000);
+            await d.page.keyboard.press("Escape");
+            // (The setting is kept in the account's files: the dock saves it, which takes a moment.)
+            await sleep(3000);
+            await closeChat(d);
+            await openChat(d);
+            const now = await F(d).evaluate(() => [document.featurePolicy?.allowsFeature("microphone"), document.featurePolicy?.allowsFeature("camera")]);
+            if (!(now[0] === true && now[1] === true)) throw new Error(`the frame's policy after the grant: ${JSON.stringify(now)}`);
         });
     let conv;
     await step(`0: the two add each other in Contacts, ${alice} writes to ${bob}, and a verified channel is up: direct, host to host, as on any day`, async () => {
