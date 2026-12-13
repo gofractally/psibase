@@ -10,7 +10,7 @@
 
 use hosts_client_api::Host as Row;
 use ipfs_client_plugin::__dispatcher as plugin;
-use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, HostFile, Opening, Seen};
+use ipfs_client_plugin::api::hosts::{state, FileKey, Hello, HostFile, Opening, Seen, Statement};
 use key_roots_client_api::keys::{self, KIND_ENC, KIND_SIG};
 use key_roots_client_api::{number_of, state as roots_state, Entry};
 use psibase_client_plugin::envelope::{Envelope, ERROR, HOST, OK};
@@ -204,6 +204,8 @@ fn every_call() -> Vec<(&'static str, Vec<u8>)> {
         ("open_keys", psio::to_pssz(&(vec![vec![1u8; 80]],))),
         ("tree_seal", psio::to_pssz(&(Vec::<HostFile>::new(),))),
         ("tree_open", psio::to_pssz(&(vec![1u8; 80],))),
+        ("publish_body", psio::to_pssz(&(vec![wire::cid_bytes(0x55, &[6; 32])], true))),
+        ("host_statement", psio::to_pssz(&(DOMAIN.to_string(), vec![1u8; 8]))),
     ]
 }
 
@@ -411,4 +413,53 @@ fn the_tree_is_one_sealed_block_only_the_account_opens() {
         assert!(seal(&mut world, vec![file(bad, 1)]).is_err(), "{bad:?}");
     }
     assert!(seal(&mut world, vec![HostFile { parts: vec![vec![1, 2]], ..file("a", 1) }]).is_err());
+}
+
+#[test]
+fn a_statement_is_shown_only_as_the_verified_hosts_signed_word_about_this_account() {
+    let mut world = World::start();
+    assert_eq!(world.meet(DOMAIN, &A).state, state::OK);
+    let signed_before = world.signed.len();
+    let made = |node: &Node, account: &str, change: fn(&mut wire::Statement)| {
+        let mut s = wire::Statement {
+            host: "hosta".into(),
+            domain: DOMAIN.into(),
+            account: account.into(),
+            app: "ipfs".into(),
+            period: 202612,
+            time_ms: NOW,
+            bytes: 5000,
+            blocks: 3,
+            byte_ms: 2 * wire::GB * wire::PRICE_MONTH_MS,
+            bytes_out: 3_000_000_000,
+            storage_price: 8000,
+            net_price: 100,
+            ..Default::default()
+        };
+        s.charge = wire::charge_of(&s);
+        change(&mut s);
+        let host_signature = wire::host_sign(&node.secret, &wire::statement_digest(&s)).unwrap();
+        psio::to_pssz(&wire::SignedStatement { statement: s, host_signature })
+    };
+    let read = |world: &mut World, body: Vec<u8>| -> Statement { psio::from_pssz(&world.view("host_statement", psio::to_pssz(&(DOMAIN.to_string(), body))).unwrap()).unwrap() };
+    let good = read(&mut world, made(&A, "alice", |_| {}));
+    assert_eq!((good.state.as_str(), good.period, good.bytes, good.charge), (state::OK, 202612, 5000, 2 * 8000 + 3 * 100), "{}", good.why);
+    // By a key that is not the host's on chain; about another account; a charge its own numbers do not give; not a statement.
+    for (what, body) in [
+        ("another key", made(&B, "alice", |_| {})),
+        ("another account", made(&A, "bob", |_| {})),
+        ("an overcharge", made(&A, "alice", |s| s.charge += 1)),
+        ("other bytes", vec![7u8; 40]),
+    ] {
+        let refused = read(&mut world, body);
+        assert_eq!((refused.state.as_str(), refused.charge, refused.bytes), (state::NOT_VERIFIED, 0, 0), "{what}: {}", refused.why);
+    }
+    // A host that was not verified in this run has no word to show.
+    assert!(world.view("host_statement", psio::to_pssz(&("other.example".to_string(), made(&A, "alice", |_| {})))).unwrap_err().contains("not been verified"));
+    // The record that marks blocks public is made here, and nothing is signed for it or for a statement.
+    let cid = wire::cid_bytes(0x55, &[6; 32]);
+    let body: Vec<u8> = psio::from_pssz(&world.view("publish_body", psio::to_pssz(&(vec![cid.clone()], true))).unwrap()).unwrap();
+    assert_eq!(psio::from_pssz::<wire::Publish>(&body).unwrap(), wire::Publish { cids: vec![cid], public: true });
+    assert!(world.view("publish_body", psio::to_pssz(&(vec![vec![1u8, 2, 3]], true))).unwrap_err().contains("not a content id"));
+    assert_eq!(world.signed.len(), signed_before);
 }

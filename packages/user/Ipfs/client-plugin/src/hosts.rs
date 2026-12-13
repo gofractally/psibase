@@ -1,6 +1,6 @@
 //! Files at a host: `api::hosts` says what and who may call; this is how.
 
-use crate::api::hosts::{state, ApiHandler, FileKey, Hello, HostFile, Opening, Seen, MAX_KEYS};
+use crate::api::hosts::{state, ApiHandler, FileKey, Hello, HostFile, Opening, Seen, Statement, MAX_KEYS};
 use hosts_client_api as registry;
 use key_roots_client_api::{self as roots, keys, NoKeys};
 use psibase_client_plugin::host::{self, DecapItem, SignItem};
@@ -276,5 +276,48 @@ impl ApiHandler for Hosts {
             return Ok(None);
         }
         Ok(Some(tree.files.into_iter().map(|f| HostFile { path: f.path, size: f.size, cid: f.cid, sealed_key: f.sealed_key, parts: f.parts, time_ms: f.time_ms }).collect()))
+    }
+
+    async fn publish_body(&self, cids: Vec<Vec<u8>>, public: bool) -> Result<Vec<u8>> {
+        own_page()?;
+        if cids.len() > wire::LIST_PAGE {
+            return Err(Error::new("at most 1,000 blocks at a time"));
+        }
+        if cids.iter().any(|cid| wire::cid_parts(cid).is_none()) {
+            return Err(Error::new("not a content id"));
+        }
+        Ok(psio::to_pssz(&wire::Publish { cids, public }))
+    }
+
+    async fn host_statement(&self, domain: String, body: Vec<u8>) -> Result<Statement> {
+        let user = own_page()?;
+        let at = verified(&user, &domain)?;
+        let no = |why: &str| Statement { state: state::NOT_VERIFIED.into(), why: why.into(), ..Default::default() };
+        let Ok(signed) = psio::from_pssz::<wire::SignedStatement>(&body) else { return Ok(no("the host's answer is not a statement")) };
+        if let Err(why) = wire::check_statement(&signed, &at.host, &domain, &user, &host::service(), &at.key) {
+            return Ok(no(why));
+        }
+        let s = signed.statement;
+        Ok(Statement {
+            state: state::OK.into(),
+            why: String::new(),
+            period: s.period,
+            closed: s.closed,
+            time_ms: s.time_ms,
+            bytes: s.bytes,
+            blocks: s.blocks,
+            byte_ms: s.byte_ms,
+            bytes_in: s.bytes_in,
+            bytes_out: s.bytes_out,
+            public_out: s.public_out,
+            relay_bytes: s.relay_bytes,
+            requests: s.requests,
+            storage_price: s.storage_price,
+            net_price: s.net_price,
+            cpu_price: s.cpu_price,
+            block: s.block,
+            charge: s.charge,
+            root_sequence: s.root_sequence,
+        })
     }
 }

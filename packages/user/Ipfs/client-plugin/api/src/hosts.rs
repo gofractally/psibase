@@ -20,6 +20,10 @@
 //!    (a pssz record), sealed to the account and opened by its vault. The
 //!    host stores it as one block it cannot read.
 //!
+//! 6. `publish_body`: the record that marks blocks public, as bytes to
+//!    post (no key is used). `host_statement`: a host's signed statement
+//!    of a month, checked against the host's key on chain.
+//!
 //! WHO MAY CALL: THE FILES APP'S OWN PAGE, AND NOBODY ELSE. Another app's
 //! plugin, another app's page, the host: refused, each method, before
 //! anything is read or made (`own page only`).
@@ -127,6 +131,34 @@ pub struct HostFile {
     pub time_ms: u64,
 }
 
+/// A month's use at a host, as the host signed it (`xfiles_wire::Statement`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Statement {
+    /// `state::OK` or `state::NOT_VERIFIED`.
+    pub state: String,
+    pub why: String,
+    /// Year * 100 + month.
+    pub period: u32,
+    /// The month is over: these numbers do not change again.
+    pub closed: bool,
+    pub time_ms: u64,
+    pub bytes: u64,
+    pub blocks: u32,
+    pub byte_ms: u128,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
+    pub public_out: u64,
+    pub relay_bytes: u64,
+    pub requests: u64,
+    pub storage_price: u64,
+    pub net_price: u64,
+    pub cpu_price: u64,
+    /// The block the prices were read at.
+    pub block: u32,
+    pub charge: u64,
+    pub root_sequence: u64,
+}
+
 /// The most keys one `seal_keys` or `open_keys` handles.
 pub const MAX_KEYS: usize = 256;
 
@@ -167,5 +199,17 @@ interface! {
         /// The files of a tree block. None: it is not this account's tree
         /// (not a box of its key in this app, or not a tree).
         fn tree_open(block: Vec<u8>) -> Option<Vec<HostFile>>;
+        /// The bytes to `POST …/v1/publish`: these blocks of the
+        /// account's (content ids, binary; at most 1,000) become readable
+        /// by anyone, or the account's own again. NOTHING IS SIGNED: the
+        /// host takes it on the session. An id that is not one is an error.
+        fn publish_body(cids: Vec<Vec<u8>>, public: bool) -> Vec<u8>;
+        /// A HOST'S SIGNED STATEMENT of what this account used in a month
+        /// (`…/v1/statement`, the bytes as they came), CHECKED: about this
+        /// account in this app at the host verified for `domain`, signed
+        /// by that host's key on chain, and charging what its own numbers
+        /// give at its own prices. `state::OK`, or `state::NOT_VERIFIED`
+        /// with the numbers left at zero.
+        fn host_statement(domain: String, body: Vec<u8>) -> Statement;
     }
 }
