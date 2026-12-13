@@ -48,7 +48,7 @@
 import { type Appearance, type Settings, DOCK_APP, account, keepPreferences, openSettings, preferences } from "@psibase/common-lib/account";
 
 import { type Carried, askedOnce, askingWords, atListing, carriedWords, holdsPresses, keptPlace, mayFrame, mayGoOn, mayPutOnTop, outsideWords, refusedForNotInstalled, refusedWords, signInFirst, waitsForStore } from "./arrive";
-import { ACCOUNT_ROW, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
+import { ACCOUNT_ROW, KIND_ROOTS, type Asked, type Carrier, type KeyRow, type PageId, CARRIES, startCarrier } from "./carry";
 import { introLink } from "./intro-link";
 import { isAccount, peerRouter } from "./peer";
 // (The one list of what each app is called: read as text, as it is written.)
@@ -1111,6 +1111,9 @@ const otherSentence = (app: string): string =>
     app === ACCOUNT_ROW
         ? "The key published for your account was not made by the passkey on this device, so what people seal to you with it cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's, paid from your fuel): this device's key is then published with the next thing you do on this network. Devices that use the other passkey will then be the ones that cannot open what is new."
         : `The key published for you in ${app} was not made by the passkey on this device, so what people seal to you in ${app} cannot be opened here. It may come from another passkey of yours. Press to remove it (one transaction of your account's, paid from your fuel): ${app} then publishes this device's key with the next thing you do there. Devices that use the other passkey will then be the ones that cannot open what is new.`;
+/** What the person is told of THE ACCOUNT'S OLDER KEY ROOTS where another passkey's are published: what it means here, and that nothing here changes it. */
+const OTHER_ROOTS =
+    "The key roots published for your account were not made by the passkey on this device. They are what the network checks this account's signatures for stored files against, so what this device signs for them may be refused. They may come from another passkey of yours. Nothing was changed, and this device cannot replace them.";
 /** THE DOCK'S NOTICE: the rows that hold another passkey's key, as they were last read (none: nothing is said). */
 const otherRows = (): KeyRow[] => (who && rows ? rows.filter((row) => row.other) : []);
 /**
@@ -1244,8 +1247,10 @@ const keyRowsList = (): Node[] => {
     return [
         el("div", { class: "head", id: "me-key-rows" }, el("span", {}, "Published keys")),
         ...rows.map((row) =>
-            rowBusyOn && row.app === rowBusy
+            rowBusyOn && row.app === rowBusy && row.kind !== KIND_ROOTS
                 ? el("div", { class: "item", "data-key-row": row.app, "data-key-state": row.kind === 0 ? "releasing" : "removing" }, el("div", {}, row.app || "Your account's key", el("small", {}, row.kind === 0 ? "One moment…" : "Removing… One transaction of your account's, paid from your fuel.")))
+                : row.other && row.kind === KIND_ROOTS
+                  ? el("div", { class: "item", role: "status", "data-key-row": "", "data-key-state": "other-roots" }, el("div", {}, "Your account's key roots: not this device's", el("small", {}, OTHER_ROOTS)))
                 : row.other
                   ? el(
                         "button",
@@ -1388,7 +1393,7 @@ const drawTop = () => {
     // THE NOTICE: a published key of the account's is not this device's. The dock's own word (the supervisor's frame
     // said it); it leads to the account's panel, where the row says what it means and has its Remove.
     const wrong = otherRows();
-    const notice = wrong.length ? `A published key is not this device's: ${wrong.map((row) => row.app || "your account's").join(", ")}. Open to see.` : "";
+    const notice = wrong.length ? `A published key is not this device's: ${wrong.map((row) => row.app || (row.kind === KIND_ROOTS ? "your account's key roots" : "your account's")).join(", ")}. Open to see.` : "";
     me.dataset.notice = notice ? "keys" : "";
     me.setAttribute("aria-label", `Your account: ${who}${fuel && fuel !== "none" ? `, fuel ${fuel.percent}%` : ""}${notice ? `. ${notice}` : ""}`);
     me.title = notice || `Signed in as ${who}`;

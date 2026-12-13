@@ -16,7 +16,7 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padSt
 const DER = "3059301306072a8648ce3d020106082a8648ce3d030107034200" + "ab".repeat(32);
 const SIGNATURE = "cd".repeat(64);
 
-const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold" } = {}) => {
+const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; others?: string[]; accountRow?: boolean; mine?: boolean | "untold"; rootsMarked?: boolean; rootsMine?: boolean | "untold" } = {}) => {
     let rows: KeyRow[] | Error = o.rows ?? [];
     const asked: string[] = [];
     const pushed: Uint8Array[] = [];
@@ -52,6 +52,8 @@ const made = (o: { signs?: AppKeySaid; push?: Error; rows?: KeyRow[] | Error; ot
         accountRow: async () => accountRow,
         others: async () => [...others],
         // (What the chain and the vault say now of a row: by default a marked row is not this device's.)
+        rootsMarked: async () => o.rootsMarked ?? false,
+        rootsMine: async (account) => (asked.push(`rootsMine ${account}`), o.rootsMine === "untold" || o.rootsMine === undefined ? undefined : o.rootsMine),
         mine: async (account, app) => (asked.push(`mine ${account} ${app}`), o.mine === "untold" ? undefined : (o.mine ?? !others.has(app))),
         held: async () => [...held],
         now: () => now,
@@ -161,6 +163,23 @@ describe("the account's own published keys, for the dock's panel (`key-rows`)", 
         // (A mark of a row that is gone lists nothing.)
         const gone = made({ rows: [{ app: "notes-x", kind: 1 }], others: ["chat"] });
         expect(await keyRowsAsked("bob", undefined, false, gone.doors)).toEqual([{ app: "notes-x", kind: 1 }]);
+    });
+
+    it("THE ACCOUNT'S OLDER KEY ROOTS OF ANOTHER PASSKEY are listed (no app's name, kind 4), and only where the host marked them AND the chain and the vault say so now; a press on that row sends nothing", async () => {
+        const ROOTS = { app: "", kind: 4, other: true };
+        const wrong = made({ rows: ROWS, rootsMarked: true, rootsMine: false });
+        expect(await keyRowsAsked("bob", undefined, false, wrong.doors)).toEqual([ROOTS, ...ROWS]);
+        // Beside the account's own wrong row, after it: two rows with no app's name, told apart by their kind.
+        const both = made({ rows: ROWS, accountRow: true, others: [""], rootsMarked: true, rootsMine: false });
+        expect(await keyRowsAsked("bob", undefined, false, both.doors)).toEqual([{ app: "", kind: 3, other: true }, ROOTS, ...ROWS]);
+        // A STALE MARK (this device's pair is there now), or what cannot be told: not listed. No mark: the chain and the vault are not asked.
+        for (const rootsMine of [true, "untold"] as const) expect(await keyRowsAsked("bob", undefined, false, made({ rows: ROWS, rootsMarked: true, rootsMine }).doors)).toEqual(ROWS);
+        const unmarked = made({ rows: ROWS, rootsMine: false });
+        expect(await keyRowsAsked("bob", undefined, false, unmarked.doors)).toEqual(ROWS);
+        expect(unmarked.asked.filter((a) => a.startsWith("rootsMine"))).toEqual([]);
+        // The roots have no removal: the press on the empty name is the ACCOUNT's row's, which is not listed here, so nothing is sent.
+        expect(await keyRowsAsked("bob", "", true, wrong.doors)).toEqual([ROOTS, ...ROWS]);
+        expect(wrong.pushed).toEqual([]);
     });
 
     it("THE ACCOUNT'S OWN ROW is listed only where it holds another passkey's key; its Remove is ONE removeAccount, with no hold", async () => {

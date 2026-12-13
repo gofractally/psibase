@@ -577,6 +577,16 @@ its first root order, so it is published the one way everything else is:
   `KeyNotes/e2e/key-roots.mjs` (no row in the panel; no roots before the first ordinary transaction; ONE
   transaction pushed for it and the roots there after; the next transaction and a second device's push one
   each and are not refused).
+- ANOTHER PASSKEY'S PAIR IS SHOWN. Since nothing fails for it, the host's read is the only place the mismatch
+  surfaces: it marks `older-roots` as `other`, and the dock's `key-rows` answer then lists one more row with no
+  app's name, `kind` 4 (`KIND_ROOTS`), `other` (`publish-roots.ts`), only where the mark is there AND the chain's
+  pair and the vault's differ at that moment (a mark can be stale). Home shows it in the account's panel under
+  "Published keys" with its sentence, and it counts for the account button's notice. IT HAS NO REMOVE: the
+  directory never removes roots and this origin sends no replacement. Faults caught (`publish-roots.test.ts`,
+  Home's `carry.test.ts`): the row listed on the mark alone; the row not listed; Home taking a roots row under
+  an app's name. NOT TESTED: Home's drawing of the row (no walk makes an account with another passkey's roots
+  yet; it is to be a step of `Supervisor/ui/e2e/manage-keys.mjs`, which can sign as an account with the key it
+  exports).
 - The service's own test (`from_none_over_a_pair_that_is_there_does_nothing_and_succeeds`) fails when "from
   none" over the same pair aborts (the service as it was), when it is written over the pair there, when it
   leaves a `History` row, when it moves `set_at`. The host's two race tests (`publications.test.ts`) play that

@@ -44,6 +44,12 @@ export type KeyRow = { app: string; kind: number; other?: true };
 /** The account's own row (its first-contact key) among the rows: no app's name. */
 export const ACCOUNT_ROW = "";
 export const KIND_ACCOUNT = 3;
+/**
+ * THE ACCOUNT'S TWO OLDER KEY ROOTS among the rows, listed ONLY where the chain holds a pair this device's passkey
+ * does not make (`other`): no app's name either, told from the account's own row by its kind. It has no removal:
+ * the directory never removes roots, and this origin sends no replacement of them.
+ */
+export const KIND_ROOTS = 4;
 /** `key-roots::removeAppKey`'s argument, as the service reads it. */
 const RemoveArgs = psio.record("removeAppKey", { app: psio.u64 });
 /** `key-roots::removeAccount`'s arguments: none. */
@@ -58,6 +64,7 @@ export type RootsDoors = {
         request:
             | { op: "ks/sign"; digest: string; publicKey: string }
             | { op: "ks/account-keys"; account: string }
+            | { op: "ks/roots"; account: string }
             | { op: "ks/app-pub" | "ks/app-xpub"; account: string; app: string; label: string },
     ): Promise<AppKeySaid>;
     /** The account's OWN published keys, an app each (`key-roots`' `myAppKeys`, asked with the account's token). Throws where they cannot be read. */
@@ -79,6 +86,13 @@ export type RootsDoors = {
      * cannot be told (no row, a vault that does not say, a directory that does not answer).
      */
     mine(account: string, app: string): Promise<boolean | undefined>;
+    /** Whether the host marked the account's OLDER KEY ROOTS as a pair this device's passkey does not make (./publications.ts `ROOTS_MARK_KEY`). */
+    rootsMarked(account: string): Promise<boolean>;
+    /**
+     * WHETHER THE PAIR OF OLDER KEY ROOTS THE CHAIN HOLDS NOW IS THE ONE THIS DEVICE'S VAULT MAKES: read and asked at
+     * this moment, as `mine` is. Undefined where it cannot be told (no pair, a vault that does not say, no answer).
+     */
+    rootsMine(account: string): Promise<boolean | undefined>;
     /**
      * THE HOLD of a row the person removed (the host's mark `removed`, ./publications.ts): `hold` writes it, `release`
      * takes it away (and with it whatever this device believed of the row), `held` says the apps that have it.
@@ -203,5 +217,10 @@ export const keyRowsAsked = async (account: string, remove: string | undefined, 
     const other = await others();
     // (A mark is this device's memory: the account's row is listed only while the chain still has one.)
     const own = other.includes(ACCOUNT_ROW) && (await doors.accountRow(account).catch(() => false)) ? [{ app: ACCOUNT_ROW, kind: KIND_ACCOUNT, other: true as const }] : [];
-    return [...own, ...rows.map((row) => (other.includes(row.app) ? { ...row, other: true as const } : row)), ...held.filter((app) => !rows.some((row) => row.app === app)).map((app) => ({ app, kind: 0 }))];
+    // THE OLDER KEY ROOTS OF ANOTHER PASSKEY ARE SHOWN, and here is the only place they are: `set` from none does
+    // nothing over them and no transaction fails for them, so nothing else would ever tell the person. The mark AND
+    // what the chain and the vault say now, as for every wrong row (a mark alone can be stale).
+    const roots =
+        (await doors.rootsMarked(account).catch(() => false)) && (await doors.rootsMine(account).catch(() => undefined)) === false ? [{ app: ACCOUNT_ROW, kind: KIND_ROOTS, other: true as const }] : [];
+    return [...own, ...roots, ...rows.map((row) => (other.includes(row.app) ? { ...row, other: true as const } : row)), ...held.filter((app) => !rows.some((row) => row.app === app)).map((app) => ({ app, kind: 0 }))];
 };

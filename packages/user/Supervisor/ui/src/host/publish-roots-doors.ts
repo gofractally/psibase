@@ -4,7 +4,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
-import { ACCOUNT_MARK, MARKS_TABLE, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark } from "./publications";
+import { ACCOUNT_MARK, MARKS_TABLE, ROOTS_MARK_KEY, appOfMarkKey, isOtherMark, isRemovedMark, markKey, removedMark, rootsQuery, rootsRowOf } from "./publications";
 import { indexedDbBackend } from "./tables";
 import { KEY_ROOTS, type KeyRow, type RootsDoors } from "./publish-roots";
 
@@ -110,6 +110,15 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
                 .filter(([, mark]) => isOtherMark(mark))
                 .map(([key]) => (key === markKey(ACCOUNT_MARK) ? ACCOUNT_MARK : appOfMarkKey(key)))
                 .filter((app): app is string => app !== undefined),
+        rootsMarked: async (account) => (await indexedDbBackend(chain, account)(KEY_ROOTS, MARKS_TABLE).rows()).some(([key, mark]) => key === ROOTS_MARK_KEY && isOtherMark(mark)),
+        rootsMine: async (account) => {
+            const row = rootsRowOf(new TextDecoder().decode((await pql.post(KEY_ROOTS, GRAPHQL, text.encode(rootsQuery(account)), false)).body), account);
+            if (!row) return undefined;
+            const answer = await vault({ op: "ks/roots", account });
+            const own = answer.ok ? (answer.value as { enc?: unknown; sig?: unknown } | undefined) : undefined;
+            if (typeof own?.enc !== "string" || typeof own.sig !== "string") return undefined;
+            return own.enc.toLowerCase() === row.enc && own.sig.toLowerCase() === row.sig;
+        },
         sha256: async (bytes) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource)),
         now: () => Date.now(),
     };

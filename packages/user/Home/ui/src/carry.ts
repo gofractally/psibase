@@ -170,17 +170,19 @@ export type KeyRow = { app: string; kind: number; other?: true };
 /** THE ACCOUNT'S OWN ROW among them (its first-contact key): no app's name, `kind` 3. Listed only with `other`. */
 export const ACCOUNT_ROW = "";
 export const KIND_ACCOUNT = 3;
+/** THE ACCOUNT'S OLDER KEY ROOTS among them: no app's name either, `kind` 4. Listed only with `other`; it has no removal. */
+export const KIND_ROOTS = 4;
 const APP_NAME = /^[a-z][a-z0-9-]{0,17}$/;
 /** The rows of an answer, if it is one: at most 256, each an app's name and a kind. */
 const keyRowsOf = (rows: unknown): KeyRow[] | undefined =>
     Array.isArray(rows) &&
-    rows.length <= 257 &&
+    rows.length <= 258 &&
     rows.every(
         (row) =>
             typeof row?.app === "string" &&
             (row.other === undefined || row.other === true) &&
             // (The account's own row is said only as another passkey's; an app's removed-and-held row never is.)
-            (row.app === ACCOUNT_ROW ? row.kind === KIND_ACCOUNT && row.other === true : APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2 || (row.kind === 0 && row.other === undefined))),
+            (row.app === ACCOUNT_ROW ? (row.kind === KIND_ACCOUNT || row.kind === KIND_ROOTS) && row.other === true : APP_NAME.test(row.app) && (row.kind === 1 || row.kind === 2 || (row.kind === 0 && row.other === undefined))),
     )
         ? (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind, ...(row.other === true ? { other: true as const } : {}) }))
         : undefined;

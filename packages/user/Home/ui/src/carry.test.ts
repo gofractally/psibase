@@ -491,10 +491,14 @@ describe("the account's published keys, an app each", () => {
         const others = carry.keyRows("alice", undefined, false);
         carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }] }));
         expect(await others).toEqual([{ app: "", kind: 3, other: true }, { app: "chat", kind: 2, other: true }, { app: "notes-x", kind: 0 }]);
+        // THE ACCOUNT'S OLDER KEY ROOTS of another passkey: no app's name either, kind 4, said only as another's.
+        const roots = carry.keyRows("alice", undefined, false);
+        carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows: [{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }] }));
+        expect(await roots).toEqual([{ app: "", kind: 3, other: true }, { app: "", kind: 4, other: true }, { app: "chat", kind: 2 }]);
         // Its removal names it: the empty name, with the press.
         void carry.keyRows("alice", "", true).catch(() => undefined);
         expect(posted.at(-1)).toMatchObject({ action: "key-rows", remove: "", press: true });
-        for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
+        for (const rows of ["x", [{ app: "Chat", kind: 1 }], [{ app: "chat", kind: 3 }], [{ app: "chat" }], [null], [{ app: "", kind: 3 }], [{ app: "", kind: 1, other: true }], [{ app: "", kind: 4 }], [{ app: "chat", kind: 4, other: true }], [{ app: "", kind: 5, other: true }], [{ app: "chat", kind: 0, other: true }], [{ app: "chat", kind: 1, other: "yes" }]]) {
             const odd = carry.keyRows("alice", undefined, false);
             carry.back(back("dock", { kind: "key-rows", id: posted.at(-1)!.id, ok: true, rows }));
             await expect(odd).rejects.toThrow();
