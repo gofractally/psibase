@@ -16,6 +16,33 @@ macro_rules! method {
     };
 }
 
+/// Who holds the first producer's account when the boot is done.
+#[derive(Debug, Clone)]
+pub enum ProducerAccount {
+    /// Nobody: it is on `auth-any`, and so is every account (a development
+    /// chain).
+    Open,
+    /// The holder of this key: the account is on `auth-sig` with it as its
+    /// owner key and its active key.
+    Key(AnyPublicKey),
+    /// The producers, until it is claimed: the account is on
+    /// `auth-delegate` and its owner is `root`, as a system account's is.
+    /// At the boot the producers are the booting node alone, whose
+    /// block-signing key then signs the one transaction that gives the
+    /// account its keys (the node's vault, `claim-account`).
+    Unclaimed,
+}
+
+impl ProducerAccount {
+    /// What `create_boot_transactions` takes: a key or none.
+    pub fn of(key: &Option<AnyPublicKey>) -> ProducerAccount {
+        match key {
+            Some(key) => ProducerAccount::Key(key.clone()),
+            None => ProducerAccount::Open,
+        }
+    }
+}
+
 fn set_producers_action(name: AccountNumber, key: Claim) -> Action {
     producers::Wrapper::pack().setProducers(vec![Producer {
         name: name,
@@ -122,7 +149,7 @@ pub fn get_initial_actions<
     R: Read + Seek,
     F: Fn(Vec<Action>) -> Result<SignedTransaction, anyhow::Error>,
 >(
-    tx_signing_key: &Option<AnyPublicKey>,
+    producer_account: &ProducerAccount,
     initial_producer: AccountNumber,
     install_ui: bool,
     service_packages: &mut [PackagedService<R>],
@@ -212,10 +239,10 @@ pub fn get_initial_actions<
     // present, and create it when booting a package set that does not. It
     // is made with the auth service it is left with, so that a boot with a
     // key names nothing of auth-any: that package need not be in the set.
-    let producer_auth = if tx_signing_key.is_some() {
-        auth_sig::SERVICE
-    } else {
-        auth_any::SERVICE
+    let producer_auth = match producer_account {
+        ProducerAccount::Open => auth_any::SERVICE,
+        ProducerAccount::Key(_) => auth_sig::SERVICE,
+        ProducerAccount::Unclaimed => auth_delegate::SERVICE,
     };
     builder.push(accounts::Wrapper::pack().newAccount(
         initial_producer,
@@ -223,11 +250,24 @@ pub fn get_initial_actions<
         accounts::NewAccountMode::KeepExisting,
     ))?;
 
-    if let Some(key) = tx_signing_key {
-        builder.push(set_key_action(initial_producer, key))?;
-        builder.push(set_auth_service_action(initial_producer, auth_sig::SERVICE))?;
-    } else {
-        builder.push(set_auth_service_action(initial_producer, auth_any::SERVICE))?;
+    match producer_account {
+        ProducerAccount::Open => {
+            builder.push(set_auth_service_action(initial_producer, auth_any::SERVICE))?;
+        }
+        ProducerAccount::Key(key) => {
+            builder.push(set_key_action(initial_producer, key))?;
+            builder.push(set_auth_service_action(initial_producer, auth_sig::SERVICE))?;
+        }
+        // The owner first: auth-delegate takes no account that has none.
+        ProducerAccount::Unclaimed => {
+            builder.push(
+                auth_delegate::Wrapper::pack_from(initial_producer).setOwner(producers::ROOT),
+            )?;
+            builder.push(set_auth_service_action(
+                initial_producer,
+                auth_delegate::SERVICE,
+            ))?;
+        }
     }
 
     builder.push(accounts::Wrapper::pack().newAccount(
@@ -311,6 +351,37 @@ pub fn create_boot_transactions<R: Read + Seek>(
     ),
     anyhow::Error,
 > {
+    create_boot_transactions_for(
+        block_signing_key,
+        &ProducerAccount::of(tx_signing_key),
+        initial_producer,
+        install_ui,
+        expiration,
+        service_packages,
+        essential_services,
+        compression_level,
+    )
+}
+
+/// `create_boot_transactions`, with every way the producer's account can
+/// be held ([`ProducerAccount`]): also unclaimed, for a node whose admin
+/// makes the account's keys once the chain is there to make them for.
+pub fn create_boot_transactions_for<R: Read + Seek>(
+    block_signing_key: &Option<AnyPublicKey>,
+    producer_account: &ProducerAccount,
+    initial_producer: AccountNumber,
+    install_ui: bool,
+    expiration: TimePointSec,
+    service_packages: &mut [PackagedService<R>],
+    essential_services: &EssentialServices,
+    compression_level: u32,
+) -> Result<
+    (
+        Vec<SignedTransaction>,
+        Vec<(String, Vec<SignedTransaction>, bool)>,
+    ),
+    anyhow::Error,
+> {
     // A node's own services (scope "local": x-admin, x-http, ...) are
     // installed on a node, not booted into a chain: the node refuses
     // their code in a transaction (they import what only node-local code
@@ -342,7 +413,7 @@ pub fn create_boot_transactions<R: Read + Seek>(
         })
     });
     get_initial_actions(
-        tx_signing_key,
+        producer_account,
         initial_producer,
         install_ui,
         service_packages,
@@ -476,5 +547,45 @@ mod tests {
         assert!(names(&key, auth_sig::SERVICE));
         assert!(!names(&key, auth_any::SERVICE));
         assert!(names(&None, auth_any::SERVICE));
+    }
+
+    /// An unclaimed producer's account is a system account's: on
+    /// auth-delegate, owned by root, with no key of its own.
+    #[test]
+    fn an_unclaimed_producer_is_roots() {
+        let producer: AccountNumber = "prod".parse().unwrap();
+        let mut packages = [package("Accounts", "network")];
+        let (_, groups) = create_boot_transactions_for(
+            &None,
+            &ProducerAccount::Unclaimed,
+            producer,
+            false,
+            TimePointSec::default(),
+            &mut packages,
+            &EssentialServices::empty(),
+            0,
+        )
+        .unwrap();
+        let actions: Vec<Action> = groups
+            .iter()
+            .flat_map(|(_, transactions, _)| transactions)
+            .flat_map(|trx| {
+                psio::from_pssz::<Transaction>(trx.transaction.bytes())
+                    .unwrap()
+                    .actions
+            })
+            .filter(|action| action.sender == producer)
+            .collect();
+        let owner = auth_delegate::Wrapper::pack_from(producer).setOwner(producers::ROOT);
+        let auth = set_auth_service_action(producer, auth_delegate::SERVICE);
+        assert_eq!(actions.len(), 2);
+        assert_eq!(
+            (actions[0].service, actions[0].method, &actions[0].rawData),
+            (owner.service, owner.method, &owner.rawData)
+        );
+        assert_eq!(
+            (actions[1].service, actions[1].method, &actions[1].rawData),
+            (auth.service, auth.method, &auth.rawData)
+        );
     }
 }
