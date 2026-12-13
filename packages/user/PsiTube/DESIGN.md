@@ -209,7 +209,7 @@ own code is asked for that block (section 3.2) and the name peers use for
 it among themselves. The content id is the last path element, so the
 validation hook reads the expected hash from the `url` it is handed.
 
-### 1.3 The manifest record (PROPOSED; the proof uses the same members as JSON, a stand-in)
+### 1.3 The manifest record (BUILT: `core/`; pssz, and the proof plays from that same code)
 
     VideoManifest {
         version: u8,                 // 1
@@ -229,6 +229,12 @@ block holds about 21,200 segments: 23 and a half hours of video at 4
 seconds each (BUILT and measured: `core/src/tests.rs`). The manifest's own content id is what
 PsiTube's record keeps: from it everything else is checked (the manifest
 against its id, the init and every segment against the ids in it).
+
+ONE CODE reads and writes it: the crate `psitube-core` (`pack`, `open`,
+`faults`, `named`, `names`, `playlist`). The client plugin links it; the
+proof loads the same crate built for a browser (`proof/manifest`, 57 KB)
+and has no manifest code of its own in JavaScript. An id in the record is
+the 36 bytes themselves (`[u8; 36]`), never text.
 
 ### 1.4 How a peer's segment is verified before it is played
 
@@ -258,25 +264,52 @@ not planned: audio stays muxed in the segment.
 
 ## 2. PsiTube's own record
 
-PROPOSED: the `psitube` service's table, queried with pql.
+BUILT: the `psitube` service's table (`service/src/lib.rs`), queried with
+pql through `psitube+1` (`query-service/`), with the client plugin
+(`client-plugin/`) and the terminal view (`cli-view/`).
 
     Video {
-        id: u64,                    // the service's counter
+        id: u64,                    // the service's counter; newer is larger
         owner: AccountNumber,       // the channel
-        title: String,              // at most 200 bytes
-        description: Cid?,          // a Markdown block at the host, or none
-        thumbnail: Cid,             // a raw block at the host (see below)
-        manifest: Cid,              // the VideoManifest block
-        hosts: [String],            // domains of hosts that keep it, first is the uploader's; at most 4
+        title: String,              // one line, at most 200 bytes
+        manifest: [u8; 36],         // the VideoManifest block
+        thumbnail: bytes,           // a raw block's id at the host, or empty (see below)
+        description: bytes,         // a Markdown block's id at the host, or empty
+        hosts: [AccountNumber],     // the hosts that keep it, by their account in the Hosts registry; 1 to 4, the uploader's first
         duration_ms: u32,
         width: u16, height: u16,
         bytes: u64,                 // sum of the rendition's blocks
         read: u8,                   // 1 public, 2 signed-in, 3 listed: what the owner SET at the host
-        sealed: bool,               // section 6; false in v1
-        published_ms: u64,
+        published: u32,             // the block's time, seconds
     }
 
-Indexes: by id; by (owner, published). The thumbnail is a block at the
+Actions: `publish`, `edit` (title, thumbnail, description, read), `remove`;
+the last two by the owner only. Queries: `video(id)`, `channel(owner,
+before)`, `latest(before)`, pages of at most 50 from the newest back.
+
+WHERE THE BUILT RECORD DEPARTS FROM THE FIRST PROPOSAL, and why:
+
+- `hosts` are ACCOUNTS, not domains. A domain in a record is an address
+  the page would have to trust; an account is looked up in the Hosts
+  registry, which also gives the host's key (the swarm pass is checked
+  against it, 4.1).
+- NO `sealed` MEMBER. Sealed videos are not v1 (section 6); a member that
+  is always false is a second convention waiting to be misread. It comes
+  with the feature.
+- `published` is the block's time in seconds, as the chain states it.
+- WHO IS ANSWERED A RECORD (the queries, default deny): nobody signed in
+  is answered NOTHING, also for a level 1 video. A level 2 record goes to
+  anyone signed in; a level 3 record to its owner only (the list is kept
+  at the host, and the service cannot see it). So in v1 a guest cannot
+  browse PsiTube and a listed viewer does not find a listed video in a
+  feed. Both are choices to revisit (D4, section 8), not accidents: a
+  guest's query is billed to the app, and nothing here pays for it yet.
+- The plugin answers ITS OWN PAGE ONLY, reads included (which videos an
+  account looks at is not another app's to ask), and reads an answer
+  whole or not at all: an answer that is not about what was asked, or
+  holds a member that is not what it must be, is an error.
+
+Indexes: by id; by (owner, id). The thumbnail is a block at the
 host and not bytes on chain (the flag in REVISIT.md: a thumbnail on chain
 is content on every node); a feed shows a letter tile until it arrives.
 `read` in the record is a statement for the page (what to say before
@@ -823,6 +856,12 @@ HOME / DOCK:
   app. The fuel bar already pulses per transaction, and a view is not one.
 - D3. "Fund this host" from an `over-allowance` during play: the standing
   ask-for-more flow, opened by PsiTube's request.
+- D4. WHO BROWSES (for the coordinator and the owner; easy to change, the
+  queries are one function): as built, nobody signed in is answered any
+  record, and a level 3 record goes to its owner only (section 2). To let
+  guests browse public videos the app would pay for their queries; to
+  show a listed viewer a listed video the service would need the list,
+  which today only the host has.
 
 ## 9. The proof (BUILT: `proof/`; what stands in for what)
 
@@ -842,7 +881,8 @@ removes, and refuses every address that is not 127.0.0.1.
 | the host's pass door and key | the same server signs passes with a P-256 key made at start, for anyone who asks (no session, no check of who may read) |
 | the tracker service on the network's nodes | `tracker.mjs` on 127.0.0.1, about 110 lines, with websocket framing of our own (`ws-min.mjs`; no library was fetched): admission by pass, the three messages, nothing else |
 | upload and in-browser transcoding | a clip made by the ffmpeg already on this machine (a test pattern and a tone, 60 s, 640x360; no outside file) and cut into fMP4 by ffmpeg; `cut.mjs` names each piece by its content id and writes the manifest. NOTHING IS ENCODED IN A BROWSER |
-| the manifest and the pass as pssz | the same members as JSON |
+| the manifest as pssz | THE SAME: `cut.mjs` packs it and the page opens it with `psitube-core` built for a browser (`proof/manifest`; `npm run manifest`) |
+| the pass as pssz | the same members as JSON (step 3 replaces it) |
 | PsiTube's record, the chain, sessions, read levels, billing | none. Bytes are counted on both sides and compared; nothing is billed |
 | STUN from the network's relay | none: `iceServers: []`; the peers' candidates are this machine's own interface address |
 | the setting in the person's sealed settings file, and its words | a query parameter of the test page; the cost line is drawn, the opt-in is not |

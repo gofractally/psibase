@@ -22,6 +22,7 @@ const FILES = {
     "/lib/verify.mjs": ["text/javascript", path.join(here, "lib/verify.mjs")],
     "/lib/manifest.mjs": ["text/javascript", path.join(here, "lib/manifest.mjs")],
     "/lib/p2p-config.mjs": ["text/javascript", path.join(here, "lib/p2p-config.mjs")],
+    "/dist/manifest.wasm": ["application/wasm", path.join(here, "dist/manifest.wasm")],
     "/vendor/hls.mjs": ["text/javascript", path.join(modules, "hls.js/dist/hls.mjs")],
     "/vendor/p2p-hlsjs.mjs": ["text/javascript", path.join(modules, "p2p-media-loader-hlsjs/dist/p2p-media-loader-hlsjs.es.js")],
     "/vendor/p2p-core.mjs": ["text/javascript", path.join(modules, "p2p-media-loader-core/dist/p2p-media-loader-core-hls.es.js")],

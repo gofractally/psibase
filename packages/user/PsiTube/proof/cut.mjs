@@ -1,12 +1,17 @@
 // FROM A CLIP ALREADY CUT INTO fMP4 HLS (by ffmpeg, for the proof) TO
 // BLOCKS AND A MANIFEST: each piece becomes a file named by its content id,
-// and the manifest (JSON here; pssz in the design) names them. Stands in
+// and the manifest (pssz, packed by psitube-core) names them. Stands in
 // for the upload of the design: nothing is encoded here.
 //   node cut.mjs <directory with out.m3u8> <directory for blocks>
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { cidText, rawCid } from "./lib/cid.mjs";
-import { buildManifest } from "./lib/manifest.mjs";
+import { manifestCode } from "./lib/manifest.mjs";
+
+/** PsiTube's manifest code, built for a browser: `npm run manifest` makes it (package.json). */
+export const MANIFEST_WASM = path.join(path.dirname(fileURLToPath(import.meta.url)), "dist/manifest.wasm");
+export const loadManifestCode = () => manifestCode(fs.readFileSync(MANIFEST_WASM));
 
 /** The init file and the pieces with their lengths, from ffmpeg's own playlist. */
 export const piecesOf = (playlist) => {
@@ -37,14 +42,16 @@ export const cut = async (from, to, shape) => {
         const bytes = fs.readFileSync(path.join(from, path.basename(piece.file)));
         segments.push({ cid: await store(bytes), bytes: bytes.length, duration_ms: piece.duration_ms });
     }
-    const manifest = buildManifest({ ...shape, init: await store(fs.readFileSync(path.join(from, path.basename(init)))), segments });
-    return { manifest, cid: await store(Buffer.from(JSON.stringify(manifest))) };
+    const code = await loadManifestCode();
+    const block = code.pack({ ...shape, init: await store(fs.readFileSync(path.join(from, path.basename(init)))), segments });
+    const cid = await store(block);
+    // What is given back is the manifest AS IT IS READ from its block, not what went in.
+    return { manifest: code.open(cid, block), cid };
 };
 
 if (import.meta.url === `file://${process.argv[1]}`) {
     const [from, to] = process.argv.slice(2);
     if (!from || !to) throw new Error("usage: node cut.mjs <directory with out.m3u8> <directory for blocks>");
     const { manifest, cid } = await cut(from, to, { codecs: "avc1.4d401e,mp4a.40.2", width: 640, height: 360 });
-    const r = manifest.renditions[0];
-    console.log(JSON.stringify({ manifest: cid, segments: r.segments.length, bytes: r.segments.reduce((n, s) => n + s.bytes, 0), largest: Math.max(...r.segments.map((s) => s.bytes)) }));
+    console.log(`manifest ${cid}: ${manifest.segments.length} segments, ${manifest.segments.reduce((n, s) => n + s.bytes, 0)} bytes, the largest ${Math.max(...manifest.segments.map((s) => s.bytes))}`);
 }

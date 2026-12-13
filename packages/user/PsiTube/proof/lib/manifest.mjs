@@ -1,82 +1,81 @@
-// THE MANIFEST OF A VIDEO (what is stored) AND THE HLS PLAYLIST (what the
-// page builds from it in memory and never stores). In the proof the
-// manifest is JSON with the members the design's pssz record has.
-import { cidFromText } from "./cid.mjs";
-import { blockAddress } from "./verify.mjs";
+// THE MANIFEST OF A VIDEO (what is stored: pssz) AND THE HLS PLAYLIST
+// (what the page builds from it in memory and never stores).
+//
+// There is no manifest code here: the record is packed, opened, checked
+// and turned into a playlist by PsiTube's own Rust (`psitube-core`), built
+// for a browser as `../dist/manifest.wasm` (the crate in `../manifest`).
+// In PsiTube that same code runs in the client plugin. This file only
+// carries bytes in and out of it.
+import { cidFromText, cidText } from "./cid.mjs";
 
 /** The most bytes one block may have and still cross in one envelope. */
 export const MAX_BLOCK = 1040000;
-const RAW = 0x55;
-
-const rawId = (cid) => {
-    const id = typeof cid === "string" ? cidFromText(cid) : null;
-    return id !== null && id[1] === RAW;
-};
-const whole = (n, least, most) => Number.isInteger(n) && n >= least && n <= most;
-
-/** Why `manifest` is not one a page plays; [] when it is. */
-export const manifestFaults = (manifest) => {
-    const faults = [];
-    if (manifest === null || typeof manifest !== "object") return ["not a record"];
-    if (manifest.version !== 1) faults.push("version is not 1");
-    if (!Array.isArray(manifest.renditions) || manifest.renditions.length !== 1) return [...faults, "not exactly one rendition"];
-    const r = manifest.renditions[0];
-    if (typeof r.codecs !== "string" || !/^[A-Za-z0-9.,]{1,64}$/.test(r.codecs)) faults.push("codecs");
-    if (!whole(r.width, 1, 16384) || !whole(r.height, 1, 16384)) faults.push("size");
-    if (!whole(r.bandwidth, 1, 0xffffffff)) faults.push("bandwidth");
-    if (!rawId(r.init)) faults.push("init is not a raw block's id");
-    if (!Array.isArray(r.segments) || r.segments.length === 0) return [...faults, "no segments"];
-    r.segments.forEach((s, i) => {
-        if (!rawId(s.cid)) faults.push(`segment ${i}: not a raw block's id`);
-        if (!whole(s.bytes, 1, MAX_BLOCK)) faults.push(`segment ${i}: ${s.bytes} bytes is not 1 to ${MAX_BLOCK}`);
-        if (!whole(s.duration_ms, 1, 60000)) faults.push(`segment ${i}: duration`);
-    });
-    return faults;
-};
 
 /**
- * A manifest from what a segmenter made: the init block's id, and each
- * segment's id, size and length. Throws where it would not be playable.
+ * The manifest code, from the module's bytes. `pack` gives a manifest's
+ * block; `open` gives a CHECKED manifest (or throws, with the code's own
+ * words).
  */
-export const buildManifest = ({ codecs, width, height, init, segments }) => {
-    const seconds = segments.reduce((sum, s) => sum + s.duration_ms, 0) / 1000;
-    const peak = segments.reduce((most, s) => Math.max(most, (s.bytes * 8000) / s.duration_ms), 0);
-    const manifest = {
-        version: 1,
-        renditions: [{ codecs, width, height, bandwidth: Math.ceil(peak), init, segments: segments.map(({ cid, bytes, duration_ms }) => ({ cid, bytes, duration_ms })) }],
+export const manifestCode = async (wasm) => {
+    const { exports: code } = (await WebAssembly.instantiate(wasm, {})).instance;
+    const give = (bytes) => {
+        // (The place first: making it may grow the memory, which makes a buffer taken before it stale.)
+        const at = code.space(bytes.length);
+        new Uint8Array(code.memory.buffer, at, bytes.length).set(bytes);
     };
-    const faults = manifestFaults(manifest);
-    if (faults.length || !(seconds > 0)) throw new Error(`not a manifest: ${faults.join("; ")}`);
-    return manifest;
-};
+    const take = (count) => {
+        const words = count < 0;
+        const at = code.out();
+        const bytes = new Uint8Array(code.memory.buffer, at, Math.abs(count)).slice();
+        if (words) throw new Error(new TextDecoder().decode(bytes));
+        return bytes;
+    };
+    const id = (text) => {
+        const cid = typeof text === "string" ? cidFromText(text) : null;
+        if (cid === null) throw new Error("not a raw block's id");
+        return cid;
+    };
 
-/** The ids a manifest names, the init first. */
-export const namedBlocks = (manifest) => [manifest.renditions[0].init, ...manifest.renditions[0].segments.map((s) => s.cid)];
+    /** A manifest's block from what a segmenter made: ids as text, sizes, lengths. */
+    const pack = ({ codecs, width, height, init, segments }) => {
+        give(id(init));
+        take(code.begin());
+        for (const s of segments) {
+            give(id(s.cid));
+            take(code.segment(s.bytes, s.duration_ms));
+        }
+        give(new TextEncoder().encode(codecs));
+        return take(code.pack(width, height));
+    };
 
-/**
- * The HLS media playlist of a checked manifest: every address is a block's
- * name under `origin` (an origin and nothing more), so the text holds
- * nothing but digits, ids and that origin.
- */
-export const playlistText = (manifest, origin) => {
-    const faults = manifestFaults(manifest);
-    if (faults.length) throw new Error(`not a manifest: ${faults.join("; ")}`);
-    if (new URL(origin).origin !== origin) throw new Error("not an origin");
-    const r = manifest.renditions[0];
-    const target = Math.ceil(Math.max(...r.segments.map((s) => s.duration_ms)) / 1000);
-    const lines = [
-        "#EXTM3U",
-        "#EXT-X-VERSION:7",
-        `#EXT-X-TARGETDURATION:${target}`,
-        "#EXT-X-MEDIA-SEQUENCE:0",
-        "#EXT-X-PLAYLIST-TYPE:VOD",
-        "#EXT-X-INDEPENDENT-SEGMENTS",
-        `#EXT-X-MAP:URI="${blockAddress(origin, r.init)}"`,
-    ];
-    for (const s of r.segments) {
-        lines.push(`#EXTINF:${(s.duration_ms / 1000).toFixed(3)},`);
-        lines.push(blockAddress(origin, s.cid));
-    }
-    lines.push("#EXT-X-ENDLIST", "");
-    return lines.join("\n");
+    /** The manifest that `bytes`, the block `cid` names, hold. */
+    const open = (cid, bytes) => {
+        const name = id(cid);
+        const input = new Uint8Array(name.length + bytes.length);
+        input.set(name);
+        input.set(bytes, name.length);
+        give(input);
+        take(code.open());
+        give(new Uint8Array(0));
+        const ids = take(code.named());
+        const named = [];
+        for (let at = 0; at < ids.length; at += 36) named.push(cidText(ids.subarray(at, at + 36)));
+        const segments = named.slice(1).map((cid, i) => ({ cid, bytes: code.segment_bytes(i), duration_ms: code.segment_ms(i) }));
+        const bandwidth = code.bandwidth();
+        // The module holds ONE open manifest: the playlist is made now, per origin asked, from this one.
+        return {
+            init: named[0],
+            named,
+            segments,
+            bandwidth,
+            /** The HLS media playlist: every address a block's name under `origin`. */
+            playlist: (origin) => {
+                give(input);
+                take(code.open());
+                give(new TextEncoder().encode(origin));
+                return new TextDecoder().decode(take(code.playlist()));
+            },
+        };
+    };
+    return { pack, open };
 };

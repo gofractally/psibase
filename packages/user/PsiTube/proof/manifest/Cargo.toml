@@ -1,0 +1,13 @@
+[package]
+name = "psitube-proof-manifest"
+description = "The proof's page and its cutter pack, open and play the manifest with PsiTube's own code (psitube-core), built for a browser: no second manifest code in JavaScript"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+psitube-core = { path = "../../core", version = "0.29.0" }

@@ -9,7 +9,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { cut } from "./cut.mjs";
 import { hostKeys } from "./lib/pass.mjs";
-import { namedBlocks } from "./lib/manifest.mjs";
 import { startServer } from "./server.mjs";
 import { startTracker } from "./tracker.mjs";
 
@@ -29,10 +28,10 @@ const check = (ok, what) => {
 const mb = (n) => `${(n / 1e6).toFixed(2)} MB`;
 
 const { manifest, cid: manifestId } = await cut(clip, blocks, { codecs: "avc1.4d401e,mp4a.40.2", width: 640, height: 360 });
-const named = namedBlocks(manifest);
-const segmentIds = manifest.renditions[0].segments.map((s) => s.cid);
-const videoBytes = manifest.renditions[0].segments.reduce((n, s) => n + s.bytes, 0);
-console.log(`the clip: ${segmentIds.length} segments, ${mb(videoBytes)}, the largest ${Math.max(...manifest.renditions[0].segments.map((s) => s.bytes))} bytes; manifest ${manifestId}`);
+const named = manifest.named;
+const segmentIds = manifest.segments.map((s) => s.cid);
+const videoBytes = manifest.segments.reduce((n, s) => n + s.bytes, 0);
+console.log(`the clip: ${segmentIds.length} segments, ${mb(videoBytes)}, the largest ${Math.max(...manifest.segments.map((s) => s.bytes))} bytes; manifest ${manifestId}`);
 
 const host = await hostKeys();
 const tracker = await startTracker(host.publicKey);
@@ -140,7 +139,7 @@ try {
     // A segment a peer began and the host finished: the page asks the host for the WHOLE block (so that its own
     // check covers every byte the host sent), and the library counts as "host" only the part it still needed.
     const mixed = b1.peer_passed.filter((cid) => !byPeer.includes(cid));
-    const sizeOf = new Map(manifest.renditions[0].segments.map((s) => [s.cid, s.bytes]));
+    const sizeOf = new Map(manifest.segments.map((s) => [s.cid, s.bytes]));
     const lost = mixed.reduce((n, cid) => n + sizeOf.get(cid), 0) - (hostBytes("b") - b1.host_bytes);
     check(hostBytes("b") >= b1.host_bytes && lost >= 0 && (mixed.length > 0 || hostBytes("b") === b1.host_bytes), `the host's own count for B is ${hostBytes("b")} bytes; the library counts ${b1.host_bytes} as from the host${mixed.length ? ` (${mixed.length} segment(s) a peer began and the host finished: the host sent those whole)` : " (the same)"}`);
     check(b1.host_bytes + b1.peer_bytes === videoBytes, `host + peers for B is the video's segments exactly: ${b1.host_bytes + b1.peer_bytes} of ${videoBytes} bytes`);

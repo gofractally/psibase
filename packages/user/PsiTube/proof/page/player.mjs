@@ -7,7 +7,7 @@
 //                    sends, so that it holds wrong bytes and gives them on
 import Hls from "hls.js";
 import { BLOCK_PREFIX, cidOfAddress, isBlock } from "/lib/verify.mjs";
-import { manifestFaults, playlistText } from "/lib/manifest.mjs";
+import { manifestCode } from "/lib/manifest.mjs";
 import { blockLoader } from "/block-loader.mjs";
 
 const params = new URLSearchParams(location.search);
@@ -74,10 +74,11 @@ const swarmEntry = async () => (await network(`/pass?manifest=${manifestId}`)).j
 
 try {
     const bytes = await block(manifestId);
-    const manifest = JSON.parse(new TextDecoder().decode(bytes));
-    const faults = manifestFaults(manifest);
-    if (faults.length) throw new Error(faults.join("; "));
-    const playlist = URL.createObjectURL(new Blob([playlistText(manifest, location.origin)], { type: "application/vnd.apple.mpegurl" }));
+    // The manifest is pssz, opened and checked by PsiTube's own code (psitube-core, built for a browser;
+    // the plugin's part in PsiTube). The module is this page's own file, not a block.
+    const code = await manifestCode(await (await network("/dist/manifest.wasm")).arrayBuffer());
+    const manifest = code.open(manifestId, bytes);
+    const playlist = URL.createObjectURL(new Blob([manifest.playlist(location.origin)], { type: "application/vnd.apple.mpegurl" }));
 
     const ahead = Number(params.get("ahead") ?? 30);
     let hls;
@@ -89,7 +90,7 @@ try {
             maxBufferLength: ahead,
             maxMaxBufferLength: ahead,
             loader: blockLoader(block, (cid, bytes) => {
-                if (cid === manifest.renditions[0].init) return;
+                if (cid === manifest.init) return;
                 stats.host_bytes += bytes;
                 stats.segments.push({ cid, source: "http", bytes });
             }, Hls.DefaultConfig.loader),
