@@ -24,6 +24,11 @@
 //!   `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
 //!   from no other carrier ([`Carrier::takes`]): through the dock or the
 //!   mailbox they would be readable by the node, so they are refused there.
+//!   ONE EXCEPTION, which gives the node nothing to read: a `part` also
+//!   rides the two introducers (the dock's and the chain's signal), where
+//!   its bytes are a piece of an `intro`, which is sealed and signed as a
+//!   whole. An introduction with many candidates is larger than either
+//!   passes at once (4096 bytes, 1900 bytes), and is not dropped for that.
 //!
 //! CALLS (the optional pairing; a request may be answered by several
 //! devices, and the app chooses): `knock` -> `welcome`, `call-offer` ->
@@ -103,7 +108,9 @@ impl Carrier {
         match self {
             Carrier::Mailbox | Carrier::Parts => matches!(message, Mail(_)),
             Carrier::Signal => matches!(message, Intro(_) | Part(_)),
-            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_)),
+            // (A `part` here is a piece of an `intro` that is larger than the introducer passes at once: what the
+            // pieces make is opened as an `intro`, sealed and signed, or it is nothing.)
+            Carrier::Peer => matches!(message, Intro(_) | Knock(_) | Welcome(_) | Part(_)),
             Carrier::Handshake => matches!(message, Hello(_) | Proof(_)),
             Carrier::Channel => !matches!(message, Knock(_) | Welcome(_) | RoomLine(_) | Intro(_)),
             Carrier::Room => matches!(message, RoomLine(_)),
@@ -115,7 +122,7 @@ impl Carrier {
         match self {
             Carrier::Mailbox => crate::wire::MAX_MAILBOX,
             Carrier::Signal => crate::wire::MAX_SIGNAL,
-            Carrier::Peer => 4096,
+            Carrier::Peer => crate::wire::MAX_PEER,
             Carrier::Channel | Carrier::Handshake => MAX_FRAME,
             Carrier::Parts => MAX_SEALED + 64,
             Carrier::Room => MAX_ROOM_NAME + MAX_ROOM_TEXT + 256,

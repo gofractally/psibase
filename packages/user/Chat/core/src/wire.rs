@@ -69,6 +69,11 @@ pub const MAX_PART_BYTES: usize = 16_000;
 /// The bytes of one part of an introduction sent through `chat::signal`:
 /// a `Frame::Part` of this size is within `MAX_SIGNAL`.
 pub const SIGNAL_PART_BYTES: usize = 1800;
+/// The most bytes the peer introducer passes at once (`dock.peer`; the node's `maxIntroBlob`).
+pub const MAX_PEER: usize = 4096;
+/// The most bytes of one part of an introduction that goes through the peer
+/// introducer: a `part` envelope of this size is within `MAX_PEER`.
+pub const PEER_PART_BYTES: usize = 3900;
 pub const MAX_PARTS: usize = 32;
 /// Ids of one `Have` or `Want` frame.
 pub const MAX_IDS_PER_FRAME: usize = 1000;
@@ -252,6 +257,17 @@ pub struct Entry {
     pub lamport: u64,
     pub device: Id,
     pub deleted: bool,
+}
+
+/// THE VALUE OF A `react/` ENTRY of the state map (`crate::state`): whether
+/// the reaction is put or taken back, and when its author did so (the
+/// author's clock, never later than when this account first heard of it).
+/// The latest `at_ms` holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct Reacted {
+    pub at_ms: u64,
+    pub on: bool,
 }
 
 // ------------------------------------------------------------------ groups
@@ -671,6 +687,7 @@ wire! {
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,
+    Reacted => 16,
     Hello => 128,
     SignedHello => 192,
     Transcript => 256,

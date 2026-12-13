@@ -167,7 +167,8 @@ fn each_type_rides_only_the_carriers_that_protect_it() {
     // The chain's mailbox keeps SEALED mail and nothing else: no clear type, not even a knock.
     assert_eq!(taken(Carrier::Mailbox), ["mail"]);
     // Through the dock (the node passes it and could read it): what is sealed, and what is clear, signed and without content.
-    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome"]);
+    // (And a `part`: a piece of an `intro` larger than the introducer passes at once. Its bytes are sealed.)
+    assert_eq!(taken(Carrier::Peer), ["intro", "knock", "welcome", "part"]);
     assert_eq!(taken(Carrier::Signal), ["intro", "part"]);
     assert_eq!(taken(Carrier::Handshake), ["hello", "proof"]);
     assert_eq!(taken(Carrier::Room), ["room-line"]);

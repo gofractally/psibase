@@ -780,7 +780,7 @@ impl ApiHandler for Chat {
         me()?;
         identity()?;
         let key = engine::seen_key(&id_of(&conv)?, &id_of(&id)?);
-        Ok(with(|core| core.state.as_ref().and_then(|state| state.seen(&key))).unwrap_or(0))
+        Ok(with(|core| core.state.as_ref().and_then(|state| state.time(&key))).unwrap_or(0))
     }
 
     async fn set_draft(&self, conv: String, text: String) -> Result<()> {

@@ -6,51 +6,97 @@
 //! entries in any order, any number of times, and end up equal. A delete
 //! leaves a tombstone, so it wins over older values elsewhere.
 //!
-//! ONE CLASS OF KEYS IS NOT LAST-WRITER-WINS: `seen/...`, WHEN A MESSAGE
-//! WAS READ. Its value is a time (8 bytes, milliseconds, little endian) and
-//! THE EARLIEST TIME HOLDS, whichever device wrote it and whenever: a
-//! person reads a message once, on whichever of their devices was first,
-//! and a clock that counts from that reading (a message that deletes itself
-//! some time after it was read) must start once across all of them. Such
-//! an entry is never deleted (a tombstone loses to any time). It is still
-//! one total order on the entries of a key, so the merge keeps all three
-//! properties.
+//! TWO CLASSES OF KEYS ARE NOT LAST-WRITER-WINS, because what they say did
+//! not happen on the device that wrote it down, so "whichever device wrote
+//! last" would be an accident of which device heard what first:
+//!
+//! - WHEN SOMETHING FIRST HAPPENED ([`EARLIEST`]): `seen/` (when this
+//!   account read a message), `got/` and `readby/` (when another account
+//!   had, and read, a message of this account's: the ticks under it) and
+//!   `at/` (when a message whose sender's clock ran ahead first arrived).
+//!   The value is a time (8 bytes, milliseconds, little endian) and THE
+//!   EARLIEST TIME HOLDS, whichever device wrote it and whenever: a thing
+//!   happens once, and a clock that counts from it (a message that deletes
+//!   itself some time after it was read) must start once on all devices.
+//! - WHAT SOMEBODY LAST SAID ([`LATEST`]): `react/`, a reaction of one
+//!   account with one emoji to one message. The value is a packed
+//!   [`Reacted`] (`{ at_ms, on }`: put or taken back, and when its author
+//!   did so) and THE LATEST `at_ms` HOLDS: a reaction that was put and then
+//!   taken back is taken back on every device, in whatever order the two
+//!   were heard.
+//!
+//! An entry of either class is never deleted (a tombstone, or a value that
+//! is not of its form, loses to any that is). Each is still one total order
+//! on the entries of a key, so the merge keeps all three properties.
 
 use crate::keys::digest;
-use crate::wire::{self, Entry, MAX_STATE_KEY, MAX_STATE_VALUE};
+use crate::wire::{self, Entry, Reacted, MAX_STATE_KEY, MAX_STATE_VALUE};
 use crate::Id;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 pub const DOMAIN_STATE: &[u8] = b"psibase chat/1/state";
 
-/// The total order on the entries of one key: the stamp first (lamport,
-/// then device), then the content (which only matters if a broken device
-/// uses a stamp twice).
+/// The total order on the entries of one key: for a key of a class, what
+/// its value says first (the earlier time, the later saying); then the
+/// stamp (lamport, then device), then the content (which only matters if a
+/// broken device uses a stamp twice).
 pub fn compare(a: &Entry, b: &Entry) -> Ordering {
-    if is_seen(&a.key) && is_seen(&b.key) {
-        // The earlier time is the GREATER entry (it is the one kept); what
-        // is no time at all (a tombstone, a value of another length) is
-        // below every time. Then the stamp, so that the order is total.
-        let rank = |e: &Entry| seen_at(e).map_or(0, |at| u64::MAX - at.min(u64::MAX - 1));
-        return (rank(a), a.lamport, &a.device, a.deleted, &a.value).cmp(&(rank(b), b.lamport, &b.device, b.deleted, &b.value));
+    // (Two entries that are compared are of one key; the rank is of the class of each all the same.)
+    (rank(a), a.lamport, &a.device, a.deleted, &a.value).cmp(&(rank(b), b.lamport, &b.device, b.deleted, &b.value))
+}
+
+/// What an entry's value says, as a number of which the GREATER holds: an
+/// earlier time for an [`EARLIEST`] key, a later one for a [`LATEST`] key;
+/// 0 for what is of no class, and for what is not of its class's form (a
+/// tombstone, a value of another shape), which so loses to any that is.
+fn rank(entry: &Entry) -> u64 {
+    if is_earliest(&entry.key) {
+        time_of(entry).map_or(0, |at| u64::MAX - at.min(u64::MAX - 1))
+    } else if is_latest(&entry.key) {
+        reacted(entry).map_or(0, |said| said.at_ms.saturating_add(1))
+    } else {
+        0
     }
-    (a.lamport, &a.device, a.deleted, &a.value).cmp(&(b.lamport, &b.device, b.deleted, &b.value))
 }
 
-/// The keys whose EARLIEST value holds: when a message was read.
+/// When this account first read a message, on any device: `seen/<conv>/<message>`.
 pub const SEEN: &str = "seen/";
+/// When another account first had a message of this account's: `got/<conv>/<message>/<account>`.
+pub const GOT: &str = "got/";
+/// When another account first read one: `readby/<conv>/<message>/<account>`.
+pub const READ_BY: &str = "readby/";
+/// When a message whose sender's clock ran ahead first arrived at this account: `at/<conv>/<message>`.
+pub const AT: &str = "at/";
+/// The keys whose EARLIEST time holds.
+pub const EARLIEST: [&str; 4] = [SEEN, GOT, READ_BY, AT];
+/// A reaction: `react/<conv>/<message>/<account>/<emoji>`.
+pub const REACT: &str = "react/";
+/// The keys whose LATEST saying holds.
+pub const LATEST: [&str; 1] = [REACT];
 
-pub fn is_seen(key: &str) -> bool {
-    key.starts_with(SEEN)
+pub fn is_earliest(key: &str) -> bool {
+    EARLIEST.iter().any(|class| key.starts_with(class))
 }
 
-/// The time a `seen/` entry says; none for a tombstone or a value that is no time.
-pub fn seen_at(entry: &Entry) -> Option<u64> {
+pub fn is_latest(key: &str) -> bool {
+    LATEST.iter().any(|class| key.starts_with(class))
+}
+
+/// The time an [`EARLIEST`] entry says; none for a tombstone or a value that is no time.
+pub fn time_of(entry: &Entry) -> Option<u64> {
     if entry.deleted {
         return None;
     }
     <[u8; 8]>::try_from(&entry.value[..]).ok().map(u64::from_le_bytes)
+}
+
+/// What a [`LATEST`] entry says; none for a tombstone or a value that is no [`Reacted`].
+pub fn reacted(entry: &Entry) -> Option<Reacted> {
+    if entry.deleted {
+        return None;
+    }
+    wire::unpack::<Reacted>(&entry.value).ok()
 }
 
 /// A well-formed entry, in its one form: a lamport of at least 1, the key
@@ -131,8 +177,8 @@ impl StateMap {
         self.write(Entry { key: key.to_string(), value: Vec::new(), lamport: 0, device: self.device, deleted: true })
     }
 
-    /// (For a `seen/` key the entry that HOLDS is returned: the earlier
-    /// time, if this map had one already.)
+    /// (For a key of a class the entry that HOLDS is returned: the earlier
+    /// time, or the later saying, if this map had one already.)
     fn write(&mut self, mut entry: Entry) -> Option<Entry> {
         entry.lamport = self.clock.checked_add(1)?;
         let entry = check(&entry)?;
@@ -145,9 +191,19 @@ impl StateMap {
         self.map.get(key)
     }
 
-    /// When the message of a `seen/` key was first read, on any device.
-    pub fn seen(&self, key: &str) -> Option<u64> {
-        self.map.get(key).and_then(seen_at)
+    /// The time an [`EARLIEST`] key holds: when it first happened, on any device.
+    pub fn time(&self, key: &str) -> Option<u64> {
+        self.map.get(key).and_then(time_of)
+    }
+
+    /// What a [`LATEST`] key holds: what was last said.
+    pub fn said(&self, key: &str) -> Option<Reacted> {
+        self.map.get(key).and_then(reacted)
+    }
+
+    /// The entries whose key begins with `prefix`, tombstones included, by key.
+    pub fn prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
+        self.map.range(prefix.to_string()..).take_while(move |(key, _)| key.starts_with(prefix)).map(|(_, entry)| entry)
     }
 
     /// Merges entries from anywhere (another device, the disk). Returns
