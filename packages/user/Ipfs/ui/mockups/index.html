@@ -21,26 +21,16 @@
  <a href="host-files.html?show=waiting"><b>Pay ahead, with a transfer waiting</b><small>Received in the same transaction; "receive automatically" offered, never ticked.</small></a>
  <a href="host-files.html?show=nocap"><b>A deposit that is not counted</b><small>Arrived, and no monthly limit is set: said in words, with the one step.</small></a>
  <a href="host-files.html?show=over"><b>More used than the host allows</b><small>The host has stopped; nothing is deleted; what to do.</small></a>
- <a href="host-files.html?show=confirm-replace"><b>Confirm: replace</b><small>The page's own confirm, with the file named.</small></a>
+ <a href="host-files.html?show=confirm-replace"><b>Confirm: replace</b><small>The page's own confirm, with the file named. In Files nothing else stands between a press and the loss.</small></a>
  <a href="host-files.html?show=confirm-remove"><b>Confirm: delete</b><small>The page's own confirm.</small></a>
  <a href="host-files.html?show=confirm-public"><b>Confirm: make public</b><small>The page's own confirm; who pays.</small></a>
- <a href="host-files.html?show=remembered"><b>What apps may do without asking</b><small>The list, and taking it back.</small></a>
 </div>
 
-<h2>Files' permission dialog, for another app (ask.html)</h2>
-<p>Shown by Home in a window over the app in front, only when ANOTHER app's page reaches a call of Files that replaces, deletes or makes public. Home's bar names who asks; the body is Files' own page. Here the window is drawn by the mock, to judge the size.</p>
-<div class="cards">
- <a href="ask.html?show=replace&framed=1"><b>Replace, in the app's own folder</b><small>The one thing that can be remembered, if the person ticks it.</small></a>
- <a href="ask.html?show=outside&framed=1"><b>Replace, outside its folder</b><small>Asked each time.</small></a>
- <a href="ask.html?show=remove&framed=1"><b>Delete</b><small>Asked each time.</small></a>
- <a href="ask.html?show=public&framed=1"><b>Make public</b><small>Asked each time; who pays.</small></a>
- <a href="ask.html?show=long&framed=1"><b>The longest names</b><small>A long path and a long domain.</small></a>
- <a href="ask.html?show=replace"><b>The dialog by itself</b><small>As the frame's page, no window around it.</small></a>
-</div>
+<h2>Another app asking Files for something</h2>
+<p>Not in this mock, because it is built: an app that wants to keep files in the person's files is granted its own folder by Files' approval page (<code>approve.html</code>, shown by Home over the app that asked), and what was granted to which app is listed, changed and taken back in the Files page under Apps. No other app can replace, delete or make public a file kept at a host: those calls are for Files' own page.</p>
 
 <h2>Readings to confirm</h2>
 <ul>
- <li><b>What can be remembered for another app.</b> Only "this app may replace files in its own folder (apps/&lt;app&gt;)", only when the person ticks it, listed in Files with "Ask again". Deleting, making public, and anything outside the app's own folder are asked every time, with no box to tick.</li>
  <li><b>Sharing a sealed file.</b> The people named are handed the file and cannot open it: giving them the key is not built. The mock says so in the sheet. Should sharing a sealed file be held back until it is?</li>
  <li><b>Words for money.</b> "Used and not yet paid", "this host lets you run up", "paid ahead", "monthly limit". No balance sheet words.</li>
  <li><b>The deposit.</b> One press, one transaction: receive what waits (ticked, because the balance alone does not cover it), set the monthly limit if there is none, deposit. "Receive automatically from now on" is offered and off.</li>

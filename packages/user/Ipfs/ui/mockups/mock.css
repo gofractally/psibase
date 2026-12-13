@@ -63,18 +63,3 @@ h1, h2, h3, p { margin:0; }
   .btn { min-height:44px; } .head { padding:12px 14px; } .tools { padding:10px 14px 4px; } .note { margin:10px 14px 0; }
   .back { place-items:end center; padding:0; } .sheet { border-radius:14px 14px 0 0; max-width:none; padding-bottom:calc(18px + env(safe-area-inset-bottom,0px)); }
 }
-
-/* Files' permission dialog (ask.html): the body of a window Home draws. No title bar of its own. */
-body.ask { background:var(--card); }
-.ask main { padding:16px 18px 18px; max-width:34rem; margin:0 auto; }
-.ask .from { color:var(--dim); margin-bottom:8px; }
-.ask .what { font-size:17px; font-weight:600; line-height:1.3; overflow-wrap:anywhere; }
-.ask .then { margin-top:10px; } .ask .then li { margin:4px 0; } .ask ul { padding-left:18px; margin:8px 0 0; color:var(--dim); }
-.ask .acts { display:flex; gap:8px; margin-top:18px; } .ask .acts .btn { flex:1; min-height:44px; }
-/* (Only in the mock: the window Home would draw around the dialog, to judge its size.) */
-.stage { min-height:100vh; display:grid; place-items:center; background:#0007; padding:16px; }
-.modal { width:100%; max-width:440px; border-radius:14px; overflow:hidden; border:1px solid var(--line); background:var(--card); box-shadow:0 18px 50px #0008; }
-.modal .bar { display:flex; gap:10px; align-items:center; padding:10px 14px; background:var(--hi); border-bottom:1px solid var(--line); font-size:13px; }
-.modal .bar b { flex:1; } .modal .bar .x { width:28px; height:28px; border-radius:50%; }
-.modal iframe { display:block; width:100%; border:0; height:400px; }
-@media (max-width:700px) { .stage { place-items:end center; padding:0; } .modal { max-width:none; border-radius:14px 14px 0 0; } }

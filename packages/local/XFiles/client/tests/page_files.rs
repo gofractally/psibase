@@ -291,25 +291,8 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
     let (blocks, live) = kept();
     assert_eq!((blocks, live), (named(&list), named(&list)));
 
-    // ---- A FILE REPLACED: the person is asked BEFORE it is sent; "no" sends nothing and changes nothing.
+    // ---- A FILE REPLACED. (The page asked the person; the plugin asks its own page nothing.)
     let newer = bytes_of(900_000, 12);
-    played::ANSWER.with(|a| *a.borrow_mut() = 1);
-    let sent = outside();
-    let no = page.put("films/one.mp4", &newer, true);
-    assert!(no.is_err_and(|why| why.contains("did not approve")));
-    assert_eq!(asked(), 1);
-    played::ASKED.with(|a| {
-        let a = a.borrow();
-        assert!(
-            a[0].starts_with(&format!("Replace at {DOMAIN}?")) && a[0].contains("films/one.mp4"),
-            "{}",
-            a[0]
-        );
-    });
-    let still = page.files();
-    assert_eq!(page.read(&still[0]), movie);
-    let _ = sent;
-    played::ANSWER.with(|a| *a.borrow_mut() = 0);
     let put = page.put("films/one.mp4", &newer, true).unwrap();
     assert_eq!(put.parts, 1);
     let list = page.files();
@@ -321,12 +304,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
         "THE THREE PARTS OF THE FILE REPLACED ARE GONE with the update that replaced them: no request was made for them"
     );
 
-    // ---- A FILE REMOVED: asked; then gone, and its block with it.
-    played::ANSWER.with(|a| *a.borrow_mut() = 1);
-    let no = page.done("remove", &(DOMAIN.to_string(), "notes/a.txt".to_string()));
-    assert!(no.is_err_and(|why| why.contains("did not approve")));
-    assert_eq!(page.files().len(), 2);
-    played::ANSWER.with(|a| *a.borrow_mut() = 0);
+    // ---- A FILE REMOVED: gone, and its block with it.
     page.done("remove", &(DOMAIN.to_string(), "notes/a.txt".to_string()))
         .unwrap();
     let list = page.files();
@@ -394,11 +372,10 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
     sealed.sealed_key = vec![1; 80];
     let no: Result<Put, String> = page.call("copy", &(DOMAIN.to_string(), sealed));
     assert!(no.is_err_and(|why| why.contains("sealed")));
-    println!(
-        "{} requests left by the way out; the person was asked {} times",
-        outside(),
-        asked()
-    );
+    // THE FAULT THIS CATCHES: a plugin that puts a question to the person for its own page's replacing or
+    // removing. In a browser the client declines such a question, and nothing could be replaced or removed.
+    assert_eq!(asked(), 0, "the plugin asks its own page nothing");
+    println!("{} requests left by the way out", outside());
 }
 
 /// Who the host lets read a block: none, the owner alone.
@@ -513,26 +490,7 @@ fn a_shared_file_is_shared_whole_and_stays_shared_when_it_changes() {
         }
     }
 
-    // ---- PUBLIC, I PAY: asked, with the name, the host, and that the person pays for every read. "No" changes
-    // nothing and sends nothing.
-    let (before, sent) = (asked(), outside());
-    played::ANSWER.with(|a| *a.borrow_mut() = 1);
-    let no = share(&mut page, "own.txt", PUBLIC, &[]);
-    assert!(no.is_err_and(|why| why.contains("did not approve")));
-    played::ANSWER.with(|a| *a.borrow_mut() = 0);
-    played::ASKED.with(|a| {
-        let a = a.borrow();
-        let question = a.last().unwrap();
-        assert!(
-            question.starts_with("Make own.txt public?")
-                && question.contains("own.txt (30000 bytes)")
-                && question.contains("You pay hosta for every read"),
-            "{question}"
-        );
-    });
-    assert_eq!(asked(), before + 1);
-    let _ = sent;
-    assert_eq!(find(&page.files(), "own.txt").read, 0);
+    // ---- PUBLIC, I PAY.
     assert_eq!(share(&mut page, "own.txt", PUBLIC, &[]), Ok(1));
     let own = find(&page.files(), "own.txt");
     assert_eq!(own.read, PUBLIC);
@@ -540,12 +498,12 @@ fn a_shared_file_is_shared_whole_and_stays_shared_when_it_changes() {
         assert_eq!(level(&id), Some((PUBLIC, vec![])));
     }
 
-    // ---- TAKEN BACK: every block is the owner's alone again, and the list says so. (No question: nobody else
-    // pays, and nothing is lost.)
-    let before = asked();
+    // ---- TAKEN BACK: every block is the owner's alone again, and the list says so.
     assert_eq!(share(&mut page, "films/one.mp4", 0, &[]), Ok(1));
     assert_eq!(share(&mut page, "docs", 0, &[]), Ok(2));
-    assert_eq!(asked(), before);
+    // THE PLUGIN ASKED ITS OWN PAGE NOTHING, for any of it ("the person's own app acting on its own service
+    // asks nothing": the page confirms; a browser's client answers a plugin's question "declined").
+    assert_eq!(asked(), 0);
     let list = page.files();
     assert!(list.iter().all(|f| (f.read != 0) == (f.path == "own.txt")));
     assert_eq!(
@@ -697,39 +655,4 @@ fn a_file_put_into_a_shared_folder_takes_the_folders_level() {
         .unwrap();
     let again = put(&mut page, "tmp/two.txt");
     assert_eq!((again.read, level(&ids(&again)[0])), (0, None));
-}
-
-/// THE FAULT THIS CATCHES: a question too long to be read whole (over
-/// 240 plain characters), or one cut where the person would have read
-/// which file it is. With the longest path, domain and name.
-#[test]
-fn every_question_is_short_and_names_the_file() {
-    use xfiles_client::page::{delete_text, public_text, replace_text, QUESTION};
-    let path = format!("{}/the-end.txt", "folder/".repeat(140));
-    let domain = format!("{}.example", "sub.".repeat(60));
-    for text in [
-        replace_text(&path, &domain, "this one"),
-        replace_text(&path, &domain, "the copy"),
-        delete_text(&path, &domain),
-        public_text(&path, None, u64::MAX, "abcdefghij", &domain),
-        public_text(&path, Some(1), u64::MAX, "abcdefghij", &domain),
-        public_text(&path, Some(1_000_000), u64::MAX, "abcdefghij", &domain),
-    ] {
-        assert!(
-            text.chars().count() <= QUESTION,
-            "{}: {text}",
-            text.chars().count()
-        );
-        assert!(
-            text.contains("the-end.txt") && text.contains(".example"),
-            "{text}"
-        );
-    }
-    // A short one is said whole.
-    assert_eq!(
-        delete_text("docs/a.txt", "files.example"),
-        "docs/a.txt will no longer be kept at files.example. This cannot be undone."
-    );
-    assert!(public_text("docs", Some(3), 10, "hosta", "files.example")
-        .contains("the 3 files in docs (10 bytes) at files.example. You pay hosta for every read"));
 }

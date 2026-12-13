@@ -650,55 +650,42 @@ by an interface that exists in that test only. With them went the
 "120 keys in ten minutes" question: a page is handed no content key any
 more.
 
-The questions are `host::ask`: drawn by the client (the supervisor, the
-dock, the terminal), never by the page, with the plugin's words: before
-a file is replaced or removed, and before one is made public.
-
-**IN A BROWSER NOBODY CAN BE ASKED YET.** The supervisor's host answers
-`host::ask` "declined: this client cannot ask that question yet". So
-from the Files page today a file can be stored, read, copied by pin and
-shared with named accounts or with anybody signed in, and it CANNOT be
-replaced, removed or made public: each is declined and nothing changes
-at the host (shown, below).
-
-THE THREE QUESTIONS WERE WRITTEN AGAINST THE WRONG CALL, and are to be
-taken out (waiting for the word to do it). The tree's rule
-(`doc/src/specifications/app-architecture/client-plugins.md`, "Asking
-the user") and the owner's (2026-12-13, "you never have to ask your own
-app to do something when you are in it"):
-- **The person's own app acting on its own files asks nothing.** The
-  Files PAGE confirms replacing, deleting and making public in its own
-  UI, with the file named, before it calls the plugin; a test of the
-  page is to show that none of the three calls leaves it without that
-  confirm pressed.
+THE PLUGIN ASKS ITS OWN PAGE NOTHING (`doc/src/specifications/
+app-architecture/client-plugins.md`, "Asking the user": "The user's own
+app acting on its own service asks nothing"; the owner, 2026-12-13: "you
+never have to ask your own app to do something when you are in it").
+Before, replacing, removing and making public were each a `host::ask`
+of the plugin's; a browser's client declines that call, so none of the
+three could be done from a browser. They are gone.
+- **The Files PAGE confirms** replacing (a file put or copied where one
+  is kept), deleting and making public, in its own UI, with the file
+  named, before it calls the plugin: `Ipfs/ui/src/lib/host-files.ts`
+  (the only place in the page that has those calls; each is made after
+  `confirm` answered `true`) and `components/confirm-sheet.tsx`. Its
+  test presses the real sheet over a plugin that records its calls, and
+  was shown failing against: the confirm skipped; the call made before
+  the answer; closing the sheet taken as yes; a folder made public
+  unasked.
 - **A request from ANOTHER app is shown by the app that owns the data,
-  in its own view**, as a sign-in with another service is: the owning
-  plugin keeps the request and calls `host::present`, and its own
-  approval page takes the answer (as Files does today for an app's
-  folder, `Ipfs/client-plugin/src/apps.rs`, `ui/approve.html`). NO
-  OTHER APP REACHES THESE THREE CALLS TODAY: every call of the hosts
-  interface is for the app's own page only (`own_page`). How a grant
-  to another app is drawn in a browser is being settled by the
-  supervisor's owner; nothing of it is built or fixed here.
-WHAT THIS CHANGES in the paragraph below, STATED for the owner's eyes:
-with the questions gone, a Files page that runs hostile code CAN
-replace, remove and make public with no question (it is the own page).
-What then stands between such a page and the person's files is only
-that Files' page runs no foreign script (a preview that runs script is
-the case to close: it must not run in the page's own origin).
+  in its own view** (`host::present`, then the owner's `approve.html`
+  in the dock), as Files does for an app's folder
+  (`Ipfs/client-plugin/src/apps.rs`). NO OTHER APP REACHES THE CALLS OF
+  THE HOSTS INTERFACE: each is for the app's own page only (`own_page`).
 
 **What a Files page that runs hostile code can and cannot do** (a preview
 that runs script; it IS the own page, so the gate passes). It can read
 the list and the plain bytes of any file the person could open (part by
 part, through the plugin), store new files, and copy by pin what the
-account may read. It cannot, without the person pressing a question it
-did not draw: replace or remove a kept file, or make one public at the
-person's cost. It cannot get anything signed for a block, a root or a
-level of its choosing, and it holds no session token and no key. It CAN
-share a file with accounts or with anybody signed in, and take that
-back, without a question (nobody else pays, nothing is lost; the readers
-pay for their reads): STATED, and a question there is one line if it is
-wanted. What still leaves the page, if it may talk to anybody, are the
+account may read. IT CAN ALSO replace or remove a kept file, make one
+public at the person's cost, and share one with anybody: the page's own
+confirm is drawn by the page, so code running in the page can press it
+or go round it, and the plugin asks its own page nothing. THIS IS BY
+DESIGN and its cost is stated: nothing drawn by the client stands
+between Files' own page and the person's files at a host. What holds is
+that Files' page runs no foreign script (a preview of a file that runs
+script must not run in the page's own origin). It still cannot get
+anything signed for a block, a root or a level of its choosing beyond
+what those calls do, and it holds no session token and no key. What still leaves the page, if it may talk to anybody, are the
 bytes it could read: that is the page's allowed destinations (`Who may
 call a host`).
 

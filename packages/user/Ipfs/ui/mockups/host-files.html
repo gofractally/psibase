@@ -13,7 +13,7 @@
        confirm-replace | confirm-remove | confirm-public   THE PAGE'S OWN CONFIRM: in Files nothing else stands
                 between a press and the plugin's call (the plugin does not ask its own page), so each names
                 the file and what is lost or paid, and the call is made only from its second button
-       remembered   what the person let other apps do without asking, and taking it back
+                (BUILT: src/lib/host-files.ts, src/components/confirm-sheet.tsx)
      ?scheme=dark|light plays the person's setting (none: Auto). -->
 <link rel="stylesheet" href="mock.css">
 <script src="hooks.js"></script>
@@ -38,9 +38,7 @@ $("side").innerHTML = `
   <button class="place"><span>◎</span><span><b>The network</b><small>Your files and your site</small></span></button>
   <h4>Kept at your hosts</h4>
   <button class="place on"><span>▣</span><span><b>${at}</b><small>Run by @${m.host.account}</small></span></button>
-  <button class="place" data-go="hosts"><span>＋</span><span><b>Choose hosts</b><small>Where your larger files are kept</small></span></button>
-  <h4>Apps</h4>
-  <button class="place" data-go="remembered"><span>◇</span><span><b>What apps may do</b><small>1 thing you are not asked about</small></span></button>`;
+  <button class="place" data-go="hosts"><span>＋</span><span><b>Choose hosts</b><small>Where your larger files are kept</small></span></button>`;
 
 $("head").innerHTML = `
   <h1>${at} <span class="chip ${over ? "warn" : "ok"}">${over ? "Not taking or sending files" : "Reachable"}</span></h1>
@@ -125,11 +123,7 @@ const confirmSheet = (kind) => {
   return `<div class="sheet" role="alertdialog"><h2 style="overflow-wrap:anywhere">${words[0]}</h2><p>${words[1]}</p>
     <div class="acts"><button class="btn" autofocus>Cancel</button><button class="btn ${words[3]}">${words[2]}</button></div></div>`;
 };
-const rememberedSheet = () => `<div class="sheet"><h2>What apps may do without asking</h2>
-  <p>When another app wants to replace, delete or make public one of your files, you are asked. The one thing you can tell Files to stop asking about is an app replacing files in its own folder. Deleting and making public are asked every time.</p>
-  ${m.remembered().map((r) => `<div class="host"><span>▣</span><span><b><span class="acct">@${r.app}</span> may replace files in ${r.folder}</b><small>Not asked since ${r.since}. Nothing else is allowed by this.</small></span><button class="btn">Ask again</button></div>`).join("")}
-  <div class="acts"><button class="btn pri">Done</button></div></div>`;
-const sheet = { "confirm-replace": () => confirmSheet("replace"), "confirm-remove": () => confirmSheet("remove"), "confirm-public": () => confirmSheet("public"), remembered: rememberedSheet, share: () => shareSheet(false), folder: () => shareSheet(true), hosts: hostsSheet, deposit: depositSheet, waiting: depositSheet }[state];
+const sheet = { "confirm-replace": () => confirmSheet("replace"), "confirm-remove": () => confirmSheet("remove"), "confirm-public": () => confirmSheet("public"), share: () => shareSheet(false), folder: () => shareSheet(true), hosts: hostsSheet, deposit: depositSheet, waiting: depositSheet }[state];
 if (sheet) $("over").innerHTML = `<div class="back">${sheet()}</div>`;
 document.addEventListener("click", (e) => {
   const go = e.target.closest("[data-go]")?.dataset.go;
