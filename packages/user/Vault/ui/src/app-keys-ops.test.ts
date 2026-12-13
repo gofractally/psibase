@@ -150,6 +150,23 @@ describe("what the vault says of an account's and an app's keys", () => {
             await expect(ks({ op: "ks/app-xpub", account: "bob", app: "chat", label: bad })).rejects.toMatchObject({ code: "invalid-input" });
         }
         await expect(ks({ op: "ks/app-pub", account: "bob", app: "Not An App", label: "enc" })).rejects.toMatchObject({ code: "invalid-input" });
+        // AN APP IS AN ACCOUNT'S NAME AND NOTHING ELSE, in every operation that takes one: so no key is ever derived for
+        // a label that is not an app (the platform's own, `psibase/...`, the coordinator's among them).
+        const box = { eph: hex(publicKeyOf(sha256(utf8ToBytes("e")))), context: NOTE };
+        for (const app of ["psibase/coordinator", "psibase/", "psibase/key-ask/v1", "", "chat/x", "-chat", "chat-", "a--b", "Chat", "chat+1", "abcdefghijklmnopqrs", 7, undefined]) {
+            for (const request of [
+                { op: "ks/app-pub", account: "bob", app, label: "enc" },
+                { op: "ks/app-xpub", account: "bob", app, label: "in" },
+                { op: "ks/app-decap", account: "bob", app, key: { kind: "plain", label: "enc" }, items: [box] },
+                { op: "ks/app-decap", account: "bob", app, key: { kind: "first-contact" }, items: [box] },
+                { op: "ks/app-decap", account: "bob", app, items: [box] },
+                { op: "ks/app-sign", account: "bob", app, items: [{ digest: hex(sha256(utf8ToBytes("d"))), context: NOTE }] },
+                { op: "ks/seal", account: "bob", app, name: "settings", data: "00" },
+                { op: "ks/open", account: "bob", app, name: "settings", sealed: "00" },
+                { op: "ks/app-public", account: "bob", app, roots: null },
+            ])
+                await expect(ks(request), `${request.op} ${String(app)}`).rejects.toMatchObject({ code: "invalid-input" });
+        }
         const item = { eph: hex(publicKeyOf(sha256(utf8ToBytes("e")))), context: NOTE };
         for (const key of [{}, { kind: "root" }, { kind: "plain" }, { kind: "child", label: "in" }, { kind: "child", label: "in", child: "0" }, { kind: "child", label: "in", child: "18446744073709551616" }, { kind: "child", label: "in", child: 5 }, null])
             await expect(ks({ op: "ks/app-decap", account: "bob", app: "chat", key, items: [item] }), JSON.stringify(key)).rejects.toMatchObject({ code: "invalid-input" });

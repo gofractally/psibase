@@ -242,6 +242,13 @@ impl Server {
             "has_roots" => Answer { flag: self.module(request(method::ROOTS_HELD))?.flag, ..Answer::default() },
             "app_decap" | "app_sign" => {
                 let method = if ask.op == "app_sign" { method::APP_SIGN } else { method::APP_DECAP };
+                // THE APP IS AN ACCOUNT, and nothing else: a number that is no account's name is refused
+                // before the module sees it. So no key is ever derived here for a label that is not an app
+                // (the platform's reserved labels, `psibase/...`, have no number and can have none).
+                let asked: psibase_vault::roots::Use = psio::from_pssz(&ask.bytes).map_err(|_| anyhow!("{}: not a use of the key roots", psibase_vault::roots::fault::BAD))?;
+                if !is_account(asked.app) {
+                    bail!("{}: the app is not an account", psibase_vault::roots::fault::BAD);
+                }
                 Answer { bytes: self.module(Request { bytes: ask.bytes.clone(), ..request(method) })?.bytes, ..Answer::default() }
             }
             // The file a key was put aside as is deleted: for a key whose
@@ -576,6 +583,11 @@ impl VaultClient {
     }
 }
 
+/// Whether a number is an account's: not 0, and the number of the name it reads as.
+fn is_account(number: u64) -> bool {
+    number != 0 && psibase::AccountNumber::from_exact(&psibase::AccountNumber::new(number).to_string()).is_ok_and(|named| named.value == number)
+}
+
 #[cfg(test)]
 mod tests {
     use psibase_vault::{method, Request, Vault};
@@ -809,6 +821,17 @@ mod tests {
         // They are used.
         let said: Vec<Vec<u8>> = psio::from_pssz(&server.handle(Ask { bytes: asked.clone(), ..named("app_decap") }).unwrap().bytes).unwrap();
         assert_eq!(said.len(), 1);
+        // AN APP THAT IS NO ACCOUNT is refused, for both uses, before anything is derived: 0, and numbers
+        // that are no name's (a name reads back as another number, or as none).
+        for app in [0u64, u64::MAX, u64::MAX - 0xff, 1 << 63] {
+            assert!(!super::is_account(app), "{app}");
+            let bytes = psio::to_pssz(&Use { app, expected: vec![], items: vec![Item { value: eph.to_vec(), context: b"note/1".to_vec() }] });
+            for op in ["app_decap", "app_sign"] {
+                let refused = server.handle(Ask { bytes: bytes.clone(), ..named(op) }).err().map(|error| format!("{error:#}")).unwrap();
+                assert!(refused.starts_with(fault::BAD) && refused.contains("not an account"), "{op} {app}: {refused}");
+            }
+        }
+        assert!(psibase::AccountNumber::from_exact("psibase/coordinator").is_err());
         // The key under another passphrase, unlocked, exported: none of it writes roots.
         server.handle(Ask { passphrase: "correct horse".into(), text: "another".into(), ..named("rewrap") }).unwrap();
         server.handle(Ask { passphrase: "another".into(), ..named("unlock") }).unwrap();

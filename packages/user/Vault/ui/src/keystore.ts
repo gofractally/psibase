@@ -405,7 +405,7 @@ const noPortable = (account: string) =>
  * nobody. From P, the vault secret from the passkey (session.ts `settingsKeyOf`).
  */
 const appKey = async (account: string, app: string, direct: boolean, epochs: Epochs): Promise<Uint8Array> => {
-    if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+    appOf(app);
     const chain = await chainId();
     if (direct) {
         const v = await store.recall(store.vaultId(bytesToHex(chain), account));
@@ -447,6 +447,15 @@ const contextOf = (value: unknown): Uint8Array => {
 const itemsOf = <T>(items: unknown, each: (item: Record<string, unknown>) => T): T[] => {
     if (!Array.isArray(items) || items.length === 0 || items.length > MAX_APP_ITEMS) throw new VaultError("invalid-input", `1 to ${MAX_APP_ITEMS} items at once`);
     return items.map((item) => each((item ?? {}) as Record<string, unknown>));
+};
+/**
+ * AN APP IS AN ACCOUNT'S NAME AND NOTHING ELSE, checked before the vault is opened by every operation that takes
+ * one. So no key is ever derived for a label that is not an app: the platform's own labels (`psibase/...`, the
+ * coordinator's among them) are no account's name and can never be asked for here.
+ */
+const appOf = (value: unknown): string => {
+    if (!isAppName(value) || accountNumber(value) === 0n) throw new VaultError("invalid-input", "the app is not an account's name");
+    return value;
 };
 const labelOf = (value: unknown): string => {
     if (!isLabel(value)) throw new VaultError("invalid-input", `a label is 1 to ${MAX_LABEL} of a-z, 0-9, '.', '_' and '-', and starts with a letter or a digit`);
@@ -519,7 +528,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/seal":
         case "ks/open": {
             const account = String(request.account);
-            const app = String(request.app);
+            const app = appOf(request.app);
             const key = await appKey(account, app, direct, epochs);
             try {
                 if (request.op === "ks/seal") return { sealed: bytesToHex(await sealBytes(key, account, app, request.name, hexToBytes(String(request.data)))) };
@@ -538,7 +547,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
             return { enc: bytesToHex(roots.enc), sig: bytesToHex(roots.sig) };
         }
         case "ks/app-public": {
-            if (!isAppName(request.app)) throw new VaultError("invalid-input", "the app is not named");
+            appOf(request.app);
             if (accountNumber(String(request.account)) === 0n) throw new VaultError("invalid-input", "the account is not named");
             // The directory's "no roots". NOTHING ELSE IS A ROOT: not the account's signing key, not a key of the caller's.
             if (request.roots === null || request.roots === undefined) throw new VaultError("no-roots", `${String(request.account)} has published no key roots: nothing can be sealed to it`, { account: String(request.account) });
@@ -555,8 +564,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/app-decap":
         case "ks/app-sign": {
             const account = String(request.account);
-            const app = String(request.app);
-            if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+            const app = appOf(request.app);
             const expected = request.expected === undefined ? undefined : bytesOf(request.expected, 33, "the expected key");
             // (Read and bounded before the vault is opened.)
             const decap = request.op === "ks/app-decap" ? itemsOf(request.items, (item) => ({ eph: bytesOf(item.eph, 33, "a one-time key"), context: contextOf(item.context) })) : undefined;
@@ -583,8 +591,7 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
         case "ks/app-pub":
         case "ks/app-xpub": {
             const account = String(request.account);
-            const app = String(request.app);
-            if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+            const app = appOf(request.app);
             // (Read and bounded before the vault is opened.)
             const label = labelOf(request.label);
             const v = await vaultForRoots(account, direct);
