@@ -382,7 +382,8 @@ unless the asker has a reason to know:
 |---|---|---|---|
 | `deposit(account, host)`: where it pays, what was drawn in all, its notice | answered | answered | REFUSED |
 | `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED |
-| `hostsOf(account)`: which hosts it lists | the whole list | only that it is itself in it | only the hosts the account chose to show (`showHosts`): NONE until it does |
+| `hostsOf(account)`: which hosts it lists | the whole list | only that it is itself in it | the hosts the account chose to show (`showHosts`): NONE until it does; and, to a SIGNED-IN asker, the inbox's host (next line) |
+| `inboxOf(account)`: THE ONE HOST IT TAKES ITS INBOX AT | answered | answered to that host | ANSWERED TO ANY SIGNED-IN ACCOUNT unless the account hid it (`hideInbox`); never to somebody not signed in |
 
 A request another app's page passed on is answered as nobody. Reviews stay
 public: that is what they are for. The counts a host is listed by
@@ -393,11 +394,35 @@ only) is the account's choice of which hosts of its list anybody may see.
 A host taken off the list is no longer shown; one added is not shown by
 being added.
 
+**The inbox's host (2026-12-13, the coordinator's decision for the
+owner's inbox design; XFILES.md, "Inbox and outbox").** Somebody who
+writes to an account has to post to its host, so ONE host of an account
+is told to every signed-in account, as the rows of its keys are: the one
+it takes its inbox at, which is the first of its list unless it names
+another of the list (`setInbox(host)`; `None`: the first again; a host
+taken off the list is no longer it). Where that host is not a registered
+host now the answer is none: no other host of the list stands in, since a
+post must not land where the account does not look. THE ACCOUNT MAY HIDE
+IT (`hideInbox(true)`): then it is told to the account and to that host
+only, and the page that offers the choice says what it does: "Strangers
+can then reach you only through the network itself, where it is recorded
+for good that they wrote to you, and when." Nothing else of the list, and
+nothing of deposits, is told by this. The plugin: `inbox_of(account)` for
+any app's plugin; `set_inbox`, `hide_inbox` for the Hosts app's own page.
+
+**The events' shape is to be final when this lands.** `claimed` lost
+fields on this branch (app, period, statement, month), and the chain's
+package service refuses a package whose event has FEWER fields than the
+installed one ("fields were removed"). Nothing of Hosts was ever
+released, so no chain holds the old shape; but once Hosts is on a real
+chain an event's fields can only be added to. No event field is to be
+changed again on this branch without the coordinator being told.
+
 **What this costs.** Whatever finds a person through their host has to be
 shown that host: the proposals below that read `hostsOf(peer)[0]` (Profiles'
 "Hosts" on a profile, Chat's introductions) now see a peer's host only
-where the peer chose to show it. A person who wants to be reachable that
-way shows their first host; one who does not is not found that way.
+where the peer chose to show it, or, signed in, the peer's inbox host
+unless hidden.
 
 **The honest limit.** This hides an account's dealings from apps and from
 other accounts. IT DOES NOT HIDE THEM FROM WHOEVER RUNS A NODE: the rows

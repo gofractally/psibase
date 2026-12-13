@@ -124,6 +124,16 @@ pub fn read_accounts(field: &str, answer: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// The host of an answer to `inboxOf`. None: no host, or not told.
+pub fn read_inbox(answer: &str) -> Result<Option<String>> {
+    let data = data(answer)?;
+    match &data["inboxOf"] {
+        Value::Null => Ok(None),
+        Value::String(name) if is_account(name) => Ok(Some(name.clone())),
+        _ => Err(bad("inboxOf is not an account's name")),
+    }
+}
+
 fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
@@ -157,6 +167,15 @@ impl ApiHandler for Hosts {
         }
         let answer = host::query(format!("query {{ hostsOf(account: \"{account}\") }}")).await?;
         read_accounts("hostsOf", &answer)
+    }
+
+    async fn inbox_of(&self, account: String) -> Result<Option<String>> {
+        signed_in()?;
+        if !is_account(&account) {
+            return Err(Error::new(format!("{account:?} is not an account name")));
+        }
+        let answer = host::query(format!("query {{ inboxOf(account: \"{account}\") }}")).await?;
+        read_inbox(&answer)
     }
 }
 
@@ -224,6 +243,15 @@ impl OwnHandler for Hosts {
         own_page()?;
         // (The same form as the list itself: account names, none twice, at most as many.)
         act("showHosts", my_hosts_action(&hosts)?).await
+    }
+    async fn set_inbox(&self, host: String) -> Result<String> {
+        own_page()?;
+        let host = if host.is_empty() { None } else { Some(number_of(&host)?) };
+        act("setInbox", psio::to_pssz(&(host,))).await
+    }
+    async fn hide_inbox(&self, hidden: bool) -> Result<String> {
+        own_page()?;
+        act("hideInbox", psio::to_pssz(&(hidden,))).await
     }
     async fn post_review(&self, host: String, stars: u8, text: String) -> Result<String> {
         own_page()?;

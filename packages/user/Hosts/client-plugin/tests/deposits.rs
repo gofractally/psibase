@@ -75,6 +75,8 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
         assert!(call(from, origin, 5, "claim", psio::to_pssz(&("alice".to_string(), "ipfs".to_string(), 202612u32, "1".to_string(), vec![7u8; 32])), &mut submitted).is_err());
         assert!(call(from, origin, 5, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
         assert!(call(from, origin, 5, "show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).is_err());
+        assert!(call(from, origin, 5, "hide_inbox", psio::to_pssz(&(true,)), &mut submitted).is_err());
+        assert!(call(from, origin, 5, "set_inbox", psio::to_pssz(&("hostb".to_string(),)), &mut submitted).is_err());
         assert!(call(from, origin, 5, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).is_err());
     }
     assert!(submitted.is_empty(), "nothing was submitted for anybody else");
@@ -86,8 +88,10 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
     assert!(call("hosts/view", "hosts", 9, "set_notice", psio::to_pssz(&(91u32 * 86_400,)), &mut submitted).is_err());
     call("hosts/view", "hosts", 10, "set_my_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
     call("hosts/view", "hosts", 13, "show_hosts", psio::to_pssz(&(vec!["hostb".to_string()],)), &mut submitted).unwrap();
+    call("hosts/view", "hosts", 14, "hide_inbox", psio::to_pssz(&(true,)), &mut submitted).unwrap();
+    call("hosts/view", "hosts", 15, "set_inbox", psio::to_pssz(&("hostb".to_string(),)), &mut submitted).unwrap();
     call("hosts/view", "hosts", 11, "post_review", psio::to_pssz(&("hostb".to_string(), 5u8, "good".to_string())), &mut submitted).unwrap();
     call("hosts/view", "hosts", 12, "remove_review", host.clone(), &mut submitted).unwrap();
-    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "showHosts", "review", "removeReview"]);
+    assert_eq!(submitted.iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["giveNotice", "takeBack", "claim", "setMyHosts", "showHosts", "hideInbox", "setInbox", "review", "removeReview"]);
     assert_eq!(submitted[0].1, host_action("hostb").unwrap());
 }

@@ -72,6 +72,12 @@ interface! {
         /// An account's public, ordered list of hosts (`account` empty:
         /// the signed-in account's). The first is its first choice.
         fn hosts_of(account: String) -> Vec<String>;
+        /// The host `account` takes its inbox at (the one of its list it
+        /// named, or the first):
+        /// where somebody who writes to it posts. Told to any signed-in
+        /// account unless `account` hid it (`hide_inbox`). None: it has
+        /// no host, or it is not told; the two are answered alike.
+        fn inbox_of(account: String) -> Option<String>;
     }
 }
 
@@ -118,6 +124,14 @@ interface! {
         /// Which hosts of the account's list anybody may see it lists
         /// (each of the list, none twice; empty: none). Replaces the choice.
         fn show_hosts(hosts: Vec<String>) -> String;
+        /// Which host of the account's list it takes its inbox at (empty:
+        /// the first of the list).
+        fn set_inbox(host: String) -> String;
+        /// Whether the host the account takes its inbox at is hidden from
+        /// other signed-in accounts (it is not, until this says so).
+        /// Hidden: somebody not in contact with the account can write to
+        /// it only through the chain, where that is recorded for good.
+        fn hide_inbox(hidden: bool) -> String;
         /// The account's one review of `host` (1 to 5 stars); sending
         /// again replaces it.
         fn post_review(host: String, stars: u8, text: String) -> String;
