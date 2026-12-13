@@ -6,14 +6,12 @@ world impl {
     include sites:plugin/imports;
     include transact:plugin/imports;
     include setcode:plugin/imports;
-    include chainmail:plugin/imports;
     include registry:plugin/imports;
     include auth-delegate:plugin/imports;
     include host:accounts/imports;
     include permissions:plugin/imports;
 
     export app;
-    export mail;
     export registry;
     export development;
 }

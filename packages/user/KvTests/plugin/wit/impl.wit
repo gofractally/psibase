@@ -19,7 +19,7 @@ interface tests {
 world impl {
     include host:db/imports;
     include setcode:plugin/imports;
-    include chainmail:plugin/imports;
+    include host:accounts/imports;
 
     export tests;
 }

@@ -7,6 +7,7 @@
 #include <services/local/XAdmin.hpp>
 #include <services/local/XHttp.hpp>
 #include <services/system/HttpServer.hpp>
+#include <services/system/HttpServerRequest.hpp>
 #include <services/system/RTransact.hpp>
 
 using namespace psibase;
@@ -156,13 +157,17 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
 
          auto user = to<RTransact>().getUser(request);
 
-         // Remove sensitive headers
-         request.removeCookie("__HOST-SESSION");
-         request.removeCookie("SESSION");
-         std::erase_if(request.headers, [](auto& header) { return header.matches("authorization"); });
+         // The chain's server for this name is given the request as the
+         // chain's http service would give it: the account, and nothing
+         // that says who the visitor is (the one list, see
+         // stripAuthenticationHeaders), nor a word of where the request
+         // came through, which only the node says.
+         auto forService = request;
+         SystemService::http_detail::stripAuthenticationHeaders(forService);
+         SystemService::http_detail::stripViaHeader(forService);
          auto reply = from(HttpServer::service)
                           .to<ServerInterface>(*registered)
-                          .serveSys(request, socket, user);
+                          .serveSys(forService, socket, user);
 
          if (!to<XHttp>().takeSocket(*socket, false))
             return {};
@@ -180,6 +185,13 @@ std::optional<HttpReply> XProxy::serveSys(HttpRequest request, std::optional<std
       if (originServer->bypassPrefixes &&
           pathMatchesBypassPrefix(request.path(), *originServer->bypassPrefixes))
          return {};
+
+      // The origin server is somebody else's computer. It is sent nothing
+      // this network gave the browser or the caller to say who they are:
+      // no `__Host-` or `__Secure-` cookie and no Authorization header
+      // (on this service's own host that is the administrator's). The
+      // site's own cookies go with the request.
+      SystemService::http_detail::stripPlatformCredentials(request);
 
       if (auto originUrl = psibase::splitURL(originServer->host); !originUrl.scheme.empty())
       {
@@ -231,7 +243,12 @@ void XProxy::onReply(std::int32_t socket, psibase::HttpReply reply)
       }
    }
    if (row)
+   {
+      // The origin server answers on a host of this network: it sets
+      // cookies of its own there, for that host only.
+      SystemService::http_detail::stripPlatformSetCookies(reply.headers);
       to<XHttp>().sendReply(row->socket2, std::move(reply));
+   }
 }
 
 void XProxy::onAccept(std::int32_t socket, psibase::HttpReply reply)
@@ -251,6 +268,7 @@ void XProxy::onAccept(std::int32_t socket, psibase::HttpReply reply)
    }
    if (row)
    {
+      SystemService::http_detail::stripPlatformSetCookies(reply.headers);
       to<XHttp>().accept(row->socket2, std::move(reply));
       PSIBASE_SUBJECTIVE_TX
       {
@@ -283,7 +301,10 @@ void XProxy::onError(std::int32_t socket, std::optional<psibase::HttpReply> repl
       }
    }
    if (row)
+   {
+      SystemService::http_detail::stripPlatformSetCookies(reply->headers);
       to<XHttp>().sendReply(row->socket2, std::move(*reply));
+   }
 }
 
 void XProxy::close(std::int32_t socket)
