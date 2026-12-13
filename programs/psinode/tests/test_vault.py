@@ -7,8 +7,6 @@ import predicates
 import psinode
 import testutil
 
-SECRET = '5a' * 32
-
 
 class TestVault(unittest.TestCase):
     @testutil.psinode_test
@@ -18,9 +16,9 @@ class TestVault(unittest.TestCase):
         unlocked; started locked, it holds no key, produces nothing and
         answers only x-admin's host; unlocked again it is the same key and it
         produces. The vault is unlocked here the way a development node
-        is, from PSINODE_DEV_VAULT_SECRET, with no passkey.'''
+        is, with --insecure-test-mode and no passkey.'''
         name = testutil.generate_names(1)[0]
-        a = cluster.make_node(name, env={'PSINODE_DEV_VAULT_SECRET': SECRET})
+        a = cluster.make_node(name)
         a.boot(packages=['Minimal', 'Explorer', 'AuthSig'])
         a.push_action('root', 'accounts', 'setAuthServ', {'authService': 'auth-any'})
 
@@ -58,7 +56,7 @@ class TestVault(unittest.TestCase):
         # Started locked: the node has no key, and does nothing but answer
         # x-admin's host (VAULT.md, sections 8 and 10)
         a.shutdown()
-        a.env['PSINODE_DEV_VAULT_SECRET'] = None
+        a.insecure_test_mode = False
         a.start()
         self.assertEqual(claims(), [])
         for service in ('transact', 'common-api', None):
@@ -69,26 +67,30 @@ class TestVault(unittest.TestCase):
             self.assertIn("Until then the node answers only x-admin's host", f.read())
         time.sleep(4)
 
-        # Another secret does not unlock it: the node says so and stops
+        # The variable that unlocked a test node before the option is
+        # refused by name: a script that still sets it is told
         a.shutdown()
-        a.env['PSINODE_DEV_VAULT_SECRET'] = '5b' * 32
+        a.env['PSINODE_DEV_VAULT_SECRET'] = '5a' * 32
         with self.assertRaises(Exception):
             a.start()
         a.shutdown(force=True)
+        with a.log() as f:
+            self.assertIn('PSINODE_DEV_VAULT_SECRET is not read any more: a test node is started with --insecure-test-mode', f.read())
+        del a.env['PSINODE_DEV_VAULT_SECRET']
 
-        # Nor is it taken on a node that listens beyond this machine: a
-        # secret in the environment is for development and tests only
-        a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
+        # The option is not taken on a node that listens beyond this
+        # machine: it is for development and tests only
+        a.insecure_test_mode = True
         a.listen = ['0.0.0.0:0']
         with self.assertRaises(Exception):
             a.start()
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('refused on a node that listens beyond this machine', f.read())
-        # and with no secret such a node does not start either: nothing is
-        # served over plain HTTP on a port, on this machine's own address
+        # and without the option such a node does not start either: nothing
+        # is served over plain HTTP on a port, on this machine's own address
         # either
-        a.env['PSINODE_DEV_VAULT_SECRET'] = None
+        a.insecure_test_mode = False
         with self.assertRaises(Exception):
             a.start()
         a.shutdown(force=True)
@@ -100,7 +102,7 @@ class TestVault(unittest.TestCase):
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('listen = 127.0.0.1:0: nothing is served over plain HTTP on a port', f.read())
-        a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
+        a.insecure_test_mode = True
         a.listen = []
         # nor on one that has a name others resolve, though it listens
         # here alone (a node behind a reverse proxy)
@@ -110,10 +112,13 @@ class TestVault(unittest.TestCase):
         a.shutdown(force=True)
         with a.log() as f:
             self.assertIn('refused on a node whose host is node.example.com', f.read())
+        # (a name under lvh.me is this machine's, as one under .localhost)
+        a.extra_args = ['--host', 'chain.lvh.me']
+        a.start()
+        a.shutdown()
         a.extra_args = []
 
         # Unlocked again: the same key, and the chain goes on
-        a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
         a.start()
         self.assertEqual(claims(), [claim])
         # (nothing was produced while it was locked)
@@ -132,7 +137,7 @@ class TestVault(unittest.TestCase):
         b.wait(predicates.new_block())
         b.shutdown()
 
-        b.env['PSINODE_DEV_VAULT_SECRET'] = None
+        b.insecure_test_mode = False
         b.extra_args = ['--peer', a.socketpath]
         b.start()
         time.sleep(5)
@@ -145,7 +150,7 @@ class TestVault(unittest.TestCase):
         with b.log() as f:
             self.assertIn('Peer connections: 0 made, 0 ended', f.read().rsplit('Until then the node answers only', 1)[1])
 
-        del b.env['PSINODE_DEV_VAULT_SECRET']
+        b.insecure_test_mode = True
         b.start()
         a.wait(predicates.new_block())
         b.wait(predicates.irreversible(a.get_block_header()['blockNum']))

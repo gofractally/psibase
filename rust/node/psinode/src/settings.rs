@@ -19,7 +19,7 @@ pub const NOT_IMPLEMENTED: &str = "not implemented in psinode-rs yet";
 
 /// The options of the C++ `psinode` that `psinode-rs` acts on. Everything
 /// else that is given is reported.
-pub const IMPLEMENTED: [&str; 23] = [
+pub const IMPLEMENTED: [&str; 24] = [
     // The node's light records (`psinode_native::fork_db`,
     // `LIGHT-RECORDS.md`): how long a BlockConfirm is kept.
     "confirm-retention",
@@ -52,6 +52,8 @@ pub const IMPLEMENTED: [&str; 23] = [
     "skip-consensus-record-wait",
     "consensus-record-wait-min",
     "consensus-record-wait-max",
+    // A test node's vault (`run.rs`, `attach_vault`).
+    "insecure-test-mode",
 ];
 
 /// The options of `psinode-rs` only (`options::rust_only_options`).

@@ -178,7 +178,7 @@ class Node:
         if os.path.exists(self.socketpath):
             os.remove(self.socketpath)
         # (--artifacts: the compiled services go to the scratch directory)
-        argv = [self.args.psinode_rs, self.dir, '-l', self.socketpath, '--host', 'psibase.localhost',
+        argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.socketpath, '--host', 'psibase.localhost',
                 '--artifacts', os.path.join(self.args.work, 'artifacts')]
         env = dict(os.environ)
         env['PSINODE_RS_PREFIX'] = os.path.abspath(self.args.build)
