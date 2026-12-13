@@ -15,7 +15,12 @@ interface admin {
     /// only in the node's JSON.
     record refusal {
         cause: cause,
-        /// The transaction's id.
+        /// The transaction's id: 32 bytes. EMPTY when the node knew no
+        /// transaction: a refusal inside the push request itself (an
+        /// expiry, an authorization, a sender that does not exist), which
+        /// the node answers with `trxId` the empty string, or, where that
+        /// is not built, with the words alone (doc/consensus/host-api.md,
+        /// section 16).
         trx-id: list<u8>,
         /// The top-level action that failed (its place in the transaction,
         /// from 0), its service and its method; none of the three for a

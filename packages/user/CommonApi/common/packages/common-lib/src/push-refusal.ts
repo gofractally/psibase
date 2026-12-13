@@ -24,6 +24,17 @@
 // is the bare words: no service name before them, no index byte); for the
 // node its text, or the cause's name.
 //
+// A RUN OF `serve` THAT FAILED (Transact's own refusals inside the push
+// request: an expiry, an authorization, a sender that does not exist) is
+// answered by the node, which knows no transaction: status 500 and, as
+// section 16 has it, the same object with `trxId` the EMPTY string (here:
+// no bytes; absent and null are read the same). The Rust node sends that
+// (psinode-http, `serve_refusal`); a node or tester that does not build it
+// answers the words as text, and a 500 whose body is not JSON is read as
+// that refusal (cause service, no id, no action, the words): this reader
+// is tolerant of both on purpose. `readPushRefusal` is the one place both
+// are taken.
+//
 // THE BYTES ARE HEX ONLY IN THAT JSON. `readPushRefusal` is the one place
 // they are decoded; from here on `trxId` and `bytes` are bytes.
 //
@@ -31,7 +42,7 @@
 
 export type PushRefusal = {
     cause: "service" | "node";
-    /** The transaction's id: 32 bytes. */
+    /** The transaction's id: 32 bytes; NONE (length 0) when the node knew no transaction. */
     trxId: Uint8Array;
     /** The top-level action that failed; absent for a failure outside an action. */
     actionIndex?: number;
@@ -72,20 +83,28 @@ const fromHex = (hex: unknown, what: string): Uint8Array => {
 
 const absent = (value: unknown) => value === undefined || value === null;
 
+/** How much of a body that is words is shown. */
+export const REFUSAL_WORDS_SHOWN = 500;
+
 /**
  * Reads a refusal: the body of a push answered with status 500 (its text
- * or its bytes), or the object itself (a PushReply's `refusal`). Throws,
- * saying what is wrong, when it is not that object: there is no other form
- * of it. Members that do not apply may be absent or null; hex in either
- * case.
+ * or its bytes), or the object itself (a PushReply's `refusal`). Members
+ * that do not apply may be absent or null; hex in either case. A body that
+ * is not JSON is the node's words for a failed `serve` run (see above): a
+ * service's refusal with no id and no action, whose text is the words,
+ * trimmed, at most `REFUSAL_WORDS_SHOWN` characters of them. Throws,
+ * saying what is wrong, for an empty body and for JSON that is not the
+ * object.
  */
 export const readPushRefusal = (body: string | Uint8Array | object): PushRefusal => {
     let said: any = body;
     if (typeof body === "string" || body instanceof Uint8Array) {
+        const words = (typeof body === "string" ? body : new TextDecoder().decode(body)).trim();
+        if (words === "") throw new Error("a refused push's answer is empty");
         try {
-            said = JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body));
+            said = JSON.parse(words);
         } catch {
-            throw new Error("a refused push's answer is not JSON");
+            return { cause: "service", trxId: new Uint8Array(0), bytes: new TextEncoder().encode(words), text: Array.from(words).slice(0, REFUSAL_WORDS_SHOWN).join("") };
         }
     }
     if (typeof said !== "object" || said === null) throw new Error("a refused push's answer is not an object");
@@ -95,7 +114,7 @@ export const readPushRefusal = (body: string | Uint8Array | object): PushRefusal
     if (typeof error !== "object" || error === null) throw new Error("a refused push's answer has no error");
     const refusal: PushRefusal = {
         cause: said.cause,
-        trxId: fromHex(error.trxId, "transaction id"),
+        trxId: absent(error.trxId) ? new Uint8Array(0) : fromHex(error.trxId, "transaction id"),
         bytes: fromHex(error.bytes, "bytes"),
         text: said.text,
     };
@@ -116,8 +135,12 @@ export const readPushRefusal = (body: string | Uint8Array | object): PushRefusal
  * undefined when the reply has none (absent or null: the trial passed, or
  * the failure came later, in a block). Throws like `readPushRefusal`.
  */
-export const refusalOfReply = (reply: { refusal?: unknown } | null | undefined): PushRefusal | undefined =>
-    absent(reply?.refusal) ? undefined : readPushRefusal(reply!.refusal as object);
+export const refusalOfReply = (reply: { refusal?: unknown } | null | undefined): PushRefusal | undefined => {
+    if (absent(reply?.refusal)) return undefined;
+    // The member is the object; words are a form of a 500's body only.
+    if (typeof reply!.refusal !== "object") throw new Error("a failed trial's refusal is not an object");
+    return readPushRefusal(reply!.refusal as object);
+};
 
 /**
  * The node's code of a refusal whose cause is the node; undefined for a
@@ -153,7 +176,7 @@ export const refusalStep = (refusal: PushRefusal): string | undefined =>
 /**
  * The refusal of a push that was answered with status 500, else undefined
  * (any other status is not a refusal of the transaction). Throws like
- * `readPushRefusal` when a 500's body is not the answer.
+ * `readPushRefusal` when a 500's body is empty or is JSON of another form.
  */
 export const refusalOfResponse = async (response: Response): Promise<PushRefusal | undefined> =>
     response.status === 500 ? readPushRefusal(new Uint8Array(await response.arrayBuffer())) : undefined;

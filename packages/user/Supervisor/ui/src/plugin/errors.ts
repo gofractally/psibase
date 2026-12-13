@@ -72,7 +72,8 @@ const optional = (value: unknown, type: string) => value === undefined || value 
 /**
  * The node's refusal of the transaction, if that is what `e` is: the
  * `refusal` of the error `finish-tx` returned. The bytes are bytes; a
- * member the plugin left out is undefined.
+ * member the plugin left out is undefined; `trxId` has no bytes when the
+ * node knew no transaction.
  */
 export const getPushRefusal = (e: unknown): PushRefusal | undefined => {
     const said = getRecoverableError(e)?.refusal as any;

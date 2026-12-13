@@ -38,6 +38,13 @@ describe("the error of finish-tx", () => {
         expect(failureWords(payload as never)).toBe("The transaction took too long to run.");
     });
 
+    it("a refusal inside the push request itself has no transaction: an id of no bytes", () => {
+        const none = { code: REFUSED_PUSH, producer, message: "sender does not exist", refusal: { ...refusal, trxId: new Uint8Array(0), actionIndex: undefined, service: undefined, method: undefined, text: "sender does not exist" } };
+        const read = getPushRefusal(none)!;
+        expect([read.trxId.length, read.actionIndex]).toEqual([0, undefined]);
+        expect(failureWords(none as never)).toBe("sender does not exist");
+    });
+
     it("a failure outside an action names none; an error with no refusal is its message", () => {
         const outside = { code: REFUSED_PUSH, producer, message: "transaction has expired", refusal: { ...refusal, actionIndex: undefined, service: undefined, method: undefined, text: "transaction has expired" } };
         expect(getPushRefusal(outside)!.actionIndex).toBeUndefined();

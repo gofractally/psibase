@@ -25,6 +25,17 @@
 //! words: no service name before them, no index byte); for the node its
 //! text, or the cause's name.
 //!
+//! A RUN OF `serve` THAT FAILED (Transact's own refusals inside the push
+//! request: an expiry, an authorization, a sender that does not exist) is
+//! answered by the node, which knows no transaction: status 500 and, as
+//! section 16 has it, the same object with `trxId` the EMPTY string (here
+//! no bytes; absent and null are read the same). The Rust node sends that
+//! (psinode-http, `serve_refusal`); a node or tester that does not build
+//! it answers the words as text, and a body that is not JSON is read as
+//! that refusal (cause service, no id, no action, the words): this reader
+//! is tolerant of both on purpose. [`Refusal::read`] is the one place both are
+//! taken.
+//!
 //! The bytes are hex in that JSON and nowhere else: this reader decodes
 //! them, and `finish-tx` hands the supervisor bytes.
 
@@ -34,6 +45,9 @@ use serde::Deserialize;
 /// 500: its `message` is then the answer's body, as the node sent it
 /// (Supervisor plugin/plugin-host.ts, `REFUSED_PUSH`).
 pub const REFUSED_PUSH: u32 = 500;
+
+/// How much of a body that is words is shown.
+pub const WORDS_SHOWN: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
@@ -45,6 +59,7 @@ pub enum Cause {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     pub cause: Cause,
+    /// 32 bytes; none when the node knew no transaction.
     pub trx_id: Vec<u8>,
     /// The top-level action that failed; `None` outside an action.
     pub action_index: Option<u32>,
@@ -66,7 +81,9 @@ pub struct Answer {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AnswerError {
-    trx_id: String,
+    /// "" when the node knew no transaction; absent and null alike.
+    #[serde(default)]
+    trx_id: Option<String>,
     #[serde(default)]
     action_index: Option<u32>,
     #[serde(default)]
@@ -90,10 +107,29 @@ fn from_hex(hex: &str, what: &str) -> Result<Vec<u8>, String> {
 }
 
 impl Refusal {
-    /// Reads the body of a refused push. There is no other form of it:
-    /// what is not this answer is an error saying what is wrong.
+    /// Reads the body of a refused push (status 500). A body that is not
+    /// JSON is the node's words for a failed `serve` run (see above): a
+    /// service's refusal with no id and no action, whose text is the
+    /// words, trimmed, at most `WORDS_SHOWN` characters of them. An empty
+    /// body, and JSON that is not the answer, are an error saying what is
+    /// wrong.
     pub fn read(body: &str) -> Result<Refusal, String> {
-        Refusal::of(serde_json::from_str(body).map_err(|e| e.to_string())?)
+        let words = body.trim();
+        if words.is_empty() {
+            return Err("the answer is empty".to_string());
+        }
+        if serde_json::from_str::<serde::de::IgnoredAny>(words).is_err() {
+            return Ok(Refusal {
+                cause: Cause::Service,
+                trx_id: Vec::new(),
+                action_index: None,
+                service: None,
+                method: None,
+                text: words.chars().take(WORDS_SHOWN).collect(),
+                bytes: words.as_bytes().to_vec(),
+            });
+        }
+        Refusal::of(serde_json::from_str(words).map_err(|e| e.to_string())?)
     }
 
     /// The same reader, for the object already taken out of its JSON: the
@@ -106,7 +142,7 @@ impl Refusal {
         };
         Ok(Refusal {
             cause,
-            trx_id: from_hex(&answer.error.trx_id, "transaction id")?,
+            trx_id: from_hex(answer.error.trx_id.as_deref().unwrap_or(""), "transaction id")?,
             action_index: answer.error.action_index,
             service: answer.error.service,
             method: answer.error.method,
@@ -201,7 +237,9 @@ mod tests {
     #[test]
     fn what_is_not_the_answer_is_not_read() {
         for body in [
-            "service 'tokens' aborted with message: insufficient balance",
+            "",
+            " \n",
+            "null",
             "{}",
             r#"{"cause":"service","text":"x"}"#,
             &answer("other", "", "", "x"),
@@ -209,6 +247,30 @@ mod tests {
             &answer("service", "", "abc", "x"),
         ] {
             assert!(Refusal::read(body).is_err(), "{body}");
+        }
+    }
+
+    // A FAILED `serve` RUN (section 16): today the words as text; as the
+    // node is to send it, the object with `trxId` the empty string.
+    #[test]
+    fn a_body_that_is_not_json_is_a_services_refusal_in_its_words() {
+        let refusal = Refusal::read("  transaction has expired\n").unwrap();
+        assert_eq!((refusal.cause, refusal.words().as_str(), refusal.trx_id.len(), refusal.action_index), (Cause::Service, "transaction has expired", 0, None));
+        assert_eq!((refusal.service.clone(), refusal.method.clone(), refusal.bytes.as_slice()), (None, None, &b"transaction has expired"[..]));
+        // As the node gives them, whatever stands before them.
+        let prefixed = "service 'transact' aborted with message: sender does not exist";
+        assert_eq!(Refusal::read(prefixed).unwrap().words(), prefixed);
+        // At most 500 characters are shown; the bytes are whole.
+        let long = Refusal::read(&"x".repeat(700)).unwrap();
+        assert_eq!((long.text.len(), long.bytes.len()), (500, 700));
+    }
+
+    #[test]
+    fn an_empty_id_absent_or_null_alike_is_no_transaction() {
+        for id in [r#""trxId":"","#, r#""trxId":null,"#, ""] {
+            let body = format!(r#"{{"cause":"service","error":{{{id}"actionIndex":null,"service":null,"method":null,"bytes":"6e6f"}},"text":"no"}}"#);
+            let refusal = Refusal::read(&body).unwrap();
+            assert_eq!((refusal.trx_id.len(), refusal.words().as_str(), refusal.bytes.as_slice()), (0, "no", &b"no"[..]));
         }
     }
 

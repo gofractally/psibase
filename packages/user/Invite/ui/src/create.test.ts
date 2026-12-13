@@ -103,8 +103,14 @@ describe("a refusal of the header's time", () => {
         expect(isTimeRefusal(refusalOf(500, refused(TOO_EARLY)))).toBe(true);
         expect(refusalOf(500, refused("transaction has expired"))).toBe("transaction has expired");
         expect(refusalOf(500, refused("something else"))).toBe("unreachable");
-        // A 500 that is not the node's answer for a refusal says nothing that is relied on.
-        expect(refusalOf(500, `service 'transact' aborted with message: ${TOO_EARLY}`)).toBe("unreachable");
+        // A 500 that is not JSON is the node's words for the same refusal (a failed serve run, as the node answers
+        // Transact's own refusals today): the time's refusal is known in them.
+        expect(refusalOf(500, TOO_EARLY)).toBe(TOO_EARLY);
+        expect(isTimeRefusal(refusalOf(500, `service 'transact' aborted with message: ${TOO_EARLY}`))).toBe(true);
+        expect(refusalOf(500, "something else")).toBe("unreachable");
+        // A 500 with no body, or with JSON of another form, says nothing that is relied on.
+        expect(refusalOf(500, "")).toBe("unreachable");
+        expect(refusalOf(500, "{}")).toBe("unreachable");
         expect(refusalOf(502, "")).toBe("unreachable");
         expect(refusalOf(401, refused(TOO_EARLY))).toBe("closed");
         expect(refusalOf(403, "")).toBe("closed");

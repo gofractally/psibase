@@ -22,6 +22,18 @@ test("a refusal outside an action shows the words alone", () => {
     assert.deepEqual(failureLines(refusedTrace({}, "transaction has expired")), ["transaction has expired"]);
 });
 
+test("a refusal inside the push request itself (a 500 that is not JSON) shows the node's words alone", () => {
+    const refusal = readPushRefusal("sender does not exist\n");
+    assert.deepEqual(failureLines(refusedTrace(refusal, refusalWords(refusal))), ["sender does not exist"]);
+});
+
+test("a real refusal names the method as the node gives it", () => {
+    const refusal = readPushRefusal(
+        `{"cause":"service","error":{"trxId":"f85d91a855ce6dc30c085e5393be4b433bc79981188eb61c3e912fa9476bc439","actionIndex":1,"service":"accounts","method":"newaccount","bytes":"6163636f756e7420616c726561647920657869737473"},"text":"account already exists"}`,
+    );
+    assert.deepEqual(failureLines(refusedTrace(refusal, refusalWords(refusal))), ["action 2: accounts::newaccount", "account already exists"]);
+});
+
 test("the node's cause is its sentence", () => {
     const refusal = readPushRefusal(JSON.stringify({ cause: "node", error: { trxId: "00".repeat(32), actionIndex: 0, service: "setcode", method: "setCode", bytes: "04000000" }, text: "memory" }));
     assert.deepEqual(failureLines(refusedTrace(refusal, refusalWords(refusal))), ["action 1: setcode::setCode", "A service the transaction ran needed more memory than a service is given."]);
