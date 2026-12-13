@@ -65,7 +65,7 @@ namespace
 SdkConform::Echo SdkConform::echo(std::uint8_t                 a,
                                   std::uint32_t                b,
                                   std::uint64_t                c,
-                                  std::string                  s,
+                                  SdkText                      s,
                                   std::optional<std::uint32_t> o,
                                   Pairs                        v)
 {
@@ -74,7 +74,7 @@ SdkConform::Echo SdkConform::echo(std::uint8_t                 a,
 
 void SdkConform::nothing() {}
 
-void SdkConform::put(std::uint32_t id, AccountNumber owner, std::string note)
+void SdkConform::put(std::uint32_t id, AccountNumber owner, SdkText note)
 {
    notes().put(SdkNote{id, owner, std::move(note)});
 }
@@ -179,7 +179,7 @@ std::tuple<AccountNumber, AccountNumber> SdkConform::who()
    return {getSender(), getReceiver()};
 }
 
-std::string SdkConform::callEcho(AccountNumber service, std::string s)
+SdkText SdkConform::callEcho(AccountNumber service, SdkText s)
 {
    auto answer = instance(service).echo(1, 2, 3, std::move(s), std::nullopt, Pairs{});
    return std::get<3>(std::move(answer));
@@ -204,20 +204,20 @@ void SdkConform::reenter(MethodNumber method, std::vector<char> args, bool allow
    callIgnoringResult(getReceiver(), getReceiver(), method, args);
 }
 
-void SdkConform::fail(std::string text)
+void SdkConform::fail(SdkText text)
 {
-   abortMessage(text);
+   abortMessage(text.storage());
 }
 
-void SdkConform::callFail(AccountNumber service, std::string text)
+void SdkConform::callFail(AccountNumber service, SdkText text)
 {
    instance(service).fail(std::move(text));
 }
 
-void SdkConform::check(bool ok, std::string text)
+void SdkConform::check(bool ok, SdkText text)
 {
    if (!ok)
-      abortMessage(text);
+      abortMessage(text.storage());
 }
 
 void SdkConform::trap()
@@ -244,7 +244,7 @@ std::uint32_t SdkConform::callBig(AccountNumber service, std::uint32_t n)
    return bytes.size();
 }
 
-void SdkConform::emit(std::uint32_t a, std::string s)
+void SdkConform::emit(std::uint32_t a, SdkText s)
 {
    // (this action has the name of the base's emitter)
    EventEmitter<SdkConform>{}.history().noted(a, std::move(s));
@@ -255,6 +255,40 @@ std::tuple<std::uint32_t, std::int64_t> SdkConform::status()
    auto native = proxyKvOpen(DbId::native, {}, KvMode::read);
    auto status = kvGet<StatusRow>(native, statusKey()).value();
    return {status.current.blockNum, status.current.time.time_since_epoch().count()};
+}
+
+void SdkConform::tagPut(std::uint32_t id, SdkText tag)
+{
+   Tables{getReceiver()}.open<SdkTagTable>().put(SdkTag{id, std::move(tag)});
+}
+
+void SdkConform::rawPut(std::vector<char> key, std::vector<char> value)
+{
+   auto table = rawTable();
+   kvPutRaw(table, key, value);
+}
+
+std::tuple<std::uint32_t, bool> SdkConform::rawRemoveRange(std::vector<char> lower,
+                                                           std::vector<char> upper,
+                                                           std::uint32_t     maxRows)
+{
+   auto table = rawTable();
+   auto did   = kvRemoveRangeRaw(table, lower, upper, 0, maxRows);
+   return {did.removed, did.more};
+}
+
+std::tuple<AccountNumber, AccountNumber> SdkConform::callThenWho(AccountNumber service)
+{
+   instance(service).nothing();
+   return {getSender(), getReceiver()};
+}
+
+std::uint32_t SdkConform::nest(std::uint32_t depth)
+{
+   if (depth == 0)
+      return 0;
+   auto open = recurse();
+   return instance(SdkConform::service).nest(depth - 1) + 1;
 }
 
 std::optional<std::vector<char>> SdkConform::readRaw(std::uint32_t     db,
