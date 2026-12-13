@@ -21,9 +21,12 @@ data = [
     { src = "../ui/dist", dst = "/" },
     # The site's settings, which are files of the folder (Ipfs/SITES.md):
     # `_spa` (one document for every address) and `_csp`. The policy is the
-    # one the site had in Sites, word for word: the default one with
-    # `frame-src` also naming `vault.{{root}}` (a round of signing in begun
-    # from the account menu: common-lib, account.ts). A policy is set whole.
+    # default one with two changes: `frame-src` also names `vault.{{root}}`
+    # (a round of signing in begun from the account menu: common-lib,
+    # account.ts), and `frame-ancestors` names the dock, `home.{{root}}`,
+    # the one page besides the app's own that may show these pages in a
+    # frame (Supervisor/DOCK-APPS.md, section 1). With the default `'self'`
+    # the dock's frame stayed an empty box.
     { src = "../site-settings", dst = "/" },
 ]
 postinstall = [
