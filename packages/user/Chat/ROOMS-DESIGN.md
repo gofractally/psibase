@@ -10,6 +10,18 @@ its government is on chain, its lines never are.
 
 Words used: the **owner** of a room (one account, can hand the room over), an **admin** (an account with a set of
 rights), a **moderator** (an admin with the preset of rights below; not a separate kind of row), a **member**.
+A room is **public** or **invite-only**. "Invite-only" is the word for people, in every screen and sentence; the
+row's field and the action that sets it keep the name `private` (`Room.private`, `setPrivate`), and where this
+document says "private room" below it means the invite-only room.
+
+**Owner's ruling on membership** (his words): "Public rooms: any psinet account may join until banned.
+Invite-only rooms: members only, potentially mods and owner or owner only... owner decides who can invite."
+- PUBLIC: any account of the network joins by itself (`joinRoom`): no invitation, no request, nobody's approval.
+  The ban is what keeps somebody out, and nothing else does. A public room has no invite links and no requests.
+- INVITE-ONLY: only the invited get in. WHO MAY INVITE is a setting of the room that the owner, and only the
+  owner, sets (`Room.invite`, `setInvite`), one of three: any member / the owner and the admins with the invite
+  right ("moderators and owner"; a new room's) / the owner only.
+Sections 2, 3, 4, 7 and 11 are as built to this ruling.
 
 ## 1. What is on chain and what is not
 
@@ -18,8 +30,9 @@ rights), a **moderator** (an admin with the preset of rights below; not a separa
 | the room, its owner, its settings | any chat line, reaction, edit, deletion, pin, topic |
 | admins, each with rights and a title | a private room's member list (working default, see 11.3) |
 | bans, mutes | a private room's key |
-| invite links (a public key, never the secret) | an invite link's secret |
-| join requests while they wait | read state, typing, presence |
+| an invite-only room's invite links (a public key, never the secret) | an invite link's secret |
+| an invite-only room's join requests while they wait | read state, typing, presence |
+| who may invite into an invite-only room | an invitation a member's device gives (11.21) |
 | a public room's member list | |
 | the admin log | |
 
@@ -35,7 +48,7 @@ Room      { name: String (slug, 3..32, the key), title: String ≤64, descriptio
             picture: Vec<u8> (Files content id or empty), accent: u16,
             owner: AccountNumber, private: bool, announce: bool, slow: u32 (seconds, 0 = off, ≤ 3600), timer: u32,
             keep_kind: u8, keep_n: u32, newcomer_kind: u8, newcomer_n: u32 (sections 13, 14),
-            requests: bool, defaults: u32 (member permission bits), epoch: u32 (private: the key's number),
+            requests: bool, defaults: u32 (member permission bits), invite: u8 (who may invite), epoch: u32 (private: the key's number),
             created: u32, members: u32 (the member rows), admins: u16, bans: u32, log_next: u64,
             log_first: u64, keeper: Option<AccountNumber>, closed: bool }      second key (owner, name)
 Admin     { room, account, rights: u32, title: String ≤32, by: AccountNumber, at: u32 }        key (room, account); second (account, room)
@@ -96,8 +109,11 @@ Featured  { fewer, older, name }                     as today: the order of the 
   (for `myRooms`).
 - There is NO cap on a room's bans (the earlier registry had 1,024): whoever bans pays for the row, and nothing
   walks the list. A room has at most 64 admins, 32 links in use and 64 link rows.
-- A new room: member defaults text and media, `keep` all, `newcomer` all that is kept, requests off; `epoch` 0 for
-  a public room and 1 for a private one.
+- A new room: member defaults text and media, `keep` all, `newcomer` all that is kept, requests off, `invite` 1
+  (the owner and the admins with the invite right); `epoch` 0 for a public room and 1 for an invite-only one.
+- `Room.invite` (`chat-wire::invite`: 0 `MEMBERS`, 1 `ADMINS`, 2 `OWNER`) is new, from the ruling above. It says
+  something of an invite-only room only. `Room.requests` too is an invite-only room's: a public room never has
+  it on.
 
 Rights of an admin (bits of `rights`):
 
@@ -106,7 +122,7 @@ Rights of an admin (bits of `rights`):
 | 1 | INFO | change title, description, picture, accent, slow mode, announcement mode, member defaults |
 | 2 | DELETE | delete anyone's line, delete all lines of an account (both are signed lines, section 6) |
 | 4 | BAN | ban, unban, mute, unmute |
-| 8 | INVITE | make and revoke links, approve and deny requests, turn requests on or off |
+| 8 | INVITE | in an invite-only room where the owner lets admins invite: make and revoke links, approve, deny and admit requests, turn requests on or off |
 | 16 | PIN | pin and unpin |
 | 32 | TOPICS | open, rename, close topics |
 | 64 | ADMINS | name and remove admins, within the rule below |
@@ -114,8 +130,8 @@ Rights of an admin (bits of `rights`):
 **Moderator** = the preset `DELETE | BAN | INVITE` (delete, mute, ban, approve). The screens offer "Moderator" and
 "Admin (choose rights)"; the chain keeps only the bits.
 
-The **owner** holds every right, always, and has no `Admin` row. Only the owner hands the room over, makes it private
-or public, or closes it.
+The **owner** holds every right, always, and has no `Admin` row. Only the owner hands the room over, makes it
+invite-only or public, says who may invite, or closes it.
 
 Rule for ADMINS (Telegram's, stated exactly): a holder of ADMINS may give another account only rights it holds
 itself, may change or remove only an admin all of whose rights it also holds, and never changes its own row except
@@ -127,7 +143,7 @@ Member permissions (bits of `Room.defaults`; what a member who is not an admin m
 |---|---|
 | 1 | send text |
 | 2 | send media and links |
-| 4 | add members (public room: nothing to do, anyone joins; private room: may pass the key on, section 7) |
+| 4 | not used. (It was "add members". Who may invite is not a member permission an admin sets with the modes: it is `Room.invite`, the owner's. `setModes` refuses the bit.) |
 | 8 | pin |
 
 Default for a new room: text and media. Announcement mode is the same as clearing bit 1 and 2 for members, kept as
@@ -145,23 +161,28 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 | `createRoom(name, title, description, picture, accent, private, keeper)` | anyone | makes the room; the sender is the owner; public: the sender is its first member |
 | `editRoom(name, title, description, picture, accent)` | [INFO] | |
 | `setModes(name, announce, slow, defaults, timer, keepKind, keepN, newcomerKind, newcomerN)` | [INFO] | all the modes at once |
-| `setRequests(name, on)` | [INVITE] | |
-| `setPrivate(name, private)` | owner | public → private drops the member rows as they are swept (the list stops being kept); private → public starts empty |
+| `setRequests(name, on)` | who invites | invite-only rooms: whether one who is not invited may ask and wait |
+| `setInvite(name, who)` | owner | invite-only rooms: who may invite, 0 any member, 1 the owner and admins with the invite right, 2 the owner only |
+| `setPrivate(name, private)` | owner | public → invite-only drops the member rows as they are swept (the list stops being kept); invite-only → public starts with the owner alone, requests off |
 | `setAdmin(name, account, rights, title)` | [ADMINS], rule above | makes or changes an admin; `rights == 0` removes |
 | `resign(name)` | an admin | removes the sender's own row |
 | `handOver(name, to)` | owner | `to` must be an account of the network; the old owner becomes a plain member |
 | `ban(name, account, reason, until)` | [BAN] | not the owner; an admin only by one who could remove that admin; removes the member row and any request; private room: `epoch += 1` (section 7) |
 | `unban(name, account)` | [BAN] | |
 | `mute(name, account, until)` / `unmute` | [BAN] | same limits as ban |
-| `makeLink(name, id, label, expires, limit)` | [INVITE] | at most 32 links that are neither revoked nor expired |
-| `revokeLink(name, id)` | [INVITE] | |
-| `joinRoom(name)` | anyone not banned | PUBLIC room, requests off: member row. Requests on: a `Request` row |
-| `joinByLink(name, id, sig)` | anyone not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; public room: member row; private room: a `Request` row marked with the link, which any device holding the key and the INVITE right answers by sealing the key to the joiner and calling `admit` |
-| `approve(name, account)` / `deny(name, account)` | [INVITE] | public: member row; private: the row goes (the key travels sealed, off chain) |
-| `admit(name, account)` | [INVITE]; in a PUBLIC room also a member (neither banned nor muted) where bit 4 is set and the request carries a live link | removes a link-marked request once the key has been sent |
+| `makeLink(name, id, label, expires, limit)` | who invites | invite-only rooms; at most 32 links that are neither revoked nor expired |
+| `revokeLink(name, id)` | who invites | |
+| `joinRoom(name)` | anyone not banned | PUBLIC room: a member row, at once, by itself. INVITE-ONLY room with requests on: a `Request` row; with requests off: refused |
+| `joinByLink(name, id, sig)` | anyone not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; invite-only rooms only: a `Request` row marked with the link, which a device of one who invites answers by sealing the key to the joiner and calling `admit`. A public room has no links |
+| `approve(name, account)` / `deny(name, account)` | who invites | the request row goes (approved: the key travels sealed, off chain) |
+| `admit(name, account)` | who invites | removes a link-marked request once the key has been sent |
 | `leaveRoom(name)` | a member, or one with a request | removes the row |
 | `closeRoom(name)` | owner | marks closed; rows go by `sweepRoom` |
-| `sweepRoom(name, n)` | anyone | removes up to `n` rows that are over: expired bans and mutes, expired and used-up links older than a day, rows of a closed room. Whoever sweeps gets the storage credit |
+| `sweepRoom(name, n)` | anyone | removes up to `n` rows that are over: expired bans and mutes, expired and used-up links older than a day, the links and requests left in a room that went public, the member rows left in a room that went invite-only, rows of a closed room. Whoever sweeps gets the storage credit |
+
+"Who invites" (one function of the service, `need_invite`): in a PUBLIC room nobody, the action is refused ("a
+public room is joined by anybody"). In an INVITE-ONLY room, by `Room.invite`: 2, the owner alone; 1, the owner or
+an admin with the INVITE right; 0 (any member), on chain the same as 1 (below, and 11.21).
 
 **As built**, where the table above left something open or the build differs:
 - `keeper` is given at `createRoom` and no action changes it afterwards (the table has none that does). Open
@@ -176,23 +197,49 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
   `mute` leaves the admin what it is. Nobody bans or mutes itself. A ban or mute of an account already banned or
   muted REPLACES the row (new reason, new end).
 - `unban` and `unmute` take any row, one that has ended too.
-- `setRequests` and `setPrivate` refuse a call that changes nothing (so the log holds changes only).
+- `setRequests`, `setInvite` and `setPrivate` refuse a call that changes nothing (so the log holds changes only).
+- A PUBLIC ROOM IS JOINED BY ANYBODY, BY ITSELF. `joinRoom` makes the sender a member unless a ban binds it;
+  there is no request, no approval and no link. `setRequests`, `setInvite`, `makeLink`, `revokeLink`,
+  `joinByLink`, `approve`, `deny` and `admit` are all refused in a public room, whoever asks. ("Members add
+  members" and `admit` by a member, which an earlier build had for public rooms, are gone: joining is
+  self-service, so they had no job. Removing them was less than keeping them.) Slow mode, announcement mode and
+  the other modes are about lines and are untouched.
+- WHO MAY INVITE into an invite-only room, as built, per value of `Room.invite`:
+  - 2, THE OWNER ONLY: links, requests and `admit` are the owner's alone; an admin with every right is refused
+    ("in this room only the owner invites"). Checked on chain.
+  - 1, THE OWNER AND ADMINS WITH THE INVITE RIGHT (a new room's): as the INVITE right always was. Checked on chain.
+  - 0, ANY MEMBER: the chain keeps no member list of an invite-only room (11.3), so it cannot tell a member from
+    a stranger and cannot check this. AS BUILT THE CHAIN ACCEPTS THE VALUE AND HOLDS EVERY ACCOUNT TO WHAT 1
+    DOES: on chain, link rows and the answering of requests stay with the owner and the admins with the invite
+    right. What the value changes is off chain: a plain member's device may pass the room's key on (sealed to
+    the invited account, with a roster entry it signs), and the members' devices accept a roster entry authored
+    by a plain member only while the room's `invite` is 0 (section 7). WHAT A STRANGER (an account that is
+    neither the owner nor an admin with the invite right, whether or not it holds the room's key) CAN DO ON
+    CHAIN UNDER 0: exactly what it can under 1 and 2. It cannot make or revoke a link row, cannot approve, deny
+    or admit anybody's request, cannot turn requests on or off. It can ask to join if requests are on, come by a
+    link whose key signed for it, withdraw its own request, and sweep rows that are over. So nothing a stranger
+    does on chain adds anybody to the room or destroys somebody's pending request, under any of the three
+    values. What is lost under 0: a member's invitation has no chain-kept limit, expiry or revocation (it is not
+    a link row), and a member cannot make a chain link. Open decision 21.
+  No action tells the chain who a member of an invite-only room is, and none needs to.
+- `setInvite` is refused in a public room. The value is kept across `setPrivate` both ways.
 - `setPrivate(false)` is refused while member rows of an earlier public time are left ("sweepRoom first"), so that
-  nobody is a member again by an old row; the room then starts with its owner as the only member.
-  `setPrivate(true)` adds one to `epoch` (the room needs a key from here on).
-- `joinRoom` of a PRIVATE room: with requests on it makes a plain request (approving it writes nothing but the
-  log entry; the key travels sealed); with requests off it is refused: a private room is joined by a link.
-- `joinByLink` in a public room makes a member whether or not requests are on (the link is the approval).
-- `admit` IN A PRIVATE ROOM IS THE INVITE RIGHT'S ALONE (the owner, or an admin who holds it). A private room
-  keeps no member list, so the chain cannot tell a member from a stranger, and "members add members" is not
-  something it can hold anybody to there: one who came by the link and a stranger are refused alike. In a
-  PUBLIC room (which holds link-marked requests only from a time it was private), where the defaults let
-  members add members and the request's link is neither revoked nor expired, a member also admits: its member
-  row is there and it is neither banned nor muted. `admit` gives nobody the key: it removes the request.
-  Decision 15.
+  nobody is a member again by an old row; the room then starts with its owner as the only member and with
+  requests off. THE LINKS AND THE REQUESTS THAT WAIT WHEN A ROOM GOES PUBLIC stay as rows and are nothing: the
+  switch walks no list (it could be long). No query shows them (`roomLinks`, `roomRequests` are empty for a public
+  room, `standing.requested` is false), nobody comes by such a link, one who asked joins by itself like anybody
+  (its request row goes with that), and `sweepRoom` removes them all, whatever their age, by anybody. So no row is
+  stuck. `setPrivate(true)` adds one to `epoch` (the room needs a key from here on) and is refused while a link
+  or a request of an earlier invite-only time is left ("sweepRoom first"), so that no old link opens the room again.
+- `joinRoom` of an INVITE-ONLY room: with requests on it makes a plain request (approving it writes nothing but
+  the log entry; the key travels sealed); with requests off it is refused: an invite-only room is joined by an
+  invitation.
+- `admit` is for who invites, like every other act of an invitation; never a plain account. It gives nobody the
+  key and makes nobody a member: it removes the request. Decision 15.
 - A link that is "over" for `sweepRoom` is one that is revoked, expired or used up AND was made more than a day
   ago. `makeLink` reads the room's link rows to count those in use: at most 64 rows, past which it asks for a sweep.
-- `sweepRoom` of an open private room also removes the member rows left from when it was public. Of a closed room
+- `sweepRoom` of an open private room also removes the member rows left from when it was public; of an open public
+  room, the links and requests left from when it was invite-only. Of a closed room
   it removes one kind after the other (members, admins, bans, mutes, links, requests, the log) and the room's own
   row last; until then `createRoom` refuses the name.
 - `closeRoom` removes no row itself.
@@ -244,9 +291,10 @@ and not history events, because queries are pql and a client must be able to reb
 (section 6) from it without an event index.
 
 **As built.** `kind` is `chat_wire::log::Kind` (Created, Edited, Modes, Requests, Private, AdminSet, AdminRemoved,
-Resigned, HandedOver, Banned, Unbanned, Muted, Unmuted, LinkMade, LinkRevoked, Approved, Denied, Admitted, Closed),
+Resigned, HandedOver, Banned, Unbanned, Muted, Unmuted, LinkMade, LinkRevoked, Approved, Denied, Admitted, Closed,
+Invite: `setInvite`, detail `who=0|1|2`),
 and each kind's detail has a fixed form, `word=number` fields and then free text, written beside the kind there
-(for example `rights=14 <title>`, `until=<time or 0> epoch=<n> <reason>`, `announce=1 slow=30 defaults=7
+(for example `rights=14 <title>`, `until=<time or 0> epoch=<n> <reason>`, `announce=1 slow=30 defaults=11
 timer=3600 keep=1:7 newcomer=1:50`): that is what the rebuild of section 6 reads. `init` and `createRoom` write
 the first entry (Created). `admit` IS logged (it is an admin's act; the link join it answers is not). The 1,024
 is the real constant, and the test fills it.
@@ -285,6 +333,10 @@ changed, request changed, link changed. A private room's events carry the room a
   with no end". It is answered for the block it is read at: a ban or mute that has ended is not in it, though
   `roomBans` and `roomMutes` still list the row until it is swept. `member` is always false in a private room and
   in the network's own.
+- `room` has `invite` (who may invite: 0, 1 or 2) beside `private` and `requests`. `private: true` is what a
+  screen shows as "Invite-only".
+- `roomLinks` and `roomRequests` are an invite-only room's: empty for a public room, whatever rows are left from
+  an earlier time. `standing.requested` is true only in an invite-only room.
 - `myRooms(user)` gives each room once with the user's standing in it, to the user only (as before).
 - `roomLog(name, before, first)`: `before` is a `seq`; the next page is asked with the last `seq` of this one.
 - `isBanned` is gone (it is `standing`).
@@ -348,6 +400,13 @@ member's chat key (message type `room-key`, sealed, through the ordinary mail pa
 Who is a member is a signed roster kept by the room's devices under the room key, authored by whoever admitted
 (the same kind of signed log the small groups use), never on chain.
 
+WHO MAY AUTHOR A ROSTER ENTRY THAT ADDS SOMEBODY is the room's `invite`, read from the chain at the entry's time
+(as section 6 reads rights): 2, the owner; 1, the owner or an admin who held the INVITE right then; 0, any
+account the roster already holds. A device refuses an entry whose author could not invite, and with it the
+account it adds: that account may hold the key (whoever has a key can hand it on, and no design stops that), but
+no honest device relays its lines or seals the next key to it. Under 0 this judgement is the ONLY check there is
+of a member's invitation: the chain sees none of it (section 3, As built; 11.21).
+
 A ban in a private room adds one to `Room.epoch` on chain. Every device then refuses to send under the old epoch;
 the first online device of the owner or of an admin with BAN or INVITE makes the new key and seals it to every
 roster member except the banned. Until a member has the new key it can read nothing new: said on screen
@@ -410,20 +469,36 @@ name exists. Going back is not offered.
 From the build of step 1:
 
 14. `keeper` cannot be changed after the room is made: which action should, and with which right.
-15. DECIDED, and built: `admit` in a private room is the invite right's alone (section 3, As built). Reversing
-    it ("a member may admit" in a private room) needs member rows on chain, that is decision 3.
-16. Whether a link join into a public room should wait for approval when requests are on (as built: it does not).
+15. DECIDED, and built: `admit` is for who invites, never a plain account (section 3, As built). "A member may
+    admit" on chain needs member rows on chain, that is decisions 3 and 21.
+16. DECIDED by the owner's ruling on membership: a public room has no links and no requests; anybody joins.
 17. No cap on bans; 64 admins; 32 links in use. Whether any of these should be different.
 18. The chain id is not in the link join's digest (section 3, As built).
 
 From the merge with the main line (keys from roots, table retirement):
 
-19. The rooms of the first registry (tables 5 to 8) are not carried into this one (section 2, As built): only the
-    network's own room is made again, by `init`, without its old description and admins. Whether any room of
-    the scratch chain is worth a one-time carrying action; as built there is none.
-20. With no key asked for, the rooms ask Accounts whether an account named an admin or the new owner exists
-    (section 3, As built). The main line asks nothing of the accounts a mail names. Keep the check, or drop it
-    and let a room be handed to any name.
+19. DECIDED: the rooms of the first registry (tables 5 to 8) are NOT carried into this one (section 2, As
+    built). They are retired and swept; only the network's own room is made again, by `init`. No migration code.
+20. DECIDED: the existence check is KEPT. The rooms ask Accounts whether an account named an admin or the new
+    owner exists (section 3, As built).
+
+From the owner's ruling on membership:
+
+21. OPEN: "ANY MEMBER MAY INVITE" AGAINST 11.3. In an invite-only room the member list is not on chain, so the
+    chain cannot check that an inviter is a member. Two ways, and what each costs:
+    (i) AS BUILT. The member list stays off chain. The chain accepts `invite = 0` and enforces what it can: the
+        ban, a link's signature, limit, expiry and revocation, and that link rows and the answering of requests
+        are the owner's and the invite-right admins'. A member's invitation is the room's key passed on by that
+        member's device and judged by the members' devices against the signed roster (section 7). Cost: the
+        rule "any member, and only a member" is enforced by honest devices, not by the chain; a member's
+        invitation has no chain-kept limit, expiry or revocation, and a member cannot make a chain link. A
+        stranger can do nothing on chain it could not do under the other two values.
+    (ii) The room's member list goes on chain when `invite = 0` is chosen (or for every invite-only room). Then
+        the chain checks the inviter's member row, members make real links, and the chain counts members. Cost:
+        who is in an invite-only room becomes public, which reverses the working default of 11.3 for those
+        rooms, and every admission writes a row somebody pays for.
+    Not decided here: (i) is built because it needs no reversal of 11.3. Choosing (ii) later adds rows and
+    actions and takes none away.
 
 ## 12. Build order and what proves each step
 
@@ -457,13 +532,28 @@ old owner a plain member); ban and mute of the owner and of oneself refused, of 
 remove it; a ban takes the member row, the admin row and a waiting request; a ban or mute that has ended binds
 nobody (the account joins) and anybody sweeps it; links: expired, revoked, used up, a wrong signature, the right
 key's signature for another account or another room, a high-s twin, all refused, a good one accepted and counted;
-32 links in use; requests: a join waits, approve, deny, withdraw; a private room: no member row ever, a link join
-is a link-marked request, admit, a ban bumps the epoch, every event a hint; private and public again; the log's
+32 links in use; a public room: a stranger joins by itself, a banned account is refused, no request row is ever
+made, and links, requests and who-invites are refused there; an invite-only room's requests: a join waits,
+approve, deny, withdraw; no member row ever, a link join is a link-marked request, admit, a ban bumps the epoch,
+every event a hint; who may invite: only the owner sets it (an admin with every right cannot), and under each of
+the three values who makes and revokes links, turns requests on and off, approves, denies and admits, and who is
+refused, with a stranger changing nothing under any; invite-only and public again in both directions (the links
+and requests left in a room that went public are shown to nobody, the one who asked joins by itself, anybody
+sweeps the rest, and the room is not made invite-only again until they are gone); the log's
 entry for every governing action and none for the others, read newest first; the log's trim at 1,024; the
 network's own room and its protections; who pays and who is credited for every kind of row; closing and the name
 free again; every query, `standing` in each state.
 
 Not built: steps 2 to 4. The client plugin, the page and the terminal view know nothing of rooms yet.
+
+FOR THE SCREENS (step 3), from the ruling on membership. A room is shown as one of two things, in these words:
+"Public: anyone on <network> can join" or "Invite-only". The room settings screen has ONE control for who gets
+in, "Who can invite", shown for an invite-only room, with three plain choices: "Any member", "Moderators and
+owner" (the owner and the admins given the invite right; the choice a new room has), "Owner only". Only the owner
+can change it (others see it, greyed). There is no "members add members" switch among the member permissions,
+and a public room shows no links and no requests. Under "Any member" the screen says what is true: members
+invite by passing the room's key on from their own device, and such an invitation cannot be limited or revoked
+from here (11.21).
 
 ## 13. Self-deleting messages (owner's ruling; rooms, small groups and direct chats alike)
 
