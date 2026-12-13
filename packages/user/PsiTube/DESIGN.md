@@ -689,12 +689,18 @@ what the list left open:
   minute. No pass (the host refuses, or is not reached): the video goes
   on from the host. Longer term: ask the library for an event on its
   tracker socket and a way to change the address without leaving.
-- Shown: on a scratch C++ head node, with real sockets and passes signed
-  by a scratch host key whose public half that chain's registry has
-  (`packages/local/XSwarm/live/tracker.mjs`, 24 checks). NOT YET SHOWN:
-  the library itself (in a browser) against this tracker, and a pass
-  from the host's door carried to the tracker in one run; each half is
-  tested on its side of `xfiles_wire::swarm_pass_open`.
+- Shown on a psinode-rs scratch node over wss, WITH THE HOST'S OWN
+  PASSES: every pass in the live walks is asked of the host's door with
+  a real account's session and signed by the key in the node's vault
+  (nobody else has it, so no walk signs one). The tracker's walk
+  (`packages/local/XSwarm/live/tracker.mjs`): who is let in (no pass,
+  what is no pass, a pass signed by a key the chain does not have, the
+  host's pass with another video's id put in, the same pass twice, a
+  pass 62 seconds old), the rooms, the bounds. The plugin from the door
+  to the tracker in one run (`client-plugin/tests/live.rs`). The library
+  in a browser against it (10). NOT WALKED LIVE, since only the vault
+  signs: the host's pass for another network and the edges of the two
+  clocks' tolerance; those are `swarm_pass_open`'s own tests.
 
 THE RIGHT TO JOIN IS STILL THE HOST'S DECISION, carried by a pass:
 
@@ -1145,12 +1151,14 @@ setting turned off during play; upload.
 The site as the package installs it (in Files), served by a psinode-rs
 scratch node over https with the site's own policy, opened in headless
 Chromium; the tracker is the node's own `x-swarm` over wss; the passes
-are signed by the scratch host's key, which that chain's registry has.
+are the host's own: asked of its door with a real account's session and
+signed by the key in the node's vault.
 
 WHAT STANDS IN, AND FOR WHAT. The page's `/common/common-lib.js` is
 replaced by `ui/test/common-lib.mjs`, so THE PLUGIN'S PART IS PLAYED BY
-THE TEST: `play`, `block`, `swarm_pass` and the settings file answer from
-the same fixture blocks and the same pass tool, and the "vault" is a
+THE TEST: `play`, `block` and the settings file answer from the same
+fixture blocks, `swarm_pass` answers a real pass (asked of the host's
+door for one of the chain's accounts by the live walk's own program), and the "vault" is a
 stand-in that only makes the bytes differ. The supervisor, the vault and
 the plugin's wasm are NOT in this run. What the plugin itself does
 against a real host (a session, the read door, a pass, the tracker

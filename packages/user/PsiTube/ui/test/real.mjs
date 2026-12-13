@@ -2,7 +2,7 @@
 // (its files, its content policy), the real player and the real sharing
 // library, and THE NODE'S OWN TRACKER over wss.
 //
-//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/real.mjs <root host:port> <blocks> <swarm_pass tool> <host secret file> <spki file> [pictures]
+//   PLAYWRIGHT_CORE=<directory of playwright-core> node test/real.mjs <root host:port> <blocks> <pass giver> <spki file> [pictures]
 //
 // WHAT IS REAL: every file of the page (asked of the node at
 // `https://psitube.<root>`, with the policy the node sends), hls.js, the
@@ -14,14 +14,17 @@
 // content-id files, and a `clientPlugin` that asks THIS PROGRAM). So the
 // plugin, the supervisor and the vault are NOT in this run: the plugin's
 // calls are answered here from the fixture's blocks (the plugin itself
-// runs against the node in `client-plugin/tests/live.rs`), a pass is
-// signed here with the scratch host's key (which is the key the node's
-// x-files holds), and the "vault" is a reversible scramble of this file.
+// runs against the node in `client-plugin/tests/live.rs`), and the "vault"
+// is a reversible scramble of this file. A PASS IS REAL: asked of the
+// host's door with a real account's session by `pass giver` (the program
+// of that live walk, `a_pass_for_a_walk`, with the LIVE_* environment the
+// walk wrote down) and signed by the key in the node's vault. The three
+// people who share here are three of that chain's accounts (LIVE_VIEWERS);
+// the page knows them by the names below.
 //
 // Headless Chrome for Testing from Playwright's cache, a profile it makes
 // and removes, the scratch CA's certificate told by flag (no keychain),
 // and every address but the scratch node's refused and written down.
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,9 +35,10 @@ import { cidFromText } from "../../proof/lib/cid.mjs";
 import { manifestCode } from "../../proof/lib/manifest.mjs";
 import { OPT_IN, fromHost } from "../src/words.mjs";
 
-const [root, blocks, tool, secretFile, spkiFile, shots] = process.argv.slice(2);
-if (!root || !blocks || !tool || !secretFile || !spkiFile || !process.env.PLAYWRIGHT_CORE) {
-    console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/real.mjs <root host:port> <blocks> <swarm_pass tool> <host secret file> <spki file> [pictures]");
+const [root, blocks, giver, spkiFile, shots] = process.argv.slice(2);
+const viewers = (process.env.LIVE_VIEWERS ?? "").split(" ").filter(Boolean);
+if (!root || !blocks || !giver || !spkiFile || !process.env.PLAYWRIGHT_CORE || viewers.length < 3) {
+    console.error("usage: PLAYWRIGHT_CORE=<directory of playwright-core> node test/real.mjs <root host:port> <blocks> <pass giver> <spki file> [pictures]");
     process.exit(2);
 }
 if (shots) fs.mkdirSync(shots, { recursive: true });
@@ -70,11 +74,14 @@ const named = new Map(manifest.named.map((cid) => [hex(cidFromText(cid)), cid]))
 const record = { id: 7, owner: "bob", title: "Harbour at first light", manifest: hex(cidFromText(manifestId)), thumbnail: "", description: "", hosts: ["hosta"], duration_ms: 60000, width: 640, height: 360, bytes: 7521747, read: 2, published: 2000000000 };
 const total = manifest.segments.length;
 
-// ---- the network's id, and passes signed as the host's door signs them ----
-const secret = fs.readFileSync(secretFile, "utf8").trim();
-const chain = JSON.parse(execFileSync("curl", ["-sS", "-m", "10", "-k", "--resolve", `transact.${root}:127.0.0.1`, `https://transact.${root}/common/chainid`], { encoding: "utf8" })).toLowerCase();
-const pass = (account, { life = 20000, id = hex(crypto.randomBytes(16)) } = {}) =>
-    execFileSync(tool, ["pass", secret, "hosta", record.manifest, account, String(Date.now() + life), id, chain], { encoding: "utf8" }).trim();
+// ---- a pass: the host's own, for one of the chain's accounts and this video's manifest ----
+const accounts = { alice: viewers[0], bob: viewers[1], erin: viewers[2] };
+const pass = (name) => {
+    const said = execFileSync(giver, ["a_pass_for_a_walk", "--exact", "--nocapture"], { encoding: "utf8", env: { ...process.env, LIVE_VIEWER: accounts[name], PSITUBE_PASS: record.manifest } });
+    const given = /^PASS (\S+)$/m.exec(said)?.[1];
+    if (!given) throw new Error(`the host gave ${name} (${accounts[name]}) no pass: ${/^REFUSED .*$/m.exec(said)?.[0] ?? said.slice(0, 200)}`);
+    return given;
+};
 
 // ---- the stand-in for /common/common-lib.js ----
 const commonLib = [stripTypeScriptTypes(fs.readFileSync(path.join(lib, "settings.ts"), "utf8")), stripTypeScriptTypes(fs.readFileSync(path.join(lib, "cid.ts"), "utf8")), fs.readFileSync(path.join(here, "common-lib.mjs"), "utf8")].join("\n");

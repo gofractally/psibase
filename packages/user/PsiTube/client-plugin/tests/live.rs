@@ -77,6 +77,8 @@ mod walk {
         pub trait Api = "psitube.walk" {
             /// Stores the blocks, adopts them with the first as the root, lets anyone signed in read them.
             fn store(domain: String) -> u32;
+            /// The host's pass for the signed-in account and a block it may read (`POST /v1/swarm-pass`).
+            fn pass(domain: String, manifest: Vec<u8>) -> String;
         }
     }
 }
@@ -94,6 +96,9 @@ impl walk::ApiHandler for Walk {
             Moved::Taken(_) => Ok(ids.len() as u32),
             _ => Err(psibase_client_plugin::Error::new("the root was not taken")),
         }
+    }
+    async fn pass(&self, domain: String, manifest: Vec<u8>) -> Result<String> {
+        Store::open(&domain, Outside).await?.swarm_pass(&manifest).await
     }
 }
 fn uploader(message: psibase_client_plugin::Incoming) -> psibase_client_plugin::LocalFuture<Result<Vec<u8>>> {
@@ -227,6 +232,8 @@ fn a_video_from_the_hosts_door_to_the_tracker() {
     sign_in(uploader, &owner);
     let stored: u32 = psio::from_pssz(&call(uploader, "store", psio::to_pssz(&(domain.clone(),))).unwrap()).unwrap();
     println!("ok   the owner {owner} stored {stored} blocks at {domain} in the app psitube, anyone signed in may read them");
+    // (For the walks that follow this one: two blocks of the owner's a signed-in account may read.)
+    println!("ids  {} {}", hex(&manifest_id), hex(&named[0]));
 
     // 2. THE VIEWER plays it through the plugin.
     RECORD.with(|r| {
@@ -276,4 +283,22 @@ fn a_video_from_the_hosts_door_to_the_tracker() {
     sign_in(plugin, &stranger);
     assert!(call(plugin, "block", psio::to_pssz(&(7u64, named[0].to_vec()))).unwrap_err().contains("not open"));
     println!("ok   what the viewer opened is not open for {stranger}, who signed in after");
+}
+
+/// ONE REAL PASS, FOR THE WALKS THAT ARE NOT RUST (`ui/test/real.mjs`, `XSwarm/live/tracker.mjs`): nobody has the
+/// host's key but the node's vault, so a walk that needs a pass asks the host's door as a viewer does, with that
+/// account's session, through the store's client. `PSITUBE_PASS`: the block's id in hex; `LIVE_VIEWER`: the account
+/// (its key roots published from `LIVE_SEED`). Prints `PASS <the pass>`, or `REFUSED <the door's words>`.
+#[test]
+fn a_pass_for_a_walk() {
+    let Ok(block) = std::env::var("PSITUBE_PASS") else {
+        eprintln!("skipped: PSITUBE_PASS is not set");
+        return;
+    };
+    broker::reset();
+    sign_in(uploader, &env("LIVE_VIEWER"));
+    match call(uploader, "pass", psio::to_pssz(&(env("LIVE_DOMAIN"), wire::from_hex(&block.to_lowercase()).expect("an id in hex")))) {
+        Ok(body) => println!("PASS {}", psio::from_pssz::<String>(&body).unwrap()),
+        Err(words) => println!("REFUSED {}", words.replace('\n', " ")),
+    }
 }
