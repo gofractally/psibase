@@ -279,19 +279,23 @@ describe("NEVER A PRIVATE KEY", () => {
         const z = secp256k1.getSharedSecret(appPrivate(enc, appNumber("notes")), hexToBytes(sealed.eph), true).slice(1);
         expect(said).not.toContain(hex(z));
     });
-    it("no operation of the key store names a private key of a root or an app in what it returns (the operations are these four)", async () => {
+    it("no operation of the key store names a private key of a root or an app in what it returns (the operations are these)", async () => {
         const source = readFileSync(new URL("./keystore.ts", import.meta.url), "utf8");
-        const cases = [...source.matchAll(/case "(ks\/[a-z-]+)"/g)].map((m) => m[1]).filter((op) => /root|app-/.test(op));
-        expect(cases.sort()).toEqual(["ks/app-decap", "ks/app-public", "ks/app-sign", "ks/roots"]);
+        const cases = [...source.matchAll(/case "(ks\/[a-z-]+)"/g)].map((m) => m[1]).filter((op) => /root|app-|account-keys|child-/.test(op));
+        expect(cases.sort()).toEqual(["ks/account-keys", "ks/app-decap", "ks/app-pub", "ks/app-public", "ks/app-sign", "ks/app-xpub", "ks/child-public", "ks/roots"]);
         // The functions that make private keys are used in session.ts (none of them is exported from it), and in the
         // ONE place a root is written out: the record that signs a terminal in (cli-login/terminal-roots.ts), sealed
         // to that terminal's one-time key after the passkey's prompt. No key-store operation reaches that file.
         const all = readdirSync(new URL("./", import.meta.url), { recursive: true }) as string[];
         const users = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "key-roots.ts").filter((f) => /\b(rootPrivate|appPrivate|ckdPriv)\b/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
-        expect(users.sort()).toEqual(["cli-login/terminal-roots.ts", "session.ts"]);
+        expect(users.sort()).toEqual(["app-keys.ts", "cli-login/terminal-roots.ts", "session.ts"]);
+        // The same of each app's keys from its extension (app-keys.ts): the master, an extension and every private key
+        // are made in session.ts alone, and it exports none of the functions that hold one.
+        const makers = all.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && f !== "app-keys.ts").filter((f) => /\b(masterFrom|extensionOf|plainPrivate|extendedPrivate|firstContactPrivate|childPrivate)\b/.test(readFileSync(new URL(`./${f}`, import.meta.url), "utf8")));
+        expect(makers).toEqual(["session.ts"]);
         for (const file of ["keystore.ts", "core.ts", "session.ts"]) expect(readFileSync(new URL(`./${file}`, import.meta.url), "utf8")).not.toMatch(/terminal-roots|rootsForTerminal/);
         const exported = Object.keys(session);
-        for (const name of ["rootPrivate", "appPrivate", "withRoot", "withAppKey"]) expect(exported).not.toContain(name);
+        for (const name of ["rootPrivate", "appPrivate", "withRoot", "withAppKey", "withMaster", "withExtension", "withKey", "masterFrom", "extensionOf"]) expect(exported).not.toContain(name);
     });
     it("NO GRANT CARRIES ONE: a grant is version 1, with the fields it had, and none of them is a root or an app's key", async () => {
         browser().use();
