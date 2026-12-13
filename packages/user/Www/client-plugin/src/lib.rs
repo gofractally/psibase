@@ -309,6 +309,11 @@ impl ApiHandler for Www {
             .map(|row| row.app))
     }
 
+    async fn pause(&self, ms: u32) -> Result<()> {
+        own_view()?;
+        host::sleep(ms.min(api::LONGEST_PAUSE_MS)).await
+    }
+
     async fn cards(&self, page: Page) -> Result<Connection<AppCard>> {
         own_view()?;
         Ok(Table::<CardRow>::new()

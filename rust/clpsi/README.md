@@ -155,6 +155,13 @@ tool, the packages), makes and funds two accounts, and checks the runtime
 (echo plugin), the wallet's reads live, its commands, and the terminal
 wallet through the headless mode. It is not wired into ctest.
 
+`landing_many_apps.py` is the landing page (www's view) with more than nine
+apps, through the headless mode, against a node that is already running and
+a scratch `$CLPSI_HOME` with a signed-in user: the apps' order (the same in
+every run, the one list's), every app opened by its number, a press on a row
+past the ninth, and at 80x24 the list scrolling with the selection while
+"o signs out" stays on the screen. See its header. Not wired into ctest.
+
 `pty_test.py` is the only test of what a person uses: `clpsi open` on a tty. It
 runs each clpsi in a pseudo-terminal of its own (Python's `os.openpty`, `termios`,
 `fcntl`: nothing to install), writes the bytes a keyboard and a mouse send (arrows,
