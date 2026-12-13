@@ -22,6 +22,9 @@
 //! refused (`xfiles_wire::check_session`). (3) The host accounts every
 //! request to (account, the session's app).
 
+pub mod logs;
+pub mod store;
+
 pub use xfiles_client_api as api;
 use api::{state, FileKey, Hello, HostFile, Opening, Seen, Statement, MAX_KEYS};
 use hosts_client_api as registry;
