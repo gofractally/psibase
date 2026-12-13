@@ -708,7 +708,8 @@ WHERE IT IS PUBLISHED: the `Account` row gains `statement: Option<Vec<u8>>`, 33 
 the trailing member of `InitKeys` that section 6B left room for. For an account that exists it rides with the
 first-contact key: `publishAccount(suite, firstContact, statement)`. An `Account` row made before this has none;
 `publishAccount` then ADDS the statement key to the row that is there (and nothing else of it changes): the one
-case in which it writes over a row, and only where the member is empty. The query `account` and `keysOf` answer
+case in which it writes over a row: it FILLS A MEMBER THAT IS EMPTY, changes nothing else of the row, and never
+replaces a statement key that is there (tested: both). The query `account` and `keysOf` answer
 it beside `first_contact`.
 
 WHAT A LEAK COSTS: forged statements as the person in every app. No decryption, no transaction: the key is in no
@@ -733,6 +734,54 @@ signature = ECDSA(statement, digest)       r || s, 64 bytes, low S, RFC 6979 (as
   type, the lengths) and signs the body it was given. It does NOT know each app's records and checks nothing
   inside a body. "Typed" means: an app cannot have signed, under one type, bytes that verify as another type or
   as another app's, and what was signed can be read back as a record. Nobody is asked; nothing is shown.
+
+THE FRAME IS UNAMBIGUOUS: the domain is a fixed 20 bytes, `chainId` 32, `account` 8, `app` 8, every one of
+fixed width; `type` and `body` each have their length before them. No two different (chain, account, app, type,
+body) give the same bytes. A VECTOR (the shared vectors' first case: chain `08..08`, `alice`
+= 351191174077921280, app `chat` = 413636567734563840; type `text`; body the 32 bytes
+`c0ce0ba4e8456fec0153da21753ef5fca2d9be90309cef74fe145085d37663b3`):
+
+```
+frame (109)  707369626173652f73746174656d656e742f7631  0808…08 (32)  00b82a1b83aedf04  0034ee4d4488bd05
+             04 74657874  20000000  c0ce0ba4e8456fec0153da21753ef5fca2d9be90309cef74fe145085d37663b3
+digest       db98b2fb129e936e71a3b6039b188abfb2090a1eb01712825d44067b8a013b22
+```
+
+THE STATEMENT KEY SIGNS THIS FRAME AND NOTHING ELSE. The vault has NO operation that signs 32 bytes of the
+caller's choosing with it: `app_state` takes a type and a body and builds the digest itself. So a signature
+under it is always of a frame that begins `psibase/statement/v1`. It cannot be taken for:
+- a TRANSACTION's signature: that is under the account's active key, a different key, which is in auth-sig; the
+  statement key is in no auth-sig row. And a packed transaction cannot begin with those 20 bytes (its first four
+  are a small length, not `psib`).
+- a SIGN-IN: the same (a transaction, the active key).
+- anything the PASSKEY signs: another key, on another curve (P-256), over WebAuthn's own data.
+- today's `app_sign` form: its domain is `psibase/vault/app-sign/v1`, which differs at the ninth byte, under
+  another key; and it is removed.
+
+THE RULE FOR EVERY VERIFIER. An app's plugin has statements signed under its own name with no question to the
+person: that is the design. So A STATEMENT IS NEVER THE PERSON'S CONSENT TO ANYTHING OUTSIDE THAT APP. A verifier:
+1. rebuilds the frame with THE APP IT EXPECTS, the type it expects, and the signer it expects; it does not read
+   any of the three from the message and then check "a valid signature";
+2. acts only within that app.
+x-files, spelled out: a `session` is accepted for app X only if the frame verifies with `app` = X's account (the
+Files app's account for a session of Files, `chat` for Chat's). A valid `session` signed under Chat's name opens
+nothing of Files': the node's check is `verify_statement(key, chain, account, app = the app the session is for,
+"session", body)`, and the session it grants is for that app's files alone. The same for `root`, `permit`, `drop`.
+
+REPLAY IS EACH RECORD'S OWN DUTY (the frame has no nonce and no time). Per type:
+
+| type | authorises something? | what in the body stops a replay, which the verifier must check |
+|---|---|---|
+| `session` (x-files) | YES: a session at a node | `host_nonce` (the node's own, once) and `expires_ms`; `host`, `domain` |
+| `root` (x-files) | YES: replaces the stored root | `sequence` (must be the next) and `previous` |
+| `drop` (x-files) | YES: removes files | `sequence` |
+| `permit` (x-files) | YES: grants readers | `time_ms` ONLY. **FLAGGED**: a time is not a nonce. Granting the same again changes nothing, but a replayed OLD permit after a later one would restore old readers unless the node keeps the last `time_ms` an account an app and takes only a greater one. It should carry `sequence` as `drop` does |
+| `group-op` (Chat) | YES: changes a group | `seq` and `prev` (a chain: each names the one before) |
+| `knock` (Chat) | asks to be let in | `nonce`, `at_ms`, `to` |
+| `welcome` (Chat) | YES: accepts a contact | the knock's `nonce`, `to` |
+| `hello` (Chat, Mail) | binds a direct channel | `nonce` and both fingerprints of THIS connection |
+| `proof` (Chat, Mail) | completes it | both hellos (their nonces) |
+| `envelope`, `mail`, `intro`, `room-line`, `text` | NO: attribution of a message | the message's own id inside what is hashed; a replay is the same message again and the app keeps it once |
 
 THE CALLS (plugin runtime; the app is the broker's stamp):
 
