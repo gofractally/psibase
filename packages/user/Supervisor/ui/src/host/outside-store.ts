@@ -10,9 +10,10 @@
 //   host  exactly as written (outside.ts `hostFault`): no wildcard, no
 //         parent domain.
 // It is the USER's setting. No plugin and no page of an app writes it: the
-// host has no call that does. It is written by the supervisor's own screen
-// (not built yet) through `list` and `set` below, and until then by a
-// developer or a test from the `/host.html` frame's own context
+// host has no call that does. It has two writers, both through `list` and
+// `set` below: the dock's top page, for the app of its own channel
+// (outside-dock.ts, which says what is checked and what is the dock's word),
+// and a developer or a test from the `/host.html` frame's own context
 // (host-entry.ts, `outsideHosts`).
 //
 // It is in the supervisor origin's IndexedDB (a database of its own), holds
@@ -38,8 +39,10 @@ export type OutsideStore = {
 };
 
 const APP = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+/** Whether `name` can be an app's (an account's) in a row of the list. */
+export const isApp = (name: unknown): name is string => typeof name === "string" && name.length <= 18 && APP.test(name);
 const check = (app: string, via: string, host: string) => {
-    for (const name of [app, via]) if (typeof name !== "string" || name.length > 18 || !APP.test(name)) throw new Error(`${String(name)} is not an app`);
+    for (const name of [app, via]) if (!isApp(name)) throw new Error(`${String(name)} is not an app`);
     const fault = hostFault(host);
     if (fault) throw new Error(fault);
 };

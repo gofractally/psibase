@@ -35,6 +35,7 @@ import { CLIENT_HOST_ANSWERS, CLIENT_HOST_PROTOCOL, CLIENT_HOST_READY, isClientP
 
 import { answerEntered, enteredMessage, handToVault } from "./entered-message";
 import { createClientPluginHost } from "./host/frame";
+import { isDockOutsideRequest } from "./host/outside-dock";
 import { browserDoors, endSession, signOutOf } from "./host/sign-out";
 import { noteLeft } from "./left-list";
 import { ofThisNetwork, serviceFromOrigin, underDock } from "./host/origin";
@@ -171,12 +172,13 @@ const host = createClientPluginHost(
     chainId,
 );
 
-// THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): until the
-// supervisor's own screen for it exists, the list (host/outside-store.ts) is read and changed from HERE, the
-// context of this frame: `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in
-// the browser's console with this frame chosen, or a test's script evaluated in it. A page of an app is of
-// another origin and cannot reach this object; a plugin is a wasm module with no access to any object; no
-// message this frame answers and no host call leads to it.
+// THE USER'S LIST OF OUTSIDE HOSTS, FOR A DEVELOPER AND A TEST (gofractally/psibase#2456): the list
+// (host/outside-store.ts) is read and changed from HERE, the context of this frame:
+// `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host, allowed)` in the browser's console
+// with this frame chosen, or a test's script evaluated in it. A page of an app is of another origin and
+// cannot reach this object; a plugin is a wasm module with no access to any object; no host call leads to it.
+// The one message that reaches the list is the dock's top page's, for the app of its own channel
+// (host/outside-dock.ts: `outside-list`, `outside-add`, `outside-remove`).
 (globalThis as { outsideHosts?: unknown }).outsideHosts = {
     list: async (user: string) => (await import("./host/outside-store")).idbOutside(indexedDB).list(await chainId, user),
     set: async (user: string, app: string, via: string, host: string, allowed: boolean) =>
@@ -203,7 +205,8 @@ const accepted = (event: MessageEvent) => {
 };
 
 window.addEventListener("message", (event) => {
-    if (!isClientPluginRequest(event.data)) return;
+    // (The page library's requests, and the dock's three on the list of outside hosts: host/outside-dock.ts.)
+    if (!isClientPluginRequest(event.data) && !isDockOutsideRequest(event.data)) return;
     if (!accepted(event)) {
         console.error("client host: a message from a window that is not this frame's page was refused");
         return;

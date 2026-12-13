@@ -72,6 +72,8 @@ import { APP_PLACEHOLDER, type FromHost, type HostLike, type ToHost, memoryPorts
 import { HOST_IDENTITY_KEY } from "./storage-keys";
 import { type OutsideDoor, outsideDoor } from "./outside-client";
 import type { AppKeyDoor } from "./app-keys";
+import { type DockOutsideRequest, dockOutside, dockOutsideMessage, isDockOutsideRequest, showsApp } from "./outside-dock";
+import { idbOutside } from "./outside-store";
 
 /** What the legacy supervisor does for the host. */
 /** The token of an identity the key store gave, only if it is `user`'s: never another account's for this user's work. */
@@ -623,6 +625,47 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
     const entering = new Map<string, Promise<unknown>>();
 
+    /**
+     * THE DOCK'S THREE ACTIONS ON THE USER'S LIST OF OUTSIDE HOSTS (./outside-dock.ts; gofractally/psibase#2456):
+     * `outside-list`, `outside-add`, `outside-remove`, on a channel named `dock/<app>`, for that app's lines.
+     * THE PRESS on the dock's "Allow" IS THE DOCK'S WORD: this frame cannot see a press made in the page above it
+     * (a browser passes one up and to same-origin frames, not down to a frame of another origin). That adds no
+     * trust the dock does not have: it already starts every app and draws every consent sheet. What this frame
+     * CAN see is checked there, with what only this document has: the browser's word for the origin and the
+     * window that posted against this frame's own parent and top, who the dock is entered as (read now, from
+     * this origin's records; nothing in the message says), the channels the dock carries, and the list itself.
+     * Every refusal is answered to the window that posted, at its origin; an answer holds nothing but the lines
+     * of the dock's own channel's app, and only when every check passed.
+     */
+    const dockOutsideList = async (event: MessageEvent<DockOutsideRequest>) => {
+        const from = event.source as Window | null;
+        const answer = await dockOutside(
+            { origin: event.origin, source: from, data: event.data },
+            {
+                mine: window.origin,
+                frame: { parent: window.parent, top: window.top },
+                // (Reached only for the dock's own origin: the sign-in taken up for it, then the record, as `who`.)
+                user: async () => {
+                    await seeded(event.origin);
+                    return entered(DOCK_APP, await sessionOf(DOCK_APP));
+                },
+                chain: () => chainIdPromise,
+                store: idbOutside(window.indexedDB),
+                shows: (app) =>
+                    showsApp(
+                        [...pages.values()].map((p) => ({ origin: p.origin, name: p.key.slice(p.origin.length + 1), app: p.channel.app, shell: p.channel.shell, closed: p.closed })),
+                        app,
+                        event.origin,
+                    ),
+            },
+        );
+        try {
+            from?.postMessage(dockOutsideMessage(event.data.channel, answer), event.origin);
+        } catch {
+            /* a window with no origin to answer at (a sandboxed page): it was refused, and is not told */
+        }
+    };
+
 
     // THE STORE CHANGED (a `storage` event: another document of this origin
     // wrote; the writers are the sign-in pages and the legacy frame, never
@@ -702,7 +745,9 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
     };
 
     return {
-        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) && handle(event)),
+        // (A message is one of the page library's requests, or one of the dock's three on the list of outside
+        // hosts, or nothing: an action that is neither is dropped, on every channel.)
+        handle: (event: MessageEvent) => void (isClientPluginRequest(event.data) ? handle(event) : isDockOutsideRequest(event.data) && dockOutsideList(event)),
         reread,
         /** The apps of the pages this frame serves. */
         serves: () => [...new Set([...pages.values()].map((page) => page.sessionApp))],
