@@ -601,8 +601,37 @@ await step(p, "the shop asks the wallet for a payment nothing covers: THE WALLET
     await startBuying("dock one");
     await page.waitForSelector("#ask:not([hidden])", { timeout: T });
     const said = (await page.locator("#ask > header").innerText()).replace(/\s+/g, " ");
-    // (The asking app is named as the dock names the account it stands at: the one list's name for `bridge`.)
-    check(said.includes('@tokens ("Wallet")') && said.includes('@bridge ("Token Bridge") asked for this'), `the dock's bar over it says: ${said}`);
+    // THE WINDOW'S TITLE BAR IS THE DOCK'S, AND SAYS A GRANT: who wants to act through whom, both by their accounts
+    // first (the asking app is named as the dock names the account it stands at: the one list's name for `bridge`).
+    // The words are the dock's own from the two accounts it knows; the framed page has no say in them.
+    check(said.includes('@bridge ("Token Bridge") wants to act through @tokens ("Wallet")') && said.includes("@tokens's own page"), `the window's title bar says: ${said}`);
+    // A WINDOW, NOT THE WHOLE SCREEN (on a desktop): narrower than the stage, with the app visible around it.
+    const box = await page.evaluate(() => {
+        const r = (e) => e.getBoundingClientRect();
+        const head = r(document.querySelector("#ask > header"));
+        const body = r(document.getElementById("ask-body"));
+        const stage = r(document.getElementById("stage"));
+        return { width: head.width, bodyWidth: body.width, top: head.top - stage.top, bottom: stage.bottom - body.bottom, stage: stage.width, joined: Math.abs(head.bottom - body.top) < 2 };
+    });
+    check(box.width <= 520 && box.width === box.bodyWidth && box.joined && box.stage - box.width > 200 && box.top > 20 && box.bottom > 20, `the window in the stage: ${JSON.stringify(box)}`);
+    // THE APP UNDERNEATH TAKES NO PRESS AND NO KEY. A press on the dimmed part does nothing: the window stays, the
+    // asking page hears no click, and its call still waits. Tab never reaches the asking app's frame.
+    await frameOf(page, SHOP).evaluate(() => {
+        window.clicks = 0;
+        document.addEventListener("click", () => window.clicks++, true);
+    });
+    await page.mouse.click(40, 300);
+    await page.mouse.click(1240, 860);
+    await page.waitForTimeout(300);
+    check(await page.locator("#ask").isVisible(), "a press on the dimmed part closed the window");
+    check((await frameOf(page, SHOP).evaluate(() => window.clicks)) === 0, "a press on the dimmed part reached the app underneath");
+    check(await page.evaluate((shop) => document.querySelector(`#stage iframe[data-app="${shop}"]`).inert === true, SHOP), "the asking app's frame is not inert under the window");
+    const walked = [];
+    for (let i = 0; i < 10; i++) {
+        await page.keyboard.press("Tab");
+        walked.push(await page.evaluate(() => { const a = document.activeElement; return a?.tagName === "IFRAME" ? `iframe:${a.dataset.app ?? a.id ?? ""}:${a.closest("#ask") ? "window" : "under"}` : (a?.id || a?.tagName || ""); }));
+    }
+    check(!walked.some((w) => w.endsWith(":under")), `Tab reached a frame under the window: ${walked.join(" > ")}`);
     // IT TAKES NO PRESS AT FIRST: the page on top is not given the pointer for a moment after it appears, so a press
     // that was on its way to the asking app's page does not land on Approve.
     check(await page.evaluate(() => document.getElementById("ask").classList.contains("hold") && getComputedStyle(document.querySelector("#ask iframe")).pointerEvents === "none"), "the approval page takes presses from the moment it appears");
@@ -649,12 +678,33 @@ await step(p, "asked again and closed with \"Not now\": the page comes down, the
         await page.waitForTimeout(100);
     }
     await approval().getByTestId("approve-yes").waitFor({ timeout: T });
+    check((await page.locator("#ask-x").getAttribute("aria-label")) === "Close: nothing is decided", "the window's close control does not say what it does");
     await page.click('#ask [data-do="ask-close"]');
     const result = await bought();
     check(!result.ok && /needs-user: tokens [0-9a-f]{32}/.test(result.error), `the shop's call: ${JSON.stringify(result)}`);
     check(!(await page.locator("#ask").isVisible()) && !approval(), "the approval page is still there");
     check(pushes.length === from && tops().length === before, `pushed ${pushes.length - from}; navigations ${tops().length - before}`);
     return result.error.slice(0, 100);
+});
+
+await step(p, "asked again and closed with ESCAPE from the window's title bar: the same as its close control; and the keys go back to where they were", async () => {
+    const from = pushes.length;
+    await startBuying("dock escape");
+    await page.waitForSelector("#ask:not([hidden])", { timeout: T });
+    for (const end = Date.now() + T; !approval(); ) {
+        if (Date.now() > end) throw new Error("the wallet's approval page did not come up");
+        await page.waitForTimeout(100);
+    }
+    await approval().getByTestId("approve-yes").waitFor({ timeout: T });
+    // (Escape is heard by the dock where the dock's own page has the keys: its title bar. A key pressed inside the
+    // owning app's page is that page's, and the dock does not hear it.)
+    await page.focus("#ask-x");
+    await page.keyboard.press("Escape");
+    const result = await bought();
+    check(!result.ok && /needs-user: tokens [0-9a-f]{32}/.test(result.error), `the shop's call: ${JSON.stringify(result)}`);
+    check(!(await page.locator("#ask").isVisible()) && !approval() && pushes.length === from, "after Escape the window, or its page, is still there, or something was pushed");
+    check(await page.evaluate((shop) => document.querySelector(`#stage iframe[data-app="${shop}"]`).inert === false, SHOP), "the asking app's frame is still inert after the window is gone");
+    return result.error.slice(0, 80);
 });
 
 await step(p, "declined on the wallet's page: it comes down and the shop hears \"declined\"", async () => {
@@ -884,7 +934,7 @@ const LISTED = [
     // FAVOR ASKS NOTHING: the people are there by account name, with a line that offers the names. The person's
     // press on that line is what brings Profile's own question up, which the dock puts on top naming both. (The
     // account has somebody to show: its inviter.)
-    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true, asks: { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@profiles ("Profile")', why: "@favor asked for this" } },
+    { app: "favor", name: "Favor", shows: /Extend good will/, legacy: true, asks: { press: '[data-testid="profiles-show"]', owner: "profiles", says: '@favor wants to act through @profiles ("Profile")', why: "@profiles's own page" } },
 ];
 for (const each of LISTED)
     await step(p, `${each.name}, from the dock: its page comes up in its frame as ${A} and shows its first screen`, async () => {

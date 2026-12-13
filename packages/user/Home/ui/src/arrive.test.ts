@@ -255,17 +255,18 @@ describe("an approval that was refused because the app is not installed", () => 
 describe("the dock's words over an approval page, and for a window of another network", () => {
     it("name the owning app and the asking app by their accounts first", () => {
         const words = askingWords({ app: "tokens", name: "Wallet", asker: { app: "bridge", name: "Token Bridge" } });
-        expect(words.app).toBe('@tokens ("Wallet")');
-        expect(words.why).toBe('@bridge ("Token Bridge") asked for this. @tokens needs your answer.');
-        expect(words.title).toBe('@tokens ("Wallet"): your answer');
+        expect(words.app).toBe('@bridge ("Token Bridge") wants to act through @tokens ("Wallet")');
+        expect(words.why).toBe("What follows is @tokens's own page. Only you can answer it.");
+        expect(words.title).toBe("@tokens's own page: what @bridge may do through it");
+        expect(words.close).toBe("Close: nothing is decided");
         expect(words.noPage).toBe("@tokens could not show its question here.");
         expect(words.undecided).toBe("Nothing was decided. @bridge goes on without it; you can answer in @tokens itself.");
         expect(words.back).toBe("Back to @bridge");
     });
     it("an app that lists itself as the wallet is still named by its own account", () => {
         const words = askingWords({ app: "evil", name: "Wallet (@tokens)\u202e", asker: { app: "shop", name: "Wallet" } });
-        expect(words.app).toBe("@evil");
-        expect(words.why).toBe('@shop ("Wallet") asked for this. @evil needs your answer.');
+        expect(words.app).toBe('@shop ("Wallet") wants to act through @evil');
+        expect(words.why).toBe("What follows is @evil's own page. Only you can answer it.");
     });
     it("the window of another network is asked for, and held, by an account", () => {
         const words = outsideWords({ app: "bridge", name: "Token Bridge", host: "bridge.other.example" });

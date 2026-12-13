@@ -266,10 +266,17 @@ export const refusedWords = (at: { app: string; name: string; asker: { app: stri
  * every other sentence of the dock's about an app (`namedApp`). The page under them is the owning app's own; a
  * listing's name alone ("Wallet") over it let any listed app that names itself so pass for the wallet.
  */
-export const askingWords = (at: { app: string; name: string; asker: { app: string; name: string } }): { app: string; why: string; title: string; noPage: string; undecided: string; back: string } => ({
-    app: namedApp(at.app, at.name),
-    why: `${namedApp(at.asker.app, at.asker.name)} asked for this. @${at.app} needs your answer.`,
-    title: `${namedApp(at.app, at.name)}: your answer`,
+export const askingWords = (
+    at: { app: string; name: string; asker: { app: string; name: string } },
+): { app: string; why: string; title: string; noPage: string; undecided: string; back: string; close: string } => ({
+    // THE TITLE BAR OF THE WINDOW: A GRANT, WHO WANTS IT AND THROUGH WHOM. The asking app wants to act through the
+    // owning app's plugin, and the owning app's own page, under the bar, is where the person says yes or no. Both
+    // names are the dock's own knowledge (the supervisor's `dock-present` names the owner; the channel it came on
+    // is the asking app's): nothing the framed page says is in the bar.
+    app: `${namedApp(at.asker.app, at.asker.name)} wants to act through ${namedApp(at.app, at.name)}`,
+    why: `What follows is @${at.app}'s own page. Only you can answer it.`,
+    title: `@${at.app}'s own page: what @${at.asker.app} may do through it`,
+    close: "Close: nothing is decided",
     noPage: `@${at.app} could not show its question here.`,
     undecided: `Nothing was decided. @${at.asker.app} goes on without it; you can answer in @${at.app} itself.`,
     back: `Back to @${at.asker.app}`,

@@ -1865,7 +1865,11 @@ const drawPanels = () => {
 pwa.onChange(() => drawPanels());
 
 document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && panel) closePanel();
+    if (event.key === "Escape" && panel) return closePanel();
+    // (Escape, with the window of another app's question up: closed, nothing decided. Heard where the dock's own
+    // page has the keys: the title bar, which has them when the window comes up. A key pressed inside the owning
+    // app's page is that page's.)
+    if (event.key === "Escape" && asking) endAsking(true);
 });
 
 // ---------------------------------------------------------------------
@@ -2209,6 +2213,8 @@ const drawAsking = () => {
     $("ask-mark").replaceChildren(mark(asking.app, appOf(asking.app)?.name ?? asking.app));
     $("ask-app").textContent = words.app;
     $("ask-why").textContent = words.why;
+    $("ask-x").setAttribute("aria-label", words.close);
+    $("ask-x").title = words.close;
     const waiting = $("ask-body").querySelector(".waiting");
     if (asking.greeted) waiting?.remove();
 };
@@ -2285,6 +2291,26 @@ const ask = (asked: Asked) => {
     });
     drawAsking();
     draw();
+    underAsking(true);
+};
+
+/**
+ * WHAT IS UNDER THE WINDOW TAKES NO PRESS AND NO KEY while it is up: everything in the stage but the window itself is
+ * `inert` (the app's frame, and whatever the dock shows there), so Tab does not walk into the app behind and a
+ * screen reader does not read it. The dimmed part of the window lies over it and has no handler: a press on it does
+ * nothing. Where the keys were is kept, and they go back there when the window is gone.
+ */
+let keysWere: HTMLElement | null = null;
+const underAsking = (on: boolean) => {
+    for (const child of $("stage").children) if (child.id !== "ask") child.toggleAttribute("inert", on);
+    if (on) {
+        keysWere = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+        $("ask").querySelector<HTMLElement>("header")?.focus({ preventScroll: true });
+    } else {
+        const back = keysWere;
+        keysWere = null;
+        if (back?.isConnected) back.focus({ preventScroll: true });
+    }
 };
 
 /** The approval page comes down. `undecided`: the person closed it, and the supervisor is told nothing was decided. */
@@ -2292,6 +2318,7 @@ const endAsking = (undecided: boolean) => {
     const was = asking;
     if (!was) return;
     asking = undefined;
+    underAsking(false);
     clearTimeout(was.timer);
     $("ask").classList.remove("hold");
     if (undecided) carry?.undecided(was);
