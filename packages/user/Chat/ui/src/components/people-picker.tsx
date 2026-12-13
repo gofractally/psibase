@@ -5,10 +5,10 @@
 // and each is said in plain words:
 //
 //   1. no such account: the network has no account of that name;
-//   2. an account that EXISTS and never opened Chat: there is no key to
-//      seal a message to yet. It can be written to all the same: the
-//      message waits on this device and is sent the first time they open
-//      Chat. (Into a group it can be put only after that.)
+//   2. an account that EXISTS and has not signed in since accounts have
+//      key roots: there is nothing to seal a message to yet. It can be
+//      written to all the same: the message waits on this device and is
+//      sent when they sign in. (Into a group it can be put only after.)
 //   3. ready: nothing is said.
 //
 // With the names and pictures Profiles has.
@@ -40,7 +40,7 @@ import { Account } from "@/components/account";
 import { Face } from "@/components/face";
 import { SearchField } from "@/components/fields";
 import { useChat } from "@/hooks/use-chat";
-import { grantOf } from "@/identity";
+import { grantOf } from "@/lib/needs-user";
 import { type Person, why } from "@/plugin";
 
 export const PeoplePicker = ({
@@ -114,7 +114,7 @@ export const PeoplePicker = ({
     const several = chosen !== undefined;
     const inside = new Set(exclude);
     const rows = (people ?? []).filter((p) => p.state !== "no-account" && !(several && p.account === user));
-    /** Whether a row cannot be pressed: in already; nobody is put in a group before they have a chat key; no room. */
+    /** Whether a row cannot be pressed: in already; nobody is put in a group before they have signed in; no room. */
     const offOf = (p: Person) => inside.has(p.account) || (several && p.state === "no-key") || (full && !(chosen?.includes(p.account) ?? false));
     const list = useId();
     const optionId = (account: string) => `${list}-${account}`;
@@ -233,10 +233,10 @@ export const PeoplePicker = ({
                                 <Account name={person.account} />
                                 {person.me && <small className="muted">For you alone, kept on this device</small>}
                                 {already && <small className="muted">Already in this group</small>}
-                                {unopened && !already && several && <small className="muted">Has not opened Chat yet: can be added after they do</small>}
+                                {unopened && !already && several && <small className="muted">Has not signed in yet: can be added after they do</small>}
                                 {unopened && !several && (
                                     <small className="muted person-note" data-testid="person-waits">
-                                        <Account name={person.account} /> has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.
+                                        Waiting for <Account name={person.account} /> to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.
                                     </small>
                                 )}
                             </span>

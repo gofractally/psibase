@@ -16,6 +16,7 @@ pub mod answers;
 pub mod carrier;
 pub mod direct;
 pub mod engine;
+pub mod keyring;
 pub mod own;
 pub mod rand;
 pub mod store;
@@ -23,7 +24,7 @@ pub mod store;
 use api::ApiHandler;
 use chat_core::wire::{self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What};
 use chat_core::{conv as ids, Id};
-use engine::{account, changed, hex, id_of, identity, lock, name, state_key, with};
+use engine::{account, changed, hex, id_of, keyring, lock, name, state_key, with};
 use psibase_client_plugin::{self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result};
 use std::collections::BTreeMap;
 use store::{code, ConvRow, Msg, CHUNK};
@@ -105,16 +106,14 @@ async fn status_now() -> Result<api::Status> {
     let user = host::user();
     let mut status = with(|core| api::Status {
         user: user.clone(),
-        unlocked: core.identity.is_some(),
-        published: core.published(),
-        mismatch: core.mismatch(),
-        key_version: core.chain_row.as_ref().map_or(0, |row| row.0),
-        device: if core.identity.is_some() { hex(&core.device) } else { String::new() },
+        keys: core.keys.to_string(),
+        key_version: core.my_version(),
+        device: if core.keyring.is_some() { hex(&core.device) } else { String::new() },
         introducer: direct::introducer().to_string(),
         pending: core.pending(),
     });
-    if !status.unlocked && !user.is_empty() {
-        // The device's id is kept from the first unlock on.
+    if status.keys != api::keys::READY && !user.is_empty() {
+        // The device's id is kept from the first open on.
         status.device = pcp::Table::<store::Device>::new().get(&user).await?.map(|row| hex(&row.id)).unwrap_or_default();
     }
     Ok(status)
@@ -309,7 +308,7 @@ async fn profiles(accounts: &[String], first: bool) -> BTreeMap<String, (String,
 /// `people` (not `ask`) and `people_in_contacts` (`ask`: the user's press).
 async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
     let user = me()?;
-    identity()?;
+    keyring()?;
     let filter = filter.trim().to_lowercase();
     if filter.chars().count() > api::MAX_FILTER {
         return Err(Error::new(format!("at most {} characters", api::MAX_FILTER)));
@@ -353,8 +352,8 @@ async fn people_of(filter: String, ask: bool) -> Result<Vec<api::Person>> {
             found.push((typed.clone(), String::new()));
         }
     }
-    // What the chain says of each: an account with chat keys, an account
-    // without (it never opened Chat), or no account at all. Only the name
+    // What the chain says of each: an account that published its key roots,
+    // one that has not (it has not signed in), or no account at all. Only the name
     // that was typed is answered as "no such account" (and not where it is
     // a nickname of the user's contacts); anything else that is none is
     // left out.
@@ -392,6 +391,10 @@ impl ApiHandler for Chat {
         if host::sender() != envelope::HOST {
             return Err(Error::new("only the broker signs a plugin in"));
         }
+        // ANOTHER ACCOUNT ON THIS DEVICE: what was open for the one before is closed, with its store key.
+        if with(|core| core.user != user && core.keyring.is_some()) {
+            engine::close(api::keys::NONE);
+        }
         let first = with(|core| {
             if core.user != user {
                 LOOKUP.set(Lookup::Unknown);
@@ -416,10 +419,10 @@ impl ApiHandler for Chat {
             card.lines.push("Sign in to send messages".to_string());
             return Ok(card);
         }
-        let (unlocked, unread, requests) = with(|core| {
-            (core.identity.is_some(), core.convs.values().filter(|row| !row.request).map(|row| row.unread).sum::<u32>(), core.convs.values().filter(|row| row.request).count())
+        let (open, unread, requests) = with(|core| {
+            (core.keyring.is_some(), core.convs.values().filter(|row| !row.request).map(|row| row.unread).sum::<u32>(), core.convs.values().filter(|row| row.request).count())
         });
-        if !unlocked {
+        if !open {
             card.lines.push("Open Chat to read your messages".to_string());
             return Ok(card);
         }
@@ -436,68 +439,25 @@ impl ApiHandler for Chat {
         Ok(card)
     }
 
-    // ---- identity ----
+    // ---- the account's keys ----
 
     async fn status(&self) -> Result<api::Status> {
         me()?;
         status_now().await
     }
 
-    async fn make_seed_needed(&self) -> Result<bool> {
-        let user = me()?;
-        Ok(engine::chain_keys(&[account(&user)?]).await?.remove(0).is_none())
-    }
-
-    async fn unlock(&self, seed: Vec<u8>) -> Result<api::Status> {
+    async fn open(&self) -> Result<api::Status> {
         me()?;
-        let seed = <[u8; api::SEED_LEN]>::try_from(seed).map_err(|_| Error::new("a chat seed is 32 bytes"))?;
-        engine::unlock(seed).await?;
-        // The inbox is read behind this answer; what it owes the chain waits for `sync`.
-        pcp::spawn(engine::catch_up());
-        engine::status_changed();
-        changed(&[0; 16]);
-        // (The account's other open devices are said hello to, if the page has said the introducer is up.)
-        direct::announce().await?;
+        let was = with(|core| core.keyring.is_some());
+        if engine::open().await? == api::keys::READY && !was {
+            // The inbox is read behind this answer; what it owes the chain waits for `sync`.
+            pcp::spawn(engine::catch_up());
+            engine::status_changed();
+            changed(&[0; 16]);
+            // (The account's other open devices are said hello to, if the page has said the introducer is up.)
+            direct::announce().await?;
+        }
         status_now().await
-    }
-
-    async fn publish_keys(&self) -> Result<api::Status> {
-        me()?;
-        let identity = identity()?;
-        {
-            let _guard = lock().await;
-            engine::read_own_row(&identity).await?;
-        }
-        if !with(|core| core.published()) {
-            // The row's version as it is now: another device that set it meanwhile makes this fail, not win.
-            let expect = with(|core| core.chain_row.as_ref().map_or(0, |row| row.0));
-            let keys = identity.public();
-            let mut transaction = host::transaction();
-            transaction.add("setKeys", carrier::set_keys_args(expect, &keys.enc, &keys.sign));
-            transaction.submit().await?;
-            with(|core| core.transactions += 1);
-            let _guard = lock().await;
-            engine::read_own_row(&identity).await?;
-        }
-        engine::status_changed();
-        // What waited for a key (receipts, messages) goes now.
-        engine::flush().await?;
-        direct::announce().await?;
-        status_now().await
-    }
-
-    async fn settings_read(&self) -> Result<Option<Vec<u8>>> {
-        me()?;
-        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE)).app_read(api::SEED_FILE.to_string()).await
-    }
-
-    async fn settings_write(&self, bytes: Vec<u8>) -> Result<()> {
-        me()?;
-        if bytes.is_empty() || bytes.len() > api::MAX_SEED_FILE {
-            return Err(Error::new(format!("the sealed seed is at most {} bytes", api::MAX_SEED_FILE)));
-        }
-        // (Files asks the user, once, whether Chat may keep files for the account: no time of the plugin's.)
-        ipfs_client_api::apps::api::Proxy(Remote::new(ipfs_client_api::SERVICE).timeout(0)).app_write(api::SEED_FILE.to_string(), bytes).await
     }
 
     async fn sync(&self) -> Result<u32> {
@@ -509,7 +469,7 @@ impl ApiHandler for Chat {
 
     async fn conversations(&self, page: Page) -> Result<Connection<api::ConvLine>> {
         me()?;
-        identity()?;
+        keyring()?;
         let all = with(|core| {
             let mut rows: Vec<&ConvRow> = core.convs.values().collect();
             rows.sort_by(|a, b| b.last_at_ms.cmp(&a.last_at_ms).then(a.id.cmp(&b.id)));
@@ -520,9 +480,9 @@ impl ApiHandler for Chat {
 
     async fn conversation(&self, conv: String) -> Result<api::ConvInfo> {
         me()?;
-        identity()?;
+        keyring()?;
         let (id, row) = conv_row(&conv)?;
-        // THE CONVERSATION IS OPENED: what waits in it for the other account's first chat key is looked at again.
+        // THE CONVERSATION IS OPENED: what waits in it for the other account's key roots is looked at again.
         if engine::holds(&id) {
             if let Err(error) = engine::recheck_held().await {
                 pcp::log(&format!("chat: what is held was not looked at again: {error}"));
@@ -572,7 +532,7 @@ impl ApiHandler for Chat {
 
     async fn messages(&self, conv: String, page: Page) -> Result<Connection<api::MessageLine>> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let (id, row) = conv_row(&conv)?;
         let (size, forward) = page.size()?;
         let (size, total) = (size as u32, row.count);
@@ -590,7 +550,7 @@ impl ApiHandler for Chat {
         let mut chunk = (u32::MAX, store::ChunkRow::default());
         for seq in start..end {
             if chunk.0 != seq / CHUNK {
-                chunk = (seq / CHUNK, engine::read_chunk(&identity, &id, seq / CHUNK).await?);
+                chunk = (seq / CHUNK, engine::read_chunk(&keyring, &id, seq / CHUNK).await?);
             }
             // (What was deleted for me keeps its number and is not a line.)
             if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| !msg.deleted) {
@@ -608,20 +568,20 @@ impl ApiHandler for Chat {
 
     async fn attachment(&self, conv: String, id: String, index: u32) -> Result<Vec<u8>> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let (conv, row) = conv_row(&conv)?;
         if row.request {
             return Err(Error::new("accept the request to open what it carries"));
         }
         let id = id_of(&id)?;
-        store::get::<store::Attach>(&identity, &store::key_attach(&conv, &id, index)).await?.ok_or_else(|| Error::new("no such attachment"))
+        store::get::<store::Attach>(&keyring, &store::key_attach(&conv, &id, index)).await?.ok_or_else(|| Error::new("no such attachment"))
     }
 
     // ---- writing ----
 
     async fn send_text(&self, conv: String, text: String, reply_to: Option<String>, attachments: Vec<api::OutAttachment>) -> Result<String> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         if text.len() > wire::MAX_TEXT {
             return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
         }
@@ -643,11 +603,11 @@ impl ApiHandler for Chat {
             let to = recipients(&conv, &row)?;
             let to_all = to.clone();
             let reply_preview = match &reply_to {
-                Some(target) => engine::find(&identity, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| engine::preview(&msg.text)),
+                Some(target) => engine::find(&keyring, &conv, target).await?.filter(|msg| !msg.deleted).map(|msg| engine::preview(&msg.text)),
                 None => None,
             };
             let body = Body::Text(Text { text: text.clone(), reply_to, attachments: attachments.iter().map(|a| Attachment { name: a.name.clone(), mime: a.mime.clone(), bytes: a.bytes.clone() }).collect() });
-            let (id, state, note, sent_ms) = engine::send_body(&identity, &conv, body, to.clone(), true).await?;
+            let (id, state, note, sent_ms) = engine::send_body(&keyring, &conv, body, to.clone(), true).await?;
             // A note to oneself has no other reader: it is read. (In a group of the user alone it is `sent`.)
             let state = if to.is_empty() && !row.group { code::READ } else { state };
             let line = Msg {
@@ -666,10 +626,10 @@ impl ApiHandler for Chat {
                 ..Msg::default()
             };
             let bytes: Vec<Vec<u8>> = attachments.into_iter().map(|a| a.bytes).collect();
-            engine::append_own(&identity, &conv, line, &bytes).await?;
+            engine::append_own(&keyring, &conv, line, &bytes).await?;
             // What was being written is sent.
             if with(|core| core.flag(&state_key("draft", &conv))) {
-                engine::set_state(&identity, &state_key("draft", &conv), None).await?;
+                engine::set_state(&keyring, &state_key("draft", &conv), None).await?;
             }
             changed(&conv);
             (id, to_all)
@@ -688,7 +648,7 @@ impl ApiHandler for Chat {
 
     async fn react(&self, conv: String, target: String, emoji: String, on: bool) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         if emoji.is_empty() || emoji.len() > wire::MAX_EMOJI {
             return Err(Error::new(format!("a reaction is 1 to {} bytes", wire::MAX_EMOJI)));
         }
@@ -697,11 +657,11 @@ impl ApiHandler for Chat {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
             let to = recipients(&conv, &row)?;
-            if engine::loc(&identity, &conv, &target).await?.is_none() {
+            if engine::loc(&keyring, &conv, &target).await?.is_none() {
                 return Err(Error::new("no such message"));
             }
-            engine::send_body(&identity, &conv, Body::React(React { target, emoji: emoji.clone(), on }), to, false).await?;
-            if engine::react_mine(&identity, &conv, &target, &emoji, on).await? {
+            engine::send_body(&keyring, &conv, Body::React(React { target, emoji: emoji.clone(), on }), to, false).await?;
+            if engine::react_mine(&keyring, &conv, &target, &emoji, on).await? {
                 changed(&conv);
             }
         }
@@ -710,21 +670,21 @@ impl ApiHandler for Chat {
 
     async fn delete_for_me(&self, conv: String, id: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let id = id_of(&id)?;
         let _guard = lock().await;
         let (conv, _) = conv_row(&conv)?;
-        if !engine::erase_message(&identity, &conv, &id).await? {
+        if !engine::erase_message(&keyring, &conv, &id).await? {
             return Err(Error::new("no such message"));
         }
-        engine::set_state(&identity, &engine::del_key(&conv, &id), Some(&[1])).await?;
+        engine::set_state(&keyring, &engine::del_key(&conv, &id), Some(&[1])).await?;
         changed(&conv);
         Ok(())
     }
 
     async fn mark_read(&self, conv: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         {
             let _guard = lock().await;
             let (conv, row) = conv_row(&conv)?;
@@ -739,7 +699,7 @@ impl ApiHandler for Chat {
             let mut chunk = (u32::MAX, store::ChunkRow::default());
             for seq in from..row.count {
                 if chunk.0 != seq / CHUNK {
-                    chunk = (seq / CHUNK, engine::read_chunk(&identity, &conv, seq / CHUNK).await?);
+                    chunk = (seq / CHUNK, engine::read_chunk(&keyring, &conv, seq / CHUNK).await?);
                 }
                 // (What was read already, here or on another device of mine, is not read again: its time holds.)
                 if let Some(msg) = chunk.1.messages.get((seq % CHUNK) as usize).filter(|msg| msg.from != user && !msg.deleted && (msg.kind == code::TEXT || msg.kind == code::MISSED)) {
@@ -755,12 +715,12 @@ impl ApiHandler for Chat {
             // WHEN EACH WAS READ, for every device of the account: the earliest time holds.
             let now = pcp::now_ms().to_le_bytes();
             for id in &seen {
-                engine::set_state(&identity, &engine::seen_key(&conv, id), Some(&now)).await?;
+                engine::set_state(&keyring, &engine::seen_key(&conv, id), Some(&now)).await?;
             }
             // Never for a conversation that is still a request.
             if !row.request {
                 for (to, ids) in read {
-                    engine::owe(&identity, &conv, to, &[], &ids).await?;
+                    engine::owe(&keyring, &conv, to, &[], &ids).await?;
                 }
             }
             with(|core| {
@@ -769,7 +729,7 @@ impl ApiHandler for Chat {
                     row.unread = 0;
                 }
             });
-            engine::save_conv(&identity, &conv).await?;
+            engine::save_conv(&keyring, &conv).await?;
             changed(&conv);
         }
         // (A mail that came this moment: its acknowledgement and the receipts go in ONE transaction, a moment later.)
@@ -779,14 +739,14 @@ impl ApiHandler for Chat {
 
     async fn seen_at(&self, conv: String, id: String) -> Result<u64> {
         me()?;
-        identity()?;
+        keyring()?;
         let key = engine::seen_key(&id_of(&conv)?, &id_of(&id)?);
         Ok(with(|core| core.state.as_ref().and_then(|state| state.time(&key))).unwrap_or(0))
     }
 
     async fn set_draft(&self, conv: String, text: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         if text.len() > wire::MAX_TEXT {
             return Err(Error::new(format!("a message is at most {} bytes", wire::MAX_TEXT)));
         }
@@ -796,12 +756,12 @@ impl ApiHandler for Chat {
         if text.is_empty() && !with(|core| core.flag(&key)) {
             return Ok(());
         }
-        engine::set_state(&identity, &key, (!text.is_empty()).then_some(text.as_bytes())).await.map(|_| ())
+        engine::set_state(&keyring, &key, (!text.is_empty()).then_some(text.as_bytes())).await.map(|_| ())
     }
 
     async fn retry(&self, conv: String, id: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let id = id_of(&id)?;
         {
             let _guard = lock().await;
@@ -809,23 +769,23 @@ impl ApiHandler for Chat {
             let Some(mut out) = with(|core| core.outbox.get(&id).filter(|out| out.conv == conv && (out.state == code::FAILED || out.state == code::HELD_FAILED)).cloned()) else {
                 return Err(Error::new("that message did not fail"));
             };
-            // One that was never sealed (its recipient had no chat key in 30 days) is held again, from now.
+            // One that was never sealed (its recipient published no key roots in 30 days) is held again, from now.
             let held = out.state == code::HELD_FAILED;
             let note = if held { engine::held_note(&out.to) } else { String::new() };
             out.state = if held { code::HELD } else { code::SENDING };
             if held {
                 out.at_ms = pcp::now_ms();
             }
-            store::put::<store::Outbox>(&identity, &id, &store::pack(&out)).await?;
+            store::put::<store::Outbox>(&keyring, &id, &store::pack(&out)).await?;
             with(|core| core.outbox.insert(id, out));
-            engine::update(&identity, &conv, &id, |msg| {
+            engine::update(&keyring, &conv, &id, |msg| {
                 msg.state = if held { code::WAITING } else { code::SENDING };
                 msg.note = note;
                 true
             })
             .await?;
             if held {
-                engine::release_held(&identity).await?;
+                engine::release_held(&keyring).await?;
             }
             changed(&conv);
         }
@@ -834,7 +794,7 @@ impl ApiHandler for Chat {
 
     async fn open_dm(&self, account: String) -> Result<String> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let peer = engine::account(&account)?;
         let _guard = lock().await;
         let user = with(|core| core.me);
@@ -842,20 +802,20 @@ impl ApiHandler for Chat {
         // ANY ACCOUNT THAT EXISTS, the user's own among them ("Notes to self"). Its keys are pinned
         // now, at first use, if it has any: to one that has none yet, what is written waits.
         if peer != user && !with(|core| core.convs.contains_key(&conv)) {
-            engine::must_exist(&identity, peer).await?;
+            engine::must_exist(&keyring, peer).await?;
         }
-        engine::ensure_dm(&identity, peer, true).await?;
+        engine::ensure_dm(&keyring, peer, true).await?;
         // Opening it is accepting it, and takes back a decline.
         if with(|core| core.flag(&state_key("block", &conv))) {
-            engine::set_state(&identity, &state_key("block", &conv), None).await?;
+            engine::set_state(&keyring, &state_key("block", &conv), None).await?;
         }
         let was_request = with(|core| core.convs.get_mut(&conv).map(|row| std::mem::replace(&mut row.request, false))) == Some(true);
         // (Said as state, so it is no request on another device of the user's either, whichever line reaches it first.)
         if peer != user && !with(|core| core.flag(&state_key("accept", &conv))) {
-            engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+            engine::set_state(&keyring, &state_key("accept", &conv), Some(&[1])).await?;
         }
         if was_request {
-            engine::save_conv(&identity, &conv).await?;
+            engine::save_conv(&keyring, &conv).await?;
         }
         changed(&conv);
         Ok(hex(&conv))
@@ -863,7 +823,7 @@ impl ApiHandler for Chat {
 
     async fn create_group(&self, name: String, members: Vec<String>, picture: Option<api::OutPicture>) -> Result<String> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
             return Err(Error::new(format!("a group's name is 1 to {} bytes", wire::MAX_GROUP_NAME)));
         }
@@ -877,11 +837,11 @@ impl ApiHandler for Chat {
             let _guard = lock().await;
             let salt = rand::bytes::<16>()?;
             let conv = ids::group(with(|core| core.me), &salt);
-            engine::author(&identity, &conv, What::Create(Create { name, members, salt })).await?;
+            engine::author(&keyring, &conv, What::Create(Create { name, members, salt })).await?;
             // Its picture: the second operation of its log, in the same transaction.
             if let (Some(named), Some(picture)) = (named, picture) {
-                engine::keep_picture(&identity, &conv, &named, &picture.bytes).await?;
-                engine::author(&identity, &conv, What::Picture(named)).await?;
+                engine::keep_picture(&keyring, &conv, &named, &picture.bytes).await?;
+                engine::author(&keyring, &conv, What::Picture(named)).await?;
             }
             conv
         };
@@ -891,7 +851,7 @@ impl ApiHandler for Chat {
 
     async fn set_group_picture(&self, conv: String, bytes: Vec<u8>, mime: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let picture = api::OutPicture { mime, bytes };
         let named = picture_ref(&picture)?;
         {
@@ -905,15 +865,15 @@ impl ApiHandler for Chat {
             if with(|core| core.picture(&conv)).is_some_and(|current| current == named) {
                 return Ok(());
             }
-            engine::keep_picture(&identity, &conv, &named, &picture.bytes).await?;
-            engine::author(&identity, &conv, What::Picture(named)).await?;
+            engine::keep_picture(&keyring, &conv, &named, &picture.bytes).await?;
+            engine::author(&keyring, &conv, What::Picture(named)).await?;
         }
         engine::flush().await.map(|_| ())
     }
 
     async fn remove_group_picture(&self, conv: String) -> Result<()> {
         me()?;
-        identity()?;
+        keyring()?;
         let id = id_of(&conv)?;
         if with(|core| core.groups.get(&id).is_some_and(|group| group.picture().is_none())) {
             return Ok(());
@@ -923,14 +883,14 @@ impl ApiHandler for Chat {
 
     async fn group_picture(&self, conv: String) -> Result<api::Picture> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let (conv, row) = conv_row(&conv)?;
         if row.request {
             return Err(Error::new("accept the request to see its picture"));
         }
         let none = || Error::new("this group has no picture on this device");
         let named = with(|core| core.picture(&conv)).filter(|_| row.group).ok_or_else(none)?;
-        let held = engine::picture_bytes(&identity, &conv, &named.hash).await?.filter(|held| named.names(&held.bytes)).ok_or_else(none)?;
+        let held = engine::picture_bytes(&keyring, &conv, &named.hash).await?.filter(|held| named.names(&held.bytes)).ok_or_else(none)?;
         Ok(api::Picture { hash: hex(&named.hash), mime: held.mime, bytes: held.bytes })
     }
 
@@ -955,45 +915,45 @@ impl ApiHandler for Chat {
 
     async fn accept_request(&self, conv: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
         if !row.request {
             return Ok(());
         }
         with(|core| core.convs.get_mut(&conv).map(|row| row.request = false));
-        engine::save_conv(&identity, &conv).await?;
-        engine::set_state(&identity, &state_key("accept", &conv), Some(&[1])).await?;
+        engine::save_conv(&keyring, &conv).await?;
+        engine::set_state(&keyring, &state_key("accept", &conv), Some(&[1])).await?;
         changed(&conv);
         Ok(())
     }
 
     async fn decline_request(&self, conv: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
         if !row.request {
             return Err(Error::new("that is not a request"));
         }
         // Everything of it on this device goes; what comes for it later is dropped.
-        engine::set_state(&identity, &state_key("block", &conv), Some(&[1])).await?;
-        engine::forget_conv(&identity, &conv).await?;
+        engine::set_state(&keyring, &state_key("block", &conv), Some(&[1])).await?;
+        engine::forget_conv(&keyring, &conv).await?;
         changed(&conv);
         Ok(())
     }
 
     async fn acknowledge_safety(&self, conv: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
         if !row.safety {
             return Ok(());
         }
         with(|core| core.convs.get_mut(&conv).map(|row| row.safety = false));
-        engine::save_conv(&identity, &conv).await?;
-        engine::set_state(&identity, &state_key("safety", &conv), Some(&pcp::now_ms().to_le_bytes())).await?;
+        engine::save_conv(&keyring, &conv).await?;
+        engine::set_state(&keyring, &state_key("safety", &conv), Some(&pcp::now_ms().to_le_bytes())).await?;
         changed(&conv);
         Ok(())
     }
@@ -1018,7 +978,7 @@ impl ApiHandler for Chat {
 
     async fn typing(&self, conv: String, on: bool) -> Result<()> {
         me()?;
-        identity()?;
+        keyring()?;
         direct::typing(&id_of(&conv)?, on);
         Ok(())
     }
@@ -1059,15 +1019,15 @@ impl ApiHandler for Chat {
     async fn knocks_out(&self) -> Result<Vec<api::PeerOut>> {
         me()?;
         // (Locked: nothing is held, so there is nobody to knock at.)
-        let Ok(identity) = identity() else { return Ok(Vec::new()) };
+        let Ok(keyring) = keyring() else { return Ok(Vec::new()) };
         let _guard = lock().await;
-        engine::knocks_out(&identity).await
+        engine::knocks_out(&keyring).await
     }
     async fn knock_sent(&self, to: String) -> Result<()> {
         me()?;
-        let identity = identity()?;
+        let keyring = keyring()?;
         let _guard = lock().await;
-        engine::knock_sent(&identity, account(&to)?).await
+        engine::knock_sent(&keyring, account(&to)?).await
     }
     async fn intro_state(&self, up: bool) -> Result<()> {
         me()?;
@@ -1108,7 +1068,7 @@ impl ApiHandler for Chat {
 /// One membership operation of the user's, and its transaction.
 async fn group_op(conv: String, what: What) -> Result<()> {
     me()?;
-    let identity = identity()?;
+    let keyring = keyring()?;
     {
         let _guard = lock().await;
         let (conv, row) = conv_row(&conv)?;
@@ -1118,7 +1078,7 @@ async fn group_op(conv: String, what: What) -> Result<()> {
         if row.request {
             return Err(Error::new("accept the request first"));
         }
-        engine::author(&identity, &conv, what).await?;
+        engine::author(&keyring, &conv, what).await?;
     }
     engine::flush().await.map(|_| ())
 }

@@ -10,8 +10,9 @@
 //!
 //! CLEAR OR SEALED, truthfully:
 //! - SEALED (`mail`, `intro`): the body is a [`Sealed`]: signed by the
-//!   sender, its content sealed to each recipient's pinned chat key. What
-//!   it opens to is a [`Message`] (the types `inside`).
+//!   sender's key in Chat, its content sealed to each recipient's (the
+//!   keys anybody derives from the roots an account published). What it
+//!   opens to is a [`Message`] (the types `inside`).
 //! - CLEAR and signed, readable by anybody who carries them, with no
 //!   content beyond who and when: `knock`, `welcome` (for an account that
 //!   cannot be sealed to yet), `hello`, `proof` (the handshake of a direct
@@ -19,7 +20,7 @@
 //!   a line of a PUBLIC room.
 //! - CLEAR and unsigned, because they ride ONLY inside a direct channel
 //!   that is already verified (DTLS between the two devices, its
-//!   fingerprints signed by both accounts' chat keys in `hello`/`proof`):
+//!   fingerprints signed by both accounts' keys in Chat in `hello`/`proof`):
 //!   `part`, `typing`, `ack`, `call`, `call-offer`, `call-answer`,
 //!   `summary`, `have`, `want`, `fetched`, `state`. The engine takes them
 //!   from no other carrier ([`Carrier::takes`]): through the dock or the
@@ -42,7 +43,7 @@ pub use psibase_client_plugin::message::{MessageError, MessageSchema, Messages};
 
 psibase_client_plugin::messages! {
     /// A message of Chat's, as any carrier has it.
-    pub enum ChatWire: app = "chat", version = 1 {
+    pub enum ChatWire: app = "chat", version = 2 {
         sealed Mail("mail") => Sealed, max = MAX_SEALED;
         sealed Intro("intro") => Sealed, max = MAX_SEALED;
         clear Knock("knock") => Knock, max = 128;

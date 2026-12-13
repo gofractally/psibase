@@ -154,6 +154,8 @@ fn the_vectors_shared_with_the_vault() {
             assert_eq!(hex(&signed_digest(&scope, &context, &digest).unwrap()), of("signed_digest"));
             assert!(verify_for(&sig_key, &scope, &context, &digest, &unhex(of("signature"))));
             assert_eq!(hex(&sign_for(&app_private(&sig, number).unwrap(), &scope, &context, &digest).unwrap()), of("signature"));
+            // The account's own secret in the app, for the same context: the vault's bytes.
+            assert_eq!(hex(&app_secret(&enc, &scope, &context).unwrap()), of("app_secret"));
             checked += 1;
         }
     }
@@ -300,6 +302,78 @@ fn a_wrong_label_app_account_or_network_neither_opens_nor_verifies() {
     let mut other = signature;
     other[32..].copy_from_slice(&high);
     assert!(!verify_for(&sign_key, &scope, b"note/1", &digest, &other));
+}
+
+/// THE ACCOUNT'S OWN SECRET IN AN APP: another for every app, context,
+/// account, network and passkey; the same wherever the passkey is; and
+/// never what opening a box or signing makes, whatever is asked of those.
+#[test]
+fn an_apps_own_secret_is_its_alone_and_is_never_a_boxs_secret_or_a_key() {
+    let mut stream = Stream(33);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..50 {
+        let p = stream.next();
+        let chain = stream.next();
+        let account = stream.number();
+        let app = stream.number();
+        let enc = root_private(&p, &chain, account, KIND_ENC).unwrap();
+        let sig = root_private(&p, &chain, account, KIND_SIG).unwrap();
+        let scope = Scope { chain_id: chain, account, app };
+        let secret = app_secret(&enc, &scope, b"store/1").unwrap();
+        // Another device with the same passkey: the same root, the same secret.
+        assert_eq!(app_secret(&root_private(&p, &chain, account, KIND_ENC).unwrap(), &scope, b"store/1").unwrap(), secret);
+        let others = [
+            app_secret(&enc, &scope, b"store/2").unwrap(),
+            app_secret(&enc, &scope, b"own/1").unwrap(),
+            app_secret(&enc, &Scope { app: app ^ 1, ..scope }, b"store/1").unwrap(),
+            app_secret(&enc, &Scope { account: account ^ 1, ..scope }, b"store/1").unwrap(),
+            app_secret(&enc, &Scope { chain_id: [3; 32], ..scope }, b"store/1").unwrap(),
+            app_secret(&sig, &scope, b"store/1").unwrap(),
+            app_secret(&root_private(&stream.next(), &chain, account, KIND_ENC).unwrap(), &scope, b"store/1").unwrap(),
+        ];
+        assert!(seen.insert(secret));
+        for other in others {
+            assert!(seen.insert(other), "every one is another");
+        }
+        // It is no key: not the root's, not the app's, of either root.
+        let app_enc = app_private(&enc, app).unwrap();
+        let app_sig = app_private(&sig, app).unwrap();
+        for key in [enc.key, enc.chain_code, sig.key, app_enc, app_sig] {
+            assert_ne!(secret, key);
+        }
+        // WHAT OPENING A BOX ANSWERS IS NEVER IT, whatever one-time key and context are asked: the app's own
+        // public key, the root's, the generator, a random point; with the secret's context, and with a context
+        // made to look like the secret's whole info.
+        let app_public_key = app_public(&enc.public().unwrap(), app).unwrap();
+        let random_point = Xprv { key: hazmat::reduce(&stream.next()), chain_code: [0; 32] }.public().unwrap().key;
+        let generator = Xprv { key: hazmat::reduce(&{ let mut one = [0u8; 32]; one[31] = 1; one }), chain_code: [0; 32] }.public().unwrap().key;
+        let mut imitation = SECRET_DOMAIN.to_vec();
+        imitation.extend_from_slice(&account.to_le_bytes());
+        imitation.extend_from_slice(&app.to_le_bytes());
+        imitation.extend_from_slice(&7u16.to_le_bytes());
+        imitation.extend_from_slice(b"store/1");
+        for eph in [app_public_key, enc.public().unwrap().key, generator, random_point] {
+            for context in [&b"store/1"[..], &imitation[..]] {
+                for key in [&app_enc, &app_sig] {
+                    assert_ne!(decapsulate(key, &scope, context, &eph).unwrap(), secret);
+                }
+            }
+        }
+        // Nor is it a digest the signing key would sign as a bare message for that context.
+        assert_ne!(signed_digest(&scope, b"store/1", &secret).unwrap(), secret);
+    }
+    // Bounds: a context of 1 to 256 bytes; an account and an app that are ones.
+    let enc = root_private(&[1; 32], &[2; 32], 5, KIND_ENC).unwrap();
+    let scope = Scope { chain_id: [2; 32], account: 5, app: 9 };
+    assert_eq!(app_secret(&enc, &scope, b""), Err(Error::InvalidInput));
+    assert_eq!(app_secret(&enc, &scope, &[0u8; 257]), Err(Error::InvalidInput));
+    assert!(app_secret(&enc, &scope, &[0u8; 256]).is_ok());
+    assert!(app_secret(&enc, &scope, &[0u8; 1]).is_ok());
+    assert_eq!(app_secret(&enc, &Scope { app: 0, ..scope }, b"x"), Err(Error::InvalidInput));
+    assert_eq!(app_secret(&enc, &Scope { account: 0, ..scope }, b"x"), Err(Error::InvalidInput));
+    assert_eq!(app_secret(&Xprv { key: [0; 32], chain_code: [1; 32] }, &scope, b"x"), Err(Error::InvalidKey));
+    // The context's length is written before it: no two (context, what follows) run together.
+    assert_ne!(app_secret(&enc, &scope, b"ab").unwrap(), app_secret(&enc, &scope, b"a").unwrap());
 }
 
 /// What is gathered for one call of a vault is checked first: a one-time

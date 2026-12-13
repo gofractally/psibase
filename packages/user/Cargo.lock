@@ -810,6 +810,7 @@ dependencies = [
  "chat-wire",
  "event-wire",
  "psibase",
+ "psibase-retire",
  "psibase-user-workspace-hack",
  "psibase_client_plugin",
  "psibase_macros",
@@ -845,12 +846,14 @@ dependencies = [
  "chat-wire",
  "contacts-client-api",
  "event-wire",
- "ipfs-client-api",
+ "key-roots-client-api",
  "profiles-client-api",
  "psibase",
+ "psibase_app_keys",
  "psibase_client_plugin",
  "psio",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -859,8 +862,9 @@ version = "0.29.0"
 dependencies = [
  "aes-gcm",
  "hkdf",
- "p256",
+ "psibase_app_keys",
  "psibase_client_plugin",
+ "psibase_names",
  "psio",
  "sha2",
  "zeroize",
@@ -1477,7 +1481,6 @@ dependencies = [
  "ff",
  "generic-array",
  "group",
- "hkdf",
  "pem-rfc7468",
  "pkcs8",
  "rand_core 0.6.4",
@@ -3886,6 +3889,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psibase-retire"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-user-workspace-hack",
+ "psio",
+]
+
+[[package]]
 name = "psibase-rust-workspace-hack"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4690,6 +4702,28 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "retire-test-pkg"
+version = "0.29.0"
+dependencies = [
+ "psibase-user-workspace-hack",
+ "retiretest",
+]
+
+[[package]]
+name = "retiretest"
+version = "0.29.0"
+dependencies = [
+ "psibase",
+ "psibase-retire",
+ "psibase-user-workspace-hack",
+ "psibase_macros",
+ "psibase_service",
+ "psio",
+ "retire-test-pkg",
+ "serde",
 ]
 
 [[package]]

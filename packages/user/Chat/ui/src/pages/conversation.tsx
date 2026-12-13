@@ -222,7 +222,7 @@ const Conversation = ({ conv }: { conv: Hex }) => {
                 <div className="banner warn" data-testid="safety-banner" role="status">
                     <ShieldAlert aria-hidden />
                     <span>
-                        Safety info changed{peer ? <> for <Account name={peer.account} /></> : " for somebody in this group"}: they published a new chat key. If you did not expect that, check with them another way before you go on.
+                        Safety info changed{peer ? <> for <Account name={peer.account} /></> : " for somebody in this group"}: their account's keys changed (it was set up again with another passkey). If you did not expect that, check with them another way before you go on.
                     </span>
                     <button type="button" className="btn" disabled={busy} onClick={() => void act(() => plugin.call("acknowledge_safety", { conv }).then(reload))}>
                         Acknowledge

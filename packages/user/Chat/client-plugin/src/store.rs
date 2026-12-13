@@ -1,9 +1,10 @@
 //! The store on the device: persistent tables kept by the host, every row
-//! sealed under the identity's store key.
+//! sealed under the store key (`crate::keyring`: the account's vault gives
+//! it, the same to every device of the account).
 //!
 //! WHAT THE HOST SEES. A row of a sealed table is `{ key, value }`:
 //! - `key`: 16 bytes, the first of SHA-256("psibase chat/1/rowkey" | store
-//!   key | table | the row's own key). Without the seed it says nothing: not
+//!   key | table | the row's own key). Without the store key it says nothing: not
 //!   which conversation, not which account, not whose row it is. (A
 //!   conversation of two has a DERIVED id, so the id itself would say who
 //!   talks to whom.) Two accounts on one device have unrelated keys.
@@ -13,12 +14,12 @@
 //!
 //! So nothing is found by range: a row is reached by its own key
 //! ([`get`]), and the small tables that are needed whole are read whole
-//! once, at `unlock` ([`scan`]: the rows that open under this key).
+//! once, at `open` ([`scan`]: the rows that open under this key).
 //!
 //! | table | a row's own key | holds |
 //! |---|---|---|
 //! | `Device` (not sealed) | the account | this device's id: 16 random bytes |
-//! | `Pin` | account, version | a pinned key row of an account: every version ever seen |
+//! | `Pin` | account, version | an account's pinned keys in Chat, of one version of its key roots: every version ever seen |
 //! | `Conv` | conv | a conversation's head: title, last line, counts, flags |
 //! | `Ops` | conv, seq | one signed membership operation of a group's log |
 //! | `Chunk` | conv, n | messages `32n .. 32n+31` of a conversation |
@@ -28,14 +29,15 @@
 //! | `Pic` | conv, SHA-256 of the bytes | a group's picture that an operation of its log names |
 //! | `State` | the entry's key | one entry of the last-writer-wins state map |
 //! | `Held` | SHA-256 of the envelope | an envelope for a group not known yet |
-//! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has a chat key |
+//! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has published its key roots |
 //! | `Meta` | a name | `due`: the receipts owed |
 
 use crate::rand;
 use chat_core::keys::digest;
 use chat_core::store::{open_row, seal_row};
+use crate::keyring::Keyring;
 use chat_core::wire::{Account, Entry, SignedOp};
-use chat_core::{Id, Identity};
+use chat_core::Id;
 use psibase_client_plugin::{table, Error, Page, Result, Row, Table};
 use psio::{JsonText, PsszPack, PsszUnpack, ToPsszSchema};
 
@@ -46,8 +48,8 @@ pub const CHUNK: u32 = 32;
 /// The rows one page of a scan asks the host for.
 const SCAN_PAGE: u32 = 100;
 
-/// This device's id, by account. Not sealed: it is needed before the seed
-/// is, and it is random.
+/// This device's id, by account. Not sealed: it is needed before the store
+/// key is, and it is random.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub struct Device {
     pub user: String,
@@ -84,9 +86,9 @@ macro_rules! sealed_table {
 sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta, Pic);
 
 /// The 16 bytes a row is kept under.
-fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
+fn place<T: Sealed>(keyring: &Keyring, own: &[u8]) -> Vec<u8> {
     let mut input = Vec::with_capacity(32 + T::NAME.len() + 1 + own.len());
-    input.extend_from_slice(identity.store_key());
+    input.extend_from_slice(keyring.store_key());
     input.extend_from_slice(T::NAME.as_bytes());
     input.push(0);
     input.extend_from_slice(own);
@@ -97,41 +99,41 @@ fn broken(table: &str) -> Error {
     Error::new(format!("the store on this device: a row of {table} cannot be written"))
 }
 
-fn sealed<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<T> {
-    let key = place::<T>(identity, own);
+fn sealed<T: Sealed>(keyring: &Keyring, own: &[u8], plain: &[u8]) -> Result<T> {
+    let key = place::<T>(keyring, own);
     let nonce = rand::bytes::<12>()?;
-    let value = seal_row(identity.store_key(), T::NAME, &key, plain, &nonce).map_err(|_| broken(T::NAME))?;
+    let value = seal_row(keyring.store_key(), T::NAME, &key, plain, &nonce).map_err(|_| broken(T::NAME))?;
     Ok(T::make(key, value))
 }
 
 /// The row with this key of its own, opened. None: there is none. A row
 /// that does not open (changed on the device) is a failure, not an absence.
-pub async fn get<T: Sealed>(identity: &Identity, own: &[u8]) -> Result<Option<Vec<u8>>> {
-    let key = place::<T>(identity, own);
+pub async fn get<T: Sealed>(keyring: &Keyring, own: &[u8]) -> Result<Option<Vec<u8>>> {
+    let key = place::<T>(keyring, own);
     let Some(row) = Table::<T>::new().get(&key).await? else { return Ok(None) };
     let (_, value) = row.parts();
-    open_row(identity.store_key(), T::NAME, &key, &value).map(Some).map_err(|_| Error::new(format!("the store on this device: a row of {} does not open", T::NAME)))
+    open_row(keyring.store_key(), T::NAME, &key, &value).map(Some).map_err(|_| Error::new(format!("the store on this device: a row of {} does not open", T::NAME)))
 }
 
-pub async fn put<T: Sealed>(identity: &Identity, own: &[u8], plain: &[u8]) -> Result<()> {
-    Table::<T>::new().put(&sealed::<T>(identity, own, plain)?).await
+pub async fn put<T: Sealed>(keyring: &Keyring, own: &[u8], plain: &[u8]) -> Result<()> {
+    Table::<T>::new().put(&sealed::<T>(keyring, own, plain)?).await
 }
 
-pub async fn erase<T: Sealed>(identity: &Identity, own: &[u8]) -> Result<()> {
-    Table::<T>::new().erase(&place::<T>(identity, own)).await
+pub async fn erase<T: Sealed>(keyring: &Keyring, own: &[u8]) -> Result<()> {
+    Table::<T>::new().erase(&place::<T>(keyring, own)).await
 }
 
-/// Every row of the table that opens under this identity's key (another
+/// Every row of the table that opens under this keyring's key (another
 /// account's rows on the same device do not, and are passed over), a
 /// bounded page at a time.
-pub async fn scan<T: Sealed>(identity: &Identity) -> Result<Vec<Vec<u8>>> {
+pub async fn scan<T: Sealed>(keyring: &Keyring) -> Result<Vec<Vec<u8>>> {
     let mut rows = Vec::new();
     let mut page = Page::first(SCAN_PAGE);
     loop {
         let read = Table::<T>::new().range(page).await?;
         for edge in read.edges {
             let (key, value) = edge.node.parts();
-            if let Ok(plain) = open_row(identity.store_key(), T::NAME, &key, &value) {
+            if let Ok(plain) = open_row(keyring.store_key(), T::NAME, &key, &value) {
                 rows.push(plain);
             }
         }
@@ -201,7 +203,7 @@ pub mod code {
     pub const FAILED: u8 = 5;
 
     // Of a row of the outbox only (never a line's state):
-    /// NOT SEALED YET: a recipient has no chat key. The row's `bytes` are
+    /// NOT SEALED YET: a recipient has published no key roots. The row's `bytes` are
     /// the packed `Message` itself (the row is sealed at rest like every
     /// row), and it is sealed and sent when the key appears. Its line is
     /// `WAITING`.
@@ -272,7 +274,7 @@ pub struct StateRow {
 
 /// A group's picture: bytes whose SHA-256 and size an operation of the
 /// group's log names. (The row says which, so that the table can be read
-/// whole at `unlock`: which pictures are here.)
+/// whole at `open`: which pictures are here.)
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct PicRow {
     pub conv: Id,

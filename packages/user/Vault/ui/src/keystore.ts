@@ -35,7 +35,7 @@ import { dropPending, pendingRequest, requestForNoKey } from "./enter/request";
 import { isStatement } from "./enter/statement";
 import { type PrivateKey, idOfPrivate, idOfPublic, parsePkcs8, pemBody, signDigest } from "./keystore-codec";
 import { KeyRootError, MAX_CONTEXT, appNumber, appPublic, decodeXpub } from "./key-roots";
-import { MAX_APP_ITEMS, appDecap, appSign, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
+import { MAX_APP_ITEMS, appDecap, appSecretOf, appSign, chainId, openBytes, rootsOf, sealBytes, settingsKeyOf } from "./session";
 import * as store from "./store";
 
 interface Kept {
@@ -355,8 +355,8 @@ export type KeyStoreOp =
      *
      * WHERE: only where this frame works on the vault's own storage. NO GRANT CARRIES A ROOT OR AN APP'S KEY (the
      * published root and one app's private key give the root), so under an app's pages in a browser that keeps
-     * this origin's storage apart there is nothing to do these with: `ks/roots`, `ks/app-decap` and `ks/app-sign`
-     * answer `not-here` with `partition: true` there, whatever grant is kept.
+     * this origin's storage apart there is nothing to do these with: `ks/roots`, `ks/app-decap`, `ks/app-sign` and
+     * `ks/app-secret` answer `not-here` with `partition: true` there, whatever grant is kept.
      *
      * - `ks/roots`: the account's two PUBLIC roots, 65 bytes each, as `key-roots` holds them.
      * - `ks/app-public`: the public keys in `app` of ANY account, from roots the caller read from the directory.
@@ -365,6 +365,10 @@ export type KeyStoreOp =
      * - `ks/app-decap`: for each one-time key of a box sealed to the account's key in `app`, the box's secret,
      *   bound to the item's `context` (the app's message type and schema version, at most 256 bytes).
      * - `ks/app-sign`: for each digest, a signature under the account's signing key in `app`, bound to `context`.
+     * - `ks/app-secret`: 32 bytes of the account's own in `app` for `context` (1 to 256 bytes): a KDF's output from
+     *   the root things are sealed to (key-roots.ts `appSecret`), the same on every device the passkey is used on,
+     *   another for every app and context. What an app keeps its own data on a device under. `expected`: the
+     *   account's public key in `app` that things are sealed to, as below.
      * `expected`: the app's public key the caller derived from the chain's row; if this device's passkey makes
      * another (a second passkey), `expected-public-key-mismatch`. At most 256 items a call.
      */
@@ -372,6 +376,7 @@ export type KeyStoreOp =
     | { op: "ks/app-public"; account: string; app: string; roots: { enc: string; sig: string } | null }
     | { op: "ks/app-decap"; account: string; app: string; expected?: string; items: { eph: string; context: string }[] }
     | { op: "ks/app-sign"; account: string; app: string; expected?: string; items: { digest: string; context: string }[] }
+    | { op: "ks/app-secret"; account: string; app: string; expected?: string; context: string }
     /** A key the caller holds, to be kept from now on. */
     | { op: "ks/import"; privateKey: string }
     | { op: "ks/delete"; publicKey: string };
@@ -523,6 +528,24 @@ export const keyStoreOp = async (request: KeyStoreOp, epochs: Epochs = {}): Prom
                 const out = decap ? await appDecap(account, app, v, decap, expected) : await appSign(account, app, v, sign!, expected);
                 if (!out) throw noPortable(account);
                 return decap ? { secrets: out.map(bytesToHex) } : { signatures: out.map(bytesToHex) };
+            } catch (e) {
+                return asVault(e);
+            } finally {
+                v.fill(0);
+            }
+        }
+        case "ks/app-secret": {
+            const account = String(request.account);
+            const app = String(request.app);
+            if (!isAppName(app)) throw new VaultError("invalid-input", "the app is not named");
+            const expected = request.expected === undefined ? undefined : bytesOf(request.expected, 33, "the expected key");
+            const context = contextOf(request.context);
+            if (context.length === 0) throw new VaultError("invalid-input", "a context is at least one byte");
+            const v = await vaultForRoots(account, direct);
+            try {
+                const secret = await appSecretOf(account, app, v, context, expected);
+                if (!secret) throw noPortable(account);
+                return { secret: bytesToHex(secret) };
             } catch (e) {
                 return asVault(e);
             } finally {

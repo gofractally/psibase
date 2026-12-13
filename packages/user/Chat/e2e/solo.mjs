@@ -12,8 +12,9 @@
 //   - The account's own name is the first line of the picker, "Notes to self"; a note is "Read" at once and is
 //     there after a reload.
 //   - Typing the exact name of an account that EXISTS AND NEVER OPENED CHAT (a third new account; and accounts of
-//     the chain itself: whichever of genesis, root, prod, chat exist) is recognised, with the words of case 2. A
-//     message to it can be written and says "Waiting". When that account then opens Chat for the first time, the
+//     the chain itself: whichever of genesis, root, prod, chat exist) is recognised, A
+//     signed-up account is READY though it never opened Chat (its keys come from its key roots); an account that never
+//     signed in (the chain's own) says "Waiting". When the third account then opens Chat for the first time, the
 //     message is delivered.
 //   - A made-up name says "No such account".
 //
@@ -128,7 +129,8 @@ const rowOf = (d, title) => F(d).locator('[data-testid="conv-row"]', { hasText: 
 
 // ------------------------------------------------------------------ the walk
 
-const CASE_2 = (name) => `@${name} has not opened Chat yet, so there is no key to seal a message to. You can write now: the message waits on this device and is sent the first time they open Chat.`;
+const CASE_2 = (name) => `Waiting for @${name} to sign in: until then nothing can be sealed to them. You can write now: the message waits on this device and is sent when they do.`;
+let rootless = null;
 const [solo, second, third] = [process.argv[2] ?? testName("sosolo"), process.argv[3] ?? testName("sosecd"), process.argv[4] ?? testName("sothrd")];
 const group = `Lists ${Math.random().toString(36).slice(2, 6)}`;
 console.log(`accounts: ${solo} (alone at first), ${second} (added later), ${third} (never opened Chat until the end)   chain: ${originOf("home")}   pictures: ${SHOTS}`);
@@ -145,7 +147,7 @@ try {
             await wait("the empty list", () => f.locator('[data-testid="list-empty"]').isVisible());
         }))) throw new Error("stopped");
     }
-    note(`(${third} has an account and does NOT open Chat: it has no chat key.)`);
+    note(`(${third} has an account and does NOT open Chat: its key roots were published when it signed up.)`);
 
     // ============================================================ a group of one
     await step(`${solo}: New group starts with its maker in it ("You"), has "+" and no "only me" button, and can be created once it has a name`, async () => {
@@ -264,30 +266,37 @@ try {
         for (const name of ["genesis", "root", "prod", "chat"]) {
             await typeName(S, name);
             const what = await wait(`what ${name} is`, async () => ((await person(S, name).count()) ? person(S, name).getAttribute("data-state") : (await at(S, "person-gone").count()) && flat(await at(S, "person-gone").innerText()).includes(`“${name}”`) ? "no-account" : undefined), 15000);
-            found.push(`${name}: ${what === "no-key" ? "an account, has not opened Chat yet (can be written to; waits)" : what === "ready" ? "an account, ready" : "NO SUCH ACCOUNT ON THIS CHAIN"}`);
+            found.push(`${name}: ${what === "no-key" ? "an account that has not signed in: no key roots (can be written to; waits)" : what === "ready" ? "an account, ready" : "NO SUCH ACCOUNT ON THIS CHAIN"}`);
+            if (what === "no-key") rootless ??= name;
             if (what === "no-key") hold(flat(await at(S, "person-waits").innerText()) === CASE_2(name), `the words for ${name}: ${flat(await at(S, "person-waits").innerText())}`);
         }
-        hold(found.some((line) => line.includes("has not opened Chat yet")), `none of them is recognised: ${found.join("; ")}`);
+        hold(found.some((line) => line.includes("has not signed in")), `none of them is recognised: ${found.join("; ")}`);
         return found.join("; ");
     });
-    await step(`${third}, which exists and never opened Chat, is recognised with the words of case 2`, async () => {
+    // (THE ACCOUNT'S KEYS IN CHAT COME FROM ITS KEY ROOTS, published when it first signs in anywhere: an account that
+    // signed up is ready at once, whether or not it ever opened Chat. Only an account that never signed in waits.)
+    await step(`${third}, which signed up and never opened Chat, is READY: nothing is said about it, and a message to it is sent at once`, async () => {
         await typeName(S, third);
         await wait(`${third} in the picker`, () => person(S, third).isVisible(), 15000);
-        hold((await person(S, third).getAttribute("data-state")) === "no-key", `its state is ${await person(S, third).getAttribute("data-state")}`);
-        hold(await person(S, third).isEnabled(), "it cannot be pressed");
-        const said = flat(await at(S, "person-waits").innerText());
-        hold(said === CASE_2(third), said);
-        hold(!flat(await F(S).locator("body").innerText()).toLowerCase().includes("not an account"), 'the page says "not an account"');
-        await shot(S, "case-2-not-opened-yet");
-        return `"${said}"`;
-    });
-    await step(`${solo} writes to ${third}: the message says Waiting, and why`, async () => {
+        hold((await person(S, third).getAttribute("data-state")) === "ready", `its state is ${await person(S, third).getAttribute("data-state")}`);
+        hold((await at(S, "person-waits").count()) === 0 && (await at(S, "person-gone").count()) === 0, "something is said about a ready account");
         await person(S, third).click();
-        const state = await write(S, "hello before you came", ["waiting"]);
-        const said = flat(await msg(S, "hello before you came").first().locator('[data-testid="state"]').innerText());
-        hold(said.includes("has not opened Chat yet"), said);
+        const state = await write(S, "hello before you came", ["sent", "delivered"]);
+        await shot(S, "never-opened-sent");
+        return `the line: ${state}`;
+    });
+    await step(`${solo} writes to an account that never signed in: the message says Waiting, and why, and nothing is sent`, async () => {
+        hold(rootless, "no account of the chain without key roots was found");
+        const pushed = S.pushed;
+        await newMessage(S);
+        await typeName(S, rootless);
+        await wait(`${rootless} in the picker`, () => person(S, rootless).isVisible(), 15000);
+        await person(S, rootless).click();
+        const state = await write(S, "this waits for a sign-in", ["waiting"]);
+        const said = flat(await msg(S, "this waits for a sign-in").first().locator('[data-testid="state"]').innerText());
+        hold(said.includes(`Waiting for @${rootless} to sign in`), said);
         await shot(S, "case-2-waiting");
-        return `the line: ${state}; it says: "${said}"`;
+        return `to ${rootless}; the line: ${state}; it says: "${said}"${pushed === undefined ? "" : `; transactions pushed for it: ${S.pushed - pushed}`}`;
     });
     await step(`${second} (which opened Chat) is ready: nothing is said about it`, async () => {
         await newMessage(S);
@@ -298,13 +307,11 @@ try {
     });
 
     // ============================================================ the account opens Chat: what waited is delivered
-    await step(`${third} opens Chat for the first time: what ${solo} wrote before is delivered`, async () => {
-        // (${solo}'s Chat is open on the conversation: its device hears the chain say the keys of ${third}.)
-        // (No reload: the same running plugin that held the message is the one that hears.)
+    await step(`${third} opens Chat for the first time: what ${solo} wrote before it ever did is there`, async () => {
         await F(S).locator('[data-testid="tabs"] a').first().click();
         await wait("the list", () => rowOf(S, third).isVisible());
         await rowOf(S, third).click();
-        await wait("the waiting line", async () => (await stateOf(S, "hello before you came")) === "waiting");
+        await wait("the line", async () => ["sent", "delivered"].includes(await stateOf(S, "hello before you came")));
         const f = await openChat(T);
         const request = f.locator('[data-testid="request-row"]', { hasText: solo });
         await wait(`the message at ${third}`, () => request.isVisible(), 90000);

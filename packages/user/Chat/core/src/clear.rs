@@ -1,16 +1,18 @@
 //! The clear, signed messages: what is sent WITHOUT sealing, because the
 //! reader has no key to seal to (a `Knock` and its `Welcome`) or because
 //! everybody may read it (a `RoomLine` of a public room). Each is signed by
-//! its sender's chat signing key over a domain of its own, and verified
-//! against the key row of the version it names.
+//! its sender's key in Chat, as a message of its own type (the context),
+//! and verified against the sender's keys at the version of its roots that
+//! the message names. NOT SIGNED HERE: a maker answers the message with a
+//! zero `sig` and what the sender's vault is to sign for it.
 
-use crate::keys::{digest, verify_digest, Identity, PinnedKey};
+use crate::keys::{self, digest, PinnedKey, ToSign};
 use crate::wire::{self, Account, Knock, KnockSigned, RoomLine, RoomLineSigned, Welcome, WelcomeSigned, MAX_ROOM_NAME, MAX_ROOM_TEXT, MIN_ROOM_NAME};
 use crate::Id;
 
-pub const DOMAIN_KNOCK: &[u8] = b"psibase chat/1/knock";
-pub const DOMAIN_WELCOME: &[u8] = b"psibase chat/1/welcome";
-pub const DOMAIN_ROOM_LINE: &[u8] = b"psibase chat/1/room-line";
+pub const DOMAIN_KNOCK: &[u8] = b"psibase chat/2/knock";
+pub const DOMAIN_WELCOME: &[u8] = b"psibase chat/2/welcome";
+pub const DOMAIN_ROOM_LINE: &[u8] = b"psibase chat/2/room-line";
 
 /// A knock, or its welcome, older or newer than this against the reader's
 /// clock is not taken.
@@ -33,12 +35,12 @@ pub enum ClearError {
     Malformed,
 }
 
-fn knock_digest(knock: &KnockSigned) -> [u8; 32] {
-    digest(DOMAIN_KNOCK, &wire::pack(knock).expect("a KnockSigned is fixed-size"))
+fn knock_to_sign(knock: &KnockSigned) -> ToSign {
+    ToSign::of("knock", digest(DOMAIN_KNOCK, &wire::pack(knock).expect("a KnockSigned is fixed-size")))
 }
 
-fn welcome_digest(welcome: &WelcomeSigned) -> [u8; 32] {
-    digest(DOMAIN_WELCOME, &wire::pack(welcome).expect("a WelcomeSigned is fixed-size"))
+fn welcome_to_sign(welcome: &WelcomeSigned) -> ToSign {
+    ToSign::of("welcome", digest(DOMAIN_WELCOME, &wire::pack(welcome).expect("a WelcomeSigned is fixed-size")))
 }
 
 fn fresh(at_ms: u64, now_ms: u64) -> bool {
@@ -46,15 +48,15 @@ fn fresh(at_ms: u64, now_ms: u64) -> bool {
 }
 
 /// "`from` wants to write to `to`". `nonce`: 16 fresh random bytes.
-pub fn make_knock(identity: &Identity, from: Account, from_version: u32, to: Account, at_ms: u64, nonce: [u8; 16]) -> Knock {
+pub fn make_knock(from: Account, from_version: u32, to: Account, at_ms: u64, nonce: [u8; 16]) -> (Knock, ToSign) {
     let knock = KnockSigned { from, from_version, to, at_ms, nonce };
-    let sig = identity.sign_digest(&knock_digest(&knock));
-    Knock { knock, sig }
+    let what = knock_to_sign(&knock);
+    (Knock { knock, sig: [0u8; 64] }, what)
 }
 
 /// Whether a knock the carrier says is from `from` is one: for `me`, in
-/// time, and signed by `sender`, the key row of `from` at the version the
-/// knock names.
+/// time, and signed by `sender`, the keys of `from` at the version of its roots
+/// that the knock names.
 pub fn verify_knock(knock: &Knock, from: Account, me: Account, sender: &PinnedKey, now_ms: u64) -> Result<(), ClearError> {
     let said = &knock.knock;
     if said.from != from || sender.account != from {
@@ -66,7 +68,7 @@ pub fn verify_knock(knock: &Knock, from: Account, me: Account, sender: &PinnedKe
     if said.from_version != sender.version {
         return Err(ClearError::WrongKeyVersion);
     }
-    if !verify_digest(&sender.sign, &knock_digest(said), &knock.sig) {
+    if !keys::verify(sender, &knock_to_sign(said), &knock.sig) {
         return Err(ClearError::BadSignature);
     }
     if !fresh(said.at_ms, now_ms) {
@@ -77,10 +79,10 @@ pub fn verify_knock(knock: &Knock, from: Account, me: Account, sender: &PinnedKe
 
 /// The answer to `knock`, by the account it was for, which has version
 /// `version` of a key row now.
-pub fn make_welcome(identity: &Identity, me: Account, version: u32, knock: &Knock, at_ms: u64) -> Welcome {
+pub fn make_welcome(me: Account, version: u32, knock: &Knock, at_ms: u64) -> (Welcome, ToSign) {
     let welcome = WelcomeSigned { from: me, from_version: version, to: knock.knock.from, nonce: knock.knock.nonce, at_ms };
-    let sig = identity.sign_digest(&welcome_digest(&welcome));
-    Welcome { welcome, sig }
+    let what = welcome_to_sign(&welcome);
+    (Welcome { welcome, sig: [0u8; 64] }, what)
 }
 
 /// Whether `welcome` answers `knock` (this account's own): from the account
@@ -96,7 +98,7 @@ pub fn verify_welcome(welcome: &Welcome, knock: &KnockSigned, sender: &PinnedKey
     if said.from_version != sender.version {
         return Err(ClearError::WrongKeyVersion);
     }
-    if !verify_digest(&sender.sign, &welcome_digest(said), &welcome.sig) {
+    if !keys::verify(sender, &welcome_to_sign(said), &welcome.sig) {
         return Err(ClearError::BadSignature);
     }
     if !fresh(said.at_ms, now_ms) {
@@ -111,19 +113,19 @@ fn line_allowed(line: &RoomLineSigned) -> bool {
     (MIN_ROOM_NAME..=MAX_ROOM_NAME).contains(&line.room.len()) && !line.text.is_empty() && line.text.len() <= MAX_ROOM_TEXT
 }
 
-fn line_digest(line: &RoomLineSigned) -> Result<[u8; 32], ClearError> {
-    Ok(digest(DOMAIN_ROOM_LINE, &wire::pack(line).map_err(|_| ClearError::Malformed)?))
+fn line_to_sign(line: &RoomLineSigned) -> Result<ToSign, ClearError> {
+    Ok(ToSign::of("room-line", digest(DOMAIN_ROOM_LINE, &wire::pack(line).map_err(|_| ClearError::Malformed)?)))
 }
 
 /// A line of the public room `room`, by `author`.
 #[allow(clippy::too_many_arguments)]
-pub fn make_room_line(identity: &Identity, room: &str, id: Id, author: Account, author_version: u32, at_ms: u64, text: &str, reply_to: Option<Id>) -> Result<RoomLine, ClearError> {
+pub fn make_room_line(room: &str, id: Id, author: Account, author_version: u32, at_ms: u64, text: &str, reply_to: Option<Id>) -> Result<(RoomLine, ToSign), ClearError> {
     let line = RoomLineSigned { room: room.to_string(), id, author, author_version, at_ms, text: text.to_string(), reply_to };
     if !line_allowed(&line) {
         return Err(ClearError::Malformed);
     }
-    let sig = identity.sign_digest(&line_digest(&line)?);
-    Ok(RoomLine { line, sig })
+    let what = line_to_sign(&line)?;
+    Ok((RoomLine { line, sig: [0u8; 64] }, what))
 }
 
 /// Whether a line is its author's: signed by `author`, the key row of the
@@ -139,7 +141,7 @@ pub fn verify_room_line(line: &RoomLine, author: &PinnedKey) -> Result<(), Clear
     if said.author_version != author.version {
         return Err(ClearError::WrongKeyVersion);
     }
-    if !verify_digest(&author.sign, &line_digest(said)?, &line.sig) {
+    if !keys::verify(author, &line_to_sign(said)?, &line.sig) {
         return Err(ClearError::BadSignature);
     }
     Ok(())

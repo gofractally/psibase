@@ -285,6 +285,7 @@ given OPERATIONS, never a key:
 | `ks/app-public { account, app, roots }` | anybody's two public keys in `app`, from roots read from the directory; `roots: null` (the directory's "no roots") is refused with the code `no-roots`, and nothing is ever answered in a root's place |
 | `ks/app-decap { account, app, items: [{ eph, context }] }` | for each one-time key, the secret of ITS box: an HKDF output bound to the network, the account, the app, both keys and the context. Never the shared point |
 | `ks/app-sign { account, app, items: [{ digest, context }] }` | ECDSA signatures over a hash that has the network, the account, the app and the context in it: never a signature of anything else |
+| `ks/app-secret { account, app, context }` | `{ secret }`: 32 bytes of the account's OWN in `app` for `context` (1 to 256 bytes). See "An app's own secret" below |
 
 `context` (at most 256 bytes) is the caller's label: the app's message type
 and its schema's version. `expected` (the app's public key the caller made
@@ -302,6 +303,55 @@ is an argument. A refusal reaches the plugin as a failure kind:
 refuses the whole call, so a plugin leaves such a box out where it splits it
 (`psibase_app_keys::split_sealed`).
 
+**An app's own secret (`ks/app-secret`; `host::app_secret(expected, context)`; FOR SECURITY REVIEW).** An app
+that keeps its own data on a device (a sealed local store) needs a key that
+every device of the account has and nobody else can make. It is NOT made by
+asking `ks/app-decap` to open a box "to oneself" on some fixed point: that
+would make the box-opening operation the source of a long-lived key, with
+the context the only wall between it and every message's secret. It is an
+operation of its own:
+
+```
+secret = HKDF-SHA-256( salt = chainId,
+                       ikm  = d_root[32] || c_root[32]      the PRIVATE extended key of the root things are sealed to
+                       info = "psibase/vault/app-secret/v1" || account u64le || app u64le
+                              || u16le(len(context)) || context )            32 bytes
+```
+
+- Made INSIDE the vault (`key-roots.ts` `appSecret`, `rust/psibase_app_keys`
+  `app_secret`: the same bytes, `rust/psibase_app_keys/vectors/cross.json`,
+  member `app_secret`), from the root and not from the app's child key: no
+  scalar, root's or child's, is its input alone or can be had from its
+  output (a KDF's output; the published root plus a child scalar would give
+  the root).
+- A domain of its own, and key material no other operation uses in that
+  form (64 bytes; a box's secret is HKDF over a 32-byte shared point under
+  `psibase/vault/app-kem/v1`, a signature is over SHA-256 under
+  `psibase/vault/app-sign/v1`): what `ks/app-decap` or `ks/app-sign`
+  answers is never this secret, whatever one-time key, digest or context is
+  asked (tested with contexts made to imitate this operation's whole info).
+- THE SAME ON EVERY DEVICE THE PASSKEY IS USED ON; another for every app,
+  every context, every account, every network.
+- WHO MAY ASK: as `ks/app-decap`: Supervisor's `host` only, for the app
+  whose plugin the broker stamped; a page, a view and another app's plugin
+  cannot. `expected` is the account's public key in the app that things are
+  sealed to, with the same rule and the same three failures (`vault-locked`,
+  `vault-apart`, `other-passkey`).
+- ROTATION: the secret is a function of the passkey's root and nothing
+  else. The vault does not know the roots' version on the chain and does not
+  mix it in; the secret changes exactly when the account's key roots are
+  replaced by another passkey's (the chain's version rises). An app that
+  keeps data under it must then seal that data again under the new secret
+  while it still has the old (it cannot, once the old passkey is gone), or
+  start without it. The `v1` in a context is the APP's version of what it
+  keeps, for the day it changes how it seals.
+- WHAT IT DOES NOT PROTECT: unlike the account's keys, this secret IS
+  HANDED TO THE APP'S CODE and lives in the plugin's memory while the app is
+  open. Whoever reads that memory has the app's stored data on that device
+  for this context, for as long as the roots stand. It gives nothing of
+  another app or context, no ability to open a message or to sign, and
+  nothing of the root.
+
 **Who publishes the roots.** The platform, once, asking nobody: the
 `/host.html` frame of any page of a signed-in account
 (`packages/user/Supervisor/ui/src/host/publish-roots.ts`) asks this vault
@@ -316,8 +366,8 @@ action signed.
 version 1 with the fields it had). What follows, and is said plainly: IN A
 BROWSER THAT KEEPS THIS ORIGIN'S STORAGE APART UNDER EACH SITE, THE VAULT'S
 FRAME UNDER ANOTHER SITE'S PAGE CANNOT DO THE PRIVATE OPERATIONS. It answers
-`not-here` with `partition: true` to `ks/roots`, `ks/app-decap` and
-`ks/app-sign`, under an app's own address and under the dock alike (the
+`not-here` with `partition: true` to `ks/roots`, `ks/app-decap`,
+`ks/app-sign` and `ks/app-secret`, under an app's own address and under the dock alike (the
 dock's frame holds `home`'s grant; it already serves no other app's sealed
 data there: `key-roots-ops.test.ts`, "AS IT IS TODAY"). `ks/app-public`
 needs no secret and works everywhere, so a note can be SEALED from such a

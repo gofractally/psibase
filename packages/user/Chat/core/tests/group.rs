@@ -1,7 +1,7 @@
 mod common;
 use chat_core::conv;
-use chat_core::group::{fold, op_hash, sign_op, Applied, Group, GroupError};
-use chat_core::seal::{open, seal, OpenError};
+use chat_core::group::{fold, op_hash, Applied, Group, GroupError};
+use chat_core::seal::OpenError;
 use chat_core::wire::{self, Body, Create, GroupOps, GroupPicture, Members, Message, Name, PictureRef, SignedOp, What, MAX_PICTURE_BYTES};
 use common::*;
 
@@ -14,22 +14,22 @@ fn create(by: &Who, members: &[&Who], name: &str) -> (Group, SignedOp) {
         members: members.iter().map(|m| m.account).collect(),
         salt: SALT,
     });
-    let op = group.make_op(&by.id, by.account, by.version, 1000, what);
+    let op = make_op(&group, &by, 1000, what);
     (group, op)
 }
 fn add(g: &Group, by: &Who, members: &[&Who]) -> SignedOp {
     let what = What::Add(Members { members: members.iter().map(|m| m.account).collect() });
-    g.make_op(&by.id, by.account, by.version, 2000, what)
+    make_op(&g, &by, 2000, what)
 }
 fn remove(g: &Group, by: &Who, members: &[&Who]) -> SignedOp {
     let what = What::Remove(Members { members: members.iter().map(|m| m.account).collect() });
-    g.make_op(&by.id, by.account, by.version, 3000, what)
+    make_op(&g, &by, 3000, what)
 }
 fn rename(g: &Group, by: &Who, name: &str, at_ms: u64) -> SignedOp {
-    g.make_op(&by.id, by.account, by.version, at_ms, What::Rename(Name { name: name.into() }))
+    make_op(&g, &by, at_ms, What::Rename(Name { name: name.into() }))
 }
 fn leave(g: &Group, by: &Who) -> SignedOp {
-    g.make_op(&by.id, by.account, by.version, 5000, What::Leave)
+    make_op(&g, &by, 5000, What::Leave)
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn an_operation_out_of_sequence_or_with_another_prev_is_refused() {
     // The right seq, signed, but after some other operation.
     let mut op = r1.op.clone();
     op.prev = [9; 32];
-    let stray = sign_op(&bob.id, op, bob.account, 1);
+    let stray = sign_op(&bob, op, bob.account, 1);
     assert_eq!(g.apply(&stray, w.key_of()), Err(GroupError::PrevMismatch));
     // An operation of another group.
     let (other, _) = create(&bob, &[&alice], "other");
@@ -108,7 +108,7 @@ fn an_operation_out_of_sequence_or_with_another_prev_is_refused() {
     let mut op = c.op.clone();
     op.seq = 1;
     op.prev = g.head().unwrap().1;
-    assert_eq!(g.apply(&sign_op(&alice.id, op, alice.account, 1), w.key_of()), Err(GroupError::BadCreate));
+    assert_eq!(g.apply(&sign_op(&alice, op, alice.account, 1), w.key_of()), Err(GroupError::BadCreate));
     let fresh = Group::new(*g.id());
     let first = rename(&fresh, &alice, "x", 1);
     assert_eq!(fresh.clone().apply(&first, w.key_of()), Err(GroupError::BadCreate));
@@ -123,11 +123,11 @@ fn a_group_id_is_derived_from_its_creator_so_it_cannot_be_a_1_to_1_conversation_
     let target = conv::dm(alice.account, bob.account);
     let mut g = Group::new(target);
     let what = What::Create(Create { name: "x".into(), members: vec![bob.account], salt: SALT });
-    let op = g.make_op(&mallory.id, mallory.account, 1, 1, what.clone());
+    let op = make_op(&g, &mallory, 1, what.clone());
     assert_eq!(g.apply(&op, w.key_of()), Err(GroupError::BadCreate));
     // Or alice's group id, with herself as creator.
     let mut g = Group::new(conv::group(alice.account, &SALT));
-    let op = g.make_op(&mallory.id, mallory.account, 1, 1, what);
+    let op = make_op(&g, &mallory, 1, what);
     assert_eq!(g.apply(&op, w.key_of()), Err(GroupError::BadCreate));
 }
 
@@ -197,12 +197,12 @@ fn an_operation_signed_with_a_wrong_key_or_altered_after_signing_is_refused() {
     let w = World::knowing(&[&alice, &bob, &carol, &mallory]);
     let (mut g, c) = create(&alice, &[&bob], "g");
     // A Create "by alice" that mallory signed.
-    let forged = sign_op(&mallory.id, c.op.clone(), alice.account, 1);
+    let forged = sign_op(&mallory, c.op.clone(), alice.account, 1);
     assert_eq!(g.apply(&forged, w.key_of()), Err(GroupError::BadSignature));
     g.apply(&c, w.key_of()).unwrap();
     // "bob adds mallory", signed by mallory.
     let real = add(&g, &bob, &[&mallory]);
-    let forged = sign_op(&mallory.id, real.op.clone(), bob.account, 1);
+    let forged = sign_op(&mallory, real.op.clone(), bob.account, 1);
     assert_eq!(g.apply(&forged, w.key_of()), Err(GroupError::BadSignature));
     // Bob's operation with its content changed.
     let mut altered = add(&g, &bob, &[&carol]);
@@ -213,7 +213,7 @@ fn an_operation_signed_with_a_wrong_key_or_altered_after_signing_is_refused() {
     relabelled.by = alice.account;
     assert_eq!(g.apply(&relabelled, w.key_of()), Err(GroupError::BadSignature));
     // A key version the receiver has no pin for.
-    let unknown = g.make_op(&bob.id, bob.account, 7, 1, What::Leave);
+    let unknown = make_op(&g, &bob.at_version(7), 1, What::Leave);
     assert_eq!(g.apply(&unknown, w.key_of()), Err(GroupError::UnknownKey));
     assert_eq!(g.members(), &[alice.account, bob.account]);
 }
@@ -296,19 +296,19 @@ fn a_removed_member_has_no_slot_in_later_messages_and_cannot_open_them() {
     g.apply(&c, w.key_of()).unwrap();
     let pins = |g: &Group| g.members().iter().map(|a| w.pins[a]).collect::<Vec<_>>();
 
-    let before = seal(&alice.id, alice.account, 1, &pins(&g), &text(*g.id(), 1, "all three"), &rnd(1)).unwrap();
-    assert!(open(&carol.id, carol.account, 1, &before, &alice.pin()).is_ok());
+    let before = seal(&alice, &pins(&g), &text(*g.id(), 1, "all three"), &rnd(1)).unwrap();
+    assert!(open(&carol, &before, &alice.pin()).is_ok());
 
     g.apply(&remove(&g, &alice, &[&carol]), w.key_of()).unwrap();
-    let after = seal(&alice.id, alice.account, 1, &pins(&g), &text(*g.id(), 2, "without carol"), &rnd(2)).unwrap();
+    let after = seal(&alice, &pins(&g), &text(*g.id(), 2, "without carol"), &rnd(2)).unwrap();
     assert!(after.slots.iter().all(|s| s.to != carol.account));
-    assert_eq!(open(&carol.id, carol.account, 1, &after, &alice.pin()), Err(OpenError::NotForMe));
-    assert!(open(&bob.id, bob.account, 1, &after, &alice.pin()).is_ok());
+    assert_eq!(open(&carol, &after, &alice.pin()), Err(OpenError::NotForMe));
+    assert!(open(&bob, &after, &alice.pin()).is_ok());
     // Carol cannot use the slot of the earlier message on the later one:
     // the envelope is signed, and the content key is another.
     let mut spliced = after.clone();
     spliced.slots.push(before.slots[2].clone());
-    assert_eq!(open(&carol.id, carol.account, 1, &spliced, &alice.pin()), Err(OpenError::BadSignature));
+    assert_eq!(open(&carol, &spliced, &alice.pin()), Err(OpenError::BadSignature));
 }
 
 /// A GROUP OF ONE: a Create that names nobody else is a group whose only
@@ -326,10 +326,10 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
 
     // A message in it has one slot, the creator's own: another device of hers opens it, nobody else does.
     let alone = text(*g.id(), 1, "a list for later");
-    let sealed = seal(&alice.id, alice.account, 1, &pins(&g), &alone, &rnd(1)).unwrap();
+    let sealed = seal(&alice, &pins(&g), &alone, &rnd(1)).unwrap();
     assert_eq!(sealed.slots.iter().map(|s| s.to).collect::<Vec<_>>(), [alice.account]);
-    assert_eq!(open(&alice.id, alice.account, 1, &sealed, &alice.pin()), Ok(alone));
-    assert_eq!(open(&bob.id, bob.account, 1, &sealed, &alice.pin()), Err(OpenError::NotForMe));
+    assert_eq!(open(&alice, &sealed, &alice.pin()), Ok(alone));
+    assert_eq!(open(&bob, &sealed, &alice.pin()), Err(OpenError::NotForMe));
 
     // Nobody but the member writes its log; she adds people later, and what follows is sealed to them too.
     assert_eq!(g.clone().apply(&add(&g, &bob, &[&bob]), w.key_of()), Err(GroupError::NotMember));
@@ -337,10 +337,10 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
     assert_eq!(g.apply(&op, w.key_of()), Ok(Applied::New { audience: vec![alice.account, bob.account, carol.account] }));
     assert_eq!(g.members(), [alice.account, bob.account, carol.account]);
     let later = text(*g.id(), 2, "welcome");
-    let sealed2 = seal(&alice.id, alice.account, 1, &pins(&g), &later, &rnd(2)).unwrap();
-    assert_eq!(open(&bob.id, bob.account, 1, &sealed2, &alice.pin()), Ok(later));
+    let sealed2 = seal(&alice, &pins(&g), &later, &rnd(2)).unwrap();
+    assert_eq!(open(&bob, &sealed2, &alice.pin()), Ok(later));
     // What was said before they joined stays closed to them.
-    assert_eq!(open(&bob.id, bob.account, 1, &sealed, &alice.pin()), Err(OpenError::NotForMe));
+    assert_eq!(open(&bob, &sealed, &alice.pin()), Err(OpenError::NotForMe));
     // The whole log, as a new member is sent it, folds to the same group.
     assert_eq!(fold(g.log(), w.key_of()).unwrap(), g);
 
@@ -354,7 +354,7 @@ fn a_group_is_created_by_its_creator_alone_holds_messages_and_grows_later() {
 // ------------------------------------------------------------ the picture
 
 fn picture(g: &Group, by: &Who, bytes: &[u8], at_ms: u64) -> SignedOp {
-    g.make_op(&by.id, by.account, by.version, at_ms, What::Picture(PictureRef::of(bytes, "image/webp")))
+    make_op(&g, &by, at_ms, What::Picture(PictureRef::of(bytes, "image/webp")))
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn any_member_sets_the_picture_the_fold_gives_the_last_one_and_it_can_be_taken_a
     // The same log folds to the same picture anywhere.
     assert_eq!(fold(g.log(), w.key_of()).unwrap().picture(), g.picture());
     // Taken away.
-    let op = g.make_op(&bob.id, bob.account, 1, 13, What::Picture(PictureRef::none()));
+    let op = make_op(&g, &bob, 13, What::Picture(PictureRef::none()));
     g.apply(&op, w.key_of()).unwrap();
     assert_eq!((g.picture(), g.picture_op()), (None, None));
     assert_eq!(fold(g.log(), w.key_of()).unwrap().picture(), None);
@@ -404,7 +404,7 @@ fn a_non_member_cannot_set_the_picture_and_one_over_its_bounds_is_refused() {
     assert_eq!(g.apply(&picture(&g, &bob, b"still mine", 6), w.key_of()), Err(GroupError::NotMember));
     assert_eq!(g.picture(), None);
     // Over the bound, of no kind a picture may be, or half "none".
-    let refused = |what: PictureRef| g.clone().apply(&g.make_op(&alice.id, alice.account, 1, 7, What::Picture(what)), w.key_of());
+    let refused = |what: PictureRef| g.clone().apply(&make_op(&g, &alice, 7, What::Picture(what)), w.key_of());
     let good = PictureRef { hash: [7; 32], mime: "image/jpeg".into(), size: MAX_PICTURE_BYTES as u32 };
     assert!(refused(good.clone()).is_ok());
     assert_eq!(refused(PictureRef { size: MAX_PICTURE_BYTES as u32 + 1, ..good.clone() }), Err(GroupError::Invalid));
@@ -474,11 +474,11 @@ fn what_was_packed_before_pictures_existed_packs_the_same_and_a_picture_fits_the
 
     // A picture of the most bytes, with its operation, sealed to a full group, is within the mailbox.
     let bytes = vec![0xA5u8; MAX_PICTURE_BYTES];
-    let op = g.make_op(&alice.id, alice.account, 1, 9, What::Picture(PictureRef::of(&bytes, "image/webp")));
+    let op = make_op(&g, &alice, 9, What::Picture(PictureRef::of(&bytes, "image/webp")));
     let message = Message { id: [1; 16], conv: *g.id(), sent_ms: 9, body: Body::Picture(GroupPicture { op: op.clone(), bytes: bytes.clone() }) };
     let everyone: Vec<Who> = (1..=32).map(who).collect();
     let pins: Vec<_> = everyone.iter().map(|w| w.pin()).collect();
-    let sealed = seal(&alice.id, alice.account, 1, &pins, &message, &rnd(3)).unwrap();
+    let sealed = seal(&alice, &pins, &message, &rnd(3)).unwrap();
     let packed = wire::pack(&sealed).unwrap();
     assert!(packed.len() <= wire::MAX_MAILBOX, "{} bytes", packed.len());
     assert!(packed.len() > MAX_PICTURE_BYTES + 32 * 60);

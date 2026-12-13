@@ -80,7 +80,7 @@ export type ListMethods = {
     conversations: In<{ page: Page }, Connection<ConvLine>>;
 };
 
-/** What the module hears: its own events, and that the plugin's status changed (the chat key was opened or published). */
+/** What the module hears: its own events, and that the plugin's status changed (Chat was opened, or closed). */
 type Heard = RtcEvents & { status: Record<string, never> };
 
 type Calls = RtcMethods & CallMethods & ListMethods;

@@ -1348,7 +1348,7 @@ button.person:disabled,
     }
 }
 
-/* Who knocked, for an account with no chat key yet: one line each, above the first-run screen. */
+/* Who knocked, while Chat is not open on this device: one line each, above the screen that says why. */
 .knocks {
     margin: 0;
     padding: 0.75rem 1rem;

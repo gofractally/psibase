@@ -36,7 +36,8 @@ use crate::store::{self, code, CHUNK};
 use chat_core::keys::digest;
 use chat_core::state::entry_digest;
 use chat_core::wire::{self, Body, GroupOps, GroupPicture, Message, Space, What};
-use chat_core::{Id, Identity};
+use crate::keyring::Keyring;
+use chat_core::Id;
 use psibase_client_plugin::{self as pcp, Result};
 use std::collections::BTreeSet;
 
@@ -59,18 +60,18 @@ fn groups() -> Vec<(Id, Id)> {
 
 /// The messages of a conversation that are lines of their own (texts and
 /// missed calls), newest first: `(id, deleted)`.
-async fn lines(identity: &Identity, conv: &Id) -> Result<Vec<(Id, bool)>> {
+async fn lines(keyring: &Keyring, conv: &Id) -> Result<Vec<(Id, bool)>> {
     let count = with(|core| core.convs.get(conv).map_or(0, |row| row.count));
     let mut all = Vec::new();
     for n in (0..count.div_ceil(CHUNK)).rev() {
-        let chunk = engine::read_chunk(identity, conv, n).await?;
+        let chunk = engine::read_chunk(keyring, conv, n).await?;
         all.extend(chunk.messages.iter().rev().filter(|msg| msg.kind == code::TEXT || msg.kind == code::MISSED).map(|msg| (msg.id, msg.deleted)));
     }
     Ok(all)
 }
 
 /// The ids this device holds in a space, newest first.
-pub async fn ids(identity: &Identity, space: Space) -> Result<Vec<Id>> {
+pub async fn ids(keyring: &Keyring, space: Space) -> Result<Vec<Id>> {
     Ok(match space.kind {
         wire::SPACE_CONVS => with(|core| core.convs.keys().copied().collect()),
         wire::SPACE_GROUPS => groups().into_iter().map(|(_, id)| id).collect(),
@@ -80,7 +81,7 @@ pub async fn ids(identity: &Identity, space: Space) -> Result<Vec<Id>> {
             entries.sort_by(|a, b| b.lamport.cmp(&a.lamport).then(a.key.cmp(&b.key)));
             entries.into_iter().map(entry_digest).collect()
         }),
-        wire::SPACE_MESSAGES => lines(identity, &space.conv).await?.into_iter().filter(|(_, deleted)| !deleted).map(|(id, _)| id).collect(),
+        wire::SPACE_MESSAGES => lines(keyring, &space.conv).await?.into_iter().filter(|(_, deleted)| !deleted).map(|(id, _)| id).collect(),
         _ => Vec::new(),
     })
 }
@@ -103,7 +104,7 @@ pub fn spaces(theirs: &[Id]) -> Vec<Space> {
 
 /// Of the ids the other device holds in a space, those this one lacks, in
 /// the order to ask for them (messages: oldest first).
-pub async fn lacking(identity: &Identity, space: Space, theirs: &[Id]) -> Result<Vec<Id>> {
+pub async fn lacking(keyring: &Keyring, space: Space, theirs: &[Id]) -> Result<Vec<Id>> {
     Ok(match space.kind {
         wire::SPACE_GROUPS => {
             let mine: BTreeSet<Id> = groups().into_iter().map(|(_, id)| id).collect();
@@ -112,7 +113,7 @@ pub async fn lacking(identity: &Identity, space: Space, theirs: &[Id]) -> Result
         wire::SPACE_STATE => with(|core| theirs.iter().copied().filter(|digest| core.state.as_ref().is_some_and(|state| state.entry(digest).is_none())).collect()),
         wire::SPACE_MESSAGES => {
             // (What is here, deleted or not, is not asked for; nor what the state says was deleted.)
-            let mine: BTreeSet<Id> = lines(identity, &space.conv).await?.into_iter().map(|(id, _)| id).collect();
+            let mine: BTreeSet<Id> = lines(keyring, &space.conv).await?.into_iter().map(|(id, _)| id).collect();
             let mut lacking: Vec<Id> = theirs.iter().copied().filter(|id| !mine.contains(id) && !with(|core| core.flag(&engine::del_key(&space.conv, id)))).collect();
             lacking.reverse();
             lacking
@@ -122,22 +123,22 @@ pub async fn lacking(identity: &Identity, space: Space, theirs: &[Id]) -> Result
 }
 
 /// The sealed envelope of a message of a conversation, as it was kept.
-pub async fn envelope(identity: &Identity, conv: &Id, id: &Id) -> Result<Option<Vec<u8>>> {
-    let Some(msg) = engine::find(identity, conv, id).await?.filter(|msg| !msg.deleted) else { return Ok(None) };
-    Ok(store::get::<store::Env>(identity, &store::key_env(msg.from, id)).await?.filter(|bytes| !bytes.is_empty()))
+pub async fn envelope(keyring: &Keyring, conv: &Id, id: &Id) -> Result<Option<Vec<u8>>> {
+    let Some(msg) = engine::find(keyring, conv, id).await?.filter(|msg| !msg.deleted) else { return Ok(None) };
+    Ok(store::get::<store::Env>(keyring, &store::key_env(msg.from, id)).await?.filter(|bytes| !bytes.is_empty()))
 }
 
 /// The group with this reconciliation id, as mail of the account to
 /// itself: its whole signed log (128 operations to a message) and then its
 /// picture, if its bytes are here. The other device applies each operation
 /// as any receiver does.
-pub async fn group_mails(identity: &Identity, id: &Id) -> Result<Option<Vec<Vec<u8>>>> {
+pub async fn group_mails(keyring: &Keyring, id: &Id) -> Result<Option<Vec<Vec<u8>>>> {
     let Some((conv, _)) = groups().into_iter().find(|(_, held)| held == id) else { return Ok(None) };
     let Some((log, picture)) = with(|core| core.groups.get(&conv).map(|group| (group.log().to_vec(), group.picture_op().cloned()))) else { return Ok(None) };
     let mut bodies: Vec<Body> = log.chunks(wire::MAX_OPS).map(|ops| Body::Group(GroupOps { ops: ops.to_vec() })).collect();
     if let Some(op) = picture {
         if let What::Picture(named) = &op.op.what {
-            if let Some(row) = engine::picture_bytes(identity, &conv, &named.hash).await? {
+            if let Some(row) = engine::picture_bytes(keyring, &conv, &named.hash).await? {
                 bodies.push(Body::Picture(GroupPicture { op: op.clone(), bytes: row.bytes }));
             }
         }
@@ -145,7 +146,7 @@ pub async fn group_mails(identity: &Identity, id: &Id) -> Result<Option<Vec<Vec<
     let mut mails = Vec::new();
     for body in bodies {
         let message = Message { id: crate::rand::bytes::<16>()?, conv, sent_ms: pcp::now_ms(), body };
-        mails.push(engine::seal_packed(identity, &[], &message)?);
+        mails.push(engine::seal_packed(keyring, &[], &message).await?);
     }
     Ok(Some(mails))
 }

@@ -1,6 +1,8 @@
 //! What stays on the device, strangers, and keys that change.
 
 mod common;
+use chat_core::schema::{self, ChatWire};
+use chat_core::wire::{Body, Message, Text};
 use common::*;
 use psibase_client_plugin::store::Store;
 
@@ -17,7 +19,7 @@ fn two() -> (World, Peer, Peer, String) {
 }
 
 #[test]
-fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext_without_it() {
+fn everything_is_there_after_a_restart_and_the_rows_are_ciphertext_to_any_other_vault() {
     let (world, alice, bob, conv) = two();
     let sent = alice.send(&conv, "the plan is in the drawer");
     world.settle(&[&bob, &alice]);
@@ -45,17 +47,20 @@ fn everything_is_there_after_a_restart_with_the_seed_and_the_rows_are_ciphertext
     }
     assert!(rows > 10, "{rows} rows");
 
-    // The device with ANOTHER seed over the same rows: it finds nothing of them.
+    // A device whose vault was opened with ANOTHER passkey, over the same rows: Chat does not open on it.
     let other = Peer::start(&world.chain, "alice", kept.clone());
-    let status: Status = other.call("unlock", (vec![3u8; 32],));
-    assert!(status.mismatch);
-    assert!(other.convs().is_empty());
+    other.on(|host| host.vault = Vault::Open([3; 32]));
+    assert_eq!(other.open().keys, "other-passkey");
+    assert!(other.try_call::<_, Vec<ConvLine>>("conversations", (psibase_client_plugin::Page::first(5),)).is_err());
     assert!(other.try_call::<_, ConvInfo>("conversation", (conv.clone(),)).is_err());
     drop(other);
+    // And the key that vault would give opens none of the rows.
+    let theirs = Who::of(account("alice"), 1, [3; 32], chain_id()).store_key();
+    assert_ne!(theirs.bytes(), who("alice").store_key().bytes());
 
-    // With the seed: as it was.
+    // With the account's passkey: as it was.
     let alice = Peer::start(&world.chain, "alice", kept);
-    alice.unlock();
+    assert_eq!(alice.open().keys, "ready");
     assert_eq!(alice.lines(&conv), lines);
     assert_eq!(alice.conv(&conv).unwrap(), line);
     assert_eq!(alice.info(&conv).draft, "a draft about the drawer");
@@ -138,13 +143,18 @@ fn a_key_that_changes_is_said_in_the_conversation_until_acknowledged_and_a_lower
     alice.send(&conv, "hello");
     world.settle(&[&bob, &alice]);
     assert!(!alice.conv(&conv).unwrap().safety_changed);
-    let old = world.chain(|chain| chain.keys[&account("bob")].clone());
+    let old = world.chain(|chain| chain.roots[&account("bob")]);
 
-    // Bob publishes another seed's keys (a new device that could not get the old seed).
+    // Bob's account is recovered with ANOTHER PASSKEY on a new device: the platform publishes the roots of
+    // that passkey's vault, at the next version. (Chat publishes nothing.)
+    world.chain(|chain| chain.roots.insert(account("bob"), (2, [4; 32])));
     let bob2 = Peer::start(&world.chain, "bob", Store::default());
-    let _: Status = bob2.call("unlock", (vec![4u8; 32],));
-    let status: Status = bob2.call("publish_keys", ());
-    assert_eq!(status.key_version, 2);
+    bob2.on(|host| host.vault = Vault::Open([4; 32]));
+    let status = bob2.open();
+    assert_eq!((status.keys.as_str(), status.key_version), ("ready", 2));
+    // Alice's device looks at the roots of those it has pinned when it starts, and when mail under a version
+    // it has not seen arrives.
+    let alice = world.restart(alice);
     world.settle(&[&alice, &bob, &bob2]);
 
     let line = alice.conv(&conv).unwrap();
@@ -162,11 +172,16 @@ fn a_key_that_changes_is_said_in_the_conversation_until_acknowledged_and_a_lower
     bob2.send(&conv, "new phone");
     world.settle(&[&alice, &bob2]);
     assert_eq!(alice.texts(&conv), ["hello", "new phone"]);
-    assert!(bob.try_send(&conv, "old phone").is_err(), "the old device knows its keys are not the chain's");
+    // The old device: its vault is of the passkey before. Started again, Chat does not open on it.
+    let bob = Peer::start(&world.chain, "bob", bob.stop());
+    assert_eq!(bob.open().keys, "other-passkey");
+    assert!(bob.try_send(&conv, "old phone").is_err(), "the old device's keys are not the account's any more");
 
     // A node says the OLD row again (version 1): refused, the pin stays.
-    world.chain(|chain| chain.say_keys("bob", old.0, old.1.clone(), old.2.clone()));
+    world.chain(|chain| chain.roots.insert(account("bob"), old));
+    let alice = world.restart(alice);
     world.settle(&[&alice]);
+    world.chain(|chain| chain.roots.insert(account("bob"), (2, [4; 32])));
     assert_eq!(alice.lines(&conv).iter().filter(|line| line.kind == "safety").count(), 1);
     alice.send(&conv, "to the new key");
     world.settle(&[&alice, &bob2]);

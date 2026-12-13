@@ -41,6 +41,14 @@
 //              || u16le(len(context)) || context || digest[32] )
 //   so a signature under an app's key is never a signature of anything else.
 //
+//   A SECRET OF THE ACCOUNT'S OWN IN AN APP (`appSecret`; what an app keeps its own data on a device under):
+//     secret  = HKDF-SHA-256( salt = chainId, ikm = d_root[32] || c_root[32]   (the root things are sealed to),
+//                 info = "psibase/vault/app-secret/v1" || account u64le || app u64le || u16le(len(context)) || context )
+//   From the ROOT and not from the app's child key, and through a KDF: it is no key of the curve, neither scalar
+//   can be had from it, and no `decapsulate` or `signFor` makes it (other domains; their key material is a 32-byte
+//   shared point or a scalar, this one's is the root's 64 bytes). The same wherever the passkey is; another for
+//   every app and every context; it changes only when the root does (another passkey).
+//
 //   `context` (at most 256 bytes, in both) is THE CALLER'S LABEL: the app's message type and its schema's version.
 //   It is in the KEM's info, a box's additional data and the signed bytes, so what was sealed or signed as one kind
 //   of message does not open or verify as another.
@@ -69,6 +77,7 @@ export const ROOT_DOMAIN = "psibase/key-root/v1";
 export const KEM_DOMAIN = "psibase/vault/app-kem/v1";
 export const SEAL_DOMAIN = "psibase/app-seal/v1";
 export const SIGN_DOMAIN = "psibase/vault/app-sign/v1";
+export const SECRET_DOMAIN = "psibase/vault/app-secret/v1";
 /** The suite a row of the chain names: this file's, whole. */
 export const SUITE = 1;
 /** An extended public key as the chain holds it: the compressed point, then the chain code. */
@@ -340,6 +349,27 @@ export const decapsulate = (appSecret: Uint8Array, scope: AppScope, context: Uin
         return kemSecret(z, scope, eph, secp256k1.getPublicKey(appSecret, true), context);
     } finally {
         z.fill(0);
+    }
+};
+
+// ------------------------------------------------- an app's own secret
+
+const u16le = (v: number) => Uint8Array.of(v & 0xff, (v >> 8) & 0xff);
+
+/**
+ * A SECRET OF THE ACCOUNT'S OWN IN AN APP, for `context` (1 to 256 bytes): the formula is at the top of this file.
+ * IN THE VAULT, from the private extended key of the root things are sealed to. A KDF's output: what an app is
+ * given, and nothing a key can be had from.
+ */
+export const appSecret = (root: Xprv, scope: AppScope, context: Uint8Array): Uint8Array => {
+    scopeOf(scope);
+    if (contextOf(context).length === 0) throw new KeyRootError("invalid-input", "a context is at least one byte");
+    scalarOf(root.key, "the root's key");
+    const ikm = concatBytes(root.key, need(root.chainCode, 32, "chain code"));
+    try {
+        return hkdf(sha256, ikm, scope.chainId, concatBytes(utf8ToBytes(SECRET_DOMAIN), u64le(scope.account), u64le(scope.app), u16le(context.length), context), 32);
+    } finally {
+        ikm.fill(0);
     }
 };
 

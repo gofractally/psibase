@@ -107,6 +107,10 @@ pub mod method {
     /// `bytes`: a packed [`crate::roots::Use`]. Gives the 64-byte
     /// signature of each digest under the account's key in that app.
     pub const APP_SIGN: &str = "app-sign";
+    /// `bytes`: a packed [`crate::roots::Use`] of ONE item whose value is
+    /// empty. Gives the 32-byte secret of the account's own in that app
+    /// for the item's context ([`crate::roots::Roots::secret`]).
+    pub const APP_SECRET: &str = "app-secret";
     /// Forgets the account's unlocked key roots (its signing key stays).
     pub const ROOTS_FORGET: &str = "roots-forget";
 }
@@ -420,10 +424,11 @@ impl Vault {
                 self.roots.remove(&r.name);
                 Ok(Reply::default())
             }
-            method::APP_DECAP | method::APP_SIGN => {
+            method::APP_DECAP | method::APP_SIGN | method::APP_SECRET => {
                 let held = self.roots.get(&r.name).ok_or_else(|| format!("{}: sign in to {} through the browser (`clpsi login`), or unlock its key", roots::fault::LOCKED, r.name))?;
                 let asked: roots::Use = psio::from_pssz(&r.bytes).map_err(|e| format!("{}: {e}", roots::fault::BAD))?;
-                Ok(Reply { bytes: psio::to_pssz(&held.used(r.method == method::APP_SIGN, &asked)?), ..Reply::default() })
+                let answers = if r.method == method::APP_SECRET { held.secret(&asked)? } else { held.used(r.method == method::APP_SIGN, &asked)? };
+                Ok(Reply { bytes: psio::to_pssz(&answers), ..Reply::default() })
             }
             other => Err(format!("the vault has no `{other}`")),
         }

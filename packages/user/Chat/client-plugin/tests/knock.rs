@@ -77,7 +77,8 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     let knock = knocks_out(&alice).remove(0).bytes;
     alice.done("knock_sent", ("dave".to_string(),));
 
-    // DAVE HAS NEVER OPENED CHAT: no seed opened here, no key. He is told who, and there is nothing else to tell.
+    // DAVE HAS NEVER SIGNED IN SINCE ACCOUNTS HAVE KEY ROOTS: nothing is open here, and nothing could be sealed
+    // to him. He is told who, and there is nothing else to tell.
     let dave = Peer::start(&world.chain, "dave", psibase_client_plugin::store::Store::default());
     peer_in(&dave, "alice", &knock);
     assert_eq!(knocks(&dave), ["alice"]);
@@ -85,7 +86,7 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     // (Again: still one.)
     peer_in(&dave, "alice", &knock);
     assert_eq!((knocks(&dave), dave.heard("knock")), (vec!["alice".to_string()], 1));
-    // He has no key: he answers nothing.
+    // He has no roots: he answers nothing.
     assert_eq!(peer_sends(&dave), []);
 
     // WHAT IS NOT A KNOCK OF ITS SENDER'S IS DROPPED: said to be from carol; changed; for somebody else; not an
@@ -108,10 +109,10 @@ fn a_knock_tells_an_account_with_no_key_who_wants_to_write_and_a_welcome_release
     assert_eq!((knocks(&erin), knocks(&dave2)), (vec![], vec![]));
     drop(carol);
 
-    // DAVE OPENS CHAT (his key is on the chain now) and the knock comes again: he answers a welcome, to the
-    // instance that knocked.
-    assert!(dave.unlock().unlocked);
-    assert!(dave.publish().published);
+    // DAVE SIGNS IN (the platform publishes his roots) AND OPENS CHAT, and the knock comes again: he answers a
+    // welcome, to the instance that knocked.
+    world.sign_in("dave");
+    assert_eq!(dave.open().keys, "ready");
     peer_in(&dave, "alice", &knock);
     let sends = peer_sends(&dave);
     assert_eq!(sends.len(), 1);

@@ -26,6 +26,7 @@ import {
     appPath,
     appPrivate,
     appPublic,
+    appSecret,
     boxOpen,
     boxSeal,
     ckdPriv,
@@ -366,6 +367,59 @@ describe("signing under an app's key", () => {
 
 // ---------------------------------- the vectors shared with the Rust code
 
+describe("an app's own secret (`appSecret`)", () => {
+    const chain = new Uint8Array(32).fill(9);
+    const made = (p: number, account = "bob") => ({ enc: rootPrivate(new Uint8Array(32).fill(p), chain, account, "enc"), sig: rootPrivate(new Uint8Array(32).fill(p), chain, account, "sig") });
+    const scope = (app: string, account = "bob"): AppScope => ({ chainId: chain, account: accountNumber(account), app: appNumber(app) });
+    const label = utf8ToBytes("store/1");
+
+    it("is the same wherever the passkey is; another for every app, context, account, network, root and passkey", () => {
+        const { enc, sig } = made(1);
+        const secret = appSecret(enc, scope("chat"), label);
+        expect(secret.length).toBe(32);
+        expect(hex(appSecret(made(1).enc, scope("chat"), label))).toBe(hex(secret));
+        const others = [
+            appSecret(enc, scope("chat"), utf8ToBytes("store/2")),
+            appSecret(enc, scope("chat"), utf8ToBytes("own/1")),
+            appSecret(enc, scope("mail"), label),
+            appSecret(enc, scope("chat", "alice"), label),
+            appSecret(enc, { ...scope("chat"), chainId: new Uint8Array(32).fill(3) }, label),
+            appSecret(sig, scope("chat"), label),
+            appSecret(made(2).enc, scope("chat"), label),
+        ].map(hex);
+        expect(new Set([hex(secret), ...others]).size).toBe(8);
+    });
+    it("IS NO KEY AND IS NEVER WHAT OPENING A BOX ANSWERS, whatever one-time key and context are asked of that", () => {
+        const { enc, sig } = made(1);
+        const s = scope("chat");
+        const secret = hex(appSecret(enc, s, label));
+        const appEnc = appPrivate(enc, s.app);
+        const appSig = appPrivate(sig, s.app);
+        for (const key of [enc.key, enc.chainCode, sig.key, appEnc, appSig]) expect(secret).not.toBe(hex(key));
+        // A context made to look like the secret's whole info, and the secret's own; the app's own key, the root's,
+        // the generator and a random point as the box's one-time key.
+        const u64 = (v: bigint) => {
+            const b = new Uint8Array(8);
+            new DataView(b.buffer).setBigUint64(0, v, true);
+            return b;
+        };
+        const imitation = Uint8Array.from([...utf8ToBytes("psibase/vault/app-secret/v1"), ...u64(s.account), ...u64(s.app), 7, 0, ...label]);
+        const points = [appPublic(publicOf(enc), s.app), publicOf(enc).key, secp256k1.ProjectivePoint.BASE.toRawBytes(true), secp256k1.getPublicKey(randomBytes(32), true)];
+        for (const eph of points) for (const context of [label, imitation]) for (const key of [appEnc, appSig]) expect(hex(decapsulate(key, s, context, eph))).not.toBe(secret);
+    });
+    it("bounds: a context of 1 to 256 bytes; an account and an app that are ones; a root that is a key", () => {
+        const { enc } = made(1);
+        expect(() => appSecret(enc, scope("chat"), new Uint8Array(0))).toThrow(KeyRootError);
+        expect(() => appSecret(enc, scope("chat"), new Uint8Array(257))).toThrow(KeyRootError);
+        expect(appSecret(enc, scope("chat"), new Uint8Array(256)).length).toBe(32);
+        expect(appSecret(enc, scope("chat"), new Uint8Array(1)).length).toBe(32);
+        expect(() => appSecret(enc, { ...scope("chat"), app: 0n }, label)).toThrow(KeyRootError);
+        expect(() => appSecret({ key: new Uint8Array(32), chainCode: enc.chainCode }, scope("chat"), label)).toThrow(KeyRootError);
+        // (The context's length is written before it.)
+        expect(hex(appSecret(enc, scope("chat"), utf8ToBytes("ab")))).not.toBe(hex(appSecret(enc, scope("chat"), utf8ToBytes("a"))));
+    });
+});
+
 describe("vectors shared with rust/psibase_app_keys (vectors/cross.json)", () => {
     const made = async () => {
         const out = [];
@@ -404,6 +458,7 @@ describe("vectors shared with rust/psibase_app_keys (vectors/cross.json)", () =>
                     sealed: hex(sealed),
                     signed_digest: hex(signedDigest(s, context, digest)),
                     signature: hex(signature),
+                    app_secret: hex(appSecret(enc, s, context)),
                 });
             }
             out.push({

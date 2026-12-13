@@ -17,7 +17,7 @@
 //! [`encapsulate`], [`seal_to`], [`box_open`], [`verify_for`] and
 //! [`signed_digest`] are for everybody: an app's plugin seals to a peer and
 //! checks a peer's signature with them. [`root_private`], [`ckd_priv`],
-//! [`app_private`], [`decapsulate`] and [`sign_for`] handle PRIVATE keys:
+//! [`app_private`], [`decapsulate`], [`sign_for`] and [`app_secret`] handle PRIVATE keys:
 //! they are for a vault (the terminal's `psibase_vault`) and for tests. THE
 //! PUBLISHED ROOT PLUS ANY ONE APP'S PRIVATE KEY GIVES THE ROOT'S PRIVATE
 //! KEY, so no private key made here is ever handed to an app.
@@ -48,6 +48,8 @@ pub const ROOT_DOMAIN: &[u8] = b"psibase/key-root/v1";
 pub const KEM_DOMAIN: &[u8] = b"psibase/vault/app-kem/v1";
 pub const SEAL_DOMAIN: &[u8] = b"psibase/app-seal/v1";
 pub const SIGN_DOMAIN: &[u8] = b"psibase/vault/app-sign/v1";
+/// The domain of [`app_secret`]: no other derivation here starts with it.
+pub const SECRET_DOMAIN: &[u8] = b"psibase/vault/app-secret/v1";
 /// The suite a row of the chain names: everything in this crate.
 pub const SUITE: u8 = 1;
 /// An extended public key as the chain holds it: the compressed point, then the chain code.
@@ -345,6 +347,47 @@ pub fn decapsulate(app_secret: &[u8; 32], scope: &Scope, context: &[u8], eph: &[
     let secret = kem_secret(&z, scope, eph, &compressed(&(ProjectivePoint::GENERATOR * d)), context);
     z.fill(0);
     secret
+}
+
+/// A SECRET OF THE ACCOUNT'S OWN IN AN APP, for `context` (1 to
+/// [`MAX_CONTEXT`] bytes: what the app keeps under it, and that thing's
+/// version): 32 bytes that every vault opened with the account's passkey
+/// makes the same, and nobody else can make. IN A VAULT, from the ROOT's
+/// private extended key of the root things are sealed to:
+///
+/// ```text
+/// HKDF-SHA-256( salt = chain id,
+///               ikm  = d_root[32] || c_root[32],
+///               info = "psibase/vault/app-secret/v1" || account u64le || app u64le
+///                      || u16le(len(context)) || context )
+/// ```
+///
+/// It is a KDF's output and no key of the curve: neither the root's
+/// scalar nor an app's child scalar can be had from it, and it is of no
+/// use for opening a box ([`decapsulate`]) or signing ([`sign_for`]),
+/// whose derivations start with other domains and take other key
+/// material (a 32-byte shared point; this takes the 64 bytes of the
+/// root). It changes only when the root does: with the passkey.
+pub fn app_secret(root: &Xprv, scope: &Scope, context: &[u8]) -> Result<[u8; 32]> {
+    checked(scope, context)?;
+    if context.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    scalar(&root.key)?;
+    let mut ikm = [0u8; 64];
+    ikm[..32].copy_from_slice(&root.key);
+    ikm[32..].copy_from_slice(&root.chain_code);
+    let mut info = Vec::with_capacity(SECRET_DOMAIN.len() + 18 + context.len());
+    info.extend_from_slice(SECRET_DOMAIN);
+    info.extend_from_slice(&scope.account.to_le_bytes());
+    info.extend_from_slice(&scope.app.to_le_bytes());
+    info.extend_from_slice(&(context.len() as u16).to_le_bytes());
+    info.extend_from_slice(context);
+    let mut out = [0u8; 32];
+    let made = Hkdf::<Sha256>::new(Some(&scope.chain_id), &ikm).expand(&info, &mut out);
+    ikm.fill(0);
+    made.map_err(|_| Error::InvalidInput)?;
+    Ok(out)
 }
 
 fn box_key(secret: &[u8; 32]) -> ([u8; 32], [u8; 12]) {

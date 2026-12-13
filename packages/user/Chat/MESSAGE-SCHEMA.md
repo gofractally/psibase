@@ -76,11 +76,11 @@ Each type is declared one or the other, and the helper refuses the mismatch both
 a sealed type sent clear, a clear type claiming to be sealed. A reader of the schema can therefore see what
 an observer of the carrier sees.
 
-Chat's types (`core/src/schema.rs`, app `chat`, version 1):
+Chat's types (`core/src/schema.rs`, app `chat`, version 2: the envelopes sealed to and signed under the accounts' key roots; version 1 was the stand-in keys and is not read):
 
 | type | | what protects it |
 |---|---|---|
-| `mail` | sealed | sealed to the recipient's pinned chat key; holds a `message` |
+| `mail` | sealed | sealed to the recipient's pinned key in Chat (from its key roots); holds a `message` |
 | `intro` | sealed | sealed to the recipient's pinned key; holds an `introduction` |
 | `knock`, `welcome` | clear | signed with the sender's chain-registered key; no content (§9) |
 | `room-line` | clear | a public room's line: signed by its author, readable by anyone by design |

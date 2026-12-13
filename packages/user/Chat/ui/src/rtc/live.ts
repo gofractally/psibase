@@ -360,7 +360,7 @@ export const liveRtc = (deps: LiveDeps): Rtc => {
                     const conn = conns.get(cid);
                     if (conn) end(plugin, conn, false);
                 }),
-                // (The chat key was opened or published: those that are here can be said hello to now.)
+                // (Chat was opened: those that are here can be said hello to now.)
                 plugin.on("status", () => now() - asked >= PRESENCE_AGAIN_MS && void presence()),
                 onLeave(() => [...conns.values()].forEach((conn) => end(plugin, conn, false))),
             ];

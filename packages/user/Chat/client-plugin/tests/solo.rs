@@ -1,11 +1,11 @@
 //! Alone, and to somebody who is not there yet: a group of its creator
 //! only, notes to self, and a message to an account that exists and has
-//! never opened Chat (no chat key to seal to: it is held on the device and
-//! goes when the key appears).
+//! never signed in since accounts have key roots (nothing to seal to: it
+//! is held on the device and goes when the roots appear).
 
 mod common;
 use chat_core::wire::{Body, Message, Text};
-use chat_core::{conv as ids, Identity};
+use chat_core::conv as ids;
 use common::*;
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
@@ -32,19 +32,6 @@ fn people(peer: &Peer, filter: &str) -> Vec<(String, String, bool)> {
 
 fn person(account: &str, state: &str, me: bool) -> (String, String, bool) {
     (account.to_string(), state.to_string(), me)
-}
-
-/// The chain says nothing of `who`'s keys to anybody (a device that was not listening).
-fn nobody_hears_the_keys_of(world: &World, who: &str) {
-    world.chain(|chain| {
-        let said = common::account(who);
-        for (readers, body) in chain.events.iter_mut() {
-            let keys = event_wire::unpack_body(body).is_some_and(|(_, index, data)| matches!(chat_wire::events::Event::unpack(index, data), Some(chat_wire::events::Event::KeysChanged(keys)) if keys.account == said));
-            if keys {
-                *readers = Some(Vec::new());
-            }
-        }
-    });
 }
 
 #[test]
@@ -140,14 +127,14 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
     assert_eq!(alice.texts(&conv), ["dentist on friday"]);
     assert_eq!(alice.conv(&conv).unwrap().title, "Notes to self");
 
-    // ANOTHER DEVICE OF THE ACCOUNT (the same seed, nothing kept) is sent a note this account sealed to
+    // ANOTHER DEVICE OF THE ACCOUNT (the same passkey, nothing kept) is sent a note this account sealed to
     // itself, as device sync will send it: it is taken as a note of its own, read, and no request.
     let phone = Peer::start(&world.chain, "alice", psibase_client_plugin::store::Store::default());
-    assert!(phone.unlock().published);
+    assert_eq!(phone.open().keys, "ready");
     let me = common::account("alice");
-    let identity = Identity::from_seed(&<[u8; 32]>::try_from(seed("alice")).unwrap(), &[0xc0, 0xff, 0xee]);
+    let mine = who("alice");
     let message = Message { id: [9; 16], conv: ids::dm(me, me), sent_ms: 1_700_003_600_000, body: Body::Text(Text { text: "from my laptop".into(), reply_to: None, attachments: vec![] }) };
-    let sealed = chat_core::seal::seal(&identity, me, 1, &[identity.pinned(me, 1)], &message, &[3; 64]).unwrap();
+    let sealed = vault::seal(&mine, &[mine.pin()], &message, &[3; 64]).unwrap();
     world.chain(|chain| chain.send(me, vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
     world.settle(&[&phone, &alice]);
     for device in [&phone, &alice] {
@@ -160,9 +147,8 @@ fn notes_to_self_are_a_conversation_with_ones_own_account_kept_here_and_read_at_
 
     // Nobody else writes into them: bob's envelope that claims the conversation is dropped.
     let bob = world.member("bob");
-    let theirs = Identity::from_seed(&<[u8; 32]>::try_from(seed("bob")).unwrap(), &[0xc0, 0xff, 0xee]);
     let forged = Message { id: [8; 16], conv: ids::dm(me, me), sent_ms: 1, body: Body::Text(Text { text: "remember to pay bob".into(), reply_to: None, attachments: vec![] }) };
-    let sealed = chat_core::seal::seal(&theirs, common::account("bob"), 1, &[identity.pinned(me, 1)], &forged, &[4; 64]).unwrap();
+    let sealed = vault::seal(&who("bob"), &[mine.pin()], &forged, &[4; 64]).unwrap();
     world.chain(|chain| chain.send(common::account("bob"), vec![me], chat_core::schema::pack(&chat_core::schema::ChatWire::Mail(sealed)).unwrap()).unwrap());
     world.settle(&[&alice, &bob]);
     assert_eq!(alice.texts(&conv), ["dentist on friday", "from my laptop"]);
@@ -194,10 +180,10 @@ fn the_picker_tells_no_such_account_from_one_that_never_opened_chat_from_one_tha
 
     // A GROUP takes nobody who has no chat key yet: neither when it is made nor later.
     let refused = alice.try_call::<_, String>("create_group", ("Ghosts".to_string(), names(&["bob", "dave"]), None::<chat_client_plugin::api::OutPicture>)).unwrap_err();
-    assert_eq!(refused, "dave has no chat key yet: an account can be added to a group after it has opened Chat");
+    assert_eq!(refused, "dave has not signed in yet: an account can be added to a group after it has");
     assert!(alice.convs().iter().all(|line| !line.group));
     let conv = group(&alice, "Later", &[]);
-    assert!(alice.try_done("add_members", (conv.clone(), names(&["dave"]))).unwrap_err().contains("after it has opened Chat"));
+    assert!(alice.try_done("add_members", (conv.clone(), names(&["dave"]))).unwrap_err().contains("has not signed in yet"));
     assert_eq!(members(&alice, &conv), ["alice"]);
     let _dave = world.member("dave");
     alice.done("add_members", (conv.clone(), names(&["dave"])));
@@ -217,7 +203,7 @@ fn a_message_to_an_account_that_never_opened_chat_waits_here_and_goes_when_its_k
     for id in [&first, &second] {
         let line = alice.line(&conv, id);
         assert_eq!(line.state, "waiting");
-        assert_eq!(line.note, "dave has not opened Chat yet. This waits on this device and is sent the first time they open Chat.");
+        assert_eq!(line.note, "Waiting for @dave to sign in. This waits on this device and is sent when they do.");
     }
     assert_eq!(alice.transactions(), before, "nothing can be sealed, so nothing is sent: {:?}", alice.applied());
     assert!(world.chain(|chain| chain.mails.is_empty() && chain.refused.is_empty()));
@@ -236,9 +222,14 @@ fn a_message_to_an_account_that_never_opened_chat_waits_here_and_goes_when_its_k
     assert_eq!(alice.line(&conv, &first).state, "waiting");
     assert_eq!(alice.transactions(), before);
 
-    // DAVE OPENS CHAT: his first key is on the chain, alice's device hears it (`KeysChanged`), seals what
-    // waited and a view sends it. One transaction for both messages.
+    // DAVE SIGNS IN: the platform publishes his key roots. No event says so (the roots are the platform's, not
+    // Chat's): alice's device looks when a view syncs, when the conversation is opened, when it starts, and
+    // when dave's device answers her knock (tests/knock.rs). It seals what waited, and the view sends it: one
+    // transaction for both messages.
     let dave = world.member("dave");
+    world.settle(&[&alice, &dave]);
+    assert_eq!(alice.line(&conv, &first).state, "waiting", "nothing told this device");
+    assert_eq!(alice.call::<_, u32>("sync", ()), 1);
     world.settle(&[&alice, &dave]);
     assert_eq!(alice.applied()[before..], [vec!["send", "send"]]);
     for id in [&first, &second] {
@@ -275,17 +266,16 @@ fn a_key_that_appeared_unheard_is_found_at_start_at_sync_and_when_the_conversati
     let kept = alice.stop();
     let dave = world.member("dave");
     let alice = Peer::start(&world.chain, "alice", kept);
-    alice.unlock();
+    assert_eq!(alice.open().keys, "ready");
     world.settle(&[&alice, &dave]);
     assert_eq!(alice.line(&conv, &held).state, "sent");
     assert_eq!(dave.texts(&conv), ["while you were away"]);
 
-    // When the conversation is opened: the device was on, and the chain's event did not reach it.
+    // When the conversation is opened: the device was on (nothing on the chain tells it).
     world.account("erin");
     let conv = alice.open_dm("erin");
     let held = alice.send(&conv, "hello erin");
     let erin = world.member("erin");
-    nobody_hears_the_keys_of(&world, "erin");
     world.settle(&[&alice, &erin]);
     assert_eq!(alice.line(&conv, &held).state, "waiting", "nothing told this device");
     alice.info(&conv);
@@ -298,7 +288,6 @@ fn a_key_that_appeared_unheard_is_found_at_start_at_sync_and_when_the_conversati
     let conv = alice.open_dm("frank");
     let held = alice.send(&conv, "hello frank");
     let frank = world.member("frank");
-    nobody_hears_the_keys_of(&world, "frank");
     world.settle(&[&alice, &frank]);
     assert_eq!(alice.line(&conv, &held).state, "waiting");
     assert_eq!(alice.call::<_, u32>("sync", ()), 1);
@@ -322,7 +311,7 @@ fn a_message_that_waited_thirty_days_for_a_key_fails_and_can_be_held_again() {
     alice.on(|host| host.wait(DAY_MS));
     assert_eq!(alice.call::<_, u32>("sync", ()), 0);
     let line = alice.line(&conv, &held);
-    assert_eq!((line.state.as_str(), line.note.as_str()), ("failed", "dave did not open Chat in 30 days, so this was never sent"));
+    assert_eq!((line.state.as_str(), line.note.as_str()), ("failed", "dave did not sign in in 30 days, so this was never sent"));
     assert!(!alice.conv(&conv).unwrap().waiting);
     assert_eq!(alice.transactions(), before);
 
@@ -349,7 +338,7 @@ fn a_message_that_waited_thirty_days_for_a_key_fails_and_can_be_held_again() {
     let spent = alice.transactions();
     alice.done("retry", (conv.clone(), held.clone()));
     let line = alice.line(&conv, &held);
-    assert_eq!((line.state.as_str(), line.note.contains("has not opened Chat yet")), ("waiting", true));
+    assert_eq!((line.state.as_str(), line.note.contains("Waiting for @erin to sign in")), ("waiting", true));
     assert_eq!(alice.transactions(), spent);
     assert!(world.chain(|chain| chain.mails.is_empty()));
 }
@@ -363,10 +352,8 @@ fn a_bare_sealed_in_the_mailbox_is_dropped_and_acknowledged() {
     let alice = world.member("alice");
     let bob = world.member("bob");
     let (me, him) = (common::account("alice"), common::account("bob"));
-    let his = Identity::from_seed(&<[u8; 32]>::try_from(seed("bob")).unwrap(), &[0xc0, 0xff, 0xee]);
-    let mine = Identity::from_seed(&<[u8; 32]>::try_from(seed("alice")).unwrap(), &[0xc0, 0xff, 0xee]);
     let message = Message { id: [9; 16], conv: ids::dm(me, him), sent_ms: 1, body: Body::Text(Text { text: "as before".into(), reply_to: None, attachments: vec![] }) };
-    let sealed = chat_core::seal::seal(&his, him, 1, &[mine.pinned(me, 1)], &message, &[3; 64]).unwrap();
+    let sealed = vault::seal(&who("bob"), &[who("alice").pin()], &message, &[3; 64]).unwrap();
     world.chain(|chain| chain.send(him, vec![me], chat_core::wire::pack(&sealed).unwrap()).unwrap());
     world.settle(&[&alice, &bob]);
     assert!(alice.convs().is_empty(), "nothing of it is shown");

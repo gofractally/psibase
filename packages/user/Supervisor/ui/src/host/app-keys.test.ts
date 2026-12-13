@@ -44,7 +44,7 @@ const made = (user: string, vault: (request: AppKeyRequest) => AppKeySaid, withD
 };
 
 const opens = (request: AppKeyRequest): AppKeySaid =>
-    request.op === "ks/app-decap" ? { ok: true, value: { secrets: request.items.map(() => SECRET) } } : { ok: true, value: { signatures: request.items.map(() => SIGNATURE) } };
+    request.op === "ks/app-secret" ? { ok: true, value: { secret: SECRET } } : request.op === "ks/app-decap" ? { ok: true, value: { secrets: request.items.map(() => SECRET) } } : { ok: true, value: { signatures: request.items.map(() => SIGNATURE) } };
 
 describe("the host calls `app_decap` and `app_sign`", () => {
     it("ask the vault for the app WHOSE PLUGIN ASKS, by the broker's word: an argument that names an app or an account is not read", async () => {
@@ -57,6 +57,31 @@ describe("the host calls `app_decap` and `app_sign`", () => {
         const signed = await h.ask("chat", "app_sign", { expected: "", items: [{ digest: DIGEST, context: CONTEXT }] });
         expect(signed).toEqual({ method: "ok", value: [SIGNATURE] });
         expect(h.asked[1]).toEqual({ op: "ks/app-sign", app: "chat", items: [{ digest: DIGEST, context: CONTEXT }] });
+    });
+
+    it("`app_secret`: the account's own secret in the app WHOSE PLUGIN ASKS, for one context; one hex string back, and nothing else of the vault's answer", async () => {
+        const h = made("bob", opens);
+        expect(await h.ask("notes", "app_secret", { expected: KEY, context: CONTEXT, app: "chat", account: "alice" })).toEqual({ method: "ok", value: SECRET });
+        expect(h.asked).toEqual([{ op: "ks/app-secret", app: "notes", expected: KEY, context: CONTEXT }]);
+        expect(await h.ask("chat", "app_secret", { expected: "", context: Array.from(Buffer.from(CONTEXT, "hex")) })).toEqual({ method: "ok", value: SECRET });
+        expect(h.asked[1]).toEqual({ op: "ks/app-secret", app: "chat", context: CONTEXT });
+        for (const [args, why] of [
+            [{ expected: "", context: "" }, /^host: app_secret: a context is 1 to 256 bytes/],
+            [{ expected: "" }, /a context is 1 to 256 bytes/],
+            [{ expected: "", context: "00".repeat(257) }, /a context is 1 to 256 bytes/],
+            [{ expected: "0203", context: CONTEXT }, /the expected key is 33 bytes, or empty/],
+        ] as const)
+            expect((await h.ask("notes", "app_secret", args))?.value).toMatch(why);
+        expect(h.asked.length).toBe(2);
+        expect(await h.ask("notes", "app_secret", { expected: "", context: CONTEXT }, true)).toBeUndefined();
+        expect((await made("", opens).ask("notes", "app_secret", { expected: "", context: CONTEXT }))?.value).toBe("not-signed-in: sign in first");
+        const request = appKeyRequest("app_secret", "notes", { expected: "", context: CONTEXT }) as AppKeyRequest;
+        expect(appKeyAnswer(request, { ok: true, value: { secret: SECRET, root: "x", secrets: [SECRET] } })).toBe(SECRET);
+        for (const value of [{ secrets: [SECRET] }, { secret: SECRET.slice(2) }, { secret: 7 }, { secret: SIGNATURE }, undefined])
+            expect(() => appKeyAnswer(request, { ok: true, value }), JSON.stringify(value)).toThrow(/^host: the vault's answer was not understood$/);
+        expect(() => appKeyAnswer(request, { ok: false, code: "locked" })).toThrow(/^vault-locked: /);
+        expect(() => appKeyAnswer(request, { ok: false, code: "not-here", detail: { partition: true } })).toThrow(/^vault-apart: /);
+        expect(() => appKeyAnswer(request, { ok: false, code: "expected-public-key-mismatch" })).toThrow(/^other-passkey: /);
     });
 
     it("take bytes as a plugin's arguments carry them, hex (of either case: a plugin's JSON writes capitals) or numbers", async () => {

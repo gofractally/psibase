@@ -15,8 +15,15 @@ pub type Id = [u8; 16];
 
 // ------------------------------------------------------------------ bounds
 
-/// The only suite: P-256, HKDF-SHA-256, AES-256-GCM, ECDSA.
-pub const SUITE_P256: u8 = 1;
+/// The only suite: the account's keys in Chat from its published key roots
+/// (secp256k1; `psibase_app_keys`: a KEM box a slot, ECDSA signatures bound
+/// to their context), AES-256-GCM for the content. (1 was the stand-in
+/// before the key roots, Chat's own stand-in keys on another curve: an envelope of that suite
+/// is dropped.)
+pub const SUITE_ROOTS: u8 = 2;
+/// The bytes of a slot's box: the one-time key (33), the content key (32)
+/// and its tag (16).
+pub const SLOT_BOX: usize = 81;
 
 /// The most bytes of a packed `Sealed` (the direct-channel limit).
 pub const MAX_SEALED: usize = 256 * 1024;
@@ -52,7 +59,7 @@ pub const MAX_OPS: usize = 128;
 pub const MAX_GROUP_NAME: usize = 64;
 /// The most bytes of a group's picture. It rides in the message that
 /// brings its operation, which must fit the mailbox with a slot for each
-/// of 32 members (about 2.2 KiB of the 16).
+/// of 32 members (about 3.1 KiB of the 16).
 pub const MAX_PICTURE_BYTES: usize = 8 * 1024;
 /// What a group's picture may be.
 pub const PICTURE_MIMES: [&str; 3] = ["image/webp", "image/jpeg", "image/png"];
@@ -82,15 +89,16 @@ pub const MAX_RECON_IDS: usize = 4096;
 
 // ------------------------------------------------------------- the envelope
 
-/// The content key, wrapped for one account: AES-256-GCM under
-/// HKDF(ECDH(eph, the account's enc key)).
+/// The content key, sealed to one account's key in Chat
+/// (`psibase_app_keys::seal_to`): a one-time public key, then the box. The
+/// account's vault gives the box's secret for the one-time key.
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
 pub struct Slot {
     pub to: Account,
-    /// The version of the key row of `to` it was wrapped for.
+    /// The version of the roots of `to` whose key it was sealed to.
     pub version: u32,
-    pub wrapped: [u8; 48],
+    pub wrapped: [u8; 81],
 }
 
 /// A signed, sealed message: what every carrier carries.
@@ -98,8 +106,8 @@ pub struct Slot {
 pub struct Sealed {
     pub suite: u8,
     pub from: Account,
+    /// The version of the roots of `from` whose key signed.
     pub from_version: u32,
-    pub eph: [u8; 33],
     #[psio(max = 40)]
     pub slots: Vec<Slot>,
     pub nonce: [u8; 12],
@@ -115,7 +123,6 @@ pub struct SealedHeader {
     pub suite: u8,
     pub from: Account,
     pub from_version: u32,
-    pub eph: [u8; 33],
     #[psio(max = 40)]
     pub slots: Vec<Slot>,
 }
@@ -565,8 +572,8 @@ pub struct Fetched {
 // ------------------------------------------- clear, signed, with no content
 
 /// "I want to write to you": the ONLY thing sent to an account that cannot
-/// be sealed to (it has published no key). Clear, signed by the sender's
-/// chat signing key, and with NO CONTENT: the receiver learns who, and
+/// be sealed to (it has published no key). Clear, signed with the sender's
+/// key in Chat, and with NO CONTENT: the receiver learns who, and
 /// nothing else. What the sender wrote waits on the sender's device.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 #[psio(definition_will_not_change)]
@@ -676,7 +683,7 @@ macro_rules! wire {
 
 wire! {
     Sealed => MAX_SEALED,
-    SealedHeader => MAX_SLOTS * 64 + 128,
+    SealedHeader => MAX_SLOTS * 96 + 128,
     Message => MAX_SEALED,
     KnockSigned => 64,
     Knock => 128,
