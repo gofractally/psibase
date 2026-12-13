@@ -80,11 +80,17 @@ void psibase::internal::argumentsReset(ArgumentsMark mark)
       top->used = mark.used;
 }
 
-void psibase::internal::argumentsRelease(const char* args, std::uint32_t argsLen)
+psibase::internal::ArgumentsMark psibase::internal::argumentsEntered(const char*   args,
+                                                                     std::uint32_t argsLen)
 {
-   // No arguments: the node asked for nothing
-   if (argsLen)
-      argumentsReset(reinterpret_cast<const ArgumentsMark*>(args)[-1]);
+   // The node asked for these arguments last of all: if the region gave
+   // them they are its last piece, and the mark is before them. If not
+   // (no arguments, for which the node asked nothing; arguments the heap
+   // gave, which end at no piece of a chunk), nothing of this entry is in
+   // the region yet.
+   if (argsLen && top && args + ((argsLen + 7) & ~std::uint32_t{7}) == top->data() + top->used)
+      return reinterpret_cast<const ArgumentsMark*>(args)[-1];
+   return argumentsMark();
 }
 
 // The node calls this, and nothing else may: no host call can be made while

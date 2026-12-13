@@ -147,16 +147,16 @@ namespace psibase
 // The exports of a service (doc/consensus/host-api.md, sections 3 and 9).
 // `called`: the node has placed the arguments through `psibase_alloc`
 // (service/src/arguments.cpp; `args` is 0 when there are none) and they are
-// given back when the entry returns. `start` runs once, before the first
-// entry of the instance.
+// given back when the entry returns (`EntryArguments`). `start` runs once,
+// before the first entry of the instance.
 #define PSIBASE_DISPATCH(SERVICE)                                                            \
    extern "C" void called(std::uint64_t sender, std::uint64_t service, std::uint64_t method, \
                           const char* args, std::uint32_t argsLen)                           \
    {                                                                                         \
-      psibase::dispatch<SERVICE>(                                                            \
-          psibase::AccountNumber{sender}, psibase::AccountNumber{service},                   \
-          psibase::MethodNumber{method}, std::span<const char>{args, argsLen});              \
-      psibase::internal::argumentsRelease(args, argsLen);                                    \
+      psibase::EntryArguments given{args, argsLen};                                          \
+      psibase::dispatch<SERVICE>(psibase::AccountNumber{sender},                             \
+                                 psibase::AccountNumber{service},                            \
+                                 psibase::MethodNumber{method}, given.bytes());              \
    }                                                                                         \
    extern "C" void __wasm_call_ctors();                                                      \
    extern "C" void start(std::uint64_t thisService)                                          \

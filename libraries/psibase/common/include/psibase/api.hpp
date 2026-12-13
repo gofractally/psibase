@@ -601,6 +601,14 @@ namespace psibase
          answerCapacity = capacity;
       }
 
+      /// Whether `p` points into the buffer the next answer is written to
+      inline bool inAnswerRoom(const char* p)
+      {
+         return reinterpret_cast<std::uintptr_t>(p) -
+                    reinterpret_cast<std::uintptr_t>(answerBuffer) <
+                answerCapacity;
+      }
+
       /// The action an entry of this instance is running: what the node
       /// entered `called` with. One for each entry that has not returned
       /// (a service may be called while it is calling), innermost first.
@@ -965,7 +973,8 @@ namespace psibase
    /// Get a value into a container the caller keeps (a `std::vector<char>`)
    ///
    /// Returns false, and leaves `value` as it was, if there is no row.
-   /// `key` must not be the bytes of `value`.
+   /// `key` must not be the bytes of `value`; it may be a key the last
+   /// search found, still in the SDK's answer buffer.
    ///
    /// One read for a value that fits the SDK's answer buffer (see
    /// `internal::answerBuffer`); the rest of a longer one is read straight
@@ -974,6 +983,12 @@ namespace psibase
    bool kvGetInto(KvHandle db, std::span<const char> key, C& value)
    {
       auto room = internal::answerRoom();
+      // A key that is in the answer buffer would be written over by the
+      // value before the second read: the first then takes one byte,
+      // elsewhere, and the size.
+      char one;
+      if (internal::inAnswerRoom(key.data())) [[unlikely]]
+         room = {&one, 1};
       auto size = raw::kvGet(db, key.data(), key.size(), room.data(), room.size(), 0);
       if (size < 0)
          return false;
@@ -1097,6 +1112,11 @@ namespace psibase
    /// kept out of it first. If not even the first row fits the buffer, the
    /// buffer grows to what the node says it needs and the scan is made
    /// again: a result with `more()` set always has a row.
+   ///
+   /// The bounds may be keys of the last result, still in the buffer (how
+   /// a walk goes on): the node reads them before it writes, a result
+   /// with no row is its `fixedSize` bytes, which end before the first key
+   /// of any result, and a buffer left behind is not written again.
    inline ScanResultView kvScanRaw(KvHandle              db,
                                    std::span<const char> lower,
                                    std::span<const char> upper,

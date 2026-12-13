@@ -21,6 +21,12 @@ namespace psibase::tester::raw
 // leaves its row with the tester, which `getKey` and `getResult` copy out).
 // Only the caller's own buffer is a destination: nothing here calls an
 // export of the module (doc/consensus/host-api.md, section 1).
+//
+// Two answers are the tester's and not a node's. The tester keeps one
+// result for everything, so after a database read here `getResult` is that
+// read's, where a node goes on answering the rest of the last result that
+// was not a database's. And a test reads every database, so `kvPut` always
+// knows what was there: it never answers -2.
 
 namespace
 {

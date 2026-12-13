@@ -15,17 +15,19 @@ namespace psibase::internal
    // 1,000 times in a transaction would keep 1,000 of them.
    //
    // So `psibase_alloc` takes them from a region of its own
-   // (service/src/arguments.cpp), last in first out: the entry gives its
-   // arguments back when it returns (`argumentsRelease`), and an entry that
-   // never returns, because it or something it called aborted, has them
-   // taken back by the caller that is told (`argumentsReset`, from
-   // `callInto`). A service can be entered while an outer entry still reads
-   // its own arguments; those stay where they are, below.
+   // (service/src/arguments.cpp), last in first out: an entry notes where
+   // the region stood before its arguments (`argumentsEntered`) and puts
+   // it back there when it returns (`argumentsReset`); an entry that never
+   // returns, because it or something it called aborted, has them taken
+   // back by the caller that is told (`argumentsReset`, from `callInto`).
+   // A service can be entered while an outer entry still reads its own
+   // arguments; those stay where they are, below.
    //
    // What the node asks `psibase_alloc` for on behalf of a host call in the
    // alloc form (`destSize <= 0`) comes from the same region and is given
-   // back with the arguments of the entry that made the call, unless that
-   // call is made inside an `AnswersToHeap`.
+   // back when the entry that made the call returns, whether or not that
+   // entry had arguments, unless the call is made inside an
+   // `AnswersToHeap`.
 
    /// Where the region stands
    struct ArgumentsMark
@@ -36,8 +38,11 @@ namespace psibase::internal
    ArgumentsMark argumentsMark();
    /// Gives back everything taken since `mark`
    void argumentsReset(ArgumentsMark mark);
-   /// Gives back the arguments an entry was given, and all taken since
-   void argumentsRelease(const char* args, std::uint32_t argsLen);
+   /// For an entry, before it does anything else: where the region stood
+   /// before the node placed the entry's arguments. For an entry with no
+   /// arguments, or with arguments that are not the region's (the heap's:
+   /// see `AnswersToHeap`), that is where it stands now.
+   ArgumentsMark argumentsEntered(const char* args, std::uint32_t argsLen);
 
    /// Not zero: `psibase_alloc` answers from the heap
    extern std::uint32_t answersToHeap;
@@ -49,8 +54,11 @@ namespace psibase
    /// in the alloc form are the heap's (`malloc`): the caller's own, to
    /// keep or to `free`.
    ///
-   /// Not to be held across [call]: the arguments of a service that is
-   /// entered meanwhile would go to the heap as well.
+   /// The arguments of an entry are not such an answer: [callInto], under
+   /// every call the SDK makes, puts this aside while the callee runs, so
+   /// that an entry of this service made meanwhile has its arguments from
+   /// the region as always. [raw::call] used directly does not: arguments
+   /// placed under it stay on the heap.
    struct AnswersToHeap
    {
       AnswersToHeap() { ++internal::answersToHeap; }
@@ -67,11 +75,15 @@ namespace psibase
    /// `psibase_alloc` into the service (PSIBASE_DISPATCH does both).
    struct EntryArguments
    {
-      EntryArguments(const char* args, std::uint32_t argsLen) : args{args}, argsLen{argsLen} {}
+      EntryArguments(const char* args, std::uint32_t argsLen)
+          : args{args}, argsLen{argsLen}, mark{internal::argumentsEntered(args, argsLen)}
+      {
+      }
       EntryArguments(const EntryArguments&) = delete;
-      ~EntryArguments() { internal::argumentsRelease(args, argsLen); }
+      ~EntryArguments() { internal::argumentsReset(mark); }
       std::span<const char> bytes() const { return {args, argsLen}; }
-      const char*   args;
-      std::uint32_t argsLen;
+      const char*             args;
+      std::uint32_t           argsLen;
+      internal::ArgumentsMark mark;
    };
 }  // namespace psibase

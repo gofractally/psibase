@@ -48,8 +48,15 @@ namespace psibase
       auto stack     = psibase_stack_get();
       auto arguments = internal::argumentsMark();
       auto running   = internal::running;
-      auto answer    = raw::call(sender.value, service.value, method.value, args.data(),
-                                 args.size(), flags, dest.data(), dest.size());
+      // The node places nothing for this call itself (`dest` is not
+      // empty), only the arguments of an entry of this service made while
+      // the callee runs: those are the region's, whatever the caller has
+      // asked for its own answers (`AnswersToHeap`).
+      auto toHeap             = internal::answersToHeap;
+      internal::answersToHeap = 0;
+      auto answer = raw::call(sender.value, service.value, method.value, args.data(), args.size(),
+                              flags, dest.data(), dest.size());
+      internal::answersToHeap = toHeap;
       if (answer < 0) [[unlikely]]
       {
          psibase_stack_set(stack);
