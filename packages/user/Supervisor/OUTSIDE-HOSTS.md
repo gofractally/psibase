@@ -67,7 +67,9 @@ pub struct OutsideResponse {
    its own to ask on (`ask` is answered "this client cannot ask that question yet") and
    never asks through an app's page. The supervisor-drawn question and the list's
    screen are one piece of shared UI, not built.
-4. No plugin and no page of an app can write the list: there is no host call for it.
+4. No plugin and no page of an app can write the list: there is no host call for it,
+   and the one message that reaches it is taken from the dock's top page only (below,
+   "The dock's three actions").
 
 ## Where the policy is, and why the request has a page of its own
 
@@ -153,15 +155,75 @@ The screen shows `allowanceText(app, via, host)`: "bridge may contact H" /
 can send that host anything it knows about you here. The outside host learns which
 network you came from (the Origin header)."
 
-Until the screen exists the list is filled from the supervisor's own context only:
+The list has two writers in a browser, and one in a terminal:
 
-- **Browser:** `outsideHosts.list(user)` and `outsideHosts.set(user, app, via, host,
-  allowed)` in the `/host.html` frame (the console with that frame chosen; a test's
-  script evaluated in it). A page of an app is another origin and cannot reach the
-  object; a plugin is a wasm module with no objects; no message the frame answers and
-  no host call leads to it.
+- **Browser, the dock:** the three actions below, from the dock's top page.
+- **Browser, a developer or a test:** `outsideHosts.list(user)` and
+  `outsideHosts.set(user, app, via, host, allowed)` in the `/host.html` frame (the
+  console with that frame chosen; a test's script evaluated in it). A page of an app is
+  another origin and cannot reach the object; a plugin is a wasm module with no
+  objects; no host call leads to it.
 - **clpsi:** `clpsi outside` (the list), `clpsi outside allow <app> <host> [--via
   <app>]`, `clpsi outside remove …`.
+
+## The dock's three actions
+
+`ui/src/host/outside-dock.ts`, answered by the `/host.html` frame the dock holds
+(`host/frame.ts`). The dock's top page (`home.<network>`) reads and changes the list
+for ONE app a channel: messages on the channel `dock/<app>`, in the envelope of the
+dock's `call`.
+
+| action | the dock sends (beside `type: "CLIENT_PLUGIN_REQUEST"`, `channel`, `action`) | answered |
+|---|---|---|
+| `outside-list` | `{ id }` | `{ id, ok: true, lines: [{ app, via, host, at }] }`: the channel's app's lines of who is signed in, by via, then host; `at` in ms |
+| `outside-add` | `{ id, app, via, host, asked: { app, via, host, shown_ms } }` | `{ id, ok: true }`; said again for a line that is there: the same, nothing changes (`at` stays) |
+| `outside-remove` | `{ id, app, via, host }` | `{ id, ok: true }`; for a line that is not there: the same |
+
+`id` is a number. The answer is `{ type: "CLIENT_PLUGIN_MESSAGE", channel, payload:
+{ kind: "reply", id, ok, … } }`, and the same members are also beside `payload`, with
+`action: "reply"`. A refusal is `{ id, ok: false, why }` and nothing changed.
+
+**Who may call it:** the dock's top page, and nobody else. Not an app's page, at its
+own address or in the dock; not a plugin (there is no host call); not a frame of the
+dock's origin under another page.
+
+**What the supervisor checks itself**, in this order:
+
+| `why` | the check |
+|---|---|
+| `not-the-dock` | `event.origin` is `home.<network>` in this frame's own scheme and port, AND `event.source` is this frame's parent, AND that parent is the top window; and the channel is named `dock/<app>`. An app's page has another origin whatever it names its channel; an app's page in the dock talks to its own frame, whose parent is not the top; the same actions on any other channel are refused |
+| `not-signed-in` | who the dock is entered as, read by the frame from its own records at each message (the message does not say). Nobody: refused |
+| `not-this-app` | the line's `app` is not the channel's app; or, for an ADD, the dock carries no page of that app to this frame (no open channel that is the view of that app other than `dock/<app>` itself). The dock's own app needs none: its page is the top page. A list and a remove need no page: settings read and shrink the list of an app that is not open, and neither allows anything |
+| `not-a-line` | `app` or `via` is not an account name as the store takes one; `host` is not a domain name of two labels or more in lower case, or has a port (no scheme, no path, no number); in an add, `asked` is not the same triple with a number `shown_ms` |
+| `too-soon` | `shown_ms` under 1200 |
+| `full` | the (app, via) has 16 hosts and this would be another |
+| `unavailable` | (not one of the dock's six) the browser refused the storage the list is in |
+
+**What it takes on the dock's word: the press.** A line is added because the person
+pressed "Allow" on a question the dock drew in its own page (`asked` is that question
+and how long it was up). The supervisor cannot see the press: a browser gives a press
+to the page it was made in, to the pages above it and to same-origin frames below,
+not down to a frame of another origin, which is what the supervisor's frame is under
+the dock's page. Also the dock's word: that the channel it carries for an app is a
+page the person is looking at.
+
+**Why that adds no new trust.** The dock's page is the network's own client at an
+account no app can take, not an app author's code. It already starts every app the
+person sees, speaks for each of them to the supervisor's frame, and draws every
+consent sheet: a dock that lied about a press could already show the person anything
+and have any app's own actions signed. If the supervisor is to hold the press itself,
+"Allow" has to be drawn in a frame of the supervisor's own origin, which then sends
+the add; the actions stay as they are.
+
+**What did not change:** what a plugin may fetch and how the list is enforced (the
+rule above; `/outside.html` still reads the list itself). The dock uses no port; the
+list's other writers still may. No exception for development: no `http` host, no map
+of ports. (Safari, where the list is per top-level site: not looked at for this.)
+
+Tests: `ui/src/host/outside-dock.test.ts` (the checks, on the store's in-memory form,
+and that `outsideIfAllowed` goes by a line so added). NOT tested: the wiring in
+`host/frame.ts` and `host-entry.ts` in a browser (real windows, IndexedDB, the dock's
+side).
 
 ## Open
 
@@ -170,4 +232,5 @@ Until the screen exists the list is filled from the supervisor's own context onl
 - The list across several devices, and on Safari across sites (`hostdb`).
 - Per app only (the owner's words) or the triple (built): dropping the middle member
   means any plugin a page reaches spends that page's allowance.
-- The browser's question (a round like `switch.html`) and the list's screen.
+- The browser's question where there is no dock (a page at its own address): still
+  `not-allowed`. In the dock the question and the list's screen are the dock's.
