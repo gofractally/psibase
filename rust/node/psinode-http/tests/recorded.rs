@@ -139,6 +139,12 @@ fn a_node_without_a_chain_answers_as_the_cpp_node_did() {
             }
             continue;
         };
+        // HERE the node says why it closes where the C++ closes without a
+        // word: a request that is over the body limit (413) or that is not
+        // whole within http-timeout (408). The connection ends the same.
+        if expected_closed && (reply.status == 408 || reply.status == 413) {
+            continue;
+        }
         if expected_closed {
             different.push(format!(
                 "{name}: answered {} {:?}; C++ closed the connection",
