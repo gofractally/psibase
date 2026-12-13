@@ -1040,10 +1040,9 @@ namespace
    }
 
    // What a trial of a transaction that is in the chain is refused with
-   // (Transact's words as the node reports them): a duplicate reads the
-   // same whether a trial found it or a lookup did.
-   constexpr std::string_view duplicateWords =
-       "service 'transact' aborted with message: duplicate transaction";
+   // (Transact's own words: the node names no service before them): a
+   // duplicate reads the same whether a trial found it or a lookup did.
+   constexpr std::string_view duplicateWords = "duplicate transaction";
 
    // IN THE CHAIN, AND NO RECORD OF IT HERE (gofractally/psibase#2511).
    // The record of an application (TxSuccessTable) is made only when

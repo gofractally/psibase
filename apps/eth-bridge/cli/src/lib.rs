@@ -938,7 +938,7 @@ mod tests {
 
     #[test]
     fn a_long_message_is_shown_whole_on_several_lines() {
-        let said = "step 2 of 2: service 'ethbridge' aborted with message: ETH batch is not outstanding; the 1 before it were published";
+        let said = "step 2 of 2: ETH batch is not outstanding; the 1 before it were published";
         let lines = wrapped(said, 40);
         assert!(lines.len() > 1 && lines.iter().all(|l| l.chars().count() <= 40), "{lines:?}");
         assert_eq!(lines.join(" "), said);
