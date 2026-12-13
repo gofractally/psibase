@@ -348,16 +348,20 @@ describe("the account's settings", () => {
         expect(cleanSettings({ appearance: "sepia", favourites: "forum" })).toEqual({});
         expect(cleanSettings({ appearance: "light", favourites: ["forum", "Not An App", "forum", 7, "tokens"] })).toEqual({ appearance: "light", favourites: ["forum", "tokens"] });
         expect(cleanSettings({ favourites: [] })).toEqual({ favourites: [] });
-        // "May reach me when closed": the account's word app by app; `chat` is on until it says otherwise, every other app off.
+        // "May reach me when closed": the account's word app by app; NO app is on until it says so, whatever its name.
         expect(cleanSettings({ reach: { chat: false, mailapp: true, "Not An App": true, forum: "yes" } })).toEqual({ reach: { chat: false, mailapp: true } });
         expect(cleanSettings({ reach: ["chat"] })).toEqual({});
-        expect(mayReachClosed(undefined, "chat")).toBe(true);
+        expect(mayReachClosed(undefined, "chat")).toBe(false);
+        expect(mayReachClosed({}, "chat")).toBe(false);
+        expect(mayReachClosed({ reach: { chat: true } }, "chat")).toBe(true);
         expect(mayReachClosed({}, "mailapp")).toBe(false);
         expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "chat")).toBe(false);
         expect(mayReachClosed({ reach: { chat: false, mailapp: true } }, "mailapp")).toBe(true);
-        // "May use the camera and microphone": `chat` until the account says otherwise, no other app; it is the frame's `allow`.
+        // "May use the camera and microphone": NO app until the account says so, whatever its name; it is the frame's `allow`.
         expect(cleanSettings({ media: { chat: false, mailapp: true, "Not An App": true } })).toEqual({ media: { chat: false, mailapp: true } });
-        expect(frameAllow(undefined, "chat")).toBe("clipboard-write; camera; microphone");
+        expect(frameAllow(undefined, "chat")).toBe("clipboard-write");
+        expect(frameAllow({}, "chat")).toBe("clipboard-write");
+        expect(frameAllow({ media: { chat: true } }, "chat")).toBe("clipboard-write; camera; microphone");
         expect(frameAllow(undefined, "forum")).toBe("clipboard-write");
         expect(frameAllow({ media: { chat: false } }, "chat")).toBe("clipboard-write");
         expect(mayUseMedia({ media: { mailapp: true } }, "mailapp")).toBe(true);

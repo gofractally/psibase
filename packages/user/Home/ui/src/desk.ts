@@ -341,14 +341,18 @@ export interface HomeSettings {
      */
     relays?: Relays;
 }
-/** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
-export const MEDIA_DEFAULT: readonly string[] = ["chat"];
+/**
+ * The apps whose frame may ask for the camera and microphone until the account says otherwise: NONE. An app is a
+ * name on the chain, and no name is trusted with them unasked: the person gives it, app by app, in the dock's
+ * settings.
+ */
+export const MEDIA_DEFAULT: readonly string[] = [];
 /** Whether `app`'s frame may ask for the camera and microphone: the account's word, or the default. */
 export const mayUseMedia = (settings: Pick<HomeSettings, "media"> | undefined, app: string): boolean => settings?.media?.[app] ?? MEDIA_DEFAULT.includes(app);
 /** What a frame of `app` is allowed (its `allow` attribute): the clipboard, and the camera and microphone where the account lets it. */
 export const frameAllow = (settings: Pick<HomeSettings, "media"> | undefined, app: string): string => (mayUseMedia(settings, app) ? "clipboard-write; camera; microphone" : "clipboard-write");
-/** The apps that may reach the account while closed until it says otherwise: `chat`, and no other. */
-export const REACH_DEFAULT: readonly string[] = ["chat"];
+/** The apps that may reach the account while closed until it says otherwise: NONE (the person's word, app by app, as above). */
+export const REACH_DEFAULT: readonly string[] = [];
 /** The most apps the setting names. */
 export const MAX_REACH = 64;
 /** Whether `app` may reach the account while its page is closed: the account's word, or the default. */
