@@ -1,7 +1,7 @@
 mod common;
 use chat_core::state::{compare, entry_digest, StateMap};
 use chat_core::store::{open_row, seal_row, StoreError};
-use chat_core::wire::{self, Entry, Frame, StateEntries, MAX_STATE_KEY, MAX_STATE_VALUE};
+use chat_core::wire::{Entry, StateEntries, MAX_STATE_KEY, MAX_STATE_VALUE};
 use common::*;
 use std::cmp::Ordering;
 
@@ -177,7 +177,7 @@ fn entries_that_are_not_well_formed_are_skipped_and_digests_find_entries() {
     assert_eq!(m.digests(), vec![entry_digest(&e2)]);
     // Entries travel between own devices in a frame.
     let frame = Frame::State(StateEntries { entries: vec![e2.clone()] });
-    let Frame::State(back) = wire::unpack::<Frame>(&wire::pack(&frame).unwrap()).unwrap() else { panic!() };
+    let Frame::State(back) = open_frame(&chat_core::schema::pack(&frame).unwrap()).unwrap() else { panic!() };
     assert_eq!(back.entries, vec![e2]);
 }
 

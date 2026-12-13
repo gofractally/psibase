@@ -860,6 +860,7 @@ dependencies = [
  "aes-gcm",
  "hkdf",
  "p256",
+ "psibase_client_plugin",
  "psio",
  "sha2",
  "zeroize",

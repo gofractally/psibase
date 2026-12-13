@@ -20,8 +20,14 @@ pub const SUITE_P256: u8 = 1;
 
 /// The most bytes of a packed `Sealed` (the direct-channel limit).
 pub const MAX_SEALED: usize = 256 * 1024;
-/// The most bytes of a packed `Sealed` the chain's mailbox takes.
+/// The most bytes the chain's mailbox takes: an envelope
+/// (`crate::schema`) with its `Sealed` in it.
 pub const MAX_MAILBOX: usize = 16 * 1024;
+/// Bytes (UTF-8) of a room's name: 3 to 32.
+pub const MIN_ROOM_NAME: usize = 3;
+pub const MAX_ROOM_NAME: usize = 32;
+/// Bytes (UTF-8) of a line in a public room.
+pub const MAX_ROOM_TEXT: usize = 2000;
 /// The most bytes of a packed `Frame`.
 pub const MAX_FRAME: usize = 16 * 1024;
 /// The most bytes of a signalling event's data (`chat::signal`).
@@ -406,10 +412,10 @@ pub struct Call {
     pub what: CallWhat,
 }
 
+/// What a call says one way. (Its offer and its answer are a pair of
+/// their own: `CallOffer`, `CallAnswer`.)
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
 pub enum CallWhat {
-    Offer(CallSdp),
-    Answer(CallSdp),
     Ring(Ring),
     Accept,
     Decline,
@@ -430,6 +436,22 @@ pub struct Ring {
     /// The conversation the call belongs to.
     pub conv: Id,
     pub video: bool,
+}
+
+/// The media offer of a call: answered by a `CallAnswer` from each device
+/// that takes it (the caller chooses one, and tells the others `Hangup`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallOffer {
+    pub call: Id,
+    /// The conversation the call belongs to.
+    pub conv: Id,
+    pub offer: CallSdp,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct CallAnswer {
+    pub call: Id,
+    pub answer: CallSdp,
 }
 
 /// Binds a call to the DTLS session that carries its media.
@@ -502,23 +524,88 @@ pub struct StateEntries {
     pub entries: Vec<Entry>,
 }
 
-/// What a direct channel carries. `Hello` and `Proof` are the only frames
-/// taken before the channel is verified. `Summary`, `Have`, `Want` and
-/// `State` are taken from a device of the same account only.
+/// The answer to a `Want`: how many of the ids asked for were sent (each
+/// as a message of its own, before this), and how many this device does
+/// not hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct Fetched {
+    pub space: Space,
+    pub sent: u32,
+    pub missing: u32,
+}
+
+// What a direct channel carries is no type of its own: every frame is an
+// envelope of the app's message schema (`crate::schema::ChatWire`), as on
+// every other carrier.
+
+// ------------------------------------------- clear, signed, with no content
+
+/// "I want to write to you": the ONLY thing sent to an account that cannot
+/// be sealed to (it has published no key). Clear, signed by the sender's
+/// chat signing key, and with NO CONTENT: the receiver learns who, and
+/// nothing else. What the sender wrote waits on the sender's device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct KnockSigned {
+    pub from: Account,
+    /// The version of `from`'s key row that signed.
+    pub from_version: u32,
+    pub to: Account,
+    pub at_ms: u64,
+    pub nonce: [u8; 16],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
-pub enum Frame {
-    Hello(SignedHello),
-    Proof(Proof),
-    Mail(Sealed),
-    Part(Part),
-    Typing(Typing),
-    Ack(Ack),
-    Call(Call),
-    CallBind(CallBind),
-    Summary(Summary),
-    Have(Have),
-    Want(Want),
-    State(StateEntries),
+#[psio(definition_will_not_change)]
+pub struct Knock {
+    pub knock: KnockSigned,
+    pub sig: [u8; 64],
+}
+
+/// The answer to a `Knock`, from an account that has a key now: "seal to
+/// version `from_version` of my key row". Clear and signed; the knocker
+/// reads the row from the chain (never from here) and pins it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct WelcomeSigned {
+    pub from: Account,
+    pub from_version: u32,
+    /// The account that knocked, and its knock's nonce.
+    pub to: Account,
+    pub nonce: [u8; 16],
+    pub at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+#[psio(definition_will_not_change)]
+pub struct Welcome {
+    pub welcome: WelcomeSigned,
+    pub sig: [u8; 64],
+}
+
+/// What a `RoomLine` signs: all of it but the signature.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomLineSigned {
+    /// The room's name: its key on the chain.
+    #[psio(max = 32)]
+    pub room: String,
+    pub id: Id,
+    pub author: Account,
+    /// The version of `author`'s key row that signed.
+    pub author_version: u32,
+    pub at_ms: u64,
+    #[psio(max = 2000)]
+    pub text: String,
+    pub reply_to: Option<Id>,
+}
+
+/// A line of a PUBLIC room: clear (anybody reads a public room), signed by
+/// its author's chat signing key.
+#[derive(Debug, Clone, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct RoomLine {
+    pub line: RoomLineSigned,
+    pub sig: [u8; 64],
 }
 
 // ------------------------------------------------------------- local store
@@ -568,7 +655,12 @@ wire! {
     Sealed => MAX_SEALED,
     SealedHeader => MAX_SLOTS * 64 + 128,
     Message => MAX_SEALED,
-    Frame => MAX_FRAME,
+    KnockSigned => 64,
+    Knock => 128,
+    WelcomeSigned => 64,
+    Welcome => 128,
+    RoomLineSigned => MAX_ROOM_NAME + MAX_ROOM_TEXT + 96,
+    RoomLine => MAX_ROOM_NAME + MAX_ROOM_TEXT + 160,
     SignedOp => 1024,
     Op => 1024,
     Entry => MAX_STATE_KEY + MAX_STATE_VALUE + 64,
@@ -602,7 +694,8 @@ pub fn unpack<T: Wire>(bytes: &[u8]) -> Result<T, WireError> {
     psio::from_pssz::<T>(bytes).map_err(|_| WireError::Malformed)
 }
 
-/// Whether a packed `Sealed` goes in one frame.
-pub fn fits_frame(packed_sealed: usize) -> bool {
-    packed_sealed + 64 <= MAX_FRAME
+/// Whether a packed envelope goes in one frame of a direct channel
+/// (otherwise it goes as `Part`s).
+pub fn fits_frame(packed_envelope: usize) -> bool {
+    packed_envelope <= MAX_FRAME
 }
