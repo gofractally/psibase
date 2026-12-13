@@ -380,6 +380,11 @@ group operation signed at a key version this device never saw and the chain no l
    (B2) Account-level ENCRYPTION ROOT public key, published once by the dock/vault, from which anyone derives the
    per-app public key by a public tweak, so a sender can seal to an account that never opened the app; a general
    building block beside the introducer; no dual path. Build only whole; else a concrete design (KEYS-DESIGN.md).
+   (C) "We don't need a 'group with only me' button, it should just pre-populate the group with me, and have a +
+   button... also, where do I set the group icon?" BUILT: the New group form starts with its maker in the member
+   list ("You", not removable), "+" opens the same picker, Create needs only a name, the cap is said only when
+   reached; a group has a picture (above, "A group's picture"), chosen in the form and changed or removed by any
+   member on the group's sheet (core tests, plugin tests `tests/pictures.rs`, page tests, `e2e/group-picture.mjs`).
 3. Stage C (direct channels over the dock's introducer, typing, receipts, own-device convergence), stage E (calls).
 4. Stage G, public rooms: registry on chain (name, title, description, branding, creator, admins, bans, keeper),
    landing page "Rooms" with the person's conversations one press away, a room page, lines signed and checked
