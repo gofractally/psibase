@@ -411,6 +411,10 @@ form as the fuel prefix:
   - nothing is retried: a different key is not pending.
 - WHO PAYS: the person. The fuel of one or two small actions in a transaction they were sending anyway, and the
   storage of the rows (about 100 bytes each).
+  THE APP'S FUEL BUDGET (the owner's, being built by the peer in the consent check: an installed app's first
+  transaction needs Home's approval, and its budget and rate are enforced there): the trailing publish action
+  rides the app's transaction and COUNTS AGAINST THAT APP'S BUDGET. It is kept to the one small action (two with
+  the remainder case's `publishAccount`), once an app.
 - WHAT A READER STILL LEARNS (stated limits): a reader that polls `keysOf` (64 accounts, any app, no rate limit
   of its own) learns when an account first used an app to within its interval, and the row lands in the block
   of the app's own action; the `Account` row's appearance says when an account first transacted. No label is
@@ -754,3 +758,6 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   app a session (`rust/psibase_broker/src/broker.rs`); Supervisor's host (`host/app-keys.ts`). THE TERMINAL
   answers the root's key only and refuses the rest in words until it is handed the master
   (`rust/clpsi/src/appkeys.rs`). Key notes still uses the root's key (`AppKey::root()`).
+- `key-roots`: the rows `Account` and `AppKey`, `publishAccount`, `publishAppKey`, `removeAppKey`, `initAccount`
+  (auth-sig alone, no row), the queries `account` and `keysOf` (`service/src/lib.rs`, `query-service/src/lib.rs`,
+  `service/src/app_key_tests.rs`). THE CHAIN TESTS COMPILE AND HAVE NOT BEEN RUN: no tester has been given.

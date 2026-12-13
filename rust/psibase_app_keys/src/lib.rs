@@ -113,7 +113,7 @@ impl Drop for Xprv {
     }
 }
 
-fn point(key: &[u8; 33]) -> Result<ProjectivePoint> {
+pub(crate) fn point(key: &[u8; 33]) -> Result<ProjectivePoint> {
     if key[0] != 2 && key[0] != 3 {
         return Err(Error::InvalidKey);
     }

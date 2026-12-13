@@ -104,6 +104,12 @@ fn label_field(label: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Whether `bytes` is a public key as a row holds one: 33 bytes, a
+/// compressed point of the curve.
+pub fn is_public_key(bytes: &[u8]) -> bool {
+    <[u8; 33]>::try_from(bytes).is_ok_and(|key| crate::point(&key).is_ok())
+}
+
 /// The public key (compressed, 33 bytes) of a private one.
 pub fn public_key(secret: &[u8; 32]) -> Result<[u8; 33]> {
     Ok(compressed(&(ProjectivePoint::GENERATOR * scalar(secret)?)))

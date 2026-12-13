@@ -294,3 +294,18 @@ fn what_a_leaked_first_contact_child_costs() {
         assert_ne!(mine, first.chain_code);
     }
 }
+
+#[test]
+fn a_public_key_is_33_bytes_that_are_a_point_and_nothing_else_is() {
+    let key = public_key(&[7; 32]).unwrap();
+    assert!(is_public_key(&key));
+    assert!(!is_public_key(&key[..32]));
+    assert!(!is_public_key(&[key.as_slice(), &[0]].concat()));
+    assert!(!is_public_key(&[0; 33]));
+    // (No x of the curve: x^3 + 7 is not a square for x = 5.)
+    let mut off = [0u8; 33];
+    off[0] = 2;
+    off[32] = 5;
+    assert!(!is_public_key(&off));
+    assert!(!is_public_key(&[]));
+}
