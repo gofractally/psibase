@@ -793,8 +793,8 @@ impl<T: DeserializeOwned> EventQuery<T> {
 
     fn sql_query(&self, query: String, params: Vec<String>) -> String {
         if self.debug {
-            println!("[EventQuery] SQL query str: {}", query);
-            println!("[EventQuery] SQL params: {:?}", params);
+            crate::write_console(&format!("[EventQuery] SQL query str: {}\n", query));
+            crate::write_console(&format!("[EventQuery] SQL params: {:?}\n", params));
         }
 
         let json = crate::services::r_events::Wrapper::call()
@@ -802,7 +802,7 @@ impl<T: DeserializeOwned> EventQuery<T> {
         let json_str = String::from_utf8(json).expect("r-events answers with JSON text");
 
         if self.debug {
-            println!("[EventQuery] Raw JSON response: {}", json_str);
+            crate::write_console(&format!("[EventQuery] Raw JSON response: {}\n", json_str));
         }
 
         json_str
@@ -829,7 +829,7 @@ impl<T: DeserializeOwned> EventQuery<T> {
         let json_str = self.sql_query(query, self.params.clone());
         let mut rows: Vec<SqlRow> = serde_json::from_str(&json_str).unwrap_or_else(|e| {
             if self.debug {
-                println!("[EventQuery] Failed to deserialize rows: {}", e);
+                crate::write_console(&format!("[EventQuery] Failed to deserialize rows: {}\n", e));
             }
             crate::abort_message(&format!("Failed to deserialize rows: {}", e))
         });

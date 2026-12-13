@@ -11,7 +11,6 @@ const POLYFILL_ROOT_DIR_FD: u32 = 3;
 
 #[link(wasm_import_module = "env")]
 extern "C" {
-    pub fn writeConsole(message: *const u8, len: usize);
     pub fn abortMessage(message: *const u8, len: usize) -> !;
     pub fn clockTimeGet(id: u32, time: *mut u64) -> i32;
 }
@@ -112,6 +111,11 @@ pub unsafe extern "C" fn fd_seek(
     ERRNO_INVAL.raw()
 }
 
+// What a service writes to stdout or stderr is discarded: a service does
+// not import `writeConsole` because some library it links can print (a
+// production chain refuses a module with that import; host-api.md,
+// section 6). A service that wants console output on a debug chain calls
+// `psibase::write_console`, with the SDK's `debug-console` feature.
 #[no_mangle]
 pub unsafe extern "C" fn fd_write(
     fd: Fd,
@@ -126,7 +130,6 @@ pub unsafe extern "C" fn fd_write(
         return ERRNO_BADF.raw();
     }
     while iovs_len > 0 {
-        writeConsole((*iovs).buf, (*iovs).buf_len);
         if nwritten != null_mut() {
             *nwritten += (*iovs).buf_len;
         }
