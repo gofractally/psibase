@@ -74,6 +74,15 @@ class TestVault(unittest.TestCase):
         with a.log() as f:
             self.assertIn('refused on a node that listens beyond this machine', f.read())
         a.listen = []
+        # nor on one that has a name others resolve, though it listens
+        # here alone (a node behind a reverse proxy)
+        a.extra_args = ['--host', 'node.example.com']
+        with self.assertRaises(Exception):
+            a.start()
+        a.shutdown(force=True)
+        with a.log() as f:
+            self.assertIn('refused on a node whose host is node.example.com', f.read())
+        a.extra_args = []
 
         # Unlocked again: the same key, and the chain goes on
         a.env['PSINODE_DEV_VAULT_SECRET'] = SECRET
