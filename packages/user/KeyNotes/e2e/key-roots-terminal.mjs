@@ -1,17 +1,23 @@
 // key-roots-terminal.mjs <alice> <bob>: the key roots in a TERMINAL, after key-roots.mjs (the browser walk), with the
-// two accounts that walk made and printed. `bob` has a note `alice` sealed to bob's key in notes-x in the browser.
+// two accounts that walk made and printed. `bob` has a note `alice` sealed in the browser to the key bob PUBLISHED in
+// notes-x (the per-app keys: it rode his first ordinary transaction there, a note to himself, which is in his
+// inbox too).
 //   CLPSI=<clpsi> CLPSI_VAULT_WASM=<vault.wasm> CHAT_HOST=psikeys.localhost CHAT_PORT=8480 node key-roots-terminal.mjs <alice> <bob>
-// What is shown:
+// What is shown, AS IT IS WITH THE PER-APP KEYS: a terminal is handed the account's two OLDER key roots and not the
+// master the per-app keys come from (KeyRoots/APP-KEYS-DESIGN.md, section 3: what a terminal is handed waits for the
+// owner's word), so it signs, and seals to others, and CANNOT YET OPEN what is sealed to the account's published keys:
 //   1. bob signs a terminal in through the browser: clpsi's OWN sign-in screen (headless), the Vault's cli-login page
 //      in a browser where bob is signed in, bob's passkey asked anew. The page says what is handed over. The record
-//      (HPKE-sealed to the terminal's one-time key) carries bob's signing key and bob's key roots;
+//      (HPKE-sealed to the terminal's one-time key) carries bob's signing key and bob's older key roots;
 //   2. the terminal's home holds one file of the account, its signing key: the roots are in the vault process's
 //      memory and in no file; nothing gives the roots out;
-//   3. `clpsi call notes-x inbox` opens the note sealed in the browser (app_decap, answered by the terminal's vault);
-//      the terminal has the same key in notes-x as the browser; notes-y in the terminal cannot open the note;
+//   3. `clpsi call notes-x inbox` does NOT open the note sealed in the browser: the terminal's vault refuses the
+//      app's own key in words ("cannot use that key of the app yet: use the app in the browser") and answers no
+//      other key in its place; the same for the note given as bytes, in notes-x and in notes-y; the key the terminal
+//      says in notes-x is not the one bob published;
 //   4. a text signed in the terminal is bob's when alice checks it in the browser's notes-x, and not in notes-y;
-//      and a note sealed in the terminal opens in alice's browser;
-//   5. the apps' terminal view (`clpsi open notes-x`) shows the key and the note;
+//      and a note sealed in the terminal opens in alice's browser (sealing needs only her published key);
+//   5. the apps' terminal view (`clpsi open notes-x`) opens and shows no note;
 //   6. with the vault process stopped the roots are gone: the passphrase unlocks the signing key and nothing more,
 //      and the plugin is told `vault-locked`, to sign in through the browser again.
 // Prints PASS/FAIL lines; exit 1 if any FAIL.
@@ -50,15 +56,21 @@ const D = await newDevice(browser, { label: "D (bob, the browser that signs the 
 const t0 = Date.now();
 let NOTE = "";
 let keyBX = "";
+let sealedX = "";
+/** The terminal's vault's words for a key of the app's that it cannot use. */
+const NOT_YET = "this terminal's vault cannot use that key of the app yet: use the app in the browser";
 try {
     await step(`${bob} is signed in in a browser, and reads there the note ${alice} sealed in notes-x`, async () => {
         await signIn(D, bob);
         const f = await openApp(D, "notes-x", { ready });
-        await f.locator("#read").click();
-        const item = f.locator("#inbox li.opened").first();
-        await until("the opened note", () => item.isVisible(), 60000);
-        const shown = await item.innerText();
-        if (!shown.startsWith(`${alice}: `)) throw new Error(`shows "${shown}"`);
+        // (Alice's note among what he reads: his own note to himself is there too.)
+        const shown = await until("the opened note", async () => {
+            await f.locator("#read").click();
+            await settled(f, "inbox-status", "Reading…");
+            return (await f.locator("#inbox li.opened").allInnerTexts()).find((line) => line.startsWith(`${alice}: `));
+        }, 60000, 2000);
+        sealedX = (await f.locator(`#inbox li.opened[data-from="${alice}"]`).first().getAttribute("data-sealed")) ?? "";
+        if (sealedX.length < 2 * 49) throw new Error(`the page gives no bytes of the note: "${sealedX.slice(0, 20)}"`);
         NOTE = shown.slice(alice.length + 2);
         keyBX = await f.locator("body").getAttribute("data-key");
         return `dock says ${await dockAccount(D)}; shows "${shown}"`;
@@ -80,7 +92,6 @@ try {
         if (r.code === 0) throw new Error(`clpsi call ${app} ${method} answered ${r.out.trim().slice(0, 200)}`);
         return (r.err || r.out).trim().split("\n").slice(-1)[0];
     };
-    let sealedX = "";
     try {
         await step(`${bob} signs a TERMINAL in through the browser: clpsi's own sign-in screen, the Vault's page in the browser, the passkey asked anew`, async () => {
             const linkFile = path.join(home, "link.txt");
@@ -159,24 +170,21 @@ try {
             if (/roots/i.test(exported.out)) throw new Error("export says something of roots");
             return `keys/${files.join(", keys/")}; ${all.length} files in the terminal's home, none of key roots`;
         });
-        await step(`clpsi reads the note ${alice} sealed in notes-x in the BROWSER (app_decap answered by the terminal's vault)`, async () => {
-            const inbox = await call("notes-x", "inbox");
-            const note = inbox.find((n) => n.text === NOTE);
-            if (!note || !note.opened || note.from !== alice) throw new Error(JSON.stringify(inbox).slice(0, 300));
-            sealedX = note.sealed;
-            return `clpsi call notes-x inbox: ${inbox.length} note(s); "${note.from}: ${note.text}"`;
+        await step(`clpsi does NOT read the note ${alice} sealed to ${bob}'s published key in notes-x in the BROWSER: the terminal's vault refuses that key in words (it holds the older roots, not the master)`, async () => {
+            const said = await refused("notes-x", "inbox");
+            if (!said.includes(NOT_YET) || said.includes(NOTE)) throw new Error(said);
+            return `clpsi call notes-x inbox: "${said.slice(0, 140)}"`;
         });
-        await step("the terminal has the SAME key in notes-x as the browser's two devices", async () => {
+        await step("the key the terminal says in notes-x is NOT the one the browser published: it is the older root's, and nothing is sealed to it any more", async () => {
             const mine = await call("notes-x", "mine");
-            if (String(mine.enc).toLowerCase() !== String(keyBX).toLowerCase() || mine.state !== 1) throw new Error(`${mine.enc} against ${keyBX}`);
-            return `${String(mine.enc).slice(0, 16).toLowerCase()}…`;
+            if (!keyBX || String(mine.enc).toLowerCase() === String(keyBX).toLowerCase()) throw new Error(`${mine.enc} against ${keyBX}`);
+            return `terminal ${String(mine.enc).slice(0, 16).toLowerCase()}…  browser ${String(keyBX).slice(0, 16).toLowerCase()}…`;
         });
-        await step("notes-y in the terminal cannot open it (the same account, the same vault process, the same bytes)", async () => {
-            const said = await refused("notes-y", "open_given", { sealed: sealedX });
-            if (!said.includes("not sealed to your key in this app")) throw new Error(said);
-            const again = await call("notes-x", "open_given", { sealed: sealedX });
-            if (again !== NOTE) throw new Error(`notes-x gave ${again}`);
-            return `notes-y: "${said.slice(0, 80)}"; notes-x, given the same bytes: opened`;
+        await step("the same note given as bytes: refused in the same words in notes-x and in notes-y; no other key is tried in its place", async () => {
+            const x = await refused("notes-x", "open_given", { sealed: sealedX });
+            const y = await refused("notes-y", "open_given", { sealed: sealedX });
+            if (!x.includes(NOT_YET) || !y.includes(NOT_YET) || x.includes(NOTE) || y.includes(NOTE)) throw new Error(`notes-x: ${x} | notes-y: ${y}`);
+            return `notes-x: "${x.slice(0, 90)}"; notes-y: the same`;
         });
         await step(`a text ${bob} signs in the TERMINAL is ${bob}'s in the browser (${alice}'s notes-x: yes; notes-y: no)`, async () => {
             const words = "signed in a terminal";
@@ -207,25 +215,17 @@ try {
             }, 60000, 2000);
             return `${alice}'s notes-x shows "${shown}"`;
         });
-        await step("the app's TERMINAL VIEW (clpsi open notes-x) shows the key and the note, opened", async () => {
-            const r = await clpsi(["open", "notes-x", "--headless", "--size", "110x24", "--keys", `until:${`${alice}: ${NOTE}`.replace(/ /g, "_")} dump`]);
+        await step("the app's TERMINAL VIEW (clpsi open notes-x) opens, and shows NO note of the browser's", async () => {
+            const r = await clpsi(["open", "notes-x", "--headless", "--size", "110x24", "--keys", "wait:8000 dump"]);
             const screen = r.out.split("----")[0];
-            if (r.code !== 0 || !screen.includes(`${alice}: ${NOTE}`) || !screen.includes("Your key in notes-x: sealed to")) throw new Error((r.err || r.out).trim().split("\n").slice(-3).join(" | ").slice(0, 400));
             console.log(screen.split("\n").filter((l) => l.trim()).map((l) => `      | ${l.trimEnd()}`).join("\n"));
+            if (r.code !== 0 || !screen.includes("notes-x") || screen.includes(NOTE)) throw new Error((r.err || r.out).trim().split("\n").slice(-3).join(" | ").slice(0, 400));
             return "the screen above";
-        });
-        await step("and of notes-y: another key, and no inbox (the app keeps none)", async () => {
-            const r = await clpsi(["open", "notes-y", "--headless", "--size", "110x24", "--keys", "until:Your_key_in_notes-y dump"]);
-            const screen = r.out.split("----")[0];
-            const key = (name, text) => text.match(new RegExp(`Your key in ${name}: sealed to (\\S+)`))?.[1];
-            const x = (await clpsi(["open", "notes-x", "--headless", "--size", "110x24", "--keys", "until:Your_key_in_notes-x dump"])).out;
-            if (r.code !== 0 || !key("notes-y", screen) || key("notes-y", screen) === key("notes-x", x) || !screen.includes("This app keeps no notes")) throw new Error(screen.slice(0, 300));
-            return `notes-y ${key("notes-y", screen)}; notes-x ${key("notes-x", x)}`;
         });
         await step("the vault process stopped: the roots are gone with it. With the passphrase the signing key unlocks again and the roots do NOT come back: the plugin is told `vault-locked`, to sign in through the browser again; no file of them appeared", async () => {
             await clpsi(["vault", "stop"]);
             // (With the passphrase in the environment: it unlocks the key's file, and that is all it can do.)
-            const r = await new Promise((done) => execFile(CLPSI, [...node, "call", "notes-x", "inbox", "{}"], { env, timeout: 60000 }, (error, out, err) => done({ code: error ? 1 : 0, text: (err || out).trim() })));
+            const r = await new Promise((done) => execFile(CLPSI, [...node, "call", "notes-x", "sign", JSON.stringify({ text: "after the vault stopped" })], { env, timeout: 60000 }, (error, out, err) => done({ code: error ? 1 : 0, text: (err || out).trim() })));
             if (r.code === 0 || !r.text.includes("vault-locked") || !r.text.includes("does not hold the key roots") || !r.text.includes("through the browser")) throw new Error(r.text.slice(-300));
             const who = (await clpsi(["whoami"])).out;
             if (!who.includes(bob)) throw new Error(`whoami: ${who.slice(0, 120)}`);
