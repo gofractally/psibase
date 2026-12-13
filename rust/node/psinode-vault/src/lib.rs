@@ -46,6 +46,12 @@ pub type Result<T> = std::result::Result<T, String>;
 pub const PRF_SALT: &str = "psibase node vault v1";
 pub const UNLOCK_INFO: &str = "psibase node vault unlock v1";
 
+/// The page's unlock secret from the passkey's PRF output: the vault never
+/// sees `prf`; this is here so that both sides are held to one vector.
+pub fn unlock_secret(prf: &[u8]) -> [u8; 32] {
+    hkdf32(prf, &[], UNLOCK_INFO.as_bytes())
+}
+
 const ADMIN_INFO: &str = "psibase node vault admin v1";
 const UNLOCK_BOX: &str = "psibase node vault unlock box v1";
 const MASTER_BOX: &str = "psibase node vault master v1";
@@ -1044,6 +1050,207 @@ impl NodeVault {
             secrets,
         }
     }
+}
+
+/// The methods of the host function `vault`, beyond the module's own
+/// names (`spki`, `sign`, `unlocked`, `lock`): `psinode/VAULT.md`,
+/// sections 6 and 7, which say what each field of the request carries.
+pub mod node_method {
+    pub const MAC: &str = "mac";
+    pub const SECRET: &str = "secret";
+    pub const EPOCH: &str = "epoch";
+    pub const CHALLENGE: &str = "challenge";
+    pub const UNLOCK: &str = "unlock";
+    pub const STATE: &str = "state";
+    pub const APPROVE: &str = "approve";
+    pub const REMOVE_ADMIN: &str = "remove-admin";
+    pub const SET_SECRET: &str = "set-secret";
+    pub const REMOVE_SECRET: &str = "remove-secret";
+    pub const IMPORT: &str = "import";
+    pub const EXPORT: &str = "export";
+    pub const PREPARE: &str = "prepare";
+    pub const ACTIVATE: &str = "activate";
+}
+
+/// What a service is told on a node that has no vault object at all.
+pub const NO_VAULT: &str = "the node has no vault yet";
+
+/// The host function's bytes: a packed `Request` in, the packed `Reply`
+/// out. Bytes that are no request get a reply that says so.
+pub fn handle_packed(
+    vault: Option<&mut NodeVault>,
+    caller: &str,
+    admin: bool,
+    request: &[u8],
+) -> Vec<u8> {
+    let reply = match (psio::from_pssz::<Request>(request), vault) {
+        (Err(_), _) => Reply {
+            error: Some("not a request to the vault".to_string()),
+            ..Reply::default()
+        },
+        (Ok(_), None) => no_vault(),
+        (Ok(request), Some(vault)) => vault.handle(caller, admin, &request),
+    };
+    psio::to_pssz(&reply)
+}
+
+/// The reply of a node that has no vault to ask.
+pub fn no_vault() -> Reply {
+    Reply {
+        error: Some(NO_VAULT.to_string()),
+        ..Reply::default()
+    }
+}
+
+fn epoch_of(text: &str) -> Result<Option<u32>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse()
+        .map(Some)
+        .map_err(|_| "not an epoch".to_string())
+}
+
+impl NodeVault {
+    /// The host function: `caller` (a node-local service's account) asks.
+    /// A service names what is its own: the node puts `<caller>.` before
+    /// `name`. `admin` (the caller is x-admin): the admin methods too,
+    /// with whole labels. Never fails: the reply says why not.
+    pub fn handle(&mut self, caller: &str, admin: bool, request: &Request) -> Reply {
+        match self.step(caller, admin, request) {
+            Ok(reply) => reply,
+            Err(error) => Reply {
+                error: Some(error),
+                ..Reply::default()
+            },
+        }
+    }
+
+    fn step(&mut self, caller: &str, admin: bool, r: &Request) -> Result<Reply> {
+        use node_method as m;
+        let own = format!("{caller}.{}", r.name);
+        let reply = Reply::default();
+        match r.method.as_str() {
+            method::UNLOCKED => {
+                return Ok(Reply {
+                    flag: self.state() == State::Unlocked,
+                    ..reply
+                })
+            }
+            method::SPKI => {
+                self.ensure_key(&own)?;
+                return Ok(Reply {
+                    bytes: self.spki(&own, epoch_of(&r.text)?)?,
+                    ..reply
+                });
+            }
+            method::SIGN => {
+                self.ensure_key(&own)?;
+                return Ok(Reply {
+                    bytes: self.sign(&own, epoch_of(&r.text)?, &r.bytes)?,
+                    ..reply
+                });
+            }
+            m::MAC => {
+                return Ok(Reply {
+                    bytes: self.mac(&own, &r.bytes)?.to_vec(),
+                    ..reply
+                })
+            }
+            m::SECRET => {
+                let secret = self.secret(&own)?;
+                return Ok(Reply {
+                    flag: secret.is_some(),
+                    bytes: secret.unwrap_or_default(),
+                    ..reply
+                });
+            }
+            m::EPOCH => {
+                self.ensure_key(&own)?;
+                let (epoch, prepared) = self.epoch(&own)?;
+                return Ok(Reply {
+                    text: epoch.to_string(),
+                    flag: prepared,
+                    ..reply
+                });
+            }
+            _ => {}
+        }
+        if !admin {
+            return Err(format!(
+                "{} is not a method a service may ask of the vault",
+                r.method
+            ));
+        }
+        // The admin's: `passphrase` is the acting credential's id in hex,
+        // `entropy` the challenge's nonce, `file` the box.
+        let credential = unhex(&r.passphrase).map_err(|_| "not a credential id".to_string())?;
+        let touch = Touch {
+            credential: &credential,
+            nonce: &r.entropy,
+            sealed: &r.file,
+        };
+        let target = || unhex(&r.text).map_err(|_| "not a credential id".to_string());
+        match r.method.as_str() {
+            m::CHALLENGE => {
+                let challenge = self.challenge();
+                let mut bytes = challenge.public;
+                bytes.extend_from_slice(&challenge.nonce);
+                Ok(Reply { bytes, ..reply })
+            }
+            m::UNLOCK => {
+                let text = match self.unlock(&r.name, &touch)? {
+                    Unlock::Made => "made",
+                    Unlock::Unlocked => "unlocked",
+                    Unlock::Waiting => "waiting",
+                };
+                Ok(Reply {
+                    text: text.into(),
+                    ..reply
+                })
+            }
+            m::STATE => Ok(Reply {
+                text: serde_json::to_string(&self.view()).expect("plain data"),
+                ..reply
+            }),
+            method::LOCK => {
+                self.lock();
+                Ok(reply)
+            }
+            m::APPROVE => self.approve(&touch, &target()?).map(|()| reply),
+            m::REMOVE_ADMIN => self.remove_admin(&touch, &target()?).map(|()| reply),
+            m::SET_SECRET => self.set_secret(&touch, &r.name, &r.bytes).map(|()| reply),
+            m::REMOVE_SECRET => self.remove_secret(&touch, &r.name).map(|()| reply),
+            m::IMPORT => self.import(&touch, &r.name, &r.text).map(|()| reply),
+            m::EXPORT => Ok(Reply {
+                bytes: self.export(&touch, &r.name, &r.bytes)?,
+                ..reply
+            }),
+            m::PREPARE => self.prepare(&touch, &r.name).map(|()| reply),
+            m::ACTIVATE => self.activate(&touch, &r.name).map(|()| reply),
+            other => Err(format!("{other} is not a method of the node's vault")),
+        }
+    }
+}
+
+/// One vault for each database directory of the process, shared by every
+/// thread's context of that database (C++ `SharedState`).
+pub fn shared(db: &Path) -> Option<std::sync::Arc<std::sync::Mutex<NodeVault>>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Option<Arc<Mutex<NodeVault>>>>>> =
+        OnceLock::new();
+    let mut vaults = VAULTS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    vaults
+        .entry(db.to_path_buf())
+        .or_insert_with(|| {
+            NodeVault::open(db)
+                .ok()
+                .map(|vault| Arc::new(Mutex::new(vault)))
+        })
+        .clone()
 }
 
 /// The module's name for a key: it takes letters, digits, `-` and `_`,

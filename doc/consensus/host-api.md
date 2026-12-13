@@ -409,3 +409,51 @@ the REFUSAL:
   200 with a `PushReply`; `PushReply` gains a trailing optional member `refusal` holding the
   same object. Its `error` text stays as it is. Replies whose outcome is `failed` or `expired`
   carry no `refusal`.
+
+## 17. The node's vault (node-local services)
+
+`vault(request, requestLen) -> i32`, gate `local`, subjective execution
+only, refused on an index thread. The service hands the node a packed vault
+`Request` and the packed `Reply` is the call's result (`getResult`); the
+return value is its size. The two types are the vault module's
+(`rust/psibase_vault`), packed fields in this order:
+
+- `Request`: `method` (text), `name` (text), `passphrase` (text), `text`
+  (text), `bytes`, `file` (bytes), `entropy` (bytes).
+- `Reply`: `error` (optional text), `text`, `bytes`, `file` (bytes), `flag`
+  (bool).
+
+The call fails only for a caller that may not ask at all (not node-local,
+or not subjective). Everything else is in the reply: a vault that is locked
+(`error` "the node's vault is locked"), a node that has none (`error` "the
+node has no vault yet"), a name with nothing under it. It writes no
+database and never aborts a run.
+
+The node puts the caller's account and a `.` before `name`, so a service
+reaches only its own keys and secrets. What a service may send and what
+x-admin alone may send, and which field carries what, is
+`rust/node/psinode/VAULT.md`, sections 6 and 7. Not a consensus rule: a
+node's vault is that node's.
+
+Fixed bytes (`rust/node/psinode-vault/src/tests.rs`): the request `spki`
+of the name `host` is
+`1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374`,
+and the reply of a node that has no vault is
+`11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420796574`.
+
+## 18. The time limit of a served request
+
+A run of `serve` has a limit: the node's `http-timeout` if it has one, and
+the request's `Psibase-Query-Budget` (decimal milliseconds, at most a day;
+not a positive number: no hint) if that is less. With neither there is
+none. Whatever thread the run is on and whatever headers the request has.
+
+The limit bounds one run, not the life of a request. A reply that was sent
+is sent, whichever run sent it. A run that is stopped at its limit is
+answered by the node with the refusal of section 16 (`cause` "node", "transaction
+timed out") only if the request has no reply AND the service had not kept
+it (`deferReply`): a request that was kept stays with the service and is
+answered by whoever sends its reply, exactly as one whose run aborted
+after it was kept. A service that keeps a request and is stopped before it
+recorded the socket leaves a request that the connection's own idle
+timeout ends.

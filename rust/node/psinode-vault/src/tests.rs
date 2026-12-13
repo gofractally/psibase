@@ -111,6 +111,37 @@ const VECTOR_CHECK: &str = "43031f6582cbe15f505de42de8af0074907a6d93c89750b9531c
 const VECTOR_MAC_KEY: &str = "389295716cb05343a27b1aeeac90b5631a0e004213fe4ce817e34720c1b94c54";
 const VECTOR_BOX: &str = "0403b588663e16340730051fce129f4835912f6559ff97a6840902638989fd7afd30c57ccc648c3818421a5184c70596ea6b5e9e1dbfb81aed62dd610d2223694d555555555555555555555555ce196a1d217ed31648c18fe168a2c617c9d3395a2a80a3c249ee6e87bafb2be4e6b143444444c37d01479fcda07048836b";
 
+/// The page's half, with the admin page's own vectors
+/// (packages/local/XAdmin/ui/test/vault-box.test.mjs): the unlock secret
+/// from a PRF output, and a box of the shape the page makes (a 32-byte
+/// secret to a challenge, its 32-byte nonce the context).
+#[test]
+fn the_pages_vectors() {
+    assert_eq!(
+        hex(&unlock_secret(&[0x66; 32])),
+        "32f8c80765f8ad5cf66a3324b1f95747ec963a95e85f4e0367e1433a0c0cb97e"
+    );
+    let node = derive_key(&U_ALICE, ADMIN_INFO);
+    let sender = derive_key(&[0x44; 32], "test sender");
+    let nonce = [0x77u8; 32];
+    let boxed = seal_box_with(
+        &sender,
+        &[0x55; 12],
+        &node.public_key(),
+        &nonce,
+        UNLOCK_BOX,
+        &U_ALICE,
+    );
+    assert_eq!(boxed.len(), 125);
+    assert_eq!(hex(&boxed), VECTOR_PAGE_BOX);
+    assert_eq!(
+        open_box(&node, &nonce, UNLOCK_BOX, &boxed).unwrap(),
+        U_ALICE
+    );
+}
+
+const VECTOR_PAGE_BOX: &str = "0403b588663e16340730051fce129f4835912f6559ff97a6840902638989fd7afd30c57ccc648c3818421a5184c70596ea6b5e9e1dbfb81aed62dd610d2223694d55555555555555555555555598fbcc1e136dc53f9e931051669f69489924c0cbbf19eb5f0e713893108e9b0ebc45c3fc8b0e95dc9e53b0ce08ca4770";
+
 #[test]
 fn labels() {
     for good in [
@@ -474,3 +505,162 @@ fn a_key_is_taken_in_and_moved_to_another_vault() {
     other.import(&bob.touch(), "node.identity", &moved).unwrap();
     assert_eq!(other.spki("node.identity", None).unwrap(), identity);
 }
+
+fn ask(vault: &mut NodeVault, caller: &str, method: &str, name: &str, bytes: &[u8]) -> Reply {
+    vault.handle(
+        caller,
+        caller == "x-admin",
+        &Request {
+            method: method.into(),
+            name: name.into(),
+            bytes: bytes.to_vec(),
+            ..Request::default()
+        },
+    )
+}
+
+#[test]
+fn a_service_asks_for_its_own_and_x_admin_administers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    // No vault: said in the reply
+    assert!(!ask(&mut vault, "x-files", method::UNLOCKED, "", &[]).flag);
+    assert_eq!(
+        ask(&mut vault, "x-files", method::SPKI, "host", &[])
+            .error
+            .unwrap(),
+        NO_VAULT
+    );
+
+    // x-admin's sign-in: a challenge, then the unlock with the box
+    let challenge = ask(&mut vault, "x-admin", node_method::CHALLENGE, "", &[]);
+    assert_eq!(challenge.bytes.len(), 65 + 32);
+    let to = PublicKey::from_sec1_bytes(&challenge.bytes[..65]).unwrap();
+    let nonce = challenge.bytes[65..].to_vec();
+    let unlock = Request {
+        method: node_method::UNLOCK.into(),
+        name: "alice".into(),
+        passphrase: hex(ALICE),
+        entropy: nonce.clone(),
+        file: seal_box(&to, &nonce, UNLOCK_BOX, &U_ALICE),
+        ..Request::default()
+    };
+    // (not a service's to ask)
+    assert_eq!(
+        vault.handle("x-files", false, &unlock).error.unwrap(),
+        "unlock is not a method a service may ask of the vault"
+    );
+    assert_eq!(vault.handle("x-admin", true, &unlock).text, "made");
+    assert!(ask(&mut vault, "x-files", method::UNLOCKED, "", &[]).flag);
+
+    // A service's key is its own name under its account
+    let spki = ask(&mut vault, "x-files", method::SPKI, "host", &[]);
+    assert_eq!(spki.error, None);
+    let digest = [5u8; 32];
+    let signature = ask(&mut vault, "x-files", method::SIGN, "host", &digest);
+    assert!(verify(&spki.bytes, &digest, &signature.bytes));
+    assert_eq!(vault.spki("x-files.host", None).unwrap(), spki.bytes);
+    let other = ask(&mut vault, "x-other", method::SPKI, "host", &[]);
+    assert_ne!(other.bytes, spki.bytes);
+    assert_eq!(
+        ask(&mut vault, "x-files", node_method::EPOCH, "host", &[]).text,
+        "0"
+    );
+    assert_eq!(
+        ask(&mut vault, "x-files", node_method::MAC, "nonce", b"d")
+            .bytes
+            .len(),
+        32
+    );
+
+    // A secret an admin set is read by its owner and by nobody else
+    let set = |vault: &mut NodeVault| {
+        let sealed = touch(vault, ALICE, &U_ALICE);
+        vault.handle(
+            "x-admin",
+            true,
+            &Request {
+                method: node_method::SET_SECRET.into(),
+                name: "x-signup.client-secret".into(),
+                bytes: b"value".to_vec(),
+                passphrase: hex(ALICE),
+                entropy: sealed.nonce.to_vec(),
+                file: sealed.sealed.clone(),
+                ..Request::default()
+            },
+        )
+    };
+    assert_eq!(set(&mut vault).error, None);
+    let read = ask(
+        &mut vault,
+        "x-signup",
+        node_method::SECRET,
+        "client-secret",
+        &[],
+    );
+    assert!(read.flag);
+    assert_eq!(read.bytes, b"value");
+    let nothing = ask(
+        &mut vault,
+        "x-files",
+        node_method::SECRET,
+        "client-secret",
+        &[],
+    );
+    assert!(!nothing.flag && nothing.bytes.is_empty() && nothing.error.is_none());
+
+    let state: serde_json::Value =
+        serde_json::from_str(&ask(&mut vault, "x-admin", node_method::STATE, "", &[]).text)
+            .unwrap();
+    assert_eq!(state["state"], "unlocked");
+    assert_eq!(state["admins"][0]["name"], "alice");
+    assert_eq!(state["secrets"][0], "x-signup.client-secret");
+
+    // Locked: each answer says so, and nothing fails otherwise
+    assert_eq!(
+        ask(&mut vault, "x-admin", method::LOCK, "", &[]).error,
+        None
+    );
+    assert_eq!(
+        ask(&mut vault, "x-files", method::SIGN, "host", &digest)
+            .error
+            .unwrap(),
+        LOCKED
+    );
+    assert_eq!(
+        ask(
+            &mut vault,
+            "x-signup",
+            node_method::SECRET,
+            "client-secret",
+            &[]
+        )
+        .error
+        .unwrap(),
+        LOCKED
+    );
+    assert!(!ask(&mut vault, "x-files", method::UNLOCKED, "", &[]).flag);
+}
+
+/// What a node with no vault object answers, packed: the one answer a
+/// node that does not have the vault yet gives (the C++ node's first step).
+#[test]
+fn the_reply_of_a_node_without_a_vault() {
+    let request = psio::to_pssz(&Request {
+        method: method::SPKI.into(),
+        name: "host".into(),
+        ..Request::default()
+    });
+    assert_eq!(hex(&request), VECTOR_REQUEST);
+    let reply = handle_packed(None, "x-files", false, &request);
+    assert_eq!(hex(&reply), VECTOR_NO_VAULT);
+    assert_eq!(psio::from_pssz::<Reply>(&reply).unwrap(), no_vault());
+    let garbage =
+        psio::from_pssz::<Reply>(&handle_packed(None, "x-files", false, &[1, 2, 3])).unwrap();
+    assert_eq!(garbage.error.unwrap(), "not a request to the vault");
+}
+
+const VECTOR_NO_VAULT: &str =
+    "11000000110000002b0000002b0000002b0000000001746865206e6f646520686173206e6f207661756c7420796574";
+const VECTOR_REQUEST: &str =
+    "1c0000001c00000020000000240000002400000024000000240000002400000073706b69686f7374";
