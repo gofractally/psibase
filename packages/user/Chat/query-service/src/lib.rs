@@ -101,7 +101,12 @@ mod service {
     /// none. `accent`: a hue, 0 to 359. `keepKind`/`keepN` and
     /// `newcomerKind`/`newcomerN`: the history limits (`chat_wire::history`).
     /// `defaults`: what members may do (`chat_wire::permissions`).
-    /// `members`: 0 for a private room. The admin log holds the entries
+    /// `private`: the room is INVITE-ONLY (the word for people); false:
+    /// public, anybody on the network joins. `invite`: who may invite into
+    /// an invite-only room (`chat_wire::invite`: 0 any member, 1 the
+    /// owner and admins with the invite right, 2 the owner only).
+    /// `requests`: an invite-only room takes requests to join.
+    /// `members`: 0 for an invite-only room. The admin log holds the entries
     /// `logFirst` up to (not with) `logNext`.
     #[derive(psio::GraphqlObject)]
     pub struct Room {
@@ -121,6 +126,7 @@ mod service {
         pub newcomer_n: u32,
         pub requests: bool,
         pub defaults: u32,
+        pub invite: u32,
         pub epoch: u32,
         pub created: u32,
         pub members: u32,
@@ -254,6 +260,7 @@ mod service {
             newcomer_n: row.newcomer_n,
             requests: row.requests,
             defaults: row.defaults,
+            invite: row.invite as u32,
             epoch: row.epoch,
             created: row.created,
             members: if row.private { 0 } else { row.members },
@@ -293,7 +300,8 @@ mod service {
             banned_until: ban.as_ref().and_then(|ban| ban.until),
             ban_reason: ban.map_or(String::new(), |ban| ban.reason),
             muted_until: mute.map(|mute| mute.until),
-            requested: RequestTable::with_service(CHAT).get_index_pk().get(&key).is_some(),
+            // (A request left in a room that went public is no request: the account joins by itself.)
+            requested: room.private && RequestTable::with_service(CHAT).get_index_pk().get(&key).is_some(),
         }
     }
 
@@ -626,9 +634,14 @@ mod service {
             Ok(page(limit, after.is_some(), rows))
         }
 
-        /// The requests to join the room that wait: as `roomAdmins`.
+        /// The requests to join the invite-only room that wait: as
+        /// `roomAdmins`. Empty for a public room (rows left from when it
+        /// was invite-only are not shown).
         fn roomRequests(&self, name: String, first: Option<i32>, after: Option<String>) -> Answer<Connection<RoomRequest>> {
             let Some((start, limit)) = accounts_page(&name, first, &after)? else { return Ok(empty(first, &after)) };
+            if room_row(&name).is_some_and(|room| !room.private) {
+                return Ok(empty(first, &after));
+            }
             let table = RequestTable::with_service(CHAT);
             let index = table.get_index_pk();
             let rows = index.range(start).map(|row| (account_cursor(row.account), RoomRequest { room: row.room, account: row.account, link: psio::hex::to_hex_lower(&row.link), at: row.at }));
@@ -643,7 +656,8 @@ mod service {
                 None => Bound::Included((name.clone(), Vec::new())),
                 Some(cursor) => Bound::Excluded((name.clone(), psio::hex::from_hex(cursor).ok().filter(|id| id.len() == LINK_ID_LEN).ok_or(NOT_A_CURSOR)?)),
             };
-            if room_row(&name).is_none() {
+            // (A public room has no links: rows left from when it was invite-only are not shown.)
+            if room_row(&name).is_none_or(|room| !room.private) {
                 return Ok(empty(first, &after));
             }
             let table = LinkTable::with_service(CHAT);

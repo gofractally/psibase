@@ -201,10 +201,15 @@ pub mod tables {
         /// `newcomer_n` lines, or all that is kept.
         pub newcomer_kind: u8,
         pub newcomer_n: u32,
-        /// Whether one who asks to join waits for an approval.
+        /// An invite-only (private) room: whether one who is not invited
+        /// may ask (`joinRoom`), and wait for an approval. Never of a
+        /// public room: anybody joins it.
         pub requests: bool,
         /// What a member who is not an admin may do (`wire::permissions`).
         pub defaults: u32,
+        /// An invite-only (private) room: who may invite (`wire::invite`).
+        /// The owner sets it. Of a public room it says nothing: anybody joins.
+        pub invite: u8,
         /// A private room: the number of its key. One more with every ban.
         pub epoch: u32,
         /// The time of the block that made it, in seconds.
@@ -466,7 +471,7 @@ pub mod service {
     use crate::tables::*;
     use chat_wire::events::{self, Event};
     use chat_wire::limits::*;
-    use chat_wire::{history, log, permissions, rights};
+    use chat_wire::{history, invite, log, permissions, rights};
     use psibase::services::accounts::Wrapper as Accounts;
     use psibase::services::transact::Wrapper as Transact;
     use psibase::services::verify_k1;
@@ -577,6 +582,7 @@ pub mod service {
             newcomer_n: room.newcomer_n,
             requests: room.requests,
             defaults: room.defaults,
+            invite: room.invite,
             epoch: room.epoch,
             created: room.created,
             keeper: room.keeper.map_or(0, |keeper| keeper.value),
@@ -685,6 +691,36 @@ pub mod service {
         }
     }
 
+    /// WHO INVITES. Every action of an invitation comes here: a link made
+    /// or revoked, a request approved, denied or admitted, requests turned
+    /// on or off.
+    ///
+    /// A PUBLIC room has none of them: any account of the network joins
+    /// it by itself (`joinRoom`) unless it is banned, and the ban is what
+    /// keeps somebody out.
+    ///
+    /// AN INVITE-ONLY (private) room: whom the owner's choice names
+    /// (`Room.invite`). `OWNER`: the owner alone. `ADMINS`: the owner, or
+    /// an admin with the invite right. `MEMBERS`: on chain the same as
+    /// `ADMINS`. The chain keeps no member list of such a room and cannot
+    /// tell a member from a stranger, so it gives a plain account nothing
+    /// to do here under any choice: no stranger makes a link row, lets
+    /// anybody in or removes anybody's request. What `MEMBERS` changes is
+    /// off chain: the members' devices accept the room's key passed on by
+    /// a plain member (ROOMS-DESIGN.md 7 and 11.21).
+    fn need_invite(room: &Room) {
+        if !room.private {
+            abort_message("a public room is joined by anybody: it has no invite links and no requests");
+        }
+        if room.invite == invite::OWNER {
+            if room.owner != get_sender() {
+                abort_message("in this room only the owner invites");
+            }
+        } else {
+            need(room, rights::INVITE);
+        }
+    }
+
     /// THE RULE FOR ADMINS, the part about another's row: the owner, or a
     /// holder of ADMINS who holds every right the other admin holds, may
     /// change or remove that admin (and so ban or mute it).
@@ -694,10 +730,6 @@ pub mod service {
 
     fn banned(room: &str, account: AccountNumber, now: u32) -> bool {
         BanTable::new().get_index_pk().get(&(room.to_string(), account)).is_some_and(|ban| crate::binds(ban.until, now))
-    }
-
-    fn muted(room: &str, account: AccountNumber, now: u32) -> bool {
-        MuteTable::new().get_index_pk().get(&(room.to_string(), account)).is_some_and(|mute| mute.until > now)
     }
 
     /// One more entry of the room's admin log; with it the room has more
@@ -731,6 +763,7 @@ pub mod service {
             newcomer_n: 0,
             requests: false,
             defaults: permissions::NEW_ROOM,
+            invite: invite::NEW_ROOM,
             epoch: private as u32,
             created: now,
             members: 0,
@@ -798,8 +831,10 @@ pub mod service {
     /// owner, and of a public room the first member. `title`: 1 to 64
     /// bytes; `description`: at most 160; both one line. `picture`: the
     /// binary content id (36 bytes) of a file kept in Files, or empty.
-    /// `accent`: a hue, 0 to 359. `private`: no member list is kept on
-    /// chain, and its key is number 1. `keeper`: an account, or none
+    /// `accent`: a hue, 0 to 359. `private` (to people: INVITE-ONLY): no member list is kept on
+    /// chain, its key is number 1, and who may invite is the owner and
+    /// the admins with the invite right until the owner says otherwise
+    /// (`setInvite`). Not private: PUBLIC, any account joins by itself. `keeper`: an account, or none
     /// (stored as given; nothing on chain acts on it).
     ///
     /// The name of a closed room cannot be used again until every row of
@@ -865,7 +900,7 @@ pub mod service {
             abort_message("slow mode is at most 3600 seconds");
         }
         if defaults & !permissions::ALL != 0 {
-            abort_message("member permissions are the bits 1, 2, 4 and 8");
+            abort_message("member permissions are the bits 1, 2 and 8");
         }
         if timer != 0 && !(MIN_TIMER..=MAX_TIMER).contains(&timer) {
             abort_message("a timer is off (0), or 5 seconds to 4 weeks");
@@ -893,18 +928,16 @@ pub mod service {
         tell_row(&room);
     }
 
-    /// Whether one who asks to join (`joinRoom`) waits for an approval.
-    /// [INVITE]. Requests that wait when it is turned off go on waiting
-    /// until they are approved or denied. (Not of the network's own room:
-    /// nobody joins it.)
+    /// AN INVITE-ONLY ROOM: whether one who is not invited may ask to
+    /// join (`joinRoom`) and wait for an approval. Who invites
+    /// (`need_invite`). Requests that wait when it is turned off go on
+    /// waiting until they are approved or denied. A public room has no
+    /// requests: anybody joins it.
     #[action]
     fn setRequests(name: String, on: bool) {
-        if crate::the_default_room(&name) {
-            abort_message(EVERYONE);
-        }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        need(&room, rights::INVITE);
+        need_invite(&room);
         if room.requests == on {
             abort_message(if on { "requests are on already" } else { "requests are off already" });
         }
@@ -914,15 +947,52 @@ pub mod service {
         tell_row(&room);
     }
 
-    /// Makes a public room private, or a private one public. The owner.
+    /// WHO MAY INVITE into this invite-only room (`wire::invite`): any
+    /// member (0), the owner and the admins with the invite right (1, a
+    /// new room's), or the owner alone (2). THE OWNER, and nobody else:
+    /// not an admin with every right. Of a public room there is nothing
+    /// to say: anybody joins it.
     ///
-    /// PUBLIC TO PRIVATE: the member list stops being kept. No member row
-    /// is written from here on, the rows there are go as they are swept
-    /// (`sweepRoom`, by anybody), the room leaves the featured order, and
-    /// its key's number (`epoch`) goes up by one. PRIVATE TO PUBLIC: the
-    /// list starts with the owner alone; refused until the rows of an
-    /// earlier public time have all been swept, so that nobody is a member
-    /// again by an old row. The network's own room stays public.
+    /// What the chain holds people to is in `need_invite`. `MEMBERS` (0)
+    /// is a word to the members' devices and changes nothing an account
+    /// can do on chain.
+    #[action]
+    fn setInvite(name: String, who: u8) {
+        if !invite::a_choice(who) {
+            abort_message("who may invite is 0 (any member), 1 (the owner and admins with the invite right) or 2 (the owner only)");
+        }
+        let rooms = RoomTable::new();
+        let mut room = room_of(&rooms, &name);
+        owner_only(&room);
+        if !room.private {
+            abort_message("a public room is joined by anybody: nobody invites");
+        }
+        if room.invite == who {
+            abort_message("that is who may invite already");
+        }
+        room.invite = who;
+        log(&mut room, now(), log::Kind::Invite, None, format!("who={who}"));
+        stored(rooms.put(&room));
+        tell_row(&room);
+    }
+
+    /// Makes a public room invite-only (private), or an invite-only one
+    /// public. The owner.
+    ///
+    /// PUBLIC TO INVITE-ONLY: the member list stops being kept. No member
+    /// row is written from here on, the rows there are go as they are
+    /// swept (`sweepRoom`, by anybody), the room leaves the featured
+    /// order, and its key's number (`epoch`) goes up by one. Refused while
+    /// a link or a request of an earlier invite-only time is left, so that
+    /// no old link opens the room again.
+    ///
+    /// INVITE-ONLY TO PUBLIC: the list starts with the owner alone, and
+    /// requests are off; refused until the member rows of an earlier
+    /// public time have all been swept, so that nobody is a member again
+    /// by an old row. The links and the requests that wait are nothing to
+    /// a public room: nobody comes by such a link, one who asked joins by
+    /// itself (and its request goes with that), and `sweepRoom` removes
+    /// them all. The network's own room stays public.
     #[action]
     fn setPrivate(name: String, private: bool) {
         if crate::the_default_room(&name) {
@@ -932,13 +1002,16 @@ pub mod service {
         let mut room = room_of(&rooms, &name);
         owner_only(&room);
         if room.private == private {
-            abort_message(if private { "the room is private already" } else { "the room is public already" });
+            abort_message(if private { "the room is invite-only already" } else { "the room is public already" });
         }
         let was = crate::place(&room);
         let now = now();
         // (Told as what the room was: a room that is private from here on
         // says so in the clear once, with its last public row.)
         if private {
+            if links_of(&LinkTable::new(), &name).first().is_some() || RequestTable::new().get_index_pk().range(of_room(&name)).next().is_some() {
+                abort_message("links or requests of an earlier invite-only time are still being cleared: sweepRoom first");
+            }
             room.private = true;
             room.epoch += 1;
             let detail = format!("private=1 epoch={}", room.epoch);
@@ -950,6 +1023,7 @@ pub mod service {
                 abort_message("the old member list is still being cleared: sweepRoom first");
             }
             room.private = false;
+            room.requests = false;
             let owner = room.owner;
             enter(&mut room, owner, now);
             let detail = format!("private=0 epoch={}", room.epoch);
@@ -1229,7 +1303,8 @@ pub mod service {
     /// bytes, a compressed secp256k1 point; its secret stays with whoever
     /// made it and whoever was given the link), `label` at most 32 bytes
     /// on one line, `expires` a time after now or none, `limit` how many
-    /// may come by it (at least 1) or none. [INVITE]. A room has at most
+    /// may come by it (at least 1) or none. An invite-only room's, by who
+    /// invites there (`need_invite`). A room has at most
     /// 32 links that are neither revoked nor expired (and at most 64 link
     /// rows: `sweepRoom` removes the ones that are over).
     #[action]
@@ -1243,12 +1318,9 @@ pub mod service {
         if limit == Some(0) {
             abort_message("a link lets in at least 1");
         }
-        if crate::the_default_room(&name) {
-            abort_message(EVERYONE);
-        }
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        need(&room, rights::INVITE);
+        need_invite(&room);
         let now = now();
         if expires.is_some_and(|expires| expires <= now) {
             abort_message("a link expires after now, or never");
@@ -1273,12 +1345,12 @@ pub mod service {
     }
 
     /// Revokes a link: nobody comes by it again. Its row stays, marked,
-    /// until it is swept. [INVITE].
+    /// until it is swept. Who invites (`need_invite`).
     #[action]
     fn revokeLink(name: String, id: Vec<u8>) {
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        need(&room, rights::INVITE);
+        need_invite(&room);
         let links = LinkTable::new();
         let Some(mut link) = links.get_index_pk().get(&(name.clone(), id)) else { abort_message("no such link") };
         if link.revoked {
@@ -1291,14 +1363,15 @@ pub mod service {
         tell_link(&room, &link);
     }
 
-    /// The sender asks to join. It must not be banned
-    /// (a ban that has ended binds nobody).
+    /// The sender joins, or asks to. It must not be banned (a ban that
+    /// has ended binds nobody).
     ///
-    /// A PUBLIC room with requests off: it is a member. With requests on:
-    /// its request waits for `approve` or `deny`. A PRIVATE room with
-    /// requests on: its request waits (the room's key travels sealed, off
-    /// chain, once it is approved); with requests off a private room is
-    /// joined by a link only. Nobody joins the network's own room:
+    /// A PUBLIC room: any account of the network is a member from here
+    /// on, by itself: no invitation, no request, nobody's approval. The
+    /// ban is what keeps somebody out. AN INVITE-ONLY room with requests
+    /// on: its request waits for whoever invites (the room's key travels
+    /// sealed, off chain, once it is approved); with requests off it is
+    /// joined by an invitation only. Nobody joins the network's own room:
     /// everybody is in it. Not in the admin log.
     #[action]
     fn joinRoom(name: String) {
@@ -1315,18 +1388,9 @@ pub mod service {
         if !room.private && MemberTable::new().get_index_pk().get(&(name.clone(), account)).is_some() {
             abort_message("already a member");
         }
-        if room.requests {
-            let requests = RequestTable::new();
-            if requests.get_index_pk().get(&(name.clone(), account)).is_some() {
-                abort_message("already asked: the request waits");
-            }
-            stored(requests.put(&Request { room: name.clone(), account, link: Vec::new(), at: now }));
-            tell_request(&room, account, true);
-        } else if room.private {
-            abort_message("a private room is joined by a link");
-        } else {
+        if !room.private {
             let was = crate::place(&room);
-            // (One who asked while requests were on and joins now that they are off.)
+            // (One who asked, or came by a link, while the room was invite-only.)
             let asked = unrequest(&room, account).is_some();
             enter(&mut room, account, now);
             save(&rooms, was, &room);
@@ -1334,22 +1398,31 @@ pub mod service {
                 tell_request(&room, account, false);
             }
             tell_member(&room, account, true);
+        } else if room.requests {
+            let requests = RequestTable::new();
+            if requests.get_index_pk().get(&(name.clone(), account)).is_some() {
+                abort_message("already asked: the request waits");
+            }
+            stored(requests.put(&Request { room: name.clone(), account, link: Vec::new(), at: now }));
+            tell_request(&room, account, true);
+        } else {
+            abort_message("an invite-only room is joined by an invitation");
         }
         tell_standing(&room, account);
     }
 
-    /// The sender joins by a link: `id` names the link, `sig` is the
+    /// The sender comes by a link of an invite-only room: `id` names the link, `sig` is the
     /// signature by the link's key (ECDSA over secp256k1: r then s, 64
     /// bytes, s in the low half) of `wire::link_join_digest(name, sender)`.
     /// The signature names the joiner, and no secret is in the
     /// transaction: nobody who sees it can use the link for itself.
     ///
     /// The sender is not banned; the link is not
-    /// revoked, not expired and not used up. Its `used` goes up by one. A
-    /// PUBLIC room: the sender is a member (whether or not requests are
-    /// on). A PRIVATE room: a request marked with the link, which a device
-    /// that holds the room's key answers by sealing the key to the joiner
-    /// and calling `admit`. Not in the admin log.
+    /// revoked, not expired and not used up. Its `used` goes up by one,
+    /// and a request marked with the link waits, which a device of one
+    /// who invites answers by sealing the room's key to the joiner and
+    /// calling `admit`. Not in the admin log. (A public room has no
+    /// links: `joinRoom`.)
     ///
     /// The signature is checked by the chain's own service for the curve
     /// (`verify-k1`), which fails the transaction if it is not the key's.
@@ -1366,7 +1439,10 @@ pub mod service {
         }
         let account = get_sender();
         let rooms = RoomTable::new();
-        let mut room = room_of(&rooms, &name);
+        let room = room_of(&rooms, &name);
+        if !room.private {
+            abort_message("a public room is joined by anybody: joinRoom");
+        }
         let now = now();
         if banned(&name, account, now) {
             abort_message("banned");
@@ -1383,12 +1459,8 @@ pub mod service {
             abort_message("this link has been used up");
         }
         let requests = RequestTable::new();
-        if room.private {
-            if requests.get_index_pk().get(&(name.clone(), account)).is_some() {
-                abort_message("already asked: the request waits");
-            }
-        } else if MemberTable::new().get_index_pk().get(&(name.clone(), account)).is_some() {
-            abort_message("already a member");
+        if requests.get_index_pk().get(&(name.clone(), account)).is_some() {
+            abort_message("already asked: the request waits");
         }
         // The costly part last: everything cheaper has been refused.
         let claim = Claim { service: verify_k1::SERVICE, rawData: chat_wire::link_key_spki(&link.id) };
@@ -1397,54 +1469,36 @@ pub mod service {
         link.used += 1;
         stored(links.put(&link));
         tell_link(&room, &link);
-        if room.private {
-            stored(requests.put(&Request { room: name.clone(), account, link: link.id.clone(), at: now }));
-            tell_request(&room, account, true);
-        } else {
-            let was = crate::place(&room);
-            let asked = unrequest(&room, account).is_some();
-            enter(&mut room, account, now);
-            save(&rooms, was, &room);
-            if asked {
-                tell_request(&room, account, false);
-            }
-            tell_member(&room, account, true);
-        }
+        stored(requests.put(&Request { room: name.clone(), account, link: link.id.clone(), at: now }));
+        tell_request(&room, account, true);
         tell_standing(&room, account);
     }
 
-    /// Approves `account`'s request to join. [INVITE]. A PUBLIC room: it
-    /// is a member. A PRIVATE room: the request goes, and nothing else is
-    /// written (the key travels sealed, off chain). Whoever approves is
-    /// credited the request's storage (and pays for the member row).
+    /// Approves `account`'s request to join an invite-only room: the
+    /// request goes, and nothing else is written (the key travels sealed,
+    /// off chain). Who invites (`need_invite`). Whoever approves is
+    /// credited the request's storage.
     #[action]
     fn approve(name: String, account: AccountNumber) {
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        need(&room, rights::INVITE);
-        let was = crate::place(&room);
+        need_invite(&room);
         if unrequest(&room, account).is_none() {
             abort_message("no request of that account waits");
         }
-        let now = now();
-        if !room.private {
-            enter(&mut room, account, now);
-        }
-        log(&mut room, now, log::Kind::Approved, Some(account), String::new());
-        save(&rooms, was, &room);
+        log(&mut room, now(), log::Kind::Approved, Some(account), String::new());
+        stored(rooms.put(&room));
         tell_request(&room, account, false);
-        if !room.private {
-            tell_member(&room, account, true);
-        }
         tell_standing(&room, account);
     }
 
-    /// Denies `account`'s request to join: it goes. [INVITE].
+    /// Denies `account`'s request to join: it goes. Who invites
+    /// (`need_invite`).
     #[action]
     fn deny(name: String, account: AccountNumber) {
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        need(&room, rights::INVITE);
+        need_invite(&room);
         if unrequest(&room, account).is_none() {
             abort_message("no request of that account waits");
         }
@@ -1455,39 +1509,22 @@ pub mod service {
     }
 
     /// Removes `account`'s link-marked request once the room's key has
-    /// been sent to it. [INVITE]. In a PUBLIC room also, where the room
-    /// lets members add members (`permissions::ADD`) and the request's
-    /// link is still neither revoked nor expired, a member (its row is
-    /// there) that is neither banned nor muted.
-    ///
-    /// IN A PRIVATE ROOM THE INVITE RIGHT ALONE. A private room keeps no
-    /// member list, so the chain cannot tell a member of one from a
-    /// stranger: "members add members" is not something it can hold
-    /// anybody to there, and it lets nobody in on that word. (A public
-    /// room has link-marked requests only from a time it was private.
-    /// ROOMS-DESIGN.md 3 and 11.15.)
+    /// been sent to it. Who invites (`need_invite`): never a plain
+    /// account, whatever the room's `invite` says, for the chain cannot
+    /// tell a member of an invite-only room from a stranger. It gives
+    /// nobody the key and makes nobody a member: it removes the request.
     #[action]
     fn admit(name: String, account: AccountNumber) {
         let rooms = RoomTable::new();
         let mut room = room_of(&rooms, &name);
-        let sender = get_sender();
+        need_invite(&room);
         let requests = RequestTable::new();
         let Some(row) = requests.get_index_pk().get(&(name.clone(), account)) else { abort_message("no request of that account waits") };
         if row.link.is_empty() {
             abort_message("this request did not come by a link: approve or deny it");
         }
-        let now = now();
-        if room.private {
-            need(&room, rights::INVITE);
-        } else if rights_of(&room, sender) & rights::INVITE == 0 {
-            let live = LinkTable::new().get_index_pk().get(&(name.clone(), row.link.clone())).is_some_and(|link| crate::link_live(&link, now));
-            let member = MemberTable::new().get_index_pk().get(&(name.clone(), sender)).is_some();
-            if room.defaults & permissions::ADD == 0 || !live || !member || banned(&name, sender, now) || muted(&name, sender, now) {
-                abort_message("this needs the invite right, or a public room that lets members add members, a member of it who is neither banned nor muted, and a request whose link is still in use");
-            }
-        }
         requests.remove(&row);
-        log(&mut room, now, log::Kind::Admitted, Some(account), String::new());
+        log(&mut room, now(), log::Kind::Admitted, Some(account), String::new());
         stored(rooms.put(&room));
         tell_request(&room, account, false);
         tell_standing(&room, account);
@@ -1564,9 +1601,10 @@ pub mod service {
     /// whoever sweeps is credited the storage the rows held.
     ///
     /// OF AN OPEN ROOM: bans and mutes that have ended (the earliest
-    /// first); links that are revoked, expired or used up and were made
-    /// more than a day ago; and, of a private room, the member rows left
-    /// from when it was public. OF A CLOSED ROOM: every row, members
+    /// first); of an invite-only room, links that are revoked, expired or
+    /// used up and were made more than a day ago, and the member rows
+    /// left from when it was public; of a public room, every link and
+    /// every request left from when it was invite-only. OF A CLOSED ROOM: every row, members
     /// first, then admins, bans, mutes, links, requests and the log, and
     /// last the room's own: then the name is free.
     #[action]
@@ -1627,10 +1665,20 @@ pub mod service {
         }
         if left > 0 {
             for link in links_of(&links, &name) {
-                if left > 0 && !crate::link_open(&link, now) && link.at.saturating_add(LINK_KEPT) <= now {
+                if left > 0 && (!room.private || (!crate::link_open(&link, now) && link.at.saturating_add(LINK_KEPT) <= now)) {
                     links.remove(&link);
                     left -= 1;
                 }
+            }
+        }
+        let mut told = Vec::new();
+        if !room.private {
+            let requests = RequestTable::new();
+            while left > 0 {
+                let Some(row) = requests.get_index_pk().range(of_room(&name)).next() else { break };
+                requests.remove(&row);
+                told.push(row.account);
+                left -= 1;
             }
         }
         while left > 0 && room.private && room.members > 0 {
@@ -1642,6 +1690,11 @@ pub mod service {
         if left < n as u32 {
             stored(rooms.put(&room));
             tell_row(&room);
+        }
+        // (Each whose request went is told that what it is to the room changed.)
+        for account in told {
+            tell_request(&room, account, false);
+            tell_standing(&room, account);
         }
     }
 

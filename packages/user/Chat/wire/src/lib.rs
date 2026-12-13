@@ -174,12 +174,34 @@ pub mod rights {
 pub mod permissions {
     pub const TEXT: u32 = 1;
     pub const MEDIA: u32 = 2;
-    /// Add members (a private room: may pass the key on, and `admit`).
-    pub const ADD: u32 = 4;
+    // (4 was "add members". Who may invite is not a member permission an
+    // admin sets: it is the room's `invite`, which the owner sets. The
+    // bit is not used again.)
     pub const PIN: u32 = 8;
-    pub const ALL: u32 = 15;
+    pub const ALL: u32 = TEXT | MEDIA | PIN;
     /// A new room's: text and media.
     pub const NEW_ROOM: u32 = TEXT | MEDIA;
+}
+
+/// WHO MAY INVITE into an invite-only room (`Room.invite`): the owner's
+/// choice, one of three. A public room has no invitations: anybody joins.
+pub mod invite {
+    /// Any member. The chain keeps no member list of an invite-only room,
+    /// so it cannot hold anybody to this: on chain the room's links and
+    /// requests stay with `ADMINS`, and a member's invitation is the
+    /// room's key passed on by that member's device, which the members'
+    /// devices judge against the room's signed roster.
+    pub const MEMBERS: u8 = 0;
+    /// The owner, and the admins the owner (or an admin who may) gave the
+    /// invite right. A new room's.
+    pub const ADMINS: u8 = 1;
+    /// The owner alone.
+    pub const OWNER: u8 = 2;
+    pub const NEW_ROOM: u8 = ADMINS;
+
+    pub fn a_choice(who: u8) -> bool {
+        who <= OWNER
+    }
 }
 
 /// A room's history limits, each a kind and a number. (Two plain fields
@@ -257,12 +279,14 @@ pub mod log {
         Denied = 16,
         Admitted = 17,
         Closed = 18,
+        /// `setInvite`. `who=0|1|2` (`crate::invite`)
+        Invite = 19,
     }
 
     impl Kind {
-        pub const ALL: [Kind; 19] = [
+        pub const ALL: [Kind; 20] = [
             Kind::Created, Kind::Edited, Kind::Modes, Kind::Requests, Kind::Private, Kind::AdminSet, Kind::AdminRemoved, Kind::Resigned, Kind::HandedOver, Kind::Banned,
-            Kind::Unbanned, Kind::Muted, Kind::Unmuted, Kind::LinkMade, Kind::LinkRevoked, Kind::Approved, Kind::Denied, Kind::Admitted, Kind::Closed,
+            Kind::Unbanned, Kind::Muted, Kind::Unmuted, Kind::LinkMade, Kind::LinkRevoked, Kind::Approved, Kind::Denied, Kind::Admitted, Kind::Closed, Kind::Invite,
         ];
 
         pub fn of(kind: u8) -> Option<Kind> {
@@ -405,6 +429,7 @@ pub mod events {
         pub newcomer_n: u32,
         pub requests: bool,
         pub defaults: u32,
+        pub invite: u8,
         pub epoch: u32,
         pub created: u32,
         pub keeper: Account,
@@ -638,6 +663,7 @@ mod tests {
             newcomer_n: MAX_KEEP_COUNT,
             requests: true,
             defaults: crate::permissions::ALL,
+            invite: crate::invite::OWNER,
             epoch: u32::MAX,
             created: u32::MAX,
             keeper: 7,
@@ -675,7 +701,9 @@ mod tests {
         assert_eq!((rights::INFO, rights::DELETE, rights::BAN, rights::INVITE, rights::PIN, rights::TOPICS, rights::ADMINS), (1, 2, 4, 8, 16, 32, 64));
         assert_eq!((rights::ALL, rights::MODERATOR), (127, 14));
         assert!(rights::within(rights::BAN, rights::MODERATOR) && !rights::within(rights::ADMINS, rights::MODERATOR) && rights::within(0, 0) && !rights::within(rights::MODERATOR, rights::BAN));
-        assert_eq!((permissions::TEXT, permissions::MEDIA, permissions::ADD, permissions::PIN, permissions::NEW_ROOM), (1, 2, 4, 8, 3));
+        assert_eq!((permissions::TEXT, permissions::MEDIA, permissions::PIN, permissions::ALL, permissions::NEW_ROOM), (1, 2, 8, 11, 3));
+        assert_eq!((crate::invite::MEMBERS, crate::invite::ADMINS, crate::invite::OWNER, crate::invite::NEW_ROOM), (0, 1, 2, 1));
+        assert!(crate::invite::a_choice(0) && crate::invite::a_choice(2) && !crate::invite::a_choice(3));
         assert!(a_keep(KEEP_ALL, 0) && a_keep(KEEP_DAYS, 1) && a_keep(KEEP_DAYS, MAX_KEEP_DAYS) && a_keep(KEEP_COUNT, MAX_KEEP_COUNT));
         assert!(!a_keep(KEEP_ALL, 1) && !a_keep(KEEP_DAYS, 0) && !a_keep(KEEP_DAYS, MAX_KEEP_DAYS + 1) && !a_keep(KEEP_COUNT, 0) && !a_keep(3, 0));
         assert!(a_newcomer(NEWCOMER_NOTHING, 0) && a_newcomer(NEWCOMER_LAST, 1) && a_newcomer(NEWCOMER_ALL_KEPT, 0));
@@ -683,7 +711,7 @@ mod tests {
         for (at, kind) in log::Kind::ALL.iter().enumerate() {
             assert_eq!((*kind as u8 as usize, log::Kind::of(at as u8)), (at, Some(*kind)));
         }
-        assert_eq!(log::Kind::of(19), None);
+        assert_eq!(log::Kind::of(20), None);
         assert_eq!(log::held("x".repeat(300)).len(), MAX_DETAIL);
         assert_eq!(log::held(format!("{}{}", "x".repeat(199), "\u{e9}")).len(), 199, "cut at a character");
     }

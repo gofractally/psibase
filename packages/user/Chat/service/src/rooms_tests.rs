@@ -166,6 +166,7 @@ pub(super) fn rooms_agree(chain: &Chain) -> Vec<Room> {
             assert!(room.private || !members.contains(&ban.account), "{name}: a banned member");
         }
         assert!(link_rows(chain, name).len() <= MAX_LINK_ROWS);
+        assert!(room.private || !room.requests, "{name}: a public room takes no requests");
     }
     let there = |name: &String| all.iter().any(|room| &room.name == name);
     assert!(chain.open::<Admin, AdminTable>().get_index_pk().iter().all(|row| there(&row.room)), "an admin of no room");
@@ -236,6 +237,7 @@ fn changed(room: &Room) -> (Audience, Event) {
         newcomer_n: room.newcomer_n,
         requests: room.requests,
         defaults: room.defaults,
+        invite: room.invite,
         epoch: room.epoch,
         created: room.created,
         keeper: room.keeper.map_or(0, |keeper| keeper.value),
@@ -248,7 +250,7 @@ fn changed(room: &Room) -> (Audience, Event) {
 
 // Queries.
 
-const ROOM_FIELDS: &str = "name title description picture accent owner private announce slow timer keepKind keepN newcomerKind newcomerN requests defaults epoch created members admins bans logFirst logNext keeper";
+const ROOM_FIELDS: &str = "name title description picture accent owner private announce slow timer keepKind keepN newcomerKind newcomerN requests defaults invite epoch created members admins bans logFirst logNext keeper";
 const STANDING_FIELDS: &str = "owner rights title member banned bannedUntil banReason mutedUntil requested";
 
 /// One page of a list: its nodes (each with its cursor checked to be a
@@ -293,7 +295,7 @@ fn room_json(room: &Room) -> serde_json::Value {
         "name": room.name, "title": room.title, "description": room.description, "picture": psio::hex::to_hex_lower(&room.picture), "accent": room.accent,
         "owner": room.owner.to_string(), "private": room.private, "announce": room.announce, "slow": room.slow, "timer": room.timer,
         "keepKind": room.keep_kind, "keepN": room.keep_n, "newcomerKind": room.newcomer_kind, "newcomerN": room.newcomer_n,
-        "requests": room.requests, "defaults": room.defaults, "epoch": room.epoch, "created": room.created,
+        "requests": room.requests, "defaults": room.defaults, "invite": room.invite, "epoch": room.epoch, "created": room.created,
         "members": if room.private { 0 } else { room.members }, "admins": room.admins, "bans": room.bans,
         "logFirst": room.log_first, "logNext": room.log_next, "keeper": room.keeper.map(|keeper| keeper.to_string()),
     })
@@ -371,6 +373,7 @@ fn a_room_is_made_public_or_private_by_an_account_which_is_its_owner(chain: psib
         newcomer_n: 0,
         requests: false,
         defaults: permissions::TEXT | permissions::MEDIA,
+        invite: chat_wire::invite::ADMINS,
         epoch: 0,
         created: at,
         members: 1,
@@ -453,7 +456,8 @@ fn what_a_room_says_of_itself_and_its_modes_are_held_to_their_bounds(chain: psib
     let modes = |announce: bool, slow: u32, defaults: u32, timer: u32, keep: (u8, u32), newcomer: (u8, u32)| why(by!(chain, alice).setModes(s("lobby"), announce, slow, defaults, timer, keep.0, keep.1, newcomer.0, newcomer.1).get());
     let (all, kept) = ((history::KEEP_ALL, 0), (history::NEWCOMER_ALL_KEPT, 0));
     assert!(modes(false, MAX_SLOW + 1, 3, 0, all, kept).contains("slow mode is at most 3600 seconds"));
-    assert!(modes(false, 0, 16, 0, all, kept).contains("member permissions are the bits"));
+    assert!(modes(false, 0, 16, 0, all, kept).contains("member permissions are the bits 1, 2 and 8"));
+    assert!(modes(false, 0, 4, 0, all, kept).contains("member permissions are the bits 1, 2 and 8"), "who may invite is no member permission");
     for timer in [1, MIN_TIMER - 1, MAX_TIMER + 1] {
         assert!(modes(false, 0, 3, timer, all, kept).contains("a timer is off (0), or 5 seconds to 4 weeks"));
     }
@@ -483,10 +487,8 @@ fn an_admin_without_a_right_is_refused_that_rights_actions_and_with_it_is_not(ch
     let [alice, bob, carol, mallory] = people(&chain)?;
     let more = crowd(&chain, 2)?;
     let (dave, erin) = (more[0], more[1]);
-    create(&chain, alice, "lobby")?;
-    for who in [bob, carol, dave, erin] {
-        join(&chain, who, "lobby")?;
-    }
+    // (An invite-only room, with who may invite as a new room has it: every right has actions there.)
+    create_private(&chain, alice, "lobby")?;
     let id = fake_id(9);
     let later = now(&chain) + 100_000;
     type Act<'a> = (&'static str, Box<dyn Fn(AccountNumber) -> String + 'a>);
@@ -520,7 +522,7 @@ fn an_admin_without_a_right_is_refused_that_rights_actions_and_with_it_is_not(ch
         ),
         (rights::ADMINS, vec![("setAdmin", Box::new(|who| why(by!(chain, who).setAdmin(name(), carol, rights::ADMINS, s("")).get())))]),
     ];
-    // A member, and an account that is nothing to the room and cannot chat: each refused, for the right it lacks.
+    // Accounts that are no admin of the room: each refused, for the right it lacks.
     for (right, list) in &acts {
         for (what, act) in list {
             for who in [carol, mallory] {
@@ -561,7 +563,8 @@ fn an_admin_without_a_right_is_refused_that_rights_actions_and_with_it_is_not(ch
     }
     // What only the owner does, an admin with every right does not.
     admin(&chain, alice, "lobby", bob, rights::ALL)?;
-    no(by!(chain, bob).setPrivate(name(), true).get(), OWNER_ONLY);
+    no(by!(chain, bob).setPrivate(name(), false).get(), OWNER_ONLY);
+    no(by!(chain, bob).setInvite(name(), chat_wire::invite::MEMBERS).get(), OWNER_ONLY);
     no(by!(chain, bob).handOver(name(), bob).get(), OWNER_ONLY);
     no(by!(chain, bob).closeRoom(name()).get(), OWNER_ONLY);
     assert_eq!(room(&chain, "lobby").owner, alice);
@@ -807,9 +810,11 @@ fn a_ban_takes_the_member_row_and_a_waiting_request_and_keeps_the_account_out(ch
     let [alice, bob, carol, mallory] = people(&chain)?;
     create(&chain, alice, "lobby")?;
     join(&chain, bob, "lobby")?;
-    by!(chain, alice).setRequests(s("lobby"), true).get()?;
-    join(&chain, carol, "lobby")?;
-    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len()), (vec![alice, bob], 1));
+    // (A request waits only in an invite-only room.)
+    create_private(&chain, alice, "cellar")?;
+    by!(chain, alice).setRequests(s("cellar"), true).get()?;
+    join(&chain, carol, "cellar")?;
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "cellar").len()), (vec![alice, bob], 1));
     // The form of a ban.
     no(by!(chain, alice).ban(s("lobby"), bob, "r".repeat(MAX_REASON + 1), None).get(), "a reason is at most 160 bytes");
     no(by!(chain, alice).ban(s("lobby"), bob, s("two\nlines"), None).get(), "a reason is at most 160 bytes");
@@ -824,22 +829,22 @@ fn a_ban_takes_the_member_row_and_a_waiting_request_and_keeps_the_account_out(ch
     assert_eq!(member_rows(&chain, "lobby"), vec![alice]);
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Banned, alice, Some(bob), s("until=0 epoch=0 spam")));
     assert_eq!(told(&chain), vec![(Audience::Public, Event::RoomBan(events::RoomBan { name: s("lobby"), account: bob.value, banned: true, until: 0, members: 1, bans: 1 })), standing_event("lobby", bob)]);
-    // carol's request goes with her ban, and that is told.
+    // carol's request goes with her ban, and that is told (of an invite-only room: as hints).
+    by!(chain, alice).ban(s("cellar"), carol, s(""), None).get()?;
+    assert_eq!(request_rows(&chain, "cellar"), vec![]);
+    assert_eq!(told(&chain), vec![hint("cellar", events::index::ROOM_REQUEST), hint("cellar", events::index::ROOM_BAN), standing_event("cellar", carol)]);
+    // One who is nothing to the room is banned like anybody.
     by!(chain, alice).ban(s("lobby"), carol, "r".repeat(MAX_REASON), Some(at + 500)).get()?;
-    assert_eq!(request_rows(&chain, "lobby"), vec![]);
     assert_eq!(
         told(&chain),
-        vec![
-            (Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: carol.value, waiting: false })),
-            (Audience::Public, Event::RoomBan(events::RoomBan { name: s("lobby"), account: carol.value, banned: true, until: at + 500, members: 1, bans: 2 })),
-            standing_event("lobby", carol)
-        ]
+        vec![(Audience::Public, Event::RoomBan(events::RoomBan { name: s("lobby"), account: carol.value, banned: true, until: at + 500, members: 1, bans: 2 })), standing_event("lobby", carol)]
     );
     assert_eq!(logged(&chain, "lobby").last().unwrap().3, format!("until={} epoch=0 {}", at + 500, "r".repeat(MAX_REASON)), "the longest reason fits a detail whole");
-    // Banned: no joining, by request or by link.
+    // Banned: no joining. The ban is what keeps an account out of a public room, and nothing else does.
     for who in [bob, carol] {
         no(join(&chain, who, "lobby"), "banned");
     }
+    no(join(&chain, carol, "cellar"), "banned");
     // Anybody can be banned, whatever it is to the room or to Chat.
     by!(chain, alice).ban(s("lobby"), mallory, s(""), None).get()?;
     by!(chain, alice).ban(s("lobby"), account!("nobody"), s(""), None).get()?;
@@ -848,13 +853,13 @@ fn a_ban_takes_the_member_row_and_a_waiting_request_and_keeps_the_account_out(ch
     by!(chain, alice).ban(s("lobby"), bob, s("again"), Some(at + 900)).get()?;
     let row = ban_rows(&chain, "lobby").into_iter().find(|row| row.account == bob).unwrap();
     assert_eq!((row.reason.as_str(), row.until, room(&chain, "lobby").bans), ("again", Some(at + 900), 4));
-    // Lifted: by the ban right; then it joins (as a request: requests are on).
+    // Lifted: by the ban right; then it joins, by itself.
     no(by!(chain, bob).unban(s("lobby"), bob).get(), &needs(rights::BAN));
     by!(chain, alice).unban(s("lobby"), bob).get()?;
     no(by!(chain, alice).unban(s("lobby"), bob).get(), "not banned");
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Unbanned, alice, Some(bob), s("")));
     join(&chain, bob, "lobby")?;
-    assert_eq!(request_rows(&chain, "lobby").len(), 1);
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len()), (vec![alice, bob], 0));
     // Mutes: the row, replaced by another mute, lifted.
     by!(chain, alice).mute(s("lobby"), bob, at + 100).get()?;
     by!(chain, alice).mute(s("lobby"), bob, at + 200).get()?;
@@ -946,7 +951,11 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
     let [alice, bob, carol, mallory] = people(&chain)?;
     let more = crowd(&chain, 3)?;
     let (dave, erin, frank) = (more[0], more[1], more[2]);
-    create(&chain, alice, "lobby")?;
+    // (Links are an invite-only room's. A public room has none: anybody joins it.)
+    create_private(&chain, alice, "lobby")?;
+    create(&chain, alice, "open")?;
+    no(by!(chain, alice).makeLink(s("open"), fake_id(1), s(""), None, None).get(), "a public room is joined by anybody: it has no invite links and no requests");
+    no(by!(chain, bob).joinByLink(s("open"), fake_id(1), vec![1; 64]).get(), "a public room is joined by anybody: joinRoom");
     let (key, id) = link_key(7);
     let (other_key, other_id) = link_key(8);
     let at = now(&chain);
@@ -966,7 +975,7 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
     let made_at = now(&chain);
     assert_eq!(make(id.clone(), "for friends", Some(at + 1000), Some(3)), "");
     assert_eq!(link_rows(&chain, "lobby"), vec![Link { room: s("lobby"), id: id.clone(), by: alice, label: s("for friends"), expires: Some(at + 1000), limit: Some(3), used: 0, revoked: false, at: made_at }]);
-    assert_eq!(told(&chain), vec![(Audience::Public, Event::RoomLink(events::RoomLink { name: s("lobby"), id: id.clone(), used: 0, revoked: false }))]);
+    assert_eq!(told(&chain), vec![hint("lobby", events::index::ROOM_LINK)]);
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::LinkMade, alice, None, format!("id={} expires={} limit=3 for friends", psio::hex::to_hex_lower(&id), at + 1000)));
     assert!(make(id.clone(), "", None, None).contains("the room has this link already"));
     assert_eq!(make(other_id.clone(), "", None, None), "");
@@ -992,32 +1001,31 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
         k256::ecdsa::Signature::from_scalars(*r, -*s).unwrap().to_bytes().to_vec()
     };
     assert!(twin != good && come(bob, &id, twin).contains("signature invalid"));
-    assert_eq!((link_row(&chain, "lobby", &id).used, member_rows(&chain, "lobby")), (0, vec![alice]), "nothing was counted and nobody is in");
+    assert_eq!((link_row(&chain, "lobby", &id).used, request_rows(&chain, "lobby")), (0, vec![]), "nothing was counted and nobody waits");
     told(&chain);
 
-    // A GOOD ONE: bob is a member, the link has been used once, and none of it is in the admin log.
+    // A GOOD ONE: bob's request waits, marked with the link, the link has been used once, and none of it is in the admin log.
     let entries = logged(&chain, "lobby").len();
+    let came_at = now(&chain);
     let joined = by!(chain, bob).joinByLink(s("lobby"), id.clone(), good.clone());
     // The transaction's CPU time as the chain billed it: what `cpu-limit` answered `transact` at its end.
     let billed = |trace: &TransactionTrace| ran(trace, account!("cpu-limit"), "getCpuTime").and_then(|(_, answer)| Some(i64::from_le_bytes(answer.get(..8)?.try_into().ok()?)));
     let (join_ns, verify_ns) = (ran(&joined.trace, CHAT, "joinByLink").unwrap().0, ran(&joined.trace, account!("verify-k1"), "verifySys").unwrap().0);
     let cpu = billed(&joined.trace);
     joined.get()?;
-    assert_eq!((link_row(&chain, "lobby", &id).used, member_rows(&chain, "lobby")), (1, vec![alice, bob]));
+    assert_eq!((link_row(&chain, "lobby", &id).used, request_rows(&chain, "lobby")), (1, vec![Request { room: s("lobby"), account: bob, link: id.clone(), at: came_at }]));
+    assert_eq!(member_rows(&chain, "lobby"), vec![], "no member row, ever");
     assert_eq!(logged(&chain, "lobby").len(), entries);
-    assert_eq!(
-        told(&chain),
-        vec![(Audience::Public, Event::RoomLink(events::RoomLink { name: s("lobby"), id: id.clone(), used: 1, revoked: false })), member_event("lobby", bob, true, 2), standing_event("lobby", bob)]
-    );
-    // What it costs, beside a plain join (psitest's clock, this machine; the whole action, the check inside it).
-    let plain = by!(chain, dave).joinRoom(s("lobby"));
+    assert_eq!(told(&chain), vec![hint("lobby", events::index::ROOM_LINK), hint("lobby", events::index::ROOM_REQUEST), standing_event("lobby", bob)]);
+    // What it costs, beside a plain join of a public room (psitest's clock, this machine; the whole action, the check inside it).
+    let plain = by!(chain, dave).joinRoom(s("open"));
     let plain_ns = ran(&plain.trace, CHAT, "joinRoom").unwrap().0;
     let plain_cpu = billed(&plain.trace);
     plain.get()?;
     println!("LINK-JOIN-COST joinByLink={join_ns}ns of which verify-k1::verifySys={verify_ns}ns, transaction billed {cpu:?}ns; joinRoom={plain_ns}ns, transaction billed {plain_cpu:?}ns");
     assert!(verify_ns > 0 && join_ns > verify_ns);
-    // The same signature again: he is in already. And a member is not counted twice.
-    assert!(come(bob, &id, good).contains("already a member"));
+    // The same signature again: he waits already, and is not counted twice.
+    assert!(come(bob, &id, good).contains("already asked"));
     assert_eq!(come(carol, &id, carols), "");
     // USED UP: the third comes, the fourth does not.
     assert_eq!(come(erin, &id, signed(&key, "lobby", erin)), "");
@@ -1040,7 +1048,7 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
     assert_eq!(make(open_id.clone(), "", None, None), "");
     by!(chain, alice).ban(s("lobby"), frank, s(""), None).get()?;
     assert!(come(frank, &open_id, signed(&open_key, "lobby", frank)).contains("banned"));
-    assert_eq!(member_rows(&chain, "lobby"), vec![alice, bob, carol, dave, erin]);
+    assert_eq!(request_rows(&chain, "lobby").iter().map(|row| row.account).collect::<Vec<_>>(), vec![bob, carol, erin]);
 
     // The links that are over go by a sweep once they were made more than a day ago; the open one stays.
     by!(chain, mallory).sweepRoom(s("lobby"), 64).get()?;
@@ -1055,7 +1063,7 @@ fn a_link_lets_in_whoever_its_key_signed_for_and_nobody_else(chain: psibase::Cha
 #[psibase::test_case(packages("Chat"))]
 fn a_room_has_at_most_32_links_in_use(chain: psibase::Chain) -> Outcome {
     let [alice, _, _, mallory] = people(&chain)?;
-    create(&chain, alice, "lobby")?;
+    create_private(&chain, alice, "lobby")?;
     let make = |n: u8| why(by!(chain, alice).makeLink(s("lobby"), fake_id(n), s(""), None, None).get());
     for n in 0..MAX_LINKS as u8 {
         assert_eq!(make(n), "");
@@ -1084,43 +1092,47 @@ fn a_room_has_at_most_32_links_in_use(chain: psibase::Chain) -> Outcome {
 // --------------------------------------------------------------- requests
 
 #[psibase::test_case(packages("Chat"))]
-fn with_requests_on_a_join_waits_for_an_approval(chain: psibase::Chain) -> Outcome {
+fn an_invite_only_room_with_requests_on_takes_a_request_that_waits_for_who_invites(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     let more = crowd(&chain, 2)?;
     let (dave, erin) = (more[0], more[1]);
-    create(&chain, alice, "lobby")?;
+    // A PUBLIC room takes no requests: anybody joins it.
+    create(&chain, alice, "open")?;
+    no(by!(chain, alice).setRequests(s("open"), true).get(), "a public room is joined by anybody: it has no invite links and no requests");
+    for (what, said) in [("approve", why(by!(chain, alice).approve(s("open"), bob).get())), ("deny", why(by!(chain, alice).deny(s("open"), bob).get())), ("admit", why(by!(chain, alice).admit(s("open"), bob).get()))] {
+        assert!(said.contains("a public room is joined by anybody"), "{what}: {said}");
+    }
+    create_private(&chain, alice, "lobby")?;
+    no(join(&chain, bob, "lobby"), "an invite-only room is joined by an invitation");
     no(by!(chain, alice).setRequests(s("lobby"), false).get(), "requests are off already");
     by!(chain, alice).setRequests(s("lobby"), true).get()?;
     no(by!(chain, alice).setRequests(s("lobby"), true).get(), "requests are on already");
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Requests, alice, None, s("on=1")));
     told(&chain);
-    // A join makes a request, not a member; asked once.
+    // A join makes a request, and no member; asked once.
     let at = now(&chain);
     join(&chain, bob, "lobby")?;
     assert_eq!(request_rows(&chain, "lobby"), vec![Request { room: s("lobby"), account: bob, link: vec![], at }]);
-    assert_eq!(member_rows(&chain, "lobby"), vec![alice]);
-    assert_eq!(told(&chain), vec![(Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: bob.value, waiting: true })), standing_event("lobby", bob)]);
+    assert_eq!(member_rows(&chain, "lobby"), vec![]);
+    assert_eq!(told(&chain), vec![hint("lobby", events::index::ROOM_REQUEST), standing_event("lobby", bob)]);
     assert_eq!(standing(&chain, "lobby", bob), standing_of(serde_json::json!({"requested": true})));
     no(join(&chain, bob, "lobby"), "already asked");
     for who in [carol, dave, erin] {
         join(&chain, who, "lobby")?;
     }
-    // Approving and denying take the invite right.
+    assert_eq!(list(&chain, None, "roomRequests", "name: \"lobby\"", "account", 50).len(), 4);
+    // Approving and denying are for who invites: here the owner and the admins with the invite right.
     no(by!(chain, bob).approve(s("lobby"), bob).get(), &needs(rights::INVITE));
     no(by!(chain, carol).deny(s("lobby"), bob).get(), &needs(rights::INVITE));
-    // APPROVE: a member (the public room), the request gone.
+    // APPROVE: the request gone, and nothing else written (the key travels sealed, off chain).
     by!(chain, alice).approve(s("lobby"), bob).get()?;
-    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len(), room(&chain, "lobby").members), (vec![alice, bob], 3, 2));
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len(), room(&chain, "lobby").members), (vec![], 3, 0));
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Approved, alice, Some(bob), s("")));
-    assert_eq!(
-        told(&chain).into_iter().rev().take(3).rev().collect::<Vec<_>>(),
-        vec![(Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: bob.value, waiting: false })), member_event("lobby", bob, true, 2), standing_event("lobby", bob)]
-    );
+    assert_eq!(told(&chain).into_iter().rev().take(2).rev().collect::<Vec<_>>(), vec![hint("lobby", events::index::ROOM_REQUEST), standing_event("lobby", bob)]);
     no(by!(chain, alice).approve(s("lobby"), bob).get(), "no request of that account waits");
-    no(join(&chain, bob, "lobby"), "already a member");
-    // DENY: the request goes and nobody comes in; it may ask again.
+    // DENY: the request goes; it may ask again.
     by!(chain, alice).deny(s("lobby"), carol).get()?;
-    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len()), (vec![alice, bob], 2));
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").len()), (vec![], 2));
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Denied, alice, Some(carol), s("")));
     no(by!(chain, alice).deny(s("lobby"), carol).get(), "no request of that account waits");
     join(&chain, carol, "lobby")?;
@@ -1131,13 +1143,14 @@ fn with_requests_on_a_join_waits_for_an_approval(chain: psibase::Chain) -> Outco
     assert_eq!((request_rows(&chain, "lobby").len(), logged(&chain, "lobby").len()), (2, entries));
     // A request that did not come by a link is not for `admit`.
     no(by!(chain, alice).admit(s("lobby"), dave).get(), "this request did not come by a link: approve or deny it");
-    // An admin with the invite right approves; requests off again: who waits goes on waiting, and who joins is in at once.
+    // An admin with the invite right approves; requests off again: who waits goes on waiting, and nobody else asks.
     by!(chain, alice).setAdmin(s("lobby"), bob, rights::INVITE, s("")).get()?;
     by!(chain, bob).setRequests(s("lobby"), false).get()?;
     assert_eq!(request_rows(&chain, "lobby").iter().map(|row| row.account).collect::<Vec<_>>(), vec![dave, erin]);
     by!(chain, bob).approve(s("lobby"), dave).get()?;
-    join(&chain, erin, "lobby")?;
-    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby")), (vec![alice, bob, dave, erin], vec![]));
+    no(join(&chain, mallory, "lobby"), "an invite-only room is joined by an invitation");
+    by!(chain, bob).deny(s("lobby"), erin).get()?;
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby")), (vec![], vec![]));
     let asked = list(&chain, None, "roomRequests", "name: \"lobby\"", "account", 50);
     assert_eq!(asked.len(), 0);
     rooms_agree(&chain);
@@ -1153,8 +1166,8 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     let (dave, erin, frank) = (more[0], more[1], more[2]);
     create_private(&chain, alice, "cellar")?;
     assert_eq!(room(&chain, "cellar").epoch, 1);
-    // Requests off: only a link.
-    no(join(&chain, bob, "cellar"), "a private room is joined by a link");
+    // Requests off: only an invitation.
+    no(join(&chain, bob, "cellar"), "an invite-only room is joined by an invitation");
     let (key, id) = link_key(21);
     by!(chain, alice).makeLink(s("cellar"), id.clone(), s("the door"), None, None).get()?;
     told(&chain);
@@ -1173,8 +1186,9 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     }
     told(&chain);
 
-    // ADMIT, once the key has been sent: by the invite right. The request goes, and nothing else is written.
-    // IN A PRIVATE ROOM THE INVITE RIGHT ALONE: not one who came by the link (the chain knows no members here), not a stranger.
+    // ADMIT, once the key has been sent: by who invites (in a new room the owner and the admins with the invite
+    // right). The request goes, and nothing else is written. Not one who came by the link (the chain knows no
+    // members here), not a stranger.
     no(by!(chain, bob).admit(s("cellar"), bob).get(), &needs(rights::INVITE));
     no(by!(chain, mallory).admit(s("cellar"), bob).get(), &needs(rights::INVITE));
     by!(chain, alice).admit(s("cellar"), bob).get()?;
@@ -1183,10 +1197,7 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     assert_eq!(told(&chain), vec![hint("cellar", events::index::ROOM_REQUEST), standing_event("cellar", bob)]);
     assert_eq!(standing(&chain, "cellar", bob), standing_of(serde_json::json!({})), "the chain does not say who is in a private room");
     no(by!(chain, alice).admit(s("cellar"), bob).get(), "no request of that account waits");
-    // "Members add members" changes nothing in a private room: the chain cannot tell a member from a stranger,
-    // so neither the one who came by the link nor a stranger admits. An admin without the invite right does not;
-    // an admin with it does.
-    by!(chain, alice).setModes(s("cellar"), false, 0, permissions::NEW_ROOM | permissions::ADD, 0, 0, 0, 2, 0).get()?;
+    // An admin without the invite right does not admit; an admin with it does.
     no(by!(chain, bob).admit(s("cellar"), carol).get(), &needs(rights::INVITE));
     no(by!(chain, mallory).admit(s("cellar"), carol).get(), &needs(rights::INVITE));
     admin(&chain, alice, "cellar", mallory, rights::BAN | rights::DELETE)?;
@@ -1247,56 +1258,130 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     Ok(())
 }
 
-/// A public room holds link-marked requests only from a time it was private. There, where members add members,
-/// a member admits: one whose row is there, neither banned nor muted, while the request's link is in use.
+/// WHO MAY INVITE: the owner's choice, one of three, and what the chain holds each account to under each.
 #[psibase::test_case(packages("Chat"))]
-fn in_a_public_room_that_lets_members_add_members_a_member_admits_and_nobody_else(chain: psibase::Chain) -> Outcome {
-    const REFUSED: &str = "this needs the invite right, or a public room that lets members add members";
+fn the_owner_says_who_invites_into_an_invite_only_room_and_no_stranger_does_under_any_choice(chain: psibase::Chain) -> Outcome {
+    use chat_wire::invite;
+    const OWNER_INVITES: &str = "in this room only the owner invites";
     let [alice, bob, carol, mallory] = people(&chain)?;
-    let more = crowd(&chain, 5)?;
-    let (dave, erin) = (more[0], more[1]);
+    let more = crowd(&chain, 4)?;
+    let (dave, erin, frank, gina) = (more[0], more[1], more[2], more[3]);
     create_private(&chain, alice, "attic")?;
-    let (key, id) = link_key(41);
-    by!(chain, alice).makeLink(s("attic"), id.clone(), s(""), None, None).get()?;
-    for who in &more[2..] {
-        by!(chain, *who).joinByLink(s("attic"), id.clone(), signed(&key, "attic", *who)).get()?;
+    // bob holds every right, carol is a moderator (the invite right among hers), dave bans and nothing else;
+    // mallory is nothing to the room.
+    admin(&chain, alice, "attic", bob, rights::ALL)?;
+    admin(&chain, alice, "attic", carol, rights::MODERATOR)?;
+    admin(&chain, alice, "attic", dave, rights::BAN)?;
+    // A new room's: the owner and those given the invite right. To the queries too.
+    assert_eq!(room(&chain, "attic").invite, invite::ADMINS);
+    assert_eq!(room_asked(&chain, "attic")["invite"], 1);
+
+    // THE OWNER SETS IT, and nobody else: not an admin with every right.
+    no(by!(chain, bob).setInvite(s("attic"), invite::OWNER).get(), OWNER_ONLY);
+    no(by!(chain, mallory).setInvite(s("attic"), invite::MEMBERS).get(), OWNER_ONLY);
+    no(by!(chain, alice).setInvite(s("attic"), 3).get(), "who may invite is 0 (any member), 1 (the owner and admins with the invite right) or 2 (the owner only)");
+    no(by!(chain, alice).setInvite(s("attic"), invite::ADMINS).get(), "that is who may invite already");
+    no(by!(chain, alice).setInvite(s("nosuchroom"), invite::OWNER).get(), NO_ROOM);
+    // A public room has nobody who invites: anybody joins.
+    create(&chain, alice, "open")?;
+    no(by!(chain, alice).setInvite(s("open"), invite::OWNER).get(), "a public room is joined by anybody: nobody invites");
+    assert_eq!(room(&chain, "attic").invite, invite::ADMINS);
+
+    // Every action of an invitation, by `who`: what each said. (A link of its own number made and revoked,
+    // requests on and off, and a request of nobody approved, denied and admitted: where the account may
+    // invite, the first four are done and the last three find no request.)
+    let n = std::cell::Cell::new(100u8);
+    let acts = |who: AccountNumber| -> Vec<(&'static str, String)> {
+        n.set(n.get() + 1);
+        let id = fake_id(n.get());
+        vec![
+            ("makeLink", why(by!(chain, who).makeLink(s("attic"), id.clone(), s(""), None, None).get())),
+            ("revokeLink", why(by!(chain, who).revokeLink(s("attic"), id).get())),
+            ("setRequests on", why(by!(chain, who).setRequests(s("attic"), true).get())),
+            ("setRequests off", why(by!(chain, who).setRequests(s("attic"), false).get())),
+            ("approve", why(by!(chain, who).approve(s("attic"), account!("nobody")).get())),
+            ("deny", why(by!(chain, who).deny(s("attic"), account!("nobody")).get())),
+            ("admit", why(by!(chain, who).admit(s("attic"), account!("nobody")).get())),
+        ]
+    };
+    let invites = |who: AccountNumber| {
+        let said = acts(who);
+        assert!(said[..4].iter().all(|(_, said)| said.is_empty()) && said[4..].iter().all(|(_, said)| said.contains("no request of that account waits")), "{who} invites: {said:?}");
+    };
+    let refused = |who: AccountNumber, words: &str| {
+        let before = (link_rows(&chain, "attic"), request_rows(&chain, "attic"), room(&chain, "attic"));
+        for (what, said) in acts(who) {
+            assert!(said.contains(words), "{what} by {who}: {said:?}");
+        }
+        assert_eq!((link_rows(&chain, "attic"), request_rows(&chain, "attic"), room(&chain, "attic")), before, "{who} changed nothing");
+    };
+
+    // THE OWNER AND THOSE GIVEN THE INVITE RIGHT (1).
+    for who in [alice, bob, carol] {
+        invites(who);
     }
-    by!(chain, alice).setPrivate(s("attic"), false).get()?;
-    for who in [bob, carol, dave, erin] {
-        join(&chain, who, "attic")?;
+    refused(dave, &needs(rights::INVITE));
+    refused(mallory, &needs(rights::INVITE));
+
+    // THE OWNER ONLY (2): no admin, whatever its rights.
+    told(&chain);
+    by!(chain, alice).setInvite(s("attic"), invite::OWNER).get()?;
+    assert_eq!((room(&chain, "attic").invite, room_asked(&chain, "attic")["invite"].clone()), (invite::OWNER, 2.into()));
+    assert_eq!(logged(&chain, "attic").last().unwrap(), &(Kind::Invite, alice, None, s("who=2")));
+    assert_eq!(told(&chain), vec![hint("attic", events::index::ROOM_CHANGED)]);
+    invites(alice);
+    for who in [bob, carol, dave, mallory] {
+        refused(who, OWNER_INVITES);
     }
-    assert_eq!(request_rows(&chain, "attic").iter().map(|row| row.account).collect::<Vec<_>>(), more[2..].to_vec());
-    let admit = |who: AccountNumber, whom: AccountNumber| by!(chain, who).admit(s("attic"), whom).get();
-    // Members do not add members: the invite right only.
-    no(admit(bob, more[2]), REFUSED);
-    by!(chain, alice).setModes(s("attic"), false, 0, permissions::NEW_ROOM | permissions::ADD, 0, 0, 0, 2, 0).get()?;
-    // A STRANGER (no member row) is refused.
-    no(admit(mallory, more[2]), REFUSED);
-    // A MUTED member is refused, and admits again once the mute is lifted.
-    by!(chain, alice).mute(s("attic"), carol, now(&chain) + 3600).get()?;
-    no(admit(carol, more[2]), REFUSED);
-    // A BANNED former member is refused (its member row went with the ban).
-    by!(chain, alice).ban(s("attic"), dave, s(""), None).get()?;
-    no(admit(dave, more[2]), REFUSED);
-    assert_eq!(request_rows(&chain, "attic").len(), 3, "a refusal removed nothing");
-    // A MEMBER is accepted: the request goes, and it is in the log as the member's act.
-    admit(bob, more[2])?;
-    assert_eq!(logged(&chain, "attic").last().unwrap(), &(Kind::Admitted, bob, Some(more[2]), s("")));
-    by!(chain, alice).unmute(s("attic"), carol).get()?;
-    admit(carol, more[3])?;
-    // An admin with the invite right admits, member permission or none, whatever became of the link.
-    by!(chain, alice).setModes(s("attic"), false, 0, permissions::NEW_ROOM, 0, 0, 0, 2, 0).get()?;
-    by!(chain, alice).revokeLink(s("attic"), id.clone()).get()?;
-    no(admit(bob, more[4]), REFUSED);
-    admin(&chain, alice, "attic", erin, rights::INVITE)?;
-    admit(erin, more[4])?;
+
+    // ANY MEMBER (0). The chain keeps no member list of this room, so it holds every account to what (1) does:
+    // the owner and the admins with the invite right make links and answer requests, and A STRANGER DOES
+    // NOTHING: it makes no link, lets nobody in, and removes nobody's request. (What the choice changes is off
+    // chain: the members' devices accept the room's key passed on by a plain member.)
+    by!(chain, alice).setInvite(s("attic"), invite::MEMBERS).get()?;
+    assert_eq!(logged(&chain, "attic").last().unwrap(), &(Kind::Invite, alice, None, s("who=0")));
+    for who in [alice, bob, carol] {
+        invites(who);
+    }
+    refused(dave, &needs(rights::INVITE));
+    refused(mallory, &needs(rights::INVITE));
+    // With real requests waiting: one that came by a link, one that asked.
+    let (key, id) = link_key(51);
+    by!(chain, carol).makeLink(s("attic"), id.clone(), s(""), None, None).get()?;
+    by!(chain, erin).joinByLink(s("attic"), id.clone(), signed(&key, "attic", erin)).get()?;
+    by!(chain, alice).setRequests(s("attic"), true).get()?;
+    join(&chain, frank, "attic")?;
+    // One who came in by the link and was admitted is, to the chain, a stranger still.
+    by!(chain, gina).joinByLink(s("attic"), id.clone(), signed(&key, "attic", gina)).get()?;
+    by!(chain, carol).admit(s("attic"), gina).get()?;
+    let waiting = request_rows(&chain, "attic");
+    assert_eq!(waiting.iter().map(|row| row.account).collect::<Vec<_>>(), vec![erin, frank]);
+    for who in [mallory, gina, dave, erin] {
+        for said in [
+            why(by!(chain, who).admit(s("attic"), erin).get()),
+            why(by!(chain, who).deny(s("attic"), erin).get()),
+            why(by!(chain, who).approve(s("attic"), frank).get()),
+            why(by!(chain, who).deny(s("attic"), frank).get()),
+            why(by!(chain, who).revokeLink(s("attic"), id.clone()).get()),
+            why(by!(chain, who).makeLink(s("attic"), fake_id(99), s(""), None, None).get()),
+        ] {
+            assert!(said.contains(&needs(rights::INVITE)), "{who}: {said:?}");
+        }
+    }
+    assert_eq!((request_rows(&chain, "attic"), member_rows(&chain, "attic"), link_row(&chain, "attic", &id).revoked), (waiting, vec![], false), "no stranger added anybody or destroyed a request");
+    // A banned account does not come by the link, under any choice.
+    by!(chain, dave).ban(s("attic"), mallory, s(""), None).get()?;
+    no(by!(chain, mallory).joinByLink(s("attic"), id.clone(), signed(&key, "attic", mallory)).get(), "banned");
+    // Who invites answers them.
+    by!(chain, carol).admit(s("attic"), erin).get()?;
+    by!(chain, bob).approve(s("attic"), frank).get()?;
     assert_eq!(request_rows(&chain, "attic"), vec![]);
     rooms_agree(&chain);
     Ok(())
 }
 
 #[psibase::test_case(packages("Chat"))]
-fn the_owner_makes_a_room_private_and_public_again(chain: psibase::Chain) -> Outcome {
+fn the_owner_makes_a_room_invite_only_and_public_again(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     create(&chain, alice, "lobby")?;
     join(&chain, bob, "lobby")?;
@@ -1311,7 +1396,7 @@ fn the_owner_makes_a_room_private_and_public_again(chain: psibase::Chain) -> Out
     assert_eq!((row.private, row.epoch, featured_names(&chain)), (true, 1, vec![]));
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Private, alice, None, s("private=1 epoch=1")));
     assert_eq!(told(&chain), vec![hint("lobby", events::index::ROOM_CHANGED)]);
-    no(by!(chain, alice).setPrivate(s("lobby"), true).get(), "the room is private already");
+    no(by!(chain, alice).setPrivate(s("lobby"), true).get(), "the room is invite-only already");
     // The old rows lie there until they are swept, and are a membership to no query.
     assert_eq!(member_rows(&chain, "lobby"), vec![alice, bob, carol]);
     assert_eq!(room_asked(&chain, "lobby")["members"], 0);
@@ -1320,11 +1405,18 @@ fn the_owner_makes_a_room_private_and_public_again(chain: psibase::Chain) -> Out
     assert_eq!(list(&chain, Some(carol), "myRooms", "user: \"carol\"", "room { name }", 50).len(), 0);
     // No member row is written from here on.
     by!(chain, alice).setRequests(s("lobby"), true).get()?;
-    let dave = crowd(&chain, 1)?[0];
+    let more = crowd(&chain, 3)?;
+    let (dave, erin, frank) = (more[0], more[1], more[2]);
     join(&chain, dave, "lobby")?;
     by!(chain, alice).approve(s("lobby"), dave).get()?;
     assert_eq!(member_rows(&chain, "lobby"), vec![alice, bob, carol]);
-    // PRIVATE TO PUBLIC: not while rows of the public time are left; anybody sweeps them.
+    // A link, one who came by it, and one who asked: all waiting when the room goes public.
+    let (key, id) = link_key(61);
+    by!(chain, alice).makeLink(s("lobby"), id.clone(), s(""), None, None).get()?;
+    by!(chain, erin).joinByLink(s("lobby"), id.clone(), signed(&key, "lobby", erin)).get()?;
+    join(&chain, frank, "lobby")?;
+    assert_eq!(standing(&chain, "lobby", frank), standing_of(serde_json::json!({"requested": true})));
+    // INVITE-ONLY TO PUBLIC: not while rows of the public time are left; anybody sweeps them.
     no(by!(chain, alice).setPrivate(s("lobby"), false).get(), "the old member list is still being cleared: sweepRoom first");
     by!(chain, mallory).sweepRoom(s("lobby"), 2).get()?;
     assert_eq!((member_rows(&chain, "lobby"), room(&chain, "lobby").members), (vec![carol], 1));
@@ -1333,18 +1425,67 @@ fn the_owner_makes_a_room_private_and_public_again(chain: psibase::Chain) -> Out
     assert_eq!((member_rows(&chain, "lobby"), room(&chain, "lobby").members), (vec![], 0));
     told(&chain);
     by!(chain, alice).setPrivate(s("lobby"), false).get()?;
-    // It starts with the owner alone, in the featured order again, the key's number as it was.
+    // It starts with the owner alone, in the featured order again, the key's number as it was, and takes no requests.
     let row = room(&chain, "lobby");
-    assert_eq!((row.private, row.epoch, row.members, member_rows(&chain, "lobby"), featured_names(&chain)), (false, 1, 1, vec![alice], vec![s("lobby")]));
+    assert_eq!((row.private, row.requests, row.epoch, row.members, member_rows(&chain, "lobby"), featured_names(&chain)), (false, false, 1, 1, vec![alice], vec![s("lobby")]));
     assert_eq!(logged(&chain, "lobby").last().unwrap(), &(Kind::Private, alice, None, s("private=0 epoch=1")));
     assert_eq!(told(&chain), vec![changed(&row), member_event("lobby", alice, true, 1)]);
-    // bob, an admin through the private time, is one still; and joins like anybody.
+    // THE LINK AND THE REQUESTS OF THE INVITE-ONLY TIME ARE NOTHING TO A PUBLIC ROOM. The rows lie there; no
+    // query shows them, nobody comes by the link, and nobody answers a request or makes a link.
+    assert_eq!((link_rows(&chain, "lobby").len(), request_rows(&chain, "lobby").iter().map(|row| row.account).collect::<Vec<_>>()), (1, vec![erin, frank]));
+    assert_eq!(standing(&chain, "lobby", frank), standing_of(serde_json::json!({})));
+    for field in ["roomLinks", "roomRequests"] {
+        assert_eq!(list_page(&chain, None, field, "name: \"lobby\"", "room").0.len(), 0, "{field}");
+    }
+    assert_eq!(list(&chain, Some(frank), "myRooms", &format!("user: \"{frank}\""), "room {{ name }}".replace("{{", "{").replace("}}", "}").as_str(), 50).len(), 0);
+    no(by!(chain, mallory).joinByLink(s("lobby"), id.clone(), signed(&key, "lobby", mallory)).get(), "a public room is joined by anybody: joinRoom");
+    for said in [
+        why(by!(chain, alice).approve(s("lobby"), frank).get()),
+        why(by!(chain, alice).admit(s("lobby"), erin).get()),
+        why(by!(chain, alice).deny(s("lobby"), erin).get()),
+        why(by!(chain, alice).revokeLink(s("lobby"), id.clone()).get()),
+        why(by!(chain, alice).makeLink(s("lobby"), fake_id(3), s(""), None, None).get()),
+        why(by!(chain, alice).setRequests(s("lobby"), true).get()),
+    ] {
+        assert!(said.contains("a public room is joined by anybody: it has no invite links and no requests"), "{said:?}");
+    }
+    // One who asked joins by itself, like anybody (a stranger too): a member at once, and its request goes with that.
+    told(&chain);
+    join(&chain, frank, "lobby")?;
+    join(&chain, mallory, "lobby")?;
+    let mut in_it = vec![alice, mallory, frank];
+    in_it.sort_by_key(|account| account.value);
+    assert_eq!((member_rows(&chain, "lobby"), request_rows(&chain, "lobby").iter().map(|row| row.account).collect::<Vec<_>>()), (in_it, vec![erin]));
+    assert_eq!(
+        told(&chain),
+        vec![
+            (Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: frank.value, waiting: false })),
+            member_event("lobby", frank, true, 2),
+            standing_event("lobby", frank),
+            member_event("lobby", mallory, true, 3),
+            standing_event("lobby", mallory),
+        ]
+    );
+    // bob, an admin through the invite-only time, is one still; and joins like anybody.
     assert_eq!(admin_rows(&chain, "lobby"), vec![(bob, rights::ALL)]);
-    by!(chain, bob).setRequests(s("lobby"), false).get()?;
     join(&chain, bob, "lobby")?;
-    // Private again: the number goes up again.
+    // INVITE-ONLY AGAIN: not while a link or a request of the earlier time is left (no old link opens the room
+    // again); anybody sweeps them, all of them, whatever their age.
+    no(by!(chain, alice).setPrivate(s("lobby"), true).get(), "links or requests of an earlier invite-only time are still being cleared: sweepRoom first");
+    by!(chain, mallory).sweepRoom(s("lobby"), 1).get()?;
+    assert_eq!((link_rows(&chain, "lobby").len(), request_rows(&chain, "lobby").len()), (0, 1));
+    no(by!(chain, alice).setPrivate(s("lobby"), true).get(), "links or requests of an earlier invite-only time are still being cleared");
+    told(&chain);
+    by!(chain, mallory).sweepRoom(s("lobby"), 64).get()?;
+    assert_eq!((link_rows(&chain, "lobby").len(), request_rows(&chain, "lobby").len()), (0, 0));
+    assert_eq!(
+        told(&chain),
+        vec![changed(&room(&chain, "lobby")), (Audience::Public, Event::RoomRequest(events::RoomRequest { name: s("lobby"), account: erin.value, waiting: false })), standing_event("lobby", erin)]
+    );
+    rooms_agree(&chain);
+    // The number goes up again, and who may invite is what it was.
     by!(chain, alice).setPrivate(s("lobby"), true).get()?;
-    assert_eq!(room(&chain, "lobby").epoch, 2);
+    assert_eq!((room(&chain, "lobby").epoch, room(&chain, "lobby").invite), (2, chat_wire::invite::ADMINS));
     Ok(())
 }
 
@@ -1370,7 +1511,7 @@ fn every_governing_action_is_one_entry_of_the_admin_log_and_nothing_else_is(chai
     entry!(by!(chain, bob).joinRoom(s("lobby")),);
     entry!(by!(chain, carol).joinRoom(s("lobby")),);
     entry!(by!(chain, alice).editRoom(s("lobby"), s("The Lobby"), s("d"), vec![], 3), (Kind::Edited, alice, None, s("The Lobby")));
-    entry!(by!(chain, alice).setModes(s("lobby"), true, 30, 7, 3600, 1, 7, 1, 50), (Kind::Modes, alice, None, s("announce=1 slow=30 defaults=7 timer=3600 keep=1:7 newcomer=1:50")));
+    entry!(by!(chain, alice).setModes(s("lobby"), true, 30, 11, 3600, 1, 7, 1, 50), (Kind::Modes, alice, None, s("announce=1 slow=30 defaults=11 timer=3600 keep=1:7 newcomer=1:50")));
     entry!(by!(chain, alice).setAdmin(s("lobby"), bob, rights::ALL, s("Second")), (Kind::AdminSet, alice, Some(bob), s("rights=127 Second")));
     entry!(by!(chain, bob).setAdmin(s("lobby"), carol, rights::MODERATOR, s("")), (Kind::AdminSet, bob, Some(carol), s("rights=14 ")));
     entry!(by!(chain, bob).setAdmin(s("lobby"), carol, 0, s("")), (Kind::AdminRemoved, bob, Some(carol), s("")));
@@ -1378,6 +1519,14 @@ fn every_governing_action_is_one_entry_of_the_admin_log_and_nothing_else_is(chai
     entry!(by!(chain, bob).unban(s("lobby"), carol), (Kind::Unbanned, bob, Some(carol), s("")));
     entry!(by!(chain, bob).mute(s("lobby"), dave, start + 9000), (Kind::Muted, bob, Some(dave), format!("until={}", start + 9000)));
     entry!(by!(chain, bob).unmute(s("lobby"), dave), (Kind::Unmuted, bob, Some(dave), s("")));
+    entry!(by!(chain, dave).joinRoom(s("lobby")),);
+    entry!(by!(chain, dave).leaveRoom(s("lobby")),);
+    entry!(by!(chain, mallory).sweepRoom(s("lobby"), 64),);
+    entry!(by!(chain, bob).resign(s("lobby")), (Kind::Resigned, bob, Some(bob), s("")));
+    entry!(by!(chain, alice).handOver(s("lobby"), bob), (Kind::HandedOver, alice, Some(bob), s("")));
+    entry!(by!(chain, bob).setPrivate(s("lobby"), true), (Kind::Private, bob, None, s("private=1 epoch=1")));
+    // (Invite-only: who invites, links, requests.)
+    entry!(by!(chain, bob).setInvite(s("lobby"), chat_wire::invite::OWNER), (Kind::Invite, bob, None, s("who=2")));
     entry!(by!(chain, bob).makeLink(s("lobby"), id.clone(), s("door"), None, Some(5)), (Kind::LinkMade, bob, None, format!("id={hex} expires=0 limit=5 door")));
     entry!(by!(chain, carol).joinByLink(s("lobby"), id.clone(), signed(&key, "lobby", carol)),);
     entry!(by!(chain, bob).revokeLink(s("lobby"), id.clone()), (Kind::LinkRevoked, bob, None, format!("id={hex}")));
@@ -1387,12 +1536,7 @@ fn every_governing_action_is_one_entry_of_the_admin_log_and_nothing_else_is(chai
     entry!(by!(chain, dave).joinRoom(s("lobby")),);
     entry!(by!(chain, bob).approve(s("lobby"), dave), (Kind::Approved, bob, Some(dave), s("")));
     entry!(by!(chain, bob).setRequests(s("lobby"), false), (Kind::Requests, bob, None, s("on=0")));
-    entry!(by!(chain, dave).leaveRoom(s("lobby")),);
-    entry!(by!(chain, mallory).sweepRoom(s("lobby"), 64),);
-    entry!(by!(chain, bob).resign(s("lobby")), (Kind::Resigned, bob, Some(bob), s("")));
-    entry!(by!(chain, alice).handOver(s("lobby"), bob), (Kind::HandedOver, alice, Some(bob), s("")));
-    entry!(by!(chain, bob).setPrivate(s("lobby"), true), (Kind::Private, bob, None, s("private=1 epoch=1")));
-    // (A private room's link join, admitted.)
+    // (A link join, admitted.)
     let (key2, id2) = link_key(32);
     let hex2 = psio::hex::to_hex_lower(&id2);
     entry!(by!(chain, bob).makeLink(s("lobby"), id2.clone(), s(""), None, None), (Kind::LinkMade, bob, None, format!("id={hex2} expires=0 limit=0 ")));
@@ -1440,8 +1584,8 @@ fn every_governing_action_is_one_entry_of_the_admin_log_and_nothing_else_is(chai
 #[psibase::test_case(packages("Chat"))]
 fn a_room_keeps_the_last_1024_entries_and_whoever_writes_one_more_removes_the_oldest(chain: psibase::Chain) -> Outcome {
     let [alice, bob, _, _] = people(&chain)?;
-    create(&chain, alice, "lobby")?;
-    join(&chain, bob, "lobby")?;
+    // (An invite-only room: requests, turned on and off, are its.)
+    create_private(&chain, alice, "lobby")?;
     admin(&chain, alice, "lobby", bob, rights::INVITE)?;
     // Entries 0 (made) and 1 (bob named); alice fills the log to its bound, 1,024, with entries of one size.
     let mut on = false;
@@ -1547,10 +1691,11 @@ fn the_networks_own_room_is_never_closed_made_private_handed_over_joined_or_left
         no(by!(chain, who).joinRoom(own()).get(), EVERYONE);
         no(by!(chain, who).leaveRoom(own()).get(), EVERYONE);
         no(by!(chain, who).joinByLink(own(), fake_id(1), vec![1; 64]).get(), EVERYONE);
-        no(by!(chain, who).makeLink(own(), fake_id(1), s(""), None, None).get(), EVERYONE);
-        no(by!(chain, who).setRequests(own(), true).get(), EVERYONE);
+        no(by!(chain, who).makeLink(own(), fake_id(1), s(""), None, None).get(), "a public room is joined by anybody: it has no invite links and no requests");
+        no(by!(chain, who).setRequests(own(), true).get(), "a public room is joined by anybody: it has no invite links and no requests");
         no(by!(chain, who).createRoom(own(), s("Mine"), s(""), vec![], 0, false, None).get(), "room name is reserved");
     }
+    no(by!(chain, CHAT).setInvite(own(), chat_wire::invite::OWNER).get(), "a public room is joined by anybody: nobody invites");
     // It has no title and no picture of its own, whoever edits it.
     for who in [alice, CHAT] {
         no(by!(chain, who).editRoom(own(), s("Everyone"), s(""), vec![], 0).get(), "the network's room has no title or picture of its own");
@@ -1600,6 +1745,20 @@ fn an_account_joins_and_leaves_a_public_room(chain: psibase::Chain) -> Outcome {
     join(&chain, carol, "lobby")?;
     assert_eq!((room(&chain, "lobby").members, member_rows(&chain, "lobby")), (3, vec![alice, bob, carol]));
     assert_eq!(chain.open::<Featured, FeaturedTable>().get_index_pk().iter().collect::<Vec<_>>(), vec![crate::featured(3, room(&chain, "lobby").created, "lobby")]);
+    // ANY ACCOUNT OF THE NETWORK JOINS BY ITSELF: mallory, who is nothing to anybody here. No invitation, no
+    // request, nobody's approval: a member at once.
+    join(&chain, mallory, "lobby")?;
+    assert!(member_rows(&chain, "lobby").contains(&mallory));
+    assert_eq!((request_rows(&chain, "lobby"), room(&chain, "lobby").requests, standing(&chain, "lobby", mallory)), (vec![], false, standing_of(serde_json::json!({"member": true}))));
+    by!(chain, mallory).leaveRoom(s("lobby")).get()?;
+    // THE BAN IS WHAT KEEPS AN ACCOUNT OUT, and nothing else does: banned, it is refused and no request is made;
+    // the ban lifted, it joins again.
+    by!(chain, alice).ban(s("lobby"), mallory, s(""), None).get()?;
+    no(join(&chain, mallory, "lobby"), "banned");
+    assert_eq!((request_rows(&chain, "lobby"), member_rows(&chain, "lobby")), (vec![], vec![alice, bob, carol]));
+    by!(chain, alice).unban(s("lobby"), mallory).get()?;
+    join(&chain, mallory, "lobby")?;
+    by!(chain, mallory).leaveRoom(s("lobby")).get()?;
     told(&chain);
     by!(chain, bob).leaveRoom(s("lobby")).get()?;
     assert_eq!(told(&chain), vec![member_event("lobby", bob, false, 2), standing_event("lobby", bob)]);
@@ -1630,6 +1789,8 @@ fn only_the_owner_closes_a_room_which_is_gone_at_once_and_whose_name_is_free_whe
     admin(&chain, alice, "lobby", bob, rights::ALL)?;
     by!(chain, alice).ban(s("lobby"), dave, s(""), None).get()?;
     by!(chain, alice).mute(s("lobby"), carol, now(&chain) + 100).get()?;
+    // (Made invite-only with its member rows still there, so that the closed room has a row of every kind.)
+    by!(chain, alice).setPrivate(s("lobby"), true).get()?;
     by!(chain, alice).makeLink(s("lobby"), fake_id(1), s(""), None, None).get()?;
     by!(chain, alice).setRequests(s("lobby"), true).get()?;
     no(by!(chain, bob).closeRoom(s("lobby")).get(), OWNER_ONLY);
@@ -1715,39 +1876,59 @@ fn whoever_writes_a_row_pays_for_it_and_whoever_removes_it_is_credited(chain: ps
     let ban_erin = pay!(by!(chain, bob).ban(name(), erin, s("x"), Some(later))); // ban(erin), log 4
     let mute_frank = pay!(by!(chain, bob).mute(name(), frank, later)); // mute(frank), log 5
     let mute_gina = pay!(by!(chain, bob).mute(name(), gina, later)); // mute(gina), log 6
-    let link_one = pay!(by!(chain, bob).makeLink(name(), fake_id(1), s(""), None, None)); // link 1, log 7
-    let _link_two = pay!(by!(chain, bob).makeLink(name(), fake_id(2), s(""), None, None)); // link 2, log 8
-    let _requests_on = pay!(by!(chain, bob).setRequests(name(), true)); // log 9
-    let hank_asks = pay!(by!(chain, hank).joinRoom(name())); // request(hank)
-    let ivan_asks = pay!(by!(chain, ivan).joinRoom(name())); // request(ivan)
     // Each wrote, and freed nothing but the featured row it replaced.
-    for (what, (added, removed)) in [("made", made), ("admin", bob_admin), ("ban", ban_dave), ("mute", mute_frank), ("link", link_one), ("request", hank_asks)] {
+    for (what, (added, removed)) in [("made", made), ("admin", bob_admin), ("ban", ban_dave), ("mute", mute_frank)] {
         assert!(added > 0 && removed == 0, "{what}: +{added} -{removed}");
     }
     let featured = bob_in.1;
     assert!(featured > 0 && carol_in.1 == featured, "a join replaces the room's place in the featured order: {bob_in:?} {carol_in:?}");
     let member = bob_in.0 - featured;
-    assert_eq!((carol_in.0 - featured, hank_asks, ban_dave, mute_frank, bob_admin), (member, ivan_asks, ban_erin, mute_gina, carol_admin), "rows of one kind and size cost the same, whoever writes them");
-    let (request, _) = hank_asks;
+    assert_eq!((carol_in.0 - featured, ban_dave, mute_frank, bob_admin), (member, ban_erin, mute_gina, carol_admin), "rows of one kind and size cost the same, whoever writes them");
 
     // THE REMOVERS, each an account that did not write the row it removes; what each is credited is what the row held.
     // unban, by carol, of the ban bob wrote: the ban row freed, her log entry written.
     let unban = pay!(by!(chain, carol).unban(name(), erin));
     // unmute, by carol, of the mute bob wrote.
     let unmute = pay!(by!(chain, carol).unmute(name(), gina));
-    // deny, by carol, of the request ivan wrote.
-    let deny = pay!(by!(chain, carol).deny(name(), ivan));
-    assert_eq!(deny.1, request, "carol is credited the request ivan paid for");
-    // approve, by carol, of the request hank wrote: the request freed (and the featured row replaced), the member row written by her.
-    let approve = pay!(by!(chain, carol).approve(name(), hank));
-    assert_eq!(approve.1, request + featured);
-    // leave, by hank, of the member row carol wrote for him.
+    // a join and a leaving, by hank: his member row written and freed, the featured row replaced each time.
+    assert_eq!(pay!(by!(chain, hank).joinRoom(name())), (member + featured, featured));
     let leave = pay!(by!(chain, hank).leaveRoom(name()));
-    assert_eq!(leave, (featured, member + featured), "hank is credited the member row carol paid for");
+    assert_eq!(leave, (featured, member + featured));
     // resign, by carol, of the admin row alice wrote for her.
     let resign = pay!(by!(chain, carol).resign(name()));
     // a ban of bob by alice: his admin row (alice's) and his member row (his own) freed to alice.
     let ban_bob = pay!(by!(chain, alice).ban(name(), bob, s("x"), Some(later)));
+    // an ended ban and an ended mute, swept by mallory.
+    pass(&chain, 1_000_000);
+    let swept_ended = pay!(by!(chain, mallory).sweepRoom(name(), 64));
+    assert_eq!((ban_rows(&chain, "lobby"), mute_rows(&chain, "lobby")), (vec![], vec![]));
+    assert_eq!(swept_ended.0, 0);
+    // the room made invite-only: the member rows (alice's, carol's) are swept by mallory, one at a time.
+    let private = pay!(by!(chain, alice).setPrivate(name(), true));
+    assert_eq!(private.1, featured, "an invite-only room has no place in the featured order: its row is freed to the owner");
+    for _ in 0..2 {
+        assert_eq!(pay!(by!(chain, mallory).sweepRoom(name(), 1)), (0, member), "mallory is credited a member row somebody else paid for");
+    }
+    assert_eq!(member_rows(&chain, "lobby"), vec![]);
+
+    // INVITE-ONLY: links and requests.
+    let again = pay!(by!(chain, alice).setAdmin(name(), carol, rights::ALL, s(""))); // admin(carol), as before
+    let link_one = pay!(by!(chain, alice).makeLink(name(), fake_id(1), s(""), None, None)); // link 1
+    let _link_two = pay!(by!(chain, alice).makeLink(name(), fake_id(2), s(""), None, None)); // link 2
+    let _requests_on = pay!(by!(chain, alice).setRequests(name(), true));
+    let hank_asks = pay!(by!(chain, hank).joinRoom(name())); // request(hank)
+    let ivan_asks = pay!(by!(chain, ivan).joinRoom(name())); // request(ivan)
+    for (what, (added, removed)) in [("link", link_one), ("request", hank_asks)] {
+        assert!(added > 0 && removed == 0, "{what}: +{added} -{removed}");
+    }
+    assert_eq!(hank_asks, ivan_asks);
+    let (request, _) = hank_asks;
+    // deny, by carol, of the request ivan wrote.
+    let deny = pay!(by!(chain, carol).deny(name(), ivan));
+    assert_eq!(deny.1, request, "carol is credited the request ivan paid for");
+    // approve, by carol, of the request hank wrote: the request freed, and nothing written but her log entry.
+    let approve = pay!(by!(chain, carol).approve(name(), hank));
+    assert_eq!(approve.1, request, "carol is credited the request hank paid for");
     // revoke, then sweep: revoking frees nothing (the row stays, marked); the sweep a day on, by mallory, frees the link.
     let revoke = pay!(by!(chain, alice).revokeLink(name(), fake_id(2)));
     assert_eq!(revoke.1, 0);
@@ -1755,21 +1936,8 @@ fn whoever_writes_a_row_pays_for_it_and_whoever_removes_it_is_credited(chain: ps
     let swept_link = pay!(by!(chain, mallory).sweepRoom(name(), 64));
     assert!(swept_link.0 == 0 && swept_link.1 > 0 && link_rows(&chain, "lobby").len() == 1, "{swept_link:?}");
     let link = swept_link.1;
-    // an ended ban and an ended mute, swept by mallory.
-    pass(&chain, 1_000_000);
-    let swept_ended = pay!(by!(chain, mallory).sweepRoom(name(), 64));
-    assert_eq!((ban_rows(&chain, "lobby"), mute_rows(&chain, "lobby")), (vec![], vec![]));
-    assert_eq!(swept_ended.0, 0);
-    // the room made private: the member rows (alice's, carol's) are swept by mallory, one at a time.
-    let private = pay!(by!(chain, alice).setPrivate(name(), true));
-    assert_eq!(private.1, featured, "a private room has no place in the featured order: its row is freed to the owner");
-    for _ in 0..2 {
-        assert_eq!(pay!(by!(chain, mallory).sweepRoom(name(), 1)), (0, member), "mallory is credited a member row somebody else paid for");
-    }
-    assert_eq!(member_rows(&chain, "lobby"), vec![]);
 
     // THE CLOSED ROOM, one row at a time: every kind of row that is left, each credited to mallory, who wrote none.
-    let again = pay!(by!(chain, alice).setAdmin(name(), carol, rights::ALL, s(""))); // admin(carol), as before
     let dave_out = pay!(by!(chain, alice).ban(name(), dave, s("x"), None)); // ban(dave)
     let frank_muted = pay!(by!(chain, alice).mute(name(), frank, now(&chain) + 500)); // mute(frank)
     let erin_asks = pay!(by!(chain, erin).joinRoom(name())); // request(erin): requests are on
@@ -1805,11 +1973,11 @@ fn whoever_writes_a_row_pays_for_it_and_whoever_removes_it_is_credited(chain: ps
     assert_eq!(unmute, (cost_of(Kind::Unmuted, Some(gina), 0), mute_gina.0 - cost_of(Kind::Muted, Some(gina), 0)), "carol is credited the mute bob paid for");
     assert_eq!(unmute.1, mute_row);
     assert_eq!(deny.0, cost_of(Kind::Denied, Some(ivan), 0));
-    assert_eq!(approve.0, member + featured + cost_of(Kind::Approved, Some(hank), 0), "and pays for the member row");
+    assert_eq!(approve.0, cost_of(Kind::Approved, Some(hank), 0), "and pays for her log entry, nothing else");
     assert_eq!(resign, (cost_of(Kind::Resigned, Some(carol), 0), admin_row), "carol is credited the admin row alice paid for");
     assert_eq!(ban_bob.1, admin_row + member + featured, "alice is credited bob's admin row and the member row bob paid for");
     assert_eq!(swept_ended.1, (ban_dave.0 - cost_of(Kind::Banned, Some(dave), 0)) + ban_bob.0 - featured - cost_of(Kind::Banned, Some(bob), 0) + mute_row, "mallory is credited the two ended bans and the ended mute");
-    assert_eq!(closed, (cost_of(Kind::Closed, None, 0), 0), "a private room has no featured row to free at its closing");
+    assert_eq!(closed, (cost_of(Kind::Closed, None, 0), 0), "an invite-only room has no featured row to free at its closing");
     // And the whole: every byte anybody was charged for a row of this room, somebody was credited.
     println!(
         "ROOM-STORAGE billed bytes: room {room_cost}, featured {featured}, member {member}, admin {admin_row}, ban {ban_row} (no end, reason of 1), mute {mute_row}, link {link}, request {request}, log entries {:?}; in all +{} -{}",
@@ -1854,19 +2022,20 @@ fn standing_says_what_an_account_is_to_a_room_in_each_state(chain: psibase::Chai
     // Banned until a time.
     by!(chain, alice).ban(s("lobby"), dave, s("cool off"), Some(at + 100)).get()?;
     assert_eq!(of(dave), is(serde_json::json!({"banned": true, "bannedUntil": at + 100, "banReason": "cool off"})));
-    // Asking to join.
-    by!(chain, alice).setRequests(s("lobby"), true).get()?;
-    join(&chain, erin, "lobby")?;
-    assert_eq!(of(erin), is(serde_json::json!({"requested": true})));
+    // Asking to join (an invite-only room that takes requests).
+    create_private(&chain, alice, "attic")?;
+    by!(chain, alice).setRequests(s("attic"), true).get()?;
+    join(&chain, erin, "attic")?;
+    assert_eq!(standing(&chain, "attic", erin), is(serde_json::json!({"requested": true})));
     // Asking, and muted meanwhile.
-    by!(chain, alice).mute(s("lobby"), erin, at + 100).get()?;
-    assert_eq!(of(erin), is(serde_json::json!({"requested": true, "mutedUntil": at + 100})));
+    by!(chain, alice).mute(s("attic"), erin, at + 100).get()?;
+    assert_eq!(standing(&chain, "attic", erin), is(serde_json::json!({"requested": true, "mutedUntil": at + 100})));
     // When the times have passed: the ban and the mutes bind nobody, though their rows are there.
     pass(&chain, 100);
-    assert_eq!((ban_rows(&chain, "lobby").len(), mute_rows(&chain, "lobby").len()), (2, 2));
+    assert_eq!((ban_rows(&chain, "lobby").len(), mute_rows(&chain, "lobby").len(), mute_rows(&chain, "attic").len()), (2, 1, 1));
     assert_eq!(of(dave), is(serde_json::json!({})));
     assert_eq!(of(bob), is(serde_json::json!({"member": true, "rights": 14, "title": "Mod"})));
-    assert_eq!(of(erin), is(serde_json::json!({"requested": true})));
+    assert_eq!(standing(&chain, "attic", erin), is(serde_json::json!({"requested": true})));
     assert_eq!(of(carol), is(serde_json::json!({"banned": true, "banReason": "spam"})));
     // A private room: an admin's rights and a request are known; who is in it is not.
     create_private(&chain, alice, "cellar")?;
@@ -1886,11 +2055,11 @@ fn standing_says_what_an_account_is_to_a_room_in_each_state(chain: psibase::Chai
 fn a_rooms_lists_are_public_and_an_accounts_rooms_are_its_own(chain: psibase::Chain) -> Outcome {
     let [alice, bob, carol, mallory] = people(&chain)?;
     let dave = crowd(&chain, 1)?[0];
-    // bob: owner of `bobs`, admin of `cellar` (private), member of `lobby`, asking to join `quiet`; nothing to `zoo`.
+    // bob: owner of `bobs`, admin of `cellar` (invite-only), member of `lobby`, asking to join `quiet` (invite-only); nothing to `zoo`.
     create(&chain, alice, "lobby")?;
     create(&chain, bob, "bobs")?;
     create_private(&chain, alice, "cellar")?;
-    create(&chain, alice, "quiet")?;
+    create_private(&chain, alice, "quiet")?;
     create(&chain, alice, "zoo")?;
     join(&chain, bob, "lobby")?;
     by!(chain, alice).setAdmin(s("cellar"), bob, rights::MODERATOR, s("Mod")).get()?;
