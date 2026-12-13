@@ -547,10 +547,6 @@ def step_clean(args):
 
 
 def main():
-    # Every node these steps start is a development node on this machine:
-    # its vault is made and unlocked with no passkey (psinode/VAULT.md,
-    # section 9). Without it a node answers only x-admin's host.
-    os.environ.setdefault('PSINODE_DEV_VAULT_SECRET', '7e' * 32)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('step', choices=['corpus', 'kept', 'logs', 'modules', 'live', 'p2p', 'node-test', 'logging', 'mounts', 'delta-join', 'delta-attest', 'socket-paths', 'clean'])
     parser.add_argument('--build', default=os.environ.get('PSINODE_CPP_BUILD'),

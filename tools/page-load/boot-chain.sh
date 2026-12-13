@@ -92,6 +92,14 @@ BUILD=$(pwd -P)
 NODE=${PSINODE_BIN:-./psinode}
 [ -x "$NODE" ] && [ -x ./rust/release/psibase ] || { echo "no node at $NODE / no psibase in $BUILD" >&2; exit 1; }
 case "$(basename "$NODE")" in psinode-rs*) export PSINODE_RS_PREFIX=${PSINODE_RS_PREFIX:-$BUILD};; esac
+# The Rust node does nothing until its vault is unlocked (an admin's passkey
+# at x-admin; rust/node/psinode/VAULT.md). This script boots a chain with
+# nobody at a browser, so its node is a test node: --insecure-test-mode, the
+# vault unlocked with no passkey, which the node takes only on this machine
+# and under .localhost. PSINODE_TEST_MODE=0 starts it without (the boot then
+# waits for nobody: unlock it at x-admin and boot by hand).
+TEST_MODE=
+case "$(basename "$NODE")" in psinode-rs*) [ "${PSINODE_TEST_MODE:-1}" = 0 ] || TEST_MODE=--insecure-test-mode;; esac
 mkdir -p "$DIR"
 
 # A node with a listener starts only if it has an admin passkey or is given a
@@ -102,7 +110,7 @@ mkdir -p "$DIR"
 export PSIBASE_ADMIN_ENROLL_PASSWORD
 nohup "$NODE" "$DIR" --producer prod --host $HOST \
     --listen "https://127.0.0.1:$PORT" --listen "$DIR/socket" \
-    --tls-cert "$CERT" --tls-key "$KEY" ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
+    --tls-cert "$CERT" --tls-key "$KEY" $TEST_MODE ${PSINODE_ARGS:-} > "$DIR/node.log" 2>&1 &
 PID=$!
 echo $PID > "$DIR/psinode.pid"
 for _ in $(seq 1 60); do [ -S "$DIR/socket" ] && break; sleep 0.5; done

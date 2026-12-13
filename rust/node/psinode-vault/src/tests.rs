@@ -382,6 +382,39 @@ fn a_development_unlock_is_said_in_the_state() {
 }
 
 #[test]
+fn a_test_node_asks_no_touch_and_a_passkeys_vault_is_not_one() {
+    let nothing = Touch {
+        credential: b"",
+        nonce: b"",
+        sealed: b"",
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(dir.path()).unwrap();
+    vault.unlock_for_development(&INSECURE_TEST_SECRET).unwrap();
+    vault.set_secret(&nothing, "x-test.pepper", b"salt").unwrap();
+    // Locked, it is a vault like any other: nothing is waived
+    vault.lock();
+    assert_eq!(
+        vault.set_secret(&nothing, "x-test.pepper", b"salt"),
+        Err(LOCKED.to_string())
+    );
+    // A vault that a passkey made is not unlocked by the constant, and
+    // its admin's touch is asked for as before
+    let other = tempfile::tempdir().unwrap();
+    let mut vault = NodeVault::open(other.path()).unwrap();
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    vault.lock();
+    assert_eq!(
+        vault.unlock_for_development(&INSECURE_TEST_SECRET).unwrap(),
+        Unlock::Waiting
+    );
+    assert_eq!(vault.state(), State::Locked);
+    vault.unlock_with_secret(ALICE, "alice", &U_ALICE).unwrap();
+    assert!(!vault.view().development);
+    assert!(vault.set_secret(&nothing, "x-test.pepper", b"salt").is_err());
+}
+
+#[test]
 fn a_file_that_cannot_be_used_is_said_and_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault");

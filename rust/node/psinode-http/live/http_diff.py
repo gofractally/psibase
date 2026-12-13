@@ -390,7 +390,7 @@ class RustNode:
             env['PSINODE_RS_PREFIX'] = build
             artifacts = '/tmp/psinode-rs-fixtures-cache/rust-artifacts'
             os.makedirs(artifacts, exist_ok=True)
-            args = [self.unified, self.dir, '-l', self.sock]
+            args = [self.unified, self.dir, '-l', self.sock, '--insecure-test-mode']
             for host in hosts:
                 args += ['--host', host]
             args += list(extra) + ['--artifacts', artifacts, '--reconnect-seconds', '2']

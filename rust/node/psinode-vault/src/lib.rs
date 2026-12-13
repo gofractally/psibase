@@ -62,6 +62,9 @@ const MAC_INFO: &str = "psibase node vault mac v1";
 const SECRET_INFO: &str = "psibase node vault secret v1";
 const IMPORT_INFO: &str = "psibase node vault import v1";
 
+/// What the vault of a test node (`psinode --insecure-test-mode`) is made
+/// and unlocked from. Every build has it: it keeps nothing secret.
+pub const INSECURE_TEST_SECRET: [u8; 32] = *b"psinode insecure test mode v1.\0\0";
 const WRONG: &str = "this passkey cannot unlock the node's vault";
 const REMOVED: &str = "this passkey was removed from the node's vault";
 const LOCKED: &str = "the node's vault is locked";
@@ -685,12 +688,19 @@ impl NodeVault {
         }
     }
 
-    /// A development node's unlock (`PSINODE_DEV_VAULT_SECRET`): no
-    /// passkey was touched. The vault says so in its state from then on,
-    /// until the process ends.
+    /// A test node's unlock (`psinode --insecure-test-mode`): no passkey
+    /// was touched, the value is [`INSECURE_TEST_SECRET`] or a test's own.
+    /// The vault says so in its state from then on, until the process
+    /// ends, and asks no admin's touch for what an admin does
+    /// ([`NodeVault::proven`]): there is no passkey to touch, and what a
+    /// touch guards is behind a constant here.
+    ///
+    /// A vault that a passkey made is not unlocked by it (`Waiting`: the
+    /// test admin was added and waits to be approved, like any other new
+    /// admin), and then nothing is waived.
     pub fn unlock_for_development(&mut self, secret: &[u8; 32]) -> Result<Unlock> {
         let unlocked = self.unlock_with_secret(b"dev", "development", secret)?;
-        self.development = true;
+        self.development = !matches!(unlocked, Unlock::Waiting);
         Ok(unlocked)
     }
 
@@ -700,6 +710,7 @@ impl NodeVault {
             master.fill(0);
         }
         self.set_master(None);
+        self.development = false;
         self.module.handle(&Request {
             method: method::LOCK.into(),
             ..Request::default()
@@ -717,6 +728,10 @@ impl NodeVault {
     fn proven(&mut self, touch: &Touch) -> Result<()> {
         self.slowed()?;
         let master = *self.master()?;
+        if self.development {
+            // A test node (`unlock_for_development`): no touch is asked.
+            return Ok(());
+        }
         let secret = match self.sealed_secret(Pool::Touch, touch.nonce, touch.sealed) {
             Ok(secret) => secret,
             Err(e) if e == WRONG => return Err(self.wrong()),
