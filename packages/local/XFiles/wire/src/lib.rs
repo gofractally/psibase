@@ -93,11 +93,12 @@ pub mod state {
     /// Its owner has not said which host account it is.
     pub const NOT_SET_UP: &str = "not-set-up";
     pub const NO_CHAIN: &str = "no-chain";
-    /// 429: what the account has used this month costs more than it has
-    /// paid in advance plus what this host lets an account run up
+    /// 429: what the account has used and the host has not drawn for is
+    /// more than it has paid in advance plus what this host lets an account
+    /// run up
     /// (`credit_limit` in its listing). Reads and relay credentials stop;
     /// nothing is deleted. The answer says the three figures
-    /// (`X-Files-Charge`, `X-Files-Grace`, `X-Files-Balance`).
+    /// (`X-Files-Owed`, `X-Files-Grace`, `X-Files-Balance`).
     pub const OVER_ALLOWANCE: &str = "over-allowance";
     /// 429: asked too often (credentials for the relay).
     pub const TOO_OFTEN: &str = "too-often";
@@ -322,19 +323,17 @@ pub struct Stats {
     pub block: u32,
     /// The most bytes the host keeps for one account in one app.
     pub quota: u64,
-    /// What this period costs so far at the prices above (`charge`).
-    /// WHAT IS LEFT is `balance + credit_limit - charge`: when nothing is,
-    /// reads and relay credentials are refused (`over-allowance`) and
-    /// nothing is deleted.
+    /// What this period costs so far, in this app, at the prices above
+    /// (`charge`).
     pub charge: u64,
     /// Bytes of this account's PUBLIC files read this period by anybody
     /// else, signed in or not: the account pays for them.
     pub public_out: u64,
     /// Bytes the host's relay carried for this account this period.
     pub relay_bytes: u64,
-    /// What the account has paid this host in advance and not yet used.
-    /// None: this node does not read deposits (the part on chain is not
-    /// built): the account has the host's `credit_limit` and no more.
+    /// What the account has paid this host in advance and the host has
+    /// not drawn: its deposit on chain, now. None: deposits are not set up
+    /// on this network.
     pub balance: Option<u64>,
     /// What THIS account may run up before it must have paid: the host's
     /// `credit_limit`, or the figure the node's administrator set for this
@@ -343,6 +342,12 @@ pub struct Stats {
     /// The node's administrator carries this account: it is never refused
     /// for what it has used. It is metered and has statements all the same.
     pub unlimited: Option<bool>,
+    /// WHAT THE ACCOUNT HAS USED AT THIS HOST AND THE HOST HAS NOT DRAWN
+    /// FOR: every month's charge, in every app, less all the host's claims
+    /// on chain. It does not start again with a month. WHAT IS LEFT is
+    /// `balance + grace - owed`: when nothing is, reads and relay
+    /// credentials are refused (`over-allowance`) and nothing is deleted.
+    pub owed: Option<u64>,
 }
 
 /// `GET /v1/statement[?period=<year * 100 + month>]`: what an account
@@ -400,6 +405,8 @@ pub struct Statement {
     pub balance: Option<u64>,
     /// See `Stats.unlimited`.
     pub unlimited: Option<bool>,
+    /// See `Stats.owed`: when the statement was made.
+    pub owed: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]

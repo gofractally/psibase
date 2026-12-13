@@ -137,32 +137,86 @@ Adding receipts adds fields to the host's part (price, cumulative charge) and
 the third signature. No stored row has to be rewritten: the chain of `previous`
 digests carries on from the update that is there.
 
-### What is decided, and built in x-files v1 (2026-12-13)
+### What is decided and built (2026-12-13)
 
-- **What bounds what an account can use at a host, and what a public file
-  can cost its owner, is money and nothing else**: the deposit the account
-  made for that host, plus the host's grace, which is `credit_limit` in its
-  listing. No cap per file, no monthly byte allowance of the operator's
-  beside it. x-files refuses reads and relay credentials with
-  `over-allowance` while `charge > balance + credit_limit`, deletes
-  nothing, and says the three figures in the refusal, in `Stats` and in the
-  signed statement (`grace`, `balance`), so that the Resources page shows
-  what is left.
-- **The deposit is therefore part of the model, not an option.** It is not
-  built: x-files says `balance` as absent and every account has the host's
-  `credit_limit` afresh each month. What is still to rule is only HOW A
-  HOST CLAIMS (co-signed receipts, or the host's own word capped by the
-  deposit), below.
-- **Who pays for a read** (`XFILES.md`, "Who may read a file"): a public
-  file's owner, for everybody's reads; at the two other levels the reader
-  (our reading; one line to flip).
-- **The relay** is accounted per account under the app whose session asked
-  for the credential: `home` when the dock holds the session and hands
-  servers to apps (`dock.peer.iceServers()`). No "on behalf of" field: a
-  statement then says only what the host can itself know (which session
-  asked), and nothing a caller could put a false name in. A host's relay is
-  ONE source of servers among any the person configured; a host that
-  offers none is a normal host.
+**The host alone draws on what an account paid in advance; no co-signature
+per claim.** Built in the `hosts` service and read by `x-files`:
+
+- **The deposit is a row of the token ledger**, not of `hosts`: the address
+  `{trustee: hosts, beneficiary: <account>, kind 16, tag: <host>}` in the
+  network's token, opened under a standing offer of `hosts` on terms by
+  which only the trustee takes out and only the account (and the trustee)
+  pays in. **Depositing is the account's own `tokens.transfer`** to that
+  address: no action of `hosts`, and nobody else can do it (the token's
+  issuer excepted: that is the token's own rule). **Which token**: the
+  network's, said once by the `hosts` account (`setToken`), for good.
+- **`claim(account, app, period, amount, statement)`**, by a registered
+  host: moves `amount` from that address to the host. THE LEDGER BOUNDS IT:
+  a claim over what is there fails, and nothing lets a host take from
+  anywhere else. Kept: per (host, account, app, month) what was drawn and
+  the last statement digest named; per (host, account) the total; an event
+  for every claim.
+- **Taking it back**: `giveNotice(host)`, then `takeBack(host)` once the
+  host's published wait is over (`setNotice`, at most ninety days; seven if
+  the host set none; the wait is fixed when notice is given). Meanwhile the
+  host still draws what the account uses. `cancelNotice` keeps the deposit.
+- **The grace is the host's own risk.** A host serves an account down to
+  `balance + grace` (its `credit_limit`, or its administrator's figure for
+  that account, including "no limit") and can only ever collect what was
+  deposited.
+- **What is owed does not start again with a month.** `x-files` keeps what
+  every closed month cost, adds the open ones, and takes off what the host
+  drew on chain: `owed`. Reads and relay credentials stop while `owed >
+  balance + grace`; nothing is deleted. The figures are in the refusal, in
+  `Stats` and in the signed statement, so the Resources page shows what is
+  left.
+- **No other cap**: what bounds what a public file can cost its owner is
+  the deposit and the grace.
+
+**What a claim that names a statement lets a third party check, and what
+it does not.** A claim on chain says: this host drew this much from this
+account for this app's use in this month, and names
+`sha256(tag ‖ pssz(statement))`, the digest its key signed. Somebody the
+account hands the signed statement to can check, with nothing but the
+chain: (1) the statement is signed by the host's key on chain; (2) its
+digest is the one the claim names; (3) the statement's own `charge` is
+what its numbers give at the prices in it (`charge_of`), and those are the
+host's prices on chain at the block it names; (4) the sum drawn against
+that month (the chain's row) is or is not more than that charge. So **an
+over-claim against the host's own signed word is provable to anyone**. What
+nobody but the two parties can check is whether the statement's NUMBERS
+are true: bytes stored follow from the roots the account itself signed
+(provable), but bytes read by others from its public files and bytes
+relayed are the host's own count. And a host may name a digest of nothing:
+then the account can show that no statement it was given has that digest,
+which proves only its own word against the host's.
+
+**The account's remedy for a claim it disputes is therefore, honestly:**
+the public record (every claim, with its month and digest), its review of
+the host, and leaving (notice, then taking back what is left). Nothing on
+chain gives money back. That is the price of "host only": it is one
+transaction per claim and needs the account for nothing; a host that
+abuses it loses the deposit's remainder after the notice and its name.
+What limits the damage is that an account deposits a month or two of use,
+not a year.
+
+**Who pays for a read** (`XFILES.md`, "Who may read a file"): a public
+file's owner, for everybody's reads; at the two other levels the reader
+(our reading; one line to flip). Files at those two levels are kept
+unsealed: the host can read them.
+
+**The relay** is accounted per account under the app whose session asked
+for the credential: `home` when the dock holds the session and hands
+servers to apps (`dock.peer.iceServers()`). No "on behalf of" field: a
+statement then says only what the host can itself know (which session
+asked), and nothing a caller could put a false name in. A host's relay is
+ONE source of servers among any the person configured; a host that offers
+none is a normal host.
+
+**Not built**: receipts co-signed by the account (below: now an option for
+later, not the way a host is paid); a share of a deposit to anybody but the
+host; the Resources page's top-up through the wallet (the hooks are listed
+for the page's builder).
 
 ### Open (the owner's)
 

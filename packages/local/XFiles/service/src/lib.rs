@@ -226,6 +226,18 @@ pub mod tables {
         pub unlimited: bool,
         pub set_ms: u64,
     }
+
+    /// WHAT AN ACCOUNT'S MONTHS THAT ARE OVER COST, all of them, in every
+    /// app: added to when a month is closed, never taken from. What the
+    /// account owes is this, plus the months still open, less what the
+    /// host has drawn on chain.
+    #[table(name = "ChargedTable", index = 11, db = "Subjective")]
+    #[derive(Debug, Clone, Default, psio::PsszPack, psio::PsszUnpack, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Charged {
+        #[primary_key]
+        pub account: AccountNumber,
+        pub closed: u128,
+    }
 }
 
 /// The quota an account has where the node's owner set none: 1 GiB.
@@ -329,7 +341,7 @@ pub mod service {
             HttpHeader::new("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
             HttpHeader::new("Access-Control-Allow-Headers", "Authorization, Content-Type, Range"),
             HttpHeader::new("Access-Control-Max-Age", "600"),
-            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, X-Files-Size, X-Files-Charge, X-Files-Grace, X-Files-Balance, Retry-After, Content-Range, Accept-Ranges, Content-Length, ETag"),
+            HttpHeader::new("Access-Control-Expose-Headers", "X-Files-State, X-Files-Size, X-Files-Owed, X-Files-Grace, X-Files-Balance, Retry-After, Content-Range, Accept-Ranges, Content-Length, ETag"),
             HttpHeader::new("Cache-Control", "no-store"),
         ]
     }
@@ -353,7 +365,8 @@ pub mod service {
     /// What an account has used this month, what it may: the three figures.
     #[derive(Clone, Copy, Default)]
     struct Owed {
-        charge: u64,
+        /// All the account used here that the host has not drawn for.
+        owed: u64,
         grace: u64,
         /// None: this node does not read deposits.
         balance: Option<u64>,
@@ -363,13 +376,13 @@ pub mod service {
     impl Owed {
         /// Nothing is left. (A host that charges nothing never says so.)
         fn over(&self) -> bool {
-            !self.unlimited && self.charge > self.grace.saturating_add(self.balance.unwrap_or(0))
+            !self.unlimited && self.owed > self.grace.saturating_add(self.balance.unwrap_or(0))
         }
     }
 
     fn over_allowance(owed: Owed) -> Option<HttpReply> {
         let mut reply = refused(429, wire::state::OVER_ALLOWANCE, "what this account used here this month is more than it has paid for and than this host lets an account run up")?;
-        reply.headers.push(HttpHeader::new("X-Files-Charge", &owed.charge.to_string()));
+        reply.headers.push(HttpHeader::new("X-Files-Owed", &owed.owed.to_string()));
         reply.headers.push(HttpHeader::new("X-Files-Grace", &owed.grace.to_string()));
         if let Some(balance) = owed.balance {
             reply.headers.push(HttpHeader::new("X-Files-Balance", &balance.to_string()));
@@ -587,6 +600,11 @@ pub mod service {
                     grace: Some(GraceTable::read().get_index_pk().get(&row.account).map_or(prices.credit_limit, |g| g.grace)),
                 })
                 .unwrap();
+            // What the month cost is owed from here on, whatever the prices become.
+            let charged = ChargedTable::new();
+            let mut all = charged.get_index_pk().get(&row.account).unwrap_or(Charged { account: row.account, closed: 0 });
+            all.closed += wire::charge(row.byte_ms, moved(row), prices.storage_price, prices.net_price) as u128;
+            charged.put(&all).unwrap();
         })
     }
 
@@ -594,20 +612,39 @@ pub mod service {
         row.bytes_in as u128 + row.bytes_out as u128 + row.public_out.unwrap_or(0) as u128 + row.relay_bytes.unwrap_or(0) as u128
     }
 
+    /// What `account` has paid this host in advance and the host has not
+    /// drawn: the row of the deposit's address in the token ledger, read
+    /// by this node itself. None: deposits are not set up on this network.
+    fn balance_of(me: AccountNumber, account: AccountNumber) -> Option<u64> {
+        use psibase::services::tokens;
+        let token = on_chain::<_, hosts::tables::ConfigTable>(HOSTS).get_index_pk().get(&())?.token;
+        let key = tokens::address_key(token, &hosts::deposits::address(HOSTS, account, me))?;
+        let ledger = KvHandle::open_direct(DbId::Service, &psio::to_key(&(tokens::Wrapper::SERVICE, tokens::ADDRESS_TABLE)), KvMode::Read);
+        Some(psibase::kv_get_bytes(&ledger, &key).and_then(|row| psio::from_pssz::<tokens::AddressRow>(&row).ok()).map_or(0, |row| row.amount))
+    }
+
     /// WHAT BOUNDS WHAT AN ACCOUNT CAN USE HERE (and so what its public
-    /// files can cost it): what it paid in advance, plus what this host
-    /// lets an account run up, `credit_limit` in the host's own listing on
-    /// chain. One figure of the host's, stated where everyone reads it.
-    /// (Deposits are on chain and not built: `balance` is None, and every
-    /// account has the host's `credit_limit` each month.)
+    /// files can cost it): what it paid in advance (its deposit on chain),
+    /// plus what this host lets an account run up: `credit_limit` in the
+    /// host's own listing, or the administrator's figure for the account.
+    ///
+    /// WHAT IT OWES does not start again with a month: every closed
+    /// month's charge (`ChargedTable`), plus its months still open in
+    /// every app at the host's prices now, less all the host has drawn on
+    /// chain. `row`: the asking app's counters, brought up to now.
     fn owed(row: &Usage) -> Owed {
-        let mine = config().and_then(|c| my_row(c.account)).unwrap_or_default();
+        let me = config().map(|c| c.account);
+        let mine = me.and_then(my_row).unwrap_or_default();
+        let open = |r: &Usage| wire::charge(r.byte_ms, moved(r), mine.storage_price, mine.net_price) as u128;
+        let others: u128 = UsageTable::read().get_index_pk().range((row.account, AccountNumber::new(0))..).take_while(|r| r.account == row.account).filter(|r| r.app != row.app).take(64).map(|r| open(&r)).sum();
+        let closed = ChargedTable::read().get_index_pk().get(&row.account).map_or(0, |c| c.closed);
+        let drawn = me.and_then(|me| on_chain::<_, hosts::tables::ClaimedTable>(HOSTS).get_index_pk().get(&(me, row.account))).map_or(0, |c| c.total) as u128;
         // The administrator's figure for this account, where there is one.
         let set = GraceTable::read().get_index_pk().get(&row.account);
         Owed {
-            charge: wire::charge(row.byte_ms, moved(row), mine.storage_price, mine.net_price),
+            owed: u64::try_from((closed + others + open(row)).saturating_sub(drawn)).unwrap_or(u64::MAX),
             grace: set.as_ref().map_or(mine.credit_limit, |g| g.grace),
-            balance: None,
+            balance: me.and_then(|me| balance_of(me, row.account)),
             unlimited: set.is_some_and(|g| g.unlimited),
         }
     }
@@ -919,12 +956,13 @@ pub mod service {
             byte_ms: row.byte_ms,
             block: head(now).map_or(0, |h| h.block),
             quota: config.quota,
-            charge: owed(&row).charge,
+            charge: wire::charge(row.byte_ms, moved(&row), mine.storage_price, mine.net_price),
             public_out: row.public_out.unwrap_or(0),
             relay_bytes: row.relay_bytes.unwrap_or(0),
             balance: owed(&row).balance,
             grace: Some(owed(&row).grace),
             unlimited: owed(&row).unlimited.then_some(true),
+            owed: Some(owed(&row).owed),
         })
     }
 
@@ -978,6 +1016,7 @@ pub mod service {
                 grace: Some(owed(&row).grace),
                 balance: owed(&row).balance,
                 unlimited: owed(&row).unlimited.then_some(true),
+                owed: Some(owed(&row).owed),
                 ..base
             });
         }

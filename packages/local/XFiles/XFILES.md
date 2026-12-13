@@ -228,9 +228,11 @@ nothing.
   left → 429 `over-allowance`, for every reader: that is the owner's
   exposure and the owner's to mend.
 
-**What levels 2 and 3 are in v1: kept unsealed and guarded by the host.**
-The host can read such a file, as it can a public one; it answers it only
-to who the owner said. A page refuses to open a SEALED file to anybody
+**What levels 2 and 3 are in v1: kept unsealed and guarded by the host.
+THE HOST CAN READ SUCH A FILE**, as it can a public one; it answers it only
+to who the owner said. A page that lets a person share a file with a list
+or with everyone signed in says so at that moment: "The host can read this
+file. Only the people you choose can fetch it." A page refuses to open a SEALED file to anybody
 else (they could not open it). Sealing a file to each listed reader (its
 content key boxed to each reader's own key, with `seal_keys`) needs nothing
 new from the host, only from clients, and is reserved as `sealed-readers`.
@@ -254,23 +256,41 @@ and 3), `public_out` (what anybody else read of its public files),
 `charge` is those at the host's prices on chain (`charge_of`, below).
 
 **There is one bound, and it is money**: what the account has paid this
-host in advance (`balance`) plus what the host lets any account run up
-before paying, **`credit_limit` in the host's own listing on chain**: one
-figure of the host's, stated where everyone reads it; the node's owner has
-no second setting for it. While `charge > balance + credit_limit`, reads
-(the account's own, and everybody's of its public files) and relay
-credentials are refused with 429 `over-allowance`, carrying the figures.
-Storing (within `quota`), deleting, root updates, permissions and
-statements are never refused for it, and **nothing is ever deleted for
-it**. This is also what bounds what a public file can cost its owner:
-there is no separate cap.
+host in advance and the host has not drawn (`balance`: its deposit on
+chain), plus what the host lets it run up before paying (`grace`), against
+what it has used and the host has not drawn for (`owed`).
 
-**Deposits are on chain and not built** (`Hosts/DESIGN.md`, part A): this
-version reads none, says `balance` as absent, and so gives every account
-the host's `credit_limit` afresh each month. `Stats.balance` and
-`Statement.{grace, balance}` are in the records now, so that a node that
-reads deposits changes no record. A host whose prices are zero never
-refuses for this; its `quota` still holds.
+- `balance` is the row of the deposit's address in the token ledger
+  (`{trustee: hosts, beneficiary: <account>, kind 16, tag: <host>}` in the
+  network's token; `Hosts/DESIGN.md`, part A), which the node reads itself
+  at the head block. It is per ACCOUNT and host, for all the account's apps.
+- `grace` is **`credit_limit` in the host's own listing on chain**: one
+  figure of the host's, stated where everyone reads it. The node's
+  administrator may set another for single accounts (`/grace`, below): a
+  figure of its own, 0, or no limit at all.
+- `owed` **does not start again with a month**: it is every month's charge
+  that is over, in every app (written down when the month is closed), plus
+  the months still open at the host's prices now, less all the host has
+  drawn on chain (`hosts` `ClaimedTable`).
+
+While `owed > balance + grace`, reads (the account's own, and everybody's of
+its public files) and relay credentials are refused with 429
+`over-allowance`, carrying `X-Files-Owed`, `X-Files-Grace` and
+`X-Files-Balance`. Storing (within `quota`), deleting, root updates,
+permissions and statements are never refused for it, and **nothing is ever
+deleted for it**. This is also what bounds what a public file can cost its
+owner: there is no separate cap. An account the administrator carries
+(`unlimited`) is never refused; it is counted, and has statements, all the
+same. A host draws only what was deposited: what it lets an account use
+beyond that is its own risk. A host whose prices are zero never refuses
+for this; its `quota` still holds. On a network where deposits are not set
+up (`hosts` has no token), `balance` is absent and an account has the
+`grace` and no more.
+
+`Stats` says `charge` (this month, this app), `owed`, `balance`, `grace`,
+`unlimited`; the signed statement says `owed`, `balance`, `grace`,
+`unlimited` as they were when it was made. What is left is `balance + grace
+- owed`.
 
 ### The statement: the host's signed word on a month
 
@@ -280,8 +300,9 @@ other signatures).
 `Statement { host, domain, account, app, period, closed, time_ms, bytes,
 blocks, byte_ms, bytes_in, bytes_out, public_out, relay_bytes, requests,
 storage_price, net_price, cpu_price, block, charge, root_sequence,
-root_hash, grace, balance }` (`grace`: the host's `credit_limit` at
-`block`; `balance`: absent until a node reads deposits).
+root_hash, grace, balance, unlimited, owed }` (the last four: optional,
+at the end; what bounds the account, above, as it was when the statement
+was made).
 
 - The present month is made when asked (`closed: false`). A month that is
   over is written down once, when the account's row is next touched after
@@ -301,7 +322,11 @@ root_hash, grace, balance }` (`grace`: the host's `credit_limit` at
   countersigned root; `bytes`, `byte_ms`, `bytes_in`, `bytes_out` against
   what its own client stored and read. **What it cannot check**:
   `public_out` and `relay_bytes` are the host's own count.
-- Nothing is charged by this version: there is no balance here. See
+- **A host draws on the account's deposit by a claim on chain**
+  (`hosts.claim(account, app, period, amount, statement)`), naming the month
+  and `statement_digest` of the statement it signed. The chain does not see
+  the statement and checks no amount against it: the account, which holds
+  the statement, compares, and so can anyone it shows it to. See
   `Hosts/DESIGN.md`, part A.
 
 ### The relay (STUN/TURN), where a host runs one
@@ -377,6 +402,14 @@ quota, relay}`; `GET /config` the same. (What an account may use before
 paying is not set here: it is `credit_limit` in the host's listing.) No door answers the relay's
 secret.
 
+`/grace` (the same door-keeper): what single accounts may run up, where
+that is not the host's `credit_limit`. `GET` → `{default, accounts: [{account,
+grace} | {account, unlimited: true}]}`. `POST {"account": "<name>", "grace":
+<figure>}`, `{"account": …, "unlimited": true}`, or `{"account": …}` alone
+(back to the host's figure). An account in every app it uses, whichever it
+is: a person, or an app's own account, which pays for what it lets everyone
+read.
+
 `POST /relay-usage {"entries": [{"id", "username", "bytes"}]}` →
 `{counted, counted_before, not_ours}`. The first `POST` makes the node's key (random, made on the node,
 never leaves it; it is the node's key, no person's). The owner then publishes
@@ -399,6 +432,9 @@ copy kept from an earlier request.
 | `hosts` | `HostTable` (0) | the configured host account | that the account is registered; its published key, for `/whoami` |
 | `hosts` | `DomainTable` (1) | (the configured host account, …) range | the domains it claims: `/whoami`, and which domain a challenge may be signed for |
 | `key-roots` | `RootsTable` | the account of the session or root update | the signing root, from which the key for the app is derived; its version |
+| `hosts` | `ConfigTable` (8) | (the one row) | the token deposits are in |
+| `hosts` | `ClaimedTable` (10) | (the configured host account, the account) | all this host has drawn from the account: what it still owes |
+| `tokens` | address rows (3) | `tokens::address_key(token, {hosts, account, 16, host})` | the account's deposit with this host: `tokens::AddressRow.amount` |
 
 It calls one service: `x-admin.checkAuth`, for `/config`. It sends no
 transaction and writes nothing to the chain.
@@ -406,8 +442,10 @@ transaction and writes nothing to the chain.
 **Node-local rows (subjective database, this service's own):** its config
 (host account, quota, the node's secret key), unspent nonces, open sessions
 (token hash, account, app, expiry), which blocks each account and app pins,
-each stored block's size and pin count, each account and app's usage, and its
-last root with both signatures.
+each stored block's size and pin count, each account and app's usage, its
+last root with both signatures, each closed month, what each account's
+closed months cost in all, and the administrator's figures for single
+accounts.
 
 **Node files:** one per stored block, named by its content id, in the node's
 file store (`fileAppend`/`fileCommit`/`fileRead`/`fileRemove`/`fileSize`).

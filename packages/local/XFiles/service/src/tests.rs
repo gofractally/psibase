@@ -521,7 +521,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // moved, the month's charge is the bytes moved (stored, read, read by others from her public files).
     const UNIT_A_BYTE: u64 = wire::GB as u64;
     let was = stats(&alice);
-    assert_eq!((was.credit_limit, was.balance, was.charge), (4, None, 0), "at 2 a gigabyte, nothing yet");
+    assert_eq!((was.credit_limit, was.balance, was.charge, was.owed), (4, None, 0, Some(0)), "at 2 a gigabyte, nothing yet; deposits are not set up on this chain");
     let used = was.bytes_in + was.bytes_out + was.public_out;
     hosts::Wrapper::push_from(&chain, HOSTA).register(1, UNIT_A_BYTE, 0, used).get().unwrap();
     chain.start_block();
@@ -531,7 +531,7 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     let refused = read(&at, "bytes=0-", &[]);
     assert_eq!((refused.status, header(&refused, "X-Files-State").as_deref()), (429, Some(wire::state::OVER_ALLOWANCE)), "{}", says(&refused));
     // The answer says what was used and what the host allows (no balance: this node reads no deposits).
-    assert_eq!((header(&refused, "X-Files-Charge"), header(&refused, "X-Files-Grace"), header(&refused, "X-Files-Balance")), (Some((used + 1).to_string()), Some(used.to_string()), None));
+    assert_eq!((header(&refused, "X-Files-Owed"), header(&refused, "X-Files-Grace"), header(&refused, "X-Files-Balance")), (Some((used + 1).to_string()), Some(used.to_string()), None));
     assert_eq!(read(&format!("/block/{}", cid(&leaves[1])), "", &alice).status, 429);
     assert_eq!(read(&at, "bytes=0-", &bob).status, 429, "signed in or not: a public file is its owner's to pay");
     assert_eq!(stats(&alice).public_out, read_so_far + 2000 + 1, "a refused read is not counted");
@@ -571,6 +571,44 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     // Nothing is deleted, and storing, permissions and the statement do not stop.
     assert_eq!(ask(&chain, AT, "POST", &format!("/block/{}", cid(b"more")), b"more".to_vec(), &alice).status, 201);
     assert_eq!(ask(&chain, AT, "GET", "/statement", vec![], &alice).status, 200);
+    // ---- PAID IN ADVANCE: her deposit for this host, in the token ledger on chain, is what she has beside the
+    // host's own figure. The node reads the ledger's row itself.
+    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    let token = Tokens::push_from(&chain, CAROL).create(psibase::services::token_types::Precision::new(4).unwrap(), 1_000_000_000.into()).get().unwrap();
+    Tokens::push_from(&chain, CAROL).mint(token, 10_000_000.into(), "".into()).get().unwrap();
+    for who in [ALICE, HOSTA] {
+        Tokens::push_from(&chain, who).accept(token).get().unwrap();
+        Tokens::push_from(&chain, who).setState(token, psibase::services::tokens::STATE_ACCEPT).get().unwrap();
+    }
+    Tokens::push_from(&chain, CAROL).transfer(token, Address::own(CAROL), Address::own(ALICE), 5_000_000.into(), "".into(), vec![], 0, 0).get().unwrap();
+    hosts::Wrapper::push_from(&chain, hosts::Wrapper::SERVICE).setToken(token).get().unwrap();
+    chain.start_block();
+    let before = stats(&alice);
+    let (owed, allowed) = (before.owed.unwrap(), before.grace.unwrap());
+    assert_eq!(before.balance, Some(0), "set up, and nothing paid");
+    assert!(owed > allowed);
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
+    // She pays in what she is over by, and 500: her own transfer, to her deposit's address for this host.
+    let paid = owed - allowed + 500;
+    Tokens::push_from(&chain, ALICE).transfer(token, Address::own(ALICE), hosts::deposits::address(hosts::Wrapper::SERVICE, ALICE, HOSTA), paid.into(), "".into(), vec![], 0, 0).get().unwrap();
+    chain.start_block();
+    assert_eq!((stats(&alice).balance, stats(&alice).owed), (Some(paid), Some(owed)));
+    assert_eq!(read(&at, "bytes=0-99", &[]).status, 206, "500 left: she reads");
+    // THE HOST DRAWS what she owed, naming the month and the statement it signed. What is left to her is the
+    // same: what she paid is less by it, and so is what she owes.
+    let stated: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &alice).body).unwrap();
+    assert_eq!((stated.statement.balance, stated.statement.owed), (Some(paid), Some(owed + 100)));
+    let drawn = paid - 50;
+    hosts::Wrapper::push_from(&chain, HOSTA).claim(ALICE, account!("ipfs"), stated.statement.period, drawn, Checksum256::from(wire::statement_digest(&stated.statement))).get().unwrap();
+    chain.start_block();
+    let after = stats(&alice);
+    assert_eq!((after.balance, after.owed), (Some(50), Some(owed + 100 - drawn)));
+    assert_eq!(read(&at, "bytes=0-399", &[]).status, 206, "400 more: exactly what she has");
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 206, "at the limit, not over it");
+    let spent = read(&at, "bytes=0-0", &[]);
+    assert_eq!((spent.status, header(&spent, "X-Files-Owed"), header(&spent, "X-Files-Balance"), header(&spent, "X-Files-Grace")), (429, Some((allowed + 51).to_string()), Some("50".to_string()), Some(allowed.to_string())));
+    // The host cannot draw more than is there, whatever she owes.
+    assert!(hosts::Wrapper::push_from(&chain, HOSTA).claim(ALICE, account!("ipfs"), stated.statement.period, 51, Checksum256::from([0u8; 32])).get().is_err());
     // The host raises what it allows, in its listing: she reads again.
     hosts::Wrapper::push_from(&chain, HOSTA).register(1, 2, 3_000, 4).get().unwrap();
     chain.start_block();
@@ -634,7 +672,8 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
     assert!(!s.closed);
     assert_eq!((s.bytes, s.blocks, s.bytes_in, s.bytes_out, s.public_out, s.relay_bytes), (now_stats.bytes, now_stats.blocks, now_stats.bytes_in, now_stats.bytes_out, now_stats.public_out, 5000));
     assert_eq!((s.storage_price, s.net_price, s.cpu_price), (3_000, 2, 1), "the prices of the host's row on chain");
-    assert_eq!((s.grace, s.balance), (Some(4), None), "what the host lets an account run up; no deposit is read");
+    assert_eq!(s.grace, Some(4), "what the host lets an account run up");
+    assert!(s.balance.is_some() && s.owed.is_some());
     assert!(s.block > 0);
     // Bob's statement is not hers, and hers does not pass as his.
     let his: wire::SignedStatement = psio::from_pssz(&ask(&chain, AT, "GET", "/statement", vec![], &bob).body).unwrap();

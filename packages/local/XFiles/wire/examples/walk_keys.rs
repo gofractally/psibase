@@ -170,13 +170,15 @@ fn main() {
                 (Some(at), Ok(signed)) => match wire::check_statement(&signed, &at.0, &domain, &user, &app, &at.1) {
                     Ok(()) => {
                         let s = &signed.statement;
-                        json!({ "state": "ok", "grace": s.grace.unwrap_or(0), "balance": s.balance, "unlimited": s.unlimited == Some(true), "period": s.period, "closed": s.closed, "bytes": s.bytes, "blocks": s.blocks, "byteMs": s.byte_ms.to_string(), "bytesIn": s.bytes_in, "bytesOut": s.bytes_out, "publicOut": s.public_out, "relayBytes": s.relay_bytes, "requests": s.requests, "storagePrice": s.storage_price, "netPrice": s.net_price, "charge": s.charge, "rootSequence": s.root_sequence })
+                        json!({ "state": "ok", "owed": s.owed.unwrap_or(0), "digest": wire::hex(&wire::statement_digest(s)), "grace": s.grace.unwrap_or(0), "balance": s.balance, "unlimited": s.unlimited == Some(true), "period": s.period, "closed": s.closed, "bytes": s.bytes, "blocks": s.blocks, "byteMs": s.byte_ms.to_string(), "bytesIn": s.bytes_in, "bytesOut": s.bytes_out, "publicOut": s.public_out, "relayBytes": s.relay_bytes, "requests": s.requests, "storagePrice": s.storage_price, "netPrice": s.net_price, "charge": s.charge, "rootSequence": s.root_sequence })
                     }
                     Err(why) => json!({ "state": "not-verified", "why": why }),
                 },
                 (None, _) => json!({ "state": "not-verified", "why": "this host has not been verified" }),
                 (_, Err(_)) => json!({ "state": "not-verified", "why": "not a statement" }),
             },
+            // The tag of an account's deposit address for a host (the host's number, as the ledger writes a tag).
+            "depositTag" => json!({ "tag": format!("{:032x}", wire::number_of(c["host"].as_str().unwrap_or_default()).unwrap_or(0) as u128) }),
             "permitBody" => json!({ "body": wire::hex(&psio::to_pssz(&wire::Permit { cids: c["cids"].as_array().map(|a| a.iter().map(&h).collect()).unwrap_or_default(), read: c["read"].as_u64().unwrap_or(3) as u8, readers: c["readers"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default() })) }),
             // What a relay computes for a user name from the secret it shares with the node.
             "relayPassword" => json!({ "credential": wire::ice_credential(c["secret"].as_str().unwrap_or_default().as_bytes(), c["username"].as_str().unwrap_or_default()), "user": wire::ice_user(c["username"].as_str().unwrap_or_default()) }),
