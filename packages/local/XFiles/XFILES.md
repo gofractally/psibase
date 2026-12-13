@@ -939,18 +939,21 @@ reach it):
    NOT SHOWN LIVE SINCE THE LIVE SET.
 2. READ LEVELS: a file made public and read with no session, by ranges; a
    file for signed-in accounts and for listed readers, read by another
-   account, and refused to one not listed; who is charged for each;
-   NOT SHOWN LIVE SINCE THE LIVE SET.
+   account, and refused to one not listed; who is charged for each.
+   SHOWN LIVE 2026-12-13 on the head C++ node (below).
 3. STATEMENTS: the open and a closed month, the digest, the charge
    recomputed from the statement's own numbers and the prices on chain;
    NOT SHOWN LIVE SINCE THE LIVE SET.
 4. WHAT IS LEFT: `Stats` with `owed`, `balance`, `grace`, `left`; reads
-   refused at the limit and allowed again;
-   NOT SHOWN LIVE SINCE THE LIVE SET.
+   refused at the limit and allowed again.
+   SHOWN LIVE 2026-12-13 on the head C++ node (below).
 5. DEPOSITS: the account's transfer, nothing counted before the cap,
    `setCap`, a claim over the cap and over the balance refused, a claim
-   naming the statement's digest, notice and taking back;
-   NOT SHOWN LIVE SINCE THE LIVE SET.
+   naming the statement's digest, notice and taking back.
+   SHOWN LIVE 2026-12-13 on the head C++ node (below) BUT FOR TWO PARTS,
+   which are NOT SHOWN LIVE SINCE THE LIVE SET: a claim naming a real
+   statement's digest (the walk's claims name none), and taking back
+   after the notice has run out (the walk shows it refused before).
 6. THE RELAY: a credential asked, checked against the secret, the 30 an
    hour limit, and (with the real coturn) bytes relayed counted in the
    statement;
@@ -960,6 +963,43 @@ reach it):
    NOT SHOWN LIVE SINCE THE LIVE SET.
 (Copying to the device's own folder had no Rust counterpart and went
 with the client: no page used it.)
+
+CASES 2, 4 AND 5, AS SHOWN (`client/tests/live.rs`,
+`read_levels_and_what_is_left_at_a_real_node`, with `XFILES_LEVELS`;
+three new accounts on the head C++ node, over the node's socket). The
+host's prices are set for the walk to one unit a byte moved and nothing
+for storage, so that what an account owes is EXACTLY the bytes it was
+sent, and each bound is tried one unit under and at it. Each line is one
+a wrong host would fail:
+- four blocks adopted in one root order, each with its level (`share`):
+  public, signed-in, listed for one reader, the owner's alone;
+- with no session: the public block whole, and its bytes 1000-1099 with
+  `Content-Range`; the other three 401;
+- the listed reader, signed in: the signed-in and the listed block; the
+  owner's own 404. An account not listed: the signed-in block; the
+  listed one and the owner's own 404;
+- charged: the owner `public_out` 300,100 (the block and the 100 bytes)
+  and no `bytes_out`; the listed reader 600,000; the other 300,000;
+- an account with no figure of its own has the host's listed
+  `credit_limit`; the node's owner sets another (`/grace`, the socket);
+- grace one unit under what is owed: 429 `over-allowance` with
+  `X-Files-Owed`, `-Grace`, `-Balance` as computed, no block sent, and
+  `owed` unchanged by the refusal; the owner's PUBLIC block is still
+  sent to that reader (it is the owner's allowance); grace at what is
+  owed: allowed, and owed grows by the block;
+- a deposit is not counted before the account sets the host a cap
+  (`balance` 0, still refused); with the cap, a deposit one unit short
+  of what is owed is refused and one unit more is allowed;
+- the host's claim one unit over the month's cap is refused and draws
+  nothing; the cap itself is drawn; one unit more is refused; what was
+  drawn is off both `owed` and `balance`;
+- with the cap raised, a claim one unit over what the deposit holds is
+  refused, and all of it is drawn;
+- under notice nothing is counted (refused at once); taking back before
+  the notice has run out is refused; the notice cancelled, it is counted
+  again.
+NOT IN IT: storage charged over time (the storage price is nothing in
+the walk), and a second app of the account.
 
 **What is missing, and is not this package's to build (the supervisor's):**
 
