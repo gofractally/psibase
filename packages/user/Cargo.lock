@@ -765,44 +765,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chainmail"
-version = "0.29.0"
-dependencies = [
- "async-graphql",
- "chainmail_package",
- "psibase",
- "psibase-user-workspace-hack",
- "psibase_service",
- "psio",
- "serde",
-]
-
-[[package]]
-name = "chainmail-plugin"
-version = "0.29.0"
-dependencies = [
- "chainmail",
- "chainmail_package",
- "chrono",
- "psibase",
- "psibase-user-workspace-hack",
- "psio",
- "serde",
- "serde-aux",
- "serde_json",
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "chainmail_package"
-version = "0.29.0"
-dependencies = [
- "chainmail",
- "chainmail-plugin",
- "psibase-user-workspace-hack",
-]
-
-[[package]]
 name = "chrono"
 version = "0.4.42"
 source = "registry+https://github.com/rust-lang/crates.io-index"
