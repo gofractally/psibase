@@ -9,7 +9,7 @@
 //! the list, a review and what is paid in advance are changed on the
 //! Hosts page.
 
-use hosts_client_api::{self as api, Host};
+use hosts_client_api::{self as api, Cap, Host};
 use psibase_client_plugin::term::{self, view::ApiHandler as ViewHandler, Key, Mouse, Screen};
 use psibase_client_plugin::{self as pcp, host, Remote, Result};
 use ratatui::style::{Color, Modifier, Style};
@@ -24,6 +24,9 @@ pub struct Model {
     pub mine: Option<Vec<Host>>,
     /// Why the list could not be read, in the plugin's words.
     pub failed: Option<String>,
+    /// The account's cap for each of them, in the same order (None: it
+    /// could not be read).
+    pub caps: Vec<Option<Cap>>,
     /// Which of them is shown in full.
     pub chosen: usize,
     /// The account name being typed, and what looking it up answered.
@@ -72,6 +75,28 @@ pub fn detail(host: &Host) -> Vec<String> {
     lines
 }
 
+/// "2026-12" of a month kept as year * 100 + month.
+pub fn month(period: u32) -> String {
+    format!("{}-{:02}", period / 100, period % 100)
+}
+
+/// What the account's cap for a host says, in plain lines. Amounts are
+/// in the token's smallest unit, as the chain keeps them.
+pub fn cap_lines(cap: Option<&Cap>) -> Vec<String> {
+    let Some(cap) = cap else { return vec!["Your cap for it could not be read.".to_string()] };
+    if cap.cap == "0" && cap.lower_from == 0 {
+        return vec![
+            "You set no cap for it: it can draw nothing of what you pay it in advance, and counts none of it.".to_string(),
+            "A cap is the most it may draw in one month. The Hosts page is where you set it.".to_string(),
+        ];
+    }
+    let mut lines = vec![format!("Your cap for it: it may draw at most {} in one month. In {} it has drawn {}.", cap.cap, month(cap.month), cap.drawn)];
+    if cap.lower_from != 0 {
+        lines.push(if cap.lower == "0" { format!("From {} it may draw nothing: you took the cap away.", month(cap.lower_from)) } else { format!("From {} the cap is {}: a lower cap holds from the next month.", month(cap.lower_from), cap.lower) });
+    }
+    lines
+}
+
 /// The screen, as text.
 pub fn lines(m: &Model) -> Vec<String> {
     let mut out = vec!["Hosts".to_string(), String::new(), "Your hosts, in your order (the first is your first choice):".to_string()];
@@ -88,6 +113,10 @@ pub fn lines(m: &Model) -> Vec<String> {
             if let Some(host) = mine.get(m.chosen) {
                 out.push(String::new());
                 out.extend(detail(host).into_iter().map(|line| format!("  {line}")));
+                // (Only of a registered host: one that left has nothing to draw with.)
+                if !host.storage_price.is_empty() || !host.key.is_empty() || !host.domains.is_empty() {
+                    out.extend(cap_lines(m.caps.get(m.chosen).and_then(Option::as_ref)).into_iter().map(|line| format!("  {line}")));
+                }
             }
         }
     }
@@ -143,7 +172,9 @@ async fn load() {
         Err(error) => return with(|s| s.model.failed = Some(error.text().to_string())),
     };
     let mut mine = Vec::new();
+    let mut caps = Vec::new();
     for name in names {
+        caps.push(plugin().my_cap(name.clone()).await.ok());
         match plugin().host(name.clone()).await {
             Ok(Some(host)) => mine.push(host),
             // In the list and no longer a registered host: said, not left out.
@@ -154,6 +185,7 @@ async fn load() {
     with(|s| {
         s.model.failed = None;
         s.model.mine = Some(mine);
+        s.model.caps = caps;
     });
 }
 

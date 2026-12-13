@@ -2394,6 +2394,15 @@ fn public_files_statements_and_the_relay(mut chain: psibase::Chain) -> Result<()
         .get()
         .unwrap();
     chain.start_block();
+    // NO CAP, NO DEPOSIT: until she says how much this host may draw in a month, the chain lets it draw none
+    // of it, and its node counts none of it.
+    assert_eq!(stats(&alice).balance, Some(0));
+    assert_eq!(read(&at, "bytes=0-0", &[]).status, 429);
+    hosts::Wrapper::push_from(&chain, ALICE)
+        .setCap(HOSTA, 10_000_000)
+        .get()
+        .unwrap();
+    chain.start_block();
     assert_eq!(
         (stats(&alice).balance, stats(&alice).owed),
         (Some(paid), owed)

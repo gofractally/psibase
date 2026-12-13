@@ -124,6 +124,32 @@ pub fn read_accounts(field: &str, answer: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// The query for the signed-in account's cap for `host`.
+pub fn cap_query(account: &str, host: &str) -> Result<String> {
+    if !is_account(account) || !is_account(host) {
+        return Err(Error::new("not an account name"));
+    }
+    Ok(format!("query {{ deposit(account: \"{account}\", host: \"{host}\") {{ account host cap capLower capLowerFrom month drawnThisMonth }} }}"))
+}
+
+/// The cap of an answer to [`cap_query`] for `account` and `host`.
+pub fn read_cap(account: &str, host: &str, answer: &str) -> Result<api::Cap> {
+    let data = data(answer)?;
+    let row = &data["deposit"];
+    if text(row, "account")? != account || text(row, "host")? != host {
+        return Err(bad("a cap of another account or host than the one asked"));
+    }
+    let digits = |name: &str| -> Result<String> {
+        let value = text(row, name)?;
+        if value.is_empty() || value.len() > 20 || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad("an amount that is not digits"));
+        }
+        Ok(value)
+    };
+    let month = |name: &str| -> Result<u32> { u32::try_from(number(row, name)?).map_err(|_| bad("a month that is not one")) };
+    Ok(api::Cap { cap: digits("cap")?, lower: digits("capLower")?, lower_from: month("capLowerFrom")?, month: month("month")?, drawn: digits("drawnThisMonth")? })
+}
+
 fn signed_in() -> Result<String> {
     let user = host::user();
     if user.is_empty() {
@@ -158,6 +184,12 @@ impl ApiHandler for Hosts {
         let answer = host::query(format!("query {{ hostsOf(account: \"{account}\") }}")).await?;
         read_accounts("hostsOf", &answer)
     }
+
+    async fn my_cap(&self, host: String) -> Result<api::Cap> {
+        let user = signed_in()?;
+        let answer = host::query(cap_query(&user, &host)?).await?;
+        read_cap(&user, &host, &answer)
+    }
 }
 
 /// An account's number, as an action takes it.
@@ -168,6 +200,12 @@ fn number_of(name: &str) -> Result<u64> {
 /// The packed arguments of the service's actions that name one host.
 pub fn host_action(host: &str) -> Result<Vec<u8>> {
     Ok(psio::to_pssz(&(number_of(host)?,)))
+}
+
+/// The packed arguments of the service's `setCap`.
+pub fn cap_action(host: &str, cap: &str) -> Result<Vec<u8>> {
+    let cap: u64 = Some(cap).filter(|c| !c.is_empty() && c.len() <= 20 && c.bytes().all(|b| b.is_ascii_digit())).and_then(|c| c.parse().ok()).ok_or_else(|| Error::new("the cap is digits"))?;
+    Ok(psio::to_pssz(&(number_of(host)?, cap)))
 }
 
 /// The packed arguments of the service's `claim`.
@@ -231,6 +269,10 @@ impl OwnHandler for Hosts {
 }
 
 impl DepositsHandler for Hosts {
+    async fn set_cap(&self, host: String, cap: String) -> Result<String> {
+        own_page()?;
+        act("setCap", cap_action(&host, &cap)?).await
+    }
     async fn give_notice(&self, host: String) -> Result<String> {
         own_page()?;
         act("giveNotice", host_action(&host)?).await

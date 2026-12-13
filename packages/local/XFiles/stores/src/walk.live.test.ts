@@ -509,6 +509,14 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     push([pay("prod", own("prod"), own(account), 100_000)]);
                     push([pay(account, own(account), deposit, 60_000)]);
                     await block();
+                    // NO CAP, NO DEPOSIT: the money is at the address, and the host neither counts nor draws it until
+                    // the account says how much it may draw in a month. Then it counts, and a claim above the cap is
+                    // refused by the chain.
+                    expect((await hostB.hostStats()).balance).toBe("0");
+                    const draw = (amount: number, period: number) => push([{ sender: "hostb", service: "hosts", method: "claim", data: { account, app: "ipfs", period, amount, statement: "07".repeat(32).toUpperCase() } }]);
+                    expect(() => draw(1, 202612)).toThrow();
+                    push([{ sender: account, service: "hosts", method: "setCap", data: { host: "hostb", cap: 30_000 } }]);
+                    await block();
                     const paid = await hostB.hostStats();
                     expect(paid.balance).toBe("60000");
                     expect(BigInt(paid.left)).toBe(60_000n + BigInt(paid.grace) - BigInt(paid.owed));
@@ -518,11 +526,12 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                     expect(stated.digest).toMatch(/^[0-9a-f]{64}$/);
                     const claim = (amount: number) => push([{ sender: "hostb", service: "hosts", method: "claim", data: { account, app: "ipfs", period: stated.period, amount, statement: stated.digest.toUpperCase() } }]);
                     expect(() => claim(60_001)).toThrow();
+                    expect(() => claim(30_001)).toThrow();
                     claim(25_000);
                     await block();
                     const drawn = await hostB.hostStats();
                     expect(drawn.balance).toBe("35000");
-                    say.push(`PAID IN ADVANCE at ${OUTSIDE}: 60000 deposited by the account's own transfer, read by the node from the ledger (left ${paid.left}); the host drew 25000 naming ${stated.period} and the statement's digest (a claim of 60001 refused by the ledger); balance 35000, owed ${paid.owed} -> ${drawn.owed}`);
+                    say.push(`PAID IN ADVANCE at ${OUTSIDE}: 60000 deposited by the account's own transfer, read by the node from the ledger (left ${paid.left}); the host drew 25000 naming ${stated.period} and the statement's digest (nothing counted or drawn until the account set its cap, 30000 a month; a claim of 30001 refused by the cap, of 60001 by the ledger); balance 35000, owed ${paid.owed} -> ${drawn.owed}`);
                     // TAKING THE REST BACK: notice, the host's wait (set to none here), then the account's own action.
                     push([{ sender: "hostb", service: "hosts", method: "setNotice", data: { seconds: 0 } }]);
                     expect(() => push([{ sender: account, service: "hosts", method: "takeBack", data: { host: "hostb" } }])).toThrow();

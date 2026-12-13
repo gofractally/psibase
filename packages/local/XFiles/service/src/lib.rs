@@ -1159,7 +1159,9 @@ pub mod service {
     /// the token ledger, less what a notice the account gave will free
     /// (`hosts::deposits::relied_on`: from the moment notice is given,
     /// what is under it is money that leaves, and nothing new is used
-    /// against it). Read by this node itself, each time. None: deposits
+    /// against it). NOTHING where the account set this host no cap
+    /// (`hosts::deposits::counted`): the chain lets the host draw none
+    /// of it. Read by this node itself, each time. None: deposits
     /// are not set up on this network.
     fn balance_of(me: AccountNumber, account: AccountNumber) -> Option<u64> {
         use psibase::services::tokens;
@@ -1184,7 +1186,14 @@ pub mod service {
             .get_index_pk()
             .get(&(me, account))
             .map_or(0, |c| c.total);
-        Some(hosts::deposits::relied_on(balance, notice, claimed))
+        // NO CAP, NO DEPOSIT: where the account set this host no cap (or took it away), the host can draw
+        // nothing of what is at the address, and counts none of it.
+        let month = hosts::deposits::period_of((now_ms() / 1_000) as u32);
+        let cap = on_chain::<_, hosts::tables::CapTable>(HOSTS)
+            .get_index_pk()
+            .get(&(account, me))
+            .map(|row| row.at(month).cap);
+        Some(hosts::deposits::counted(hosts::deposits::relied_on(balance, notice, claimed), cap))
     }
 
     /// WHAT BOUNDS WHAT AN ACCOUNT CAN USE HERE (and so what its public

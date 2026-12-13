@@ -347,6 +347,49 @@ pub mod tables {
         }
     }
 
+    /// THE ACCOUNT'S CAP: the most one host may draw from one account's
+    /// deposit IN ONE CALENDAR MONTH (the month of the block that takes
+    /// the claim, whatever month of use the claim names), and what it has
+    /// drawn in the month this row last saw. Only the account writes
+    /// `cap` and `lower`; only a claim writes `period` and `drawn`. NO
+    /// ROW, OR A CAP OF NOTHING: THE HOST DRAWS NOTHING, and its node
+    /// counts nothing as paid in advance (`deposits::counted`).
+    #[table(name = "CapTable", index = 12)]
+    #[derive(Default, Debug, Clone, PartialEq, Eq, psio::PsszPack, psio::PsszUnpack, psio::PsszView, psio::ToPsszSchema, psio::JsonText, psio::Serde)]
+    pub struct Cap {
+        pub account: AccountNumber,
+        pub host: AccountNumber,
+        /// The cap that holds now (the token's smallest unit, a month).
+        pub cap: u64,
+        /// A LOWER cap the account asked for, which holds from the month
+        /// `lower_from` (year * 100 + month) on; `lower_from` 0: none.
+        pub lower: u64,
+        pub lower_from: u32,
+        /// The month `drawn` is of.
+        pub period: u32,
+        pub drawn: u64,
+    }
+    impl Cap {
+        #[primary_key]
+        pub fn pk(&self) -> (AccountNumber, AccountNumber) {
+            (self.account, self.host)
+        }
+        /// The row as it stands in the month `now`: a lower cap whose
+        /// month has come is the cap, and a new month has drawn nothing.
+        pub fn at(mut self, now: u32) -> Self {
+            if self.lower_from != 0 && now >= self.lower_from {
+                self.cap = self.lower;
+                self.lower = 0;
+                self.lower_from = 0;
+            }
+            if self.period != now {
+                self.period = now;
+                self.drawn = 0;
+            }
+            self
+        }
+    }
+
     /// An account has said it will take back what it paid a host in
     /// advance: from `until` it may take back WHAT WAS THERE WHEN IT SAID
     /// SO (`amount`), less what the host draws meanwhile. What it pays in
@@ -420,6 +463,49 @@ pub mod deposits {
             None => balance,
             Some((noticed, claimed_then)) => balance.saturating_sub(freed(noticed, claimed_then, claimed_now)),
         }
+    }
+
+    /// THE MONTH A TIME IS IN (seconds since 1970, UTC): year * 100 + month.
+    pub fn period_of(seconds: u32) -> u32 {
+        // (Days to a date: the proleptic Gregorian calendar, from 0000-03-01.)
+        let z = (seconds / 86_400) as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+        (year * 100 + month) as u32
+    }
+
+    /// The month after `period`.
+    pub fn next_period(period: u32) -> u32 {
+        if period % 100 >= 12 {
+            (period / 100 + 1) * 100 + 1
+        } else {
+            period + 1
+        }
+    }
+
+    /// NO CAP, NO DEPOSIT: what of an account's deposit a host may count
+    /// as paid in advance (`relied`, from `relied_on`) is nothing where
+    /// the account set no cap for it, since the host can draw none of it.
+    pub fn counted(relied: u64, cap: Option<u64>) -> u64 {
+        match cap {
+            Some(cap) if cap > 0 => relied,
+            _ => 0,
+        }
+    }
+
+    /// WHAT HOME PROPOSES AS THE CAP when a person pays a host in advance:
+    /// the host's posted price for keeping the person's whole quota for a
+    /// month (`storage_price` is for a GB for thirty days), and a quarter
+    /// more. Shown and editable there and in Settings; the chain knows
+    /// only the figure the person sets.
+    pub fn proposed_cap(storage_price: u64, quota_bytes: u64) -> u64 {
+        let month = (storage_price as u128 * quota_bytes as u128).div_ceil(1_000_000_000);
+        u64::try_from(month + month.div_ceil(4)).unwrap_or(u64::MAX).max(1)
     }
 
     /// Where what `account` paid `host` in advance is.
@@ -874,9 +960,12 @@ pub mod service {
     /// advance, for `app`'s use in `period` (year * 100 + month), naming
     /// the digest of the statement it signed for that month.
     ///
-    /// THE HOST ALONE DRAWS, AND ONLY WHAT IS THERE: the ledger refuses a
-    /// claim over the deposit, and nothing here lets a host take from
-    /// anywhere else. What a host lets an account use beyond its deposit
+    /// THE HOST ALONE DRAWS, ONLY WHAT IS THERE, AND NO MORE IN A MONTH
+    /// THAN THE ACCOUNT'S CAP (`setCap`): all it draws from the account
+    /// in the calendar month of this block, for whatever app and month of
+    /// use, stays at or under the cap, and with no cap it draws nothing.
+    /// The ledger refuses a claim over the deposit, and nothing here lets
+    /// a host take from anywhere else. What a host lets an account use beyond its deposit
     /// (its credit limit) is the host's own risk. NOTHING ON CHAIN CHECKS
     /// THE AMOUNT AGAINST THE STATEMENT: the chain does not see the
     /// statement. The claim is public, with the month and the digest, so
@@ -889,8 +978,17 @@ pub mod service {
         registered(host);
         check(amount > 0, "nothing to draw");
         check((197_001..=999_912).contains(&period) && (1..=12).contains(&(period % 100)), "a period is year * 100 + month");
-        psibase::services::tokens::Wrapper::call().transfer(token(), deposit_of(account, host), psibase::services::tokens::Address::own(host), amount.into(), "host claim".into(), vec![], 0, 0);
+        let token = token();
         let time = now();
+        // (The cap is of the month the claim is MADE in: the month it names is the host's own word, and a cap
+        // on that would be drawn once for every month a host cared to name.)
+        let Some(cap) = CapTable::read().get_index_pk().get(&(account, host)) else { abort_message("this account set no cap for this host: nothing may be drawn") };
+        let mut cap = cap.at(crate::deposits::period_of(time));
+        check(cap.cap > 0, "this account set no cap for this host: nothing may be drawn");
+        check(cap.drawn.checked_add(amount).is_some_and(|drawn| drawn <= cap.cap), "over the account's cap for this month");
+        cap.drawn += amount;
+        CapTable::new().put(&cap).unwrap();
+        psibase::services::tokens::Wrapper::call().transfer(token, deposit_of(account, host), psibase::services::tokens::Address::own(host), amount.into(), "host claim".into(), vec![], 0, 0);
         let claims = ClaimTable::new();
         let mut month = claims.get_index_pk().get(&(host, account, app, period)).unwrap_or(ClaimRow { host, account, app, period, ..Default::default() });
         month.amount = month.amount.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
@@ -902,6 +1000,40 @@ pub mod service {
         all.total = all.total.checked_add(amount).unwrap_or_else(|| abort_message("too much"));
         totals.put(&all).unwrap();
         Wrapper::emit().history().claimed(host, account, amount, all.total, time);
+    }
+
+    /// THE SENDER'S CAP FOR `host`: the most that host may draw from the
+    /// sender's deposit in one calendar month (the token's smallest
+    /// unit). REQUIRED BEFORE A HOST DRAWS ANYTHING: with no cap a deposit
+    /// is the account's money sitting at an address, which the host can
+    /// neither draw nor count. RAISED AT ONCE. LOWERED FROM THE NEXT
+    /// MONTH: the host was promised this month's. Nothing (0) is a lower
+    /// cap like any other: from next month the host draws nothing. The
+    /// same figure again withdraws a lowering that has not begun.
+    #[action]
+    fn setCap(host: AccountNumber, cap: u64) {
+        let account = get_sender();
+        let month = crate::deposits::period_of(now());
+        let table = CapTable::new();
+        let row = match table.get_index_pk().get(&(account, host)) {
+            None => {
+                check(cap > 0, "a cap is more than nothing");
+                Cap { account, host, cap, period: month, ..Default::default() }
+            }
+            Some(row) => {
+                let mut row = row.at(month);
+                if cap >= row.cap {
+                    row.cap = cap;
+                    row.lower = 0;
+                    row.lower_from = 0;
+                } else {
+                    row.lower = cap;
+                    row.lower_from = crate::deposits::next_period(month);
+                }
+                row
+            }
+        };
+        table.put(&row).unwrap();
     }
 
     /// The sender will take back what it has paid `host` in advance: it

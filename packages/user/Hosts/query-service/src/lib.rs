@@ -166,6 +166,16 @@ mod service {
         /// What the notice is for: the deposit when it was given, less what the host has drawn since. What was
         /// paid in after the notice is not in it. "0": no notice.
         noticeFrees: String,
+        /// THE ACCOUNT'S CAP: the most the host may draw in one calendar
+        /// month. "0": none is set, and the host draws nothing.
+        cap: String,
+        /// A lower cap the account asked for, and the month (year * 100 +
+        /// month) it holds from; 0: none is waiting.
+        capLower: String,
+        capLowerFrom: u32,
+        /// This month, and what the host has drawn in it.
+        month: u32,
+        drawnThisMonth: String,
         /// The address in the token ledger a deposit is paid to, by the
         /// account's own transfer: trustee, kind and tag (the beneficiary
         /// is the account).
@@ -450,7 +460,14 @@ mod service {
             let token = ConfigTable::with_service(HOSTS).get_index_pk().get(&()).map_or(0, |c| c.token);
             let address = hosts::deposits::address(HOSTS, who, at);
             let notice = NoticeTable::with_service(HOSTS).get_index_pk().get(&(who, at));
+            let month = hosts::deposits::period_of(now());
+            let cap = CapTable::with_service(HOSTS).get_index_pk().get(&(who, at)).map(|row| row.at(month)).unwrap_or_default();
             Ok(Deposit {
+                cap: cap.cap.to_string(),
+                capLower: cap.lower.to_string(),
+                capLowerFrom: cap.lower_from,
+                month,
+                drawnThisMonth: cap.drawn.to_string(),
                 account,
                 host,
                 token,

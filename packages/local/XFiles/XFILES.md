@@ -297,6 +297,26 @@ door is refused as `unknown-feature` today) a page reads such a file with
 its own requests (`HostStore.readOf`) and hands the bytes to the player. A
 public file plays from its address as it is.
 
+OPEN, THE OWNER'S, AND NOT BUILT: whether there is a `ticket` at all. Two
+points to rule on.
+(i) IS A LINK THAT SPENDS THE READER'S OWN ALLOWANCE ON ONE FILE
+ACCEPTABLE, given the standing objection to a link that names who is
+billed? As it would be: only the reader makes it (`POST /v1/ticket` with
+its own session); it is a random token kept in a row at the host, as a
+session's is, with {reader, the reader's app, owner, app, file, expiry};
+`?t=<token>` at the read door reads that one file and bills that reader;
+no secret in the address but the token itself, and nothing from the
+node's vault. Whoever gets hold of the address reads that file at the
+reader's cost until it ends. The alternative is what stands today: a page
+feeds a player with its own requests, and a plain `src` is for public
+files only.
+(ii) ITS LIFE, if there is one: it ends with the session that made it and
+after at most 4 hours (the operator's setting), whichever is first; the
+answer carries `Referrer-Policy: no-referrer` and `Cache-Control:
+private`; a token is never written into a statement or a log.
+Neither point depends on the other open answer, who pays for a read by
+somebody not signed in (`trial`, `sponsored`).
+
 There is no list of an account's readable files at the host: an app
 publishes ids where it wants them found.
 
@@ -379,8 +399,11 @@ was made).
   (`hosts.claim(account, app, period, amount, statement)`), naming the month
   and `statement_digest` of the statement it signed. The chain does not see
   the statement and checks no amount against it: the account, which holds
-  the statement, compares, and so can anyone it shows it to. See
-  `Hosts/DESIGN.md`, part A.
+  the statement, compares, and so can anyone it shows it to. WHAT THE
+  CHAIN DOES CHECK is the account's own cap: the most this host may draw
+  from it in one calendar month (`hosts.setCap`). With no cap a deposit is
+  neither drawn nor counted: `Stats.balance` is 0 until the account sets
+  one. See `Hosts/DESIGN.md`, part A.
 
 ### The relay (STUN/TURN), where a host runs one
 
@@ -2049,12 +2072,11 @@ sub-folder block is read by more than the sender's host:
   sealed".
 The content ids of the files are in the permission's list either way,
 as Chat says; the message ids, the app and the grouping are not. WHAT
-STANDS UNTIL IT IS DECIDED: an app SEALS its sub-folder block, and on
-the chain's Files path (`limits().pinsOnChain`) that is a MUST. A form
-that would keep what was reviewed, for whoever decides: ONE sealing of
-the block under a key the app already shares with the receivers (for
-Chat, the conversation's), so no vault question for each member; the
-block is then still sealed bytes to everybody else.
+IS DECIDED (2026-12-13): THE SUB-FOLDER BLOCK IS ALWAYS SEALED, on
+every path. An app MAY SEAL IT ONCE, under a key it already shares with
+the receivers (for Chat, the conversation's), so there is no vault
+question for each member; the block is then still sealed bytes to
+everybody else: Home, the hosts, and the chain's Files path.
 
 **Before the first send to somebody new, Home asks the person. Once.**
 The first time an app offers to an account that is NEITHER A CONTACT NOR

@@ -60,6 +60,22 @@ pub struct Host {
     pub producer: bool,
 }
 
+/// THE SIGNED-IN ACCOUNT'S CAP FOR ONE HOST: the most that host may draw
+/// from what the account paid it in advance, in one calendar month.
+/// Amounts are digits, in the token's smallest unit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack, ToPsszSchema, JsonText)]
+pub struct Cap {
+    /// "0": no cap is set, and the host draws nothing.
+    pub cap: String,
+    /// A lower cap that holds from the month `lower_from` (year * 100 +
+    /// month); `lower_from` 0: none is waiting.
+    pub lower: String,
+    pub lower_from: u32,
+    /// This month (year * 100 + month), and what the host drew in it.
+    pub month: u32,
+    pub drawn: String,
+}
+
 interface! {
     pub trait Api = "hosts" {
         fn login(user: String, service: String, chain: String);
@@ -76,6 +92,9 @@ interface! {
         /// hold its inbox and outbox: one who writes to it while it is
         /// offline tries them in this order.
         fn hosts_of(account: String) -> Vec<String>;
+        /// The signed-in account's own cap for `host` (the chain tells it
+        /// to the account and to that host only).
+        fn my_cap(host: String) -> Cap;
     }
 }
 
@@ -87,8 +106,15 @@ interface! {
     ///
     /// PAYING IN is not here: it is the account's own transfer in the
     /// token ledger to its deposit's address (the query `deposit` gives
-    /// it), which the wallet makes.
+    /// it), which the wallet makes. A DEPOSIT COUNTS ONLY WITH A CAP
+    /// (`set_cap`): without one the host can neither draw it nor count it.
     pub trait Deposits = "hosts.deposits" {
+        /// THE CAP: the most `host` may draw from the signed-in account's
+        /// deposit in one calendar month (digits, the token's smallest
+        /// unit). Raised at once; lowered from the next month ("0": from
+        /// then the host draws nothing). The first cap is more than
+        /// nothing.
+        fn set_cap(host: String, cap: String) -> String;
         /// The signed-in account tells `host` it will take back what it
         /// paid in: the host's notice time starts now.
         fn give_notice(host: String) -> String;

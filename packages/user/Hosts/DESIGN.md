@@ -178,8 +178,49 @@ per claim.** Built in the `hosts` service and read by `x-files`:
   balance + grace`; nothing is deleted. The figures are in the refusal, in
   `Stats` and in the signed statement, so the Resources page shows what is
   left.
-- **No other cap**: what bounds what a public file can cost its owner is
-  the deposit and the grace.
+- **The account's cap** (decided 2026-12-13 under the standing rule "pick
+  a default, make it a setting"; it can be reversed before this lands):
+  **the most one host may draw from one account's deposit in one calendar
+  month**, set by the account (`setCap(host, cap)`, the token's smallest
+  unit), kept per (account, host) with what was drawn this month. The
+  chain refuses a claim that would take the month's total above it.
+  - **Which month**: the month of the block that takes the claim (UTC),
+    NOT the month of use the claim names. The month a claim names is the
+    host's own word; a cap on that would be drawn once for every month a
+    host cared to name. So a host that claims December's use in January
+    draws it under January's cap, and a host that lets months pile up
+    draws them a cap at a time.
+  - **No cap, no deposit.** Paying in is the account's own transfer in
+    the token ledger, which `hosts` is not asked about and cannot refuse.
+    So the rule is kept where `hosts` and the host's node stand: with no
+    cap (or a cap of nothing) `claim` is refused, and `x-files` counts
+    none of what is at the address as paid in advance
+    (`deposits::counted`). Such a deposit is the account's money sitting
+    at an address: it buys nothing until the cap is set, and comes back
+    by notice like any other. A deposit step in Home (not built here)
+    is to put `setCap` in the same transaction as the transfer, so that
+    nobody meets the state in between. There is no path for deposits
+    made before this: on scratch chains they are made again.
+  - **Raised at once**, by the account. **Lowered from the next month**:
+    the host was promised this month's. That is simpler than a notice
+    rule and needs no figure from the host. Nothing (0) is a lower cap
+    like any other: from the next month the host draws nothing. Raising
+    (or the same figure again) withdraws a lowering that has not begun.
+  - **What Home proposes**: the host's posted price for keeping the
+    person's whole quota for a month, and a quarter more
+    (`deposits::proposed_cap(storage_price, quota_bytes)`), shown and
+    editable at the deposit and in Settings. The chain knows only the
+    figure the person set.
+  - **Told** with the deposit, to the two parties only: `cap`, `capLower`,
+    `capLowerFrom`, `month`, `drawnThisMonth`. The terminal view shows the
+    signed-in account's cap under each host it lists. `setCap` emits no
+    event (the row is the record; nothing follows caps over time).
+  - **It still holds if receipts come later** (below): a receipt bounds
+    what a claim may be FOR; the cap bounds what leaves in a month
+    whatever the claim is for. `claim` checks it before anything else it
+    would then check.
+- **What bounds what a public file can cost its owner**: the deposit and
+  the grace in all, and the cap in any one month.
 
 **What a claim that names a statement lets a third party check, and what
 it does not.** A claim on chain says: this host drew this much from this
@@ -205,8 +246,9 @@ the host, and leaving (notice, then taking back what is left). Nothing on
 chain gives money back. That is the price of "host only": it is one
 transaction per claim and needs the account for nothing; a host that
 abuses it loses the deposit's remainder after the notice and its name.
-What limits the damage is that an account deposits a month or two of use,
-not a year.
+What limits the damage is the account's cap (no more than it leaves in a
+month, however much is deposited), and that an account can lower it and
+give notice in the same sitting.
 
 **Who pays for a read** (`XFILES.md`, "Who may read a file"): a public
 file's owner, for everybody's reads; at the two other levels the reader
@@ -379,7 +421,7 @@ What the query service (`hosts+1`) answers about ONE ACCOUNT:
 
 | Question | The account itself | The host named | Any other signed-in account | Somebody not signed in |
 |---|---|---|---|---|
-| `deposit(account, host)`: where it pays, what was drawn in all, its notice | answered | answered | REFUSED | REFUSED |
+| `deposit(account, host)`: where it pays, what was drawn in all, its notice, its cap and what was drawn this month | answered | answered | REFUSED | REFUSED |
 | `drawn(account, host)`: per app and month, the amount and the statement digest | answered | answered | REFUSED | REFUSED |
 | `hostsOf(account)`: which hosts it lists | THE WHOLE LIST, IN ITS ORDER | the whole list | the whole list | NOTHING (an empty list) |
 

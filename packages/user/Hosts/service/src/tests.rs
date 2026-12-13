@@ -370,6 +370,9 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     assert!(Tokens::push_from(&chain, BOB).transfer(token, at.clone(), Address::own(BOB), 5.into(), "".into(), vec![], 0, 0).get().is_err(), "the account takes nothing out by itself");
     assert!(Tokens::push_from(&chain, ALICE).transfer(token, at.clone(), Address::own(ALICE), 5.into(), "".into(), vec![], 0, 0).get().is_err(), "nor does the host, but by a claim");
 
+    // (The account's cap comes first, and has a test of its own: `the_accounts_cap`. Here it is out of the way.)
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 4_000, digest.clone())).contains("set no cap"));
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 1_000_000).get()?;
     // THE HOST ALONE DRAWS, naming the month and its statement; never beyond what is there.
     Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, 4_000, digest.clone()).get()?;
     assert_eq!((held(token, &at), own(ALICE, token)), (6_000, 5_000));
@@ -442,5 +445,110 @@ fn paid_in_advance(chain: psibase::Chain) -> Result<(), psibase::Error> {
     Wrapper::push_from(&chain, BOB).cancelNotice(ALICE).get()?;
     assert!(error!(Wrapper::push_from(&chain, BOB).takeBack(ALICE)).contains("give notice first"));
     assert_eq!(held(token, &at), 2_000);
+    Ok(())
+}
+
+/// THE ACCOUNT'S CAP: the most a host draws from one account's deposit in
+/// one calendar month. No cap, nothing drawn and nothing counted; raised at
+/// once; lowered from the next month.
+#[psibase::test_case(packages("Hosts"))]
+fn the_accounts_cap(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    use crate::deposits::{self, counted, next_period, period_of, proposed_cap};
+    use psibase::services::token_types::Precision;
+    use psibase::services::tokens::{Address, Wrapper as Tokens};
+    // THE MONTH OF A TIME, and the one after it.
+    assert_eq!((period_of(0), period_of(1_709_251_199), period_of(1_709_251_200)), (197001, 202402, 202403));
+    assert_eq!((period_of(1_798_761_599), period_of(1_798_761_600)), (202612, 202701));
+    assert_eq!((period_of(4_107_499_200), period_of(4_107_542_400)), (210002, 210003), "2100 is no leap year");
+    assert_eq!((next_period(202611), next_period(202612)), (202612, 202701));
+    // WHAT HOME PROPOSES: the host's posted price for the whole quota for a month, and a quarter more.
+    assert_eq!(proposed_cap(4_000, 10_000_000_000), 50_000);
+    assert_eq!((proposed_cap(3, 1_000_000_000), proposed_cap(0, 5_000_000_000), proposed_cap(u64::MAX, u64::MAX)), (4, 1, u64::MAX));
+    // WHAT COUNTS: nothing without a cap.
+    assert_eq!((counted(700, None), counted(700, Some(0)), counted(700, Some(1))), (0, 0, 700));
+
+    people(&chain);
+    let app = account!("ipfs");
+    let digest = Checksum256::from([7u8; 32]);
+    let token = Tokens::push_from(&chain, CAROL).create(Precision::new(4).unwrap(), 1_000_000_000.into()).get()?;
+    Tokens::push_from(&chain, CAROL).mint(token, 1_000_000.into(), "".into()).get()?;
+    for who in [ALICE, BOB] {
+        Tokens::push_from(&chain, who).accept(token).get()?;
+        Tokens::push_from(&chain, who).setState(token, psibase::services::tokens::STATE_ACCEPT).get()?;
+    }
+    Tokens::push_from(&chain, CAROL).transfer(token, Address::own(CAROL), Address::own(BOB), 50_000.into(), "".into(), vec![], 0, 0).get()?;
+    Wrapper::push_from(&chain, ALICE).register(1, 2, 3, 4).get()?;
+    Wrapper::push_from(&chain, HOSTS).setToken(token).get()?;
+    let at = deposits::address(HOSTS, BOB, ALICE);
+    let held = |at: &Address| Tokens::push_from(&chain, BOB).getEscrow(token, at.clone()).get().unwrap().amount.value;
+    let claim = |amount: u64| Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202612, amount, digest.clone());
+    let row = || CapTable::with_service(HOSTS).get_index_pk().get(&(BOB, ALICE));
+    let told = |who: AccountNumber| ask(&chain, Some(who), r#"query { deposit(account: "bob", host: "alice") { cap capLower capLowerFrom month drawnThisMonth } }"#)["deposit"].clone();
+
+    // A DEPOSIT WITHOUT A CAP: the transfer is the account's own and lands, and the host draws none of it.
+    Tokens::push_from(&chain, BOB).transfer(token, Address::own(BOB), at.clone(), 30_000.into(), "".into(), vec![], 0, 0).get()?;
+    assert!(error!(claim(1)).contains("set no cap for this host: nothing may be drawn"));
+    assert_eq!((held(&at), row()), (30_000, None));
+    assert_eq!(told(BOB)["cap"], "0");
+    assert_eq!(counted(deposits::relied_on(held(&at), None, 0), row().map(|r| r.cap)), 0, "nor does its node count it");
+    // A first cap is more than nothing; and the host does not set it (what alice sets is her own, for herself).
+    assert!(error!(Wrapper::push_from(&chain, BOB).setCap(ALICE, 0)).contains("more than nothing"));
+    Wrapper::push_from(&chain, ALICE).setCap(ALICE, 1_000_000).get()?;
+    assert!(row().is_none() && error!(claim(1)).contains("set no cap"));
+
+    // AT THE CAP, AND ONE ABOVE IT.
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 5_000).get()?;
+    assert!(error!(claim(5_001)).contains("over the account's cap for this month"));
+    claim(5_000).get()?;
+    assert!(error!(claim(1)).contains("over the account's cap"));
+    assert_eq!(held(&at), 25_000);
+    // (Naming another month of use does not open another cap: the cap is of the month the claim is made in.)
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, app, 202611, 1, digest.clone())).contains("over the account's cap"));
+    assert!(error!(Wrapper::push_from(&chain, ALICE).claim(BOB, account!("chat"), 202612, 1, digest.clone())).contains("over the account's cap"), "nor another app");
+    // RAISED AT ONCE; and two claims that together pass it: the second is refused.
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 8_000).get()?;
+    claim(2_000).get()?;
+    assert!(error!(claim(1_001)).contains("over the account's cap"));
+    claim(1_000).get()?;
+    assert!(error!(claim(1)).contains("over the account's cap"));
+    assert_eq!(held(&at), 22_000);
+    assert!(error!(claim(u64::MAX)).contains("over the account's cap"), "no overflow past it");
+
+    // LOWERED FROM THE NEXT MONTH. This month the host still has what it was promised.
+    let month = row().unwrap().period;
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 3_000).get()?;
+    assert_eq!(row().unwrap(), Cap { account: BOB, host: ALICE, cap: 8_000, lower: 3_000, lower_from: next_period(month), period: month, drawn: 8_000 });
+    // (Raising withdraws a lowering that has not begun.)
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 9_000).get()?;
+    assert_eq!((row().unwrap().cap, row().unwrap().lower_from), (9_000, 0));
+    claim(1_000).get()?;
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 3_000).get()?;
+    for party in [BOB, ALICE] {
+        assert_eq!(told(party), serde_json::json!({ "cap": "9000", "capLower": "3000", "capLowerFrom": next_period(month), "month": month, "drawnThisMonth": "9000" }));
+    }
+    assert!(refused(&chain, Some(CAROL), r#"query { deposit(account: "bob", host: "alice") { cap } }"#).contains("told only to the account and to the host"));
+    assert!(error!(claim(1)).contains("over the account's cap"));
+    // The next month (or a later one): the lower cap is the cap, and nothing is drawn yet.
+    chain.start_block_after(MicroSeconds::from_ticks(32 * 86_400 * 1_000_000));
+    let later = told(BOB);
+    assert!(later["month"].as_u64().unwrap() > month as u64);
+    assert_eq!((&later["cap"], &later["capLower"], &later["capLowerFrom"], &later["drawnThisMonth"]), (&"3000".into(), &"0".into(), &0.into(), &"0".into()));
+    assert!(error!(claim(3_001)).contains("over the account's cap"));
+    claim(3_000).get()?;
+    assert!(error!(claim(1)).contains("over the account's cap"));
+    assert_eq!((held(&at), row().unwrap().cap, row().unwrap().lower_from, row().unwrap().drawn), (18_000, 3_000, 0, 3_000));
+
+    // NOTHING IS A LOWER CAP TOO: from the month after, the host draws nothing and counts nothing.
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 0).get()?;
+    chain.start_block_after(MicroSeconds::from_ticks(32 * 86_400 * 1_000_000));
+    assert!(error!(claim(1)).contains("set no cap"));
+    assert_eq!(told(ALICE)["cap"], "0");
+    let now = told(ALICE)["month"].as_u64().unwrap() as u32;
+    assert_eq!(counted(18_000, row().map(|r| r.at(now).cap)), 0);
+    // And a cap again, at once.
+    Wrapper::push_from(&chain, BOB).setCap(ALICE, 10).get()?;
+    claim(10).get()?;
+    assert!(error!(claim(1)).contains("over the account's cap"));
+    assert_eq!(held(&at), 17_990);
     Ok(())
 }

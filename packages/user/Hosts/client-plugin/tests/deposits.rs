@@ -3,7 +3,7 @@
 //! that is not a name, an amount or a digest goes in.
 
 use hosts_client_plugin::__dispatcher as plugin;
-use hosts_client_plugin::{claim_action, host_action, my_hosts_action, review_action};
+use hosts_client_plugin::{cap_action, cap_query, claim_action, host_action, my_hosts_action, read_cap, review_action};
 use psibase::AccountNumber;
 use psibase_client_plugin::envelope::{Envelope, HOST, OK};
 use psibase_client_plugin::host::api::args;
@@ -22,6 +22,21 @@ fn the_plugin_packs_what_the_service_unpacks() {
         assert!(claim_action(who, app, period, amount, statement).is_err(), "{who} {app} {period} {amount}");
     }
     assert!(host_action("not a name").is_err());
+    // The cap: digits, nothing or more; the service unpacks what is packed.
+    let cap: hosts::action_structs::setCap = psio::from_pssz(&cap_action("hostb", "12500").unwrap()).unwrap();
+    assert_eq!((cap.host, cap.cap), (account("hostb"), 12_500));
+    assert_eq!(psio::from_pssz::<hosts::action_structs::setCap>(&cap_action("hostb", "0").unwrap()).unwrap().cap, 0);
+    for (host, cap) in [("Host B", "1"), ("hostb", ""), ("hostb", "-1"), ("hostb", "1.5"), ("hostb", "99999999999999999999999"), ("hostb", "1e3")] {
+        assert!(cap_action(host, cap).is_err(), "{host} {cap}");
+    }
+    // Reading it: only names go into the query, and an answer about somebody else is an error.
+    assert!(cap_query("alice", "hostb").unwrap().contains(r#"deposit(account: "alice", host: "hostb")"#));
+    assert!(cap_query("alice", "a\"b").is_err() && cap_query("", "hostb").is_err());
+    let answer = r#"{"data":{"deposit":{"account":"alice","host":"hostb","cap":"5000","capLower":"2000","capLowerFrom":202701,"month":202612,"drawnThisMonth":"300"}}}"#;
+    let read = read_cap("alice", "hostb", answer).unwrap();
+    assert_eq!((read.cap.as_str(), read.lower.as_str(), read.lower_from, read.month, read.drawn.as_str()), ("5000", "2000", 202701, 202612, "300"));
+    assert!(read_cap("alice", "hosta", answer).is_err() && read_cap("bob", "hostb", answer).is_err());
+    assert!(read_cap("alice", "hostb", &answer.replace("\"5000\"", "\"lots\"")).is_err());
     // The account's own list and its review.
     let list: hosts::action_structs::setMyHosts = psio::from_pssz(&my_hosts_action(&["hostb".to_string(), "hosta".to_string()]).unwrap()).unwrap();
     assert_eq!(list.hosts, vec![account("hostb"), account("hosta")]);
@@ -65,6 +80,7 @@ fn only_the_hosts_apps_own_page_changes_a_deposit() {
     let mut submitted = Vec::new();
     let host = psio::to_pssz(&("hostb".to_string(),));
     for (from, origin) in [("ipfs/view", "ipfs"), ("ipfs", "ipfs"), ("ipfs", "hosts"), ("hosts", "hosts")] {
+        assert!(call(from, origin, 5, "set_cap", psio::to_pssz(&("hostb".to_string(), "100".to_string())), &mut submitted).unwrap_err().contains("own page only"));
         for method in ["give_notice", "cancel_notice", "take_back"] {
             assert!(call(from, origin, 5, method, host.clone(), &mut submitted).unwrap_err().contains("own page only"), "{method} by {from} from {origin}");
         }
