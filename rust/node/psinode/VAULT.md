@@ -180,7 +180,8 @@ app methods is the owner of the label and the "app" is the label.
   key in that use; sealing to a public key needs no vault.
 - **Export to another enclave**: `export` wraps a key to the public key of
   the vault that is to receive it (another node's, or a person's), which
-  takes it in with `seal`. Never a key in the clear on a node. Moving a
+  takes it in with `seal`. To any public key the admin names, with a
+  touch (decided by the owner, 2026-12-13). Never a key in the clear on a node. Moving a
   node, and handing a key to a second node of the same operator, are this.
 
 Added to the module for both homes, because a node-local service needs
@@ -229,9 +230,17 @@ answers its own caller in words (x-signup: sign-up is closed; x-files: 503
 for what needs a signature, reads go on). Public keys are cached by label
 and epoch.
 
-A service may send: `spki`/`public`, `sign`, `app-sign`, `app-decap`,
-`mac`, `secret`, `epoch`, `unlocked`. Not `seal`, `export`, `lock`, the
-rotation steps or anything of the admins: those are an admin's.
+A service may send, today: `spki`, `sign`, `mac`, `secret`, `epoch`,
+`unlocked`. With the module's key-roots methods (after they are on head):
+`app-sign` and `app-decap` too. Anything else from a service, `seal`,
+`export`, `lock`, the rotation steps and everything of the admins
+included, is answered "<method> is not a method a service may ask of the
+vault", whatever state the vault is in (that is said before "the node has
+no vault yet", which is the answer of the key methods on a node that has
+none; `unlocked` answers false there, with no error). A vault whose file
+cannot be used (damaged, another version) answers everything with that
+reason, shows the state `damaged`, makes nothing and writes nothing; the
+node logs it as an error at start.
 
 The host function is `vault` (`doc/consensus/host-api.md`, section 17).
 Which field of the `Request` carries what (`psinode-vault`, `handle`):
@@ -269,8 +278,12 @@ x-signup: its provider secrets under `x-signup.*`.
 ## 8. Before a key is set
 
 A node whose chain is not booted and whose vault is `none` or `locked`
-opens only the admin listener and serves only the setup page. No other
-listener, no transaction, no peer. First start: sign in (the vault is
+opens its listeners as configured and answers on them only x-admin's host
+(the setup page and the sign-in), 503 for every other host; no
+transaction, no peer (decided by the owner, 2026-12-13; neither node has
+a separate admin listener). A passkey needs https or localhost in the
+browser, so the first sign-in is over the node's TLS listener or a tunnel
+to loopback. First start: sign in (the vault is
 made), boot with the vault's block-signing claim as the producer's key,
 then the listeners open. A chain is never left with a producer on
 `auth-any`.
@@ -361,30 +374,18 @@ for it (the node's own two keys need only `sign` and `spki`).
 
 ## 13. Open
 
-1. Export to another enclave: to any public key an admin names, or only
-   to a vault that proves what it is (another node's vault key registered
-   on chain; a person's vault)?
-2. Key agreement for a service (x-files orders), if the owner chooses it:
+1. Key agreement for a service (x-files orders), if the owner chooses it:
    its own label and a method that keeps the shared secret inside.
-3. Which listeners are open before a key is set (section 8). Neither node
-   has "an admin listener": every listener answers every host. Proposed:
-   the listeners the operator configured open as configured, and until a
-   key is set the node answers on them only x-admin's host (the setup
-   page and the sign-in), 503 for every other host, and opens no peer. A
-   passkey needs https or localhost in the browser, so first sign-in is
-   over the node's TLS listener or a tunnel to loopback; nothing new to
-   build for it.
-4. A node that only follows a chain never needs a key. Section 8 as
-   written would keep it from its peers until somebody signs in. Proposed
-   reading of the owner's sentence (it was about a keyless BOOT leaving a
-   producer on `auth-any`): section 8 holds for a node that is to boot a
-   chain or is configured as a producer; a node with no producer name
-   syncs and serves without a vault, as today. The owner's to confirm.
-5. The development secret's refusals when `listen` or `host` change while
+2. A node that only follows a chain. Today peers are not authenticated,
+   so a follower needs no key to sync, and a locked node syncs (section
+   10). With the node identity of #2529 every node has a key
+   (`node.identity`) and proves it to its peers; then a follower needs
+   its vault unlocked to connect, and "syncs while locked" must be
+   squared with that. Asked of the owner.
+3. The development secret's refusals when `listen` or `host` change while
    the node runs (`PUT /config`). Proposed: while a development unlock
    lasts, a change over HTTP that would make the node public is refused
    with the words of the start refusal. Not built.
-6. How the C++ node gets its vault: it links this crate behind a small C
+4. How the C++ node gets its vault: it links this crate behind a small C
    interface (bytes in, bytes out) rather than a second implementation of
-   key handling. One static library for all of the node's Rust is the
-   build question that goes with it.
+   key handling; one static library for all of the node's Rust.

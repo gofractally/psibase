@@ -353,7 +353,6 @@ pub fn create_config_file(database: &Path, template: &Path) {
 /// the vault that is there stops the node.
 fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(), String> {
     let Some(vault) = system_context.vault.borrow().clone() else {
-        log::warn!(target: "psinode", "The vault's file cannot be read: the node has no vault");
         return Ok(());
     };
     if let Ok(text) = std::env::var("PSINODE_DEV_VAULT_SECRET") {
