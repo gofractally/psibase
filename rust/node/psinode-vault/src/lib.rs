@@ -1314,23 +1314,30 @@ impl NodeVault {
     }
 }
 
-/// One vault for each database directory of the process, shared by every
-/// thread's context of that database (C++ `SharedState`). The second
+/// One vault for each open database directory of the process, shared by
+/// every thread's context of that database (C++ `SharedState`). The second
 /// value: why the file cannot be used, the first time it is found so (for
 /// the node to log once).
+///
+/// The vault lives as long as somebody of that database holds it, and no
+/// longer: a database that is closed and opened again, or another one
+/// made later at the same path (a tester's temporary chains), starts from
+/// its file, locked or with no vault. What was unlocked for one opening is
+/// not unlocked for the next.
 pub fn shared(db: &Path) -> (std::sync::Arc<std::sync::Mutex<NodeVault>>, Option<String>) {
-    use std::sync::{Arc, Mutex, OnceLock};
-    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Mutex<NodeVault>>>>> = OnceLock::new();
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static VAULTS: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Mutex<NodeVault>>>>> = OnceLock::new();
     let mut vaults = VAULTS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some(vault) = vaults.get(db) {
-        return (vault.clone(), None);
+    vaults.retain(|_, vault| vault.strong_count() > 0);
+    if let Some(vault) = vaults.get(db).and_then(Weak::upgrade) {
+        return (vault, None);
     }
     let (vault, reason) = NodeVault::open_or_damaged(db);
     let vault = Arc::new(Mutex::new(vault));
-    vaults.insert(db.to_path_buf(), vault.clone());
+    vaults.insert(db.to_path_buf(), Arc::downgrade(&vault));
     (vault, reason)
 }
 
