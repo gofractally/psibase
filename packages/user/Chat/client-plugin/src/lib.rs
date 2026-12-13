@@ -17,7 +17,7 @@ pub mod rand;
 pub mod store;
 
 use api::ApiHandler;
-use chat_core::wire::{self, Account, Attachment, Body, Create, Members, Name, React, Text, What};
+use chat_core::wire::{self, Account, Attachment, Body, Create, Members, Name, PictureRef, React, Text, What};
 use chat_core::{conv as ids, Id};
 use engine::{account, changed, hex, id_of, identity, lock, name, state_key, with};
 use psibase_client_plugin::{self as pcp, envelope, host, kind, Connection, Edge, Error, Page, PageInfo, Remote, Result};
@@ -180,7 +180,28 @@ fn conv_line(core: &engine::Core, row: &ConvRow) -> api::ConvLine {
         safety_changed: row.safety,
         online: false,
         waiting: core.outbox.values().any(|out| out.conv == row.id && (out.state == code::WAITING || out.state == code::HELD)),
+        picture: picture_of(core, row),
     }
+}
+
+/// A group's picture, for a view: the hash of the one its log names, where
+/// the bytes are here. Nothing of a request is shown before it is accepted.
+fn picture_of(core: &engine::Core, row: &ConvRow) -> Option<String> {
+    if !row.group || row.request {
+        return None;
+    }
+    core.picture(&row.id).map(|picture| hex(&picture.hash))
+}
+
+/// What a view may give as a group's picture: small, and a picture.
+fn picture_ref(picture: &api::OutPicture) -> Result<PictureRef> {
+    if picture.bytes.is_empty() || picture.bytes.len() > wire::MAX_PICTURE_BYTES {
+        return Err(Error::new(format!("a group's picture is 1 to {} bytes: the view makes it small before it is set", wire::MAX_PICTURE_BYTES)));
+    }
+    if !wire::PICTURE_MIMES.contains(&picture.mime.as_str()) {
+        return Err(Error::new(format!("a group's picture is one of {}", wire::PICTURE_MIMES.join(", "))));
+    }
+    Ok(PictureRef::of(&picture.bytes, &picture.mime))
 }
 
 /// A page of a list that is whole in memory: each row with its cursor.
@@ -499,6 +520,7 @@ impl ApiHandler for Chat {
                 pcp::log(&format!("chat: what is held was not looked at again: {error}"));
             }
         }
+        let picture = with(|core| picture_of(core, &row));
         let (members, admin, draft, title) = with(|core| {
             let group = core.groups.get(&id).filter(|_| row.group);
             let members: Vec<String> = match group {
@@ -526,6 +548,7 @@ impl ApiHandler for Chat {
             safety_changed: row.safety,
             draft,
             left: row.left,
+            picture,
         })
     }
 
@@ -806,7 +829,7 @@ impl ApiHandler for Chat {
         Ok(hex(&conv))
     }
 
-    async fn create_group(&self, name: String, members: Vec<String>) -> Result<String> {
+    async fn create_group(&self, name: String, members: Vec<String>, picture: Option<api::OutPicture>) -> Result<String> {
         me()?;
         let identity = identity()?;
         if name.is_empty() || name.len() > wire::MAX_GROUP_NAME {
@@ -817,15 +840,66 @@ impl ApiHandler for Chat {
             return Err(Error::new(format!("a group has at most {} members, you included", wire::MAX_MEMBERS)));
         }
         let members = accounts(&members)?;
+        let named = picture.as_ref().map(picture_ref).transpose()?;
         let conv = {
             let _guard = lock().await;
             let salt = rand::bytes::<16>()?;
             let conv = ids::group(with(|core| core.me), &salt);
             engine::author(&identity, &conv, What::Create(Create { name, members, salt })).await?;
+            // Its picture: the second operation of its log, in the same transaction.
+            if let (Some(named), Some(picture)) = (named, picture) {
+                engine::keep_picture(&identity, &conv, &named, &picture.bytes).await?;
+                engine::author(&identity, &conv, What::Picture(named)).await?;
+            }
             conv
         };
         engine::flush().await?;
         Ok(hex(&conv))
+    }
+
+    async fn set_group_picture(&self, conv: String, bytes: Vec<u8>, mime: String) -> Result<()> {
+        me()?;
+        let identity = identity()?;
+        let picture = api::OutPicture { mime, bytes };
+        let named = picture_ref(&picture)?;
+        {
+            let _guard = lock().await;
+            let (conv, row) = conv_row(&conv)?;
+            if !row.group {
+                return Err(Error::new("that is not a group"));
+            }
+            // (A member, of a group that is no request: who it would go to.)
+            recipients(&conv, &row)?;
+            if with(|core| core.picture(&conv)).is_some_and(|current| current == named) {
+                return Ok(());
+            }
+            engine::keep_picture(&identity, &conv, &named, &picture.bytes).await?;
+            engine::author(&identity, &conv, What::Picture(named)).await?;
+        }
+        engine::flush().await.map(|_| ())
+    }
+
+    async fn remove_group_picture(&self, conv: String) -> Result<()> {
+        me()?;
+        identity()?;
+        let id = id_of(&conv)?;
+        if with(|core| core.groups.get(&id).is_some_and(|group| group.picture().is_none())) {
+            return Ok(());
+        }
+        group_op(conv, What::Picture(PictureRef::none())).await
+    }
+
+    async fn group_picture(&self, conv: String) -> Result<api::Picture> {
+        me()?;
+        let identity = identity()?;
+        let (conv, row) = conv_row(&conv)?;
+        if row.request {
+            return Err(Error::new("accept the request to see its picture"));
+        }
+        let none = || Error::new("this group has no picture on this device");
+        let named = with(|core| core.picture(&conv)).filter(|_| row.group).ok_or_else(none)?;
+        let held = engine::picture_bytes(&identity, &conv, &named.hash).await?.filter(|held| named.names(&held.bytes)).ok_or_else(none)?;
+        Ok(api::Picture { hash: hex(&named.hash), mime: held.mime, bytes: held.bytes })
     }
 
     async fn add_members(&self, conv: String, members: Vec<String>) -> Result<()> {
@@ -882,6 +956,7 @@ impl ApiHandler for Chat {
             }
             store::erase::<store::Chunk>(&identity, &store::key_chunk(&conv, n)).await?;
         }
+        engine::forget_pictures(&identity, &conv).await?;
         with(|core| {
             core.convs.remove(&conv);
             core.due.retain(|due| due.conv != conv);
@@ -989,7 +1064,7 @@ async fn group_op(conv: String, what: What) -> Result<()> {
 
 psibase_client_plugin::export! {
     interfaces: [api::api::Tag, api::events::api::Tag],
-    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta],
+    tables: [store::Device, store::Pin, store::Conv, store::Ops, store::Chunk, store::Loc, store::Env, store::Attach, store::State, store::Held, store::Outbox, store::Meta, store::Pic],
     dispatch: |m: psibase_client_plugin::Incoming| async move {
         api::api_dispatch(&Chat, &m.method, &m.body).await
     },
