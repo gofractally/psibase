@@ -11,3 +11,4 @@ export { HostStore, SEALED_PART, publicAddress, type HostFile, type HostKeys, ty
 export { ChainStore } from "./chain-store";
 export { pluginKeys, type HostMethods, type HostsPlugin } from "./plugin-keys";
 export * from "./transfer";
+export { type Live, homeTransport, liveStores } from "./live";

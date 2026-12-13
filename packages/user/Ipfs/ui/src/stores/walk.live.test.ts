@@ -7,6 +7,7 @@
 // account's keys from a seed), this library. What stands in: the vault (the
 // helper), and Home (a function that lets an approved domain through).
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { describe, expect, it } from "vitest";
 
@@ -355,6 +356,15 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                         owner("/config", { account: "hostb", relay: { urls: [] } });
                     }
                     expect(await hostB.ice()).toBeNull();
+                }
+
+                // ---- (asked for with WALK_VIDEO=<a file>: it is left at the outside host, public, and its address written beside it, for a player to try)
+                if (env.WALK_VIDEO) {
+                    const video = new Uint8Array(readFileSync(env.WALK_VIDEO));
+                    await device.put("walk-video", video.length, pieces(video));
+                    await transfers.copy(device, "walk-video", hostB, "walk-video", "replace", false);
+                    writeFileSync(`${env.WALK_VIDEO}.url`, `${pub(await hostB.publish("walk-video"))}?type=video/webm`);
+                    say.push(`left public at ${OUTSIDE}: ${video.length} bytes in ${Math.ceil(video.length / MB)} blocks`);
                 }
 
                 // ---- clean up what the walk stored

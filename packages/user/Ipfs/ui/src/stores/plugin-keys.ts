@@ -11,6 +11,7 @@ type N = number | string;
 type WireFile = { path: string; size: N; cid: string; sealed_key: Hex; parts: Hex[]; time_ms: N };
 
 export type HostMethods = {
+    host_listed: { args: { domain: string }; result: string[] };
     host_hello: { args: { domain: string }; result: { body: Hex } };
     host_open: { args: { domain: string; answer: Hex }; result: { state: string; why: string; host: string; body: Hex; expires_ms: N } };
     host_root: { args: { domain: string; last: Hex; root: Hex; bytes: number; files: number }; result: Hex };
