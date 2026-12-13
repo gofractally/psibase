@@ -113,6 +113,17 @@ mod service {
         pub first_contact: String,
     }
 
+    /// One of the asking account's own published keys.
+    #[derive(psio::GraphqlObject)]
+    pub struct OwnKey {
+        pub app: AccountNumber,
+        pub kind: u32,
+        pub key: String,
+    }
+
+    /// The most rows `myAppKeys` answers.
+    pub const MAX_OWN_KEYS: usize = 256;
+
     struct Query {
         user: Option<AccountNumber>,
     }
@@ -220,6 +231,25 @@ mod service {
                         first_contact: first
                             .map_or(String::new(), |row| psio::hex::to_hex_lower(&row.first_contact)),
                     }
+                })
+                .collect())
+        }
+
+        /// THE ASKING ACCOUNT'S OWN published keys, an app each, in the
+        /// order of the apps' numbers: what its account panel lists and
+        /// offers to remove. Nobody is told another account's list (one
+        /// account's key for one app is asked with `keysOf`). At most 256.
+        fn myAppKeys(&self) -> Answer<Vec<OwnKey>> {
+            let Some(user) = self.user else { return Err(SIGN_IN.to_string()) };
+            let table = AppKeyTable::with_service(KEY_ROOTS);
+            Ok(table
+                .get_index_pk()
+                .range((user, AccountNumber::new(0))..=(user, AccountNumber::new(u64::MAX)))
+                .take(MAX_OWN_KEYS)
+                .map(|row| OwnKey {
+                    app: row.app,
+                    kind: row.kind as u32,
+                    key: psio::hex::to_hex_lower(&row.key),
                 })
                 .collect())
         }

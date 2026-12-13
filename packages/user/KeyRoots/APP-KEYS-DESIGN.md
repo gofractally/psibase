@@ -932,3 +932,7 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
   (auth-sig alone, no row), the queries `account` and `keysOf` (`service/src/lib.rs`, `query-service/src/lib.rs`,
   `service/src/app_key_tests.rs`). The chain tests RUN AND PASS (17: the 8 of the roots and
   9 new) on a copy of the switched head's Rust tester (`cargo psibase test`, build of ed046fc82a).
+- HOME'S ACCOUNT PANEL: "Published keys", an app a row, and Remove on the person's own press
+  (`Home/ui/src/main.ts`, `carry.ts`); the dock's `key-rows` request, taken on the dock's own channel only
+  (`Supervisor/ui/src/host/frame.ts`, `publish-roots.ts` `keyRowsAsked`); the query `myAppKeys` (the asking
+  account's own rows). Unit and chain tests pass; NOT SEEN IN A BROWSER yet (no walk has been run).

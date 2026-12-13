@@ -63,7 +63,7 @@ import { DOCK_APP, serviceFromOrigin } from "./origin";
 import { viewOf } from "./shell";
 import { type VaultSaid, sealAnswer, sealWhose } from "./seal";
 import { askTicket, ticketWhose } from "./intro-ticket";
-import { type RootsState, rootsWhose } from "./publish-roots";
+import { type KeyRow, type RootsState, rootsWhose } from "./publish-roots";
 import { type SessionRead, readSession } from "./session-reader";
 import { browserEnv } from "./token-reader";
 import workerUrl from "./worker.ts?worker&url";
@@ -134,6 +134,12 @@ export type Legacy = {
      * START CALLS IT. Rejects where the chain could not be read or the transaction was not applied. Optional.
      */
     roots?(account: string, token: () => Promise<string | undefined>, press: boolean): Promise<RootsState>;
+    /**
+     * `account`'s OWN published keys, an app each (./publish-roots.ts `keyRowsAsked`); with `remove` and THE PERSON'S
+     * PRESS in the dock's panel, that app's row is removed first (one transaction). Called for the dock's `key-rows`
+     * request and for nothing else. Optional.
+     */
+    keyRows?(account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean): Promise<KeyRow[]>;
 };
 
 type Page = {
@@ -598,6 +604,20 @@ export const createClientPluginHost = (legacy: Legacy, chainIdPromise: Promise<s
             );
             if (page.closed || page.user !== whose.account) return;
             return post({ kind: "key-roots", id: request.id, ...said });
+        }
+        if (request.action === "key-rows") {
+            // THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's own panel: the rows; and, with the person's press on
+            // one of them there, its removal. To the dock's own channel and no other, as `key-roots` (the same test).
+            const whose = rootsWhose(app, page.channel, page.host ? page.user : undefined, request);
+            if (!whose.ok) return post({ kind: "key-rows", id: request.id, ok: false, code: whose.code, message: whose.message });
+            if (!legacy.keyRows) return post({ kind: "key-rows", id: request.id, ok: false, code: "unavailable", message: "this frame does not read published keys" });
+            const remove = typeof request.remove === "string" ? request.remove : undefined;
+            const said = await legacy.keyRows(whose.account, tokenOf(page.origin, whose.account), remove, whose.press).then(
+                (rows) => ({ ok: true as const, rows }),
+                (e: unknown) => ({ ok: false as const, code: "unavailable" as const, message: String((e as Error)?.message ?? e).slice(0, 200) }),
+            );
+            if (page.closed || page.user !== whose.account) return;
+            return post({ kind: "key-rows", id: request.id, ...said });
         }
         if (request.action === "user-preferences") {
             // THE SIGNED-IN ACCOUNT'S PREFERENCES, for the page's first picture on a device the dock never said them to

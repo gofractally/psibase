@@ -600,3 +600,49 @@ fn any_signed_in_account_reads_the_keys_and_nobody_else(chain: psibase::Chain) -
     }
     Ok(())
 }
+
+#[psibase::test_case(packages("KeyRoots"))]
+fn an_account_is_told_its_own_published_keys_and_nobody_elses(chain: psibase::Chain) -> Outcome {
+    let [alice, bob, carol] = people(&chain)?;
+    Wrapper::push_from(&chain, alice)
+        .publishAppKey(NOTES, KIND_PLAIN, plain(1, alice, NOTES))
+        .get()?;
+    Wrapper::push_from(&chain, alice)
+        .publishAppKey(CHAT, KIND_EXTENDED, extended(1, alice, CHAT))
+        .get()?;
+    Wrapper::push_from(&chain, bob)
+        .publishAppKey(NOTES, KIND_PLAIN, plain(1, bob, NOTES))
+        .get()?;
+    let query = "query { myAppKeys { app kind key } }";
+    let mine = |who: AccountNumber| {
+        answer(&chain, who, query)["myAppKeys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["app"].as_str().unwrap().to_string(),
+                    row["kind"].as_u64().unwrap(),
+                    unhex(row["key"].as_str().unwrap()),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // The query has no argument: it is about whoever asks.
+    assert_eq!(
+        mine(alice),
+        vec![
+            ("chat".to_string(), 2, extended(1, alice, CHAT)),
+            ("notes-x".to_string(), 1, plain(1, alice, NOTES))
+        ]
+    );
+    assert_eq!(
+        mine(bob),
+        vec![("notes-x".to_string(), 1, plain(1, bob, NOTES))]
+    );
+    assert_eq!(mine(carol), vec![]);
+    Wrapper::push_from(&chain, alice).removeAppKey(CHAT).get()?;
+    assert_eq!(mine(alice).len(), 1);
+    assert!(refusal(&ask_through(&chain, None, false, query)).starts_with("permission denied: "));
+    Ok(())
+}

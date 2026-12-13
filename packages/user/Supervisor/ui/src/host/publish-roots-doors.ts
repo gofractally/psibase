@@ -4,7 +4,7 @@ import { siblingUrl } from "@psibase/common-lib/rpc";
 
 import { failure } from "./failure";
 import { GRAPHQL, createPql } from "./pql";
-import { KEY_ROOTS, type Roots, type RootsDoors } from "./publish-roots";
+import { KEY_ROOTS, type KeyRow, type Roots, type RootsDoors } from "./publish-roots";
 
 const AUTH_SERVICE = "auth-sig";
 /** What verifies an account's key where the chain's record does not name it. */
@@ -37,6 +37,14 @@ export const rootsDoors = (chain: string, token: () => Promise<string | undefine
     return {
         chain,
         vault,
+        rows: async (): Promise<KeyRow[]> => {
+            // (No account is named: the directory answers for whoever's token asks.)
+            const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode("query { myAppKeys { app kind } }"), false);
+            const said = JSON.parse(new TextDecoder().decode(answer.body)) as { data?: { myAppKeys?: unknown } };
+            const rows = said.data?.myAppKeys;
+            if (!Array.isArray(rows) || rows.some((row) => typeof row?.app !== "string" || (row.kind !== 1 && row.kind !== 2))) throw new Error(failure("host", "the key roots directory's answer was not understood"));
+            return (rows as KeyRow[]).map((row) => ({ app: row.app, kind: row.kind }));
+        },
         published: async (account): Promise<Roots | null> => {
             const query = `query { roots(account: ${JSON.stringify(account)}) { account state roots { encRoot sigRoot } } }`;
             const answer = await pql.post(KEY_ROOTS, GRAPHQL, text.encode(query), false);

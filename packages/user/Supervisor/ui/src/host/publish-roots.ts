@@ -72,11 +72,18 @@ export type Roots = { enc: string; sig: string };
 /** The packed arguments of the one action this module sends. */
 export const packSet = (roots: Roots): Uint8Array => SetArgs.encodeChecked({ expectVersion: 0, suite: SUITE, encRoot: fromHex(roots.enc), sigRoot: fromHex(roots.sig) });
 
+/** One of the account's own published keys, an app each (`key-roots`' `AppKey` row): 1 a plain key, 2 an extended one. */
+export type KeyRow = { app: string; kind: number };
+/** `key-roots::removeAppKey`'s argument, as the service reads it. */
+const RemoveArgs = psio.record("removeAppKey", { app: psio.u64 });
+
 export type RootsDoors = {
     /** The chain's id, hex. */
     chain: string;
     /** The vault's frame beside this one, asked as Supervisor's own `host` (vault-client.ts). */
     vault(request: { op: "ks/roots"; account: string } | { op: "ks/sign"; digest: string; publicKey: string }): Promise<AppKeySaid>;
+    /** The account's OWN published keys, an app each (`key-roots`' `myAppKeys`, asked with the account's token). Throws where they cannot be read. */
+    rows(account: string): Promise<KeyRow[]>;
     /** The account's row in `key-roots`: its roots; null: it has none. Throws where that cannot be read (no such service, the node). */
     published(account: string): Promise<Roots | null>;
     /** The key the account signs with, as the chain has it: the verify service and the key (hex DER). */
@@ -169,21 +176,61 @@ export const ensureRoots = async (account: string, doors: RootsDoors): Promise<R
         doors.kept.set(name, "same");
         return "same";
     }
-    // No row: the one transaction, which the person's press asked for. Hash mode (signed and sent at once).
+    // No row: the one transaction, which the person's press asked for.
+    if (!(await sendAlone(account, "set", packSet(mine), doors))) return "no-vault";
+    doors.kept.set(name, "same");
+    return "published";
+};
+
+/**
+ * ONE TRANSACTION OF ONE ACTION of `key-roots`, sent by `account` alone: what THE PERSON'S PRESS in the dock's panel
+ * asked for, and nothing else calls this. Hash mode (signed by the vault and sent at once). False: the vault did not
+ * sign (it keeps no key for the one the chain has), and nothing was sent. Throws where the chain could not be read or
+ * refused the transaction.
+ */
+const sendAlone = async (account: string, method: string, data: Uint8Array, doors: RootsDoors): Promise<boolean> => {
     const [key, head] = await Promise.all([doors.activeKey(account), doors.head()]);
     const verifier = accountNumber(key.verifier);
     const seconds = Math.floor(Date.parse(head.time) / 1000);
     if (verifier === undefined || !/^(?:[0-9a-f]{2})+$/.test(key.der) || !Number.isSafeInteger(seconds)) throw new Error(failure("host", "the account's key or the chain's head could not be read"));
     const transaction = packTransaction(
-        [{ sender: account, service: KEY_ROOTS, method: "set", data: packSet(mine) }],
+        [{ sender: account, service: KEY_ROOTS, method, data }],
         { expiration: BigInt(seconds + AHEAD_SECONDS), refBlockSuffix: head.refBlockSuffix, flags: 0, refBlockIndex: head.refBlockIndex },
         [{ service: verifier, data: fromHex(key.der) }],
     );
     const signed = await doors.vault({ op: "ks/sign", digest: toHex(await doors.sha256(transaction)), publicKey: key.der });
     const signature = signed.ok ? (signed.value as { signature?: unknown } | undefined)?.signature : undefined;
-    // (The vault keeps no key for the one the chain has: the account's sign-in on this device is not good for a transaction. Nothing was sent.)
-    if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) return "no-vault";
+    if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) return false;
     await doors.push(packSignedTransaction(transaction, [fromHex(signature)]));
-    doors.kept.set(name, "same");
-    return "published";
+    return true;
+};
+
+/** The packed argument of `removeAppKey`; undefined: `app` is not an account's name. */
+export const packRemove = (app: string): Uint8Array | undefined => {
+    const number = accountNumber(app);
+    return number === undefined ? undefined : RemoveArgs.encodeChecked({ app: number });
+};
+
+/** What a device remembers of an app's published key (`same`, `other:<ms>`, `failed:<ms>`): forgotten when the row is removed here. */
+export const keptKeyName = (chain: string, account: string, app: string) => `psibase-app-key:${chain}:${account}:${app}`;
+
+/**
+ * THE ACCOUNT'S OWN PUBLISHED KEYS, for the dock's panel (the `key-rows` request): the rows as the chain has them.
+ * `remove` WITH THE PERSON'S PRESS: that app's row is removed first, by one transaction of the account's
+ * (`removeAppKey`), and the rows are read again. Without a press nothing is sent, whatever is named. The vault is
+ * asked only to sign. (A key published again from the same passkey is the same key: removing makes no new one.)
+ * Throws where the rows could not be read, the vault did not sign, or the chain refused.
+ */
+export const keyRowsAsked = async (account: string, remove: string | undefined, press: boolean, doors: RootsDoors): Promise<KeyRow[]> => {
+    if (accountNumber(account) === undefined) throw new Error(failure("host", "not an account"));
+    if (remove !== undefined && press === true) {
+        const data = packRemove(remove);
+        if (!data) throw new Error(failure("host", "not an app"));
+        // (Only a row that is there: a press on a row another device already removed sends nothing.)
+        if ((await doors.rows(account)).some((row) => row.app === remove)) {
+            if (!(await sendAlone(account, "removeAppKey", data, doors))) throw new Error(failure("vault-locked", "this device's vault could not sign for the account just now: nothing was sent"));
+            doors.kept.set(keptKeyName(doors.chain, account, remove), "");
+        }
+    }
+    return doors.rows(account);
 };

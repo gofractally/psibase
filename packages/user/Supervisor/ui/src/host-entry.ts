@@ -140,6 +140,13 @@ const roots = async (account: string, token: () => Promise<string | undefined>, 
     }
 };
 
+/** THE ACCOUNT'S OWN PUBLISHED KEYS (host/publish-roots.ts `keyRowsAsked`), for the dock's `key-rows` request and for nothing else. */
+const keyRows = async (account: string, token: () => Promise<string | undefined>, remove: string | undefined, press: boolean) => {
+    const chain = await chainId;
+    const [{ keyRowsAsked }, { rootsDoors }, { vaultRequest }] = await Promise.all([import("./host/publish-roots"), import("./host/publish-roots-doors"), import("./vault-client")]);
+    return keyRowsAsked(account, remove, press, rootsDoors(chain, token, (request) => vaultRequest("host", "host", request)));
+};
+
 const host = createClientPluginHost(
     {
         identity: async (origin, expected) => {
@@ -165,6 +172,7 @@ const host = createClientPluginHost(
         preferences: preferencesOfAccount,
         learn,
         roots,
+        keyRows,
         // The app's own "Log out" (host/sign-out.ts): the key store's part by the legacy path, loaded for it.
         signOut: (origin) => signOutOf(origin, browserDoors(async (of) => endSession(of, await legacySupervisor()), noteLeft)),
     },
