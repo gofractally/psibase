@@ -176,6 +176,102 @@ class TestProxy(unittest.TestCase):
             reply.raise_for_status()
             self.assertNotIn('errors', reply.json())
 
+    @testutil.psinode_test
+    def test_proxied_reply_is_data(self, cluster):
+        # What comes through /proxy/ is another service's answer, delivered on
+        # the asking host: data for that host's page, never a document, a
+        # script or a style of that host.
+        a = cluster.complete(*testutil.generate_names(1))[0]
+        a.boot(packages=['Minimal', 'Explorer', 'Sites'])
+
+        # The smallest PNG: one transparent pixel
+        png = bytes.fromhex('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
+                            '0000000d49444154789c6360000002000001e221bc330000000049454e44ae426082')
+        apps = TestPackage('Apps', '1.0.0').depends('Sites')
+        apps.service('foo', data={'index.html': '<html><body>foo home<script src="app.js"></script></body></html>',
+                                  'app.js': 'window.fooRan = true;',
+                                  'style.css': 'body { color: red }',
+                                  'pic.svg': '<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>',
+                                  'data.json': '{"foo": 1}',
+                                  'hello.txt': 'foo hello',
+                                  'pic.png': png})
+        apps.service('bar', data={'index.html': 'bar home'})
+        with tempfile.TemporaryDirectory() as dir:
+            make_package_repository(dir, [apps])
+            a.install(['Apps'], sources=[dir])
+        a.wait(new_block())
+
+        POLICY = "sandbox; default-src 'none'"
+        def assertData(reply, content_type):
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.headers.get('Content-Type'), content_type)
+            self.assertEqual(reply.headers.get('Content-Security-Policy'), POLICY)
+            self.assertEqual(reply.headers.get('X-Content-Type-Options'), 'nosniff')
+        def assertNotServed(reply, what, status=403):
+            self.assertEqual(reply.status_code, status, what)
+            self.assertEqual(reply.headers.get('Content-Type'), 'application/json', what)
+            self.assertEqual(reply.headers.get('Content-Security-Policy'), POLICY, what)
+            self.assertEqual(reply.headers.get('X-Content-Type-Options'), 'nosniff', what)
+            self.assertIn('/proxy/', reply.json()['error'], what)
+            self.assertNotIn('foo home', reply.text, what)
+            self.assertNotIn('fooRan', reply.text, what)
+
+        # On its own host the service's page is its page
+        with a.get('/', 'foo') as reply:
+            self.assertEqual(reply.status_code, 200)
+            self.assertEqual(reply.headers.get('Content-Type'), 'text/html')
+            self.assertIn('foo home', reply.text)
+            self.assertNotEqual(reply.headers.get('Content-Security-Policy'), POLICY)
+        with a.get('/app.js', 'foo') as reply:
+            self.assertEqual(reply.status_code, 200)
+
+        # Through another host it is neither a document nor code, whoever asks
+        for host in ['bar', 'explorer']:
+            for path in ['/proxy/foo/', '/proxy/foo/index.html', '/proxy/foo/app.js',
+                         '/proxy/foo/style.css', '/proxy/foo/pic.svg']:
+                with a.get(path, host) as reply:
+                    assertNotServed(reply, host + path)
+                with a.get(path, host, headers={'Accept-Encoding': 'br'}) as reply:
+                    assertNotServed(reply, host + path + ' (br)')
+        # The hosts that hold sessions and keys for every app answer nothing there
+        for host in ['supervisor']:
+            for path in ['/proxy/foo/', '/proxy/foo/app.js', '/proxy/foo/data.json', '/proxy/foo/pic.png']:
+                with a.get(path, host) as reply:
+                    assertNotServed(reply, host + path, status=404)
+
+        # Data is answered, marked as nothing but data
+        with a.get('/proxy/foo/data.json', 'bar') as reply:
+            assertData(reply, 'application/json')
+            self.assertEqual(reply.json(), {'foo': 1})
+        with a.get('/proxy/foo/hello.txt', 'bar') as reply:
+            assertData(reply, 'text/plain')
+            self.assertEqual(reply.text, 'foo hello')
+        with a.get('/proxy/foo/pic.png', 'bar') as reply:
+            assertData(reply, 'image/png')
+            self.assertEqual(reply.content, png)
+        with a.post('/proxy/explorer/graphql', 'bar', headers={'Content-Type': 'application/graphql'}, data='{ __typename }') as reply:
+            assertData(reply, 'application/json')
+            self.assertNotIn('errors', reply.json())
+        # ... as a page's script asks for it, or its picture
+        with a.get('/proxy/foo/data.json', 'bar', headers={'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty'}) as reply:
+            assertData(reply, 'application/json')
+        with a.get('/proxy/foo/pic.png', 'bar', headers={'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image'}) as reply:
+            assertData(reply, 'image/png')
+
+        # A navigation, a frame, a script, a style or a worker is not answered
+        # there, whatever the answer would have been
+        for dest in ['document', 'iframe', 'frame', 'embed', 'object', 'script', 'style', 'worker',
+                     'sharedworker', 'serviceworker']:
+            for path in ['/proxy/foo/data.json', '/proxy/foo/pic.png', '/proxy/foo/']:
+                with a.get(path, 'bar', headers={'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Dest': dest}) as reply:
+                    assertNotServed(reply, dest + ' ' + path)
+        with a.get('/proxy/foo/data.json', 'bar', headers={**NAVIGATE, 'Sec-Fetch-Site': 'none'}) as reply:
+            assertNotServed(reply, 'navigate')
+
+        # What the other service does not have is still not found
+        with a.get('/proxy/foo/nope.txt', 'bar') as reply:
+            assertNotServed(reply, 'not found', status=404)
+
     def assertResponse(self, response, expected):
         response.raise_for_status()
         self.assertEqual(response.text, expected)
