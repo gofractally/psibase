@@ -404,9 +404,12 @@ taken off the list is no longer it). Where that host is not a registered
 host now the answer is none: no other host of the list stands in, since a
 post must not land where the account does not look. THE ACCOUNT MAY HIDE
 IT (`hideInbox(true)`): then it is told to the account and to that host
-only, and the page that offers the choice says what it does: "Strangers
-can then reach you only through the network itself, where it is recorded
-for good that they wrote to you, and when." Nothing else of the list, and
+only, and the page that offers the choice says what it does: "People you
+are not in contact with will not be able to write to you while you are
+offline." (Nothing goes to the chain instead: the chain takes mail only
+for an account that NAMED it as its host, which is the owner's ruling
+and is designed, not built, in XFILES.md, "The chain as a host";
+`setInbox` will take that one reserved value when it is.) Nothing else of the list, and
 nothing of deposits, is told by this. The plugin: `inbox_of(account)` for
 any app's plugin; `set_inbox`, `hide_inbox` for the Hosts app's own page.
 

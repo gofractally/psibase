@@ -250,9 +250,9 @@ pub mod tables {
         /// THE HOST THE ACCOUNT TAKES ITS INBOX AT (`inbox`, or the first
         /// of `hosts`) is told to any signed-in account (somebody who
         /// writes to this one has to post there), as the rows of its keys
-        /// are, UNLESS THIS IS SET (`hideInbox`): then strangers reach
-        /// the account only through the chain itself, where it is
-        /// recorded for good that they wrote, and when.
+        /// are, UNLESS THIS IS SET (`hideInbox`): then an account that is
+        /// not in contact with this one cannot write to it while it is
+        /// offline. Nothing goes to the chain instead.
         pub inbox_hidden: bool,
         /// The host of `hosts` the account takes its inbox at, where it
         /// named one (`setInbox`). None: the first of `hosts`.
@@ -819,8 +819,8 @@ pub mod service {
 
     /// Whether the host the sender takes its inbox at is HIDDEN from
     /// other signed-in accounts. Not hidden until it says so. Hidden: an
-    /// account that is not in contact with the sender can write to it
-    /// only through the chain.
+    /// account that is not in contact with the sender cannot write to it
+    /// while it is offline; nothing goes to the chain instead.
     #[action]
     fn hideInbox(hidden: bool) {
         let account = get_sender();

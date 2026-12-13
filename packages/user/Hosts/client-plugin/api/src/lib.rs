@@ -129,8 +129,8 @@ interface! {
         fn set_inbox(host: String) -> String;
         /// Whether the host the account takes its inbox at is hidden from
         /// other signed-in accounts (it is not, until this says so).
-        /// Hidden: somebody not in contact with the account can write to
-        /// it only through the chain, where that is recorded for good.
+        /// Hidden: somebody not in contact with the account cannot write
+        /// to it while it is offline; nothing goes to the chain instead.
         fn hide_inbox(hidden: bool) -> String;
         /// The account's one review of `host` (1 to 5 stars); sending
         /// again replaces it.
