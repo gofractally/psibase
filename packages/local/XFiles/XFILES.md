@@ -1751,7 +1751,7 @@ prices in "Trying it"; and after ten looks that found nothing Home
 looks every 2 minutes until something comes or the person acts). A
 sender who is online and may reach the
 receiver through the dock's peer channel says "look now", and Home looks
-at once. An app is told by `changed` (3A) and never looks itself. At a look Home lists the inbox at EACH HOST OF THE ACCOUNT'S LIST and
+at once. An app is told by `onChanged` (3A) and never looks itself. At a look Home lists the inbox at EACH HOST OF THE ACCOUNT'S LIST and
 its slots in the chain's inbox (7); where one sender has entries in more
 than one of them it takes the one with the greatest sequence and clears
 the others; and for each offer checks: the signature against the
@@ -1833,8 +1833,10 @@ of the account's devices only once what it named is where all of them
 read it, and nothing waits on an app being open.
 
 HANDING AN APP ITS SUB-FOLDER: the coordinator keeps, for each (sender,
-app), the content ids of the sub-folder blocks it last handed that app.
-Where the top block's line for the app names another, it tells the app
+app), the content ids of the sub-folder blocks the app last said `done`
+for, IN ITS OWN STORE, where every device of the account reads it (not
+in a device: each device that asks is handed a sub-folder until one
+says `done`, 3A). Where the top block's line for the app names another, it tells the app
 "your sub-folder from <sender> changed" (3A), and the app reads its
 sub-folder blocks and their files, and nothing else, from the
 coordinator.
@@ -1959,6 +1961,11 @@ app. In common-lib, `dock.pass`.
         // its parts, as everywhere); `to` at most 64. Nothing is offered yet. A `put` THAT NO `offer` HAS
         // NAMED AFTER 24 HOURS IS DROPPED. Where the person has no host and pins in the chain's Files (7):
         // at most 64 KiB (a setting), else `too-large`.
+    limits() -> { fileBytes, guests, pinsOnChain }
+        // WHAT A `put` MAY BE NOW for this account, asked BEFORE a send: `fileBytes` 1 MiB where the person
+        // pins at a host, 64 KiB (their setting) where they pin in the chain's Files; `guests` 64;
+        // `pinsOnChain`: the person has no host. So an app can say "this is delivered when @x is online"
+        // before the person sends, not after a `too-large`; and an app knows when what it pins is on a chain.
     mine(to: string) -> [{ folder: cid, files: cid[] }]
         // What the app's line for `to` holds now. More than one only after two devices offered at once.
     offer(to: string, folder: bytes, files: cid[], replaces: cid[], options?: { expiresDays?, deleteFetched? }) -> { handle: cid }
@@ -1970,22 +1977,35 @@ app. In common-lib, `dock.pass`.
         // still held; every one of `replaces` is a sub-folder block OF THIS APP'S LINE for this `to`.
         // THE HANDLE IS THE APP'S OWN: the content id of the sub-folder block it just gave. Never the pair's
         // sequence, which counts every app's updates between the two accounts.
-        // Answers: the handle; or a word and nothing sent: `asked` (the person is being asked, below; `sent`
+        // Answers: the handle; or a word and nothing sent: `asked` (the person is being asked, below; `onSent`
         // will say), `refused` (the person said no), `no-keys`, `files-full`, `over-budget`
         // (also where the notice would need the chain's paid slot and the app's budget does not cover the
         // fee), `too-large`. There is no "held": a notice always has somewhere to go (3).
-    sent(listener: ({ to, handle, state }) => void)
-        // `state`: "posted"; "received" (the receiver's coordinator has this sub-folder and its files: the
-        // app may now offer a line without it); "declined" (the receiver did not take this line: the app
+    onSent(listener: ({ to, handle, state }) => void) -> stop()
+        // Named and stopped as the dock's other listeners are (`dock.peer.onMessage`): the call returns the
+        // function that stops it.
+        // `state`: "posted"; "received": DURABLE AT THE RECEIVER. The sub-folder and its files are in the
+        // receiver's coordinator's store AT A HOST OF THEIRS (or, for a receiver with no host, in the chain's
+        // Files), written durably (3), or the receiver's app said `done`. NEVER "in the memory of a device
+        // that fetched": it must survive the loss of that device, because it is what lets the sender offer
+        // a line without those files; "declined" (the receiver did not take this line: the app
         // may delete or try again later; it is NOT lost by anybody's mistake); "never-fetched" (expired);
         // "refused" (the person said no to this receiver).
 
     // RECEIVING
     waiting() -> [{ from, accepted: "contact" | "just-now", folders: [{ folder: cid, files: [{ cid, size }] }] }]
         // The app's own sub-folders that changed since it last said `done` (several from one sender only
-        // after two of the sender's devices offered at once).
-    changed(listener: ({ from, folders }) => void)
-        // "Your sub-folder from `from` changed."
+        // after two of the sender's devices offered at once). THE SAME ANSWER ON EVERY DEVICE OF THE
+        // RECEIVER UNTIL `done`: what was handed and what is done is kept in the coordinator's store, which
+        // every device of the account reads, not in a device. A sub-folder is handed to the app on each
+        // device that asks until one of them says `done`; after that the other devices learn it only from
+        // the app's own store. `read` likewise.
+    onChanged(listener: ({ from, folders }) => void) -> stop()
+        // "Your sub-folder from `from` changed." For an OPEN page. A CLOSED APP: where the person let the
+        // app reach them while closed (the dock's grant "May reach you when closed", read through the
+        // dock's list as every grant is), Home holds the change and loads the app's page behind, as it does
+        // for a blob the introducer held: the same grant and the same hold, nothing new. Without the grant
+        // `waiting()` says it at the app's next opening. (Home itself must be open: nothing wakes Home, 3.)
     read(from: string, cid, range?) -> bytes
         // A sub-folder block of THIS APP'S LINE FROM `from`, or one of the files it lists, AS FETCHED FROM
         // THAT SENDER UNDER THAT LINE (3). Any other content id is refused, whoever's it is and wherever
@@ -1995,9 +2015,46 @@ app. In common-lib, `dock.pass`.
 
 AN APP'S DUTY THE COORDINATOR CANNOT CHECK: `replaces` takes the app's
 own blocks out, and the blocks are sealed to the receiver, so the app
-folds two of them into one only from ITS OWN state. An app that names in
-`replaces` a block of its other device that the receiver has not fetched
-loses its own message. It cannot touch another app's line.
+folds two of them into one only from ITS OWN state. THE RULE FOR AN APP
+WITH SEVERAL DEVICES: A DEVICE NAMES IN `replaces` ONLY A BLOCK IT MADE
+ITSELF, OR ONE WHOSE EVERY FILE `onSent` HAS SAID IS "received". With
+it two devices never lose each other's line, and the blocks of a device
+that is gone go when their files are received or at their expiry. An
+app that names in `replaces` a block of its other device that the
+receiver has not fetched loses its own message. It cannot touch another
+app's line.
+
+FROM CHAT'S READING (its DESIGN.md, "One API", at 9d742d4128: Chat
+withdrew its own `dock.mail` and takes `dock.pass` with seven changes).
+SIX ARE TAKEN ABOVE: the listeners' names and their stop functions;
+`limits()`; "received" means durable at the receiver; `waiting()` and
+`read` the same on every device until `done`; a closed app under the
+reach grant; the `replaces` rule. ONE IS NOT TAKEN AS ASKED, because it
+undoes things this text was reviewed for: "THE SUB-FOLDER BLOCK IS THE
+APP'S BYTES, SEALED OR NOT AS THE APP CHOOSES" (Chat would send a plain
+list of message id and content id, to spare one vault question for each
+of up to 31 members). The coordinator cannot tell a sealed block from a
+plain one and does not try, so nothing stops an app. But a plain
+sub-folder block is read by more than the sender's host:
+- BY HOME, on both sides: "the coordinator cannot read an app's mail,
+  checked against every step" (1) would no longer hold for that app;
+- BY THE SENDER'S HOST, which then knows WHICH APP it is from the
+  block's shape and reads its list: 6 says nobody but the two accounts
+  learns in which apps, and the top block is padded so that hosts
+  cannot even count them;
+- ON THE CHAIN'S FILES PATH (a sender with no host, 7), where the
+  blocks are at the read level "signed-in accounts" and stay in the
+  chain's history: by any signed-in account that learns the content id
+  and by whoever runs a node, for good. 7 says "all but the directory
+  sealed".
+The content ids of the files are in the permission's list either way,
+as Chat says; the message ids, the app and the grouping are not. WHAT
+STANDS UNTIL IT IS DECIDED: an app SEALS its sub-folder block, and on
+the chain's Files path (`limits().pinsOnChain`) that is a MUST. A form
+that would keep what was reviewed, for whoever decides: ONE sealing of
+the block under a key the app already shares with the receivers (for
+Chat, the conversation's), so no vault question for each member; the
+block is then still sealed bytes to everybody else.
 
 **Before the first send to somebody new, Home asks the person. Once.**
 The first time an app offers to an account that is NEITHER A CONTACT NOR
@@ -2115,7 +2172,9 @@ ACCOUNT, AND A POST THAT IS REFUSED COUNTS:
   for as long as that offer lives; the bucket above still holds. (Under
   key agreement a host cannot check it, and its other form is in 1.)
   A post answered 409 for a sequence the host already holds is not
-  counted either (1);
+  counted either (1). SO A PERSON WHO FETCHED FROM MORE THAN 50 SENDERS
+  AT ONE HOST IN A DAY CAN STILL ACK EVERY ONE OF THEM: each ack is a
+  post to somebody whose live offer to them it carries;
 - AT THE SENDER'S OWN SIDE, KEPT BY HOME: EACH APP HAS A SHARE of the
   account's 50 new receivers a day (default 10 an app), so one app
   cannot take the day from the others; and no app reaches a new
@@ -2213,6 +2272,25 @@ AND IN EVERY CASE:
   sub-folders and nothing of any other app's.
 - THE SENDER, WITH NO ACK: `GET /v1/outbox` at its host shows what each
   guest was answered, and so roughly when a receiver fetched.
+- WHAT AN ACK TELLS, AND TO WHOM. An ack is the PAIR'S figure `acked`
+  ("I have everything of yours up to this sequence", 8) in an offer
+  going back. It names NO app, NO message and NO file: an app's ids are
+  never told to the coordinator (3A), so they are in no ack. THE HOST
+  IT IS POSTED AT (a host of the first sender's) learns the pair the
+  other way round, when, and the figure: so both hosts know who writes
+  to whom, as they do from the offers, AND ROUGHLY HOW MANY UPDATES THE
+  PAIR HAS EXCHANGED IN ALL (the sequence counts every app's updates of
+  the pair, gathered for 2 seconds, so it is updates and not messages,
+  and not for which app). That is new against an offer alone, and it is
+  less than the chain's mailboxes show today, which show every message
+  to everybody. OVER A DIRECT CHANNEL the ack is a message between the
+  two coordinators and no host sees it. ON THE CHAIN'S PATH it is inside
+  a sealed top block under the receiver's own link (7): the chain sees
+  that the receiver's link moved and not that it was an ack, nor the
+  figure. A "read" or "delivered" an APP shows is the app's own, in its
+  own sealed files; the coordinator's `received` is for a sub-folder
+  and reaches the sender's app from its own coordinator, not from a
+  host.
 - WHAT HOSTS CAN STILL GUESS: not the apps' NAMES, but roughly HOW MANY
   and how busy each is, from the number and rhythm of blocks. The top
   block is filled up to a ladder (2) so its size does not count them.
