@@ -112,6 +112,34 @@ pub mod tables {
         fn pk(&self) {}
     }
 
+    /// A BLOCK WHOSE LAST PIN WENT AND WHOSE FILE IS STILL TO GO. Written in
+    /// the very write that lets the last pin go, erased when the file and
+    /// its row are gone (or the block was pinned again). The request that
+    /// let the pin go removes the file when it has answered; if the node
+    /// stops before that, the row is what is left to say so, and ANY LATER
+    /// REQUEST removes the file (`free_left`). Without it such a file
+    /// would stay for ever: nothing else looks for a block with no pin.
+    #[table(name = "ToFreeTable", index = 17, db = "Subjective")]
+    #[derive(
+        Debug,
+        Clone,
+        Default,
+        psio::PsszPack,
+        psio::PsszUnpack,
+        psio::ToPsszSchema,
+        psio::JsonText,
+        psio::Serde,
+    )]
+    pub struct ToFree {
+        pub digest: Checksum256,
+    }
+    impl ToFree {
+        #[primary_key]
+        fn pk(&self) -> Checksum256 {
+            self.digest.clone()
+        }
+    }
+
     /// ONLY ON A HOST SET UP FOR TESTS (`test_window`): the request that
     /// lets a block's last pin go does not go on to remove the file, as a
     /// node that stopped at that point. (A setting and not a build: the
@@ -896,6 +924,12 @@ pub mod service {
             block.pins = kept.pins;
             blocks.put(&block).unwrap();
             if last {
+                // (Written down in this same write: a node that stops before the file is removed still knows.)
+                ToFreeTable::new()
+                    .put(&ToFree {
+                        digest: digest.clone(),
+                    })
+                    .unwrap();
                 FREED.with(|freed| freed.borrow_mut().push(crate::digest_of(digest)));
             }
         }
@@ -2566,7 +2600,8 @@ pub mod service {
 
     /// THE FILES OF BLOCKS NOBODY PINS GO, each in the steps of `wire::keep`: marked where no pin is left
     /// (a pin taken meanwhile stops it here), then the file, then the row. A node that stops in the middle
-    /// leaves a mark that the next store of the block ends, or a file with no pin: lost space, never a lost file.
+    /// leaves a mark, or a file with no pin: either way the block's `ToFree` row, which the next request of
+    /// anybody goes on from (`free_left`). Never a lost file, and no space lost for longer than that.
     fn retire(digests: &[[u8; 32]], now: u64) {
         for digest in digests {
             let id = Checksum256::from(*digest);
@@ -2574,8 +2609,14 @@ pub mod service {
             subjective_tx! {
                 let blocks = BlockTable::new();
                 let row = blocks.get_index_pk().get(&id);
-                let marked = wire::keep::begin(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), now);
+                // (No row: another request removed the file already, row and all. Nothing is left to do, and
+                // nothing is counted twice.)
+                let marked = row.as_ref().and_then(|r| wire::keep::begin(Some(wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), now));
                 mine = marked.is_some();
+                // (Gone, or pinned again meanwhile: it is not to go.)
+                if row.as_ref().is_none_or(|r| r.pins > 0) {
+                    ToFreeTable::new().erase(&id);
+                }
                 if let Some(marked) = marked {
                     blocks.put(&Stored { digest: id.clone(), pins: marked.pins, size: row.map_or(0, |r| r.size), removing_ms: marked.removing_ms }).unwrap();
                 }
@@ -2595,6 +2636,7 @@ pub mod service {
             let row = blocks.get_index_pk().get(&id);
             if wire::keep::end(row.as_ref().map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), mine) {
                 blocks.erase(&id);
+                ToFreeTable::new().erase(&id);
                 let size = row.map_or(0, |r| r.size as u64);
                 disk(|d| {
                     d.files = d.files.saturating_sub(1);
@@ -3197,6 +3239,8 @@ pub mod service {
     /// Every door but the envelope's.
     fn answer(request: HttpRequest, socket: Option<i32>) -> Option<HttpReply> {
         let now = now_ms();
+        // (What an earlier request left first: what this one frees is its own to remove, when it has answered.)
+        free_left(now);
         free_due(now);
         let reply = answer_one(request, socket, now);
         // (The files of blocks whose last pin went in this request, after its writes.)
@@ -3221,6 +3265,8 @@ pub mod service {
         let none = AccountNumber::new(0);
         let all = AccountNumber::new(u64::MAX);
         let mut due: Vec<Who> = Vec::new();
+        // (At most `DUE_LOOKS` rows are read, however many are due: one account with many due blocks goes
+        // `FREE_AT_ONCE` a request, and no request reads more than this for it.)
         for pin in PinTable::read().get_index_by_due().range(
             (0, none, none, Checksum256::from([0u8; 32]))
                 ..=(now, all, all, Checksum256::from([0xffu8; 32])),
@@ -3243,6 +3289,47 @@ pub mod service {
             for who in &due {
                 let row = touch(who, now);
                 UsageTable::new().put(&row).unwrap();
+            }
+        }
+    }
+
+    /// FILES LEFT BY A REQUEST THAT DID NOT GET TO REMOVE THEM (the node stopped after the write that let a
+    /// block's last pin go): the first few are removed here, at any request. A block pinned again is not to
+    /// go; one whose removal was begun and not ended is taken over once that is old (`REMOVING_MS`).
+    fn free_left(now: u64) {
+        let left: Vec<Checksum256> = ToFreeTable::read()
+            .get_index_pk()
+            .iter()
+            .take(SWEEP)
+            .map(|row| row.digest)
+            .collect();
+        for id in left {
+            let digest = crate::digest_of(&id);
+            match BlockTable::read().get_index_pk().get(&id) {
+                Some(row) if row.pins == 0 && row.removing_ms == 0 => retire(&[digest], now),
+                Some(row) if row.pins == 0 => {
+                    if now.saturating_sub(row.removing_ms) < REMOVING_MS {
+                        continue;
+                    }
+                    let mut mine = false;
+                    subjective_tx! {
+                        let blocks = BlockTable::new();
+                        let taken = wire::keep::take_over(blocks.get_index_pk().get(&id).map(|r| wire::keep::Kept { pins: r.pins, removing_ms: r.removing_ms }), row.removing_ms, now);
+                        mine = taken.is_some();
+                        if let Some(taken) = taken {
+                            blocks.put(&Stored { digest: id.clone(), pins: taken.pins, size: row.size, removing_ms: taken.removing_ms }).unwrap();
+                        }
+                    }
+                    if mine {
+                        remove_marked(&digest, now);
+                    }
+                }
+                // (Gone already, or pinned again.)
+                _ => {
+                    subjective_tx! {
+                        ToFreeTable::new().erase(&id);
+                    }
+                }
             }
         }
     }

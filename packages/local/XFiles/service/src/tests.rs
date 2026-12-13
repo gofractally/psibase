@@ -2493,6 +2493,41 @@ fn the_window_frees_what_was_never_adopted(
     // Stored again, it is new again.
     assert_eq!(store(&lost, &bob).0, 201);
     assert_eq!(store(&lost, &alice).0, 201);
+
+    // ---- A NODE THAT STOPS BETWEEN THE LAST PIN'S GOING AND THE FILE'S (S3). Played by the test host's own
+    // setting: the request that lets the last pin go does not get to remove the file. The file is not lost
+    // space for ever: any later request finds the block that waits and removes it.
+    let files = || {
+        let config: serde_json::Value =
+            serde_json::from_slice(&ask(&chain, "x-files.\0", "GET", "/config", vec![], &[]).body)
+                .unwrap();
+        config["disk"]["files"].as_u64().unwrap()
+    };
+    let orphan = vec![0x79u8; 1_500];
+    let had = files();
+    let (status, at) = store(&orphan, &bob);
+    assert_eq!((status, files()), (201, had + 1));
+    assert_eq!(
+        config(r#"{"account":"hosta","test_stop_before_free":true}"#).status,
+        200
+    );
+    wait_until(at.free_at_ms + 100);
+    // (This request frees bob's pin, the block's last: and "stops" before the file goes.)
+    assert_eq!(read(&orphan, &bob), 404);
+    // Any request at all, by anybody, finds the block that waits and removes its file: here the very
+    // question of how many files there are. (Before, the file stayed for ever: nothing looked for it.)
+    // (The block stored again just above went at the same time, its two pins with it: both files were left,
+    // and both are removed. What stays is the one block a root adopted.)
+    assert_eq!(
+        (had, files()),
+        (2, 1),
+        "the next request removed the files that were left"
+    );
+    assert_eq!(stats(&bob).blocks, 0);
+    assert_eq!(
+        config(r#"{"account":"hosta","test_stop_before_free":false}"#).status,
+        200
+    );
     Ok(())
 }
 
