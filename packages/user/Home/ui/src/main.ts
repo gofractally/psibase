@@ -59,7 +59,7 @@ import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
 import { type Outside, outsideAddress } from "./outside";
-import { HOST_WAIT_MS, MAX_HOST_ANSWER, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { HOST_WAIT_MS, MAX_CLAIMANTS, MAX_HOST_ANSWER, allowStep, claimantsOf, devPorts, hostFetchInit, hostRequest, hostUrl, isHostDomain, isOutsideDomain, mayContact, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 // (The dock as an installed app: the worker, the install, no network. All of it is in that file; it is called in `draw`, in the two panels, and once below them.)
 import { brand } from "./brand";
 import { pwa } from "./pwa";
@@ -1406,19 +1406,36 @@ const mediaRows = (): Node[] => {
     ];
 };
 
-/** "MAY CONTACT HOSTS OUTSIDE THIS NETWORK": each (app, domain) the person approved, with the way to take it back. Nothing while there is none. */
+/**
+ * "MAY CONTACT HOSTS OUTSIDE THIS NETWORK": each (app, domain) the person approved, with the way to take it back; and
+ * each they refused ("asked and not allowed"), with the way to be asked again. Nothing while there is none.
+ */
 const hostRows = (): Node[] => {
-    const approved = Object.entries(settings?.get().hosts ?? {}).sort(([a], [b]) => a.localeCompare(b));
-    if (!approved.length) return [];
-    return [
-        el("div", { class: "rule" }),
-        el("div", { class: "head" }, el("span", {}, "May contact hosts outside this network")),
-        ...approved.flatMap(([app, domains]) =>
+    const sorted = (of: Record<string, string[]> | undefined) => Object.entries(of ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    const approved = sorted(settings?.get().hosts);
+    const refused = sorted(settings?.get().hostsRefused);
+    const rows = (of: [string, string[]][], todo: string, label: (name: string, domain: string) => string, small: (name: string) => string, press: string) =>
+        of.flatMap(([app, domains]) =>
             domains.map((domain) => {
                 const name = appOf(app)?.name ?? app;
-                return el("button", { class: "item switch-row", type: "button", "data-do": "host-remove", "data-app": app, "data-domain": domain, "aria-label": `Stop ${name} contacting ${domain}` }, mark(app, name), el("div", {}, domain, el("small", {}, `${name} keeps files there. They stay there if you remove this`)), el("span", { class: "dim" }, "Remove"));
+                return el("button", { class: "item switch-row", type: "button", "data-do": todo, "data-app": app, "data-domain": domain, "aria-label": label(name, domain) }, mark(app, name), el("div", {}, domain, el("small", {}, small(name))), el("span", { class: "dim" }, press));
             }),
-        ),
+        );
+    return [
+        ...(approved.length
+            ? [
+                  el("div", { class: "rule" }),
+                  el("div", { class: "head" }, el("span", {}, "May contact hosts outside this network")),
+                  ...rows(approved, "host-remove", (name, domain) => `Stop ${name} contacting ${domain}`, (name) => `${name} keeps files there. They stay there if you remove this`, "Remove"),
+              ]
+            : []),
+        ...(refused.length
+            ? [
+                  el("div", { class: "rule" }),
+                  el("div", { class: "head" }, el("span", {}, "Asked and not allowed")),
+                  ...rows(refused, "host-forget", (name, domain) => `Let ${name} ask about ${domain} again`, (name) => `You said no. ${name} is not heard on it until you remove this`, "Remove"),
+              ]
+            : []),
     ];
 };
 
@@ -1573,6 +1590,13 @@ document.addEventListener("click", (event) => {
             const { app, domain } = t.dataset;
             if (!who || !settings || !app || !isApp(app) || !isHostDomain(domain)) return;
             settings.set({ hosts: withoutApproval(settings.get().hosts, app, domain) });
+            return drawPanels();
+        }
+        case "host-forget": {
+            // THE PERSON TAKES A REFUSAL BACK: the app may ask about that domain again, and is answered as before.
+            const { app, domain } = t.dataset;
+            if (!who || !settings || !app || !isApp(app) || !isHostDomain(domain)) return;
+            settings.set({ hostsRefused: withoutApproval(settings.get().hostsRefused, app, domain) });
             return drawPanels();
         }
         case "outside-open":
@@ -1906,10 +1930,23 @@ const drawBar = () => {
     } else if (hostWanted) {
         const name = appOf(hostWanted.app)?.name ?? hostWanted.app;
         bar.replaceChildren(
-            el("span", { class: "grow" }, `Let `, el("b", {}, name), ` keep and read your files at `, el("b", {}, hostWanted.domain), `? It is a host outside ${networkLabel()}.`),
+            // WHO REGISTERED THE DOMAIN, from the Hosts registry and from nowhere else: the question is not drawn for a
+            // domain no host registered (`askHost`), and it does not call anything "a host" on an app's word.
+            el(
+                "span",
+                { class: "grow" },
+                `Let `,
+                el("b", {}, name),
+                ` keep and read your files at `,
+                el("b", {}, hostWanted.domain),
+                `? It is outside ${networkLabel()}. Registered as a host by `,
+                ...hostWanted.claimants.slice(0, MAX_CLAIMANTS).flatMap((account, i) => [i ? ", " : "", el("b", {}, account)]),
+                hostWanted.claimants.length > MAX_CLAIMANTS ? ` and ${hostWanted.claimants.length - MAX_CLAIMANTS} more.` : `.`,
+            ),
             el("button", { class: "info", type: "button", "aria-label": "What this means", "data-tip": `Home will pass what ${name} asks to that host and to nowhere else. The host sees your network address. You can take this back in Settings.` }),
-            el("button", { class: "press", "data-do": "host-yes" }, "Allow"),
-            el("button", { class: "press quiet", "data-do": "host-no" }, "Don't allow"),
+            // (Neither takes a press for a moment after the question appears: `answerHost`.)
+            el("button", { class: "press", "data-do": "host-yes", ...(hostHeld() ? { disabled: "" } : {}) }, "Allow"),
+            el("button", { class: "press quiet", "data-do": "host-no", ...(hostHeld() ? { disabled: "" } : {}) }, "Don't allow"),
         );
     } else bar.replaceChildren();
     // WHILE THAT WINDOW IS OPEN, the dock says so IN ITS OWN HEADER, for as long as the window lives, whichever app
@@ -1928,9 +1965,16 @@ const drawBar = () => {
 // ---- A HOST OUTSIDE THE NETWORK (hosts-core.ts has the rule; the owner's ruling of 2026-12-12)
 //
 //   1. AN APP ASKS (`dock.hosts.allow(domain, { ask: true })`), and only the
-//      app in front is heard; THE DOCK ASKS THE PERSON, in its own bar,
-//      naming the app and the domain. Only their press on Allow writes
-//      (app, domain) into the account's settings. One question at a time.
+//      app in front is heard, and only just after the person pressed
+//      something (hosts-core.ts `allowStep`). THE DOCK THEN READS THE HOSTS
+//      REGISTRY: a domain no host registered is refused with no question.
+//      For one that is registered THE DOCK ASKS THE PERSON, in its own
+//      bar, naming the app, the domain and the account(s) that registered
+//      it. Only their press on Allow writes (app, domain) into the
+//      account's settings. One question at a time, and its buttons take
+//      no press for a moment after it appears.
+//      "DON'T ALLOW" IS KEPT TOO: the dock does not ask about (app, domain)
+//      again until the person takes the refusal back in Settings.
 //   2. AFTER THAT THE DOCK MAKES THE APP'S REQUESTS to that domain, each
 //      checked again against the settings as they are then: to
 //      `https://x-files.<domain>` only, GET or POST, a path of the host's
@@ -1943,7 +1987,12 @@ const drawBar = () => {
 
 type HostAsked = { id?: unknown; op?: unknown; domain?: unknown; ask?: unknown; method?: unknown; path?: unknown; token?: unknown; json?: unknown; body?: unknown; range?: unknown };
 /** What an app asked and the person has not answered yet. */
-let hostWanted: { app: string; id: number; domain: string } | undefined;
+let hostWanted: { app: string; id: number; domain: string; claimants: string[]; since: number } | undefined;
+/** An app's question the registry is being read for: no other is begun meanwhile. */
+let hostLooking = false;
+const HOSTS_APP = "hosts";
+/** The question's buttons take no press yet: the asking page chose when it came up (as for `ASK_HOLD_MS`). */
+const hostHeld = () => !!hostWanted && Date.now() - hostWanted.since < ASK_HOLD_MS;
 /** How many requests the dock is making now, app by app, and the most it makes at once for one. */
 const hostBusy = new Map<string, number>();
 const MAX_HOST_AT_ONCE = 8;
@@ -1952,11 +2001,13 @@ const HOST_PORTS_KEY = "home.dev.host-ports";
 
 const answerHost = (yes: boolean) => {
     const want = hostWanted;
-    if (!want) return;
+    if (!want || hostHeld()) return;
     hostWanted = undefined;
     // (Written before the app is told: its next request finds it.)
     const said = yes && !!who && !!settings;
     if (said) settings!.set({ hosts: withApproval(settings!.get().hosts, want.app, want.domain) });
+    // A REFUSAL IS KEPT: the app is not heard on this domain again until the person takes it back in Settings.
+    else if (!yes && who && settings) settings.set({ hostsRefused: withApproval(settings.get().hostsRefused, want.app, want.domain) });
     tell(want.app, { type: "host-allowed", id: want.id, allowed: said });
     draw();
 };
@@ -1969,11 +2020,38 @@ const askHost = (app: string, m: HostAsked) => {
     const name = appOf(app)?.name ?? app;
     if (m.op === "allow") {
         if (!isOutsideDomain(m.domain, here)) return refuse("refused", "not a domain outside this network");
-        if (mayContact(settings.get().hosts, app, m.domain)) return tell(app, { type: "host-allowed", id, allowed: true });
-        // Asked of the person only for the app they are looking at, and one question at a time.
-        if (m.ask !== true || app !== active || hostWanted || wanted) return tell(app, { type: "host-allowed", id, allowed: false });
-        hostWanted = { app, id, domain: m.domain };
-        return draw();
+        const domain = m.domain;
+        const no = (why: string) => tell(app, { type: "host-allowed", id, allowed: false, why });
+        // Asked of the person only for the app they are looking at, one question at a time, only after a press of
+        // theirs, and never again after "Don't allow" (hosts-core.ts `allowStep`).
+        const step = allowStep({
+            approved: settings.get().hosts,
+            refused: settings.get().hostsRefused,
+            app,
+            domain,
+            ask: m.ask === true,
+            inFront: app === active,
+            busy: !!hostWanted || !!wanted || hostLooking,
+            pressed: navigator.userActivation?.isActive === true,
+        });
+        if (step === "allowed") return tell(app, { type: "host-allowed", id, allowed: true });
+        if (step !== "look-up") return no(step);
+        // THE REGISTRY, BEFORE THE PERSON: read through the Hosts app's own plugin, as that app's view would. A
+        // domain nobody registered, or a registry that does not answer, is refused here and no question is drawn.
+        if (!carry) return no("not-registered");
+        hostLooking = true;
+        const as = who;
+        return void carry
+            .ask(HOSTS_APP, "claimants", { domain })
+            .then(claimantsOf, () => [] as string[])
+            .then((claimants) => {
+                hostLooking = false;
+                if (who !== as || app !== active || hostWanted || wanted) return no("not-asked");
+                if (!claimants.length) return no("not-registered");
+                hostWanted = { app, id, domain, claimants, since: Date.now() };
+                window.setTimeout(draw, ASK_HOLD_MS + 20);
+                draw();
+            });
     }
     if (m.op !== "fetch") return refuse("refused", "not something the dock does");
     const request = hostRequest(m, here);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_HOSTS, MAX_HOST_BODY, cleanApproved, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
+import { MAX_HOSTS, MAX_HOST_BODY, allowStep, claimantsOf, cleanApproved, devPorts, hostFetchInit, hostRequest, hostUrl, isOutsideDomain, mayContact, underRoot, wholeSize, withApproval, withoutApproval } from "./hosts-core";
 
 const here = { protocol: "https:", host: "home.psinet.example" };
 const isApp = (name: string) => /^[a-z][a-z0-9-]{0,17}$/.test(name);
@@ -35,6 +35,37 @@ describe("a host outside the network", () => {
         expect(mayContact(approved, "ipfs", "nordhost.example")).toBe(false);
         for (let i = 0; i < MAX_HOSTS + 4; i++) approved = withApproval(approved, "ipfs", `h${i}.example`);
         expect(approved.ipfs.length).toBe(MAX_HOSTS);
+    });
+
+    it("is put to the person only after their press, for the app in front, and never again after a refusal", () => {
+        const base = { approved: undefined, refused: undefined, app: "ipfs", domain: "nordh0st.example", ask: true, inFront: true, busy: false, pressed: true };
+        // Everything in order: the registry is read next (and only a registered domain is asked about).
+        expect(allowStep(base)).toBe("look-up");
+        // A PAGE'S SCRIPT WITH NO PRESS OF THE PERSON brings up nothing, however often it asks.
+        for (let i = 0; i < 50; i++) expect(allowStep({ ...base, pressed: false })).toBe("no-press");
+        // Not the app in front, no question wanted, or another question up: nothing.
+        expect(allowStep({ ...base, inFront: false })).toBe("not-asked");
+        expect(allowStep({ ...base, ask: false })).toBe("not-asked");
+        expect(allowStep({ ...base, busy: true })).toBe("not-asked");
+        // "DON'T ALLOW" IS REMEMBERED, per app and per domain by exact name: the same app is not heard on it again,
+        // with a press or without; another app, or another domain, is its own question.
+        const refused = withApproval(undefined, "ipfs", "nordh0st.example");
+        for (let i = 0; i < 50; i++) expect(allowStep({ ...base, refused })).toBe("refused-before");
+        expect(allowStep({ ...base, refused, app: "chat" })).toBe("look-up");
+        expect(allowStep({ ...base, refused, domain: "nordhost.example" })).toBe("look-up");
+        // Taken back in Settings: asked like the first time.
+        expect(allowStep({ ...base, refused: withoutApproval(refused, "ipfs", "nordh0st.example") })).toBe("look-up");
+        // What the account approved needs neither a press nor the app in front.
+        expect(allowStep({ ...base, approved: withApproval(undefined, "ipfs", "nordh0st.example"), pressed: false, inFront: false, ask: false, busy: true })).toBe("allowed");
+    });
+
+    it("names who registered the domain from the registry's answer, and nobody when the answer is not one", () => {
+        expect(claimantsOf(["nordhost"])).toEqual(["nordhost"]);
+        expect(claimantsOf(["nordhost", "kumo-2", "nordhost"])).toEqual(["nordhost", "kumo-2"]);
+        // NOBODY REGISTERED IT: no question is drawn (main.ts `askHost` refuses with "not-registered").
+        expect(claimantsOf([])).toEqual([]);
+        // Not a list of account names (an error, markup, a number): nobody, never a name put on the bar.
+        for (const not of [undefined, null, "nordhost", { 0: "nordhost" }, ["nordhost", 7], ["<b>host</b>"], ["Nordhost"], ["a".repeat(19)], [""]]) expect(claimantsOf(not), JSON.stringify(not)).toEqual([]);
     });
 
     it("keeps of stored approvals only apps that are apps and domains that are domains", () => {

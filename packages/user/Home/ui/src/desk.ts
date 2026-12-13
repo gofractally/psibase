@@ -340,6 +340,11 @@ export interface HomeSettings {
      * here. An app that is not named has none.
      */
     hosts?: Approved;
+    /**
+     * "ASKED AND NOT ALLOWED", app by app: the domains the person pressed "Don't allow" for. The dock does not ask
+     * about such a domain again for that app until the person takes the refusal back in Settings.
+     */
+    hostsRefused?: Approved;
 }
 /** The apps whose frame may ask for the camera and microphone until the account says otherwise: `chat` (calls), and no other. */
 export const MEDIA_DEFAULT: readonly string[] = ["chat"];
@@ -372,6 +377,7 @@ export const cleanSettings = (values: Record<string, unknown>): Partial<HomeSett
     ...(cleanReach(values.reach) ? { reach: cleanReach(values.reach) } : {}),
     ...(cleanReach(values.media) ? { media: cleanReach(values.media) } : {}),
     ...(cleanApproved(values.hosts, isApp) ? { hosts: cleanApproved(values.hosts, isApp) } : {}),
+    ...(cleanApproved(values.hostsRefused, isApp) ? { hostsRefused: cleanApproved(values.hostsRefused, isApp) } : {}),
 });
 
 /**

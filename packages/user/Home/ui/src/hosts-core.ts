@@ -60,6 +60,41 @@ export const withoutApproval = (approved: Approved | undefined, app: string, dom
     return left.length ? { ...rest, [app]: left } : rest;
 };
 
+/**
+ * WHAT THE DOCK DOES WITH AN APP'S "may I contact this host" (main.ts `askHost`), before anybody is asked anything:
+ *
+ *   - `allowed`: the account approved (app, domain) already;
+ *   - `refused-before`: the person pressed "Don't allow" for (app, domain). IT IS NOT ASKED AGAIN, however often
+ *     the app asks: only the person, in Settings, takes a refusal back;
+ *   - `not-asked`: the app did not ask for a question, is not the app in front, or another question is up;
+ *   - `no-press`: the browser does not say that the person pressed something a moment ago. A page's script cannot
+ *     bring the question up on its own, on a timer or again and again. (`pressed` is the DOCK's reading of its own
+ *     `navigator.userActivation.isActive`, which a press inside the app's frame sets for the pages above it and
+ *     which no script can set. A browser that does not say is taken as no press.);
+ *   - `look-up`: none of these. The dock now reads the Hosts registry for the domain (`claimantsOf`), and only a
+ *     domain SOME HOST REGISTERED is put to the person, with that host's account named.
+ */
+export type AllowStep = "allowed" | "refused-before" | "not-asked" | "no-press" | "look-up";
+export const allowStep = (asked: { approved: Approved | undefined; refused: Approved | undefined; app: string; domain: string; ask: boolean; inFront: boolean; busy: boolean; pressed: boolean }): AllowStep => {
+    if (mayContact(asked.approved, asked.app, asked.domain)) return "allowed";
+    if (mayContact(asked.refused, asked.app, asked.domain)) return "refused-before";
+    if (!asked.ask || !asked.inFront || asked.busy) return "not-asked";
+    if (!asked.pressed) return "no-press";
+    return "look-up";
+};
+
+/** The most accounts the question names for one domain. */
+export const MAX_CLAIMANTS = 4;
+/**
+ * The accounts that registered a domain as theirs, from what the Hosts app's plugin answered (`claimants`): account
+ * names and nothing else. None, when the answer is not a list of them: a domain the registry cannot be read for is
+ * a domain nobody is asked about.
+ */
+export const claimantsOf = (answer: unknown): string[] => {
+    if (!Array.isArray(answer) || !answer.every((name) => typeof name === "string" && /^[a-z0-9-]{1,18}$/.test(name))) return [];
+    return [...new Set(answer as string[])];
+};
+
 /** What is taken of approvals read from anywhere: apps that are apps, domains that are domains. */
 export const cleanApproved = (value: unknown, isApp: (name: string) => boolean): Approved | undefined => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
