@@ -1847,8 +1847,11 @@ TEST_CASE("push_transaction: the trial passed and the block refused it: `failed`
    REQUIRE(!!answer.trace);
    CHECK(answer.trace->error == trace->error);
    // The block's trace has the cause, a service's abort (Accounts refused
-   // the second); a `failed` reply carries no refusal
+   // the second): the same number in the reply as in the trace the push
+   // into the block returned. A `failed` reply carries no refusal
+   REQUIRE(!!trace->cause);
    REQUIRE(!!answer.trace->cause);
+   CHECK(int{*answer.trace->cause} == int{*trace->cause});
    CHECK(int{*answer.trace->cause} == 0);
    CHECK(!answer.refusal);
    // The first is answered when its block ends
