@@ -13,7 +13,7 @@
 // (what a host already holds of it is not kept twice); a file that was
 // verified is never copied again; a delete that was due is done.
 import { FileId } from "./cid";
-import { type Bytes, type FileInfo, type Store, StoreState } from "./types";
+import { type Bytes, type FileInfo, type PutResume, type Store, StoreState } from "./types";
 
 export type Conflict = "ask" | "replace" | "keep-both" | "skip";
 
@@ -32,6 +32,8 @@ export type Job = {
     /** A host: keep it sealed. */
     sealed: boolean;
     error: string;
+    /** A copy to a host that was cut off: how far it got (the next run stores only what is missing). */
+    resume?: PutResume;
 };
 
 export interface Journal {
@@ -179,7 +181,18 @@ export class Transfers {
                     sealed: job.sealed,
                     expect: job.cid || undefined,
                     onProgress: (done) => this.onProgress(job, done),
+                    // To a host: each part is written down before it is stored, so a cut is gone on from.
+                    ...(to.kind === "host"
+                        ? {
+                              resume: job.resume,
+                              onPart: (state: PutResume) => {
+                                  job.resume = state.parts.length ? state : undefined;
+                                  this.update(job);
+                              },
+                          }
+                        : {}),
                 });
+                job.resume = undefined;
                 const read = await id.finish();
                 // What left one place is what arrived at the other.
                 if (put.cid !== read || (job.cid && job.cid !== read)) {
@@ -212,6 +225,17 @@ export class Transfers {
             throw error;
         }
         return job;
+    }
+
+    /** Stops a job for good and forgets it: what a cut-off copy stored at a host is taken away there. */
+    async cancel(id: string): Promise<void> {
+        const job = this.journal.load().find((j) => j.id === id);
+        if (!job) return;
+        if (job.resume) {
+            const to = this.stores().find((s) => s.id === job.to) as (Store & { abandon?: (resume: PutResume) => Promise<void> }) | undefined;
+            await to?.abandon?.(job.resume);
+        }
+        this.journal.save(this.journal.load().filter((j) => j.id !== id));
     }
 
     /** Continues everything that was cut off. What cannot be continued stays, with its reason. */

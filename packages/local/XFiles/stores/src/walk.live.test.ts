@@ -17,7 +17,7 @@ import { type HostFile, type HostKeys, HostStore, type Opening, SEALED_PART, typ
 import { measure, quality } from "./ping";
 import { type HostAnswer, type HostRequest, NotAllowed, Seam, type Transport, directTransport } from "./seam";
 import { Transfers, alsoAt, memoryJournal, readBack } from "./transfer";
-import { collect, pieces } from "./types";
+import { type PutResume, collect, pieces } from "./types";
 
 const env = process.env;
 const live = !!env.XFILES_WALK;
@@ -187,6 +187,27 @@ describe.skipIf(!live)("a walk against two running hosts", () => {
                 const up = await transfers.copy(device, "video/holiday.mov", hostA);
                 say.push(`device -> ${ROOT} sealed: ${big.length} bytes in ${Math.round(performance.now() - t)} ms (${rate(big.length, performance.now() - t)}), id ${up.cid}`);
                 await transfers.copy(device, "notes.md", hostA);
+                // ---- A CUT-OFF UPLOAD GONE ON FROM, at the real node: a second sealed file whose put is cut after
+                // ---- two parts; going on (the key opened by the vault, the parts asked for by one byte each)
+                // ---- stores only what is missing.
+                {
+                    const again = bytesOf(3 * MB + 4321, 77);
+                    let kept: PutResume | undefined;
+                    const cutBytes = (async function* () {
+                        yield again.subarray(0, 2 * MB);
+                        throw new Error("the page went away");
+                    })();
+                    await expect(hostA.put("cut.bin", again.length, cutBytes, { onPart: (state) => (kept = state) })).rejects.toThrow("the page went away");
+                    expect(kept!.parts.length).toBe(2);
+                    const before = seam.sent.filter((s) => s.path.startsWith("/block/")).length;
+                    const whole = await hostA.put("cut.bin", again.length, pieces(again), { resume: kept, onPart: (state) => (kept = state), expect: await fileCid(again) });
+                    const asked = seam.sent.filter((s) => s.path.startsWith("/block/")).length - before;
+                    expect(await collect(hostA.get("cut.bin"))).toEqual(again);
+                    // 2 parts asked for by a byte (held), 2 parts stored, the list stored: 5; then the 4 parts and the list read back.
+                    say.push(`a sealed upload cut after 2 of 4 parts and gone on from: ${whole.size} bytes, the 2 parts the host held were not sent again (${asked} block requests to finish: 2 asked for, 2 stored, 1 list)`);
+                    expect(asked).toBe(5);
+                    await hostA.delete("cut.bin");
+                }
                 expect(up.cid).toBe(await fileCid(big));
                 expect((await hostA.list()).map((f) => [f.path, f.sealed])).toEqual([
                     ["notes.md", true],

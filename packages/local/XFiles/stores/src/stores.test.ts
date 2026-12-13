@@ -6,6 +6,7 @@ import { DeviceStore, MemoryDir } from "./device-store";
 import { HostStore, READ, SEALED_PART, readAddress } from "./host-store";
 import { NotAllowed, Seam } from "./seam";
 import { NameTaken, Transfers, alsoAt, freeName, memoryJournal, readBack } from "./transfer";
+import { toHex as toHexOf } from "./hex";
 import { StoreState, collect, pieces } from "./types";
 
 const ROOT = "psinet.example";
@@ -332,6 +333,11 @@ describe("copying and moving", () => {
         await expect(w.transfers.move(w.device, "a.bin", w.hostA)).rejects.toThrow("offline");
         expect(w.transfers.pending().map((j) => [j.phase, j.error])).toEqual([["copying", "offline"]]);
         expect(await w.device.stat("a.bin")).not.toBeNull();
+        // THE CUT IS GONE ON FROM: the journal names the sealed key and the two parts begun (the second was written
+        // down before it was sent), and the part that arrived is still at the host.
+        const cut = w.transfers.pending()[0].resume!;
+        expect([cut.sealedKey.length > 0, cut.parts.length, w.a.blocks.size]).toEqual([true, 2, 1]);
+        const sentBefore = w.a.requests.filter((r) => r.startsWith("POST /block")).length;
         // The page comes back (a new Transfers over the same journal) and continues.
         w.a.transport = real;
         const later = new Transfers(() => [w.device, w.hostA, w.hostB], w.journal);
@@ -339,8 +345,11 @@ describe("copying and moving", () => {
         expect(done.map((j) => j.phase)).toEqual(["done"]);
         expect(await w.device.stat("a.bin")).toBeNull();
         expect(await collect(w.hostA.get("a.bin"))).toEqual(file);
-        // Nothing of the cut-off try is left at the host: the file's parts and the list.
+        // Nothing of the cut-off try is left over at the host: the file's parts and the list.
         expect(w.a.blocks.size).toBe(Math.ceil(file.length / SEALED_PART) + 1);
+        // NO PART WAS SENT TWICE: going on sent the parts that were missing and the list, not the one that had arrived.
+        expect(w.a.requests.filter((r) => r.startsWith("POST /block")).length - sentBefore).toBe(Math.ceil(file.length / SEALED_PART) - 1 + 1);
+        expect(done[0].resume).toBeUndefined();
         // Cut off after the copy was verified: only the delete is done, nothing is sent again.
         await w.hostA.put("b.bin", 100, pieces(bytesOf(100)));
         await w.device.put("b.bin", 100, pieces(bytesOf(100)));
@@ -380,5 +389,41 @@ describe("copying and moving", () => {
         expect(use.apps[1].relayBytes).toBe(4096);
         expect(BigInt(use.left)).toBe(500n + 20000n - BigInt(use.owed));
         expect([use.balance, use.grace, use.unlimited]).toEqual(["500", "20000", false]);
+    });
+
+    it("begins again when the file changed since the cut, and takes a cancelled upload's parts away", async () => {
+        const w = world();
+        const file = bytesOf(3 * SEALED_PART + 10);
+        const cutAt = async (name: string, bytes: Uint8Array) => {
+            await w.device.put(name, bytes.length, pieces(bytes));
+            const real = w.a.transport;
+            let parts = 0;
+            w.a.transport = async (domain, request) => {
+                if (request.method === "POST" && request.path.startsWith("/block/") && ++parts === 3) throw new Error("offline");
+                return real(domain, request);
+            };
+            await expect(w.transfers.copy(w.device, name, w.hostA)).rejects.toThrow("offline");
+            w.a.transport = real;
+        };
+        await cutAt("c.bin", file);
+        expect(w.a.blocks.size).toBe(2);
+        // The file on the device is replaced by another: the old key seals nothing of it, the old parts are gone,
+        // and the next try stores the new file whole under a new key.
+        const other = bytesOf(3 * SEALED_PART + 10).map((b, i) => (i === 5 ? b ^ 1 : b));
+        await w.device.put("c.bin", other.length, pieces(other));
+        const job = w.transfers.pending()[0];
+        const oldKey = job.resume!.sealedKey;
+        job.cid = "";
+        await expect(w.transfers.run(job)).rejects.toThrow("changed");
+        expect([w.a.blocks.size, w.transfers.pending()[0].resume]).toEqual([0, undefined]);
+        expect((await w.transfers.run(w.transfers.pending()[0])).phase).toBe("done");
+        expect(await collect(w.hostA.get("c.bin"))).toEqual(other);
+        expect(toHexOf((await (w.hostA as unknown as { tree(): Promise<{ path: string; sealedKey: Uint8Array }[]> }).tree()).find((f) => f.path === "c.bin")!.sealedKey)).not.toBe(oldKey);
+        // A cut-off upload that is cancelled: its parts are taken away at the host, the job forgotten.
+        const before = w.a.blocks.size;
+        await cutAt("d.bin", bytesOf(3 * SEALED_PART + 77));
+        expect(w.a.blocks.size).toBe(before + 2);
+        await w.transfers.cancel(w.transfers.pending()[0].id);
+        expect([w.a.blocks.size, w.transfers.pending().length]).toEqual([before, 0]);
     });
 });

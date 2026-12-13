@@ -40,7 +40,20 @@ export type PutOptions = {
     onProgress?: (done: number) => void;
     /** The content id the bytes must have: a `put` that ends with another id fails and keeps nothing. */
     expect?: string;
+    /** A host: a put of the same file that was cut off, to go on from (what `onPart` last said). */
+    resume?: PutResume;
+    /**
+     * A host: told BEFORE each part is stored, with what to keep to go on after a cut. With it, a put that is cut
+     * off keeps the parts it stored (they are the caller's to continue or to abandon).
+     */
+    onPart?: (state: PutResume) => void;
 };
+
+/**
+ * A put at a host, as far as it got: the file's sealed key (hex; "": unsealed) and its parts' content ids in order.
+ * The parts are of the bytes as stored, so going on stores only what is missing: no part is sent twice.
+ */
+export type PutResume = { sealedKey: string; parts: string[] };
 
 export interface Store {
     /** Unique among the stores of a page: "chain", "device", "host:<domain>". */

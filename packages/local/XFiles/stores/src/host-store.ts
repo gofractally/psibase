@@ -7,8 +7,9 @@
 // content id, and keeps the account's list of files there as one sealed
 // block whose id is the account's signed root.
 import { CHUNK, FileId, cidFromText, cidText, fileTop, rawCid } from "./cid";
+import { fromHex, toHex } from "./hex";
 import { NotAllowed, type HostAnswer, type Seam } from "./seam";
-import { type Bytes, type FileInfo, type PutOptions, type Store, StoreState, type Usage, rechunk, validPath } from "./types";
+import { type Bytes, type FileInfo, type PutOptions, type PutResume, type Store, StoreState, type Usage, rechunk, validPath } from "./types";
 
 /** A file of the account's tree at a host (`HostFile` of the plugin). */
 export type HostFile = {
@@ -257,6 +258,20 @@ export class HostStore implements Store {
         return cid;
     }
 
+    /** Whether the host holds a part (one byte of it is asked for). */
+    private async has(cid: Uint8Array): Promise<boolean> {
+        const answer = await this.call("GET", `/block/${cidText(cid)}`, undefined, false, "bytes=0-0");
+        if (answer.status === 200 || answer.status === 206) return true;
+        if (answer.status === 404) return false;
+        throw refusal(this.domain, answer, "asking for a part");
+    }
+
+    /** A put that was cut off and will not be continued: the parts it stored that no file names are taken away. */
+    async abandon(resume: PutResume): Promise<void> {
+        const kept = new Set((await this.tree()).flatMap((f) => f.parts.map(cidText)));
+        await this.drop(resume.parts.filter((c) => !kept.has(c)).flatMap((c) => cidFromText(c) ?? []));
+    }
+
     private async drop(cids: Uint8Array[]): Promise<void> {
         // What the new list no longer names. A part that stays (a host that did not answer) costs space, never a file.
         for (const cid of cids) await this.call("POST", `/delete/${cidText(cid)}`).catch(() => undefined);
@@ -324,7 +339,28 @@ export class HostStore implements Store {
         const sealed = options.sealed ?? true;
         let sealedKey: Uint8Array = NONE;
         let key: CryptoKey | null = null;
-        if (sealed) {
+        // GOING ON after a cut (`options.resume`): the same key (opened by the vault from its box) and the parts
+        // already named. The bytes are read from the start again (the file's id is of all of them) and sealed
+        // again: the same key, part number and bytes give the same block, so a part the host holds is not sent.
+        let known: string[] = [];
+        const resume = options.resume;
+        if (resume && sealed === (resume.sealedKey !== "")) {
+            if (!sealed) known = resume.parts;
+            else {
+                const box = fromHex(resume.sealedKey);
+                const [opened] = await this.keys.openKeys([box]).catch(() => [undefined]);
+                if (opened && opened.length === 32) {
+                    sealedKey = box;
+                    key = await aesKey(opened);
+                    known = resume.parts;
+                }
+            }
+        }
+        const recorded = [...known];
+        const keep = (): PutResume => ({ sealedKey: sealedKey.length ? toHex(sealedKey) : "", parts: [...recorded] });
+        // What came is not the file that was to be stored: nothing of it is kept, and nothing is gone on from.
+        let wrong = false;
+        if (sealed && !key) {
             // A fresh key for every put: a key never seals two different files.
             const made = await this.keys.sealKeys(1);
             if (!made) throw new StoreState("no-roots", "this account has published no key roots");
@@ -341,12 +377,26 @@ export class HostStore implements Store {
                 const block = key
                     ? new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: partNonce(index) as BufferSource, additionalData: PART_LABEL as BufferSource }, key, piece as BufferSource))
                     : piece;
-                parts.push(await this.store(block));
+                const part = await rawCid(block);
+                if (index < known.length) {
+                    // THE FILE IS NOT THE ONE THAT WAS BEGUN: nothing more is sealed with that key (a key and a part
+                    // number never seal two different contents). What was stored is taken away; the next put begins anew.
+                    if (known[index] !== cidText(part)) wrong = true;
+                    if (wrong) throw new StoreState("changed", `${path} changed since its upload began: it is begun again`);
+                    if (!(await this.has(part))) await this.store(block);
+                } else {
+                    // Written down BEFORE it is stored: a part the host may hold is always one the record names.
+                    recorded.push(cidText(part));
+                    options.onPart?.(keep());
+                    await this.store(block);
+                }
+                parts.push(part);
                 index++;
                 done += piece.length;
                 options.onProgress?.(done);
             }
             const cid = await id.finish();
+            wrong = done !== size || (!!options.expect && options.expect !== cid);
             if (done !== size) throw new Error(`${path}: ${done} bytes came, not ${size}`);
             if (options.expect && options.expect !== cid) throw new Error(`${path}: what came is not the file (its content id differs)`);
             const file: HostFile = { path, size, cid, sealedKey, parts, time: this.now() };
@@ -354,9 +404,12 @@ export class HostStore implements Store {
             await this.commit([...files.filter((f) => f.path !== path), file], old ? old.parts : []);
             return this.info(file);
         } catch (error) {
-            // Nothing of a put that did not finish is kept (unless another file names the same part).
+            // CUT OFF while storing, and the caller keeps the record (`onPart`): the parts stay, to go on from.
+            if (options.onPart && !wrong) throw error;
+            // Otherwise nothing of a put that did not finish is kept (unless another file names the same part).
             const kept = new Set((this.files ?? files).flatMap((f) => f.parts.map(cidText)));
-            await this.drop(parts.filter((c) => !kept.has(cidText(c)))).catch(() => undefined);
+            await this.drop([...new Set([...recorded, ...parts.map(cidText)])].filter((c) => !kept.has(c)).flatMap((c) => cidFromText(c) ?? [])).catch(() => undefined);
+            options.onPart?.({ sealedKey: "", parts: [] });
             throw error;
         }
     }
