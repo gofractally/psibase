@@ -1174,21 +1174,30 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     told(&chain);
 
     // ADMIT, once the key has been sent: by the invite right. The request goes, and nothing else is written.
-    no(by!(chain, bob).admit(s("cellar"), bob).get(), "this needs the invite right, or a room that lets members add members");
-    no(by!(chain, mallory).admit(s("cellar"), bob).get(), "this needs the invite right");
+    // IN A PRIVATE ROOM THE INVITE RIGHT ALONE: not one who came by the link (the chain knows no members here), not a stranger.
+    no(by!(chain, bob).admit(s("cellar"), bob).get(), &needs(rights::INVITE));
+    no(by!(chain, mallory).admit(s("cellar"), bob).get(), &needs(rights::INVITE));
     by!(chain, alice).admit(s("cellar"), bob).get()?;
     assert_eq!((request_rows(&chain, "cellar").len(), member_rows(&chain, "cellar"), room(&chain, "cellar").members), (3, vec![], 0));
     assert_eq!(logged(&chain, "cellar").last().unwrap(), &(Kind::Admitted, alice, Some(bob), s("")));
     assert_eq!(told(&chain), vec![hint("cellar", events::index::ROOM_REQUEST), standing_event("cellar", bob)]);
     assert_eq!(standing(&chain, "cellar", bob), standing_of(serde_json::json!({})), "the chain does not say who is in a private room");
     no(by!(chain, alice).admit(s("cellar"), bob).get(), "no request of that account waits");
-    // Where members may add members, one without the invite right admits while the request's link is in use
-    // (the chain cannot tell a member of a private room from anybody else who is not banned).
+    // "Members add members" changes nothing in a private room: the chain cannot tell a member from a stranger,
+    // so neither the one who came by the link nor a stranger admits. An admin without the invite right does not;
+    // an admin with it does.
     by!(chain, alice).setModes(s("cellar"), false, 0, permissions::NEW_ROOM | permissions::ADD, 0, 0, 0, 2, 0).get()?;
-    by!(chain, bob).admit(s("cellar"), carol).get()?;
-    // Not once the link is revoked: then only the invite right.
+    no(by!(chain, bob).admit(s("cellar"), carol).get(), &needs(rights::INVITE));
+    no(by!(chain, mallory).admit(s("cellar"), carol).get(), &needs(rights::INVITE));
+    admin(&chain, alice, "cellar", mallory, rights::BAN | rights::DELETE)?;
+    no(by!(chain, mallory).admit(s("cellar"), carol).get(), &needs(rights::INVITE));
+    admin(&chain, alice, "cellar", mallory, rights::INVITE)?;
+    by!(chain, mallory).admit(s("cellar"), carol).get()?;
+    assert_eq!(logged(&chain, "cellar").last().unwrap(), &(Kind::Admitted, mallory, Some(carol), s("")));
+    admin(&chain, alice, "cellar", mallory, 0)?;
+    no(by!(chain, mallory).admit(s("cellar"), dave).get(), &needs(rights::INVITE));
+    // The invite right admits whatever became of the link.
     by!(chain, alice).revokeLink(s("cellar"), id.clone()).get()?;
-    no(by!(chain, bob).admit(s("cellar"), dave).get(), "this needs the invite right");
     by!(chain, alice).admit(s("cellar"), dave).get()?;
     assert_eq!(request_rows(&chain, "cellar").iter().map(|row| row.account).collect::<Vec<_>>(), vec![erin]);
 
@@ -1234,6 +1243,54 @@ fn a_private_room_has_no_member_rows_ever_and_is_joined_by_a_link_whose_request_
     assert_eq!(list(&chain, None, "roomMembers", "name: \"cellar\"", "account", 50).len(), 0);
     assert_eq!(texts(&list(&chain, None, "rooms", "", "name", 50), "name"), vec![DEFAULT, "lobby"]);
     assert_eq!(texts(&list(&chain, None, "searchRooms", "prefix: \"c\"", "name", 50), "name"), Vec::<String>::new());
+    rooms_agree(&chain);
+    Ok(())
+}
+
+/// A public room holds link-marked requests only from a time it was private. There, where members add members,
+/// a member admits: one whose row is there, neither banned nor muted, while the request's link is in use.
+#[psibase::test_case(packages("Chat"))]
+fn in_a_public_room_that_lets_members_add_members_a_member_admits_and_nobody_else(chain: psibase::Chain) -> Outcome {
+    const REFUSED: &str = "this needs the invite right, or a public room that lets members add members";
+    let [alice, bob, carol, mallory] = people(&chain)?;
+    let more = crowd(&chain, 5)?;
+    let (dave, erin) = (more[0], more[1]);
+    create_private(&chain, alice, "attic")?;
+    let (key, id) = link_key(41);
+    by!(chain, alice).makeLink(s("attic"), id.clone(), s(""), None, None).get()?;
+    for who in &more[2..] {
+        by!(chain, *who).joinByLink(s("attic"), id.clone(), signed(&key, "attic", *who)).get()?;
+    }
+    by!(chain, alice).setPrivate(s("attic"), false).get()?;
+    for who in [bob, carol, dave, erin] {
+        join(&chain, who, "attic")?;
+    }
+    assert_eq!(request_rows(&chain, "attic").iter().map(|row| row.account).collect::<Vec<_>>(), more[2..].to_vec());
+    let admit = |who: AccountNumber, whom: AccountNumber| by!(chain, who).admit(s("attic"), whom).get();
+    // Members do not add members: the invite right only.
+    no(admit(bob, more[2]), REFUSED);
+    by!(chain, alice).setModes(s("attic"), false, 0, permissions::NEW_ROOM | permissions::ADD, 0, 0, 0, 2, 0).get()?;
+    // A STRANGER (no member row) is refused.
+    no(admit(mallory, more[2]), REFUSED);
+    // A MUTED member is refused, and admits again once the mute is lifted.
+    by!(chain, alice).mute(s("attic"), carol, now(&chain) + 3600).get()?;
+    no(admit(carol, more[2]), REFUSED);
+    // A BANNED former member is refused (its member row went with the ban).
+    by!(chain, alice).ban(s("attic"), dave, s(""), None).get()?;
+    no(admit(dave, more[2]), REFUSED);
+    assert_eq!(request_rows(&chain, "attic").len(), 3, "a refusal removed nothing");
+    // A MEMBER is accepted: the request goes, and it is in the log as the member's act.
+    admit(bob, more[2])?;
+    assert_eq!(logged(&chain, "attic").last().unwrap(), &(Kind::Admitted, bob, Some(more[2]), s("")));
+    by!(chain, alice).unmute(s("attic"), carol).get()?;
+    admit(carol, more[3])?;
+    // An admin with the invite right admits, member permission or none, whatever became of the link.
+    by!(chain, alice).setModes(s("attic"), false, 0, permissions::NEW_ROOM, 0, 0, 0, 2, 0).get()?;
+    by!(chain, alice).revokeLink(s("attic"), id.clone()).get()?;
+    no(admit(bob, more[4]), REFUSED);
+    admin(&chain, alice, "attic", erin, rights::INVITE)?;
+    admit(erin, more[4])?;
+    assert_eq!(request_rows(&chain, "attic"), vec![]);
     rooms_agree(&chain);
     Ok(())
 }

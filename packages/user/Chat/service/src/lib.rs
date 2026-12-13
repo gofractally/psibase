@@ -696,6 +696,10 @@ pub mod service {
         BanTable::new().get_index_pk().get(&(room.to_string(), account)).is_some_and(|ban| crate::binds(ban.until, now))
     }
 
+    fn muted(room: &str, account: AccountNumber, now: u32) -> bool {
+        MuteTable::new().get_index_pk().get(&(room.to_string(), account)).is_some_and(|mute| mute.until > now)
+    }
+
     /// One more entry of the room's admin log; with it the room has more
     /// than it keeps, the oldest goes (and whoever wrote this one is
     /// credited its storage). The caller stores the room.
@@ -1451,15 +1455,17 @@ pub mod service {
     }
 
     /// Removes `account`'s link-marked request once the room's key has
-    /// been sent to it. [INVITE]; or, where the room lets members add
-    /// members (`permissions::ADD`) and the request's link is still
-    /// neither revoked nor expired, an account that is not
-    /// banned (and of a public room is a member).
+    /// been sent to it. [INVITE]. In a PUBLIC room also, where the room
+    /// lets members add members (`permissions::ADD`) and the request's
+    /// link is still neither revoked nor expired, a member (its row is
+    /// there) that is neither banned nor muted.
     ///
-    /// (A private room keeps no member list, so the chain cannot tell a
-    /// member of one from anybody else: where members may add members,
-    /// whoever is not banned can clear such a request. It gives nobody
-    /// the key. ROOMS-DESIGN.md 11.)
+    /// IN A PRIVATE ROOM THE INVITE RIGHT ALONE. A private room keeps no
+    /// member list, so the chain cannot tell a member of one from a
+    /// stranger: "members add members" is not something it can hold
+    /// anybody to there, and it lets nobody in on that word. (A public
+    /// room has link-marked requests only from a time it was private.
+    /// ROOMS-DESIGN.md 3 and 11.15.)
     #[action]
     fn admit(name: String, account: AccountNumber) {
         let rooms = RoomTable::new();
@@ -1471,11 +1477,13 @@ pub mod service {
             abort_message("this request did not come by a link: approve or deny it");
         }
         let now = now();
-        if rights_of(&room, sender) & rights::INVITE == 0 {
+        if room.private {
+            need(&room, rights::INVITE);
+        } else if rights_of(&room, sender) & rights::INVITE == 0 {
             let live = LinkTable::new().get_index_pk().get(&(name.clone(), row.link.clone())).is_some_and(|link| crate::link_live(&link, now));
-            let member = room.private || MemberTable::new().get_index_pk().get(&(name.clone(), sender)).is_some();
-            if room.defaults & permissions::ADD == 0 || !live || !member || banned(&name, sender, now) {
-                abort_message("this needs the invite right, or a room that lets members add members and a request whose link is still in use");
+            let member = MemberTable::new().get_index_pk().get(&(name.clone(), sender)).is_some();
+            if room.defaults & permissions::ADD == 0 || !live || !member || banned(&name, sender, now) || muted(&name, sender, now) {
+                abort_message("this needs the invite right, or a public room that lets members add members, a member of it who is neither banned nor muted, and a request whose link is still in use");
             }
         }
         requests.remove(&row);

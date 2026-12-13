@@ -156,9 +156,9 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 | `makeLink(name, id, label, expires, limit)` | [INVITE] | at most 32 links that are neither revoked nor expired |
 | `revokeLink(name, id)` | [INVITE] | |
 | `joinRoom(name)` | anyone not banned | PUBLIC room, requests off: member row. Requests on: a `Request` row |
-| `joinByLink(name, id, sig)` | anyone not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; public room: member row; private room: a `Request` row marked with the link, which any device holding the key and the INVITE right (or the member permission "add members") answers by sealing the key to the joiner and calling `admit` |
+| `joinByLink(name, id, sig)` | anyone not banned | the link is live (not revoked, not expired, `used < limit`); `sig` is the link key's signature over `(chain id, "chat room link", name, sender)`; `used += 1`; public room: member row; private room: a `Request` row marked with the link, which any device holding the key and the INVITE right answers by sealing the key to the joiner and calling `admit` |
 | `approve(name, account)` / `deny(name, account)` | [INVITE] | public: member row; private: the row goes (the key travels sealed, off chain) |
-| `admit(name, account)` | [INVITE], or a member where bit 4 is set and the request carries a live link | removes a link-marked request once the key has been sent |
+| `admit(name, account)` | [INVITE]; in a PUBLIC room also a member (neither banned nor muted) where bit 4 is set and the request carries a live link | removes a link-marked request once the key has been sent |
 | `leaveRoom(name)` | a member, or one with a request | removes the row |
 | `closeRoom(name)` | owner | marks closed; rows go by `sweepRoom` |
 | `sweepRoom(name, n)` | anyone | removes up to `n` rows that are over: expired bans and mutes, expired and used-up links older than a day, rows of a closed room. Whoever sweeps gets the storage credit |
@@ -183,11 +183,13 @@ All abort with a sentence that says what was missing. `[right]` = the sender mus
 - `joinRoom` of a PRIVATE room: with requests on it makes a plain request (approving it writes nothing but the
   log entry; the key travels sealed); with requests off it is refused: a private room is joined by a link.
 - `joinByLink` in a public room makes a member whether or not requests are on (the link is the approval).
-- `admit` by one WITHOUT the invite right: a private room keeps no member list, so the chain cannot tell a member
-  from anybody else. Where the room's defaults let members add members and the request's link is neither revoked
-  nor expired, any account that is not banned can clear the request (in a public room: a member).
-  It gives nobody the key; it can remove a request before the key was sent, and the joiner then asks again. Open
-  decision 15.
+- `admit` IN A PRIVATE ROOM IS THE INVITE RIGHT'S ALONE (the owner, or an admin who holds it). A private room
+  keeps no member list, so the chain cannot tell a member from a stranger, and "members add members" is not
+  something it can hold anybody to there: one who came by the link and a stranger are refused alike. In a
+  PUBLIC room (which holds link-marked requests only from a time it was private), where the defaults let
+  members add members and the request's link is neither revoked nor expired, a member also admits: its member
+  row is there and it is neither banned nor muted. `admit` gives nobody the key: it removes the request.
+  Decision 15.
 - A link that is "over" for `sweepRoom` is one that is revoked, expired or used up AND was made more than a day
   ago. `makeLink` reads the room's link rows to count those in use: at most 64 rows, past which it asks for a sweep.
 - `sweepRoom` of an open private room also removes the member rows left from when it was public. Of a closed room
@@ -408,9 +410,8 @@ name exists. Going back is not offered.
 From the build of step 1:
 
 14. `keeper` cannot be changed after the room is made: which action should, and with which right.
-15. `admit` in a private room by one without the invite right (section 3, As built): the chain cannot know
-    members, so "a member may admit" is "anybody who is not banned may clear a link request". Keep
-    it, or make `admit` the invite right's alone.
+15. DECIDED, and built: `admit` in a private room is the invite right's alone (section 3, As built). Reversing
+    it ("a member may admit" in a private room) needs member rows on chain, that is decision 3.
 16. Whether a link join into a public room should wait for approval when requests are on (as built: it does not).
 17. No cap on bans; 64 admins; 32 links in use. Whether any of these should be different.
 18. The chain id is not in the link join's digest (section 3, As built).
@@ -447,7 +448,7 @@ From the merge with the main line (keys from roots, table retirement):
 Built so far: STEP 1, on the branch `claude/chat-rooms`: the service (`service/src/lib.rs`), the queries
 (`query-service/src/lib.rs`), the shared limits, rights, log kinds, events and the link join's digest
 (`wire/src/lib.rs`). It replaced the registry of DESIGN.md's stage G. Proved by chain tests only
-(`service/src/rooms_tests.rs`, 26 tests; with the 23 of mail and `cleanup`, 49): it has been installed on no chain.
+(`service/src/rooms_tests.rs`, 27 tests; with the 23 of mail and `cleanup`, 50): it has been installed on no chain.
 
 What the tests prove, one edge each: an admin without each right is refused that right's actions and with only
 that right is refused all the others; a moderator names nobody; an admin gives no right it lacks and touches no
