@@ -480,19 +480,14 @@ void psibase::raw::setRetval(const char* data, std::uint32_t len)
 
 TEST_CASE("methods: dispatch of an action", "[methods][dispatch]")
 {
-   auto action = [](std::string_view method, std::vector<char> args)
-   {
-      return psio::shared_pssz<Action>{Action{AccountNumber{"alice"}, AccountNumber{"disp"},
-                                              MethodNumber{method}, std::move(args)}};
-   };
-   auto run = [&](std::string_view method, std::vector<char> args, Disp& disp)
+   auto run = [&](std::string_view name, std::vector<char> args, Disp& disp)
    {
       retval.clear();
-      retvalSet  = false;
-      auto act   = action(method, std::move(args));
-      auto index = findAction<Disp>(act->method());
+      retvalSet = false;
+      MethodNumber method{name};
+      auto         index = findAction<Disp>(method);
       REQUIRE(index.has_value());
-      psibase::detail::ActionTable<Disp>::calls[*index](disp, act);
+      psibase::detail::ActionTable<Disp>::calls[*index](disp, method, args);
    };
 
    Disp disp;
