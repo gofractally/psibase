@@ -464,10 +464,23 @@ impl TestChain {
         set.map_err(|e| Error::msg(format!("testerVaultSecret: {e}")))
     }
 
-    fn with_database(shared: &Shared, db: SharedDatabase) -> Result<TestChain> {
+    fn with_database(shared: &Shared, db: SharedDatabase, fork: bool) -> Result<TestChain> {
         let writer = db.create_writer();
         let sockets = Sockets::new(db.clone())?;
         let mut sys = SystemContext::new(db.clone(), shared.wasm_cache.clone());
+        // A chain is a node of its own, and so is its vault. A chain that
+        // is a fork of another shares that one's database directory (every
+        // chain of `Chain::new` is a fork of one prototype), and with the
+        // database's vault it would be unlocked by a test that ran before
+        // it. So a fork gets a vault of its own, and starts with none.
+        if fork {
+            static NEXT_VAULT: AtomicU32 = AtomicU32::new(0);
+            let number = NEXT_VAULT.fetch_add(1, Ordering::Relaxed);
+            *sys.vault.borrow_mut() = Some(psinode_native::system_context::vault_of_its_own(
+                &db.directory().join("vaults").join(number.to_string()),
+            ));
+        }
+        let vault = sys.vault.borrow().clone();
         *sys.watchdog_manager.borrow_mut() = Some(shared.watchdog_manager.clone());
         *sys.sockets.borrow_mut() = Some(sockets.clone());
         // A test sees the trace of what it runs unless it is told not to
@@ -494,12 +507,14 @@ impl TestChain {
         // asks for history gets it.
         {
             let db = db.clone();
+            let vault = vault.clone();
             let wasm_cache = shared.wasm_cache.clone();
             let watchdog_manager = shared.watchdog_manager.clone();
             let sockets = sockets.clone();
             *sys.event_indexer.borrow_mut() =
                 Some(Rc::new(EventIndexer::new(Box::new(move || {
                     let mut context = SystemContext::new(db.clone(), wasm_cache.clone());
+                    *context.vault.borrow_mut() = vault.clone();
                     *context.watchdog_manager.borrow_mut() = Some(watchdog_manager.clone());
                     *context.sockets.borrow_mut() = Some(sockets.clone());
                     context.trace = false;
@@ -520,6 +535,7 @@ impl TestChain {
         {
             use psinode_native::index_threads::{IndexThreads, Spawn};
             let db = db.clone();
+            let vault = vault.clone();
             *sys.index_threads.borrow_mut() = Some(Rc::new(IndexThreads::new(Spawn::Inline(
                 Box::new(move |metered| {
                     // (made when the chain first has an index request)
@@ -531,6 +547,7 @@ impl TestChain {
                         WasmCache::new(128, artifacts)?
                     };
                     let mut context = SystemContext::new(db.clone(), cache);
+                    *context.vault.borrow_mut() = vault.clone();
                     context.trace = false;
                     Ok(context)
                 }),
@@ -590,7 +607,8 @@ impl TestChain {
         config: &DatabaseConfig,
         mode: OpenMode,
     ) -> Result<TestChain> {
-        let chain = TestChain::with_database(shared, SharedDatabase::open(path, config, mode)?)?;
+        let chain =
+            TestChain::with_database(shared, SharedDatabase::open(path, config, mode)?, false)?;
         if mode != OpenMode::ReadOnly {
             chain.set_reserved_sockets()?;
         }
@@ -599,7 +617,7 @@ impl TestChain {
 
     /// `test_chain(const test_chain&)`: a fork of the chain's database.
     pub fn clone_of(shared: &Shared, other: &TestChain) -> Result<TestChain> {
-        let chain = TestChain::with_database(shared, other.db.clone_database())?;
+        let chain = TestChain::with_database(shared, other.db.clone_database(), true)?;
         chain.set_reserved_sockets()?;
         Ok(chain)
     }
