@@ -1205,11 +1205,22 @@ async fn idle(app: &mut Seat, quiet: Duration, limit: Duration) {
     }
 }
 
+/// A key of a `--keys` script: its code, and whether Ctrl is held.
+fn script_key(token: &str) -> (String, bool) {
+    match token {
+        "Space" => (" ".to_string(), false),
+        // Ctrl-G, Ctrl-S, ...: the letter with Ctrl held.
+        other if other.len() == 6 && other.starts_with("Ctrl-") && other.as_bytes()[5].is_ascii_alphabetic() => (other[5..].to_ascii_lowercase(), true),
+        other => (other.to_string(), false),
+    }
+}
+
 /// The app with no terminal: `script` is keys and waits, separated by
 /// spaces; the screen as text is written where a `dump` says, and at the end.
 ///
 /// ```text
 /// a  :  Enter Esc Tab Up Down Left Right Backspace Space PageDown ...   a key
+/// Ctrl-S                           a letter with Ctrl held
 /// F1                               clpsi's own: the home screen (the apps)
 /// text:alice                       the characters, one key each
 /// wait:500                         let 500 ms pass
@@ -1260,11 +1271,7 @@ pub async fn headless(mut app: Seat, script: &str) -> Result<Outcome> {
             let (x, y) = found.ok_or_else(|| anyhow!("the screen does not show `{text}` to press on"))?;
             app.mouse("down", x, y);
         } else {
-            let (code, ctrl) = match token {
-                "Space" => (" ".to_string(), false),
-                "Ctrl-G" => ("g".to_string(), true),
-                other => (other.to_string(), false),
-            };
+            let (code, ctrl) = script_key(token);
             app.key(Key { code, ctrl, alt: false });
         }
         idle(&mut app, Duration::from_millis(60), Duration::from_secs(2)).await;
@@ -1286,6 +1293,18 @@ mod tests {
     use crate::driver::tests::{a_driver, answer_of, asks_host, the_view_asks};
     use crate::views::tests::Fake;
     use psibase_client_plugin::host;
+
+    /// A script's key is a name, a character, or a letter with Ctrl held.
+    #[test]
+    fn a_scripts_key() {
+        assert_eq!(script_key("Space"), (" ".to_string(), false));
+        assert_eq!(script_key("Enter"), ("Enter".to_string(), false));
+        assert_eq!(script_key("Ctrl-G"), ("g".to_string(), true));
+        assert_eq!(script_key("Ctrl-S"), ("s".to_string(), true));
+        assert_eq!(script_key("Ctrl-s"), ("s".to_string(), true));
+        assert_eq!(script_key("Ctrl-1"), ("Ctrl-1".to_string(), false));
+        assert_eq!(script_key("Ctrl-Up"), ("Ctrl-Up".to_string(), false));
+    }
 
     fn press(app: &mut App, driver: &mut Driver, codes: &[&str]) {
         for code in codes {
