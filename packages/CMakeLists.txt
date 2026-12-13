@@ -90,6 +90,13 @@ if(DEFINED IS_WASM)
     add_usr_cargo_psibase_test(Ipfs)
     # The app store: who is listed, adding and removing, its queries over HTTP.
     add_usr_cargo_psibase_test(AppStore)
+    # Every listing folder of the store names a package whose site is kept
+    # in Files, as that package is built: the store lists no other
+    # (gofractally/psibase#2524).
+    add_test(
+        NAME appstore-listings-in-files
+        COMMAND ${CMAKE_COMMAND} -DPACKAGES=${ROOT_BINARY_DIR}/share/psibase/packages -DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/appstore-listings-check -P ${CMAKE_CURRENT_SOURCE_DIR}/user/AppStore/listings/check-sites-in-files.cmake
+    )
     add_usr_cargo_psibase_test(Profiles)
     add_usr_cargo_psibase_test(Registry)
     add_usr_cargo_psibase_test(Subgroups)

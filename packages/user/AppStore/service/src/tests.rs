@@ -702,3 +702,71 @@ fn the_first_install_sets_the_packages_own_pre_added_list(_chain: psibase::Chain
     assert_eq!(names, ["tokens", "ipfs", "appstore", "profiles", "vserver", "contacts"]);
     Ok(())
 }
+
+// ---- The network's own apps, as their packages install them ---------------
+
+/// The listing folder of one of the network's own apps, as it is in this
+/// tree (`../../listings/<account>/`): what `psibase files upload … --to
+/// /listing` stores.
+macro_rules! listing_of {
+    ($account:literal) => {
+        (
+            $account,
+            include_str!(concat!("../../listings/", $account, "/profile.json")),
+            include_str!(concat!("../../listings/", $account, "/appstore/listing.md")),
+            include_bytes!(concat!("../../listings/", $account, "/appstore/img/icon.svg")).as_slice(),
+        )
+    };
+}
+
+/// The terminal, Files and Profile are installed by their packages (`Cli`,
+/// `Ipfs`, `Profiles`) and each has a listing folder in this tree. With the
+/// REAL packages installed, each lists itself with that folder, and the
+/// store's "All apps" has the three (gofractally/psibase#2524: their sites
+/// were kept in `sites`, so `list` refused them: "you have no site").
+#[psibase::test_case(packages("AppStore", "Cli"))]
+fn the_terminal_files_and_profile_list_themselves_as_their_packages_install_them(chain: psibase::Chain) -> Result<(), psibase::Error> {
+    // (A test chain is booted without the pages of the packages it is booted with, and the file store is one of them.)
+    chain.install_site(&Chain::test_registry(), "Ipfs").unwrap();
+    let header = |reply: &HttpReply, name: &str| reply.headers.iter().find(|h| h.matches(name)).map(|h| h.value.to_string()).unwrap_or_default();
+    let own = [listing_of!("cli"), listing_of!("ipfs"), listing_of!("profiles")];
+    for (account, profile, about, icon) in own {
+        let app = AccountNumber::from_exact(account).unwrap();
+        let said: serde_json::Value = serde_json::from_str(profile).unwrap();
+        let (name, summary, category) = (said["name"].as_str().unwrap(), said["summary"].as_str().unwrap(), said["category"].as_str().unwrap());
+        upload(&chain, app, "/listing", &[("profile.json", profile.as_bytes()), ("appstore/listing.md", about.as_bytes()), ("appstore/img/icon.svg", icon)]);
+        assert_eq!(error!(Wrapper::push_from(&chain, app).list("/listing".into(), name.into(), summary.into(), category.into())), "", "{account} cannot list itself");
+
+        // Its page is answered at its own address from the folder `site` of
+        // its files, and may be framed by the dock and by nothing else.
+        let page = chain
+            .http(&HttpRequest { host: format!("{account}.psibase.io"), method: "GET".into(), target: "/".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![HttpHeader::new("Accept", "text/html"), HttpHeader::new("Accept-Encoding", "gzip, deflate, br")] })
+            .unwrap();
+        assert_eq!((page.status, page.contentType.as_str()), (200, "text/html"), "{account}");
+        assert_ne!(header(&page, "Psibase-Site-Version"), "", "the page of {account} is not served from its files");
+        let policy = header(&page, "Content-Security-Policy");
+        let ancestors = policy.split(';').find(|part| part.starts_with("frame-ancestors")).unwrap_or_default();
+        assert!(["frame-ancestors 'self' home.psibase.io", "frame-ancestors home.psibase.io"].contains(&ancestors), "{account}: {policy}");
+    }
+    chain.finish_block();
+
+    let cards = ask(&chain, None, "query { apps { edges { node { account name category icon } } } }");
+    assert!(cards.get("errors").is_none(), "{cards}");
+    let cards: Vec<(String, String)> =
+        cards["data"]["apps"]["edges"].as_array().unwrap().iter().map(|e| (e["node"]["account"].as_str().unwrap().to_string(), e["node"]["name"].as_str().unwrap().to_string())).collect();
+    assert_eq!(cards, [("ipfs", "Files"), ("profiles", "Profile"), ("cli", "Terminal")].map(|(a, n)| (a.to_string(), n.to_string())));
+    for account in ["cli", "ipfs", "profiles"] {
+        assert_eq!(chain.get_auth(STORE, &format!("/listing/{account}/icon"), "")?.status, 200, "{account}");
+    }
+
+    // An account's picture is still answered at the Profile app's address
+    // (other apps show it from there), beside the app's own pages.
+    let alice = apps(&chain, &["alice"])[0];
+    profiles::Wrapper::push_from(&chain, alice).uploadAvatar(PNG.to_vec(), psibase::image_content_type::PNG).get()?;
+    chain.finish_block();
+    let picture = chain.http(&HttpRequest { host: "profiles.psibase.io".into(), method: "GET".into(), target: "/avatar/alice".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
+    assert_eq!((picture.status, picture.contentType.as_str(), &picture.body[..]), (200, "image/png", PNG));
+    let none = chain.http(&HttpRequest { host: "profiles.psibase.io".into(), method: "GET".into(), target: "/avatar/nobody".into(), contentType: "".into(), body: Vec::new().into(), headers: vec![] }).unwrap();
+    assert_eq!(none.status, 404);
+    Ok(())
+}
