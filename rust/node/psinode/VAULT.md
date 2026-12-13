@@ -345,26 +345,32 @@ configuration is opened at the next start, and is refused there.
 
 ## 9. Development and tests
 
-- `--dev-keyless`: no vault, the keyless boot, every listener open. By
-  name only; the setup page never produces it. Not built: the variable
-  below is what tests and scripts use.
-- `PSINODE_DEV_VAULT_SECRET` (64 hex digits in the node's environment):
-  FOR DEVELOPMENT AND TESTS ONLY. It is not the passkey and breaks the
-  rule of section 0 on purpose: a value in the environment can be read by
-  the same user (`/proc/<pid>/environ`), and sits in unit files and shell
-  history. A node makes or unlocks its vault from it at start. So that
-  nobody does this by accident: the node refuses to start with it if any
-  listener is on an address beyond this machine (anything but a UNIX
-  socket, 127.0.0.0/8 or ::1), and if any of its hosts is a name others
-  resolve (a name with a dot that is not under `.localhost`: a node
-  behind a reverse proxy listens here alone and is reached by everybody);
-  it logs a warning at every start; and the
-  vault's state says `development: true` for as long as that unlock
-  lasts, which the admin page shows as "development vault secret in use".
-  A value that does not unlock the vault that is there stops the node.
-  These checks catch the usual mistakes; they do not make the variable
-  safe (a proxy can give a node any name), which is why it is not to be
-  set on a node that is not a developer's own. A
+- `--insecure-test-mode` (the command line only, the whole name; not a
+  config-file setting): FOR DEVELOPMENT AND TESTS ONLY. The node makes or
+  unlocks its vault at start from a value that every build has
+  (`psinode_vault::INSECURE_TEST_SECRET`), with no passkey, and asks for
+  no admin's touch: a method that needs one is done without it. Its keys
+  protect nothing. It breaks the rule of section 0 on purpose, so that
+  tests keep working over UNIX sockets. So that nobody does this by
+  accident: the node refuses to start with it if any listener is on an
+  address beyond this machine (anything but a UNIX socket, 127.0.0.0/8
+  or ::1), and if any of its hosts is a name others resolve (a name with
+  a dot that is not under `.localhost` or `lvh.me`, the names for this
+  machine: a node behind a reverse proxy listens here alone and is
+  reached by everybody); it logs a warning at
+  every start; and the vault's state says `development: true` for as
+  long as that unlock lasts, which the admin page shows. A vault that a
+  passkey made is not unlocked by it: the node says so and stops. These
+  checks catch the usual mistakes; they do not make the option safe (a
+  proxy can give a node any name), which is why it is not for a node
+  that is not a developer's own.
+- `PSINODE_DEV_VAULT_SECRET`, the variable that did this before the
+  option, is refused by name: a node that finds it in its environment
+  says so and stops.
+- The walk of the production mode (a passkey enrolled, the vault made
+  and unlocked by it, a touch for every admin method) is tested on its
+  own, with a virtual authenticator: the option is never a stand-in for
+  it. A
   node that others reach is unlocked by an admin's passkey and by nothing
   else.
 - psitest answers the vault call with a fixed test master, so chain tests
@@ -442,7 +448,7 @@ for it (the node's own two keys need only `sign` and `spki`).
    identities a node accepts (any that proves its key; those an admin
    lists; those registered on chain), and what an unknown one is
    answered. #2529; the owner's to say.
-3. The development secret's refusals when `listen` or `host` change while
+3. `--insecure-test-mode`'s refusals when `listen` or `host` change while
    the node runs (`PUT /config`). Proposed: while a development unlock
    lasts, a change over HTTP that would make the node public is refused
    with the words of the start refusal. Not built.

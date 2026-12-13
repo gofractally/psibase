@@ -221,7 +221,7 @@ class Test:
         # stays the administrator; over TCP nobody is, without a session.
         env['PSIBASE_ADMIN_ENROLL_PASSWORD'] = ENROLL_PASSWORD
         with open(self.log_path, 'w') as log:
-            argv = [self.args.psinode_rs, self.dir, '-l', self.sock, '-l', '127.0.0.1:%d' % self.port]
+            argv = [self.args.psinode_rs, self.dir, '--insecure-test-mode', '-l', self.sock, '-l', '127.0.0.1:%d' % self.port]
             if self.args.artifacts:
                 # An option of the command line that no rewrite puts into
                 # the file: the restart must keep it.
@@ -273,7 +273,7 @@ class Test:
         env = dict(os.environ)
         env['PSINODE_RS_PREFIX'] = self.args.build
         env.pop('PSIBASE_ADMIN_ENROLL_PASSWORD', None)
-        argv = [self.args.psinode_rs, directory, '-l', os.path.join(self.args.work, 's3'), '-l', '127.0.0.1:%d' % free_port()]
+        argv = [self.args.psinode_rs, directory, '--insecure-test-mode', '-l', os.path.join(self.args.work, 's3'), '-l', '127.0.0.1:%d' % free_port()]
         if self.args.artifacts:
             argv += ['--artifacts', self.args.artifacts]
         try:

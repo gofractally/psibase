@@ -129,6 +129,8 @@ class Node:
             f.write(CONFIG % (bench.args.service_threads, LOG_FILTER, LOG_FORMAT))
         exe = bench.psinode_rs if kind == 'rust' else os.path.join(bench.build, 'psinode')
         argv = [exe, self.dir, '-l', self.socketpath, '-l', '127.0.0.1:%d' % self.port]
+        if kind == 'rust':
+            argv.append('--insecure-test-mode')
         if producer:
             argv += ['-p', 'prod']
         if block_key:
