@@ -1,5 +1,4 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { type TransactionTrace, refusedTrace } from "./action-stack";
 import { z } from "zod";
 
 import {
@@ -8,11 +7,7 @@ import {
     postArrayBufferGetJson,
     postJson,
     siblingUrl,
-    throwIfError,
     RPCError,
-    readRefusal,
-    refusalOfReply,
-    refusalWords,
     verifierForKeyType,
 } from "@psibase/common-lib";
 
@@ -43,6 +38,7 @@ import {
     extractPackage,
 } from "./chain-endpoints/package-extraction";
 import { Performance, u64, understood } from "./node-answers";
+import { pushToBlock } from "./push-to-block";
 import { recursiveFetch } from "./recursive-fetch";
 import { blockSigningClaim } from "./vault-key";
 
@@ -269,46 +265,8 @@ class Chain {
             "transact",
             "/push_transaction?wait_for=block",
         );
-        const answer = await adminFetch(url, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/octet-stream",
-                Accept: "application/json",
-            },
-            body: buffer as any,
-        });
-        // THE NODE REFUSED IT (status 500): who refused, which top-level
-        // action, and the words (common-lib refusal.ts). There is no
-        // trace of a refused transaction; the step shown is that action.
-        if (answer.status === 500) {
-            const body = await answer.text();
-            try {
-                const refusal = readRefusal(body);
-                return refusedTrace(refusal, refusalWords(refusal));
-            } catch (e) {
-                throw new RPCError(`The node refused the transaction, and its answer could not be read: ${(e as Error).message}`);
-            }
-        }
-        const res = await throwIfError(answer);
-        const reply = (await res.json()) as {
-            outcome: string;
-            trace?: TransactionTrace | null;
-            error?: string | null;
-            refusal?: unknown;
-        };
-        // A FAILED TRIAL (status 200): the reply holds the same object as
-        // a 500's body. The trace, where the node sent one, is kept with
-        // it; the step shown is the action the refusal names.
-        const refusal = reply.outcome === "ok" ? undefined : refusalOfReply(reply);
-        if (refusal) return { ...refusedTrace(refusal, refusalWords(refusal)), actionTraces: reply.trace?.actionTraces ?? [] };
-        const trace: TransactionTrace = {
-            ...(reply.trace ?? { actionTraces: [] }),
-            error:
-                reply.outcome === "ok"
-                    ? undefined
-                    : reply.error || "The transaction was not applied.",
-        };
-        return trace;
+        // (What the answer says: src/lib/push-to-block.ts.)
+        return pushToBlock((address, init) => adminFetch(address, init as any), url, buffer);
     }
 
     public async restart(): Promise<void> {

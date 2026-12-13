@@ -7,6 +7,7 @@ import { z } from "zod";
 
 import { useToast } from "@/components/ui/use-toast";
 
+import { BootFailure } from "@/components/boot-failure";
 import { BootSuccess } from "@/components/boot-success";
 import { BlockProducerForm } from "@/components/forms/block-producer";
 import {
@@ -20,12 +21,13 @@ import { MultiStepLoader } from "@/components/multi-step-loader";
 import { PrevNextButtons } from "@/components/prev-next-buttons";
 import { Steps } from "@/components/steps";
 
-import { bootChain } from "@/lib/boot-chain";
+import { bootSender, prepareBoot } from "@/lib/boot-chain";
+import { type BootRun, type BootView, bootRun } from "@/lib/boot-run";
 import { Step, type StepKey, createSteps } from "@/lib/create-steps";
 import { getId } from "@/lib/get-id";
 import { getRequiredPackages } from "@/lib/get-required-packages";
+import { holdReload } from "@/lib/new-build-page";
 
-import { ErrorCard } from "@shared/components/error-card";
 import { useAppForm } from "@shared/components/form/app-form";
 import { pemToB64 } from "@shared/lib/b64-key-utils";
 import { cn } from "@shared/lib/utils";
@@ -40,13 +42,7 @@ import {
     type BootTemplate,
     getDefaultSelectedPackages,
 } from "../hooks/use-templated-packages";
-import {
-    BootCompleteSchema,
-    BootCompleteUpdate,
-    PackageInfo,
-    RequestUpdate,
-    RequestUpdateSchema,
-} from "../types";
+import { PackageInfo } from "../types";
 import { DependencyDialog } from "./dependency-dialog";
 import { SetupWrapper } from "./setup-wrapper";
 
@@ -61,12 +57,6 @@ interface DependencyState {
 }
 
 let prom: (value: boolean) => void;
-
-const isRequestingUpdate = (data: unknown): data is RequestUpdate =>
-    RequestUpdateSchema.safeParse(data).success;
-
-const isBootCompleteUpdate = (data: unknown): data is BootCompleteUpdate =>
-    BootCompleteSchema.safeParse(data).success;
 
 const initialLoadingStates = [{ text: "Preparing transactions" }];
 
@@ -202,15 +192,20 @@ export const CreatePage = () => {
         }
     }, [currentStep, overWriteRows, suggestedSelection]);
 
-    const [loading, setLoading] = useState(false);
-
-    const [loadingStates, setLoadingStates] =
-        useState<{ text: string }[]>(initialLoadingStates);
-
+    // THE BOOT (src/lib/boot-run.ts). `view`: every step and where it
+    // stands, from the first push on. `prepError`: what failed before
+    // anything was sent. Either failure is a screen with its words and
+    // "Try again"; neither leaves the loader up with nothing to press.
+    const [view, setView] = useState<BootView>();
+    const [prepError, setPrepError] = useState("");
+    const [attempt, setAttempt] = useState(0);
+    const [bootedPackages, setBootedPackages] = useState<string[]>([]);
+    const run = useRef<BootRun>(undefined);
     const installRan = useRef(false);
-    const [errorMessage, setErrorMessage] = useState<string>("");
-
-    const [currentState, setCurrentState] = useState<[number, number]>([0, 0]);
+    const wentOn = useRef(false);
+    /** From the first step of the boot to the wizard's end the page is not reloaded for a new build of itself: the transactions, and the key to save, are only here. */
+    const release = useRef<(() => void) | undefined>(undefined);
+    useEffect(() => () => release.current?.(), []);
 
     useEffect(() => {
         const setKeysAndBoot = async () => {
@@ -232,54 +227,25 @@ export const CreatePage = () => {
                     packages,
                     desiredPackages.map((pack) => pack.name),
                 );
-                bootChain({
+                const plan = await prepareBoot({
                     packages: requiredPackages,
                     producerName: blockProducerForm.getValues("name"),
                     blockSigningPubKey,
                     txSigningPubKeyPem: txSigningKeyPair?.[0],
                     compression: isDev ? 4 : 7,
-                    onProgressUpdate: (state) => {
-                        if (isRequestingUpdate(state)) {
-                            const [, completed, started, labels] = state;
-                            setLoadingStates([
-                                ...initialLoadingStates,
-                                ...labels.map((label) => ({ text: label })),
-                            ]);
-                            setCurrentState([
-                                initialLoadingStates.length + completed,
-                                initialLoadingStates.length + started,
-                            ]);
-                        } else if (isBootCompleteUpdate(state)) {
-                            if (state.success) {
-                                toast({
-                                    title: "Success",
-                                    description: "Successfully booted chain.",
-                                });
-
-                                next();
-                            } else {
-                                setLoading(false);
-                                const message = "Something went wrong.";
-                                toast({
-                                    title: "Error",
-                                    description: message,
-                                });
-                                setErrorMessage(message);
-                            }
-                        } else {
-                            console.warn(state, "Unrecognised message.");
-                        }
-                    },
                 });
+                setBootedPackages(requiredPackages.map((pack) => pack.name));
+                run.current = bootRun(plan, bootSender, setView);
+                await run.current.start();
             } catch (e) {
-                console.error("Error booting chain");
                 console.error(e);
+                setPrepError(e instanceof Error ? e.message : String(e));
             }
         };
 
         if (currentStep === Step.Boot && !installRan.current && config) {
-            setLoading(true);
             installRan.current = true;
+            release.current ??= holdReload();
             setKeysAndBoot();
         } else if (currentStep === Step.PreBootConfirmation) {
             // This case allows the user to retry after a failed step 4.
@@ -295,25 +261,70 @@ export const CreatePage = () => {
         packages,
         vaultBlockSigningKey,
         blockProducerForm,
-        toast,
-        next,
+        attempt,
     ]);
 
+    // Every transaction of the boot is in a block: on to the next step, once.
+    const booted = view?.phase === "done";
+    useEffect(() => {
+        if (!booted || wentOn.current) return;
+        wentOn.current = true;
+        toast({ title: "Success", description: "Successfully booted chain." });
+        next();
+    }, [booted, toast, next]);
+
     if (currentStep === Step.BootComplete) {
+        release.current?.();
         return (
             <SetupWrapper>
-                <BootSuccess />
+                <BootSuccess installed={bootedPackages} />
             </SetupWrapper>
         );
     }
 
-    if (errorMessage) {
+    if (currentStep === Step.Boot && prepError) {
         return (
             <SetupWrapper>
-                <ErrorCard error={new Error(errorMessage)} />
+                <BootFailure
+                    step="Preparing transactions"
+                    words={prepError}
+                    note="Nothing was sent to the chain: it is not booted, and nothing is installed. Try again prepares the boot again."
+                    onTryAgain={() => {
+                        installRan.current = false;
+                        setPrepError("");
+                        setAttempt((n) => n + 1);
+                    }}
+                />
             </SetupWrapper>
         );
     }
+
+    if (currentStep === Step.Boot && view?.phase === "failed" && view.failure) {
+        return (
+            <SetupWrapper>
+                <BootFailure
+                    step={view.failure.step}
+                    words={view.failure.words}
+                    lines={view.failure.lines}
+                    steps={view.steps}
+                    note="The chain is part-way through its boot and takes nothing else until every step below is done: a step cannot be skipped, and the boot cannot stop here. Try again sends this step again exactly as it was; a step is never applied twice. Keep this tab open: the boot's transactions exist only in it."
+                    onTryAgain={() => void run.current?.tryAgain()}
+                />
+            </SetupWrapper>
+        );
+    }
+
+    const loadingStates = [
+        ...initialLoadingStates,
+        ...(view?.steps ?? []).map(({ label }) => ({ text: label })),
+    ];
+    const completed = view
+        ? initialLoadingStates.length +
+          view.steps.filter((s) => s.status === "done").length
+        : 0;
+    const started = view
+        ? completed + view.steps.filter((s) => s.status === "running").length
+        : 1;
 
     return (
         <SetupWrapper>
@@ -332,9 +343,9 @@ export const CreatePage = () => {
             {currentStep === Step.Boot && (
                 <MultiStepLoader
                     loadingStates={loadingStates}
-                    loading={loading}
-                    completed={currentState[0]}
-                    started={currentState[1]}
+                    loading
+                    completed={completed}
+                    started={started}
                 />
             )}
             <div className="relative flex min-h-0 flex-1 flex-col">
