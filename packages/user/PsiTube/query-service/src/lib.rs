@@ -10,9 +10,10 @@
 //!   level 1 (anyone) and nothing else. RULED 2026-12-13 (DESIGN.md, D4).
 //!   An app that answers a request with no user pays for it itself; WHAT
 //!   BOUNDS THAT BILL IS NOT HERE: a query cannot count what it answers.
-//!   It is the http service's gate (the app made public, `setPublic`, and
-//!   a budget there: DESIGN.md, ask P5). This service only decides WHICH
-//!   records a guest is answered.
+//!   It is the node's: the app's deposit there plus the node's grace
+//!   (DESIGN.md, P5; not built, and until it is `psitube` does not make
+//!   itself public). This service only decides WHICH records a guest is
+//!   answered.
 //! - A signed-in account: levels 1 and 2 (anyone signed in).
 //! - A video at level 3 (listed): TO ITS OWNER ALONE. Who is on the list
 //!   is the host's knowledge, not the chain's. How a listed reader learns

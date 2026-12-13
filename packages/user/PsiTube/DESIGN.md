@@ -858,25 +858,28 @@ HOME / DOCK:
   app. The fuel bar already pulses per transaction, and a view is not one.
 - D3. "Fund this host" from an `over-allowance` during play: the standing
   ask-for-more flow, opened by PsiTube's request.
-- D4. WHO BROWSES (RULED 2026-12-13 by the coordinator, changeable):
-  guests may browse public video records, and the app pays for those
-  requests itself (the standing rule), BOUNDED by a per-app setting for
-  the guest budget and rate, default small. When it is spent a guest sees
-  "Sign in to keep browsing", never an error. Built so far: which records
-  a guest is answered (section 2). NOT BUILT: the bound, which is P5.
-- P5 (ASK of the platform's builder; found while building D4). A query
-  is read-only: `psitube+1` cannot count what it answered, so it cannot
-  hold a budget. The http service is what bills a no-user request to a
-  public app (`setPublic`), and today it has no bound per app. Asked: a
-  budget and a rate for an app's no-user requests, set by the app (an
-  action of the http service, or a row it reads), default small; and ONE
-  STATED REFUSAL when it is spent (a status and a code a page can tell
-  from every other failure), which PsiTube's page turns into "Sign in to
-  keep browsing". UNTIL THAT EXISTS `psitube` DOES NOT CALL `setPublic`:
-  on a network whose gate is on, a guest is asked to sign in at once
-  (the same sentence), and the app takes no bill it cannot bound. On a
-  network whose gate is off (the demo chains) guests browse public
-  records now.
+- D4. WHO BROWSES (RULED 2026-12-13 by the coordinator): guests may
+  browse public video records, and the app pays for those requests
+  itself. THERE IS NO GUEST-BUDGET SETTING OF PSITUBE'S (an earlier
+  wording of this ruling had one; withdrawn the same day). Built: which
+  records a guest is answered (section 2).
+- P5 (ANSWERED 2026-12-13 by the platform's builder; nothing of ours to
+  design). The owner's standing rule covers it: an app that answers a
+  no-user request accepts the bill itself, as a SUBJECTIVE charge paid to
+  the node that hosts it. THE CAP is the app account's prepaid deposit at
+  that node plus the node's grace (only the host may draw on it; the
+  node's admin sets the grace per account). So PsiTube's "guest budget"
+  is simply what `psitube` deposits with each host. Past deposit plus
+  grace the node refuses, with a cause word of its own in the refusal so
+  that a page can tell it from "sign in required"; PsiTube's page shows
+  both as "Sign in to keep browsing", never as an error. That build
+  (charging a public app's no-user requests to its account at the node,
+  and the refusal) is the platform's, queued there; NOT BUILT. A query is
+  read-only, so `psitube+1` could never have held a count itself.
+  UNTIL IT EXISTS `psitube` DOES NOT CALL `setPublic`: on a network
+  whose gate is on, a guest is asked to sign in at once (the same
+  sentence), and the app takes no bill it cannot bound. On a network
+  whose gate is off (the demo chains) guests browse public records now.
 
 ## 9. The proof (BUILT: `proof/`; what stands in for what)
 
