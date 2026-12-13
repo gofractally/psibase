@@ -208,6 +208,8 @@ describe("the dock's outside list: what a line must be", () => {
         expect(await t.send("outside-list")).toMatchObject({ ok: true, lines: [{ host: "a.example" }] });
         expect(await t.send("outside-remove", t.line("a.example"))).toMatchObject({ ok: true });
         expect(await t.store.list(CHAIN, "alice")).toEqual([]);
+        // (The dock's own app: its page is the top page that is speaking.)
+        expect(await t.add(t.line("x-files.provider.example", "home", "home"), 1500, { channel: "dock/home" })).toMatchObject({ ok: true });
     });
 
     it("an app's page is open under the dock when the dock carries a channel of it", () => {
