@@ -54,6 +54,8 @@ psinode-http = { path = "../psinode-http" }
 psinode-options = { path = "../psinode-options" }
 psinode-config = { path = "../psinode-config" }
 psinode-prover = { path = "../psinode-prover" }
+# The node's vault (VAULT.md)
+psinode-vault = { path = "../psinode-vault" }
 # All of these are in the node workspace's lock file already (through
 # psinode-net and psibase); nothing new is downloaded. `signal`: SIGINT and
 # SIGTERM (its one dependency, signal-hook-registry, is in the lock file).
