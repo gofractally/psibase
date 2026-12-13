@@ -430,6 +430,15 @@ fn attach_vault(options: &Options, system_context: &SystemContext) -> Result<(),
             "{OLD_DEV_SECRET} is not read any more: a test node is started with --insecure-test-mode"
         ));
     }
+    // What a locked node sends to x-admin's page: its own front page, by
+    // these names (psinode-http, `locked_redirect`).
+    let _ = psinode_http::handle_request::NODE_HOSTS.set(
+        psinode_options::options::AdminOptions::of(&options.service)?
+            .hosts
+            .iter()
+            .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+            .collect(),
+    );
     if options.insecure_test_mode {
         // Never on a node that others can reach: its keys are behind a
         // value every build has. Only a node that listens on this machine

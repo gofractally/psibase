@@ -63,6 +63,15 @@ class TestVault(unittest.TestCase):
             with a.get('/common/tapos/head', service=service) as reply:
                 self.assertEqual(reply.status_code, 503)
                 self.assertEqual(reply.text, "The node has no key yet: an admin signs in at x-admin to unlock the node's vault")
+        # A browser that asks for the node's own front page is sent to
+        # x-admin's, where an admin signs in; the answer is not remembered
+        with a.get('/', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 302)
+            self.assertRegex(reply.headers['Location'], r'^https?://x-admin\.[^/]+/$')
+            self.assertEqual(reply.headers['Cache-Control'], 'no-store')
+        # (an app's page is not the node's front page)
+        with a.get('/', service='transact', headers={'Accept': 'text/html'}, allow_redirects=False) as reply:
+            self.assertEqual(reply.status_code, 503)
         with a.log() as f:
             self.assertIn("Until then the node answers only x-admin's host", f.read())
         time.sleep(4)
