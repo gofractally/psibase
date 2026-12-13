@@ -385,6 +385,9 @@ fn unlock(vault: &VaultClient, home: &Home, key: &str, prompt: &str) -> Result<(
 /// What was taken in while the vault was locked, SHOWN to whoever just
 /// unlocked it: a sign-in they did not make is seen here.
 fn say_taken(status: &vaultd::Status) {
+    for account in &status.dropped {
+        eprintln!("clpsi: the key roots this vault held for the account {account} could not be opened and were dropped. Its signing key is kept. Sign in to it again through the browser (`clpsi login`) to have its sealed data readable here.");
+    }
     for taken in &status.taken {
         let when = chrono::DateTime::from_timestamp(taken.when as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
         eprintln!("clpsi: while the vault was locked, keys were taken in for the account {} ({when}). If that was not you, `clpsi logout` it and replace that account's key.", taken.account);
@@ -846,6 +849,9 @@ async fn run(cli: Cli) -> Result<()> {
                             }
                             for taken in &status.taken {
                                 println!("taken in while locked: {}", taken.account);
+                            }
+                            for account in &status.dropped {
+                                println!("key roots dropped at the last unlock (they did not open): {account}");
                             }
                         }
                         false => println!("no vault process runs (one starts locked when a key is needed)"),

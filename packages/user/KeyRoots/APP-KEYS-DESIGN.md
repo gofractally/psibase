@@ -378,6 +378,26 @@ F. UNATTENDED MACHINES (nobody to type a password) have no way to unlock. OPEN, 
 G. `Cross-Origin-Opener-Policy` for the sign-in page is NOT set: neither site server can set a response
    header other than the content policy for a page today (`Sites.cpp` `setcsp`; the Files site's `_csp`).
    The page's own check of `window.opener` is the only bar there until one can.
+H. LINUX IS UNTESTED, AND THE HAND-OFF IS EXPECTED TO BE REFUSED THERE (read from the code, not run): the
+   sign-in makes itself undumpable before it shows the link, and the vault process reads its peer's program
+   from `/proc/<pid>/exe`, which a same-user process may not read of an undumpable one; `take_in` is then told
+   "the vault process answers clpsi only". Also there: once clpsi's file is replaced under a running vault
+   process, every new clpsi is refused by that process. DO NOT USE ON LINUX before `sign_in_phase.py` has run
+   there. No code guesses at it here.
+I. A VAULT PROCESS OUTLIVES THE clpsi THAT STARTED IT. After clpsi is replaced, the process of before still
+   runs with the rules of before (one from before the export rule answers an export without the password).
+   Every answer of the process carries the number of what it speaks (`vaultd.rs` `VERSION`), and clpsi uses no
+   answer with another number or none: it refuses in words that say to end that process (`clpsi vault stop`,
+   which is still said to it) and do it again. Processes from before this number are refused the same way.
+J. THE SETTINGS VIEW IS NOT BUILT: the lock has commands only (`clpsi vault status | unlock | lock | password
+   | idle | reset`).
+K. GUESSING OFFLINE: `vault.lock` gives a guesser the salt and the lock's public key; one guess is one scrypt
+   at N = 2^17 (128 MiB, about half a second a core) and one multiplication. The only test of a password is
+   its length, 8 characters. A common password falls in hours.
+L. THE CODE IS NO SECRET: a person who started no sign-in, is given a link AND a code, and then pastes the
+   page's text back to whoever gave them is phished as before.
+M. `wallet_test.py`'s later phases and `pty_test.py`'s later stages had not been run with a locked vault when
+   this was written (they stopped earlier for causes of their own).
 
 TESTS, each by a planted fault (the owner's rule: a test that no fault of the implementation can fail shows
 nothing). Each fault below was put into the code with the operations unchanged, the named test seen to fail,
@@ -396,6 +416,18 @@ and the fault taken out. In `rust/clpsi/src/vaultd.rs` and `lock.rs`:
   (`the_password_unlocks_wrong_tries_wait_longer_each_time_and_a_new_password_seals_the_boxes_anew`). THE
   COUNT IS THE PROCESS'S, not a connection's: that is by construction (one field of the one server), and the
   test's requests are each as a new connection's;
+- an unlocked vault answering `export` with no vault password, or not counting a wrong one there
+  (`an_export_is_asked_the_vaults_password_every_time_though_the_vault_is_unlocked`);
+- the unlock stopping at the first box that does not open and locking again; the dropped box kept
+  (`a_box_that_does_not_open_is_dropped_and_named_and_the_unlock_goes_on`: one such box is DROPPED, the
+  others are held, and the unlock's answer and `status` name the account until the next lock);
+- a locked take-in over the same signing key keeping the box of before
+  (`a_locked_take_in_with_the_same_signing_key_replaces_the_roots_and_the_unlock_names_it`);
+- the answer of a vault process of another version used
+  (`clpsi_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it`, which plays a process on
+  the home's socket);
+- the peer's program not looked at in the accept loop (`rust/clpsi/tests/vault_peer.rs`, which starts the REAL
+  process and asks it from the test's own program, which is not clpsi; and has clpsi itself answered);
 - the account's name left out of a box's seal; a `vault.lock` of lower cost read as a lock (`lock.rs`);
 - `take_in` writing the roots to a file of the home, or answering them; `put_aside` leaving the box (the two
   older tests of section 3, which now ask the lock's operations too).
@@ -547,7 +579,9 @@ its first root order, so it is published the one way everything else is:
   the account's pair to be on the chain. `Supervisor/ui/src/host/publications.ts`: the row is read
   (`roots(account)`) and the vault is asked (`ks/roots`) before each append; added only where the account HAS NO
   PAIR. The same pair there is remembered for a day (the mark `older-roots`), another passkey's pair is
-  remembered and nothing is ever added over it, a vault that makes no roots is not asked again for a day.
+  remembered and nothing is ever added over it. A vault that says the keys and NO roots (it makes none, or
+  `ks/roots` alone failed just then: the two are not told apart): once, the one transaction that follows goes
+  without asking for them and the one after asks again; twice running, it is not asked for them for a day.
 - THE PRESS IS GONE, and so is everything that served it: Home's row "Publish my older key roots", the dock's
   `key-roots` request (common-lib messaging, Home `carry.ts`, Supervisor `frame.ts`, `host-entry.ts`), and
   `ensureRoots` / `rootsAsked` / `rootsState` of `publish-roots.ts` (which keeps the dock's `key-rows`: the list

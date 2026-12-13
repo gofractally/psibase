@@ -105,6 +105,10 @@ pub struct Status {
     pub taken_locked: u32,
     /// Which, and when (seconds since 1970): told ONLY while unlocked, and at the unlock.
     pub taken: Vec<Taken>,
+    /// The accounts whose key roots the last unlock COULD NOT OPEN OR USE and dropped (the unlock went on without
+    /// them: one such box does not keep the vault locked). Told while unlocked, until the next lock. Their
+    /// signing keys' files stay; the roots come again with a sign-in through the browser.
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
@@ -120,6 +124,11 @@ struct Answer {
     bytes: Vec<u8>,
     names: Vec<String>,
     flag: bool,
+    /// [`VERSION`], in every answer of the process (a refusal too). A
+    /// process of a clpsi from before this member answers without it,
+    /// which reads as none. (Optional, and last: so that the answer of a
+    /// process from before this member is still read, and refused in words.)
+    version: Option<u32>,
 }
 
 /// EVERY OPERATION OF THE VAULT PROCESS, each once. [`Server::handle`]
@@ -234,6 +243,23 @@ impl Wasm {
     }
 }
 
+/// WHAT THE VAULT PROCESS AND clpsi SAY TO EACH OTHER, numbered: raised
+/// whenever an operation's meaning changes (2: `export` is asked the
+/// vault's password every time). The process outlives the program that
+/// started it, so after clpsi is replaced an older process may still run,
+/// with the older rules. clpsi does not talk to it: every answer carries
+/// the number, and another number is refused IN WORDS that say what to do
+/// (`VaultClient::ask`). `stop` is the one thing still said to it.
+pub(crate) const VERSION: u32 = 2;
+
+/// What clpsi says of a vault process of another version.
+fn other_version(theirs: Option<u32>) -> String {
+    let theirs = theirs.map_or("an older one".to_string(), |version| version.to_string());
+    format!(
+        "the vault process that runs is of another version of clpsi (it speaks {theirs}, this clpsi {VERSION}): end it with `clpsi vault stop` and do this again. The keys' files stay; the key roots it held come again with the next sign-in through the browser"
+    )
+}
+
 /// What a locked process holds of an account: its key roots, sealed to the lock's public key.
 struct Boxed {
     sealed: Vec<u8>,
@@ -249,6 +275,8 @@ struct Lock {
     unusable: Option<String>,
     open: bool,
     boxes: std::collections::BTreeMap<String, Boxed>,
+    /// The accounts whose box the last unlock dropped ([`Status::dropped`]).
+    dropped: Vec<String>,
     /// Wrong tries since the last unlock, by whoever, over whichever connection.
     wrong: u32,
     next_try: Option<Instant>,
@@ -274,7 +302,7 @@ impl Server {
             Ok(file) => (file, None),
             Err(error) => (None, Some(format!("{error:#}"))),
         };
-        Server { home, module, lock: Lock { file, unusable, open: false, boxes: Default::default(), wrong: 0, next_try: None, used: now, cost } }
+        Server { home, module, lock: Lock { file, unusable, open: false, boxes: Default::default(), dropped: Vec::new(), wrong: 0, next_try: None, used: now, cost } }
     }
 
     /// The one refusal of a vault that is not unlocked.
@@ -302,6 +330,7 @@ impl Server {
         for boxed in self.lock.boxes.values_mut() {
             boxed.taken_locked = None;
         }
+        self.lock.dropped.clear();
     }
 
     fn status(&self, now: Instant) -> Status {
@@ -316,6 +345,7 @@ impl Server {
             taken_locked: taken.len() as u32,
             // LOCKED, NO ACCOUNT IS NAMED: who is signed in here is not told to whoever can reach the socket.
             taken: if self.lock.open { taken } else { Vec::new() },
+            dropped: if self.lock.open { self.lock.dropped.clone() } else { Vec::new() },
         }
     }
 
@@ -348,9 +378,12 @@ impl Server {
     /// which now names what was taken in while it was locked.
     fn unlock_vault(&mut self, password: &str, now: Instant) -> Result<Answer> {
         let secret = self.password(password, now)?;
-        let mut held = Ok(());
+        // ONE BOX THAT DOES NOT OPEN, OR THAT THE MODULE WILL NOT TAKE, DOES NOT KEEP THE VAULT LOCKED: a locked
+        // vault could never drop it (that needs it unlocked), so every later unlock would stop at it. It is
+        // dropped, the others are held, and the answer names it.
+        let mut dropped = Vec::new();
         for (account, boxed) in &self.lock.boxes {
-            held = lock::open(&secret, account, &boxed.sealed).and_then(|roots| {
+            let held = lock::open(&secret, account, &boxed.sealed).and_then(|roots| {
                 let reply = self.module.ask(&Request { method: method::ROOTS_HOLD.to_string(), name: account.clone(), text: roots.as_str().to_string(), ..Request::default() })?;
                 match reply.error {
                     Some(_) => bail!("the key roots of {account} were not taken by the vault's module"),
@@ -358,13 +391,13 @@ impl Server {
                 }
             });
             if held.is_err() {
-                break;
+                dropped.push(account.clone());
             }
         }
-        if let Err(error) = held {
-            let _ = self.module.ask(&Request { method: method::LOCK.to_string(), ..Request::default() });
-            return Err(error);
+        for account in &dropped {
+            self.lock.boxes.remove(account);
         }
+        self.lock.dropped = dropped;
         self.lock.open = true;
         self.lock.wrong = 0;
         self.lock.next_try = None;
@@ -726,7 +759,7 @@ pub async fn serve(home: Home) -> Result<()> {
         // And the peer's PROGRAM is this clpsi. The weaker bar: it turns away a script that opens the socket
         // itself, and not a program that runs clpsi, or one that took its place. The lock is the bar.
         if !peer_is_this_program(&stream) {
-            let refused = Answer { error: Some("the vault process answers clpsi only".to_string()), ..Answer::default() };
+            let refused = Answer { error: Some("the vault process answers clpsi only".to_string()), version: Some(VERSION), ..Answer::default() };
             let _ = write_frame(&mut stream, &psio::to_pssz(&refused));
             continue;
         }
@@ -744,6 +777,7 @@ pub async fn serve(home: Home) -> Result<()> {
                 }
                 Err(error) => Answer { error: Some(format!("not a request: {error}")), ..Answer::default() },
             };
+            let answer = Answer { version: Some(VERSION), ..answer };
             if write_frame(&mut stream, &psio::to_pssz(&answer)).is_err() || stop {
                 break;
             }
@@ -868,6 +902,11 @@ impl VaultClient {
         write_frame(&mut stream, &psio::to_pssz(&ask)).map_err(gone)?;
         let frame = read_frame(&mut stream).map_err(gone)?;
         let answer = psio::from_pssz::<Answer>(&frame).map_err(|e| anyhow!("the vault's answer: {e}"))?;
+        // A PROCESS OF ANOTHER VERSION IS NOT TALKED TO: whatever it answered is not used. (`stop`, which does not
+        // come this way and looks at no answer, is how it ends.)
+        if answer.version != Some(VERSION) {
+            bail!("{}", other_version(answer.version));
+        }
         match answer.error {
             Some(error) => bail!("{error}"),
             None => Ok(answer),
@@ -1659,6 +1698,137 @@ mod tests {
         server.handle_at(unlock("another password"), at(9)).unwrap();
         assert_eq!(server.handle_at(decap, at(9)).unwrap().bytes, before);
         tidy(&dir);
+    }
+
+    /// A BOX THAT DOES NOT OPEN DOES NOT KEEP THE VAULT LOCKED (the box's bytes are spoiled here, in the
+    /// process's memory, which is the one way a test has to make one).
+    /// FAULTS CAUGHT: the unlock stopping at the first box that fails and locking again (every later unlock
+    /// then stops there too, and a locked vault can drop nothing); the other accounts' boxes not held after
+    /// it; the dropped account not named in the answer, or named while locked; the spoiled box kept and tried
+    /// (and named) again at the next unlock; the dropped account still answered from.
+    #[test]
+    fn a_box_that_does_not_open_is_dropped_and_named_and_the_unlock_goes_on() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-dropped-{}", std::process::id()));
+        let (mut server, decap, handed, _) = with_alice(&dir);
+        let named = |op: &str, name: &str| Ask { op: op.to_string(), name: name.to_string(), ..Ask::default() };
+        let unlock = || Ask { passphrase: PASSWORD.into(), ..named("unlock_vault", "") };
+        let before = server.handle(decap.clone()).unwrap().bytes;
+        // A second account ("aaron": before alice in the boxes' order, so a stop at the first failure never reaches alice).
+        let aaron = handed.replace(&psibase::AccountNumber::from_exact("alice").unwrap().value.to_string(), &psibase::AccountNumber::from_exact("aaron").unwrap().value.to_string());
+        server.handle(Ask { passphrase: "correct horse".into(), text: signing_key(9), roots: aaron, ..named("take_in", "aaron") }).unwrap();
+        assert!(server.handle(named("has_roots", "aaron")).unwrap().flag);
+        server.handle(named("lock_now", "")).unwrap();
+        let spoiled = server.lock.boxes.get_mut("aaron").unwrap();
+        let last = spoiled.sealed.len() - 1;
+        spoiled.sealed[last] ^= 1;
+
+        let unlocked: super::Status = psio::from_pssz(&server.handle(unlock()).unwrap().bytes).unwrap();
+        assert!(!unlocked.locked);
+        assert_eq!(unlocked.dropped, ["aaron"]);
+        // The others are held and answer as before; the dropped one has no roots and says so.
+        assert_eq!(server.handle(decap.clone()).unwrap().bytes, before);
+        assert!(!server.handle(named("has_roots", "aaron")).unwrap().flag);
+        assert_eq!(status_of(&mut server).dropped, ["aaron"]);
+        // Locked: no account is named. The next unlock has nothing to drop, and says nothing of it again.
+        server.handle(named("lock_now", "")).unwrap();
+        assert!(status_of(&mut server).dropped.is_empty());
+        let again: super::Status = psio::from_pssz(&server.handle(unlock()).unwrap().bytes).unwrap();
+        assert!(!again.locked && again.dropped.is_empty());
+        assert_eq!(server.handle(decap).unwrap().bytes, before);
+        tidy(&dir);
+    }
+
+    /// THE SAME SIGNING KEY MAY BRING OTHER ROOTS WHILE THE VAULT IS LOCKED (the agreed rule: whoever has the
+    /// account's signing key is the account, to this vault), AND THE UNLOCK SAYS SO.
+    /// FAULTS CAUGHT: that take-in not named at the unlock (roots swapped while the person was away, and
+    /// nothing said); the box of before kept, so that the roots handed in are not the ones in use after the
+    /// unlock; the swap usable before the unlock; the key's file left under the passphrase of before (clpsi
+    /// could then not open the key it was just handed).
+    #[test]
+    fn a_locked_take_in_with_the_same_signing_key_replaces_the_roots_and_the_unlock_names_it() {
+        use super::Ask;
+        let dir = std::env::temp_dir().join(format!("clpsi-vault-replaced-{}", std::process::id()));
+        let (mut server, decap, handed, _) = with_alice(&dir);
+        let named = |op: &str, name: &str| Ask { op: op.to_string(), name: name.to_string(), ..Ask::default() };
+        let before = server.handle(decap.clone()).unwrap().bytes;
+        let others = {
+            use psibase_app_keys as keys;
+            let (chain, account) = ([0xc4u8; 32], psibase::AccountNumber::from_exact("alice").unwrap().value);
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let whole = |kind| keys::root_private(&[2; 32], &chain, account, kind).map(|root| hex(&[root.key, root.chain_code].concat())).unwrap();
+            format!(r#"{{"chain":"{}","account":"{account}","enc":"{}","sig":"{}","master":"{}"}}"#, hex(&chain), whole(keys::KIND_ENC), whole(keys::KIND_SIG), hex(keys::Master::derive(&[2; 32], &chain, account, 0).unwrap().bytes()))
+        };
+        assert_ne!(others, handed);
+        server.handle(named("lock_now", "")).unwrap();
+        // The same signing key (7), other roots, another passphrase for the file.
+        let answer = server.handle(Ask { passphrase: "another passphrase".into(), text: signing_key(7), roots: others, ..named("take_in", "alice") }).unwrap();
+        assert!(!answer.flag);
+        assert!(!module_holds(&mut server, "alice"));
+        assert_eq!(refusal(server.handle(decap.clone())), crate::lock::LOCKED);
+        assert_eq!(status_of(&mut server).taken_locked, 1);
+        let unlocked: super::Status = psio::from_pssz(&server.handle(Ask { passphrase: PASSWORD.into(), ..named("unlock_vault", "") }).unwrap().bytes).unwrap();
+        assert_eq!(unlocked.taken.iter().map(|taken| taken.account.as_str()).collect::<Vec<_>>(), ["alice"]);
+        // The roots in use are the ones handed in: what was sealed to the roots of before no longer opens as it did.
+        assert_ne!(server.handle(decap).map(|answer| answer.bytes).unwrap_or_default(), before);
+        // And the key's file is under the passphrase it came with.
+        assert!(server.handle(Ask { passphrase: "another passphrase".into(), ..named("opens", "alice") }).unwrap().flag);
+        assert!(!server.handle(Ask { passphrase: "correct horse".into(), ..named("opens", "alice") }).map(|answer| answer.flag).unwrap_or(false));
+        tidy(&dir);
+    }
+
+    /// clpsi DOES NOT TALK TO A VAULT PROCESS OF ANOTHER VERSION (one started by the clpsi of before, still
+    /// running with the rules of before: it would answer an export without the vault's password). A process
+    /// is played here on the home's socket, answering as one of before does (no `version`), then as this one.
+    /// FAULTS CAUGHT: the answer of another version's process used (status, export, anything); the refusal
+    /// not saying what to do; `stop` refused to it too (it could then only be killed); this version's own
+    /// process refused.
+    #[test]
+    fn clpsi_refuses_in_words_a_vault_process_of_another_version_and_can_still_stop_it() {
+        use psio::{PsszPack, PsszUnpack};
+        /// The answer as the process of before packed it.
+        #[derive(Default, PsszPack, PsszUnpack)]
+        struct Before {
+            error: Option<String>,
+            text: String,
+            bytes: Vec<u8>,
+            names: Vec<String>,
+            flag: bool,
+        }
+        // (A short path: a socket's name is at most about a hundred bytes.)
+        let dir = std::path::PathBuf::from(format!("/tmp/clpsi-vv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = crate::config::Home(dir.clone());
+        let listener = std::os::unix::net::UnixListener::bind(super::socket_path(&home)).unwrap();
+        let played = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            // Three of before's, one of a later version's, then two of this version's.
+            for turn in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let ask: super::Ask = psio::from_pssz(&super::read_frame(&mut stream).unwrap()).unwrap();
+                asked.push(ask.op.clone());
+                let status = psio::to_pssz(&super::Status { password_set: true, ..super::Status::default() });
+                let packed = match turn {
+                    0..=2 => psio::to_pssz(&Before { text: "A KEY".into(), bytes: status, ..Before::default() }),
+                    _ => psio::to_pssz(&super::Answer { text: "A KEY".into(), bytes: status, version: Some(super::VERSION + u32::from(turn == 3)), ..super::Answer::default() }),
+                };
+                super::write_frame(&mut stream, &packed).unwrap();
+            }
+            asked
+        });
+        let vault = super::VaultClient::new(&home);
+        for refused in [vault.status().map(|_| ()), vault.export("alice", "x", "", "y").map(|_| ())] {
+            let said = format!("{:#}", refused.unwrap_err());
+            assert!(said.contains("another version of clpsi") && said.contains("it speaks an older one") && said.contains("clpsi vault stop"), "{said}");
+        }
+        assert!(vault.stop());
+        assert!(format!("{:#}", vault.status().unwrap_err()).contains(&format!("it speaks {}", super::VERSION + 1)));
+        // This version's own process is talked to.
+        assert!(vault.status().unwrap().password_set);
+        assert_eq!(vault.export("alice", "x", "", "y").unwrap(), "A KEY");
+        assert_eq!(played.join().unwrap(), ["status", "export", "stop", "status", "status", "export"]);
+        let _ = std::fs::remove_file(super::socket_path(&home));
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// AN EXPORT IS ASKED THE VAULT'S PASSWORD EVERY TIME, unlocked or not (the owner: the password "protects

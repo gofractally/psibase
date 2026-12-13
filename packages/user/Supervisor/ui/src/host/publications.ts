@@ -235,8 +235,15 @@ export class Publications<Page = unknown> {
     private readonly flying = new Set<string>();
     /** Until when the directory is not read again (it could not be). */
     private unreadUntil = 0;
-    /** Until when the vault is not asked for the older roots again: it said the keys and NO roots (it makes none for this account). In memory. */
+    /**
+     * THE VAULT SAID THE KEYS AND NO ROOTS (it makes none for this account, or `ks/roots` alone failed just now: the
+     * two are not told apart). As for a refusal of the chain's: ONCE, the one transaction that follows goes without
+     * asking for them and the one after asks again; TWICE RUNNING, the vault is not asked for them for a day. An
+     * answer with roots ends the count. In memory.
+     */
     private noRootsUntil = 0;
+    private noRootsRunning = 0;
+    private noRootsSkip = false;
 
     /**
      * THE ROWS WHOSE LAST CARRYING TRANSACTION THE CHAIN REFUSED (by the mark's key: an app's, or the account's row
@@ -440,7 +447,11 @@ export class Publications<Page = unknown> {
             // THE OLDER ROOTS: wanted while this device does not know them published (`same`), or another passkey's
             // (`other`), or refused twice running with this app's transactions; and while the vault has not said
             // that it makes none.
-            const wantRoots = rootsKnown === undefined && rootsFailed === undefined && !rootsSkipped && !this.flying.has(ROOTS_FLYING) && !(this.deps.now() < this.noRootsUntil);
+            const rootsWanted = rootsKnown === undefined && rootsFailed === undefined && !rootsSkipped && !this.flying.has(ROOTS_FLYING) && !(this.deps.now() < this.noRootsUntil);
+            // (The one transaction after a vault's answer without roots: they are not asked for, and that is used up.)
+            const rootsWaited = rootsWanted && this.noRootsSkip;
+            if (rootsWaited) this.noRootsSkip = false;
+            const wantRoots = rootsWanted && !rootsWaited;
             const accountMark = accountKnown !== undefined || accountFailed !== undefined || accountSkipped || this.flying.has(ACCOUNT_MARK);
             const wantKey = kind !== undefined && !appMark && !appSkipped && !this.flying.has(app);
             const wantRows = !(accountMark && !wantKey);
@@ -453,9 +464,15 @@ export class Publications<Page = unknown> {
             if (!own) return NOTHING;
             const found = rows ? await this.settle(app, wantKey ? kind : undefined, rows, own) : { account: false, key: "unasked" as const };
             const actions: Action[] = [];
-            // (The vault said the keys and no roots: it is not asked again for a day. The roots are of THIS user: the
-            // vault is asked as the frame's own account, the row is read for it, and the transaction is its.)
-            if (wantRoots && !own.roots) this.noRootsUntil = this.deps.now() + MARK_FOR_MS;
+            // (The vault said the keys and no roots: once, the next transaction goes without asking; twice running,
+            // it is not asked for a day. The roots are of THIS user: the vault is asked as the frame's own account,
+            // the row is read for it, and the transaction is its.)
+            if (wantRoots && own.roots) this.noRootsRunning = 0;
+            if (wantRoots && !own.roots) {
+                this.noRootsRunning += 1;
+                if (this.noRootsRunning < 2) this.noRootsSkip = true;
+                else [this.noRootsUntil, this.noRootsRunning] = [this.deps.now() + MARK_FOR_MS, 0];
+            }
             if (wantRoots && own.roots && (await this.rootsAbsent(own.roots))) actions.push({ service: KEY_ROOTS_APP, method: SET_ROOTS, data: packSetRoots(bytes(own.roots.enc), bytes(own.roots.sig)) });
             // (A row this device believes it knows is not written for: `same`, `other`, `failed`.)
             const account = found.account && !accountMark;

@@ -24,13 +24,14 @@ const rootsOf = (passkey: string) => ({ enc: "02" + hexOf(new TextEncoder().enco
 type Row = { kind: number; key: string };
 /** What this world's resource service answers: it does not bill; figures; a refusal of everything; or the two answers as given (an object is sent as JSON, a string as it is; `"refused"`: that query is refused). */
 type Fuel = { off: true } | { balance: string; least: string } | { refused: true } | { billing: unknown; resources?: unknown };
+/** (`world.roots` says the same from then on: a test turns it off and on.) */
 /** `roots`: this vault says the account's two older key roots (as every vault with a passkey's secret does); without it, it says the keys and no roots. */
 const made = (options: { vault?: "none" | string; passkey?: string; roots?: boolean } = {}) => {
     const passkey = options.passkey ?? "this";
     /** The directory's rows for alice: the chain. */
     /** `roots`: the account's older pair as the directory has it (null: none); `rootsSaid`: what the directory answers about them instead, where a test says. */
     const chain = { firstContact: "", keys: new Map<string, Row>(), answers: true, block: 100, roots: null as { enc: string; sig: string } | null, rootsSaid: undefined as unknown };
-    const world = { now: 1_000_000, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
+    const world = { now: 1_000_000, roots: options.roots ?? false, vault: options.vault as string | undefined, submitFails: undefined as string | undefined, applies: true, fuel: { off: true } as Fuel };
     const submitted: SubmitRequest[] = [];
     const answers: { id: number; method: string; json: string }[] = [];
     const queries: { query: string; atLeast: number }[] = [];
@@ -58,7 +59,7 @@ const made = (options: { vault?: "none" | string; passkey?: string; roots?: bool
                       if (request.op === "ks/account-keys") return { ok: true, value: { firstContact: firstOf(passkey) } };
                       if (request.op === "ks/app-pub") return { ok: true, value: { key: plainOf(passkey, request.app) } };
                       if (request.op === "ks/app-xpub") return { ok: true, value: { key: extendedOf(passkey, request.app) } };
-                      if (request.op === "ks/roots" && options.roots) return { ok: true, value: rootsOf(passkey) };
+                      if (request.op === "ks/roots" && world.roots) return { ok: true, value: rootsOf(passkey) };
                       return { ok: false, code: "invalid-input" };
                   },
               }),
@@ -180,6 +181,8 @@ describe("the account's row rides the account's next transaction of any kind", (
         expect(second.methods).toEqual(["shop.act"]);
         expect(h.queries.length).toBe(2);
         expect(h.logged.filter((l) => l.includes("holds this device's key for the account")).length).toBe(1);
+        // (This vault says no older roots: it is asked for them once more, by the transaction after the next, and then not for a day.)
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         const [queries, asked] = [h.queries.length, h.vaultAsked.length];
         expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
         const other = await h.submit("chat");
@@ -661,15 +664,49 @@ describe("THE ACCOUNT'S TWO OLDER KEY ROOTS ride the account's next transaction 
         expect(appOfMarkKey(ROOTS_MARK_KEY)).toBeUndefined();
         expect(ROOTS_MARK_KEY).not.toBe(markKey(""));
     });
-    it("THE VAULT SAYS THE KEYS AND NO ROOTS: the directory is not asked about roots, nothing is added for them, and the vault is not asked again while nothing else is pending", async () => {
+    it("THE VAULT SAYS THE KEYS AND NO ROOTS, TWICE RUNNING: the directory is never asked about roots, nothing is added for them, the one transaction between goes without asking, and after the second the vault is not asked again for a day", async () => {
         const h = made();
-        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.publishAccount"]);
-        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        h.chain.firstContact = firstOf("this");
+        const asks = async (app: string) => {
+            const before = h.vaultAsked.length;
+            expect((await h.submit(app)).methods).toEqual([`${app}.act`]);
+            return h.vaultAsked.length > before;
+        };
+        // Asked; the one that follows: not asked; the one after: asked again, and it says none again.
+        expect([await asks("shop"), await asks("shop"), await asks("shop")]).toEqual([true, false, true]);
+        // TWICE RUNNING: no more for a day, from any app's page, though the vault would say them now.
+        h.world.roots = true;
         const asked = h.vaultAsked.length;
-        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
-        expect((await h.submit("chat")).methods).toEqual(["chat.act"]);
+        for (const app of ["shop", "chat", "shop"]) expect((await h.submit(app)).methods).toEqual([`${app}.act`]);
         expect(h.vaultAsked.length).toBe(asked);
         expect(rootQueries(h)).toEqual([]);
+        h.world.now += MARK_FOR_MS + 1;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set"]);
+    });
+    it("`ks/roots` FAILS ONCE (the vault says the keys and, just then, no roots): the roots are not put off for a day; the transaction after the next asks again and carries `set`", async () => {
+        const h = made({ roots: true });
+        h.chain.firstContact = firstOf("this");
+        h.world.roots = false;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        h.world.roots = true;
+        // The one that follows goes without asking (as after a refusal); the one after carries it.
+        const asked = h.vaultAsked.length;
+        expect((await h.submit("shop")).methods).toEqual(["shop.act"]);
+        expect(h.vaultAsked.length).toBe(asked);
+        expect((await h.submit("shop")).methods).toEqual(["shop.act", "key-roots.set"]);
+        expect(h.chain.roots).toEqual(rootsOf("this"));
+        // And a failure, an answer, a failure are not two running.
+        const g = made({ roots: true });
+        g.chain.firstContact = firstOf("this");
+        g.chain.rootsSaid = "refused";
+        for (const says of [false, true, true, false, false, true, true]) {
+            g.world.roots = says;
+            g.world.now += UNREAD_FOR_MS + 1;
+            expect((await g.submit("shop")).methods).toEqual(["shop.act"]);
+        }
+        g.chain.rootsSaid = undefined;
+        g.world.now += UNREAD_FOR_MS + 1;
+        expect((await g.submit("shop")).methods).toEqual(["shop.act", "key-roots.set"]);
     });
     it("THE ANSWER IS FOR ANOTHER ACCOUNT, is refused, or is no answer: nothing is added (never `set` on the word of a row that is not this account's), and the directory is left alone for a while", async () => {
         for (const said of [{ data: { roots: { account: "bob", state: "no-roots", roots: null } } }, { data: { roots: { account: "alice", state: "unknown", roots: null } } }, { data: { roots: null } }, { errors: [{ message: "no" }] }, "refused"]) {

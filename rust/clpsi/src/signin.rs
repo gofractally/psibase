@@ -681,6 +681,9 @@ impl SignIn {
                                     let names: Vec<&str> = status.taken.iter().map(|taken| taken.account.as_str()).collect();
                                     self.message = format!("While the vault was locked, keys were taken in for: {}. If that was not you, sign that account out and replace its key.", names.join(", "));
                                 }
+                                if !status.dropped.is_empty() && self.message.is_empty() {
+                                    self.message = format!("The key roots held for {} could not be opened and were dropped: sign in to it again through the browser.", status.dropped.join(", "));
+                                }
                             }
                             Err(error) => again(format!("{error:#}. Try again, or Esc."), self),
                         },
