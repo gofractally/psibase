@@ -574,8 +574,9 @@ const ice = await dock.peer.iceServers();   // { stun, turn[{…, from: "host" |
   press that takes the grant away (reach stays, and the bar says so). A GRANT HOLDS ONLY WHILE THE APP IS IN THE
   PERSON'S DOCK, and that is checked wherever a grant is used: taken out, your app rings no more, reaches nobody
   while closed, and a frame of it opened by its address may not ask for the camera or microphone, whatever the
-  settings file still says (what lingers there goes with the next thing they change). Put back, it starts with no
-  grants: taking it out was the person's "no". With no dock tab open at all nothing rings: that needs the browser's notifications, which are
+  settings file still says. Taking it out also WITHDRAWS them: the dock writes the person's settings without your
+  app's entries at that moment (only if your app had any) and tells the person what was withdrawn. Put back, it
+  starts with no grants: taking it out was the person's "no". With no dock tab open at all nothing rings: that needs the browser's notifications, which are
   not built. Where the dock's page never had a press from the person the browser gives it no sound: the bar and the
   tab's title are all there is.
 - **The camera and microphone** are the same: no app's frame may ask for them until the account turns the app on

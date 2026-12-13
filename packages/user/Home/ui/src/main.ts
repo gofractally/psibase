@@ -58,7 +58,7 @@ import names from "../../../../../rust/psibase_client_plugin/apps.txt?raw";
 
 import { gatherWith } from "./relay-test";
 import { type HostIce, type TestVerdict, NO_HOST_ICE, RELAYS_DEFAULT, WHAT_IT_MEANS, addRelay, iceOf, kindOf, testVerdict } from "./relays";
-import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, grantsOf, removedNow, REMOVED_KEY, keptRemoved, keepRemoved, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate, mayRing, withRing, withReach } from "./desk";
+import { type Desk, type HomeSettings, type Named, deviceCopy, HOME_SETTINGS, MEDIA_DEFAULT, mayUseMedia, frameAllow, cleanSettings, grantsOf, withdrawnOf, withdrawnSaid, removedNow, REMOVED_KEY, keptRemoved, keepRemoved, settingsKeyOf, closed, isWelcomeRoute, welcomeAsked, welcomeSteps, ICONS_KEY, MAX_ROUTE, STORE_KEY, address, appsOf, deskOf, favouritesOf, fuelPercent, isFavourite, isIcon, readIcons, toggleFavourite, whyNotShown, KEYS_APP, KEYS_NAME, appAt, appMayLeave, keysMayGo, keysPage, parted, partedNote, isApp, isRoute, opened, originOf, parse, read, said, widthClass, mayReachClosed, REACH_DEFAULT, isShown, makeFront, frameGate, mayRing, withRing, withReach } from "./desk";
 import "./dock.css";
 import type { OpenedWindow } from "./opener";
 import { invitedBy } from "./invited";
@@ -1639,6 +1639,8 @@ const ringRows = (): Node[] => {
  * After "Stop ... ringing" it says what was done and where to undo it.
  */
 let ringOff: string | undefined;
+/** An app the person just took out of the dock, and what that withdrew (`withdrawFor`): said in the same bar, once. */
+let withdrawn: { app: string; what: string[] } | undefined;
 let ringSound: (() => void) | undefined;
 let titleWas: string | undefined;
 const ringHold = pressHold(ASK_HOLD_MS);
@@ -1683,7 +1685,7 @@ function drawRing(): void {
         document.title = titleWas;
         titleWas = undefined;
     }
-    bar.hidden = !now && !ringOff;
+    bar.hidden = !now && !ringOff && !withdrawn;
     bar.dataset.sound = now ? String(maySound() !== false) : "";
     if (now) {
         const name = appOf(now.app)?.name;
@@ -1701,8 +1703,32 @@ function drawRing(): void {
             el("button", { class: "press", type: "button", "data-do": "ring-settings" }, "Settings"),
             el("button", { class: "press quiet", type: "button", "data-do": "ring-ok" }, "OK"),
         );
+    } else if (withdrawn) {
+        bar.dataset.app = withdrawn.app;
+        bar.replaceChildren(el("span", { class: "grow", id: "ring-said" }, "Removing ", acct(withdrawn.app), withdrawnSaid(withdrawn.what)), el("button", { class: "press quiet", type: "button", "data-do": "ring-ok" }, "OK"));
     } else bar.replaceChildren();
 }
+/**
+ * THE PERSON JUST TOOK APPS OUT OF THE DOCK, in this page (the App Store's `changed`, and the dock's list before
+ * and after it): that press also withdraws what those apps were allowed. The settings are written NOW, without
+ * their entries, so that every device of the account reads a file without them, and the dock says what was
+ * withdrawn. It is a second transaction after the store's own (the dock's list is the store's row on the chain;
+ * the settings are a file of the account's), from the account's fuel like any change in Settings, and it is made
+ * ONLY WHERE AN APP THAT WAS TAKEN OUT HAS SOMETHING: taking out an app that was allowed nothing writes nothing.
+ * Where the write does not go through, this device still gives the app nothing (`removed`, `grants()`), and its
+ * next Settings write carries the change.
+ */
+const withdrawFor = (gone: readonly string[]) => {
+    if (!who || !settings || !dockRead) return;
+    const got = settings.get();
+    const said = gone.map((app) => ({ app, what: withdrawnOf(got, app) })).filter((one) => one.what.length);
+    if (!said.length) return;
+    const { drop } = grantsNow();
+    if (Object.keys(drop).length) settings.set(drop);
+    withdrawn = said[0];
+    drawPanels();
+    drawRing();
+};
 /** A listing's name as plain words: no control or direction characters, no quotes, not long. */
 const plainName = (name: string) => name.replace(/[\p{Cc}\p{Cf}"“”]/gu, "").slice(0, 40);
 
@@ -1879,6 +1905,7 @@ document.addEventListener("click", (event) => {
             return drawRing();
         }
         case "ring-ok":
+            withdrawn = undefined;
             ringOff = undefined;
             return drawRing();
         case "ring-settings":
@@ -2436,7 +2463,15 @@ const start = (account_: string | null) => {
         carry.on(FUEL_APP, "billed", readSoon);
         carry.on(WALLET_APP, "balance_changed", readSoon);
         // (The account added or removed an app, here or in the store's own page: its dock is asked for again.)
-        carry.on(STORE_APP, "changed", () => void readDock().then(() => drawStore()));
+        // An app that is gone from the list by this change was taken out BY THE PERSON, HERE, NOW: what it was
+        // allowed goes with it (`withdrawFor`).
+        carry.on(STORE_APP, "changed", () => {
+            const had = dockRead ? apps.map((a) => a.app) : undefined;
+            void readDock().then((read) => {
+                if (read && had) withdrawFor(had.filter((app) => !inDock(app)));
+                drawStore();
+            });
+        });
         // (The account's contacts changed: who may reach it, and who is told it is here, is asked again.)
         carry.on(CONTACTS_APP, "contacts_changed", () => peer.contactsChanged());
     }

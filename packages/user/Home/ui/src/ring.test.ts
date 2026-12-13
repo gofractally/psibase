@@ -1,7 +1,7 @@
 // The dock's ring (ring.ts): who may ring, what is taken of a ring, one at a time, the time, the rate.
 import { describe, expect, it } from "vitest";
 
-import { frameAllow, grantsOf, keepRemoved, keptRemoved, mayReachClosed, mayRing, mayUseMedia, removedNow, withReach, withRing, cleanSettings } from "./desk";
+import { frameAllow, withdrawnOf, withdrawnSaid, grantsOf, keepRemoved, keptRemoved, mayReachClosed, mayRing, mayUseMedia, removedNow, withReach, withRing, cleanSettings } from "./desk";
 import { RING_MAX, RING_MAX_FROM, RING_MS, RING_OFF_SAID, RING_WINDOW_MS, pressHold, ringRouter, ringSaid, ringTitle } from "./ring";
 
 const dock = (more: { allowed?: string[] } = {}) => {
@@ -105,6 +105,16 @@ describe("a grant holds only for an app in the dock now, where it is USED (desk.
         expect(removed).toEqual([]);
         expect(mayRing(read(written, (app) => back() && !removed.includes(app)), "gone")).toBe(true);
         expect(mayUseMedia(read(written, () => true), "gone")).toBe(false);
+    });
+    it("taking an app out of the dock withdraws what it has, named as it is; an app that has nothing is said nothing of, and nothing is written for it", () => {
+        expect(withdrawnOf(file, "gone")).toEqual(["ringing you", "reaching you while it is closed", "the camera and microphone"]);
+        expect(withdrawnOf({ ring: { gone: false }, reach: { gone: true } }, "gone")).toEqual(["reaching you while it is closed"]);
+        expect(withdrawnOf({ ring: { gone: false }, reach: { gone: false }, media: {} }, "gone")).toEqual([]);
+        expect(withdrawnOf(undefined, "gone")).toEqual([]);
+        expect(withdrawnSaid(["ringing you", "the camera and microphone"])).toBe(" also withdrew what you allowed it: ringing you, the camera and microphone.");
+        // What is written then: the settings without its entries, the others' as they were.
+        const has = (app: string) => app === "chat";
+        expect({ ...file, ...grantsOf(file, has) }).toEqual({ ring: { chat: true }, reach: { chat: true }, media: { chat: true } });
     });
     it("nothing is remembered before the store has said the dock, and an app with no entry is never remembered", () => {
         expect(removedNow([], file)).toEqual([]);

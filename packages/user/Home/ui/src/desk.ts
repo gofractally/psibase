@@ -426,16 +426,21 @@ export const withReach = (settings: Pick<HomeSettings, "reach" | "ring"> | undef
  * (ring, reach, the camera and microphone; spending limits when they come): every use reads the settings THROUGH
  * `grantsOf(settings, has)`, which leaves out the apps `has` does not name. So an entry that lingers in the file
  * for an app the person took out of the dock is only garbage: it does nothing, for a frame opened by address
- * either, and it is dropped from the file with the next thing the person changes in Settings. The dock does not
- * write the file by itself: that would be a transaction nobody asked for.
+ * either, and it is dropped from the file with the next write of the settings.
+ *
+ * TAKING AN APP OUT OF THE DOCK IS THE PERSON'S PRESS, AND IT ALSO WITHDRAWS WHAT THE APP WAS ALLOWED: where the
+ * person does it in this page, and the app has something (`withdrawnOf`), the dock writes the settings without
+ * its entries then and says so (`main.ts withdrawFor`). That is a second transaction after the store's own, made
+ * only then. The dock writes the file at no other time by itself: where the removal was made elsewhere, or the
+ * write did not go through, the entries linger and what follows holds.
  *
  * PUT BACK INTO THE DOCK, AN APP STARTS WITH NO GRANTS: taking it out was the person's "no". The device remembers
  * which apps it saw taken out while they still had entries (`removedNow`; kept on the device, by account) and
  * `has` leaves those out too, until the next write of the settings has dropped their entries.
- * THE LIMIT: that memory is this device's. Another device of the account goes by its own dock list: while the app
- * is out of the dock it gives it nothing; but if the app was taken out AND put back before that device next asked
- * the store, and before any device wrote the settings, that device never saw it gone and the lingering entries
- * hold there again.
+ * THE LIMIT, left only where the write at the removal did not happen (it failed, or the app was taken out by
+ * something other than this dock's page): that memory is this device's. Another device goes by its own dock
+ * list: while the app is out of the dock it gives it nothing; but if the app was taken out AND put back before
+ * that device next asked the store, and before any device wrote the settings, the lingering entries hold there.
  */
 export const grantsOf = (settings: Pick<HomeSettings, "reach" | "ring" | "media"> | undefined, has: (app: string) => boolean): Pick<HomeSettings, "reach" | "ring" | "media"> => {
     const kept = (all: Record<string, boolean> | undefined) => (all ? Object.fromEntries(Object.entries(all).filter(([app]) => has(app))) : undefined);
@@ -455,6 +460,17 @@ export const removedNow = (removed: readonly string[], settings: Pick<HomeSettin
     const entered = new Set([...Object.keys(settings?.reach ?? {}), ...Object.keys(settings?.ring ?? {}), ...Object.keys(settings?.media ?? {})]);
     return [...entered].filter((app) => removed.includes(app) || (inDock !== undefined && !inDock(app))).sort();
 };
+/**
+ * TAKING AN APP OUT OF THE DOCK ALSO WITHDRAWS WHAT IT WAS ALLOWED (the person's press is read so, 2026-12-13):
+ * what `app` actually has now, in the words the dock says it with. Empty: it has nothing, and nothing is written.
+ */
+export const withdrawnOf = (settings: Pick<HomeSettings, "reach" | "ring" | "media"> | undefined, app: string): string[] => [
+    ...(settings?.ring?.[app] === true ? ["ringing you"] : []),
+    ...(settings?.reach?.[app] === true ? ["reaching you while it is closed"] : []),
+    ...(settings?.media?.[app] === true ? ["the camera and microphone"] : []),
+];
+/** What the dock says of it, after the app's account. */
+export const withdrawnSaid = (what: readonly string[]): string => ` also withdrew what you allowed it: ${what.join(", ")}.`;
 /** The key of the device's memory of that, and what is kept under it: account → apps. */
 export const REMOVED_KEY = "home.removed";
 export const keptRemoved = (text: string | null, account: string): string[] => {

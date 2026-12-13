@@ -479,10 +479,11 @@ sheet in a frame nobody sees would have rung for nobody anyway. AS BUILT:
     still rings.
   - A GRANT HOLDS ONLY FOR AN APP IN THE ACCOUNT'S DOCK NOW, checked where it is used (Home `grants()`): taken
     out, Chat rings no more, reaches nobody while closed, and a frame of it opened by address may not ask for the
-    camera or microphone. What lingers in the settings file goes with the person's next change there (the dock
-    writes no file by itself: that would be a transaction nobody asked for). PUT BACK, CHAT STARTS WITH NO
-    GRANTS on a device that saw it taken out. THE LIMIT: a device that never saw it gone (it was taken out and put
-    back before that device next asked the store, and before any Settings change) goes by the lingering entries.
+    camera or microphone. TAKING IT OUT ALSO WITHDRAWS WHAT IT WAS ALLOWED: the dock writes the settings without
+    Chat's entries then (a second transaction after the store's, only where Chat had something; 0.0579 PSI of
+    fuel on the scratch chain) and says "Removing @chat also withdrew what you allowed it: ...". PUT BACK, CHAT
+    STARTS WITH NO GRANTS, on a fresh device too (walked). THE LIMIT that is left: where that write did not go
+    through, only a device that saw Chat taken out remembers it until the next Settings write.
   - An older copy of the settings file put back is refused by the shared reader (common-lib `settings.ts`,
     `older`), so a grant taken away does not come back with an old file; a device with no memory takes what is
     there.

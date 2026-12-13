@@ -4,12 +4,13 @@
 //   1. the person gives Chat the camera and microphone and lets it ring (the dock's Settings);
 //   2. IN THE DOCK, WITH THE GRANT: on four devices that have never read the account's settings, Chat's FIRST frame
 //      may ask for the microphone, 4 of 4 (no frame is made before the dock's list and the settings are known);
-//   3. THE PERSON TAKES CHAT OUT OF THE DOCK (the App Store): opened by its address, Chat's frame may NOT ask for the
-//      microphone, may not ring and is not reached while closed, on the device that saw it go and on one that
-//      still had the old list; NOTHING WAS WRITTEN for that (the entries linger in the settings file);
-//   4. PUT BACK, Chat starts with NO grants on the device that saw it taken out: the rows are off, the frame may not
-//      ask; and the truth about another device, which never saw it gone, is printed, not asserted;
-//   5. the person's next change in Settings drops the lingering entries, and a grant given again holds.
+//   3. THE PERSON TAKES CHAT OUT OF THE DOCK (the App Store): the dock says what that withdrew, and writes the
+//      settings without Chat's entries (a second transaction, only because Chat had something); opened by its
+//      address, Chat's frame may NOT ask for the microphone, may not ring and is not reached while closed, on the
+//      device that saw it go and on one that still had the old list;
+//   4. PUT BACK, Chat starts with NO grants: on the device that took it out, on a FRESH device that never saw it
+//      gone, and on the one with the old list;
+//   5. a grant given again holds, and the settings hold only that.
 //
 //   CHAT_LIB=<…/notes/e2e/chat-lib.mjs> node packages/user/Home/ui/e2e/grants.mjs [out-dir]
 const libPath = process.env.CHAT_LIB;
@@ -116,15 +117,25 @@ try {
     // ---- 3. Taken out of the dock.
     const before = pushes(a);
     await inStore(a, "remove");
-    const afterRemove = pushes(a);
+    // THE DOCK SAYS, in its own bar, what the removal withdrew: only what the app had.
+    const bar = a.page.locator("#ring");
+    await until("the dock's words", () => bar.isVisible(), 10000, 100);
+    const words = (await bar.innerText()).replace(/\s+/g, " ").trim();
+    must(words.startsWith(`Removing @${APP} also withdrew what you allowed it: ringing you, reaching you while it is closed, the camera and microphone.`), "THE WORDS SHOWN at the removal", words);
+    if (out) await a.page.screenshot({ path: `${out}/removal-words.png` });
+    await until("the settings in her files", async () => (await home(a)).settings?.synced === true, 30000, 300);
+    await sleep(1500);
+    const written = pushes(a);
+    await bar.locator('[data-do="ring-ok"]').click();
+    must(!(await bar.isVisible()), "OK: the bar goes");
     const gone = await settledMic(a);
     const said = await home(a);
     must(!said.store.apps.includes(APP), `${APP} is no longer in ${name}'s dock`, said.store.apps.join(" "));
     must(gone.mic === false, `TAKEN OUT OF THE DOCK: opened by its address, ${APP}'s frame may NOT ask for the microphone`, `microphone allowed: ${gone.mic}`);
     must((await gone.frame.evaluate(async () => (await import("/common/common-lib.js")).dock.ring.allowed())) === false, "it may not ring");
     must(!(said.reach ?? []).includes(APP), "and is not reached while closed", JSON.stringify(said.reach));
-    must(said.settings.values.media?.[APP] === true && said.settings.values.ring?.[APP] === true, "its entries are still in the settings (only garbage): nothing was written for the removal", JSON.stringify({ media: said.settings.values.media, ring: said.settings.values.ring }));
-    must(pushes(a) === afterRemove, "no transaction was made by the dock for it", `${afterRemove - before} transaction(s) for the App Store's own removal, ${pushes(a) - afterRemove} after`);
+    must(!(APP in (said.settings.values.media ?? {})) && !(APP in (said.settings.values.ring ?? {})) && !(APP in (said.settings.values.reach ?? {})) && said.settings.synced === true, "THE SETTINGS FILE NO LONGER HOLDS ITS ENTRIES: the removal withdrew them, written to her files", JSON.stringify({ media: said.settings.values.media, ring: said.settings.values.ring, reach: said.settings.values.reach, synced: said.settings.synced }));
+    must(written - before === 2, "two transactions in all: the App Store's removal, and the settings without the app's entries", `${written - before} pushed`);
     // (The device that still has the old list on it: its frame is made anew once the store has answered.)
     const late = await settledMic(stale);
     must(late.mic === false, "a device that still had the old list: once the store has answered, the frame it has may not ask either", `microphone allowed: ${late.mic}`);
@@ -141,24 +152,30 @@ try {
     must(Object.values(rows).every((v) => v === null || v === "false"), "its rows in Settings are off (or not there)", JSON.stringify(rows));
     if (out) await a.page.screenshot({ path: `${out}/put-back-settings.png` });
     await a.page.keyboard.press("Escape");
-    // THE LIMIT, as it is: a device that saw the app taken out (the one above did, when it asked the store) gives it
-    // nothing; one that did not goes by the entries. Printed, not asserted.
-    const elsewhere = await settledMic(stale);
+    // A FRESH DEVICE, which never saw the app gone and has no memory of anything: it reads a file without the
+    // entries, so the app that was put back has nothing there either.
     const fresh = await newDevice(browser, { label: "fresh" });
     await signIn(fresh, name);
     const never = await settledMic(fresh);
-    console.log(`note the other devices, before any Settings change: the one that saw ${APP} taken out: microphone ${elsewhere.mic}; a device that never saw it gone: microphone ${never.mic} (the lingering entries hold there: the limit that is said)`);
+    must(never.mic === false, `A FRESH DEVICE, ${APP} put back: its frame may NOT ask for the microphone`, `microphone allowed: ${never.mic}`);
+    must((await never.frame.evaluate(async () => (await import("/common/common-lib.js")).dock.ring.allowed())) === false && !((await home(fresh)).reach ?? []).includes(APP), "and there it may not ring and is not reached while closed");
     await fresh.context.close();
+    const elsewhere = await settledMic(stale);
+    must(elsewhere.mic === false, "nor on the device that had the old list", `microphone allowed: ${elsewhere.mic}`);
 
     // ---- 5. The person's next change drops the entries; a grant given again holds.
     await openSettings(a);
     await until("Chat's row", () => row(a, "media").isVisible(), 20000);
+    const fuel0 = await a.page.evaluate(() => window.__home.fuelNow()).catch(() => null);
     await row(a, "media").click();
     must(JSON.stringify(await rowsSay(a)) === '{"reach":"false","ring":"false","media":"true"}', "she gives the camera and microphone again: that one is on, the others stay off", JSON.stringify(await rowsSay(a)));
     const values = (await home(a)).settings.values;
     must(values.media?.[APP] === true && !values.ring?.[APP] && !values.reach?.[APP], "the settings now hold only what she just gave", JSON.stringify({ media: values.media, ring: values.ring, reach: values.reach }));
     await a.page.keyboard.press("Escape");
     await until("the settings in her files", async () => (await home(a)).settings?.synced === true, 30000, 300);
+    await sleep(2000);
+    const fuel1 = await a.page.evaluate(() => window.__home.fuelNow()).catch(() => null);
+    console.log(`note what one write of the settings costs (the same write the removal makes): fuel before ${JSON.stringify(fuel0)}, after ${JSON.stringify(fuel1)}`);
     const again = await settledMic(a);
     must(again.mic === true && (await again.frame.evaluate(async () => (await import("/common/common-lib.js")).dock.ring.allowed())) === false, `${APP}'s next frame may ask for the microphone, and it still may not ring`, `microphone allowed: ${again.mic}`);
     console.log("PASS");
