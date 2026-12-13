@@ -41,8 +41,9 @@ public key an app may ask for; the account-wide first-contact extended key; rows
 
 THE AUTHORS' FILLING, not his words:
 - LABELS. His formula is `hash(master + appname + ?)`; a label (so that an app can have more than one key) is our
-  filling of "?", and "each label a step of its own" follows from it. The numbers 32 (labels a session, bytes a
-  label) and 8 (published labels an account an app) are ours.
+  filling of "?", and "each label a step of its own" follows from it. The number 32 (labels a session, bytes a
+  label) is ours. HIS (2026-12-13, to the peer): "key rows should be limited to one per app... why do they need
+  more?" So a label is an input of DERIVATION inside the vault and never part of a row.
 - AN APP'S OWN EXTENDED KEY put to a use ("a wallet's receiving addresses"): his sentence covers asking for one;
   no use of one is his.
 - `app_secret` (a lasting symmetric secret handed to a plugin): nothing of his covers it. **WAITS** (4).
@@ -56,7 +57,7 @@ THE AUTHORS' FILLING, not his words:
 | `app_pub(label)` | the 33-byte public key of this app's plain key under `label` | built in the vault |
 | `app_xpub(label)` | the 65-byte extended public key of this app's extended key under `label` | built in the vault |
 | `app_decap(key, expected, items[{eph, context}])` | each box's 32-byte secret. `key`: this app's plain key under a label, a child of this app's extended key under a label, or this app's first-contact child | built in the vault |
-| `app_publish(kind, label)` | QUEUES that key's row: it rides the person's next transaction from this app's own page (section 6A). Answers `published`, `pending`, `other-passkey`, `full` or `no-vault`, at once | ruled (1); to build in milestone 3 |
+| `app_publish(kind)` | QUEUES the app's ONE row, its key of that kind under the label `enc`: it rides the person's next transaction from this app's own page (section 6A). Answers `published`, `pending`, `other-passkey`, `full` or `no-vault`, at once | ruled (1); to build in milestone 3 |
 | `app_secret(context)` | 32 bytes of the app's own | **WAITS** (4): no operation answers it |
 | `app_sign(...)` | as on claude/land, untouched | **WAITS** (2): section 8 |
 
@@ -65,7 +66,7 @@ THE AUTHORS' FILLING, not his words:
 | Table | Key | Holds |
 |---|---|---|
 | `Account` | account | version, suite, the first-contact extended public key (65 bytes) |
-| `AppKey` | (account, app, kind, label) | the key (kind 1: 33 bytes; kind 2: 65) |
+| `AppKey` | (account, app): ONE ROW AN APP | kind, and the key (kind 1 plain: 33 bytes; kind 2 extended: 65) |
 
 No history table, no time of setting, no query by version for these rows: nothing reads them (a replaced
 ENCRYPTION key is used by nobody again: senders seal to the present one, the receiver's vault derives the old
@@ -101,8 +102,9 @@ first contact : seed = K(M, 14, u8(counter));  I = HMAC-SHA-512( key = "psibase/
 - `app` is the app's account NUMBER (`psibase::AccountNumber`), not its text. `label`: 1 to 32 bytes of
   `[a-z0-9][a-z0-9._-]*`, chosen by the app, meaningful only under ITS extension.
 - A LABEL AND ITS KIND. The plain key and the extended key under one label are two unrelated keys (kinds 12 and
-  13). CHOSEN: the kind is part of a row's key, `(account, app, kind, label)`, so both may exist and neither is
-  refused; there is no "first asked wins" state to keep.
+  13). An app PUBLISHES one key: its key under the label `enc`, of the ONE kind it chooses (section 6). Every
+  other label is a purpose inside the vault: its keys are used (`app_pub`, `app_xpub`, `app_decap`) and handed
+  to whom the app likes, and have no row.
 - A CHILD of an extended key: BIP32 CKDpub / CKDpriv, non-hardened, exactly the code that exists, and the
   three-step path of a 64-bit selector (22 + 21 + 21 bits). The selector is any u64 but 0. For the first-contact
   key the selector is the app's account number. An app's own extended keys and the first-contact key are DIFFERENT
@@ -190,7 +192,7 @@ to Supervisor's `host` only; no answer is a private key, an extension or M.
 
 A writes to B in app X.
 
-1. A's plugin asks the directory `keysOf([B], X, plain, "enc")` (one query). It answers, an account: B's `AppKey`
+1. A's plugin asks the directory `keysOf([B], X)` (one query). It answers, an account: B's `AppKey`
    row if there is one, and B's first-contact extended public key if B has an `Account` row.
 2. Row: seal to it. No row, but a first-contact key: A derives `child = CKDpub(first-contact, X's number)` and
    seals to that, with the same KEM and box, scope `(network, B, X)`. Neither: B has not signed in since this
@@ -223,26 +225,35 @@ formatted with plain `cargo fmt` (the tree has no rustfmt.toml).
 
 ```
 Account  { account, version, suite, first_contact: [65] }            pk account
-AppKey   { account, app, kind: 1 plain | 2 extended, label, key }    pk (account, app, kind, label)
+AppKey   { account, app, kind: 1 plain | 2 extended, key }           pk (account, app)
 publishAccount(suite, firstContact)
 initAccount(account, init)                                           (section 6B: auth-sig alone)
-publishAppKey(app, kind, label, key)
-removeAppKey(app, kind, label)
+publishAppKey(app, kind, key)
+removeAppKey(app)
 ```
 
 - WHO MAY WRITE: the account, `get_sender()`, in a transaction it signs. No sponsor path. Every key is checked to
-  be a point of the curve; lengths; the label's form.
+  be a point of the curve; lengths.
+- ONE ROW AN APP, AND WHAT IT HOLDS. The app chooses ONE kind for its row; the key is its key of that kind under
+  the label `enc`.
+  - PLAIN (the default; a messaging app's inbox): one key. Nobody derives anything from it. A leak of its private
+    half costs that key.
+  - EXTENDED: anyone derives a child public key a purpose from the row (a room, an inbox, a statement), so one row
+    serves many purposes. What it costs: ONE child private key together with the row gives the app's extended
+    private key and so every child, contained to that app. The child private keys therefore never leave the vault.
+  To change kind is to remove the row and publish again. NO CASE FOUND THAT NEEDS A SECOND ROW: an app that wants
+  an inbox and rooms publishes the extended key and uses a child for each. (Signing option (b) of section 9 spoke
+  of a `sig` row beside `enc`; under one row it would be a child of an extended row, or it is not option (b).)
 - THE TWO `publish` ACTIONS ONLY CREATE, AND NEVER ABORT FOR WHAT THE CHAIN ALREADY HOLDS. They ride in the
   person's own transaction (section 6A), so a refusal would take the person's transaction down with it:
   - no row: the row is written;
   - the SAME row is there: nothing is done, and the action succeeds;
   - ANOTHER key is there (another passkey's device got there first): nothing is done, and the action succeeds.
     The device learns it the next time it reads the row (`other-passkey`), as with the roots today;
-  - the account is at THE bound, 8 `AppKey` rows an app (both kinds counted together): nothing is done, and it
-    succeeds. The host reads the app's rows BEFORE it appends and does not append at the bound (`full`).
-  THERE IS NO BOUND OF THE ACCOUNT IN ALL: what one app publishes can never deny another app its rows. What
-  limits the whole is what storage costs the account.
-  They abort only for arguments that are not what the service takes (a key that is no point, a bad label, a wrong
+  THERE IS NO OTHER BOUND: an app has its one row and can write no other, so what one app publishes can never
+  deny another app its row, and there is no `full`. No bound of the account in all is proposed (it would count
+  apps; what limits the whole is what storage costs the account).
+  They abort only for arguments that are not what the service takes (a key that is no point, a wrong
   suite): the host never sends such a thing, having checked the form and taken the key from the vault.
 - NOTHING REPLACES A ROW. An `AppKey` is replaced by `removeAppKey` and a new publication (so it has no version).
   The `Account` row keeps `version` (1) for the one replacement that is known to come, a passkey change, whose
@@ -256,8 +267,8 @@ removeAppKey(app, kind, label)
 - `key-roots` stays on the denylist of `Supervisor/ui/src/host/consent.ts`: no page or plugin can have any of
   its actions signed. The ONE exception is the pinned suffix of section 6A, which the host adds itself.
 - Sealing to ONESELF needs no row: `app_pub` answers the key and the plugin seals to it (Files' file keys).
-- QUERIES (pql only): `account(account)`, `keysOf(accounts <= 64, app, kind, label)`. Each entry has a `state`:
-  `key`, `first-contact` (no row for this app), `no-keys`, `no-account`.
+- QUERIES (pql only): `account(account)`, `keysOf(accounts <= 64, app)`. Each entry has a `state`:
+  `key` (with its kind), `first-contact` (no row for this app), `no-keys`, `no-account`.
 - "READABLE BY ANYONE SIGNED IN" IS ENFORCEABLE ON HEAD AS IT IS, and the present query service does it
   (`query-service/src/lib.rs:141-152`): `serveSys(request, socket, user: Option<AccountNumber>)` is given the
   session's account by http-server; a request with no session, on another host, or made through another app
@@ -284,23 +295,18 @@ publications. It is in memory only: nothing is lost with it, because each entry 
 
 - THE ACCOUNT ROW is pending from the first moment a host of the account can ask the vault (`ks/account-keys`)
   and reads no `Account` row. It rides the account's NEXT TRANSACTION OF ANY KIND from any page.
-- AN APP'S ROW is pending when that app's plugin calls `app_publish(kind, label)`, and only if the call chain was
+- AN APP'S ROW is pending when that app's plugin calls `app_publish(kind)`, and only if the call chain was
   started by a view of the SAME app (the broker's `origin == app`; no page's open call need be at the root): a
-  dependency's plugin cannot queue.
-- WHAT RIDES WITH NO ACT OF THE PERSON ABOUT IT IS ONE ROW AN APP: the plain key under the label `enc`. It rides
-  the next transaction THAT APP'S OWN PAGE causes (the page's app, as the check knows it from the origin, equals
-  the row's app): for Chat, the first message sent. An app that opens and sends a transaction of its own can so
-  cause one row of about 100 bytes, its own, and no more.
-- ANY OTHER ROW (another label, an extended key) waits for THE PERSON'S PRESS. The request (app, kind, label:
-  nothing secret) is kept in the device store and Home's account panel shows it under the app: "Chat asks to
-  publish 2 more keys. [Publish]". The press sends them alone, as the press for the roots does. (Or under the
-  pre-approval below, when that is built.) So a hostile app cannot fill its own 8 unasked, and nobody's rows are
-  ever another app's to deny.
+  dependency's plugin cannot queue. It rides the next transaction THAT APP'S OWN PAGE causes (the page's app, as
+  the check knows it from the origin, equals the row's app): for Chat, the first message sent.
+- WHAT CAN BE WRITTEN WITH NO ACT OF THE PERSON ABOUT IT IS THEREFORE ONE ROW AN APP, of about 100 bytes, the
+  app's own, by an app the person opened and that sent a transaction of its own.
 - `app_publish` never waits and never sends. It answers what is true now: `published` (the row holds this vault's
-  key), `pending`, `other-passkey` (the row holds another key), `full`, `no-vault`. A plugin calls it every time
+  key of that kind), `pending`, `other-passkey` (the row holds another key), `other-kind` (the row holds this
+  vault's key of the other kind: the person removes the row in Home's panel first), `no-vault`. A plugin calls it every time
   it starts: that is the whole queue's persistence.
-- What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`,
-  `full`, and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
+- What a device has learnt is kept in the device store, each for A DAY and then read again: `same`, `other`
+  and `failed` (below). So a page with nothing pending loads no vault and reads no row, and a row removed
   on another device is found again within a day (until then `app_publish` may answer `published` of a row that
   is gone: a stated limit).
 
@@ -342,7 +348,7 @@ form as the fuel prefix:
 - WHERE THE HOST DOES NOT APPEND (each miss would fail the person's own transaction, so each has a test):
   the channel is the terminal page's (`isTerminal(channel)`); `call.confirm`; the page is `key-roots`' own; the
   list would pass the broker's `MAX_ACTIONS`; the installed service has no create-only actions (below); the
-  device store says `same`, `other`, `full` or `failed`.
+  device store says `same`, `other` or `failed`.
 - THE INSTALLED SERVICE MUST HAVE THE CREATE-ONLY ACTIONS FIRST. Today's `key-roots` has only `set`, which
   aborts on an existing row. The actions and their no-op tests land, and are installed, before any host code
   appends (section 11). A host learns it by reading the service's published schema once in its life: the two
@@ -353,13 +359,13 @@ form as the fuel prefix:
   of each to be equal (sender, service, method, arguments), so the check and the service cannot read an action
   differently:
   - `publishAccount(suite = 2, firstContact)` with the vault's first-contact key;
-  - `publishAppKey(app = THE PAGE'S APP, kind = 1, label = "enc", key)` with the vault's plain key for that app
-    and label.
+  - `publishAppKey(app = THE PAGE'S APP, kind, key)`: ONE OF TWO byte strings, kind 1 with the vault's plain key
+    for that app under `enc`, or kind 2 with its extended key under `enc`.
   - THE KEYS ARE THE VAULT'S OWN ANSWER. A new store on `ConsentStores`, `ownKey(user, ref)`, asks the vault
-    (`ks/account-keys`, `ks/app-pub`). No check takes a key on the adding frame's word. Where the vault cannot be
+    (`ks/account-keys`, `ks/app-pub`, `ks/app-xpub`). No check takes a key on the adding frame's word. Where the vault cannot be
     asked the check answers the kind that sends the person to unlock (`vault-locked`), not a plain refusal.
-  - anything else that ends the transaction and is a `key-roots` action (a second row, another label, another
-    kind, the wrong order) is a refusal.
+  - anything else that ends the transaction and is a `key-roots` action (a second row, another app's, a key
+    under another label, the wrong order) is a refusal.
 - `Checked.actions` STAYS THE WHOLE LIST, suffix included, so `whyNotSigned` compares the suffix too where the
   bytes leave. The fuel test `fuel >= actions.length` becomes `fuel + suffix.length >= actions.length`.
 - Refused with a suffix: `confirm`; the network's terminal page (its rule stays "the named app's own actions and
@@ -375,8 +381,8 @@ form as the fuel prefix:
 ### What happens to the person's transaction
 
 - BEFORE APPENDING the host reads the rows (one pql query: the account's row, the app's rows) and asks the vault.
-  Row there with this key: nothing is appended, remembered `same`. Another key: nothing, `other-passkey`. The app
-  already has 8 rows: nothing, `full`, so no paid action that does nothing ever rides. The read or the vault does not answer:
+  Row there with this key: nothing is appended, remembered `same`. Another key: nothing, `other-passkey`
+  (or `other-kind`). So no paid action that does nothing rides, but for the race. The read or the vault does not answer:
   nothing is appended and it stays pending. A locked vault is no new failure: the vault that must answer is the
   vault that must sign the transaction.
 - THE RACE that is left (another device publishes between the read and the block) cannot fail the transaction:
@@ -407,9 +413,8 @@ form as the fuel prefix:
   storage of the rows (about 100 bytes each).
 - WHAT A READER STILL LEARNS (stated limits): a reader that polls `keysOf` (64 accounts, any app, no rate limit
   of its own) learns when an account first used an app to within its interval, and the row lands in the block
-  of the app's own action; the `Account` row's appearance says when an account first transacted; a label is
-  app-chosen PUBLIC text under the person's account (held to 1 to 32 of `a-z 0-9 . _ -`), which node operators
-  read without naming it.
+  of the app's own action; the `Account` row's appearance says when an account first transacted. No label is
+  published: a row says an app and a kind and no more.
 
 ### The Account row at creation
 
@@ -685,8 +690,7 @@ for every app from one secret) and less: no public derivation, so no "one child 
 
 1. This note. 2. `rust/psibase_app_keys` and the vault's `app-keys.ts`, one file of vectors. 3. The vault's
 operations. 4. The plugin runtime, the broker, the terminal's vault. 5. `key-roots`: rows, the create-only
-actions, `initAccount`, `removeAppKey`, queries. 5a. Home's account panel: the rows an app, Remove, the requests
-that wait for a press. 5b. consent.ts: the suffix, and its tests. 5c. The host appends (only now).
+actions, `initAccount`, `removeAppKey`, queries. 5a. Home's account panel: the row an app, Remove. 5b. consent.ts: the suffix, and its tests. 5c. The host appends (only now).
 6. Supervisor's `app_publish` and the rest. 7. KeyNotes and the walks. 8. The `enc` root removed. 9. LAST AND APART: signing as ruled, and the
 `sig` root removed. Whatever WAITS is built after its answer, in its own commit.
 
@@ -698,16 +702,16 @@ that wait for a press. 5b. consent.ts: the suffix, and its tests. 5c. The host a
 - Vault operations: another app's stamp opens nothing; first-contact child of X does not open Y's box; `expected`
   for each kind of key; another passkey; locked; not the host; never a private key in an answer; the partitioned
   frame.
-- Chain (psitest): only the account writes either row; a publish over the same row, over another key and at the
-  app's ninth row does nothing and does not abort; one app at its bound does not stop another app's row; bad points abort; remove, and the count; both kinds
-  under one label; the queries refuse a request with no session, another host, `X-Psibase-Via`.
+- Chain (psitest): only the account writes either row; a publish over the same row, over another key and
+  over the other kind does nothing and does not abort; an app has one row whatever is sent; bad points abort;
+  remove, then publish again; the queries refuse a request with no session, another host, `X-Psibase-Via`.
 - Broker/runtime: only a plugin; the label's form; the 33rd label; items and contexts.
 - consent.ts: the suffix with every branch (own, standing, joined, app folder, evidence, fuel before it); refused:
-  alone, with `confirm`, from the terminal page, another app's row, another label or kind, a key that is not the
+  alone, with `confirm`, from the terminal page, another app's row, a key under another label, a key that is not the
   vault's answer, one byte of the action changed, a second row, the wrong order, an action of `key-roots` anywhere
   else, and `joined` NAMING `key-roots` (it stays refused with the suffix set aside); a suffix and a race with
   another device still succeeds. host.ts: nothing appended on the terminal channel, with `confirm`, on
-  `key-roots`' own page, at `MAX_ACTIONS`, with an older service, when the row is there, at the bound, when the
+  `key-roots`' own page, at `MAX_ACTIONS`, with an older service, when the row is there, when the
   read fails, after a failed transaction; pending after a failure; no second send.
 - Walks (headless Chromium, scratch chain; when a build is given): the Key notes walk; FIRST CONTACT: A writes to B
   who never opened `notes-x`, B opens it and reads; the terminal walk.
