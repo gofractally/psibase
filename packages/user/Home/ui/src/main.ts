@@ -1129,7 +1129,8 @@ const readKeyRows = () => {
             drawTop();
             drawPanels();
         },
-        () => undefined,
+        // (Not said: the panel shows no rows. Why, for whoever looks at the console.)
+        (why: unknown) => console.debug(`dock: the account's published keys were not said: ${String((why as Error)?.message ?? why)}`),
     );
 };
 /** THE PERSON'S PRESS on "Remove" of `app`'s row. `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
