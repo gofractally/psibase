@@ -3,7 +3,7 @@
 // written as psio writes it in JSON, where bytes are hex: that is this one
 // file's business. Everywhere else in the page, and between the page and a
 // host, bytes are bytes.
-import { fromHex, toHex } from "../lib/hex";
+import { fromHex, toHex } from "./hex";
 import type { HostFile, HostKeys, Opening, Seen, Statement } from "./host-store";
 
 type Hex = string;
@@ -34,8 +34,9 @@ export interface HostsPlugin {
 const num = (value: N): number => (typeof value === "string" ? Number(value) : value);
 const bytes = (hex: Hex): Uint8Array => fromHex(hex.toLowerCase());
 
-export const pluginKeys = (plugin: HostsPlugin): HostKeys => ({
-    app: "ipfs",
+/** `app`: the app whose plugin this is (its `<app>.hosts` interface): the sessions are that app's. */
+export const pluginKeys = (plugin: HostsPlugin, app: string): HostKeys => ({
+    app,
     async hello(domain) {
         return bytes((await plugin.call("host_hello", { domain })).body);
     },

@@ -1,0 +1,21 @@
+{
+    "name": "@psibase/host-stores",
+    "description": "The places files are kept (the network, a host, this device) behind one interface, copy and move between them checked by content id, and the one seam requests to a host leave through. For any app's page.",
+    "private": true,
+    "version": "0.0.0",
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts",
+        "./live": "./src/live.ts",
+        "./testing": "./src/testing/fake-host.ts"
+    },
+    "scripts": {
+        "check": "tsc --noEmit -p .",
+        "test": "vitest run"
+    },
+    "devDependencies": {
+        "@types/node": "^22.15.0",
+        "typescript": "^5.7.3",
+        "vitest": "2.1.9"
+    }
+}

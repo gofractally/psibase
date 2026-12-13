@@ -5,9 +5,9 @@ import { describe, expect, it } from "vitest";
 import { FileId, cidFromText, cidText, fileCid } from "./cid";
 
 // The vectors the chain's store is held to: ids computed by kubo and by
-// ipfs-unixfs-importer under unixfs-v1-2025 (../../../vectors/vectors.json).
+// ipfs-unixfs-importer under unixfs-v1-2025 (packages/user/Ipfs/vectors/vectors.json).
 const vectors = JSON.parse(
-    readFileSync(path.resolve(__dirname, "../../../vectors/vectors.json"), "utf8"),
+    readFileSync(path.resolve(__dirname, "../../../../user/Ipfs/vectors/vectors.json"), "utf8"),
 ) as { vectors: { size: number; cid: string }[] };
 
 const pattern = (size: number): Uint8Array => {

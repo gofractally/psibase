@@ -20,6 +20,7 @@
             "packages/user/Explorer/ui",
             "packages/user/Tokens/ui",
             "packages/user/Escrow/ui",
+            "packages/local/XFiles/stores",
             "packages/user/Ipfs/ui",
             "packages/user/AppStore/ui",
             "packages/user/Bridge/ui",

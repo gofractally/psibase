@@ -4,9 +4,9 @@
 // with a mark. What is real is everything the page's code decides: which
 // requests leave and to whom, the parts and their ids, the list of files,
 // the sequence of roots, what is cleaned up, what is refused.
-import { cidFromText, cidText, rawCid } from "../stores/cid";
-import type { HostFile, HostKeys, Opening, Seen, Statement } from "../stores/host-store";
-import type { HostAnswer, HostRequest, Transport } from "../stores/seam";
+import { cidFromText, cidText, rawCid } from "../cid";
+import type { HostFile, HostKeys, Opening, Seen, Statement } from "../host-store";
+import type { HostAnswer, HostRequest, Transport } from "../seam";
 
 const enc = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const dec = <T>(bytes: Uint8Array) => JSON.parse(new TextDecoder().decode(bytes)) as T;

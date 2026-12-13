@@ -1,7 +1,7 @@
 // Files kept ON THE NETWORK ITSELF (the chain: every node has them, anyone
 // can read them, storing them costs a transaction and storage). This is the
 // store the Files page always had, behind the one interface: every step is
-// the client plugin's (../lib/plugin.ts).
+// the Files app's client plugin's (chain-plugin.ts).
 //
 // Two things differ from the other places and are said where they matter:
 //  - what is here is PUBLIC. Nothing is sealed.
@@ -9,8 +9,8 @@
 //    is of the stored bytes, not the file's: `cid` is "" for such a file
 //    until it has been read (`get` hands out the file's own bytes).
 import { FileId } from "./cid";
-import { fromHex, toHex } from "../lib/hex";
-import { type FilesPlugin, TIER, all } from "../lib/plugin";
+import { type ChainPlugin, TIER, all } from "./chain-plugin";
+import { fromHex, toHex } from "./hex";
 import { type Bytes, type FileInfo, type PutOptions, type Store, type Usage, validPath } from "./types";
 
 const num = (value: number | string): number => (typeof value === "string" ? Number(value) : value);
@@ -21,7 +21,7 @@ export class ChainStore implements Store {
     readonly kind = "chain" as const;
 
     constructor(
-        private plugin: FilesPlugin,
+        private plugin: ChainPlugin,
         /** The network's name, as the person sees it. */
         readonly name: string,
         private now: () => number = () => Date.now(),

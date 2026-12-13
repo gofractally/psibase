@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { FakeHost, FakeKeys } from "../test/fake-host";
+import { FakeHost, FakeKeys } from "./testing/fake-host";
 import { CHUNK, fileCid } from "./cid";
 import { DeviceStore, MemoryDir } from "./device-store";
 import { HostStore, READ, SEALED_PART, readAddress } from "./host-store";

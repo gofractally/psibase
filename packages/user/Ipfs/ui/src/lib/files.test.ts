@@ -17,7 +17,7 @@ import {
     rename,
     send,
 } from "./files";
-import { fromHex, toHex } from "./hex";
+import { fromHex, toHex } from "@psibase/host-stores";
 import { TIER } from "./plugin";
 
 /** A dropped folder, as the browser gives it. */

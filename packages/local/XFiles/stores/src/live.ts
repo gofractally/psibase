@@ -5,7 +5,7 @@
 // What draws them (hooks, components) takes what `liveStores` returns.
 import { HostRefused, dock } from "@psibase/common-lib";
 
-import type { FilesPlugin } from "../lib/plugin";
+import type { ChainPlugin } from "./chain-plugin";
 import { ChainStore } from "./chain-store";
 import { DeviceStore, browserDir } from "./device-store";
 import { HostStore } from "./host-store";
@@ -18,7 +18,8 @@ export type Live = {
     /** The network's root, as hosts under it are reached directly. */
     root: string;
     seam: Seam;
-    chain: ChainStore;
+    /** The network itself, where the app has the Files plugin to reach it (the Files page); else undefined. */
+    chain: ChainStore | undefined;
     device: DeviceStore;
     /** The store of a host's domain: one per domain for the page's life (its session and verification are in it). */
     host(domain: string): HostStore;
@@ -42,10 +43,15 @@ export const homeTransport: Transport = async (domain, request) => {
     }
 };
 
-export const liveStores = async (plugin: FilesPlugin & HostsPlugin, where: { protocol: string; host: string } = window.location): Promise<Live> => {
+/**
+ * `hosts`: the app's own plugin (its `<app>.hosts` interface, `xfiles-client`); `app`: that app's account.
+ * `chain`: the Files app's plugin, on the Files page only.
+ */
+export const liveStores = async (with_: { hosts: HostsPlugin; app: string; chain?: ChainPlugin }, where: { protocol: string; host: string } = window.location): Promise<Live> => {
+    const plugin = with_.hosts;
     const root = rootOf(where.host);
     const port = where.host.split(":")[1] ?? "";
-    const keys = pluginKeys(plugin);
+    const keys = pluginKeys(plugin, with_.app);
     const seam = new Seam({
         root,
         direct: directTransport(where.protocol, port),
@@ -53,10 +59,10 @@ export const liveStores = async (plugin: FilesPlugin & HostsPlugin, where: { pro
         // The chain's word, through the person's own node (the plugin asks the Hosts registry).
         registered: async (domain) => (await plugin.call("host_listed", { domain })).length > 0,
     });
-    const chain = new ChainStore(plugin, root);
+    const chain = with_.chain ? new ChainStore(with_.chain, root) : undefined;
     const device = new DeviceStore(await browserDir());
     const hosts = new Map<string, HostStore>();
     const host = (domain: string) => hosts.get(domain) ?? hosts.set(domain, new HostStore(domain, seam, keys)).get(domain)!;
-    const stores = (): Store[] => [device, chain, ...hosts.values()];
+    const stores = (): Store[] => [device, ...(chain ? [chain] : []), ...hosts.values()];
     return { root, seam, chain, device, host, allow: (domain) => dock.hosts.allow(domain, { ask: true }), transfers: new Transfers(stores, localJournal(window.localStorage)), stores };
 };
