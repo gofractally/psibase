@@ -25,6 +25,7 @@
 //! | `Loc` | conv, message id | where a message is: its number in the conversation |
 //! | `Env` | from, message id | the packed `Sealed` as it came (empty for what is not kept): the replay set, and what device sync sends |
 //! | `Attach` | conv, message id, index | an attachment's bytes |
+//! | `Pic` | conv, SHA-256 of the bytes | a group's picture that an operation of its log names |
 //! | `State` | the entry's key | one entry of the last-writer-wins state map |
 //! | `Held` | SHA-256 of the envelope | an envelope for a group not known yet |
 //! | `Outbox` | message id | a sealed message no carrier has taken yet, or a message held until its recipient has a chat key |
@@ -80,7 +81,7 @@ macro_rules! sealed_table {
     )* };
 }
 
-sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta);
+sealed_table!(Pin, Conv, Ops, Chunk, Loc, Env, Attach, State, Held, Outbox, Meta, Pic);
 
 /// The 16 bytes a row is kept under.
 fn place<T: Sealed>(identity: &Identity, own: &[u8]) -> Vec<u8> {
@@ -263,6 +264,17 @@ pub struct StateRow {
     pub entry: Entry,
 }
 
+/// A group's picture: bytes whose SHA-256 and size an operation of the
+/// group's log names. (The row says which, so that the table can be read
+/// whole at `unlock`: which pictures are here.)
+#[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
+pub struct PicRow {
+    pub conv: Id,
+    pub hash: [u8; 32],
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
 /// An envelope that could not be placed yet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PsszPack, PsszUnpack)]
 pub struct HeldRow {
@@ -320,6 +332,9 @@ pub fn key_env(from: Account, id: &Id) -> Vec<u8> {
 }
 pub fn key_attach(conv: &Id, id: &Id, index: u32) -> Vec<u8> {
     [&conv[..], &id[..], &index.to_le_bytes()[..]].concat()
+}
+pub fn key_pic(conv: &Id, hash: &[u8; 32]) -> Vec<u8> {
+    [&conv[..], &hash[..]].concat()
 }
 pub fn key_held(bytes: &[u8]) -> Vec<u8> {
     digest(b"psibase chat/1/held", bytes).to_vec()
