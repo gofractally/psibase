@@ -2261,9 +2261,24 @@ async fn ask_stored<T: Read + Seek>(
     client: &mut reqwest::Client,
     package: &mut PackagedService<T>,
     files_installed: bool,
+    files_serve_apps: bool,
 ) -> Result<(), anyhow::Error> {
     if !package.has_site() {
         return Ok(());
+    }
+    // THE ORDER OF AN UPGRADE, refused here rather than written in a note.
+    // A site in Files is served for an account that has a server of its
+    // own (every plugin, the shared library under /common/) only by the
+    // http service and file store that know that rule: the file store's
+    // query service then has the action `serveSiteFiles`. Installing such
+    // a package on a chain that lacks it takes the files out of `sites`
+    // and leaves them unserved: /common/* would answer 404 on every host.
+    // The http service and the file store are never refused themselves.
+    if files_installed && !files_serve_apps && !["Ipfs", "HttpServer"].contains(&package.name()) {
+        return Err(anyhow!(
+            "The package {} keeps its site in Files, and the file store on this chain is older than that: it does not serve an account's site files beside the account's own server (its query service has no action serveSiteFiles). Nothing was changed. First install the http service and the file store in a run of their own, then run this again:\n    psibase install --reinstall HttpServer Ipfs",
+            package.name()
+        ));
     }
     if !files_installed {
         return Err(anyhow!(
@@ -2327,6 +2342,16 @@ async fn apply_packages<
     // A site kept in Files is uploaded before the transaction that
     // installs its package, so the file store must be on the chain now.
     let files_installed = existing.contains_package("Ipfs");
+    // Whether the file store ON THE CHAIN NOW serves an account's site
+    // files beside the account's own server (ask_stored). Asked before
+    // anything of this run is sent: a run that also replaces the file
+    // store does not count.
+    let files_serve_apps = files_installed
+        && HttpSchemaFetcher { client, base_url }
+            .fetch_schema(psibase::services::r_ipfs::SERVICE)
+            .await
+            .map(|schema| schema.actions.contains_key("serveSiteFiles"))
+            .unwrap_or(false);
     let updated_packages = existing.into_updated(&ops, sender);
     for op in ops {
         match op {
@@ -2341,7 +2366,7 @@ async fn apply_packages<
                     package.name(),
                     package.version()
                 ));
-                ask_stored(base_url, client, &mut package, files_installed).await?;
+                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps).await?;
                 out.push_all(psibase::package_actions(
                     &mut package,
                     None,
@@ -2370,7 +2395,7 @@ async fn apply_packages<
                 ));
                 let old_manifest =
                     get_installed_manifest(base_url, client, &meta.name, sender).await?;
-                ask_stored(base_url, client, &mut package, files_installed).await?;
+                ask_stored(base_url, client, &mut package, files_installed, files_serve_apps).await?;
                 // A site that leaves `sites` with this upgrade leaves no
                 // setting behind there (psibase::sites_settings_cleanup).
                 let cleanup = psibase::sites_settings_cleanup(
