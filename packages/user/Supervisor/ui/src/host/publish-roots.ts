@@ -8,7 +8,7 @@
 //
 // NOTHING IS SIGNED UNASKED. The row is written by ONE transaction of the
 // account's, paid from its fuel, and that transaction is made only on the
-// person's own press of "Publish my keys" in the dock's account panel
+// person's own press of "Publish my older key roots" in the dock's account panel
 // (packages/user/Home): the dock's page sends this frame one request
 // (`key-roots`, `press` true), which `rootsWhose` below takes from the
 // dock's own channel and from no other page. No page's load, no timer and

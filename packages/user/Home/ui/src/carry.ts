@@ -152,7 +152,7 @@ export interface Carrier {
     /**
      * THE ACCOUNT'S KEY ROOTS in the directory (Supervisor host/publish-roots.ts), on the dock's own channel.
      * `press` false: whether they are published (one read; nothing is sent). `press` true: THE PERSON PRESSED
-     * "Publish my keys" in the dock's panel, and the supervisor's frame publishes them: one transaction of the
+     * "Publish my older key roots" in the dock's panel, and the supervisor's frame publishes them: one transaction of the
      * account's. The caller says `true` only for a press the browser says the person made. No page's request for
      * this is carried (`CARRIED`). Rejects where it could not be read or done.
      */

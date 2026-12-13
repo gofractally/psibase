@@ -1058,7 +1058,7 @@ const readKeys = () => {
         () => undefined,
     );
 };
-/** THE PERSON'S PRESS on "Publish my keys". `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
+/** THE PERSON'S PRESS on "Publish my older key roots" (the two OLD roots, `Roots`: what signing still reads until 9A is ruled; the keys of the new derivation are never published by a press, they ride a transaction and are listed under "Published keys"). `pressed`: the browser's word that a person made the press (`isTrusted`); anything else sends nothing. */
 const publishKeys = (pressed: boolean) => {
     const as = who;
     if (pressed !== true || !as || !carry || apart !== undefined || keysBusy || keys === "published") return;
@@ -1086,9 +1086,9 @@ const publishKeys = (pressed: boolean) => {
 };
 /** The row: shown while the roots are not published; after the person's press it says what became of it. */
 const keysRow = (): Node[] => {
-    if (keysBusy) return [el("div", { class: "item", id: "me-keys", "data-keys": "publishing" }, el("div", {}, "Publishing your keys…", el("small", {}, "One transaction of your account's, paid from your fuel.")))];
+    if (keysBusy) return [el("div", { class: "item", id: "me-keys", "data-keys": "publishing" }, el("div", {}, "Publishing your older key roots…", el("small", {}, "One transaction of your account's, paid from your fuel.")))];
     if (keys === undefined || (keys === "published" && !keysPressed)) return [];
-    if (keys === "published") return [el("div", { class: "item", id: "me-keys", "data-keys": "published" }, el("div", {}, "Your keys are published", el("small", {}, "Others can seal messages to you.")))];
+    if (keys === "published") return [el("div", { class: "item", id: "me-keys", "data-keys": "published" }, el("div", {}, "Your older key roots are published", el("small", {}, "Apps that still read them can find them.")))];
     const why =
         keysSaid ||
         (keys === "other-passkey"
@@ -1100,7 +1100,7 @@ const keysRow = (): Node[] => {
         el(
             "button",
             { class: "item", type: "button", id: "me-keys", "data-do": "publish-keys", "data-keys": keys },
-            el("div", {}, "Publish my keys", el("small", {}, "Publishes this account's public key roots on the chain, so that others can seal messages to you. One transaction, paid from your fuel."), ...(why ? [el("small", { id: "me-keys-said" }, why)] : [])),
+            el("div", {}, "Publish my older key roots", el("small", {}, "Publishes this account's two older key roots on the chain, for apps that still sign with them or have not moved to the keys listed under Published keys. One transaction, paid from your fuel."), ...(why ? [el("small", { id: "me-keys-said" }, why)] : [])),
         ),
     ];
 };

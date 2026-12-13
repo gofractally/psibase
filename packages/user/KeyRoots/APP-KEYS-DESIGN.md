@@ -1664,9 +1664,39 @@ vault's storage apart, an app's grant could carry that one app's extension, endi
 **What lands.** The account's key and each app's key are published by actions appended to a transaction the
 person is already making (6A); rows are create-only and removable by the account; Home's panel lists them, with
 Remove, "Publish again", a row for a key that is not this device's, and the keys that changed; `key_of` in
-key-roots' client plugin (row first, else the first-contact child; a changed key is shown and not adopted); both
-vaults refuse an app that is not an account's name; the `Account` row's optional `statement` member and its
-fill-once rule (layout and rule only). KeyNotes is moved to it as the walk's app.
+key-roots' client plugin (row first, else the first-contact child); both vaults refuse an app that is not an
+account's name; the `Account` row's optional `statement` member and its fill-once rule (layout and rule only);
+the ask's library and vault operations (6C part 7; no plugin can reach them until the host's part is built).
+KeyNotes is moved to it as the walk's app.
+
+**What `key_of` does, exactly** (corrected after the landing review):
+- A CHANGED KEY GIVES NO KEY. Where the chain's key for an account differs from the one this device remembers,
+  the app is answered `changed` and NOTHING IS SEALED, to the old key or the new, until the person adopts the new
+  one in Home's panel ("Keys that changed", "Use the new key"). It does not go on sealing to the old key.
+- A FIRST APP ROW AFTER FIRST CONTACT IS ADOPTED UNSHOWN. Where this device remembers only an account's
+  first-contact key and the account then publishes its row for the app, that row's key is taken and remembered
+  without a question: the first-contact child and the app's row are two keys by design, and nothing on the device
+  can tell the true first row from another's. Whoever holds that account's signing key at that moment can so
+  set the key its correspondents seal to, with no `changed` shown. Inherent in first use.
+- THE FINGERPRINTS in the panel are 64 bits (four groups of four hex digits of the key's hash): enough to notice
+  a change by accident; short against a thief of an account who searches for a look-alike. FOR THE OWNER.
+- THE CHANGED KEYS ARE A TABLE OF THEIR OWN (`ChangedKey`, written when `key_of` sees a change, erased on
+  adoption or when the chain's key is again the remembered one). The panel's list is read from it, paged whole,
+  each entry checked against the chain again. Where it cannot be read the panel says "Could not read whether
+  anybody's key has changed."
+- ONE APP CAN MAKE THE DEVICE REMEMBER 1024 KEYS (`MAX_REMEMBERED_BY_APP`, counted by the app that asked). Past
+  it, `key_of` still answers from the chain for that app, remembers nothing new, and so cannot tell a later
+  change for those accounts; accounts already remembered are checked as before.
+
+**The account's row and `removeAccount`** (corrected after the landing review). An account that removes its row
+leaves a tombstone (`Removed`, table 4, never erased) that keeps the row's `statement`. So (1) `initAccount`
+(auth-sig's, at creation) is refused with `HAD_KEYS` for an account that ever had a row: a removed account is not
+a new one; (2) `publishAccount` after a remove carries the tombstone's statement into the new row, so remove,
+publish, fill does not replace a statement key. The tombstone keeps it, rather than a removed account being
+barred from a statement for ever, because Remove is the ordinary cure for a row with a wrong first-contact key
+and must not cost the account its statement key or the right to have one. THE LAYOUT OF `Account` AND `InitKeys`
+DID NOT MOVE (pins unchanged); only the table is new. STILL OPEN: `initAccount` checks its sender and "no row,
+no tombstone", not that the account was created in the same transaction; whatever calls it must hold to that.
 
 **THE BUILD MUST INCLUDE CommonApi.** Home's `key-rows` request is validated by `/common/common-lib.js`, which
 the node serves from the CommonApi package. With a CommonApi built before this branch, Supervisor's frame DROPS
@@ -1675,8 +1705,9 @@ rows (seen exactly so on the scratch chain, with a borrowed platform build; fixe
 this branch). A full build does it; a partial deploy of Home and Supervisor alone does not.
 
 **Walked** (headless Chromium, two new accounts with a virtual passkey each, the scratch chain
-`psiappk.localhost:8655`, Rust node; 18 steps, all pass, 44 s; the script is
-`forum-build/app-keys/notes/e2e/app-keys.mjs`, outside the tree):
+`psiappk.localhost:8655`, Rust node, billing on; the scripts are in `forum-build/app-keys/notes/e2e/`, outside
+the tree). BOTH WALKS WERE RUN AGAIN AFTER THE REVIEW'S FIXES (2229cab114 installed): 18 of 18 and 13 of 13.
+`app-keys.mjs`:
 1. a new account has no published key: sealing to it answers "has published no key" and seals nothing;
 2. the app says its key "goes with the next note you send"; the FIRST ordinary transaction carries the account's
    key and the app's key; afterwards the app says "published" and Home lists the row;
@@ -1687,45 +1718,71 @@ this branch). A full build does it; a partial deploy of Home and Supervisor alon
 6. Remove in Home's panel: one transaction, the row is gone and held; the app is told "removed" and its next
    transaction carries no row; the other account then reaches her under first contact and she reads everything
    sealed before; "Publish again" sends nothing, and her next transaction there carries the row.
-No page error on either device.
 
-**Walked after the landing commit was named** (the same chain; a second script, `app-keys-other.mjs`, 13
-steps, all pass). The wrong row is made by a direct action (auth-sig's `initAccount`, which a development
+`app-keys-other.mjs`. The wrong row is made by a direct action (auth-sig's `initAccount`, which a development
 chain's package accounts take unsigned) that gives a new account an `Account` row with a key its passkey does
 not make:
 7. another account seals to her under that key (first contact) and she CANNOT open it;
-8. her first transaction applies and publishes her app key; Home lists her account's row as "not this device's
+8. her first transaction applies and publishes her app key; Home lists her ACCOUNT'S row as "not this device's
    key" with its sentence, and the account button has the dot and says so;
 9. she presses Remove: one transaction, the row is gone and NOT held, the dot goes; her next transaction
    publishes her own account key;
 10. the other account seals to her again and is told HER KEY CHANGED, and nothing is sealed; his Home panel
     lists it under "Keys that changed"; he presses it, it is adopted, the next seal is to her true key, and she
-    opens it. (So the plugin's own-view check, `key-roots/view`, holds in the browser.)
+    opens it. (So the plugin's own-view check, `key-roots/view`, holds in the browser, and the changed-key
+    table is read there.)
+No page error on either device in either walk. Every transaction of both walks passed the fuel rule below on a
+chain that bills, so the host's two reads of the resource service work in the browser.
 
 **Not walked; tested in units only.**
-- An APP's row that holds another passkey's key (the account's row is walked, above).
-- The edge of fuel, and its query of the resource service (`userResources`, `newAccountFuel`).
+- An APP's row that holds another passkey's key, with its dot and Remove (the ACCOUNT's row is walked, above).
+- The edge of fuel itself: a balance too low, or a resource service that does not answer.
 - A refused publication (skip one transaction; two in a row, a day).
 - `key-roots` itself among the apps refused, and its own page.
+- The panel's two "could not read" sentences other than the one seen by accident with the old CommonApi.
 - Safari, and any browser that keeps a frame's storage apart.
 
 **Known limits.**
 - THE BROWSER HOST DECLINES EVERY `ask`. So `review_key` (the question "use the new key?") is answered "no" in a
-  browser without the person seeing it. What the person sees meanwhile: the app goes on sealing to the key it
-  had, and the changed key waits in Home's panel under "Keys that changed", where they adopt it. That list was
-  BUILT rather than shipping the dead end, and is walked (10, above).
-- THE EDGE OF FUEL IS A RULE OF THUMB. No estimate of a transaction's cost exists anywhere in the platform, so
-  "estimate with the suffix" could not be built. What is built: the rows are left off when no refill rides the
-  transaction and the balance is under a fifth of a new account's fuel; a balance that cannot be read counts as
-  enough.
+  browser without the person seeing it. What the person sees meanwhile: the app says the key changed and seals
+  nothing, and the changed key waits in Home's panel under "Keys that changed", where they adopt it.
+- THE EDGE OF FUEL IS A RULE OF THUMB, AND IT FAILS CLOSED. No estimate of a transaction's cost exists anywhere
+  in the platform, so "estimate with the suffix" could not be built. What is built (`fuelSays`): the rows ride
+  where a refill rides the same transaction; or the resource service SAYS it does not bill (`getBillingConfig`
+  null or not enabled); or both figures were read and the balance is at least a fifth of a new account's fuel.
+  ANYTHING ELSE, an unread balance or a service that errs or does not know the query, and the rows WAIT for a
+  later transaction (logged once). So against a VirtualServer without `getBillingConfig` nothing is ever
+  appended: build it from the same head. Two queries, because an error in one field empties the whole answer.
+- "THE CHAIN REFUSED" is now said only of what the chain answered (a transaction's error, out of fuel). A node
+  that could not be reached, a lost or slow answer, or an HTTP refusal is not counted as a refused publication.
+- REMOVE: a wrong-key mark is this device's memory and can be stale, so Remove asks the chain and the vault at
+  the press. The account's row is removed only where it is known not to hold this device's key; a stale mark is
+  released and nothing removed; where it cannot be told the press says so. An app's own key is HELD BEFORE the
+  transaction is sent (released if it is not sent), so that a press that half fails does not leave the app
+  publishing again.
 - A row of an APP that another passkey published is known as such only on a device where that app has asked to
   publish (the mark is the device's). The account's own row is checked against the vault directly.
+- `flying` (a row that rode a transaction whose end was not seen) is cleared only by "applied" or "failed"; a
+  transaction that never settles leaves the row unoffered for the life of the supervisor's worker (until the
+  page is loaded again).
+- THE ACCOUNT'S ROW RIDES AN APP'S OWN UNASKED TRANSACTION too (one a plugin sends without the person's press,
+  where the app is allowed that): the true key, once. FOR THE OWNER to confirm against "an unprompted signing
+  must be pre-approved".
+- HOME NAMES `key-roots` in its `asks`: its panel reads and adopts through key-roots' plugin, as the person. A
+  platform service like the dock's own, not an app; said because of "no per-app special cases".
+- TWO PRESSES IN ONE PANEL, on purpose for now. "Publish my older key roots" stays in the account panel beside
+  "Published keys": it publishes the two OLD roots (`Roots`, one transaction of its own, on the person's press),
+  which signing still reads (KeyNotes' sign and verify) until the statement key of 9A is ruled. The new keys
+  have no press at all. It was renamed and its sentence corrected (it used to say "so that others can seal
+  messages to you", which the new keys now do); it goes, with the old roots, when signing moves.
 - The dot on the account button is looked for once, four seconds after the account is known; a frame not ready
   then shows none until the panel is opened.
 - THE TERMINAL: it is handed the two old roots and no master, and refuses the plain and first-contact kinds. So
   KeyNotes on clpsi cannot open notes after this change, until the hand-off carries M (section 3).
 - Accounts made at sign-up get NO row at creation on this path (the dev provider's sign-up does not hand
   `InitKeys` over): their rows ride their first transaction, as walked.
-- Signing is not built (9, 9A). KeyNotes' sign and verify still use the old `sig` root, and the old roots
-  (`Roots`, `History`, `set`, `ks/roots`, `ks/app-sign`) stay until that is ruled.
-- The live ask (6C) and the coordinator's label (6D) are design text and vectors only.
+- Signing is not built (9, 9A). The old roots (`Roots`, `History`, `set`, `ks/roots`, `ks/app-sign`) stay until
+  that is ruled.
+- THE ASK (6C): the library and the vault's three operations are built and pinned, with one amendment to the
+  design (the kind is in the answer's context: part 7). The host's calls, the terminal and any app's use are
+  not. The coordinator's label (6D) is design text and vectors only.
