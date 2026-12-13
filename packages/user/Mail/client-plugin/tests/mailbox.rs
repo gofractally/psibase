@@ -76,6 +76,9 @@ fn nothing_is_sealed_to_an_account_with_no_roots_it_gets_a_knock_and_the_mail_wa
     let status = open(&carol);
     assert!(!status.open && status.keys == keys::NO_ROOTS);
     assert_eq!(carol.on(|host| host.decaps + host.signs), 0);
+    assert!(carol.on(|host| host.secrets.is_empty()));
+    // The device store's key is the vault's secret for this app under one context, and nothing else is asked for.
+    assert_eq!(alice.on(|host| host.secrets.clone()), vec![b"mail/store/1".to_vec()]);
 
     let sent = send(&alice, mail(&["bob", "carol"], "Plans", "The secret plan."));
     assert_eq!((sent.state.as_str(), sent.waiting.clone(), sent.transactions), (state::WAITING, vec!["carol".to_string()], 1));

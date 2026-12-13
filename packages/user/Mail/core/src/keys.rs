@@ -24,8 +24,6 @@ pub const CONTEXT_KNOCK: &[u8] = b"knock/1";
 pub const CONTEXT_WELCOME: &[u8] = b"welcome/1";
 pub const CONTEXT_HELLO: &[u8] = b"hello/1";
 pub const CONTEXT_PROOF: &[u8] = b"proof/1";
-/// What the device store's key is asked for with.
-pub const CONTEXT_STORE: &[u8] = b"store/1";
 
 /// Why there are no keys of an account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

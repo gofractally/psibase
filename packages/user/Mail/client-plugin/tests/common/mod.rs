@@ -244,6 +244,8 @@ pub struct Host {
     /// How many items the vault was asked to decapsulate and to sign.
     pub decaps: usize,
     pub signs: usize,
+    /// The contexts the vault was asked the account's own secret for (`app_secret`), in order.
+    pub secrets: Vec<Vec<u8>>,
     next: u64,
 }
 
@@ -251,7 +253,7 @@ impl Host {
     pub fn start(user: &str, chain: Shared, store: Store, generation: u8) -> Host {
         broker::reset();
         broker::set_now(START_MS);
-        let mut host = Host { user: user.to_string(), chain, store, generation, vault_open: true, events: Vec::new(), serving: 0, profiles: BTreeMap::new(), contacts: BTreeMap::new(), contacts_asked: 0, decaps: 0, signs: 0, next: 10 };
+        let mut host = Host { user: user.to_string(), chain, store, generation, vault_open: true, events: Vec::new(), serving: 0, profiles: BTreeMap::new(), contacts: BTreeMap::new(), contacts_asked: 0, decaps: 0, signs: 0, secrets: Vec::new(), next: 10 };
         broker::login(plugin, user, "mail", &chain_hex());
         host.serve(None);
         host
@@ -433,6 +435,21 @@ impl Host {
                                 let scope = scope(&self.user);
                                 let out: Vec<Vec<u8>> = a.items.iter().map(|item| app_keys::decapsulate(&secret, &scope, &item.context, item.eph.as_slice().try_into().unwrap()).unwrap().to_vec()).collect();
                                 psio::to_pssz(&out)
+                            }
+                        }
+                    }
+                    "app_secret" => {
+                        let a: args::app_secret = psio::from_pssz(&envelope.body).unwrap();
+                        self.secrets.push(a.context.clone());
+                        // (The vault checks the key the plugin expects, then makes the secret from the root.)
+                        match self.vault(&a.expected, app_keys::KIND_ENC) {
+                            Err(why) => {
+                                fail(why);
+                                continue;
+                            }
+                            Ok(_) => {
+                                let root = root(&self.user, self.generation, app_keys::KIND_ENC);
+                                psio::to_pssz(&app_keys::app_secret(&root, &scope(&self.user), &a.context).unwrap().to_vec())
                             }
                         }
                     }

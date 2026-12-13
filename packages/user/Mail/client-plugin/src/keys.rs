@@ -14,20 +14,15 @@
 //! No random seed is made here, no key is kept, and the app has no key
 //! table of its own.
 //!
-//! THE STORE KEY (FLAGGED FOR SECURITY REVIEW; behind this one function
-//! until the platform's construction is settled). It is
-//! SHA-256("psibase mail/1/store-key" | s), where s is what the vault
-//! answers `app_decap` for ONE FIXED one-time key ([`store_point`]: a point
-//! of the curve whose x is a hash, so nobody knows its secret) under the
-//! context `store/1`. So it is the same on every device of the passkey, it
-//! is bound to this network, this account and this app (the vault binds
-//! all three into every secret), no other app's plugin can ask for it, and
-//! no envelope a stranger sends can make the vault give it (the context is
-//! not a message's).
+//! THE STORE KEY is the platform's one construction for a secret of the
+//! user's own in an app: `host::app_secret(expected, "mail/store/1")`. The
+//! vault makes it from the account's root (HKDF over the chain, the account,
+//! the app and the context), so it is the same on every device of the
+//! passkey, changes only when the passkey or the roots do, and is answered
+//! only to this app's own plugin. Nothing of it is made or derived here.
 
 use key_roots_client_api::{self as roots, AppKeys};
 pub use mail_core::keys::{Boxes, NoKeys, PeerKeys};
-use mail_core::keys::CONTEXT_STORE;
 use psibase_client_plugin::host::{self, DecapItem, SignItem};
 use psibase_client_plugin::{Error, Remote, Result};
 use std::rc::Rc;
@@ -117,26 +112,11 @@ pub async fn sign(mine: &Peer, items: Vec<([u8; 32], &'static [u8])>) -> Result<
     Ok(out)
 }
 
-/// The fixed one-time key the store key is asked with: the first x of
-/// SHA-256("psibase mail/1/store-point" | n), n = 0, 1, …, that is a point.
-pub fn store_point() -> [u8; 33] {
-    for n in 0u32.. {
-        let mut point = [2u8; 33];
-        point[1..].copy_from_slice(&mail_core::sha256(&[b"psibase mail/1/store-point", &n.to_le_bytes()]));
-        let mut probe = point.to_vec();
-        probe.extend_from_slice(&[0u8; 16]);
-        if roots::keys::split_sealed(&probe).is_ok() {
-            return point;
-        }
-    }
-    unreachable!("half of all x are points")
-}
+/// What the store's secret is for, and its version (`host::app_secret`'s context).
+pub const STORE_CONTEXT: &[u8] = b"mail/store/1";
 
 /// The key this device's rows are sealed with: the same on every device of the passkey.
 pub async fn store_key(mine: &Peer) -> Result<[u8; 32]> {
-    let secrets = decap(mine, vec![(store_point().to_vec(), CONTEXT_STORE)]).await?;
-    match secrets.first() {
-        Some(secret) if secret.len() == 32 => Ok(mail_core::sha256(&[b"psibase mail/1/store-key", secret])),
-        _ => Err(Error::new("the vault did not answer for the store's key")),
-    }
+    let secret = host::app_secret(mine.enc.to_vec(), STORE_CONTEXT.to_vec()).await?;
+    <[u8; 32]>::try_from(&secret[..]).map_err(|_| Error::new("the vault did not answer 32 bytes for the store's key"))
 }
