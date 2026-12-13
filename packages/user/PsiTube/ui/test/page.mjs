@@ -120,6 +120,7 @@ try {
     check((await g.told()) === "off" && (await g.text()).includes(OPT_IN.guest) && (await g.page.$(".card.setting")) === null, "a guest's player is started with sharing off, and sharing asks for a sign-in");
     await g.open("gate=1");
     check((await g.text()).includes(SIGN_IN_TO_BROWSE) && (await g.page.$(".fault")) === null, 'a node that asks for a sign-in: "Sign in to keep browsing", and nothing drawn as an error');
+    check(!/\b(null|undefined)\b/.test(await g.text()), "and where the page draws nothing, it draws nothing: no \"null\" in the list's place");
     const dark = await g.page.evaluate(() => getComputedStyle(document.body).backgroundColor);
     await g.shot("guest-gate-narrow-dark");
     await g.open("account=alice&instant=1", "#/sharing");

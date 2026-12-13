@@ -18,6 +18,8 @@ import { mayShare, openPsiTubeSettings, paysLine, sharingState, sourceLine } fro
 import { OPT_IN, SHARING_NAME, SIGN_IN, SIGN_IN_TO_BROWSE, fromViewers } from "./words.mjs";
 
 /** An element: attributes (`on…`: a listener; `class`), then children (text or elements; null: none). */
+/** Puts `children` in `parent` in place of what it holds; what is null, undefined or false is nothing. */
+const put = (parent, ...children) => parent.replaceChildren(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
 const h = (tag, attributes = {}, ...children) => {
     const element = document.createElement(tag);
     for (const [name, value] of Object.entries(attributes)) {
@@ -64,19 +66,19 @@ export const start = (root, hooks) => {
 
     const latest = async (mine) => {
         const body = h("main", { class: "latest" }, h("p", { class: "quiet" }, "Reading…"));
-        root.replaceChildren(header(), body);
+        put(root, header(), body);
         let answer;
         try {
             answer = await hooks.latest();
         } catch (error) {
-            if (mine()) body.replaceChildren(h("p", { class: "fault", role: "alert" }, `The videos could not be read: ${error?.message ?? error}`));
+            if (mine()) put(body, h("p", { class: "fault", role: "alert" }, `The videos could not be read: ${error?.message ?? error}`));
             return;
         }
         if (!mine()) return;
         const list = answer.videos.map((video) =>
             h("a", { class: "video", href: `#/v/${video.id}` }, tile(video), h("div", { class: "about" }, h("strong", {}, video.title), h("span", { class: "quiet" }, video.owner))),
         );
-        body.replaceChildren(
+        put(body, 
             list.length ? h("div", { class: "grid" }, list) : !answer.signIn ? h("p", { class: "quiet" }, "No videos yet.") : null,
             // Asked to sign in: said as what to do next, and never as a failure.
             answer.signIn ? signInCard() : null,
@@ -97,17 +99,17 @@ export const start = (root, hooks) => {
 
     const video = async (id, mine) => {
         const body = h("main", { class: "watch" }, h("p", { class: "quiet" }, "Reading…"));
-        root.replaceChildren(header(), body);
+        put(root, header(), body);
         let record;
         try {
             record = await hooks.video(id);
         } catch (error) {
-            if (mine()) body.replaceChildren(h("p", { class: "fault", role: "alert" }, `The video could not be read: ${error?.message ?? error}`));
+            if (mine()) put(body, h("p", { class: "fault", role: "alert" }, `The video could not be read: ${error?.message ?? error}`));
             return;
         }
         if (!mine()) return;
         if (!record) {
-            body.replaceChildren(hooks.account ? h("p", { class: "quiet" }, "There is no such video, or it is not yours to watch.") : signInCard());
+            put(body, hooks.account ? h("p", { class: "quiet" }, "There is no such video, or it is not yours to watch.") : signInCard());
             return;
         }
         const where = state();
@@ -115,7 +117,7 @@ export const start = (root, hooks) => {
         const line = h("p", { class: "source", "aria-live": "polite", hidden: true });
         const pays = h("p", { class: "pays" }, paysLine(where, null, record, hooks.account));
         const fault = h("p", { class: "fault", role: "alert", hidden: true });
-        body.replaceChildren(
+        put(body, 
             frame,
             h("h1", {}, record.title),
             h("p", { class: "quiet" }, `${record.owner} · ${clock(record.duration_ms)} · ${record.width}×${record.height}`),
@@ -172,7 +174,7 @@ export const start = (root, hooks) => {
                             : // The safe choice is the one a hurried press lands on: it comes first and is the plain button's equal in size.
                               h("div", { class: "actions" }, h("button", { onclick: back }, OPT_IN.keep_off), h("button", { class: "primary", onclick: () => set(true) }, OPT_IN.turn_on)),
                     ];
-        root.replaceChildren(header(), h("main", { class: "sharing" }, h("h1", {}, SHARING_NAME), body));
+        put(root, header(), h("main", { class: "sharing" }, h("h1", {}, SHARING_NAME), body));
     };
 
     // The app's own navigation, in the app (the dock's bar holds none of it).
