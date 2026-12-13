@@ -159,13 +159,21 @@ macro_rules! plugin {
             if text.len() > $crate::MAX_TEXT {
                 return Err(Error::new("a note is at most 1024 bytes"));
             }
+            let ephemeral = $crate::random().ok_or_else(|| Error::new("the host gave no randomness"))?;
+            // A NOTE TO ONESELF is sealed to the user's own key in this app as their vault says it: no row is
+            // read and none is needed (and nothing of it is under the first-contact key).
+            if to == host::user() {
+                let key: [u8; 33] = host::app_pub("enc").await?[..].try_into().map_err(|_| Error::new("the vault's answer is not a key"))?;
+                let (Some(account), Some(app)) = (roots::number_of(to), roots::number_of(&host::service())) else { return Err(Error::new("not an account's name")) };
+                let sealed = keys::seal_to(&key, &keys::Scope { chain_id: chain()?, account, app }, NOTE, text.as_bytes(), &ephemeral).map_err(|_| Error::new("the note could not be sealed"))?;
+                return Ok(Sealed { state: roots::key_state::KEY, sealed, kind: roots::key_kind::PLAIN });
+            }
             // WHAT TO SEAL TO for the recipient in this app: the directory's one answer. No key, or a key that
             // changed: said, and NOTHING is sealed.
             let key = roots::api::Proxy(Remote::new(roots::SERVICE)).key_of(to.to_string(), host::service()).await?;
             if key.state != roots::key_state::KEY {
                 return Ok(Sealed { state: key.state, ..Sealed::default() });
             }
-            let ephemeral = $crate::random().ok_or_else(|| Error::new("the host gave no randomness"))?;
             let sealed = key.seal(&chain()?, NOTE, text.as_bytes(), &ephemeral).map_err(|no| Error::new(format!("{no}")))?;
             Ok(Sealed { state: roots::key_state::KEY, sealed, kind: key.kind })
         }
