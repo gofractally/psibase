@@ -905,7 +905,7 @@ pub mod page {
 /// file.
 pub mod page_files {
     use super::*;
-    use crate::api::{Put, Upload};
+    use crate::api::{HostUpload, Put};
     use crate::files::{self, Files};
     use crate::store::{Outside, Store};
 
@@ -993,7 +993,7 @@ pub mod page_files {
         path: String,
         size: u64,
         sealed: bool,
-    ) -> Result<Upload> {
+    ) -> Result<HostUpload> {
         own_page()?;
         let user = user()?;
         if path.is_empty() || path.len() > 1024 {
@@ -1063,7 +1063,7 @@ pub mod page_files {
                 },
             )
         });
-        Ok(Upload {
+        Ok(HostUpload {
             upload,
             part_size: unit as u32,
             have: 0,
@@ -1296,7 +1296,7 @@ macro_rules! hosts_handler {
             async fn files(&self, domain: String) -> $crate::Result<Vec<$crate::api::HostFile>> {
                 $crate::page_files::files(domain).await
             }
-            async fn put_begin(&self, domain: String, path: String, size: u64, sealed: bool) -> $crate::Result<$crate::api::Upload> {
+            async fn put_begin(&self, domain: String, path: String, size: u64, sealed: bool) -> $crate::Result<$crate::api::HostUpload> {
                 $crate::page_files::put_begin(domain, path, size, sealed).await
             }
             async fn put_part(&self, upload: u64, index: u32, bytes: Vec<u8>) -> $crate::Result<bool> {

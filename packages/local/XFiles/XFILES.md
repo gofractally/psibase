@@ -383,9 +383,12 @@ what it has used and the host has not drawn for (`owed`).
 While `owed > balance + grace`, reads (the account's own, and everybody's of
 its public files) and relay credentials are refused with 429
 `over-allowance`, carrying `X-Files-Owed`, `X-Files-Grace` and
-`X-Files-Balance`. Storing (within `quota`), deleting, root updates,
-permissions and statements are never refused for it, and **nothing is ever
-deleted for it**. This is also what bounds what a public file can cost its
+`X-Files-Balance`. STORING IS REFUSED THE SAME WAY (`POST /block`, and a
+block pinned by its id; the library says `files-full`: seen live, an
+account with the listed credit of 20,000 units was refused a 300,000-byte
+block at one unit a byte). Releasing, root updates that adopt nothing new
+by id, permissions and statements are never refused for it, and **nothing
+is ever deleted for it**. This is also what bounds what a public file can cost its
 owner: there is no separate cap. An account the administrator carries
 (`unlimited`) is never refused; it is counted, and has statements, all the
 same. A host draws only what was deposited: what it lets an account use
@@ -542,6 +545,14 @@ What holds with the stand-in and will hold with the vault:
   `/session`, `POST /root`, `/statement`, `/ice`) with 503 and
   `X-Files-State: locked`. So no new session opens and no root moves until it
   is unlocked.
+- **RULED, NOT YET IN THE NODE (psinode-rs first, the C++ node after):
+  every node needs a key and does nothing until it has it.** A node with no
+  vault, or a locked one, will answer ONLY x-admin's host. From that commit
+  on `x-files.<domain>` is UNREACHABLE on a locked node: none of the doors of
+  the point above answers, `/ping` and the reads of open sessions included,
+  and a client sees a refused request, not `X-Files-State: locked`. A client
+  must take "no answer from this host" as "try later", never as "the files
+  are gone". When the node does this, the point above is rewritten to it.
 - The node remembers the public half of the key it was first given and
   afterwards refuses another (403), unless the operator says the host
   changes its key (`"replace": true`; the operator then publishes the new

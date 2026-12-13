@@ -11,6 +11,6 @@
 //! and a file made public at the person's cost are asked of the person by
 //! the client, never by the page.
 
-pub use xfiles_client_api::{HostFile, Put, Upload};
+pub use xfiles_client_api::{HostFile, HostUpload, Put};
 
 xfiles_client_api::hosts_interface!("ipfs.hosts");

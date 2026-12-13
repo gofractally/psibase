@@ -1888,3 +1888,14 @@ fn the_commands_upload_list_publish_and_keep_and_say_what_they_did_in_lines() {
         .unwrap_err()
         .contains("alice has no file /none.bin"));
 }
+
+/// THE FAULT THIS CATCHES: an interface added to the plugin that brings a
+/// type with a name another interface already uses (the hosts interface's
+/// `Upload` beside the store's). The host asks a plugin for its schema
+/// when it starts it; a plugin that cannot state it never starts, and
+/// every call of the page is answered "unreachable". Seen so in a browser
+/// before this was here: nothing native asked for the schema.
+#[test]
+fn the_plugin_states_its_schema() {
+    assert!(!ipfs_client_plugin::__schema().is_empty());
+}

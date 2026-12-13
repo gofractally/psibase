@@ -18,7 +18,7 @@ use played::{serve, CHAIN_HEX, DOMAIN, NODE, NOW};
 use psibase_client_plugin::envelope::{Envelope, OK};
 use psibase_client_plugin::rt::{self, testing as broker};
 use psio::pssz::{Pssz, PsszPack, PsszUnpack};
-use xfiles_client::api::{HostFile, Put, Upload};
+use xfiles_client::api::{HostFile, HostUpload, Put};
 use xfiles_client::files;
 use xfiles_wire as wire;
 
@@ -98,7 +98,7 @@ impl Page {
     }
     /// A file handed over as a page does: begun, its parts in order, ended.
     fn put(&mut self, path: &str, bytes: &[u8], sealed: bool) -> Result<Put, String> {
-        let begun: Upload = self.call(
+        let begun: HostUpload = self.call(
             "put_begin",
             &(
                 DOMAIN.to_string(),
@@ -166,7 +166,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
         let no: Result<Vec<HostFile>, String> =
             page.call_from(from, origin, "files", &(DOMAIN.to_string(),));
         assert!(no.is_err_and(|why| why.contains("own page only")));
-        let no: Result<Upload, String> = page.call_from(
+        let no: Result<HostUpload, String> = page.call_from(
             from,
             origin,
             "put_begin",
@@ -178,7 +178,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
 
     // ---- TOO LARGE IS SAID WHEN THE FILE IS BEGUN, before a byte is sent or a session opened.
     let unit = (files::PART - 16) as u64;
-    let no: Result<Upload, String> = page.call(
+    let no: Result<HostUpload, String> = page.call(
         "put_begin",
         &(
             DOMAIN.to_string(),
@@ -192,7 +192,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
             .is_err_and(|why| why.contains("larger than 2 GB")),
         "{no:?}"
     );
-    let no: Result<Upload, String> = page.call(
+    let no: Result<HostUpload, String> = page.call(
         "put_begin",
         &(
             DOMAIN.to_string(),
@@ -247,7 +247,7 @@ fn the_page_keeps_files_at_a_host_through_its_plugin() {
 
     // ---- PARTS IN ORDER, OF THE SIZE SAID; an upload not ended names nothing.
     let other = bytes_of(1_500_000, 9);
-    let begun: Upload = page
+    let begun: HostUpload = page
         .call(
             "put_begin",
             &(
