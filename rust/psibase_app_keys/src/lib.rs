@@ -372,7 +372,7 @@ pub fn box_seal(secret: &[u8; 32], context: &[u8], plaintext: &[u8]) -> Result<V
 
 /// What a box held; `NotOpened` if it was changed, or the secret or the
 /// context is another. A plugin opens a box with the secret the host's
-/// `vault_decap` gave it for the box's one-time key.
+/// `host::app_decap` gave it for the box's one-time key.
 pub fn box_open(secret: &[u8; 32], context: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
     if context.len() > MAX_CONTEXT {
         return Err(Error::InvalidInput);

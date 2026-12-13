@@ -6,7 +6,7 @@
 //! signed-in account), keeps nothing and asks nobody anything. What an
 //! app makes of an entry (the peer's key in the app, a note sealed to it)
 //! is pure code in the interface crate; the private half is the host's
-//! (`host::vault_decap`, `host::vault_sign`: the vault does it).
+//! (`host::app_decap`, `host::app_sign`: the vault does it).
 
 pub use key_roots_client_api as api;
 

@@ -292,8 +292,25 @@ from the chain's row) turns "this device's passkey is not the one the roots
 were made with" into `expected-public-key-mismatch` (the "other passkey"
 state; the bridge between passkeys is still not built). At most 256 items a
 call. Nobody is asked anything. WHICH APP is Supervisor's word: for a
-client plugin's host call (`host::vault_decap`, `host::vault_sign`) it is
-the app whose plugin the broker stamped.
+client plugin's host call (`host::app_decap`, `host::app_sign`:
+`rust/psibase_client_plugin/src/host.rs`, served by
+`packages/user/Supervisor/ui/src/host/app-keys.ts`) it is the app whose
+plugin the broker stamped, and the account is the frame's own user: neither
+is an argument. A refusal reaches the plugin as a failure kind:
+`vault-locked`, `vault-apart` (the partitioned frame, below),
+`other-passkey`. One item whose one-time key is not a point of the curve
+refuses the whole call, so a plugin leaves such a box out where it splits it
+(`psibase_app_keys::split_sealed`).
+
+**Who publishes the roots.** The platform, once, asking nobody: the
+`/host.html` frame of any page of a signed-in account
+(`packages/user/Supervisor/ui/src/host/publish-roots.ts`) asks this vault
+for `ks/roots`, reads the account's row, and where there is none makes the
+one transaction `key-roots::set(0, 1, enc, sig)` itself and has it signed
+(`ks/sign`). It can only create the row; other roots on the chain than this
+vault makes (a second passkey) publish nothing. `key-roots` is on the
+denylist of Supervisor's one check, so no page and no plugin can have that
+action signed.
 
 **NO GRANT CARRIES A ROOT OR AN APP'S KEY** (tested: the grant is still
 version 1 with the fields it had). What follows, and is said plainly: IN A
@@ -319,7 +336,8 @@ runs in) the frame works on the vault's own storage and all of it works.
 what it costs; the shared vectors), `src/key-roots-ops.test.ts` (two
 devices; another app; another label; another passkey; a locked vault; who
 may ask; never a private key in an answer or a grant; the partitioned
-frame).
+frame). End to end, outside Chat: `packages/user/KeyNotes` (two apps, two
+accounts, a second device; `e2e/key-roots.mjs`).
 
 ## What the vault depends on outside its own origin
 
