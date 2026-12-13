@@ -1,5 +1,5 @@
 // ALL BILLING IN ONE PLACE. What the person pays the network itself (fuel, storage on chain) and each of their
-// hosts (storage, transfer, relay): what was used, what is free each month, what is paid ahead, the prices, a
+// hosts (storage, transfer, relay): what was used, what is paid ahead, what the host lets run up, what is left, the prices, a
 // statement for each month, and a way to add to a balance. Everything shown comes through src/data.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -141,22 +141,51 @@ const NetworkCard = ({ network }: { network: NetworkBill }) => (
     </Box>
 );
 
-const lowBalance = (host: HostBill) => host.daysLeft !== null && host.daysLeft <= 3;
+/** Reads and relay credentials are stopped: more is used than is paid ahead plus what the host lets run up. */
+const refused = (host: HostBill) => !host.unlimited && Number(host.left) < 0;
+/** Little is left: under a tenth of what is paid ahead plus what the host lets run up. */
+const lowBalance = (host: HostBill) => !host.unlimited && !refused(host) && Number(host.left) < 0.2 * (Number(host.prepaid) + Number(host.grace));
+
+/** What a host says where it has stopped, or is about to. */
+const Standing = ({ host }: { host: HostBill }) =>
+    refused(host) ? (
+        <Note tone="bad">
+            {host.name} has stopped reads and its relay for you. You have used {host.owed} PSI there that is not paid for: more than the {host.prepaid} PSI you paid ahead plus the {host.grace} PSI it lets you run up. Nothing is deleted. Pay ahead{" "}
+            {(-Number(host.left)).toFixed(2)} PSI or more and it goes on.
+        </Note>
+    ) : lowBalance(host) ? (
+        <Note tone="warn">
+            Only {host.left} PSI of use is left at {host.name}. When it is used up, reads and its relay stop until you pay ahead; nothing is deleted.
+        </Note>
+    ) : null;
 
 const HostFigures = ({ host }: { host: HostBill }) => (
     <div className="mt-3 grid grid-cols-2 gap-4 narrow:grid-cols-1">
         <div className="grid content-start gap-3">
-            <Amount
-                name="Paid ahead"
-                psi={host.prepaid}
-                sub={host.daysLeft === null ? "Nothing is being taken from it: this month is inside what is free." : `Lasts about ${host.daysLeft} more day${host.daysLeft === 1 ? "" : "s"} at this month's rate.`}
-            />
-            <Meter name="Free each month" used={Number(host.allowanceUsed)} of={Number(host.allowance)} words={`${host.allowanceUsed} of ${host.allowance} PSI used`} />
+            {host.unlimited ? (
+                <div>
+                    <div className="text-muted-foreground text-sm">Left before reads stop</div>
+                    <div className="text-2xl font-semibold">Unlimited</div>
+                    <div className="text-muted-foreground text-sm">The administrator of this host's node set no limit for your account. What you use is still counted and stated.</div>
+                </div>
+            ) : (
+                <Amount name={refused(host) ? "Over by" : "Left before reads stop"} psi={refused(host) ? (-Number(host.left)).toFixed(2) : host.left} sub="Paid ahead, plus what the host lets you run up, less what you have used and it has not drawn." />
+            )}
+            <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-sm">
+                <dt className="text-muted-foreground">Paid ahead</dt>
+                <dd className="text-right tabular-nums">{host.prepaid} PSI</dd>
+                <dt className="text-muted-foreground">The host lets you run up</dt>
+                <dd className="text-right tabular-nums">{host.unlimited ? "no limit" : `${host.grace} PSI`}</dd>
+                <dt className="text-muted-foreground">Used, not yet drawn</dt>
+                <dd className="text-right tabular-nums">{host.owed} PSI</dd>
+                <dt className="text-muted-foreground">Drawn by the host so far</dt>
+                <dd className="text-right tabular-nums">{host.drawn} PSI</dd>
+            </dl>
         </div>
         <div className="grid content-start gap-2">
             <Meter name="Storage" used={host.used.storageBytes} of={host.quotaBytes} words={`${size(host.used.storageBytes)}${host.quotaBytes ? ` of ${size(host.quotaBytes)}` : ""}`} />
             <Meter name="Transfer this month" used={host.used.transferBytes} words={size(host.used.transferBytes)} />
-            <Meter name="Relay this month" used={host.used.relayBytes} words={host.prices.relay ? size(host.used.relayBytes) : "not offered by this host"} />
+            <Meter name="Relay this month" used={host.used.relayBytes} words={host.offersRelay ? size(host.used.relayBytes) : "not offered by this host"} />
         </div>
     </div>
 );
@@ -174,14 +203,10 @@ const HostCard = ({ host }: { host: HostBill }) => (
                 {host.name} is not answering. These are the figures from {ago(host.asOf)}; nothing can be paid to it until it answers.
             </Note>
         )}
-        {lowBalance(host) && (
-            <Note tone="warn">
-                What you paid ahead is nearly spent. When it runs out {host.name} stops taking new files and relaying; what it already keeps stays for now. Top up to go on.
-            </Note>
-        )}
+        <Standing host={host} />
         <HostFigures host={host} />
         <div className="mt-3 flex flex-wrap gap-2">
-            <Button size="lg" className={tall} variant={lowBalance(host) ? "default" : "outline"} disabled={!host.reachable} onClick={() => go(`/host/${host.account}?sheet=top-up`)}>
+            <Button size="lg" className={tall} variant={lowBalance(host) || refused(host) ? "default" : "outline"} disabled={!host.reachable} onClick={() => go(`/host/${host.account}?sheet=top-up`)}>
                 Top up
             </Button>
             <Button variant="ghost" size="lg" className={tall} onClick={() => go(`/host/${host.account}`)}>
@@ -268,7 +293,7 @@ const Statement = ({ payee, month, name }: { payee: string; month: string; name:
             </table>
             {payee !== "network" && (
                 <p className="text-muted-foreground text-sm">
-                    {s.fromAllowance} PSI of it was free (the host's monthly allowance); {s.fromBalance} PSI {s.open ? "has come" : "came"} from what you paid ahead.
+                    {Number(s.drawn) > 0 ? `${name} has drawn ${s.drawn} PSI for this month from what you paid ahead.` : `${name} has drawn nothing for this month yet.`} What is used and not drawn is carried on: it does not start again with a month.
                 </p>
             )}
         </Box>
@@ -313,18 +338,18 @@ const Payee = ({ payee, month, sheet }: { payee: string; month?: string; sheet: 
                             {host.name} is not answering. These are the figures from {ago(host.asOf)}.
                         </Note>
                     )}
-                    {lowBalance(host) && <Note tone="warn">What you paid ahead is nearly spent. When it runs out {host.name} stops taking new files and relaying; what it already keeps stays for now.</Note>}
+                    <Standing host={host} />
                     <HostFigures host={host} />
                     <h3 className="mt-4 mb-1 font-semibold">Its prices</h3>
                     <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1 text-sm narrow:grid-cols-[7rem_1fr]">
                         <dt className="text-muted-foreground">Storage</dt>
-                        <dd>{host.prices.storage} PSI per GB each month</dd>
+                        <dd>{host.prices.storage} PSI per GB kept thirty days</dd>
                         <dt className="text-muted-foreground">Transfer</dt>
                         <dd>{host.prices.transfer} PSI per GB sent or received</dd>
                         <dt className="text-muted-foreground">Relay</dt>
-                        <dd>{host.prices.relay ? `${host.prices.relay} PSI per GB passed between two devices` : "not offered"}</dd>
-                        <dt className="text-muted-foreground">Free each month</dt>
-                        <dd>the first {host.allowance} PSI of use</dd>
+                        <dd>{host.offersRelay ? "offered: what it carries is counted as transfer, at the same price" : "not offered"}</dd>
+                        <dt className="text-muted-foreground">Before paying</dt>
+                        <dd>{host.unlimited ? "no limit for your account" : `up to ${host.grace} PSI of use, at the host's own risk`}</dd>
                     </dl>
                 </Box>
             )}
@@ -344,7 +369,7 @@ const Payee = ({ payee, month, sheet }: { payee: string; month?: string; sheet: 
                     words={
                         <>
                             What you add is kept on Psinet for {host.name} to take from as you use it, at the prices it posts; it cannot take more than you used. It does not come back by itself: to have what is left returned you close
-                            your account with {host.name}, which takes {host.noticeDays} days' notice. {host.prepaid} PSI is there now.
+                            your account with {host.name}, which takes {host.noticeDays} days' notice. {host.prepaid} PSI is there now{Number(host.owed) > 0 ? `, and ${host.owed} PSI of use is not yet drawn from it` : ""}.
                         </>
                     }
                     wallet={billing.data.wallet}

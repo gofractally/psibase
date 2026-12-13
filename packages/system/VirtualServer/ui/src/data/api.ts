@@ -1,6 +1,6 @@
 // EVERYTHING THE BILLING SCREEN ASKS OF THE WORLD OUTSIDE IT (packages/user/UI-LOOP.md). One place for all a
 // person pays: the network itself (fuel for transactions, storage on chain) and each of their hosts (storage,
-// transfer, relay), with what was used, what is free, what is prepaid, the price, a statement for each month and a
+// transfer, relay), with what was used, what is paid ahead, what the host lets run up, what is left, the price, a statement for each month and a
 // way to add to a balance. `dummy.ts` answers with made-up figures; `live.ts` is the network. A method `live.ts`
 // cannot answer yet is a request to the back end: its signature here is what is asked for.
 //
@@ -39,17 +39,26 @@ export type HostBill = {
     used: Usage;
     /** The most the host keeps for the account; 0: no bound said. */
     quotaBytes: number;
-    /** PSI per GB kept a month, per GB sent or received, per GB relayed ("" where the host does not relay). */
-    prices: { storage: Psi; transfer: Psi; relay: Psi };
-    /** What the host lets the account use each month before it bills: the allowance, and how much of it is used. */
-    allowance: Psi;
-    allowanceUsed: Psi;
-    /** What the account has paid ahead to this host, and what is left of it. */
+    /** PSI per GB kept thirty days, and per GB sent, received or relayed: what a relay carries is counted as transfer, at the same price. */
+    prices: { storage: Psi; transfer: Psi };
+    /** The host runs a relay. */
+    offersRelay: boolean;
+    // THE MONEY, as the host's node keeps it (x-files `Stats`; the Hosts work's XFILES.md). There is no monthly
+    // allowance: nothing starts again with a month.
+    /** What the account paid ahead and the host has not drawn: its deposit on chain (`balance`). */
     prepaid: Psi;
-    /** Charged against the prepaid balance this month so far. */
+    /** What the host lets an account run up before paying: its own risk (`credit_limit`, or its administrator's figure for this account). */
+    grace: Psi;
+    /** The node's administrator set no limit for this account: it is never refused. Its use is counted and stated all the same. */
+    unlimited: boolean;
+    /** All the account has used at the host, in every app and month, that the host has not drawn for. */
+    owed: Psi;
+    /** `prepaid + grace - owed`: what is left before reads and relay credentials stop. Below zero: they are stopped (nothing is deleted). */
+    left: Psi;
+    /** All the host has drawn from what the account paid ahead, since the start. */
+    drawn: Psi;
+    /** This month's charge so far. */
     chargedThisMonth: Psi;
-    /** At this month's rate, how many days the balance lasts; null: nothing is being charged. */
-    daysLeft: number | null;
     /** Days of notice to close the account with the host and have the rest of the balance returned. */
     noticeDays: number;
 };
@@ -70,9 +79,8 @@ export type Statement = {
     month: string;
     lines: StatementLine[];
     total: Psi;
-    /** How much of the total the allowance covered, and how much came from the balance. */
-    fromAllowance: Psi;
-    fromBalance: Psi;
+    /** What the host has drawn on chain for this month, from what the account paid ahead. "0.00" for the network. */
+    drawn: Psi;
     /** The month is not over: the figures are so far. */
     open: boolean;
 };
